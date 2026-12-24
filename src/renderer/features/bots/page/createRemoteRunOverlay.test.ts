@@ -890,3 +890,164 @@ test('pruneSettledOverlays trims persisted discrete local delta segments without
   assert.equal(pruned['run-local-discrete']?.textLastSeq, 5);
   assert.equal(mergeRemoteRunOverlay(midListRun, pruned['run-local-discrete']).text, 'Hello world! How');
 });
+
+test('applyRemoteRunEventOverlay handles ephemeral run.toolPreparing without mutating steps or advancing lastSeq', () => {
+  let overlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.status',
+    seq: 2,
+    payload: { status: 'running' },
+  });
+  // Ephemeral tool_preparing arrives at same seq=2 and must NOT be dropped as stale.
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 2,
+    payload: { active: true, toolName: 'write_file', targetPath: 'guide.md' },
+  });
+  assert.deepEqual(overlays['run-prep']?.toolPreparing, {
+    active: true,
+    toolName: 'write_file',
+    targetPath: 'guide.md',
+  });
+  assert.equal(overlays['run-prep']?.steps, undefined);
+
+  const merged = mergeRemoteRunOverlay(
+    makeRun({ id: 'run-prep', status: 'running', lastSeq: 2 }),
+    overlays['run-prep'],
+  );
+  assert.deepEqual(merged.toolPreparing, { active: true, toolName: 'write_file', targetPath: 'guide.md' });
+  assert.equal(merged.steps, undefined);
+
+  // Starting the actual tool step clears toolPreparing immediately.
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.step',
+    seq: 3,
+    payload: { stepId: 'st-1', name: 'write_file', label: 'Write file', status: 'running' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+  assert.equal(overlays['run-prep']?.steps?.length, 1);
+
+  // Settling also clears toolPreparing if active.
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 3,
+    payload: { active: true, toolName: 'edit_file' },
+  });
+  // Delta clears toolPreparing cleanly.
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.delta',
+    seq: 4,
+    payload: { text: 'Hello' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+
+  // Reasoning delta also clears toolPreparing cleanly.
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 4,
+    payload: { active: true, toolName: 'edit_file' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing?.active, true);
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.reasoning',
+    seq: 5,
+    payload: { text: 'Thinking...' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+
+  // Stale out-of-order run.toolPreparing (seq < lastSeq or seq < authoritativeLastSeq) MUST be dropped!
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 4,
+    payload: { active: true, toolName: 'write_file', targetPath: 'stale.md' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 5,
+    authoritativeLastSeq: 6,
+    payload: { active: true, toolName: 'write_file', targetPath: 'stale-auth.md' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 5,
+    payload: { active: true, toolName: 'edit_file' },
+  });
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-prep',
+    type: 'run.settled',
+    seq: 6,
+    payload: { status: 'succeeded' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+});
+
+test('mergeRemoteRunOverlay hydrates active toolPreparing from running snapshots and clears it immediately on live events or snapshot transitions', () => {
+  const hydratedRunning = makeRun({
+    id: 'run-hydrate-prep',
+    status: 'running',
+    lastSeq: 4,
+    toolPreparing: { active: true, toolName: 'write_file', targetPath: '02-复盘笔记.md' },
+  });
+
+  // 1. Joining mid-run with no overlay preserves authoritative running toolPreparing.
+  assert.deepEqual(mergeRemoteRunOverlay(hydratedRunning, undefined).toolPreparing, {
+    active: true,
+    toolName: 'write_file',
+    targetPath: '02-复盘笔记.md',
+  });
+
+  // 2. Non-running snapshots never leak toolPreparing even with no overlay.
+  assert.equal(mergeRemoteRunOverlay({ ...hydratedRunning, status: 'succeeded' }, undefined).toolPreparing, undefined);
+
+  // 3. Live run.toolPreparing { active: false } clears hydrated toolPreparing before runs.list refetches.
+  let overlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  overlays = applyRemoteRunEventOverlay(overlays, {
+    runId: 'run-hydrate-prep',
+    type: 'run.toolPreparing',
+    seq: 4,
+    authoritativeLastSeq: 4,
+    payload: { active: false },
+  });
+  assert.equal(mergeRemoteRunOverlay(hydratedRunning, overlays['run-hydrate-prep']).toolPreparing, undefined);
+
+  // 4. Live run.delta / run.step also suppresses stale hydrated item.toolPreparing immediately.
+  let deltaOverlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  deltaOverlays = applyRemoteRunEventOverlay(deltaOverlays, {
+    runId: 'run-hydrate-prep',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: 'Done writing.' },
+  });
+  assert.equal(mergeRemoteRunOverlay(hydratedRunning, deltaOverlays['run-hydrate-prep']).toolPreparing, undefined);
+
+  // 5. pruneSettledOverlays clears stale overlay toolPreparing once authoritative lastSeq advances.
+  let staleOverlays: Record<string, import('./createRemoteRunOverlay').RemoteRunDeltaOverlay> = {};
+  staleOverlays = applyRemoteRunEventOverlay(staleOverlays, {
+    runId: 'run-hydrate-prep',
+    type: 'run.toolPreparing',
+    seq: 4,
+    payload: { active: true, toolName: 'write_file', targetPath: '02-复盘笔记.md' },
+  });
+  const advancedAuthoritative = makeRun({
+    id: 'run-hydrate-prep',
+    status: 'running',
+    lastSeq: 5,
+    text: 'Writing complete.',
+  });
+  const pruned = pruneSettledOverlays(staleOverlays, [advancedAuthoritative]);
+  assert.equal(pruned['run-hydrate-prep']?.toolPreparing, undefined);
+  assert.equal(mergeRemoteRunOverlay(advancedAuthoritative, pruned['run-hydrate-prep']).toolPreparing, undefined);
+});

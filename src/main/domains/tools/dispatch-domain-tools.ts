@@ -416,6 +416,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       activeGrants: effectiveReadGrants,
       principalPolicy: runPolicy,
       dataRoot: extras?.dataRoot,
+      redactSecret: extras?.redactSecret,
       skills: extras?.skills,
       approve: async (toolName, previewPayload, options) => {
         await approve(execution, toolName, previewPayload, undefined, options);

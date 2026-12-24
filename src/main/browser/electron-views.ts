@@ -22,6 +22,12 @@ import {
 import { buildBrowserChromeHtml, CHROME_ACTION_SCHEME, CHROME_TOOLBAR_HEIGHT } from './electron-chrome-html';
 import { createElectronDockController } from './electron-dock';
 import {
+  EphemeralSessionPool,
+  type EphemeralSessionLease,
+  type EphemeralSessionLike,
+  type EphemeralWebContentsLike,
+} from './ephemeral-session-pool';
+import {
   BrowserHintRequests,
   buildBrowserRequestHeaders,
   buildSessionUserAgent,
@@ -145,6 +151,11 @@ export function createElectronBrowserController(options?: {
   const dormant = new Map<string, DormantTabEntry>();
   const activeTabByProfile = new Map<string, string>();
   const configuredPartitions = new Set<string>();
+  const ephemeralSessionPool = new EphemeralSessionPool<Electron.Session>({
+    prefix: 'temp:tidehand-bp',
+    maxIdle: 2,
+  });
+  const ephemeralLeasesByProfile = new Map<string, EphemeralSessionLease<Electron.Session>>();
   const tokens = new Map<string, string>(); // token -> profileKey
   const clientsByProfile = new Map<string, Set<ClientState>>();
   const takeovers = new Map<string, BrowserTakeoverState>();
@@ -213,10 +224,27 @@ export function createElectronBrowserController(options?: {
     return parkingWindow;
   }
 
+  function resolveProfileSession(profile: ResolvedBrowserProfile): { partition: string; session: Electron.Session } {
+    if (profile.persistent) {
+      return {
+        partition: profile.partition,
+        session: electronSession.fromPartition(profile.partition, { cache: true }),
+      };
+    }
+    let lease = ephemeralLeasesByProfile.get(profile.key);
+    if (!lease) {
+      lease = ephemeralSessionPool.acquire({
+        fromPartition: (name, opts) => electronSession.fromPartition(name, opts) as unknown as EphemeralSessionLike,
+      });
+      ephemeralLeasesByProfile.set(profile.key, lease);
+    }
+    return { partition: lease.partition, session: lease.session };
+  }
+
   async function configurePartition(profile: ResolvedBrowserProfile): Promise<void> {
-    const ses = electronSession.fromPartition(profile.partition, { cache: profile.persistent });
-    if (!configuredPartitions.has(profile.partition)) {
-      configuredPartitions.add(profile.partition);
+    const { partition, session: ses } = resolveProfileSession(profile);
+    if (!configuredPartitions.has(partition)) {
+      configuredPartitions.add(partition);
       if (typeof app?.userAgentFallback === 'string' && app.userAgentFallback) {
         app.userAgentFallback = sessionBrowserUserAgent(app.userAgentFallback);
       }
@@ -530,7 +558,7 @@ export function createElectronBrowserController(options?: {
     profilesByKey.set(profile.key, profile);
 
     const tabId = randomUUID();
-    const tabSession = electronSession.fromPartition(profile.partition, { cache: profile.persistent });
+    const { partition: resolvedPartition, session: tabSession } = resolveProfileSession(profile);
     const tabWebPreferences = buildTabWebPreferences(tabSession, pagePreloadPath);
     const view = new WebContentsView({
       ...(popup?.webContents ? { webContents: popup.webContents } : {}),
@@ -543,7 +571,7 @@ export function createElectronBrowserController(options?: {
     const entry: LiveViewEntry = {
       tabId,
       profileKey: profile.key,
-      partition: profile.partition,
+      partition: resolvedPartition,
       hostMode: 'parked',
       openerTabId: popup?.webContents?.opener ? popup.openerTabId : undefined,
       view,
@@ -1063,7 +1091,7 @@ export function createElectronBrowserController(options?: {
     },
 
     async writeProfileCookies(profile, cookies: NormalizedImportCookie[]) {
-      const ses = electronSession.fromPartition(profile.partition, { cache: profile.persistent });
+      const { session: ses } = resolveProfileSession(profile);
       let written = 0;
       let refused = 0;
       for (const cookie of cookies) {
@@ -1110,13 +1138,24 @@ export function createElectronBrowserController(options?: {
     },
 
     async clearProfileStorage(profile) {
-      const ses = electronSession.fromPartition(profile.partition, { cache: profile.persistent });
+      const { session: ses } = resolveProfileSession(profile);
       await ses.clearStorageData();
       await ses.clearCache();
     },
 
     async destroyProfile(profileKey) {
-      for (const entry of profileViews(profileKey)) closeTab(entry.tabId);
+      const profile = profilesByKey.get(profileKey);
+      const closingPages: EphemeralWebContentsLike[] = [];
+      for (const entry of profileViews(profileKey)) {
+        try {
+          if (!entry.view.webContents.isDestroyed()) {
+            closingPages.push(entry.view.webContents as unknown as EphemeralWebContentsLike);
+          }
+        } catch {
+          /* ignore */
+        }
+        closeTab(entry.tabId);
+      }
       for (const [id, d] of [...dormant]) {
         if (d.profileKey === profileKey) dormant.delete(id);
       }
@@ -1128,8 +1167,40 @@ export function createElectronBrowserController(options?: {
         }
       }
       clientsByProfile.delete(profileKey);
+      activeTabByProfile.delete(profileKey);
+      takeovers.delete(profileKey);
+      profilesByKey.delete(profileKey);
       for (const [tok, key] of [...tokens]) {
         if (key === profileKey) tokens.delete(tok);
+      }
+      const ephemeralLease = ephemeralLeasesByProfile.get(profileKey);
+      if (ephemeralLease) {
+        ephemeralLeasesByProfile.delete(profileKey);
+        configuredPartitions.delete(ephemeralLease.partition);
+        try {
+          ephemeralLease.session.webRequest?.onBeforeSendHeaders(null);
+          ephemeralLease.session.webRequest?.onHeadersReceived(null);
+        } catch {
+          /* ignore */
+        }
+        await ephemeralSessionPool
+          .release(ephemeralLease.session, {
+            closingPages,
+            getAllWebContents:
+              typeof electron.webContents?.getAllWebContents === 'function'
+                ? () => electron.webContents.getAllWebContents() as unknown as readonly EphemeralWebContentsLike[]
+                : undefined,
+          })
+          .catch(() => {});
+      } else if (profile && !profile.persistent) {
+        configuredPartitions.delete(profile.partition);
+        try {
+          const ses = electronSession.fromPartition(profile.partition, { cache: false });
+          await ses.clearStorageData().catch(() => {});
+          await ses.clearCache().catch(() => {});
+        } catch {
+          /* ignore */
+        }
       }
       if (dock.isAttached() && dock.getProfileKey() === profileKey) {
         dock.closeDock();
@@ -1143,8 +1214,40 @@ export function createElectronBrowserController(options?: {
       disposed = true;
       clearInterval(idleTimer);
       dock.dispose();
-      for (const entry of [...views.values()]) closeTab(entry.tabId);
+      const closingPagesBySession = new Map<Electron.Session, EphemeralWebContentsLike[]>();
+      for (const entry of [...views.values()]) {
+        try {
+          const wc = entry.view.webContents;
+          if (!wc.isDestroyed()) {
+            const list = closingPagesBySession.get(wc.session) ?? [];
+            list.push(wc as unknown as EphemeralWebContentsLike);
+            closingPagesBySession.set(wc.session, list);
+          }
+        } catch {
+          /* ignore */
+        }
+        closeTab(entry.tabId);
+      }
       dormant.clear();
+      for (const [, lease] of [...ephemeralLeasesByProfile]) {
+        configuredPartitions.delete(lease.partition);
+        try {
+          lease.session.webRequest?.onBeforeSendHeaders(null);
+          lease.session.webRequest?.onHeadersReceived(null);
+        } catch {
+          /* ignore */
+        }
+        await ephemeralSessionPool
+          .release(lease.session, {
+            closingPages: closingPagesBySession.get(lease.session) ?? [],
+            getAllWebContents:
+              typeof electron.webContents?.getAllWebContents === 'function'
+                ? () => electron.webContents.getAllWebContents() as unknown as readonly EphemeralWebContentsLike[]
+                : undefined,
+          })
+          .catch(() => {});
+      }
+      ephemeralLeasesByProfile.clear();
       for (const set of clientsByProfile.values()) {
         for (const c of set) {
           try {

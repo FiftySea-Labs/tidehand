@@ -1,7 +1,7 @@
 import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
 import { extractMobileSubagentMeta, type MobileStepSubagentMeta } from './subagentStepMeta';
 import type { MobileHydratedActiveRun, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
-import { extractRunTriggerMetadata } from './run-event-reducer';
+import { extractRunTriggerMetadata, parseMobileToolPreparing } from './run-event-reducer';
 
 const ACTIVE_BOT_RUN_STATUSES: ReadonlySet<string> = ACTIVE_RUN_STATUSES;
 
@@ -100,6 +100,7 @@ export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedAc
           ? obj.reasoningText
           : '';
     const lastSeq = typeof obj.lastSeq === 'number' && Number.isFinite(obj.lastSeq) ? obj.lastSeq : 0;
+    const toolPreparing = status === 'running' ? parseMobileToolPreparing(obj.toolPreparing) : undefined;
     const detail = asErrorDetail(obj.errorDetail);
     const restorePaused = obj.restorePaused === true;
     const reqInput =
@@ -120,6 +121,7 @@ export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedAc
       reasoningText,
       steps,
       ...(stepNotes.length > 0 ? { stepNotes } : {}),
+      ...(toolPreparing ? { toolPreparing } : {}),
       ...(restorePaused ? { restorePaused: true } : {}),
       ...(queuedText ? { queuedText } : {}),
       ...(uiBlocks && uiBlocks.length > 0 ? { uiBlocks } : {}),

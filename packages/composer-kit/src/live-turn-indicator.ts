@@ -18,6 +18,7 @@ export interface RunActivityPresenceInput {
   steps?: readonly unknown[] | null;
   stepNotes?: readonly RunStepNoteLike[] | null;
   declaredSteps?: readonly unknown[] | null;
+  toolPreparing?: { active?: boolean } | null;
 }
 
 export interface LiveTurnWaitIndicatorInput extends RunActivityPresenceInput {
@@ -68,6 +69,7 @@ export function hasVisibleRunActivity(input: RunActivityPresenceInput): boolean 
   if (input.steps && input.steps.length > 0) return true;
   if (hasNonEmptyStepNotes(input.stepNotes)) return true;
   if (input.declaredSteps && input.declaredSteps.length > 0) return true;
+  if (input.toolPreparing?.active === true) return true;
   return false;
 }
 

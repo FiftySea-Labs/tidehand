@@ -98,6 +98,22 @@ test('shouldApplyRunSnapshot accepts same-lastSeq updates when uiBlocks, stepRes
     true,
   );
 
+  // toolPreparing changed at same lastSeq (live run.toolPreparing or mid-run hydration).
+  const withPreparing = {
+    ...prev,
+    toolPreparing: { active: true, toolName: 'write_file', targetPath: '02-复盘笔记.md' },
+  };
+  assert.equal(shouldApplyRunSnapshot(prev, withPreparing), true);
+  assert.equal(shouldApplyRunSnapshot(withPreparing, structuredClone(withPreparing)), false);
+  assert.equal(
+    shouldApplyRunSnapshot(withPreparing, {
+      ...withPreparing,
+      toolPreparing: { active: true, toolName: 'write_file', targetPath: '03-summary.md' },
+    }),
+    true,
+  );
+  assert.equal(shouldApplyRunSnapshot(withPreparing, { ...withPreparing, toolPreparing: undefined }), true);
+
   // error / errorDetail changed at same lastSeq.
   assert.equal(
     shouldApplyRunSnapshot(prev, {

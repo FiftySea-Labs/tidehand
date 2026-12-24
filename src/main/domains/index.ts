@@ -598,6 +598,7 @@ export function createDomains(
     watchers,
     webhooks,
     getTccGuard: () => bridges.tccGuard,
+    ...(options.redactionRegistry ? { redactSecret: (text: string) => options.redactionRegistry!.maskText(text) } : {}),
     nonBlockingAskUser: (() => {
       const ctrl = (
         runs as Runs & {
@@ -747,6 +748,7 @@ export function createDomains(
     dataRoot: root,
     recordControlAction: (entry) => controlActions.record(entry),
     synthesizeDraft: (params) => (bridges.skillLearningSynthesizer ? bridges.skillLearningSynthesizer(params) : null),
+    ...(options.redactionRegistry ? { redactSecret: (text) => options.redactionRegistry!.maskText(text) } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
   skillLearningSuggestionsRef = skillLearningSuggestions;

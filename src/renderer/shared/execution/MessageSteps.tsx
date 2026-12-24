@@ -4,6 +4,7 @@ import {
   formatCompactDuration,
   formatSemanticStepError,
   formatSemanticStepLabel,
+  formatToolPreparingLabel,
 } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
@@ -137,6 +138,7 @@ export function MessageSteps(props: {
       steps: props.run?.steps,
       stepNotes: props.run?.stepNotes,
       declaredSteps: props.declaredSteps,
+      toolPreparing: props.active ? props.run?.toolPreparing : undefined,
     });
   const duration = () => formatDuration(props.run?.startedAt ?? props.run?.createdAt, props.run?.endedAt);
   const isLiveThinking = () => Boolean(props.active) && reasoning().length > 0 && !props.hasFinalText;
@@ -206,6 +208,11 @@ export function MessageSteps(props: {
   const runningStep = createMemo(() => steps().find((step) => step.status === 'running'));
   const liveTickerCandidate = createMemo(() => {
     if (!props.active) return '';
+    const preparing = props.run?.toolPreparing;
+    if (preparing?.active) {
+      const preparingLabel = formatToolPreparingLabel(preparing, language());
+      if (preparingLabel) return preparingLabel;
+    }
     const running = runningStep();
     const stepLabel = running ? formatSemanticStepLabel(running, language()) : undefined;
     const tickerSource = reasoning() || getLatestStepNoteText(stepNotes());
@@ -301,155 +308,180 @@ export function MessageSteps(props: {
     return parts.join(' · ');
   };
 
-  const showInlineTicker = () => Boolean(props.active) && !open() && tickerText().length > 0;
+  const hasExpandableBody = () =>
+    reasoning().length > 0 || steps().length > 0 || declared().length > 0 || nonEmptyStepNoteCount() > 0;
+  const effectiveOpen = () => hasExpandableBody() && open();
+  const showInlineTicker = () => Boolean(props.active) && !effectiveOpen() && tickerText().length > 0;
 
   return (
     <Show when={hasContent()}>
-      <div class={['message-steps', { 'is-active': props.active, 'is-open': open() }]}>
+      <div class={['message-steps', { 'is-active': props.active, 'is-open': effectiveOpen() }]}>
         <div class="message-steps-bar">
-          <button
-            type="button"
-            class="message-steps-toggle"
-            aria-expanded={open() ? 'true' : 'false'}
-            onClick={toggleOpen}
+          <Show
+            when={hasExpandableBody()}
+            fallback={
+              <div class="message-steps-toggle">
+                <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
+                  <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
+                </Show>
+                <Show when={showInlineTicker()}>
+                  <span class="message-steps-ticker" aria-live="polite">
+                    <For each={[tickerSeq()]}>
+                      {() => <span class="message-steps-ticker-line">{tickerText()}</span>}
+                    </For>
+                  </span>
+                </Show>
+              </div>
+            }
           >
-            <span class="message-steps-chevron" aria-hidden="true">
-              <Icon name="next" size="xs" />
-            </span>
-            <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
-              <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
-            </Show>
-            <Show when={showInlineTicker()}>
-              <span class="message-steps-ticker" aria-live="polite">
-                <For each={[tickerSeq()]}>{() => <span class="message-steps-ticker-line">{tickerText()}</span>}</For>
+            <button
+              type="button"
+              class="message-steps-toggle"
+              aria-expanded={effectiveOpen() ? 'true' : 'false'}
+              onClick={toggleOpen}
+            >
+              <span class="message-steps-chevron" aria-hidden="true">
+                <Icon name="next" size="xs" />
               </span>
-            </Show>
-          </button>
+              <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
+                <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
+              </Show>
+              <Show when={showInlineTicker()}>
+                <span class="message-steps-ticker" aria-live="polite">
+                  <For each={[tickerSeq()]}>{() => <span class="message-steps-ticker-line">{tickerText()}</span>}</For>
+                </span>
+              </Show>
+            </button>
+          </Show>
           <Show when={props.run?.id && !props.hideRunDetailsLink}>
             <a class="message-steps-details-link" href={href(`runs/${props.run!.id}`)}>
               {t('desktop.base.runDetails')}
             </a>
           </Show>
         </div>
-        <Collapse open={open()}>
-          <div class="message-steps-body">
-            <Show when={declared().length > 0}>
-              <ul class="step-list step-list-declared">
-                <For each={declared()}>
-                  {(item, index) => {
-                    const outcome = () => props.stepResults?.[item.id];
-                    const state = () => {
-                      if (outcome()?.status) return outcome()!.status;
-                      if (props.run?.status === 'succeeded') return 'succeeded';
-                      if (props.active) return 'running';
-                      return 'pending';
-                    };
-                    const cls = () =>
-                      state() === 'succeeded' ? 'confirmed' : state() === 'failed' ? 'failed' : 'pending';
-                    return (
-                      <li class={`step-row step-${cls()}`}>
-                        <span class={`step-status-dot ${declaredStepDotClass(state())}`} aria-hidden="true" />
-                        <span class="step-copy">
-                          <span class="step-row-head">
-                            <strong>
-                              {index() + 1}. {item.instruction}
-                              <Show when={!item.required}>
-                                <span class="muted"> · {t('common.state.optional')}</span>
-                              </Show>
-                            </strong>
+        <Show when={hasExpandableBody()}>
+          <Collapse open={effectiveOpen()}>
+            <div class="message-steps-body">
+              <Show when={declared().length > 0}>
+                <ul class="step-list step-list-declared">
+                  <For each={declared()}>
+                    {(item, index) => {
+                      const outcome = () => props.stepResults?.[item.id];
+                      const state = () => {
+                        if (outcome()?.status) return outcome()!.status;
+                        if (props.run?.status === 'succeeded') return 'succeeded';
+                        if (props.active) return 'running';
+                        return 'pending';
+                      };
+                      const cls = () =>
+                        state() === 'succeeded' ? 'confirmed' : state() === 'failed' ? 'failed' : 'pending';
+                      return (
+                        <li class={`step-row step-${cls()}`}>
+                          <span class={`step-status-dot ${declaredStepDotClass(state())}`} aria-hidden="true" />
+                          <span class="step-copy">
+                            <span class="step-row-head">
+                              <strong>
+                                {index() + 1}. {item.instruction}
+                                <Show when={!item.required}>
+                                  <span class="muted"> · {t('common.state.optional')}</span>
+                                </Show>
+                              </strong>
+                            </span>
+                            <Show when={outcome()?.error}>
+                              <small class="step-error">{outcome()!.error}</small>
+                            </Show>
                           </span>
-                          <Show when={outcome()?.error}>
-                            <small class="step-error">{outcome()!.error}</small>
-                          </Show>
-                        </span>
-                      </li>
-                    );
-                  }}
-                </For>
-              </ul>
-            </Show>
-            <Show when={reasoning()}>
-              <div class={['reasoning-rail-wrap', { 'is-live': isLiveThinking(), 'has-overflow': hasOverflow() }]}>
-                <div
-                  ref={reasoningScrollEl}
-                  class={['reasoning-rail', { 'is-live-rolling': isLiveThinking() }]}
-                  onScroll={handleReasoningScroll}
-                >
-                  <p class="live-wrap">{reasoning()}</p>
-                </div>
-                <Show when={isLiveThinking() && !pinnedToBottom() && hasOverflow()}>
-                  <button
-                    type="button"
-                    class="reasoning-latest-pill"
-                    onClick={jumpToLatestReasoning}
-                    aria-label={t('desktop.nav.latest')}
+                        </li>
+                      );
+                    }}
+                  </For>
+                </ul>
+              </Show>
+              <Show when={reasoning()}>
+                <div class={['reasoning-rail-wrap', { 'is-live': isLiveThinking(), 'has-overflow': hasOverflow() }]}>
+                  <div
+                    ref={reasoningScrollEl}
+                    class={['reasoning-rail', { 'is-live-rolling': isLiveThinking() }]}
+                    onScroll={handleReasoningScroll}
                   >
-                    <Icon name="down" size="xs" />
-                    <span>{t('desktop.nav.latest')}</span>
-                  </button>
-                </Show>
-              </div>
-            </Show>
-            <Show when={timeline().length > 0}>
-              <ul class="step-list">
-                <For each={timeline()} keyed={(entry) => entry.id}>
-                  {(entryAccessor) => (
-                    <Show
-                      when={entryAccessor().kind === 'subagent_group'}
-                      fallback={
-                        <Show
-                          when={entryAccessor().kind === 'step'}
-                          fallback={
-                            <li class="step-note-row">
-                              <p class="step-note-text">
-                                {(() => {
-                                  const e = entryAccessor();
-                                  return e.kind === 'note' ? e.text : '';
-                                })()}
-                              </p>
-                            </li>
-                          }
-                        >
-                          {(() => {
-                            const e = entryAccessor();
-                            const step = e.kind === 'step' ? e.step : undefined;
-                            if (!step) return null;
-                            return (
-                              <li class={`step-row step-${step.status}`}>
-                                <span class={`step-status-dot ${runtimeStepDotClass(step)}`} aria-hidden="true" />
-                                <span class="step-copy">
-                                  <span class="step-row-head">
-                                    <strong>{formatSemanticStepLabel(step, language())}</strong>
-                                    <Show when={step.startedAt && step.endedAt}>
-                                      <span class="step-duration">{formatDuration(step.startedAt, step.endedAt)}</span>
+                    <p class="live-wrap">{reasoning()}</p>
+                  </div>
+                  <Show when={isLiveThinking() && !pinnedToBottom() && hasOverflow()}>
+                    <button
+                      type="button"
+                      class="reasoning-latest-pill"
+                      onClick={jumpToLatestReasoning}
+                      aria-label={t('desktop.nav.latest')}
+                    >
+                      <Icon name="down" size="xs" />
+                      <span>{t('desktop.nav.latest')}</span>
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+              <Show when={timeline().length > 0}>
+                <ul class="step-list">
+                  <For each={timeline()} keyed={(entry) => entry.id}>
+                    {(entryAccessor) => (
+                      <Show
+                        when={entryAccessor().kind === 'subagent_group'}
+                        fallback={
+                          <Show
+                            when={entryAccessor().kind === 'step'}
+                            fallback={
+                              <li class="step-note-row">
+                                <p class="step-note-text">
+                                  {(() => {
+                                    const e = entryAccessor();
+                                    return e.kind === 'note' ? e.text : '';
+                                  })()}
+                                </p>
+                              </li>
+                            }
+                          >
+                            {(() => {
+                              const e = entryAccessor();
+                              const step = e.kind === 'step' ? e.step : undefined;
+                              if (!step) return null;
+                              return (
+                                <li class={`step-row step-${step.status}`}>
+                                  <span class={`step-status-dot ${runtimeStepDotClass(step)}`} aria-hidden="true" />
+                                  <span class="step-copy">
+                                    <span class="step-row-head">
+                                      <strong>{formatSemanticStepLabel(step, language())}</strong>
+                                      <Show when={step.startedAt && step.endedAt}>
+                                        <span class="step-duration">
+                                          {formatDuration(step.startedAt, step.endedAt)}
+                                        </span>
+                                      </Show>
+                                    </span>
+                                    <Show when={step.summary}>
+                                      <small class="muted">{step.summary}</small>
+                                    </Show>
+                                    <Show when={step.error && step.status !== 'confirmed'}>
+                                      <small class="step-error">
+                                        {formatSemanticStepError(step.error, step.errorDetail, language())}
+                                      </small>
                                     </Show>
                                   </span>
-                                  <Show when={step.summary}>
-                                    <small class="muted">{step.summary}</small>
-                                  </Show>
-                                  <Show when={step.error && step.status !== 'confirmed'}>
-                                    <small class="step-error">
-                                      {formatSemanticStepError(step.error, step.errorDetail, language())}
-                                    </small>
-                                  </Show>
-                                </span>
-                              </li>
-                            );
-                          })()}
-                        </Show>
-                      }
-                    >
-                      {(() => {
-                        const e = entryAccessor();
-                        return e.kind === 'subagent_group' ? <SubagentStepsGroup steps={e.steps} /> : null;
-                      })()}
-                    </Show>
-                  )}
-                </For>
-              </ul>
-            </Show>
-          </div>
-        </Collapse>
+                                </li>
+                              );
+                            })()}
+                          </Show>
+                        }
+                      >
+                        {(() => {
+                          const e = entryAccessor();
+                          return e.kind === 'subagent_group' ? <SubagentStepsGroup steps={e.steps} /> : null;
+                        })()}
+                      </Show>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </div>
+          </Collapse>
+        </Show>
       </div>
     </Show>
   );

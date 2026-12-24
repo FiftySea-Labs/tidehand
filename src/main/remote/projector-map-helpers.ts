@@ -233,3 +233,57 @@ export function stripMapProgressItemsFromResult(result: unknown): unknown {
   }
   return changed ? { ...res, stepResults: nextStepResults } : result;
 }
+
+export function projectRunToolPreparing(
+  raw: unknown,
+  truncateText: (value: unknown, maxChars: number) => string,
+): { active: true; toolName?: string; targetPath?: string } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  if (rec.active !== true) return undefined;
+  const toolName = typeof rec.toolName === 'string' ? truncateText(rec.toolName.trim(), 120) : '';
+  const targetPath = typeof rec.targetPath === 'string' ? truncateText(rec.targetPath.trim(), 160) : '';
+  return {
+    active: true,
+    ...(toolName ? { toolName } : {}),
+    ...(targetPath ? { targetPath } : {}),
+  };
+}
+
+export function normalizeRunDetailToolPreparing(
+  projected: Record<string, unknown>,
+  truncateText: (value: unknown, maxChars: number) => string,
+): void {
+  if (projected.status === 'running') {
+    const toolPreparing = projectRunToolPreparing(projected.toolPreparing, truncateText);
+    if (toolPreparing) projected.toolPreparing = toolPreparing;
+    else delete projected.toolPreparing;
+  } else {
+    delete projected.toolPreparing;
+  }
+}
+
+export function projectRunStepNotes(
+  rawNotes: readonly unknown[],
+  maxItems: number,
+  maxTextChars: number,
+  truncateText: (value: unknown, maxChars: number) => string,
+): { notes: unknown[]; truncated: boolean } {
+  let truncated = rawNotes.length > maxItems;
+  const notes = rawNotes.slice(-maxItems).map((note) => {
+    if (!note || typeof note !== 'object' || Array.isArray(note)) return note;
+    const n = note as Record<string, unknown>;
+    let text: string | undefined;
+    if (typeof n.text === 'string') {
+      text = truncateText(n.text, maxTextChars);
+      if (text.length < n.text.length) truncated = true;
+    }
+    return {
+      ...(n.id !== undefined ? { id: n.id } : {}),
+      ...(text !== undefined ? { text } : {}),
+      ...(n.createdAt !== undefined ? { createdAt: n.createdAt } : {}),
+      ...(n.afterStepCount !== undefined ? { afterStepCount: n.afterStepCount } : {}),
+    };
+  });
+  return { notes, truncated };
+}

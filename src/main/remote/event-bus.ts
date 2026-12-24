@@ -419,25 +419,27 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           ? 'run.reasoning'
           : rawType === 'step_note'
             ? 'run.stepNote'
-            : rawType === 'step' || rawType === 'tool_start' || rawType === 'tool_end'
-              ? 'run.step'
-              : rawType === 'dag_steps'
-                ? 'run.dagSteps'
-                : rawType === 'ui_block'
-                  ? 'run.uiBlock'
-                  : rawType === 'steer_injected'
-                    ? 'run.steer'
-                    : rawType === 'settled'
-                      ? 'run.settled'
-                      : rawType === 'preparing' ||
-                          rawType === 'started' ||
-                          rawType === 'waiting' ||
-                          rawType === 'resumed' ||
-                          rawType === 'cancelling'
-                        ? 'run.status'
-                        : rawType === 'attempt_phase' && typeof payload.runStatus === 'string'
+            : rawType === 'tool_preparing'
+              ? 'run.toolPreparing'
+              : rawType === 'step' || rawType === 'tool_start' || rawType === 'tool_end'
+                ? 'run.step'
+                : rawType === 'dag_steps'
+                  ? 'run.dagSteps'
+                  : rawType === 'ui_block'
+                    ? 'run.uiBlock'
+                    : rawType === 'steer_injected'
+                      ? 'run.steer'
+                      : rawType === 'settled'
+                        ? 'run.settled'
+                        : rawType === 'preparing' ||
+                            rawType === 'started' ||
+                            rawType === 'waiting' ||
+                            rawType === 'resumed' ||
+                            rawType === 'cancelling'
                           ? 'run.status'
-                          : null;
+                          : rawType === 'attempt_phase' && typeof payload.runStatus === 'string'
+                            ? 'run.status'
+                            : null;
     if (!mappedType) return;
 
     const sanitizedPayload = projectRemoteResult('runs.events', payload) as Record<string, unknown>;

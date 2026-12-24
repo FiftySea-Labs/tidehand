@@ -1,6 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
 import {
   HostError,
   type Data,
@@ -33,14 +31,18 @@ import { aggregateRunUsageReceipts, markRunUsageReceiptsSettled, recordRunUsageR
 import { createAttention } from './attention';
 import { createLiveRunUsageTracker } from './live-run-usage';
 import { PlanContinuationTracker } from './plan-continuation';
-import {
-  createActiveRunSlot,
-  createRunSlotCoordinator,
-  type ActiveRunSlot,
-  type Lease,
-  type RunPriority,
-} from './run-parking';
+import { createActiveRunSlot, createRunSlotCoordinator, type ActiveRunSlot, type RunPriority } from './run-parking';
 import { createRunSteerAndQueueHandlers } from './run-steer-handlers';
+import {
+  buildToolPreparingPayload,
+  canonicalLeasePath as canonical,
+  createActiveToolPreparingStore,
+  leasesOverlap as overlaps,
+  projectPublicRun,
+  runTargetKey as targetKey,
+  shouldClearToolPreparingOnUpdate,
+  stableStringify as stable,
+} from './run-helpers';
 import { buildInDoubtSettlementPatch, recoverRunsOnBoot, STALE_RESTORE_QUEUE_MS } from './run-recovery';
 import * as stepNotes from './step-notes';
 
@@ -60,37 +62,6 @@ type Attempt = Item & {
   stopped: boolean;
   rejected: boolean;
 };
-
-const stable = (value: unknown): string => {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
-  return `{${Object.entries(value)
-    .filter(([, entry]) => entry !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, entry]) => `${JSON.stringify(key)}:${stable(entry)}`)
-    .join(',')}}`;
-};
-
-function targetKey(request: RunRequest) {
-  if (request.trigger === 'flow_builder') return `flow_builder:${request.executor.id}`;
-  return request.executor.kind === 'flow'
-    ? `flow:${request.executor.id}`
-    : `bot:${request.executor.id}:${request.target.sessionId ?? request.target.reviewId ?? 'default'}`;
-}
-
-function canonical(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return resolve(path);
-  }
-}
-function overlaps(left: Lease, right: Lease) {
-  if (!left.write && !right.write) return false;
-  const a = left.path.normalize('NFC').toLowerCase();
-  const b = right.path.normalize('NFC').toLowerCase();
-  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep) || b.startsWith(a.endsWith(sep) ? a : a + sep);
-}
 
 export type RuntimeRuns = Runs & {
   steer?(
@@ -117,6 +88,7 @@ export function createRuntime(
       lastPersistedAt: number;
     }
   >();
+  const activeToolPreparing = createActiveToolPreparingStore();
   const STREAM_DELTA_FLUSH_MS = 32;
   const STREAM_DB_CHECKPOINT_MS = 500;
   let domains: Domains;
@@ -199,6 +171,7 @@ export function createRuntime(
     patch: Partial<Run>,
     payload: Data = {},
   ): Run {
+    activeToolPreparing.delete(id);
     const previous = get(id);
     if (!previous) throw new HostError('NOT_FOUND');
     if (terminal(previous.status)) return previous;
@@ -244,6 +217,7 @@ export function createRuntime(
   }
 
   function update(id: string, type: string, patch: Partial<Run>, payload: Data = {}): Run {
+    if (shouldClearToolPreparingOnUpdate(type, patch)) activeToolPreparing.delete(id);
     flushLiveRunToStore(id);
     const previous = get(id);
     if (!previous) throw new HostError('NOT_FOUND');
@@ -275,6 +249,7 @@ export function createRuntime(
   }
 
   function finish(id: string, prepared: PreparedRun | undefined, status: RunStatus, patch: Partial<Run> = {}) {
+    activeToolPreparing.delete(id);
     // Pre-flush buffered streaming deltas before the settlement transaction so rollbacks never regress `lastSeq`.
     try {
       flushLiveRunToStore(id);
@@ -477,6 +452,7 @@ export function createRuntime(
           },
           () => execute(run, item),
         ).finally(() => {
+          activeToolPreparing.delete(run.id);
           active.delete(run.id);
           publish();
         });
@@ -764,13 +740,17 @@ export function createRuntime(
         },
         delta(text) {
           if (signal.aborted) return;
-          if (text && firstTokenAt === undefined) firstTokenAt = now();
+          if (text) {
+            activeToolPreparing.delete(run.id);
+            firstTokenAt ??= now();
+          }
           buffer = (buffer + text).slice(0, 256_000);
           timer ??= setTimeout(flush, STREAM_DELTA_FLUSH_MS);
         },
         reasoningDelta(text) {
           if (signal.aborted || !text) return;
-          if (firstTokenAt === undefined) firstTokenAt = now();
+          activeToolPreparing.delete(run.id);
+          firstTokenAt ??= now();
           reasoningBuffer = (reasoningBuffer + text).slice(0, 128_000);
           timer ??= setTimeout(flush, STREAM_DELTA_FLUSH_MS);
         },
@@ -814,9 +794,29 @@ export function createRuntime(
           );
           publish();
         },
+        reportToolPreparing(progress) {
+          const current = get(run.id);
+          if (!current || terminal(current.status) || current.status === 'cancelling')
+            return activeToolPreparing.delete(run.id);
+          activeToolPreparing.set(run.id, progress);
+          const ev = {
+            runId: run.id,
+            seq: current.lastSeq,
+            type: 'tool_preparing',
+            payload: buildToolPreparingPayload(progress),
+          };
+          notifyListeners(
+            eventListeners,
+            'Run tool_preparing event listener failed',
+            { runId: run.id, eventType: 'tool_preparing' },
+            ev,
+            current,
+          );
+        },
         archiveInterimText,
         resetStreamText: () => clearStreamText(false),
         recordStep(step) {
+          activeToolPreparing.delete(run.id);
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
           const existing = current.steps ?? [];
@@ -889,6 +889,7 @@ export function createRuntime(
           : undefined,
         trackWorkBranch: (fn) => coordinator.trackWorkBranch(run.id, item, fn, publish),
         callTool(attemptId, callId, name, input, options) {
+          activeToolPreparing.delete(run.id);
           if (signal.aborted || options?.signal?.aborted || paused || ending)
             throw new HostError('EXECUTION_CANCELLED');
           clearStreamText(true, undefined, { toolName: name, input });
@@ -1122,6 +1123,7 @@ export function createRuntime(
   const runs: RuntimeRuns = {
     get,
     liveSessionUsage: (botId: string, sessionId: string) => liveUsage.findForBotSession(botId, sessionId),
+    getActiveToolPreparing: activeToolPreparing.get,
     events: (id, afterSeq, limit = 200) => {
       flushLiveRunToStore(id);
       return store.events(id, afterSeq, Math.min(limit, 500));
@@ -1191,6 +1193,7 @@ export function createRuntime(
       }
     },
     cancel(runId) {
+      activeToolPreparing.delete(runId);
       const run = get(runId);
       if (!run) throw new HostError('NOT_FOUND');
       if (terminal(run.status)) return run;
@@ -1285,10 +1288,7 @@ export function createRuntime(
     return raw;
   }
 
-  const publicRun = (run: Run) =>
-    run.request.trigger === 'follow_up' && (!terminal(run.status) || run.result?.followUpPublished === false)
-      ? { ...run, text: '' }
-      : run;
+  const publicRun = (run: Run) => projectPublicRun(run, terminal, activeToolPreparing);
 
   const handlers: Handlers = {
     ...attention.handlers,
@@ -1413,6 +1413,7 @@ export function createRuntime(
     runs,
     handlers,
     permitsReadOnlyCatchUp,
+    getActiveToolPreparing: activeToolPreparing.get,
     getAttention: attention.get,
     onAttention: attention.subscribe,
     onSettled: (listener: (run: Run) => void) => subscribe(settledListeners, listener),
@@ -1494,6 +1495,7 @@ export function createRuntime(
             });
           }
         }
+        activeToolPreparing.clear();
         liveRuns.clear();
         liveUsage.clear();
       }

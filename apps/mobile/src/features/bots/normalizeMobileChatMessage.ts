@@ -29,13 +29,45 @@ export function normalizeMobileCompactionMeta(raw: unknown): MobileCompactionMet
   };
 }
 
+interface NormalizedMessageMemoEntry {
+  readonly keys: readonly string[];
+  readonly values: readonly unknown[];
+  readonly result: MobileChatMessage;
+}
+
+const normalizedMobileMessageBySource = new WeakMap<MobileChatMessage, NormalizedMessageMemoEntry>();
+
+function matchesShallowSnapshot(
+  raw: Record<string, unknown>,
+  keys: readonly string[],
+  values: readonly unknown[],
+): boolean {
+  const currentKeys = Object.keys(raw);
+  if (currentKeys.length !== keys.length) return false;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (currentKeys[i] !== key) return false;
+    if (!Object.is(raw[key], values[i])) return false;
+  }
+  return true;
+}
+
 /**
  * Normalizes an incoming host conversation message so compaction, memory-read,
  * location, and card-action metadata are preserved cleanly without leaking malformed fields.
+ *
+ * Uses per-source `WeakMap` memoization keyed on the original message object and validated
+ * against a full shallow snapshot of all own enumerable properties so repeated calls on
+ * unchanged objects skip redundant work while any in-place mutation (`text`, `status`,
+ * `attachments`, metadata, etc.) immediately invalidates the cache.
  */
 export function normalizeMobileChatMessage(raw: MobileChatMessage): MobileChatMessage {
   if (!raw || typeof raw !== 'object') return raw;
   const rawRecord = raw as unknown as Record<string, unknown>;
+  const cached = normalizedMobileMessageBySource.get(raw);
+  if (cached && matchesShallowSnapshot(rawRecord, cached.keys, cached.values)) {
+    return cached.result;
+  }
   const compaction = normalizeMobileCompactionMeta(rawRecord.compaction);
   const memoryReads = normalizeMemoryReadReceipts(rawRecord.memoryReads);
   const location =
@@ -48,17 +80,29 @@ export function normalizeMobileChatMessage(raw: MobileChatMessage): MobileChatMe
   const memoryReadsChanged = memoryReads !== undefined || raw.memoryReads !== undefined;
   const locationChanged = location !== raw.location;
   const cardActionChanged = cardAction !== raw.cardAction;
-  if (!compactionChanged && !memoryReadsChanged && !locationChanged && !cardActionChanged) return raw;
-  const next: MobileChatMessage = { ...raw };
-  if (compaction !== undefined) next.compaction = compaction;
-  else delete next.compaction;
-  if (memoryReadsChanged) {
-    if (memoryReads !== undefined) next.memoryReads = memoryReads;
-    else delete next.memoryReads;
+  let result: MobileChatMessage;
+  if (!compactionChanged && !memoryReadsChanged && !locationChanged && !cardActionChanged) {
+    result = raw;
+  } else {
+    const next: MobileChatMessage = { ...raw };
+    if (compaction !== undefined) next.compaction = compaction;
+    else delete next.compaction;
+    if (memoryReadsChanged) {
+      if (memoryReads !== undefined) next.memoryReads = memoryReads;
+      else delete next.memoryReads;
+    }
+    if (location !== undefined) next.location = location;
+    else delete next.location;
+    if (cardAction !== undefined) next.cardAction = cardAction;
+    else delete next.cardAction;
+    result = next;
   }
-  if (location !== undefined) next.location = location;
-  else delete next.location;
-  if (cardAction !== undefined) next.cardAction = cardAction;
-  else delete next.cardAction;
-  return next;
+  const snapshotKeys = Object.keys(rawRecord);
+  const snapshotValues = snapshotKeys.map((key) => rawRecord[key]);
+  normalizedMobileMessageBySource.set(raw, {
+    keys: snapshotKeys,
+    values: snapshotValues,
+    result,
+  });
+  return result;
 }

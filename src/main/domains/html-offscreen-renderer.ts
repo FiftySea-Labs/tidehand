@@ -13,7 +13,6 @@
  *   blocked.
  */
 
-import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -21,6 +20,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { computeShareExportMetrics } from '@tidehand/composer-kit';
 import { HostError } from '../../shared/host';
+import { EphemeralSessionPool, type EphemeralSessionLike } from '../browser/ephemeral-session-pool';
 import { redactOutboundText } from '../diagnostics/redact';
 import { redactSecretTokens } from './bots/types';
 import {
@@ -586,6 +586,17 @@ interface OffscreenSessionHandle {
   cleanup: () => void;
 }
 
+const offscreenSessionPools = new WeakMap<object, EphemeralSessionPool<Electron.Session>>();
+
+function getOffscreenSessionPool(electronSession: ElectronModule['session']): EphemeralSessionPool<Electron.Session> {
+  let pool = offscreenSessionPools.get(electronSession);
+  if (!pool) {
+    pool = new EphemeralSessionPool<Electron.Session>({ prefix: 'temp:th-offscreen', maxIdle: 2 });
+    offscreenSessionPools.set(electronSession, pool);
+  }
+  return pool;
+}
+
 function createOffscreenWindowHandle(
   electron: ElectronModule,
   htmlContent: string,
@@ -603,8 +614,12 @@ function createOffscreenWindowHandle(
   writeFileSync(entryPath, injectOfflineCspMeta(htmlContent, csp), 'utf8');
   const entryFileUrl = pathToFileURL(entryPath).href;
 
-  const partition = `temp:th-offscreen-${randomUUID()}`;
-  const ses = electron.session.fromPartition(partition);
+  const sessionPool = getOffscreenSessionPool(electron.session);
+  const leased = sessionPool.acquire({
+    fromPartition: (name, opts) => electron.session.fromPartition(name, opts) as unknown as EphemeralSessionLike,
+  });
+  const partition = leased.partition;
+  const ses = leased.session;
 
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
@@ -714,10 +729,16 @@ function createOffscreenWindowHandle(
       } catch {
         // Best-effort session listener cleanup.
       }
+      let wc: Electron.WebContents | undefined;
+      try {
+        if (!win.isDestroyed()) wc = win.webContents;
+      } catch {
+        // Ignore webContents access failures on already-destroyed windows.
+      }
       if (handle.debuggerAttached) {
         try {
-          if (!win.isDestroyed() && win.webContents.debugger.isAttached()) {
-            win.webContents.debugger.detach();
+          if (wc && !win.isDestroyed() && wc.debugger.isAttached()) {
+            wc.debugger.detach();
           }
         } catch {
           // Best-effort debugger detach.
@@ -728,6 +749,19 @@ function createOffscreenWindowHandle(
         if (!win.isDestroyed()) win.destroy();
       } catch {
         // Best-effort offscreen BrowserWindow disposal.
+      }
+      try {
+        void sessionPool
+          .release(ses, {
+            closingPages: wc ? [wc] : [],
+            getAllWebContents:
+              typeof electron.webContents?.getAllWebContents === 'function'
+                ? () => electron.webContents.getAllWebContents()
+                : undefined,
+          })
+          .catch(() => {});
+      } catch {
+        // Best-effort session pool release.
       }
       try {
         rmSync(tempDir, { recursive: true, force: true });

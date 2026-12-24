@@ -29,6 +29,8 @@ import {
   extractRunTriggerMetadata,
   mergeHydratedActiveRunStream,
   mergeMobileStepNotes,
+  parseMobileStepNotes,
+  resolveMobileSnapshotToolPreparing,
 } from './run-event-reducer';
 
 export interface MobileBotSummary {
@@ -305,6 +307,7 @@ export interface MobileActiveRunStream {
     subagent?: MobileStepSubagentMeta;
   }>;
   stepNotes?: MobileRunStepNote[];
+  toolPreparing?: { active: boolean; toolName?: string; targetPath?: string };
   stepResults?: Record<string, FlowStepExecutionState>;
   uiBlocks?: Array<Record<string, unknown>>;
   steeredInputs?: OverlayRunSteeredInput[];
@@ -399,22 +402,7 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
           summary: typeof s.summary === 'string' ? s.summary : undefined,
         }))
     : undefined;
-  const stepNotes: MobileRunStepNote[] = [];
-  if (Array.isArray(obj.stepNotes)) {
-    for (let i = 0; i < obj.stepNotes.length; i += 1) {
-      const n = obj.stepNotes[i];
-      if (!n || typeof n !== 'object' || Array.isArray(n)) continue;
-      const row = n as Record<string, unknown>;
-      const noteText = typeof row.text === 'string' ? row.text.trim() : '';
-      if (!noteText) continue;
-      stepNotes.push({
-        id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${i}`,
-        text: noteText,
-        createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
-        afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : 0,
-      });
-    }
-  }
+  const stepNotes = parseMobileStepNotes(obj.stepNotes) ?? [];
   const reqOrigin =
     req?.origin && typeof req.origin === 'object' && !Array.isArray(req.origin)
       ? (req.origin as Record<string, unknown>)
@@ -681,6 +669,7 @@ export function createBotChatController(
       ...stream,
       steps: [...stream.steps],
       ...(stream.stepNotes ? { stepNotes: [...stream.stepNotes] } : {}),
+      ...(stream.toolPreparing ? { toolPreparing: { ...stream.toolPreparing } } : {}),
       ...(stream.uiBlocks ? { uiBlocks: [...stream.uiBlocks] } : {}),
       ...(stream.steeredInputs ? { steeredInputs: [...stream.steeredInputs] } : {}),
     };
@@ -730,24 +719,7 @@ export function createBotChatController(
     if (isNewerSnapshot) {
       next.lastSeq = incomingLastSeq;
     }
-    let normalizedNotes: MobileRunStepNote[] | undefined;
-    if (Array.isArray(raw.stepNotes)) {
-      const parsed: MobileRunStepNote[] = [];
-      for (let i = 0; i < raw.stepNotes.length; i += 1) {
-        const item = raw.stepNotes[i];
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-        const row = item as Record<string, unknown>;
-        const text = typeof row.text === 'string' ? row.text.trim() : '';
-        if (!text) continue;
-        parsed.push({
-          id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${i}`,
-          text,
-          createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
-          afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : 0,
-        });
-      }
-      if (parsed.length > 0) normalizedNotes = parsed;
-    }
+    const normalizedNotes = parseMobileStepNotes(raw.stepNotes);
     const notesAdvanced = didStepNotesAdvance(next.stepNotes, normalizedNotes);
     if (normalizedNotes && (notesAdvanced || normalizedNotes.length >= (next.stepNotes?.length ?? 0))) {
       next.stepNotes = mergeMobileStepNotes(next.stepNotes, normalizedNotes);
@@ -803,6 +775,15 @@ export function createBotChatController(
     } else if (isTerminalStatus(next.status) && next.endedAt === undefined) {
       next.endedAt = Date.now();
     }
+    next.toolPreparing = resolveMobileSnapshotToolPreparing({
+      status: next.status,
+      endedAt: next.endedAt,
+      rawToolPreparing: raw.toolPreparing,
+      existingToolPreparing: next.toolPreparing,
+      currentLastSeq: current.lastSeq,
+      incomingLastSeq,
+      isNewerSnapshot,
+    });
     if (!next.trigger && meta.trigger) next.trigger = meta.trigger;
     if (next.startedAt === undefined && meta.startedAt !== undefined) next.startedAt = meta.startedAt;
     return next;
@@ -880,7 +861,12 @@ export function createBotChatController(
     if (ev.type === 'run.usage') return;
     const runId = ev.topic.slice(4);
     const existing = activeRuns.get(runId);
-    if (existing && ev.seq > 0 && ev.seq <= existing.lastSeq) return;
+    const isEphemeralPreparing = ev.type === 'run.toolPreparing' || ev.type === 'tool_preparing';
+    if (isEphemeralPreparing) {
+      if (existing && ev.seq > 0 && ev.seq < existing.lastSeq) return;
+    } else if (existing && ev.seq > 0 && ev.seq <= existing.lastSeq) {
+      return;
+    }
 
     const current: MobileActiveRunStream = existing
       ? cloneStream(existing)

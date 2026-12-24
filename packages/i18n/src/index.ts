@@ -56,6 +56,7 @@ export {
   formatSemanticStepError,
   formatSemanticStepLabel,
   formatSemanticToolName,
+  formatToolPreparingLabel,
   type SystemNoticePayload,
 } from './execution-format';
 export { summarizeShellCommandIntent } from './shell-intent';

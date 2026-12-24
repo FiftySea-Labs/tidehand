@@ -276,6 +276,9 @@ function resolveWrappedUnknownCutoffCode(details: HostErrorDetails | undefined):
     if (value === 'MODEL_TURN_STALL_TIMEOUT' || value.startsWith('MODEL_TURN_STALL_TIMEOUT ')) {
       return 'MODEL_TURN_STALL_TIMEOUT';
     }
+    if (value === 'MODEL_REPETITION_LOOP_DETECTED' || value.startsWith('MODEL_REPETITION_LOOP_DETECTED ')) {
+      return 'MODEL_REPETITION_LOOP_DETECTED';
+    }
   }
   if (details.toolLoop && typeof details.toolLoop === 'object') {
     return 'MODEL_TOOL_LOOP_DETECTED';
@@ -497,6 +500,13 @@ export function formatHostError(
         technicalCode: code,
       };
     }
+    if (underlying === 'MODEL_REPETITION_LOOP_DETECTED') {
+      return {
+        code,
+        message: adaptExecutionUnknownMessage(t('errors.host.EXECUTION_UNKNOWN_REPETITION_LOOP'), t, actionMode),
+        technicalCode: code,
+      };
+    }
     if (actionMode === 'schedule') {
       return {
         code,
@@ -504,6 +514,14 @@ export function formatHostError(
         technicalCode: code,
       };
     }
+  }
+
+  if (code === 'MODEL_CONTEXT_OVERFLOW' && details?.reason === 'CLAUDE_COMPACTION_THRASHING') {
+    return {
+      code,
+      message: t('errors.host.MODEL_CONTEXT_OVERFLOW_COMPACTION_THRASHING'),
+      technicalCode: code,
+    };
   }
 
   if (code === 'MODEL_TOOL_LOOP_DETECTED' && details?.toolLoop && typeof details.toolLoop === 'object') {

@@ -685,6 +685,11 @@ export function createPlaywrightBrowserDriver(options: {
       sess.closed = true;
       sessions.delete(profileKey);
       if (sess.idleTimer) clearTimeout(sess.idleTimer);
+      for (const tabId of sess.pagesById.keys()) {
+        taint.clear(tabId);
+        scriptedGuard.clear(tabId);
+        navGenerationByTab.delete(tabId);
+      }
     }
     const previousClose = closing.get(profileKey);
     const closeTask = (async () => {
@@ -712,6 +717,11 @@ export function createPlaywrightBrowserDriver(options: {
     } finally {
       if (closing.get(profileKey) === closeTask) {
         closing.delete(profileKey);
+      }
+      if (profileKey.startsWith('ephemeral:') && !sessions.has(profileKey) && !opening.has(profileKey)) {
+        sessionEpochByProfile.delete(profileKey);
+        options.lanes.clearProfile(profileKey);
+        await options.electronController?.destroyProfile(profileKey).catch(() => {});
       }
     }
   }

@@ -22,6 +22,8 @@ Use this Skill whenever the user asks to install, inspect, create, update, bind,
 3. **Author or update a managed Skill inline**
    - Call `create_skill({ slug, name, content, files?, bindTo? })` to create a new managed Skill with optional pure-text companion reference files (`.md`, `.txt`, `.json`, `.yaml`, etc.).
    - Call `update_skill({ skillId, content, name?, expectedRevision? })` to update an existing managed Skill. Built-in `system:*` Skills are read-only and cannot be edited or deleted.
+   - Keep `SKILL.md` descriptions concise (<= 160 Unicode code points; startup catalogs enforce aggregate description budgets) and never include secrets, Vault values, or copied redaction placeholders (`[REDACTED]` / `•••`) in Skill names, summaries, or bodies — TideHand rejects drafts that trigger secret redaction or introduce new filter markers.
+   - After conversation compaction, call `read_skill({ skillId })` to load the latest revision rather than relying on stale pre-compaction cached Skill text.
 
 4. **Search and install Skills from GitHub or remote registries**
    - For online Skill registries (`skills.sh`, `clawhub`, `curated`), call `search_skill_registry({ query, source?, limit? })` first to discover matching candidates.

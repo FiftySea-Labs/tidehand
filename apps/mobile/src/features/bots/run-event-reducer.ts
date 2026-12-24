@@ -16,10 +16,12 @@ import {
   parseOverlaySteerInput,
   parseOverlayStep,
   parseOverlayStepNote,
+  parseOverlayToolPreparing,
   upsertOverlayStep,
   upsertOverlayUiBlocks,
   type FlowStepExecutionState,
   type MessageTriggerMeta,
+  type OverlayToolPreparing,
 } from '@tidehand/remote-protocol';
 import type { MobileActiveRunStream, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
 
@@ -45,6 +47,25 @@ export function mergeMobileStepNotes(
   return mergeOverlayStepNotes(existingNotes, snapshotNotes, MAX_OVERLAY_STEP_NOTES);
 }
 
+export function parseMobileStepNotes(raw: unknown): MobileRunStepNote[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const parsed: MobileRunStepNote[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const text = typeof row.text === 'string' ? row.text.trim() : '';
+    if (!text) continue;
+    parsed.push({
+      id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${i}`,
+      text,
+      createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
+      afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : 0,
+    });
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
 /**
  * Extracts normalized automated-trigger provenance and start timestamp from
  * a host Run DTO (`conversations.openBot` activeRuns or `runs.get` snapshots).
@@ -66,6 +87,38 @@ export function extractRunTriggerMetadata(raw: Record<string, unknown>): {
   };
 }
 
+export function parseMobileToolPreparing(raw: unknown): OverlayToolPreparing | undefined {
+  return parseOverlayToolPreparing(raw);
+}
+
+export function resolveMobileSnapshotToolPreparing(params: {
+  status: string;
+  endedAt?: number;
+  rawToolPreparing: unknown;
+  existingToolPreparing?: MobileActiveRunStream['toolPreparing'];
+  currentLastSeq: number;
+  incomingLastSeq?: number;
+  isNewerSnapshot: boolean;
+}): MobileActiveRunStream['toolPreparing'] {
+  const isRunning = !isTerminalRunStatus(params.status) && params.endedAt === undefined && params.status === 'running';
+  if (!isRunning) return undefined;
+  const parsed = parseMobileToolPreparing(params.rawToolPreparing);
+  if (parsed) {
+    return params.incomingLastSeq === undefined || params.incomingLastSeq >= params.currentLastSeq
+      ? parsed
+      : params.existingToolPreparing;
+  }
+  if (
+    params.isNewerSnapshot ||
+    (params.incomingLastSeq !== undefined &&
+      params.incomingLastSeq === params.currentLastSeq &&
+      params.incomingLastSeq > 0)
+  ) {
+    return undefined;
+  }
+  return params.existingToolPreparing;
+}
+
 /**
  * Merges a host-hydrated active run snapshot into an existing local stream
  * without rewinding `lastSeq`, while still enriching missing trigger/timing metadata.
@@ -75,7 +128,13 @@ export function mergeHydratedActiveRunStream(
   snapshot: MobileActiveRunStream,
   clone: (s: MobileActiveRunStream) => MobileActiveRunStream,
 ): { merged: MobileActiveRunStream; changed: boolean } {
-  if (!existing) return { merged: clone(snapshot), changed: true };
+  if (!existing) {
+    const next = clone(snapshot);
+    const snapshotRunning =
+      !isTerminalRunStatus(next.status) && next.endedAt === undefined && next.status === 'running';
+    next.toolPreparing = snapshotRunning ? parseMobileToolPreparing(next.toolPreparing) : undefined;
+    return { merged: next, changed: true };
+  }
   if (existing.endedAt !== undefined || existing.lastSeq > snapshot.lastSeq) {
     const needsTrigger = !existing.trigger && Boolean(snapshot.trigger);
     const needsStartedAt = existing.startedAt === undefined && snapshot.startedAt !== undefined;
@@ -96,12 +155,22 @@ export function mergeHydratedActiveRunStream(
       ? mergeMobileStepNotes(existing.stepNotes, snapshot.stepNotes)
       : existing.stepNotes;
   const snapshotNewer = snapshot.lastSeq > existing.lastSeq;
+  const nextToolPreparing = resolveMobileSnapshotToolPreparing({
+    status: snapshot.status,
+    endedAt: snapshot.endedAt,
+    rawToolPreparing: snapshot.toolPreparing,
+    existingToolPreparing: existing.toolPreparing,
+    currentLastSeq: existing.lastSeq,
+    incomingLastSeq: snapshot.lastSeq,
+    isNewerSnapshot: snapshotNewer,
+  });
   const textProtectedByReplacement =
     existing.textReplacedSeq !== undefined && snapshot.lastSeq <= existing.textReplacedSeq;
   return {
     merged: {
       ...clone(existing),
       status: snapshot.status,
+      toolPreparing: nextToolPreparing,
       // Prefer newer snapshots even when shorter (e.g. retroactive secret redaction replacing a long token with [REDACTED]),
       // while never letting an equal-seq unredacted snapshot overwrite replaced/redacted text.
       text:
@@ -153,6 +222,13 @@ export function applyRunEventToStream(
     return;
   }
 
+  if (type === 'run.toolPreparing') {
+    if (isTerminalRunStatus(current.status)) return;
+    if (seq > 0 && seq < current.lastSeq) return;
+    current.toolPreparing = parseMobileToolPreparing(payload);
+    return;
+  }
+
   if (type === 'run.delta' || type === 'run.reasoning') {
     const isText = type === 'run.delta';
     const chunk = isText
@@ -178,6 +254,7 @@ export function applyRunEventToStream(
       current.catchUpTargetSeq = Math.max(current.catchUpTargetSeq ?? 0, result.targetSeq);
       return;
     }
+    current.toolPreparing = undefined;
     current.lastSeq = Math.max(current.lastSeq, seq);
     if (result.hasContent) {
       if (isText) {
@@ -198,6 +275,7 @@ export function applyRunEventToStream(
       current.stepNotes = mergeOverlayStepNotes(current.stepNotes, [note], MAX_OVERLAY_STEP_NOTES);
     }
   } else if (type === 'run.step') {
+    current.toolPreparing = undefined;
     current.lastSeq = Math.max(current.lastSeq, seq);
     const parsed = parseOverlayStep(payload, seq, { defaultStatus: 'confirmed', nowMs: options?.nowMs });
     if (parsed) {
@@ -242,6 +320,7 @@ export function applyRunEventToStream(
       current.steeredInputs = mergeOverlaySteeredInputs(current.steeredInputs, [entry]);
     }
   } else if (type === 'run.settled') {
+    current.toolPreparing = undefined;
     const incomingSeq = seq > 0 ? seq : undefined;
     const settledText = applySettledOverlayText({
       currentText: current.text,
@@ -274,6 +353,9 @@ export function applyRunEventToStream(
     const candidate = payload.runStatus ?? payload.status;
     if (isValidRunStatus(candidate) && !isTerminalRunStatus(current.status)) {
       current.status = candidate;
+      if (candidate !== 'running') {
+        current.toolPreparing = undefined;
+      }
     }
   } else {
     current.lastSeq = Math.max(current.lastSeq, seq);

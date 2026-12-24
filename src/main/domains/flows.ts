@@ -31,6 +31,7 @@ import {
   resolveEffectiveRunPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
+import { attachActiveToolPreparingRuns } from '../runtime/run-helpers';
 import { queryFlowHistory } from '../storage/indexed-queries';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { assembleFlowSystemContext } from '../context/assemblers';
@@ -736,7 +737,10 @@ export function createFlows(
       const limit = typeof input.limit === 'number' ? Math.max(1, Math.min(200, input.limit)) : 50;
       const beforeRun = typeof input.beforeRunId === 'string' ? runs.get(input.beforeRunId) : undefined;
       if (beforeRun && beforeRun.request.executor.id !== flowId) throw new HostError('RUN_NOT_FOUND');
-      return queryFlowHistory(store, flowId, beforeRun, limit);
+      return attachActiveToolPreparingRuns(
+        queryFlowHistory(store, flowId, beforeRun, limit),
+        runs.getActiveToolPreparing,
+      );
     },
     'flows.rerun': (input) => {
       const previous = runs.get(text(input.runId, 'runId', 200));

@@ -315,6 +315,7 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
       reasoning: run()?.reasoning,
       steps: run()?.steps,
       stepNotes: run()?.stepNotes,
+      toolPreparing: isStreaming() ? run()?.toolPreparing : undefined,
     });
 
   return (

@@ -20,9 +20,23 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { HostError } from '../../shared/host';
+import { EphemeralSessionPool, type EphemeralSessionLike } from '../browser/ephemeral-session-pool';
 import { loadElectronRuntime, runSerializedOffscreen } from './html-offscreen-renderer';
 import { MAX_PDF_DEEP_READ_BYTES } from './pdf-extract';
 import { projectPdfRenderCachePath } from './projects/pdf-sidecar';
+
+const pdfRenderSessionPools = new WeakMap<object, EphemeralSessionPool<Electron.Session>>();
+
+function getPdfRenderSessionPool(
+  electronSession: typeof import('electron').session,
+): EphemeralSessionPool<Electron.Session> {
+  let pool = pdfRenderSessionPools.get(electronSession);
+  if (!pool) {
+    pool = new EphemeralSessionPool<Electron.Session>({ prefix: 'temp:th-pdf-render', maxIdle: 2 });
+    pdfRenderSessionPools.set(electronSession, pool);
+  }
+  return pool;
+}
 
 export const MAX_PDF_RENDER_PAGES_PER_CALL = 4;
 export const DEFAULT_PDF_RENDER_DPI = 180;
@@ -50,6 +64,8 @@ export interface RenderPdfPagesOptions {
   signal?: AbortSignal;
   /** Testing seam: disable `pdftoppm` probe. */
   disablePdftoppm?: boolean;
+  /** Testing seam: override Electron runtime loader. */
+  loadElectronRuntime?: () => typeof import('electron') | null;
 }
 
 export interface RenderPdfPagesResult {
@@ -113,9 +129,15 @@ function resolveLocalPdfjsBundlePaths(): {
 async function renderPagesWithElectron(
   pdfBytes: Buffer,
   pagesToRender: readonly number[],
-  options: { dpi: number; maxEdgePx: number; timeoutMs: number; signal?: AbortSignal },
+  options: {
+    dpi: number;
+    maxEdgePx: number;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    loadElectronRuntime?: () => typeof import('electron') | null;
+  },
 ): Promise<Array<{ page: number; pngBuffer: Buffer; width: number; height: number }> | null> {
-  const electron = loadElectronRuntime();
+  const electron = (options.loadElectronRuntime ?? loadElectronRuntime)();
   if (!electron) return null;
   const pdfjsPaths = resolveLocalPdfjsBundlePaths();
   if (!pdfjsPaths) return null;
@@ -195,8 +217,12 @@ window.__pdfRendererReady = true;
     writeFileSync(entryPath, html, 'utf8');
     const entryFileUrl = pathToFileURL(entryPath).href;
 
-    const partition = `temp:th-pdf-render-${randomUUID()}`;
-    const ses = electron.session.fromPartition(partition);
+    const sessionPool = getPdfRenderSessionPool(electron.session);
+    const leased = sessionPool.acquire({
+      fromPartition: (name, opts) => electron.session.fromPartition(name, opts) as unknown as EphemeralSessionLike,
+    });
+    const partition = leased.partition;
+    const ses = leased.session;
     ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     ses.setPermissionCheckHandler(() => false);
     ses.webRequest.onBeforeRequest((details, callback) => {
@@ -265,6 +291,12 @@ window.__pdfRendererReady = true;
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+      let wc: Electron.WebContents | undefined;
+      try {
+        if (!win.isDestroyed()) wc = win.webContents;
+      } catch {
+        // Ignore webContents access failures on already-destroyed windows.
+      }
       try {
         ses.webRequest.onBeforeRequest(null);
       } catch {
@@ -272,6 +304,19 @@ window.__pdfRendererReady = true;
       }
       try {
         if (!win.isDestroyed()) win.destroy();
+      } catch {
+        // Ignore cleanup errors.
+      }
+      try {
+        void sessionPool
+          .release(ses, {
+            closingPages: wc ? [wc] : [],
+            getAllWebContents:
+              typeof electron.webContents?.getAllWebContents === 'function'
+                ? () => electron.webContents.getAllWebContents()
+                : undefined,
+          })
+          .catch(() => {});
       } catch {
         // Ignore cleanup errors.
       }
@@ -421,6 +466,7 @@ export async function renderPdfPagesToPng(
         maxEdgePx,
         timeoutMs,
         signal: options.signal,
+        loadElectronRuntime: options.loadElectronRuntime,
       });
     } catch (err) {
       if (err instanceof HostError && (err.code === 'EXECUTION_CANCELLED' || err.code === 'TOOL_TIMEOUT')) {

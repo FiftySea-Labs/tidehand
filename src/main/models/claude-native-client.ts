@@ -72,11 +72,19 @@ type NativeMcpHttpSpec = {
 };
 
 const PRE_TOOL_USE_CALLBACK_ID = 'tidehand-pre-tool-use';
+const POST_TOOL_USE_SKILL_CALLBACK_ID = 'tidehand-post-tool-use-skill';
 const SESSION_START_COMPACT_CALLBACK_ID = 'tidehand-session-start-compact';
 const MAX_GUARD_TOOL_OUTPUT_CHARS = 32_000;
-const MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS = 2_400;
+const MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS = 2_600;
 const CLAUDE_VALID_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 const CLAUDE_HAIKU_EFFORTS = ['low', 'medium', 'high'] as const;
+
+/**
+ * PostToolUse guard note for Claude Code's native `Skill` tool so stale
+ * pre-compaction cached copies (`"(Reload of ..."`) trigger a fresh read.
+ */
+export const CLAUDE_POST_COMPACT_SKILL_RELOAD_NOTE =
+  'TideHand runtime note (not a user message): If the Skill tool output starts with "(Reload of", it is a cached copy saved before context compaction and the skill file may have changed. Call the Skill tool (or TideHand read_skill) one more time now to read the current file and follow the fresh instructions. Do not mention this note.';
 
 /**
  * Normalizes and clamps reasoning effort tiers to what Claude Code CLI supports for
@@ -116,6 +124,7 @@ export function buildClaudePostCompactContext(params: {
   const lines: string[] = [
     'Post-compaction reminder: stay aligned with the active TideHand session rules.',
     '- Reply in the same language the user is using unless they ask otherwise.',
+    '- Active Skill files may have been updated since earlier turns; call read_skill (or re-invoke Skill if it returns "(Reload of ...") before relying on previously loaded Skill text.',
   ];
 
   if (executionProfile) {
@@ -260,6 +269,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         // Only send priority: 'now' during pure thinking with no pending interactive approval;
         // during tool execution or pending approval cards, omit priority so Claude queues cleanly.
         const waitingOnInteraction = pendingRequestKind.size > 0 || options.isWaitingOnInteraction?.() === true;
+        client.notify?.({ type: 'tool_preparing_end' });
         sendSteerPrompt(prompt, modelStep === 'thinking' && !waitingOnInteraction);
         return { ok: true };
       }
@@ -428,6 +438,27 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
             });
             return;
           }
+          const postToolName = str(hookInput.tool_name) ?? str(hookInput.toolName);
+          if (
+            callbackId === POST_TOOL_USE_SKILL_CALLBACK_ID ||
+            (hookEventName === 'PostToolUse' && postToolName === 'Skill')
+          ) {
+            sendLine({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: reqId,
+                response: {
+                  continue: true,
+                  hookSpecificOutput: {
+                    hookEventName: 'PostToolUse',
+                    additionalContext: CLAUDE_POST_COMPACT_SKILL_RELOAD_NOTE,
+                  },
+                },
+              },
+            });
+            return;
+          }
           const hookSource = str(hookInput.source);
           if (
             callbackId === SESSION_START_COMPACT_CALLBACK_ID ||
@@ -504,6 +535,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           const startMsg = record(event.message);
           currentMessageId = str(startMsg.id);
           currentMessageUsage = mergeAnthropicStreamUsage(undefined, startMsg.usage);
+          client.notify?.({ type: 'tool_preparing_end' });
           client.notify?.({ type: 'assistant_turn_start' });
           return;
         }
@@ -521,6 +553,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           return;
         }
         if (event.type === 'message_stop') {
+          client.notify?.({ type: 'tool_preparing_end' });
           if (stepHasToolUse) {
             // Tool execution follows; transition to 'tool_executing' so steers omit priority: 'now'.
             modelStep = 'tool_executing';
@@ -531,16 +564,22 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           }
           return;
         }
+        if (event.type === 'content_block_stop') {
+          client.notify?.({ type: 'tool_preparing_end' });
+          return;
+        }
         if (event.type === 'content_block_start') {
           const contentBlock = record(event.content_block);
           const blockType = str(contentBlock.type);
           const blockName = str(contentBlock.name);
           if (blockType === 'text') {
             modelStep = 'reply';
+            client.notify?.({ type: 'tool_preparing_end' });
             return;
           }
           if (blockType === 'thinking' || blockType === 'redacted_thinking') {
             modelStep = 'thinking';
+            client.notify?.({ type: 'tool_preparing_end' });
             return;
           }
           if (blockType === 'tool_use' || blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
@@ -552,11 +591,18 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
               lastToolStreamAt = now;
               client.notify?.({ type: 'activity', source: 'claude_tool_stream' });
             }
+            if (blockName) {
+              client.notify?.({ type: 'tool_preparing_start', toolName: blockName });
+            }
             client.notify?.({ type: 'tool_boundary', partial: true, ...(blockName ? { toolName: blockName } : {}) });
             return;
           }
         }
         const delta = record(event.delta);
+        if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+          client.notify?.({ type: 'tool_preparing_delta', delta: delta.partial_json });
+          return;
+        }
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
           if (modelStep === 'idle') modelStep = 'reply';
           let chunk = delta.text;
@@ -875,6 +921,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     const hooks: Data = {};
     if (params.nativeToolsEnabled === true) {
       hooks.PreToolUse = [{ hookCallbackIds: [PRE_TOOL_USE_CALLBACK_ID] }];
+      hooks.PostToolUse = [{ matcher: 'Skill', hookCallbackIds: [POST_TOOL_USE_SKILL_CALLBACK_ID] }];
     }
     if (activeCompactContext) {
       hooks.SessionStart = [{ matcher: 'compact', hookCallbackIds: [SESSION_START_COMPACT_CALLBACK_ID] }];

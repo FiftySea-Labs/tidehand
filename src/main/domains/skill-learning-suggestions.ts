@@ -32,6 +32,7 @@ import {
   isManagedSkillPath,
   markSkillLearningSuggestionsStaleForSkill,
   type StoredSkill,
+  validateSkillMetadataNoSecrets,
   validateSkillRevisionQuality,
 } from './skill-learning-tools';
 import {
@@ -380,13 +381,15 @@ export interface CreateSkillLearningSuggestionsDeps {
     afterVersion: number;
   }) => ControlActionRecord;
   synthesizeDraft?: SkillLearningSynthesizer;
+  /** Optional Vault/secret redactor (e.g. host `redactionRegistry.maskText`); any mutation rejects the draft. */
+  redactSecret?: (text: string) => string;
   now?: () => number;
   /** Maximum time `close()` waits for aborted background syntheses to drain (default 5s). */
   closeDrainTimeoutMs?: number;
 }
 
 export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLearningSuggestionsDeps) {
-  const { skills, dataRoot, recordControlAction, synthesizeDraft } = deps;
+  const { skills, dataRoot, recordControlAction, synthesizeDraft, redactSecret } = deps;
   const now = deps.now ?? Date.now;
   const closeDrainTimeoutMs = deps.closeDrainTimeoutMs ?? SKILL_LEARNING_CLOSE_DRAIN_TIMEOUT_MS;
   let closed = false;
@@ -529,7 +532,20 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       targetKey = `create:${slug}`;
     }
 
-    const quality = validateSkillRevisionQuality(previousContent, draft.draftContent, { strictLearning: true });
+    const metaSafety = validateSkillMetadataNoSecrets({
+      name: draft.action === 'create' ? draft.targetSkillName : undefined,
+      summary: draft.summary,
+      rationale: draft.rationale,
+      redactSecret,
+    });
+    if (!metaSafety.ok) {
+      return { enqueued: false, reason: metaSafety.code };
+    }
+
+    const quality = validateSkillRevisionQuality(previousContent, draft.draftContent, {
+      strictLearning: true,
+      redactSecret,
+    });
     if (!quality.ok) {
       return { enqueued: false, reason: quality.code };
     }
@@ -812,9 +828,18 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       const previousContent = existsSync(realTargetPath)
         ? readBoundedFile(realTargetPath, join(dataRoot, 'skills'), MAX_SKILL_MD_BYTES)
         : '';
+      const metaSafety = validateSkillMetadataNoSecrets({
+        summary: suggestion.summary,
+        rationale: suggestion.rationale,
+        redactSecret,
+      });
+      if (!metaSafety.ok) {
+        throw new HostError(metaSafety.code, { skillId: skill.id, reason: metaSafety.reason });
+      }
       const quality = validateSkillRevisionQuality(previousContent, suggestion.draftContent, {
         forceReplace: input.forceReplace === true,
         strictLearning: true,
+        redactSecret,
       });
       if (!quality.ok) {
         throw new HostError(quality.code, { skillId: skill.id, reason: quality.reason });
@@ -888,7 +913,16 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         reason: 'Managed skills directory is unavailable in this host configuration.',
       });
     }
-    const quality = validateSkillRevisionQuality('', suggestion.draftContent);
+    const metaSafety = validateSkillMetadataNoSecrets({
+      name: suggestion.targetSkillName,
+      summary: suggestion.summary,
+      rationale: suggestion.rationale,
+      redactSecret,
+    });
+    if (!metaSafety.ok) {
+      throw new HostError(metaSafety.code, { reason: metaSafety.reason });
+    }
+    const quality = validateSkillRevisionQuality('', suggestion.draftContent, { redactSecret });
     if (!quality.ok) {
       throw new HostError(quality.code, { reason: quality.reason });
     }

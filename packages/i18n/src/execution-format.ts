@@ -385,6 +385,57 @@ export function formatSemanticToolName(rawName: string | undefined, locale: Supp
   return titleCaseWords(trimmed);
 }
 
+const WRITE_PREPARING_TOOLS = new Set([
+  'write_file',
+  'write',
+  'create_file',
+  'write_workspace_file',
+  'project_write_file',
+  'notebookedit',
+]);
+const EDIT_PREPARING_TOOLS = new Set([
+  'edit_file',
+  'edit',
+  'multiedit',
+  'patch_file',
+  'apply_patch',
+  'replace_file_content',
+]);
+
+/**
+ * Formats an ephemeral `tool_preparing` live status line (e.g. "Writing report.md…"
+ * or "Preparing Run Shell…") while a slow streaming tool call is still generating arguments.
+ */
+export function formatToolPreparingLabel(
+  preparing: { toolName?: string; targetPath?: string } | null | undefined,
+  locale: SupportedLocale,
+): string {
+  if (!preparing) return '';
+  const zh = isZh(locale);
+  const rawName = preparing.toolName?.trim() ?? '';
+  const normalized = rawName.replace(/^mcp__tidehand__/u, '').toLowerCase();
+  const target = preparing.targetPath?.trim();
+
+  if (WRITE_PREPARING_TOOLS.has(normalized)) {
+    if (target) return zh ? `正在编写 ${target}…` : `Writing ${target}…`;
+    return zh ? '正在编写文件…' : 'Writing file…';
+  }
+  if (EDIT_PREPARING_TOOLS.has(normalized)) {
+    if (target) return zh ? `正在编辑 ${target}…` : `Editing ${target}…`;
+    return zh ? '正在编辑文件…' : 'Editing file…';
+  }
+  if (normalized.startsWith('docs_')) {
+    if (target) return zh ? `正在准备文档 ${target}…` : `Preparing document ${target}…`;
+    return zh ? '正在准备文档…' : 'Preparing document…';
+  }
+  const semantic = formatSemanticToolName(rawName.replace(/^mcp__tidehand__/u, ''), locale);
+  if (semantic) {
+    if (target) return zh ? `正在准备 ${semantic}：${target}…` : `Preparing ${semantic}: ${target}…`;
+    return zh ? `正在准备 ${semantic}…` : `Preparing ${semantic}…`;
+  }
+  return zh ? '正在准备操作…' : 'Preparing action…';
+}
+
 /**
  * Formats a RunStep for display using its semantic localized name while preserving any
  * meaningful target suffix (such as a schedule title, file name, or hostname).

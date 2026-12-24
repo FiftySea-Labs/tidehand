@@ -448,3 +448,104 @@ test('P2: upsertOverlayStep handles maxSteps <= 1 cleanly without slice(-0) unbo
   const afterZero = upsertOverlayStep<OverlayStepLike>([{ id: 's1' }], { id: 's2' }, 0);
   assert.deepEqual(afterZero, []);
 });
+
+test('ephemeral toolPreparing hydrates from running snapshots, drops stale seq, and clears on delta/reasoning/step/settled', () => {
+  // 1. Mid-run snapshot hydration preserves active toolPreparing only while running.
+  const runningSnap = makeAuthRun({
+    id: 'run-prep',
+    status: 'running',
+    lastSeq: 4,
+    toolPreparing: { active: true, toolName: 'write_file', targetPath: 'report.md' },
+  });
+  assert.deepEqual(mergeRunWithOverlay(runningSnap, undefined).toolPreparing, {
+    active: true,
+    toolName: 'write_file',
+    targetPath: 'report.md',
+  });
+  assert.equal(mergeRunWithOverlay({ ...runningSnap, status: 'succeeded' }, undefined).toolPreparing, undefined);
+
+  // 2. Same-seq ephemeral tool_preparing applies without advancing lastSeq or mutating steps.
+  let overlays: Record<string, RunOverlayState> = {};
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.status',
+    seq: 4,
+    payload: { status: 'running' },
+  });
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'tool_preparing',
+    seq: 4,
+    payload: { active: true, toolName: 'edit_file', targetPath: 'guide.md' },
+  });
+  assert.deepEqual(overlays['run-prep']?.toolPreparing, {
+    active: true,
+    toolName: 'edit_file',
+    targetPath: 'guide.md',
+  });
+  assert.equal(overlays['run-prep']?.lastSeq, 4);
+  assert.equal(overlays['run-prep']?.steps, undefined);
+
+  // 3. Clearing via delta / reasoning / step / settled suppresses stale snapshot toolPreparing immediately.
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: 'Updated.' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+  assert.equal(mergeRunWithOverlay(runningSnap, overlays['run-prep']).toolPreparing, undefined);
+
+  // 4. Out-of-order seq < lastSeq tool_preparing is dropped.
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 4,
+    payload: { active: true, toolName: 'write_file', targetPath: 'stale.md' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+
+  // 5. Reasoning, step, and settled each clear active toolPreparing.
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 5,
+    payload: { active: true, toolName: 'write_file' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing?.active, true);
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.reasoning',
+    seq: 6,
+    payload: { text: 'Plan...' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 6,
+    payload: { active: true, toolName: 'write_file' },
+  });
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.step',
+    seq: 7,
+    payload: { stepId: 'st-1', name: 'write_file', label: 'Write file', status: 'running' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.toolPreparing',
+    seq: 7,
+    payload: { active: true, toolName: 'edit_file' },
+  });
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-prep',
+    type: 'run.settled',
+    seq: 8,
+    payload: { status: 'succeeded' },
+  });
+  assert.equal(overlays['run-prep']?.toolPreparing, undefined);
+});

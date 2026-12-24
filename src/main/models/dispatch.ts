@@ -14,6 +14,7 @@ import { formatToolErrorText } from '../../shared/tool-errors';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { resolveDispatchExecutionProfile } from './dispatch-execution-profile';
 import {
+  classifyDispatchFailure,
   extractDispatchCutoffDetails,
   isActiveToolStallCutoff,
   isDeterministicReadOnlySafeCutoffCode,
@@ -95,8 +96,6 @@ export { collectConnectionAvailabilityState, type DispatchConnectionAvailability
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
   failureCode,
-  isContextOverflowErrorMessage,
-  isRefusedSessionMessage,
   RunError,
   type Connection,
   type Kind,
@@ -725,6 +724,16 @@ export async function dispatch(
         },
         onEvent: (ev) => {
           attemptGuards.onRuntimeEvent(ev);
+          if (ev.kind === 'tool_preparing') {
+            if (!execution.signal.aborted) {
+              execution.reportToolPreparing?.({
+                active: ev.active,
+                ...(ev.toolName ? { toolName: ev.toolName } : {}),
+                ...(ev.targetPath ? { targetPath: ev.targetPath } : {}),
+              });
+            }
+            return;
+          }
           if (ev.kind === 'native_tool_start') effect = true;
         },
         archiveInterimText: (explicitText) => {
@@ -905,14 +914,20 @@ export async function dispatch(
         throw new HostError('EXECUTION_CANCELLED');
       }
       const diagDetails = pickDiagnosticDetails(error);
-      const rawErrorText = [
-        error instanceof Error ? error.message : String(error ?? ''),
-        typeof diagDetails?.protocolMessage === 'string' ? diagDetails.protocolMessage : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-      const isContextOverflow = code === 'MODEL_CONTEXT_OVERFLOW' || isContextOverflowErrorMessage(rawErrorText);
-      if (isContextOverflow && lastOverflowRecoveryLevel < 2 && !output && !effect) {
+      const { isClaudeCompactionThrashing, isContextOverflow, isSessionRefused, effectiveCode, effectiveDiagDetails } =
+        classifyDispatchFailure({
+          error,
+          code,
+          diagDetails,
+          contextWindow: model.contextWindow,
+          estimatedTokens: () => estimatePromptPayloadTokens(messages),
+        });
+      if (isClaudeCompactionThrashing && sessionId) {
+        // Drop the thrashing native CLI session handle immediately so the next turn
+        // starts in a fresh session with summary/history replay instead of resuming a thrashing session.
+        store.remove(TABLE.session, sessionId);
+      }
+      if (isContextOverflow && !isClaudeCompactionThrashing && lastOverflowRecoveryLevel < 2 && !output && !effect) {
         const toolTokensEstimate = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) : 0;
         const recovered = buildEmergencyOverflowMessages({
           currentMessages: messages,
@@ -953,7 +968,6 @@ export async function dispatch(
           continue;
         }
       }
-      const isSessionRefused = code === 'MODEL_SESSION_REFUSED' || isRefusedSessionMessage(rawErrorText);
       const refusedStaleSession =
         wantOwned && !rotatedStaleSession && !output && !effect && Boolean(sessionId) && isSessionRefused;
       if (refusedStaleSession && sessionId) {
@@ -969,22 +983,10 @@ export async function dispatch(
         retry = next;
         continue;
       }
-      const effectiveCode = isContextOverflow
-        ? 'MODEL_CONTEXT_OVERFLOW'
-        : isSessionRefused
-          ? 'MODEL_SESSION_REFUSED'
-          : code;
       if (effectiveCode === 'MODEL_CONTENT_FILTERED') {
         const family = canonicalModelFamily(candidate);
         if (family) excludedCanonicalModels.add(family);
       }
-      const effectiveDiagDetails = isContextOverflow
-        ? {
-            ...(diagDetails ?? {}),
-            ...(typeof model.contextWindow === 'number' ? { contextWindow: model.contextWindow } : {}),
-            estimatedTokens: estimatePromptPayloadTokens(messages),
-          }
-        : diagDetails;
       if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
         execution.phase(attemptId, 'rejected_unexecuted', { code: effectiveCode, sent });
         if (priorConfirmedExternalMutation) {

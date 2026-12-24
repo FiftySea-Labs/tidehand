@@ -102,6 +102,13 @@ export type Session = Item & {
   readByPrincipal?: Record<string, number>;
   lastAssistantMessageAt?: number;
   syncWatermark?: SessionSyncWatermark;
+  /** One-shot recovery hint injected on the next turn after an automated loop/safety abort. */
+  pendingRecoveryHint?: {
+    code: string;
+    reason: string;
+    createdAt: number;
+    runId?: string;
+  };
   /** Recent caller-owned mirrored attachment IDs produced by synchronous BOT delegations (capped at 12). */
   delegationAttachmentIds?: string[];
   archived: boolean;

@@ -12,7 +12,12 @@ import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../contex
 import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
 import { HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
 import type { ToolExecutionProfile } from './execution-profile';
-import type { Kind } from './types';
+import {
+  isClaudeCompactionThrashingMessage,
+  isContextOverflowErrorMessage,
+  isRefusedSessionMessage,
+  type Kind,
+} from './types';
 
 const DEFAULT_BOUNDED_HANDOFF_CHARS = 32_000;
 const MIN_BOUNDED_HANDOFF_CHARS = 4_000;
@@ -76,6 +81,12 @@ export function pickDispatchDiagnosticDetails(err: unknown): Data | undefined {
   if (typeof err.details.reason === 'string' && err.details.reason) {
     out.reason = err.details.reason;
   }
+  if (typeof err.details.causeCode === 'string' && err.details.causeCode) {
+    out.causeCode = err.details.causeCode;
+  }
+  if (typeof err.details.channel === 'string' && err.details.channel) {
+    out.channel = err.details.channel;
+  }
   if (typeof err.details.phase === 'string' && err.details.phase) {
     out.phase = err.details.phase;
   }
@@ -114,6 +125,55 @@ export function pickDispatchDiagnosticDetails(err: unknown): Data | undefined {
   const activeTools = sanitizeActiveTools(err.details.activeTools);
   if (activeTools) out.activeTools = activeTools;
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function classifyDispatchFailure(params: {
+  error: unknown;
+  code: string;
+  diagDetails: Data | undefined;
+  contextWindow?: number;
+  estimatedTokens: () => number;
+}): {
+  readonly isClaudeCompactionThrashing: boolean;
+  readonly isContextOverflow: boolean;
+  readonly isSessionRefused: boolean;
+  readonly effectiveCode: string;
+  readonly effectiveDiagDetails: Data | undefined;
+} {
+  const { error, code, diagDetails, contextWindow, estimatedTokens } = params;
+  const rawErrorText = [
+    error instanceof Error ? error.message : String(error ?? ''),
+    typeof diagDetails?.protocolMessage === 'string' ? diagDetails.protocolMessage : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const isClaudeCompactionThrashing =
+    diagDetails?.reason === 'CLAUDE_COMPACTION_THRASHING' || isClaudeCompactionThrashingMessage(rawErrorText);
+  const isContextOverflow =
+    isClaudeCompactionThrashing || code === 'MODEL_CONTEXT_OVERFLOW' || isContextOverflowErrorMessage(rawErrorText);
+  const isSessionRefused = code === 'MODEL_SESSION_REFUSED' || isRefusedSessionMessage(rawErrorText);
+  const effectiveCode = isContextOverflow
+    ? 'MODEL_CONTEXT_OVERFLOW'
+    : isSessionRefused
+      ? 'MODEL_SESSION_REFUSED'
+      : code;
+  const effectiveDiagDetails = isContextOverflow
+    ? {
+        ...(diagDetails ?? {}),
+        ...(isClaudeCompactionThrashing
+          ? { reason: 'CLAUDE_COMPACTION_THRASHING', causeCode: 'context_too_long' }
+          : {}),
+        ...(typeof contextWindow === 'number' ? { contextWindow } : {}),
+        estimatedTokens: estimatedTokens(),
+      }
+    : diagDetails;
+  return {
+    isClaudeCompactionThrashing,
+    isContextOverflow,
+    isSessionRefused,
+    effectiveCode,
+    effectiveDiagDetails,
+  };
 }
 
 export function extractDispatchCutoffDetails(diagDetails: Data | undefined, error: unknown): Data {

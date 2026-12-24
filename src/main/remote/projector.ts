@@ -3,8 +3,11 @@ import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
 import { redactOutboundText } from '../channels/redact';
 import {
   compactStepResultsForDetail,
+  normalizeRunDetailToolPreparing,
   projectDagStepsEventPayload,
   projectMapProgressCountsOnly,
+  projectRunStepNotes,
+  projectRunToolPreparing,
   projectSubagentMeta,
   stripMapProgressItemsFromResult,
 } from './projector-map-helpers';
@@ -537,10 +540,13 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
       out.steps = run.steps.map(projectRunStepCompact);
     }
     if (Array.isArray(run.stepNotes) && run.stepNotes.length > 0) {
-      out.stepNotes = projectRunStepNotes(run.stepNotes, 40, 600).notes;
+      out.stepNotes = projectRunStepNotes(run.stepNotes, 40, 600, truncateSanitizedText).notes;
     }
   }
   if (isActive) {
+    const toolPreparing =
+      status === 'running' ? projectRunToolPreparing(run.toolPreparing, truncateSanitizedText) : undefined;
+    if (toolPreparing) out.toolPreparing = toolPreparing;
     if (Array.isArray(run.uiBlocks)) {
       out.uiBlocks = run.uiBlocks.map((block) => {
         if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
@@ -561,29 +567,6 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
   return out;
 }
 
-function projectRunStepNotes(
-  rawNotes: readonly unknown[],
-  maxItems: number,
-  maxTextChars: number,
-): { notes: unknown[]; truncated: boolean } {
-  let truncated = rawNotes.length > maxItems;
-  const notes = rawNotes.slice(-maxItems).map((note) => {
-    if (!note || typeof note !== 'object' || Array.isArray(note)) return note;
-    const n = note as Record<string, unknown>;
-    let text: string | undefined;
-    if (typeof n.text === 'string') {
-      text = truncateSanitizedText(n.text, maxTextChars);
-      if (text.length < n.text.length) truncated = true;
-    }
-    return {
-      ...(n.id !== undefined ? { id: n.id } : {}),
-      ...(text !== undefined ? { text } : {}),
-      ...(n.createdAt !== undefined ? { createdAt: n.createdAt } : {}),
-      ...(n.afterStepCount !== undefined ? { afterStepCount: n.afterStepCount } : {}),
-    };
-  });
-  return { notes, truncated };
-}
 const RUN_DETAIL_SOFT_MAX_BYTES = 550 * 1024;
 const RUN_DETAIL_REASONING_TAIL_CHARS = 24 * 1024;
 const RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS = 4 * 1024;
@@ -620,6 +603,7 @@ function projectRunStepMetadataOnly(step: unknown): unknown {
 export function projectRunDetail(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return sanitizeGenericValue(raw);
   const projected = sanitizeGenericValue(raw) as Record<string, unknown>;
+  normalizeRunDetailToolPreparing(projected, truncateSanitizedText);
   if (
     projected.result &&
     typeof projected.result === 'object' &&
@@ -642,6 +626,7 @@ export function projectRunDetail(raw: unknown): unknown {
       projected.stepNotes,
       RUN_DETAIL_STEP_NOTES_TIER1_MAX_ITEMS,
       RUN_DETAIL_STEP_NOTES_TIER1_MAX_CHARS,
+      truncateSanitizedText,
     );
     projected.stepNotes = compacted.notes;
     if (compacted.truncated) projected.stepNotesTruncated = true;
@@ -665,6 +650,7 @@ export function projectRunDetail(raw: unknown): unknown {
       projected.stepNotes,
       RUN_DETAIL_STEP_NOTES_TIER2_MAX_ITEMS,
       RUN_DETAIL_STEP_NOTES_TIER2_MAX_CHARS,
+      truncateSanitizedText,
     );
     projected.stepNotes = compacted.notes;
     projected.stepNotesTruncated = true;

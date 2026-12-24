@@ -335,6 +335,7 @@ export function shouldApplyRunSnapshot(prev: MobileActiveRunStream | undefined, 
     isSameMessageTriggerMeta(prev.trigger, next.trigger) &&
     isSameStructuredValue(prev.steps, next.steps) &&
     isSameStructuredValue(prev.stepNotes, next.stepNotes) &&
+    isSameStructuredValue(prev.toolPreparing, next.toolPreparing) &&
     isSameStructuredValue(prev.stepResults, next.stepResults) &&
     isSameStructuredValue(prev.uiBlocks, next.uiBlocks) &&
     isSameStructuredValue(

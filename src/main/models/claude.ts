@@ -4,13 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import {
-  HostError,
-  type Data,
-  type NativeCompactionResult,
-  type PromptMessage,
-  type RunUsage,
-} from '../../shared/host';
+import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 const log = createLogger('models:claude');
@@ -28,6 +22,7 @@ import {
 } from '../policy/step-narration-policy';
 import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
+import { buildClaudeContentBlocks, DEFAULT_CLAUDE_MODELS, mergeClaudeMessageUsage } from './claude-helpers';
 import {
   buildClaudePostCompactContext,
   createNativeClaudeClient,
@@ -42,15 +37,16 @@ import {
 } from './claude-policy';
 import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
-import { defaultInlineImagePreprocessor } from './inline-image-preprocessor';
 import { encodeToolWireName } from './tool-wire-names';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
 import { classifyNativeToolEffect } from './runtime-events';
+import { createRuntimeToolPreparingTracker } from './tool-preparing-tracker';
 import { buildModelProxyEnv, getModelNetworkFetch } from './proxy-env';
 import { CLAUDE_OAUTH_USAGE_URL, parseClaudeOAuthUsage } from './quota-providers';
 import type { ResolveRuntime } from './runtimes/manager';
 import { loadModelShim } from './shims/loader';
 import {
+  isClaudeCompactionThrashingMessage,
   isContentFilteredErrorMessage,
   isContextOverflowErrorMessage,
   isRefusedSessionMessage,
@@ -58,7 +54,6 @@ import {
   RunError,
   str,
   type Connection,
-  type ListedModel,
   type Runtime,
   type RuntimeOutput,
 } from './types';
@@ -70,97 +65,6 @@ export {
   isClaudeOfflineSandboxActive,
   normalizeClaudeEffort,
 };
-
-const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
-  {
-    modelId: 'claude-opus-5',
-    name: 'Claude Opus 5',
-    modelKey: 'anthropic/claude-opus-5',
-    contextWindow: 1_000_000,
-    maxOutput: 64_000,
-    images: true,
-    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-    tools: true,
-  },
-  {
-    modelId: 'claude-sonnet-5',
-    name: 'Claude Sonnet 5',
-    modelKey: 'anthropic/claude-sonnet-5',
-    contextWindow: 1_000_000,
-    maxOutput: 64_000,
-    images: true,
-    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-    tools: true,
-  },
-  {
-    modelId: 'claude-haiku-4-5',
-    name: 'Claude Haiku 4.5',
-    modelKey: 'anthropic/claude-haiku-4-5',
-    contextWindow: 200_000,
-    maxOutput: 64_000,
-    images: true,
-    efforts: ['low', 'medium', 'high'],
-    tools: true,
-  },
-];
-
-async function buildClaudeContentBlocks(
-  promptMessages: PromptMessage[],
-  envelopeText: string,
-  signal: AbortSignal,
-): Promise<Data[] | undefined> {
-  const images = promptMessages.flatMap((message) =>
-    message.role === 'user' ? (message.parts?.filter((part) => part.type === 'image') ?? []) : [],
-  );
-  if (images.length === 0) return undefined;
-  const blocks: Data[] = envelopeText.trim().length > 0 ? [{ type: 'text', text: envelopeText }] : [];
-  for (const img of images) {
-    const encoded = await defaultInlineImagePreprocessor.prepareFromPath({
-      path: img.path,
-      name: img.name,
-      mimeType: img.mimeType,
-      signal,
-    });
-    if ('base64' in encoded) {
-      blocks.push({
-        type: 'image',
-        source: { type: 'base64', media_type: encoded.mimeType, data: encoded.base64 },
-      });
-    } else {
-      blocks.push({ type: 'text', text: encoded.omittedNotice });
-    }
-  }
-  return blocks;
-}
-
-function mergeClaudeMessageUsage(prev: RunUsage | undefined, next: RunUsage): RunUsage {
-  if (!prev) return next;
-  const inputTokens = Math.max(prev.inputTokens ?? 0, next.inputTokens ?? 0);
-  const outputTokens = Math.max(prev.outputTokens ?? 0, next.outputTokens ?? 0);
-  const cacheReadTokens = Math.max(
-    prev.cacheReadTokens ?? prev.cachedTokens ?? 0,
-    next.cacheReadTokens ?? next.cachedTokens ?? 0,
-  );
-  const cacheWriteTokens = Math.max(prev.cacheWriteTokens ?? 0, next.cacheWriteTokens ?? 0);
-  const reasoningTokens = Math.max(prev.reasoningTokens ?? 0, next.reasoningTokens ?? 0);
-  const contextTokens =
-    prev.contextTokens !== undefined || next.contextTokens !== undefined
-      ? Math.max(prev.contextTokens ?? 0, next.contextTokens ?? 0)
-      : undefined;
-  const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoningTokens;
-  return {
-    ...prev,
-    ...next,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheWriteTokens,
-    ...(cacheReadTokens > 0 ? { cachedTokens: cacheReadTokens } : {}),
-    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
-    totalTokens,
-    ...(contextTokens !== undefined && contextTokens > 0 ? { contextTokens } : {}),
-  };
-}
 
 function tryResolveSdkPath(override: string | undefined): string | undefined {
   if (override && (override.endsWith('.mjs') || override.endsWith('.js') || override.endsWith('.cjs'))) {
@@ -576,8 +480,10 @@ export function createClaude(
             input.archiveInterimText?.();
           };
           let stopRequested = false;
+          const toolPreparing = createRuntimeToolPreparingTracker(input.onEvent, () => activeComplete?.touch());
           const complete = completion<RuntimeOutput>(input.signal, () => {
             stopRequested = true;
+            toolPreparing.clear();
             void client.call('stop').catch(() => {});
           });
           activeComplete = complete;
@@ -732,7 +638,20 @@ export function createClaude(
               return;
             }
             if (event.type === 'assistant_turn_start') {
+              toolPreparing.clear();
               input.onEvent?.({ kind: 'assistant_turn_start' });
+              return;
+            }
+            if (event.type === 'tool_preparing_start') {
+              toolPreparing.start(str(event.toolName));
+              return;
+            }
+            if (event.type === 'tool_preparing_delta') {
+              toolPreparing.delta(typeof event.delta === 'string' ? event.delta : undefined);
+              return;
+            }
+            if (event.type === 'tool_preparing_end') {
+              toolPreparing.clear();
               return;
             }
             if (event.type === 'activity') {
@@ -740,10 +659,12 @@ export function createClaude(
               return;
             }
             if (event.type === 'compaction') {
+              toolPreparing.clear();
               input.onEvent?.({ kind: 'compaction', phase: event.phase === 'start' ? 'start' : 'end' });
               return;
             }
             if (event.type === 'native_tool_use') {
+              toolPreparing.clear();
               const callId = str(event.id);
               const toolName = str(event.name);
               if (callId && toolName) {
@@ -775,6 +696,7 @@ export function createClaude(
             }
             if (event.type === 'session') handle = str(event.id);
             if (event.type === 'delta' && typeof event.text === 'string') {
+              toolPreparing.clear();
               input.accepted();
               let chunk = event.text;
               if (needsParagraphBreakAfterUiTool && chunk.length > 0) {
@@ -787,6 +709,7 @@ export function createClaude(
               input.delta(chunk);
             }
             if (event.type === 'reasoning' && typeof event.text === 'string') {
+              toolPreparing.clear();
               input.accepted();
               input.reasoningDelta?.(event.text);
             }
@@ -831,6 +754,7 @@ export function createClaude(
               }
             }
             if (event.type === 'completed') {
+              toolPreparing.clear();
               if (event.success === true) {
                 input.accepted();
                 const reportedCost =
@@ -866,7 +790,16 @@ export function createClaude(
                 const errorDetail = str(event.error);
                 const textDetail = str(event.text);
                 const stopReason = str(event.stopReason);
-                if (isContextOverflowErrorMessage(errorDetail)) {
+                if (isClaudeCompactionThrashingMessage(errorDetail) || isClaudeCompactionThrashingMessage(textDetail)) {
+                  const thrashMsg = errorDetail ?? textDetail ?? 'Autocompact is thrashing';
+                  complete.reject(
+                    new RunError('MODEL_CONTEXT_OVERFLOW', 'failed', false, {
+                      reason: 'CLAUDE_COMPACTION_THRASHING',
+                      causeCode: 'context_too_long',
+                      protocolMessage: redactText(thrashMsg, { maxLength: 512 }),
+                    }),
+                  );
+                } else if (isContextOverflowErrorMessage(errorDetail)) {
                   complete.reject(
                     new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
                       reason: 'CONTEXT_LENGTH_EXCEEDED',
@@ -916,12 +849,21 @@ export function createClaude(
               }
             }
             if (event.type === 'ended' || event.type === 'failed') {
+              toolPreparing.clear();
               if (stopRequested || event.stopped === true) {
                 complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
                 return;
               }
               const detail = str(event.error);
-              if (event.type === 'failed' && isContextOverflowErrorMessage(detail)) {
+              if (event.type === 'failed' && isClaudeCompactionThrashingMessage(detail)) {
+                complete.reject(
+                  new RunError('MODEL_CONTEXT_OVERFLOW', 'failed', false, {
+                    reason: 'CLAUDE_COMPACTION_THRASHING',
+                    causeCode: 'context_too_long',
+                    ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                  }),
+                );
+              } else if (event.type === 'failed' && isContextOverflowErrorMessage(detail)) {
                 complete.reject(
                   new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
                     reason: 'CONTEXT_LENGTH_EXCEEDED',
@@ -1030,6 +972,7 @@ export function createClaude(
             input.onSteerReady?.(async (steered) => {
               if (input.signal.aborted || stopRequested) return false;
               try {
+                toolPreparing.clear();
                 const res = await client.call('steer', { prompt: steered.content });
                 return Boolean(res?.ok);
               } catch {
@@ -1038,6 +981,7 @@ export function createClaude(
             });
             return await complete.promise;
           } finally {
+            toolPreparing.dispose();
             input.onSteerReady?.(undefined);
             complete.clear();
           }
@@ -1139,7 +1083,9 @@ export function createClaude(
                 const errorDetail = str(event.error);
                 const textDetail = str(event.text);
                 const detail = errorDetail ?? textDetail;
-                if (isRefusedSessionMessage(errorDetail) || isRefusedSessionMessage(textDetail)) {
+                if (isClaudeCompactionThrashingMessage(errorDetail) || isClaudeCompactionThrashingMessage(textDetail)) {
+                  complete.resolve({ status: 'session_missing', reason: 'compaction_thrashing' });
+                } else if (isRefusedSessionMessage(errorDetail) || isRefusedSessionMessage(textDetail)) {
                   complete.resolve({ status: 'session_missing', reason: 'session_refused' });
                 } else {
                   complete.resolve({ status: 'failed', reason: detail ?? 'compact_failed' });
@@ -1153,8 +1099,13 @@ export function createClaude(
               }
               const detail = str(event.error);
               complete.resolve({
-                status: isRefusedSessionMessage(detail) ? 'session_missing' : 'failed',
-                reason: detail ?? 'compact_failed',
+                status:
+                  isRefusedSessionMessage(detail) || isClaudeCompactionThrashingMessage(detail)
+                    ? 'session_missing'
+                    : 'failed',
+                reason: isClaudeCompactionThrashingMessage(detail)
+                  ? 'compaction_thrashing'
+                  : (detail ?? 'compact_failed'),
               });
             }
             if (event.type === 'ended') {

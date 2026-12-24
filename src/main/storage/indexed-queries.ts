@@ -100,7 +100,10 @@ function compileWhere(spec: IndexedQuerySpec): { sql: string; params: Array<stri
         params.push(...pred.values);
       }
     } else if (pred.op === 'before_created_id') {
-      conds.push(`(json_extract(body, '$.createdAt') < ? OR (json_extract(body, '$.createdAt') = ? AND id < ?))`);
+      // Pairing the leading expression bound (`<= ?`) with the SQLite row-value comparison
+      // `(createdAt, id) < (?, ?)` lets SQLite seek directly to the cursor in
+      // `idx_records_runs_executor_created_id` without OR multi-index merges or TEMP B-TREE sorts.
+      conds.push(`json_extract(body, '$.createdAt') <= ? AND (json_extract(body, '$.createdAt'), id) < (?, ?)`);
       params.push(pred.createdAt, pred.createdAt, pred.id);
     }
   }

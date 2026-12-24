@@ -44,6 +44,7 @@ export interface RunSummaryDto {
   status?: string;
   createdAt?: number;
   updatedAt?: number;
+  toolPreparing?: { active: true; toolName?: string; targetPath?: string };
   [key: string]: unknown;
 }
 

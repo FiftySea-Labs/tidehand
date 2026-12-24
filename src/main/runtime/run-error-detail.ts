@@ -60,6 +60,10 @@ export function buildRunErrorDetail(
       : undefined;
   const underlyingCode =
     typeof error.details.code === 'string' && error.details.code !== code ? error.details.code : undefined;
+  const causeCode =
+    typeof error.details.causeCode === 'string' && error.details.causeCode.trim()
+      ? error.details.causeCode.trim()
+      : undefined;
   const timeoutKind = typeof error.details.timeoutKind === 'string' ? error.details.timeoutKind : undefined;
   const timeoutMs = typeof error.details.timeoutMs === 'number' ? error.details.timeoutMs : undefined;
   const actualBytes = typeof error.details.actualBytes === 'number' ? error.details.actualBytes : undefined;
@@ -171,6 +175,8 @@ export function buildRunErrorDetail(
       : undefined;
   return {
     errRef: diag.errRef,
+    ...(underlyingCode ? { code: underlyingCode } : {}),
+    ...(causeCode ? { causeCode } : {}),
     ...(reason ? { reason } : {}),
     ...(protocolCode !== undefined ? { protocolCode } : {}),
     ...(protocolMessage ? { protocolMessage } : {}),

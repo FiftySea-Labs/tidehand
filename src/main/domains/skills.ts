@@ -161,8 +161,6 @@ function description(content: string) {
   return parseSkillFrontmatter(content, { maxDescriptionChars: 160 }).description;
 }
 
-const escapeWorkspaceSkillText = (raw: string) => escapeXmlText(sanitizeSkillMetadataText(raw));
-
 export interface CreateSkillsOptions {
   dataRoot?: string;
   aclStore?: RemoteAclStore;
@@ -1506,14 +1504,16 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     }
     // Process untrusted workspace skills after trusted system/installed skills so repo metadata
     // cannot exhaust `MAX_SKILL_CATALOG_CHARS` and evict trusted global skills.
+    // Pass raw sanitized metadata into `collectSkillCatalogEntries` so truncation and description
+    // budgeting run BEFORE XML-escaping (preventing sliced entities like `&qu…`).
     for (const wsSkill of workspaceCandidates) {
       catalogItems.push({
         id: wsSkill.id,
         version: 1,
         digest: wsSkill.contentDigest,
         source: 'workspace',
-        name: escapeWorkspaceSkillText(wsSkill.name),
-        description: wsSkill.description ? escapeWorkspaceSkillText(wsSkill.description) : '',
+        name: sanitizeSkillMetadataText(wsSkill.name),
+        description: wsSkill.description ? sanitizeSkillMetadataText(wsSkill.description) : '',
       });
     }
     const collected = collectSkillCatalogEntries(catalogItems, MAX_SKILL_CATALOG_CHARS);

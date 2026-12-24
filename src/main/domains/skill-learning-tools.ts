@@ -523,23 +523,87 @@ function countNonAsciiChars(text: string): number {
   return count;
 }
 
+const SKILL_FILTER_MARKER_RE = /\u2022{3}|\[redacted(?:-unscanned|-email)?\]|<redacted:[a-z-]+>/giu;
+
+/** Counts redaction/mask placeholders (`[REDACTED]`, `[redacted-email]`, `[redacted-unscanned]`, `<redacted:...>`, `•••`). */
+export function countSkillFilterMarkers(text: string): number {
+  if (!text) return 0;
+  return text.match(SKILL_FILTER_MARKER_RE)?.length ?? 0;
+}
+
+/** Returns true when `after` introduces more redaction/mask placeholders than `before`. */
+export function addsSkillFilterMarker(before: string, after: string): boolean {
+  return countSkillFilterMarkers(after) > countSkillFilterMarkers(before);
+}
+
+function checkTextSecretAndMarkerSafety(
+  after: string,
+  before = '',
+  redactSecret?: (text: string) => string,
+): { ok: true } | { ok: false; code: 'SKILL_SECRET_REDACTED' | 'SKILL_FILTER_MARKER_ADDED'; reason: string } {
+  const trimmed = after.trim();
+  if (!trimmed) return { ok: true };
+  if (redactInlineSecrets(trimmed, '[REDACTED]') !== trimmed || (redactSecret && redactSecret(trimmed) !== trimmed)) {
+    return {
+      ok: false,
+      code: 'SKILL_SECRET_REDACTED',
+      reason: 'Skill content must not contain inline API keys, tokens, or Vault secrets.',
+    };
+  }
+  if (addsSkillFilterMarker(before, trimmed)) {
+    return {
+      ok: false,
+      code: 'SKILL_FILTER_MARKER_ADDED',
+      reason: 'Skill content must not copy redacted placeholders ([REDACTED] or •••) from the conversation.',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Verifies that generated Skill metadata fields (`name`, `summary`, `rationale`) do not
+ * leak Vault/inline secrets or introduce copied redaction markers.
+ */
+export function validateSkillMetadataNoSecrets(params: {
+  name?: string;
+  previousName?: string;
+  summary?: string;
+  rationale?: string;
+  redactSecret?: (text: string) => string;
+}): { ok: true } | { ok: false; code: 'SKILL_SECRET_REDACTED' | 'SKILL_FILTER_MARKER_ADDED'; reason: string } {
+  const checks: Array<[string | undefined, string]> = [
+    [params.name, params.previousName ?? ''],
+    [params.summary, ''],
+    [params.rationale, ''],
+  ];
+  for (const [after, before] of checks) {
+    if (!after) continue;
+    const verdict = checkTextSecretAndMarkerSafety(after, before, params.redactSecret);
+    if (!verdict.ok) return verdict;
+  }
+  return { ok: true };
+}
+
 /**
  * Guards Skill revisions against accidental truncation/degradation, non-ASCII text loss,
- * or inline secret leakage.
+ * inline/Vault secret leakage, or copied redaction/mask placeholders.
  */
 export function validateSkillRevisionQuality(
   previousContent: string,
   nextContent: string,
-  options?: { forceReplace?: boolean; strictLearning?: boolean },
-): { ok: true } | { ok: false; code: 'SKILL_REVISION_DEGRADATION' | 'SKILL_SECRET_REDACTED'; reason: string } {
+  options?: { forceReplace?: boolean; strictLearning?: boolean; redactSecret?: (text: string) => string },
+):
+  | { ok: true }
+  | {
+      ok: false;
+      code: 'SKILL_REVISION_DEGRADATION' | 'SKILL_SECRET_REDACTED' | 'SKILL_FILTER_MARKER_ADDED';
+      reason: string;
+    } {
   const prevTrimmed = previousContent.trim();
   const nextTrimmed = nextContent.trim();
-  if (redactInlineSecrets(nextTrimmed, '[REDACTED]') !== nextTrimmed) {
-    return {
-      ok: false,
-      code: 'SKILL_SECRET_REDACTED',
-      reason: 'Skill content must not contain inline API keys, tokens, or secrets.',
-    };
+  const secretCheck = checkTextSecretAndMarkerSafety(nextTrimmed, prevTrimmed, options?.redactSecret);
+  if (!secretCheck.ok) {
+    return secretCheck;
   }
   if (!options?.forceReplace) {
     if (nextTrimmed.includes('…(truncated)')) {
@@ -582,6 +646,7 @@ export async function executeSkillUpdateOrLearning(deps: {
   intent: () => void;
   trustedAutoApprove?: boolean;
   dataRoot?: string;
+  redactSecret?: (text: string) => string;
   skills: ReturnType<typeof createSkills>;
   approve: (
     toolName: string,
@@ -619,6 +684,7 @@ export async function executeSkillUpdateOrLearning(deps: {
     intent,
     trustedAutoApprove,
     dataRoot,
+    redactSecret,
     skills,
     approve,
     recordControlAction,
@@ -686,9 +752,19 @@ export async function executeSkillUpdateOrLearning(deps: {
   }
 
   const previousContent = existsSync(skill.path) ? readBoundedFile(skill.path, skill.root, MAX_SKILL_MD_BYTES) : '';
+  const metaCheck = validateSkillMetadataNoSecrets({
+    name: parsed.name,
+    previousName: skill.name,
+    summary: parsed.learningSummary,
+    redactSecret,
+  });
+  if (!metaCheck.ok) {
+    throw new HostError(metaCheck.code, { skillId: skill.id, reason: metaCheck.reason });
+  }
   const qualityCheck = validateSkillRevisionQuality(previousContent, parsed.content, {
     forceReplace: parsed.forceReplace,
     strictLearning: isLearning,
+    redactSecret,
   });
   if (!qualityCheck.ok) {
     throw new HostError(qualityCheck.code, { skillId: skill.id, reason: qualityCheck.reason });
@@ -926,4 +1002,53 @@ export function restoreSkillLifecycleControlAction(deps: {
     finalUpdatedAt = saved.updatedAt ?? finalUpdatedAt;
   }
   markSkillLearningSuggestionsStaleForSkill(store, skill.id, finalUpdatedAt);
+}
+
+/**
+ * Validates `create_skill` metadata, manifest, and companion files against inline/Vault
+ * secrets and copied redaction markers (`[REDACTED]`, `<redacted:...>`, `•••`).
+ */
+export function assertCreateSkillNoSecrets(params: {
+  name?: string;
+  content: string;
+  contentField: 'content' | 'sourcePath';
+  contentPath?: string;
+  textFiles?: readonly { relPath: string; content: string }[];
+  binaryFiles?: Readonly<Record<string, Uint8Array>>;
+  redactSecret?: (text: string) => string;
+}): void {
+  const nameVerdict = validateSkillMetadataNoSecrets({ name: params.name, redactSecret: params.redactSecret });
+  if (!nameVerdict.ok) {
+    throw new HostError(nameVerdict.code, { field: 'name', reason: nameVerdict.reason });
+  }
+  const bodyVerdict = validateSkillRevisionQuality('', params.content, { redactSecret: params.redactSecret });
+  if (!bodyVerdict.ok) {
+    throw new HostError(bodyVerdict.code, {
+      field: params.contentField,
+      ...(params.contentPath ? { path: params.contentPath } : {}),
+      reason: bodyVerdict.reason,
+    });
+  }
+  for (const file of params.textFiles ?? []) {
+    const verdict = validateSkillRevisionQuality('', file.content, { redactSecret: params.redactSecret });
+    if (!verdict.ok) {
+      throw new HostError(verdict.code, { field: 'files', path: file.relPath, reason: verdict.reason });
+    }
+  }
+  if (params.binaryFiles) {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    for (const [relFile, rawBytes] of Object.entries(params.binaryFiles)) {
+      if (relFile === 'SKILL.md' || rawBytes.byteLength === 0 || rawBytes.includes(0)) continue;
+      let decoded: string;
+      try {
+        decoded = decoder.decode(rawBytes);
+      } catch {
+        continue;
+      }
+      const verdict = validateSkillRevisionQuality('', decoded, { redactSecret: params.redactSecret });
+      if (!verdict.ok) {
+        throw new HostError(verdict.code, { field: 'sourcePath', path: relFile, reason: verdict.reason });
+      }
+    }
+  }
 }

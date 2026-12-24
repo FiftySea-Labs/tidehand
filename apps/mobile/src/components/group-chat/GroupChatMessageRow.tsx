@@ -391,12 +391,14 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const canFoldBot = !isLiveRow && isAssistantMessageCollapsible(effectiveText);
   const botSummary = canFoldBot && botFolded ? buildAssistantFoldSummary(effectiveText) : undefined;
   const canShareBot = !isLiveRow && (effectiveText.trim().length > 0 || Boolean(msg.attachments?.length));
+  const activeToolPreparing = isLiveRow ? liveStream?.toolPreparing : undefined;
   const hasActivity = Boolean(
     activitySource &&
       hasVisibleRunActivity({
         reasoning: activitySource.reasoningText,
         steps: activitySource.steps,
         stepNotes: activitySource.stepNotes,
+        toolPreparing: activeToolPreparing,
       }),
   );
   const showStreamingWait = shouldShowStreamingWait({
@@ -407,6 +409,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     reasoning: activitySource?.reasoningText,
     steps: activitySource?.steps,
     stepNotes: activitySource?.stepNotes,
+    toolPreparing: activeToolPreparing,
   });
 
   return (
@@ -556,6 +559,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                   reasoningText={activitySource.reasoningText}
                   steps={activitySource.steps}
                   stepNotes={activitySource.stepNotes}
+                  toolPreparing={activeToolPreparing}
                   active={isLiveRow}
                   hasFinalText={isLiveRow ? Boolean(effectiveText.trim()) : undefined}
                   runId={msg.runId}

@@ -91,6 +91,8 @@ export const zhCNErrors: ExactTranslation<typeof enErrors> = {
     '等待模型响应超时而中止。本轮此前已执行过外部操作，重试前请先核对是否已生效。',
   'errors.host.EXECUTION_UNKNOWN_TURN_STALL_TIMEOUT':
     '本轮长时间无任何执行进展，已自动中止。此前已执行过外部操作，重试前请先核对是否已生效。',
+  'errors.host.EXECUTION_UNKNOWN_REPETITION_LOOP':
+    '检测到模型持续输出重复文本，已自动中止。此前已执行过外部操作，重试前请先核对是否已生效。',
   'errors.host.MODEL_STREAM_INTERRUPTED':
     '网络连接发生变动或重置，模型流式响应中途中断。前序已完成的步骤未受影响，可直接重试。',
   'errors.host.LOCAL_PROXY_UNREACHABLE': '本机出站代理连接被拒绝，请检查本机代理服务是否正在运行后重试。',
@@ -105,6 +107,12 @@ export const zhCNErrors: ExactTranslation<typeof enErrors> = {
   'errors.host.MODEL_PROTOCOL_TIMEOUT_TOTAL':
     '单次运行累计模型处理耗时已达上限，已自动中止。本轮未执行持久化写入，建议缩小任务范围或切换更高效模型后重试。',
   'errors.host.MODEL_TURN_STALL_TIMEOUT': '本轮长时间无任何执行进展，已自动中止，请重试。',
+  'errors.host.MODEL_REPETITION_LOOP_DETECTED':
+    '检测到模型持续输出相同重复文本，已自动中止本轮。请重试或发送新消息继续。',
+  'errors.host.MODEL_CONTEXT_OVERFLOW_COMPACTION_THRASHING':
+    'Claude Code 因反复压缩上下文仍立即写满而中止。已重置底层会话，请直接发送下一条消息以在新会话中继续，或精简已加载的指令与工具。',
+  'errors.host.SKILL_SECRET_REDACTED': '已拦截保存该 Skill：内容包含会触发脱敏的密钥或凭据。',
+  'errors.host.SKILL_FILTER_MARKER_ADDED': '已拦截保存该 Skill：内容从对话中复制了脱敏占位符（[REDACTED] 或 •••）。',
   'errors.host.MODEL_TOOL_LOOP_DETECTED': '检测到模型陷入工具重复调用循环，已自动中止。请调整要求或切换模型后继续。',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE':
     '检测到模型连续重复调用同一工具 {count} 次且无实质进展，已自动中止。请调整要求或切换模型后继续。',

@@ -148,8 +148,8 @@ function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
-async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
-  return computeMobileSha256Hex(bytes);
+async function computeSha256Hex(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+  return computeMobileSha256Hex(bytes, signal ? { signal } : undefined);
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -338,7 +338,7 @@ export async function uploadAttachmentChunked(
     throw new RemoteProtocolError('ATTACHMENT_TOO_LARGE', { maxBytes: MOBILE_MAX_UPLOAD_BYTES });
   }
 
-  const fileSha256 = await computeSha256Hex(params.bytes);
+  const fileSha256 = await computeSha256Hex(params.bytes, params.signal);
   const maxRetries = Math.max(0, params.maxRetries ?? MOBILE_UPLOAD_MAX_RETRIES);
   const retryDelayMs = params.retryDelayMs ?? MOBILE_UPLOAD_RETRY_BASE_DELAY_MS;
   let activeResumeTransferId = params.resumeTransferId;
@@ -480,7 +480,7 @@ export async function uploadProjectFileChunked(
     throw new RemoteProtocolError('ATTACHMENT_TOO_LARGE', { maxBytes: MOBILE_MAX_UPLOAD_BYTES });
   }
 
-  const fileSha256 = await computeSha256Hex(params.bytes);
+  const fileSha256 = await computeSha256Hex(params.bytes, params.signal);
   const maxRetries = Math.max(0, params.maxRetries ?? MOBILE_UPLOAD_MAX_RETRIES);
   const retryDelayMs = params.retryDelayMs ?? MOBILE_UPLOAD_RETRY_BASE_DELAY_MS;
   let activeResumeTransferId: string | undefined;
@@ -651,7 +651,7 @@ export async function pullTransferDownloadChunks(
         sha256: string;
       }>('remote.transferPullChunk', { transferId: init.transferId, index });
       const data = base64ToBytes(part.dataB64);
-      const actualChunkHash = await computeSha256Hex(data);
+      const actualChunkHash = await computeSha256Hex(data, options.signal);
       if (part.sha256 && actualChunkHash !== part.sha256.toLowerCase()) {
         throw new RemoteProtocolError('CHECKSUM_MISMATCH', { chunkIndex: index });
       }
@@ -677,7 +677,13 @@ export async function pullTransferDownloadChunks(
     offset += chunk.byteLength;
   }
 
-  const fullHash = await computeSha256Hex(combined);
+  let fullHash: string;
+  try {
+    fullHash = await computeSha256Hex(combined, options.signal);
+  } catch (err) {
+    if (options.signal?.aborted) cancelOnHost();
+    throw err;
+  }
   if (combined.byteLength !== init.bytes || (init.sha256 && fullHash !== init.sha256.toLowerCase())) {
     throw new RemoteProtocolError('CHECKSUM_MISMATCH');
   }
