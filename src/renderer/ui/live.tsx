@@ -417,7 +417,7 @@ function getShortTimeFormatter(locale: string, timeZone?: string): Intl.DateTime
       const oldest = shortTimeFormatterCache.keys().next();
       if (!oldest.done) shortTimeFormatterCache.delete(oldest.value);
     }
-    formatter = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false, timeZone });
+    formatter = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
     shortTimeFormatterCache.set(key, formatter);
   }
   return formatter;

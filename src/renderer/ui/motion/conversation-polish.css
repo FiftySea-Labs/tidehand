@@ -48,13 +48,8 @@
   top: 0;
   left: 0;
   right: 0;
-  height: 18px;
-  background: linear-gradient(
-    to bottom,
-    var(--surface) 0%,
-    color-mix(in srgb, var(--surface) 76%, transparent) 42%,
-    transparent 100%
-  );
+  height: 10px;
+  background: linear-gradient(to bottom, var(--surface) 0%, transparent 100%);
   pointer-events: none;
   z-index: 6;
 }
@@ -282,8 +277,10 @@
 :root .md-code-head {
   position: sticky;
   top: 0;
+  padding-top: 9px;
+  padding-bottom: 7px;
   z-index: 3;
-  background: color-mix(in srgb, var(--code-bg) 94%, var(--surface));
+  background: var(--code-bg);
 }
 .md-code-actions {
   display: inline-flex;
@@ -337,6 +334,18 @@
 .entity-main.is-centered-empty-stage > .entity-scroll-stage .starter-empty {
   padding: 24px 20px 6px;
 }
+.entity-main.is-centered-empty-stage > .entity-footer {
+  position: relative;
+  z-index: 12;
+}
+.entity-main.is-centered-empty-stage .action-popover.composer-palette,
+.entity-main.is-centered-empty-stage .action-popover.composer-palette.unified-palette {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+.entity-main.is-centered-empty-stage .unified-palette .composer-palette-list {
+  max-height: min(240px, 26vh);
+}
 .entity-main.is-centered-empty-stage > .entity-footer .composer-wrap {
   padding-top: 4px;
   padding-bottom: 8px;
@@ -349,7 +358,6 @@
   opacity: 1;
   pointer-events: auto;
   overflow-y: auto;
-  padding: 6px var(--workspace-inset, 28px) 20px;
   transition:
     flex-grow var(--motion-stage) var(--ease-silk),
     opacity var(--motion-enter) var(--ease-out);
@@ -357,6 +365,8 @@
 .empty-stage-starters {
   width: min(var(--workspace-measure), 100%);
   margin-inline: auto;
+  padding: 6px var(--workspace-inset, 28px) 20px;
+  box-sizing: border-box;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;

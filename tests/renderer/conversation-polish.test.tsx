@@ -77,8 +77,9 @@ describe('Desktop conversation polish components', () => {
     expect(onCopy).toHaveBeenCalledTimes(1);
   });
 
-  it('shortTime formats compact HH:MM and handles undefined safely', () => {
+  it('shortTime formats compact HH:MM (including midnight 00:xx via h23) and handles undefined safely', () => {
     expect(shortTime(undefined, 'en')).toBe('—');
     expect(shortTime(Date.UTC(2026, 11, 24, 12, 34), 'en', 'UTC')).toBe('12:34');
+    expect(shortTime(Date.UTC(2026, 11, 24, 0, 5), 'en', 'UTC')).toBe('00:05');
   });
 });

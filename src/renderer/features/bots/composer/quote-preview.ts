@@ -1,6 +1,7 @@
 /**
  * Strips raw Markdown formatting tokens so single-line reply quote collars render clean human prose
- * instead of leaking `**bold**`, backticks, heading hashes, or link brackets.
+ * instead of leaking `**bold**`, backticks, heading hashes, or link brackets, while preserving
+ * intra-word underscores (`snake_case`, env vars) and inline `#` characters.
  */
 export function stripMarkdownForQuotePreview(raw: string): string {
   if (!raw) return '';
@@ -9,10 +10,12 @@ export function stripMarkdownForQuotePreview(raw: string): string {
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/(^|\s)#{1,6}\s+/gm, '$1')
+    .replace(/^\s*#{1,6}\s+/gm, '')
     .replace(/^\s*>\s?/gm, '')
-    .replace(/(\*\*|__)(.*?)\1/g, '$2')
-    .replace(/(\*|_)(?!\s)(.*?)(?<!\s)\1/g, '$2')
+    .replace(/\*\*(?!\s)(.*?)(?<!\s)\*\*/g, '$1')
+    .replace(/(?<![\p{L}\p{N}_])__(?!\s)(.*?)(?<!\s)__(?![\p{L}\p{N}_])/gu, '$1')
+    .replace(/\*(?!\s)(.*?)(?<!\s)\*/g, '$1')
+    .replace(/(?<![\p{L}\p{N}_])_(?!\s)(.*?)(?<!\s)_(?![\p{L}\p{N}_])/gu, '$1')
     .replace(/~~(.*?)~~/g, '$1')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/\s+/g, ' ')

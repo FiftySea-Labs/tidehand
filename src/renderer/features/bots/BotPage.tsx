@@ -879,6 +879,7 @@ export function BotPage(props: BotPageProps) {
           centeredEmptyStage={isCenteredEmptyStage()}
           emptyTail={
             <Show when={!split.splitActive() && (props.bot.starterPrompts?.length ?? 0) > 0}>
+              {/* Intentionally cap the centered empty launchpad grid to a balanced 2×2 (4 cards max). */}
               <div class="empty-stage-starters" role="group" aria-label={t('desktop.bots.starterPrompts')}>
                 <For each={(props.bot.starterPrompts ?? []).slice(0, 4)}>
                   {(prompt) => (

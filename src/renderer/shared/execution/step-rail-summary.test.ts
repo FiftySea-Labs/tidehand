@@ -27,6 +27,18 @@ test('summarizeSettledStepCategories groups recognized tool categories in stable
   ]);
 });
 
+test('summarizeSettledStepCategories prioritizes step.name and classifies web_search accurately', () => {
+  const steps: RunStep[] = [
+    makeStep({ id: '1', name: 'web_search', label: 'Search docs' }),
+    makeStep({ id: '2', name: 'read_file', label: 'Read shell-tool.ts' }),
+    makeStep({ id: '3', name: 'read_file', label: 'Read write-ops.ts' }),
+  ];
+  assert.deepEqual(summarizeSettledStepCategories(steps), [
+    { category: 'read', count: 2 },
+    { category: 'web', count: 1 },
+  ]);
+});
+
 test('summarizeSettledStepCategories returns empty array for empty or generic steps', () => {
   assert.deepEqual(summarizeSettledStepCategories([]), []);
   assert.deepEqual(summarizeSettledStepCategories([makeStep({ label: 'Summarize output' })]), []);
