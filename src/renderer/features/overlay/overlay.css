@@ -789,12 +789,7 @@ html[data-overlay] #root {
 :root[data-motion="reduce"] .island-avatar-dot--running,
 :root[data-motion="reduce"] .island-pill-rail-fill,
 :root[data-motion="reduce"] .island-row-progress-fill,
-:root[data-motion="reduce"] .island-run-hover-actions,
-[data-reduce-motion="true"] .island-shell,
-[data-reduce-motion="true"] .island-avatar-dot--running,
-[data-reduce-motion="true"] .island-pill-rail-fill,
-[data-reduce-motion="true"] .island-row-progress-fill,
-[data-reduce-motion="true"] .island-run-hover-actions {
+:root[data-motion="reduce"] .island-run-hover-actions {
   transition: none;
   animation: none;
 }

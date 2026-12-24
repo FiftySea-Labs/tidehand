@@ -3,6 +3,7 @@ import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { AnimatedCopyIcon } from '../../ui/motion/AnimatedCopyIcon';
 import { ErrorNotice } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
@@ -159,7 +160,7 @@ export function SideQuestionView(props: {
                   <MarkdownContent text={entry.answer} />
                   <div class="side-q-answer-actions">
                     <button type="button" class="side-q-action-btn" onClick={() => void copyAnswer(entry)}>
-                      <Icon name={copiedId() === entry.id ? 'check' : 'copy'} />
+                      <AnimatedCopyIcon copied={copiedId() === entry.id} size="sm" />
                       <span>{copiedId() === entry.id ? t('common.action.copied') : t('common.action.copy')}</span>
                     </button>
                     <button type="button" class="side-q-action-btn" onClick={() => props.onQuoteToMain(entry.answer)}>

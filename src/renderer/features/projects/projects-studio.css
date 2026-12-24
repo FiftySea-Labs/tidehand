@@ -885,7 +885,7 @@
   box-shadow: var(--shadow-soft);
 }
 
-/* Subview reveal, quick dialog entrance & save confirmation bloom */
+/* Subview reveal & quick dialog entrance */
 .project-subview-stage {
   flex: 1 1 0;
   min-width: 0;
@@ -897,14 +897,4 @@
 
 .dialog.project-quick-dialog[open] {
   animation: projectQuickDialogIn var(--project-dur-glide) var(--project-ease-spring) both;
-}
-
-.project-save-bloom {
-  animation: projectSaveBloom 420ms var(--project-ease-spring);
-}
-
-.project-skeleton-shimmer {
-  background: linear-gradient(90deg, var(--quiet) 25%, var(--hover) 50%, var(--quiet) 75%);
-  background-size: 240% 100%;
-  animation: projectSkeletonSweep 1.6s ease-in-out infinite;
 }
