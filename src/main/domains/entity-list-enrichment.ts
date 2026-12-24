@@ -297,8 +297,7 @@ export function countUnreadForBotPrincipal(
   const policy = resolveNonOwnerPolicy(store, principalId);
   const botMode = policy ? getBotGrantMode(policy, botId) : null;
   let unread = 0;
-  for (const sess of store.list<SessionLike>(STORE_TABLES.bot_sessions)) {
-    if (sess.archived || sess.purpose !== 'chat' || sess.botId !== botId) continue;
+  for (const sess of queryActiveChatBotSessions<SessionLike>(store, new Set([botId]))) {
     if (policy && botMode && !canAccessSession(policy, botMode, sess, { store, botId })) continue;
     const readCursor = resolveSessionReadCursor(sess, principalId);
     if (sess.lastAssistantMessageAt && sess.lastAssistantMessageAt > readCursor) {

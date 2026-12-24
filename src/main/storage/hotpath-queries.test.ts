@@ -8,10 +8,11 @@ import type { Item, Run, Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createCoreSettings } from '../core/settings';
-import { enrichBotsList, enrichGroupChatsList } from '../domains/entity-list-enrichment';
+import { countUnreadForBotPrincipal, enrichBotsList, enrichGroupChatsList } from '../domains/entity-list-enrichment';
 import { createUnifiedInbox } from '../domains/inbox';
 import { collectUnreadConversations, proactiveAndFollowUpsSourceProvider } from '../domains/inbox-sources';
 import { mcpAuthRequiredSourceProvider } from '../domains/mcp-auth-inbox-source';
+import { createProjectIndexer } from '../domains/projects/indexer';
 import {
   indexSingleProjectFile,
   invalidateProjectIndexCache,
@@ -20,6 +21,11 @@ import {
 } from '../domains/projects/indexer-core';
 import { buildPresetPrincipalPolicy, OWNER_PRINCIPAL_ID, REMOTE_PRINCIPALS_TABLE } from '../remote/acl';
 import {
+  queryActiveChatBotSessions,
+  queryActiveGroupSessions,
+  queryLatestPreviewMessagesForBotSessions,
+  queryLatestPreviewMessagesForGroupSessions,
+  queryLatestRunsForMcpAuthServers,
   queryMessagesWithUiBlocksSince,
   queryProjectFileIndexByProject,
   queryRecentUndeliveredTerminalRuns,
@@ -94,6 +100,7 @@ describe('P0-1: SQLite PRAGMAs, additive Migration 23, and bounded statement cac
           DROP INDEX IF EXISTS idx_records_group_sessions_group_updated;
           DROP INDEX IF EXISTS idx_records_run_attempts_run;
           DROP INDEX IF EXISTS idx_records_runs_mcp_auth_server;
+          DROP INDEX IF EXISTS idx_records_runs_terminal_ended;
           PRAGMA user_version = 22;
         `);
       } finally {
@@ -218,12 +225,30 @@ describe('P0-1: Hot-path indexed query parity, M18 ACL, TTL cache hit, and trans
           'M18 non-owner must skip unauthorized bot messages across pagination batches',
         );
 
-        // uiBlocks 7d window partial index check
+        // uiBlocks 7d window partial index check (covering chat, schedule, legacy omitted-purpose, and archived sessions)
         store.put(STORE_TABLES.bots, { id: 'bot-pub', name: 'PublicBot', updatedAt: now });
         store.put(STORE_TABLES.bot_sessions, {
           id: 'sess-ui',
           botId: 'bot-pub',
           purpose: 'chat',
+          updatedAt: now,
+        });
+        store.put(STORE_TABLES.bot_sessions, {
+          id: 'sess-sched',
+          botId: 'bot-pub',
+          purpose: 'schedule',
+          updatedAt: now,
+        });
+        store.put(STORE_TABLES.bot_sessions, {
+          id: 'sess-legacy',
+          botId: 'bot-pub',
+          updatedAt: now,
+        });
+        store.put(STORE_TABLES.bot_sessions, {
+          id: 'sess-archived',
+          botId: 'bot-pub',
+          purpose: 'schedule',
+          archived: true,
           updatedAt: now,
         });
         store.put(STORE_TABLES.messages, {
@@ -246,6 +271,60 @@ describe('P0-1: Hot-path indexed query parity, M18 ACL, TTL cache hit, and trans
           ],
         });
         store.put(STORE_TABLES.messages, {
+          id: 'msg-ui-sched',
+          botId: 'bot-pub',
+          sessionId: 'sess-sched',
+          seq: 1,
+          role: 'assistant',
+          text: 'Scheduled check-in proposal',
+          createdAt: now - 45_000,
+          uiBlocks: [
+            {
+              kind: 'proactive_feedback',
+              id: 'blk-sched',
+              feedbackState: 'active',
+              sourceLabel: 'Scheduled check',
+              reason: 'Cron follow-up',
+            },
+          ],
+        });
+        store.put(STORE_TABLES.messages, {
+          id: 'msg-ui-legacy',
+          botId: 'bot-pub',
+          sessionId: 'sess-legacy',
+          seq: 1,
+          role: 'assistant',
+          text: 'Legacy session check-in',
+          createdAt: now - 30_000,
+          uiBlocks: [
+            {
+              kind: 'proactive_feedback',
+              id: 'blk-legacy',
+              feedbackState: 'active',
+              sourceLabel: 'Legacy check',
+              reason: 'Omitted purpose session',
+            },
+          ],
+        });
+        store.put(STORE_TABLES.messages, {
+          id: 'msg-ui-archived',
+          botId: 'bot-pub',
+          sessionId: 'sess-archived',
+          seq: 1,
+          role: 'assistant',
+          text: 'Archived check-in',
+          createdAt: now - 20_000,
+          uiBlocks: [
+            {
+              kind: 'proactive_feedback',
+              id: 'blk-archived',
+              feedbackState: 'active',
+              sourceLabel: 'Archived check',
+              reason: 'Must be hidden',
+            },
+          ],
+        });
+        store.put(STORE_TABLES.messages, {
           id: 'msg-ui-expired',
           botId: 'bot-pub',
           sessionId: 'sess-ui',
@@ -258,7 +337,7 @@ describe('P0-1: Hot-path indexed query parity, M18 ACL, TTL cache hit, and trans
         const uiMsgs = queryMessagesWithUiBlocksSince(store, now - 7 * 24 * 60 * 60_000, 120);
         assert.deepEqual(
           uiMsgs.map((m) => m.id),
-          ['msg-ui-recent'],
+          ['msg-ui-archived', 'msg-ui-legacy', 'msg-ui-sched', 'msg-ui-recent'],
         );
 
         const proactiveItems = proactiveAndFollowUpsSourceProvider.collect({
@@ -277,6 +356,22 @@ describe('P0-1: Hot-path indexed query parity, M18 ACL, TTL cache hit, and trans
         assert.equal(
           proactiveItems.some((item) => item.ref === 'msg-ui-recent:blk-1'),
           true,
+          'chat session proactive_feedback card must be returned',
+        );
+        assert.equal(
+          proactiveItems.some((item) => item.ref === 'msg-ui-sched:blk-sched'),
+          true,
+          'purpose: schedule session proactive_feedback card must be returned',
+        );
+        assert.equal(
+          proactiveItems.some((item) => item.ref === 'msg-ui-legacy:blk-legacy'),
+          true,
+          'legacy omitted-purpose session proactive_feedback card must be returned',
+        );
+        assert.equal(
+          proactiveItems.some((item) => item.ref === 'msg-ui-archived:blk-archived'),
+          false,
+          'archived session proactive_feedback card must be excluded',
         );
 
         // MCP auth correlation without full runs scan
@@ -446,6 +541,52 @@ describe('P0-1: Hot-path indexed query parity, M18 ACL, TTL cache hit, and trans
         assert.equal(shown.length, 1);
         assert.equal(listCalls, 0);
 
+        // Long-running run that started far earlier (`createdAt`) than 60 short runs + 80 internal runs,
+        // but finished last (`endedAt`), MUST NOT be truncated by queryRecentUndeliveredTerminalRuns.
+        store.transaction(() => {
+          for (let i = 0; i < 60; i++) {
+            const shortRun = makeBotRun(`run-short-${i}`, 'bot-n', 'sess-n', 'succeeded', now + 2_000 + i * 10);
+            store.put(STORE_TABLES.runs, shortRun);
+            store.put(STORE_TABLES.notification_deliveries, {
+              id: `run:${shortRun.id}`,
+              kind: 'completion',
+              status: 'skipped',
+            });
+          }
+          for (let i = 0; i < 80; i++) {
+            const internalRun: Run = {
+              id: `run-internal-${i}`,
+              status: 'succeeded',
+              lastSeq: 1,
+              createdAt: now + 30_000 + i * 10,
+              endedAt: now + 30_050 + i * 10,
+              text: 'internal',
+              request: {
+                requestId: `req-internal-${i}`,
+                trigger: 'memory_review',
+                executor: { kind: 'bot', id: 'bot-n' },
+                target: { sessionId: 'sess-n' },
+                input: {},
+              },
+            };
+            store.put(STORE_TABLES.runs, internalRun);
+          }
+          const longRun: Run = {
+            ...makeBotRun('run-long-running', 'bot-n', 'sess-n', 'failed', now - 500_000),
+            endedAt: now + 20_000,
+          };
+          store.put(STORE_TABLES.runs, longRun);
+        });
+        const undelivered = queryRecentUndeliveredTerminalRuns(store, 50);
+        assert.deepEqual(
+          undelivered.map((r) => r.id),
+          ['run-long-running'],
+          'long-running run finishing after 60 short runs and 80 internal runs must be returned',
+        );
+        settings.deliver();
+        assert.equal(shown.length, 2, 'settings.deliver() must notify for the late-finishing long-running run');
+        assert.equal(listCalls, 0);
+
         // Verify EXPLAIN QUERY PLAN uses Migration 23 partial indexes for hot-path queries.
         const uiPlan = store
           .db!.prepare(
@@ -518,6 +659,353 @@ describe('P0-1: Hot-path indexed query parity, M18 ACL, TTL cache hit, and trans
         assert.equal(removeCount, 5);
         assert.equal(txCount, 1, 'all 5 stale triage deletions must be batched in 1 transaction');
         assert.equal(removedOutsideTx, false, 'stale triage removal must never run outside a transaction');
+      } finally {
+        store.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('guards async indexProjectNow freshness stamp against concurrent invalidation and early close', async () => {
+    const dataDir = makeTempDir('tidehand-idx-race-data-');
+    const projDir = makeTempDir('tidehand-idx-race-root-');
+    try {
+      // Seed 25 files so indexProjectNow yields after the first 20 files via setImmediate.
+      for (let i = 0; i < 25; i++) {
+        writeFileSync(join(projDir, `file-${String(i).padStart(2, '0')}.md`), `# Note ${i}\nContent ${i}\n`, 'utf8');
+      }
+      const store = openWorkspace(dataDir);
+      try {
+        const now = 50_000;
+        const project = makeProjectRecord('prj-async-race', 'Async Race Project', projDir, now);
+        invalidateProjectIndexCache(project.id);
+
+        // 1. Concurrent file creation + cache invalidation while indexProjectNow is suspended mid-walk.
+        const indexer1 = createProjectIndexer(store, { dataRoot: dataDir, now: () => now });
+        const scan1 = indexer1.indexProjectNow(project);
+        writeFileSync(join(projDir, 'late-arrival.md'), '# Late Arrival\nCreated mid-scan.\n', 'utf8');
+        invalidateProjectIndexCache(project.id);
+        await scan1;
+        indexer1.close();
+
+        // Within the 10s TTL window, syncProjectIndex MUST NOT serve a stale cached count of 25.
+        const syncedAfterRace = syncProjectIndex(store, project, { nowMs: now + 500, dataRoot: dataDir });
+        assert.equal(
+          syncedAfterRace.indexedCount,
+          26,
+          'concurrent file creation during async indexProjectNow must not be hidden by stale TTL cache',
+        );
+        assert.ok(
+          queryProjectFileIndexByProject<{ id: string; projectId: string; relPath: string }>(store, project.id).some(
+            (row) => row.relPath === 'late-arrival.md',
+          ),
+        );
+
+        // 2. Early indexer.close() mid-scan must NOT stamp freshness cache.
+        const project2Dir = makeTempDir('tidehand-idx-close-root-');
+        try {
+          for (let i = 0; i < 25; i++) {
+            writeFileSync(join(project2Dir, `doc-${String(i).padStart(2, '0')}.md`), `# Doc ${i}\n`, 'utf8');
+          }
+          const project2 = makeProjectRecord('prj-async-close', 'Async Close Project', project2Dir, now);
+          invalidateProjectIndexCache(project2.id);
+
+          const indexer2 = createProjectIndexer(store, { dataRoot: dataDir, now: () => now });
+          const scan2 = indexer2.indexProjectNow(project2);
+          indexer2.close();
+          await scan2;
+
+          // Only the first 20 files were scanned before close; syncProjectIndex within TTL MUST scan remaining files.
+          const syncedAfterClose = syncProjectIndex(store, project2, { nowMs: now + 500, dataRoot: dataDir });
+          assert.equal(syncedAfterClose.indexedCount, 25);
+          assert.ok(
+            syncedAfterClose.updatedCount > 0,
+            'early-closed indexProjectNow must not stamp freshness cache and skip remaining files',
+          );
+        } finally {
+          rmSync(project2Dir, { recursive: true, force: true });
+        }
+      } finally {
+        store.close();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(projDir, { recursive: true, force: true });
+    }
+  });
+
+  it('hits USING INDEX without ANALYZE for every hotpath query on a 5,000-row database and trims whitespace previews', () => {
+    const dir = makeTempDir('tidehand-eqp-5k-');
+    try {
+      const store = openWorkspace(dir);
+      try {
+        const db = store.db!;
+        const now = Date.now();
+        store.transaction(() => {
+          for (let i = 0; i < 5_000; i++) {
+            store.put(STORE_TABLES.project_file_index, {
+              id: `prj-${i % 10}:f-${i}.md`,
+              projectId: `prj-${i % 10}`,
+              relPath: `f-${String(i).padStart(4, '0')}.md`,
+            });
+            store.put(STORE_TABLES.bot_sessions, {
+              id: `bs-${i}`,
+              botId: `bot-${i % 20}`,
+              purpose: i % 3 === 0 ? 'chat' : 'schedule',
+              archived: i % 7 === 0,
+              lastAssistantMessageAt: now - 10_000 + i,
+              lastReadAt: i % 2 === 0 ? now - 20_000 : now + 10_000,
+              updatedAt: now - 10_000 + i,
+            });
+            store.put(STORE_TABLES.group_sessions, {
+              id: `gs-${i}`,
+              groupChatId: `gc-${i % 20}`,
+              archived: i % 7 === 0,
+              updatedAt: now - 10_000 + i,
+            });
+            store.put(STORE_TABLES.messages, {
+              id: `m-${i}`,
+              botId: `bot-${i % 10}`,
+              sessionId: `bs-${i % 50}`,
+              seq: i + 1,
+              role: 'assistant',
+              text: i === 4950 ? ' \t\n\r ' : `msg ${i}`,
+              createdAt: now - 10_000 + i,
+              ...(i % 200 === 0 ? { uiBlocks: [{ kind: 'proactive_feedback', id: `b-${i}` }] } : {}),
+            });
+            store.put(STORE_TABLES.group_messages, {
+              id: `gm-${i}`,
+              groupChatId: `gc-${i % 10}`,
+              groupSessionId: `gs-${i % 50}`,
+              seq: i + 1,
+              sender: { kind: 'bot', botId: 'bot-0' },
+              text: i === 4950 ? '\t\r\n ' : `gmsg ${i}`,
+              createdAt: now - 10_000 + i,
+            });
+            store.put(STORE_TABLES.run_attempts, {
+              id: `ra-${i}`,
+              runId: `r-${i % 200}`,
+            });
+            store.put(STORE_TABLES.runs, {
+              id: `r-${i}`,
+              status: i % 5 === 0 ? 'failed' : 'succeeded',
+              lastSeq: 1,
+              createdAt: now - 10_000 + i,
+              endedAt: now - 5_000 + i,
+              text: `run ${i}`,
+              request: {
+                requestId: `req-${i}`,
+                trigger: i % 4 === 0 ? 'memory_review' : 'bot_message',
+                executor: { kind: 'bot', id: `bot-${i % 10}` },
+                target: { sessionId: `bs-${i % 50}` },
+                input: {},
+              },
+              ...(i % 250 === 0 ? { result: { mcpAuthRequired: { serverId: `srv-${i % 5}` } } } : {}),
+            });
+          }
+        });
+
+        // Confirm ANALYZE has never been executed (sqlite_stat1 does not exist).
+        const stat1 = db.prepare("SELECT name FROM sqlite_schema WHERE name = 'sqlite_stat1'").get();
+        assert.equal(stat1, undefined, 'EXPLAIN QUERY PLAN test must run WITHOUT ANALYZE');
+
+        const assertUsesIndex = (label: string, sql: string, params: Array<string | number>, expectedIndex: string) => {
+          const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail?: string }>;
+          const details = plan.map((row) => String(row.detail ?? ''));
+          assert.ok(
+            details.some((d) => d.includes(`USING INDEX ${expectedIndex}`)),
+            `${label} must hit USING INDEX ${expectedIndex} without ANALYZE, got: ${JSON.stringify(details)}`,
+          );
+          assert.ok(
+            !details.some((d) => d.includes('USE TEMP B-TREE')),
+            `${label} must not require TEMP B-TREE sort, got: ${JSON.stringify(details)}`,
+          );
+        };
+
+        assertUsesIndex(
+          'queryProjectFileIndexByProject',
+          `SELECT body FROM records
+           WHERE scope = 'project_file_index'
+             AND json_extract(body, '$.projectId') = ?
+           ORDER BY json_extract(body, '$.relPath')`,
+          ['prj-0'],
+          'idx_records_project_file_index_project',
+        );
+        assertUsesIndex(
+          'queryActiveChatBotSessions (single botId)',
+          `SELECT body FROM records
+           WHERE scope = 'bot_sessions'
+             AND json_extract(body, '$.purpose') = 'chat'
+             AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+             AND json_extract(body, '$.botId') = ?
+           ORDER BY json_extract(body, '$.lastAssistantMessageAt') DESC`,
+          ['bot-0'],
+          'idx_records_bot_sessions_chat_unread',
+        );
+        assertUsesIndex(
+          'queryActiveChatBotSessions (multi botId IN)',
+          `SELECT body FROM records
+           WHERE scope = 'bot_sessions'
+             AND json_extract(body, '$.purpose') = 'chat'
+             AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+             AND json_extract(body, '$.botId') IN (?, ?)
+           ORDER BY json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC`,
+          ['bot-0', 'bot-1'],
+          'idx_records_bot_sessions_chat_unread',
+        );
+        assertUsesIndex(
+          'queryActiveChatBotSessions (all)',
+          `SELECT body FROM records
+           WHERE scope = 'bot_sessions'
+             AND json_extract(body, '$.purpose') = 'chat'
+             AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+           ORDER BY json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC`,
+          [],
+          'idx_records_bot_sessions_chat_unread',
+        );
+        assertUsesIndex(
+          'queryActiveGroupSessions (single groupChatId)',
+          `SELECT body FROM records
+           WHERE scope = 'group_sessions'
+             AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+             AND json_extract(body, '$.groupChatId') = ?
+           ORDER BY json_extract(body, '$.updatedAt') DESC`,
+          ['gc-0'],
+          'idx_records_group_sessions_group_updated',
+        );
+        assertUsesIndex(
+          'queryActiveGroupSessions (multi groupChatId IN)',
+          `SELECT body FROM records
+           WHERE scope = 'group_sessions'
+             AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+             AND json_extract(body, '$.groupChatId') IN (?, ?)
+           ORDER BY json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC`,
+          ['gc-0', 'gc-1'],
+          'idx_records_group_sessions_group_updated',
+        );
+        assertUsesIndex(
+          'queryActiveGroupSessions (all)',
+          `SELECT body FROM records
+           WHERE scope = 'group_sessions'
+             AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+           ORDER BY json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC`,
+          [],
+          'idx_records_group_sessions_group_updated',
+        );
+        assertUsesIndex(
+          'queryMessagesWithUiBlocksSince',
+          `SELECT body FROM records
+           WHERE scope = 'messages'
+             AND json_type(body, '$.uiBlocks') = 'array'
+             AND json_extract(body, '$.createdAt') >= ?
+             AND json_array_length(body, '$.uiBlocks') > 0
+           ORDER BY json_extract(body, '$.createdAt') DESC
+           LIMIT ?`,
+          [now - 8_000, 120],
+          'idx_records_messages_uiblocks_created',
+        );
+        assertUsesIndex(
+          'queryRunAttemptsByRunId',
+          `SELECT body FROM records
+           WHERE scope = 'run_attempts'
+             AND json_extract(body, '$.runId') = ?`,
+          ['r-1'],
+          'idx_records_run_attempts_run',
+        );
+        assertUsesIndex(
+          'queryLatestRunsForMcpAuthServers',
+          `SELECT body FROM records
+           WHERE scope = 'runs'
+             AND json_extract(body, '$.result.mcpAuthRequired.serverId') IS NOT NULL
+             AND json_extract(body, '$.result.mcpAuthRequired.serverId') = ?
+           ORDER BY json_extract(body, '$.createdAt') DESC
+           LIMIT 5`,
+          ['srv-0'],
+          'idx_records_runs_mcp_auth_server',
+        );
+        assertUsesIndex(
+          'queryRecentUndeliveredTerminalRuns',
+          `SELECT body FROM (
+             SELECT id, body FROM records
+             WHERE scope = 'runs'
+               AND json_extract(body, '$.status') IN ('succeeded', 'failed', 'interrupted', 'partial')
+               AND COALESCE(json_extract(body, '$.request.trigger'), '') NOT IN (
+                 'memory_review', 'memory_curation', 'flow_retrospective', 'flow_builder', 'follow_up'
+               )
+             ORDER BY COALESCE(json_extract(body, '$.endedAt'), json_extract(body, '$.createdAt')) DESC
+             LIMIT ?
+           ) recent
+           WHERE NOT EXISTS (
+             SELECT 1 FROM records d
+             WHERE d.scope = 'notification_deliveries'
+               AND d.id = 'run:' || recent.id
+           )`,
+          [200],
+          'idx_records_runs_terminal_ended',
+        );
+        assertUsesIndex(
+          'queryLatestPreviewMessagesForBotSessions',
+          `SELECT body FROM records
+           WHERE scope = 'messages'
+             AND json_extract(body, '$.botId') = ?
+             AND json_extract(body, '$.sessionId') = ?
+             AND json_extract(body, '$.role') IN ('assistant', 'user')
+             AND length(trim(COALESCE(json_extract(body, '$.text'), ''), ' \t\n\r')) > 0
+           ORDER BY json_extract(body, '$.seq') DESC
+           LIMIT ?`,
+          ['bot-0', 'bs-0', 5],
+          'idx_records_messages_session_seq',
+        );
+        assertUsesIndex(
+          'queryLatestPreviewMessagesForGroupSessions',
+          `SELECT body FROM records
+           WHERE scope = 'group_messages'
+             AND json_extract(body, '$.groupChatId') = ?
+             AND json_extract(body, '$.groupSessionId') = ?
+             AND COALESCE(json_extract(body, '$.hiddenNoReply'), 0) != 1
+             AND json_extract(body, '$.sender.kind') IN ('bot', 'user')
+             AND length(trim(COALESCE(json_extract(body, '$.text'), ''), ' \t\n\r')) > 0
+           ORDER BY json_extract(body, '$.seq') DESC
+           LIMIT ?`,
+          ['gc-0', 'gs-0', 5],
+          'idx_records_group_messages_session_seq',
+        );
+
+        // Exercise each helper directly and verify tab/newline-only preview messages are skipped.
+        assert.equal(queryProjectFileIndexByProject(store, 'prj-0').length, 500);
+        assert.ok(queryActiveChatBotSessions(store, new Set(['bot-0'])).length > 0);
+        assert.ok(queryActiveChatBotSessions(store, new Set(['bot-0', 'bot-1'])).length > 0);
+        assert.ok(queryActiveChatBotSessions(store).length > 0);
+        assert.ok(queryActiveGroupSessions(store, new Set(['gc-0'])).length > 0);
+        assert.ok(queryActiveGroupSessions(store, new Set(['gc-0', 'gc-1'])).length > 0);
+        assert.ok(queryActiveGroupSessions(store).length > 0);
+        assert.equal(queryLatestRunsForMcpAuthServers(store, ['srv-0']).has('srv-0'), true);
+
+        const botPreview = queryLatestPreviewMessagesForBotSessions(store, [{ botId: 'bot-0', sessionId: 'bs-0' }]);
+        assert.equal(botPreview.get('bs-0')?.text, 'msg 4900', 'tab/newline-only message m-4950 must be skipped');
+        const groupPreview = queryLatestPreviewMessagesForGroupSessions(store, [
+          { groupChatId: 'gc-0', groupSessionId: 'gs-0' },
+        ]);
+        assert.equal(
+          groupPreview.get('gs-0')?.text,
+          'gmsg 4900',
+          'tab/newline-only group message gm-4950 must be skipped',
+        );
+
+        // countUnreadForBotPrincipal must use indexed query with 0 store.list calls.
+        let listCalls = 0;
+        const origList = store.list.bind(store);
+        const trackedStore = {
+          ...store,
+          list: <T extends Item>(scope: string) => {
+            listCalls += 1;
+            return origList<T>(scope);
+          },
+        } as unknown as Store;
+        const unreadCount = countUnreadForBotPrincipal(trackedStore, 'bot-0', OWNER_PRINCIPAL_ID);
+        assert.ok(unreadCount > 0);
+        assert.equal(listCalls, 0, 'countUnreadForBotPrincipal must not call store.list on SQLite');
       } finally {
         store.close();
       }

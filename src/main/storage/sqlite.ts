@@ -606,17 +606,27 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
     ON records(json_type(body, '$.uiBlocks'), json_extract(body, '$.createdAt') DESC)
     WHERE scope = 'messages';
   CREATE INDEX IF NOT EXISTS idx_records_bot_sessions_chat_unread
-    ON records(json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC)
-    WHERE scope = 'bot_sessions' AND json_extract(body, '$.purpose') = 'chat';
+    ON records(scope, json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC)
+    WHERE scope = 'bot_sessions'
+      AND json_extract(body, '$.purpose') = 'chat'
+      AND COALESCE(json_extract(body, '$.archived'), 0) != 1;
   CREATE INDEX IF NOT EXISTS idx_records_group_sessions_group_updated
-    ON records(json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC)
-    WHERE scope = 'group_sessions';
+    ON records(scope, json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC)
+    WHERE scope = 'group_sessions'
+      AND COALESCE(json_extract(body, '$.archived'), 0) != 1;
   CREATE INDEX IF NOT EXISTS idx_records_run_attempts_run
     ON records(json_extract(body, '$.runId'))
     WHERE scope = 'run_attempts';
   CREATE INDEX IF NOT EXISTS idx_records_runs_mcp_auth_server
     ON records(json_extract(body, '$.result.mcpAuthRequired.serverId'), json_extract(body, '$.createdAt') DESC)
-    WHERE scope = 'runs' AND json_extract(body, '$.result.mcpAuthRequired.serverId') IS NOT NULL;`,
+    WHERE scope = 'runs' AND json_extract(body, '$.result.mcpAuthRequired.serverId') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_runs_terminal_ended
+    ON records(scope, COALESCE(json_extract(body, '$.endedAt'), json_extract(body, '$.createdAt')) DESC)
+    WHERE scope = 'runs'
+      AND json_extract(body, '$.status') IN ('succeeded', 'failed', 'interrupted', 'partial')
+      AND COALESCE(json_extract(body, '$.request.trigger'), '') NOT IN (
+        'memory_review', 'memory_curation', 'flow_retrospective', 'flow_builder', 'follow_up'
+      );`,
 ];
 
 export function openWorkspace(

@@ -17,6 +17,7 @@ import { deleteVectorEmbeddingsForEntity, deleteVectorEmbeddingsForOwner } from 
 import type { SemanticIndexer } from '../semantic-indexer';
 import {
   expandCompanionParentRelPaths,
+  getProjectIndexInvalidationEpoch,
   indexRecordId,
   invalidateProjectIndexCache,
   listProjectFileRelPaths,
@@ -180,6 +181,7 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
       return { indexed: 0, skipped: 0, removed: 0 };
     }
 
+    const startEpoch = getProjectIndexInvalidationEpoch(store, project.id);
     const existingMap = new Map<string, ProjectFileIndexRecord>();
     for (const row of queryProjectFileIndexByProject<ProjectFileIndexRecord>(store, project.id)) {
       existingMap.set(row.relPath, row);
@@ -223,20 +225,24 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
       }
     }
 
-    for (const rel of existingMap.keys()) {
-      if (!diskSet.has(rel)) {
-        pendingDeletes.push({ projectId: project.id, relPath: rel });
-        removed += 1;
-        if (pendingUpserts.length + pendingDeletes.length >= TX_BATCH_SIZE) {
-          flushBatch(pendingUpserts, pendingDeletes);
-          pendingUpserts = [];
-          pendingDeletes = [];
+    if (!closed) {
+      for (const rel of existingMap.keys()) {
+        if (!diskSet.has(rel)) {
+          pendingDeletes.push({ projectId: project.id, relPath: rel });
+          removed += 1;
+          if (pendingUpserts.length + pendingDeletes.length >= TX_BATCH_SIZE) {
+            flushBatch(pendingUpserts, pendingDeletes);
+            pendingUpserts = [];
+            pendingDeletes = [];
+          }
         }
       }
     }
 
     flushBatch(pendingUpserts, pendingDeletes);
-    markProjectIndexSynced(project.id, nowMs, store, diskRelPaths.length);
+    if (!closed && getProjectIndexInvalidationEpoch(store, project.id) === startEpoch) {
+      markProjectIndexSynced(project.id, nowMs, store, diskRelPaths.length, startEpoch);
+    }
 
     // Best-effort low-priority extraction for unopened project PDFs (<= 15 MiB) so they become searchable automatically.
     if (!closed && options.dataRoot) {

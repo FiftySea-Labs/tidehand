@@ -601,7 +601,7 @@ export function createCoreSettings(
     }
     const quietHours = get().quietHours;
     const entityCache = new Map<string, NotifiableEntity | undefined>();
-    for (const run of queryRecentUndeliveredTerminalRuns(store, 50)) {
+    for (const run of queryRecentUndeliveredTerminalRuns(store, 200)) {
       deliverRun(run, { language, quietHours, entityCache });
     }
     primed = true;

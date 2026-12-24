@@ -45,6 +45,7 @@ const EXPECTED_PARTIAL_INDEXES = [
   'idx_records_group_sessions_group_updated',
   'idx_records_run_attempts_run',
   'idx_records_runs_mcp_auth_server',
+  'idx_records_runs_terminal_ended',
 ];
 
 function getIndexNames(db: DatabaseSync): Set<string> {

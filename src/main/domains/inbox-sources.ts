@@ -9,6 +9,7 @@ import {
   type UnreadConversationItem,
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { collectUnrecoveredBadScheduleOccurrences } from '../schedules/end-time-and-cleanup';
 import {
@@ -28,6 +29,7 @@ import {
   queryOpenFollowUps,
   queryPendingAttentionRecords,
   queryPendingMemoryCandidates,
+  queryRecordsByIds,
 } from '../storage/indexed-queries';
 import type { FlowOptimizationSuggestion } from './flow-retrospective-model';
 import {
@@ -817,14 +819,25 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
 
     // Pure informational proactive reminders clear once read; archived sessions are excluded;
     // proposal-backed cards in active sessions stay until acted on or dismissed.
+    // Query uiBlocks messages first and fetch their exact sessions by ID so `purpose: 'schedule'`
+    // and legacy sessions with omitted `purpose` are never dropped.
+    const cutoff = ctx.nowMs - 7 * 24 * 60 * 60_000;
+    const recentMsgs = queryMessagesWithUiBlocksSince<MessageRow>(ctx.store, cutoff, 120);
+    const candidateSessionIds = new Set<string>();
+    for (const msg of recentMsgs) {
+      if (ctx.activeBotIds.has(msg.botId) && msg.sessionId) {
+        candidateSessionIds.add(msg.sessionId);
+      }
+    }
+    const candidateSessions = [
+      ...queryRecordsByIds<BotSessionRow>(ctx.store, STORE_TABLES.bot_sessions, candidateSessionIds).values(),
+    ];
     const { activeSessionIds, readCursorBySessionId } = collectActiveBotSessionReadState(
-      queryActiveChatBotSessions<BotSessionRow>(ctx.store, ctx.activeBotIds),
+      candidateSessions,
       ctx.activeBotIds,
       ctx.principalId,
       OWNER_PRINCIPAL_ID,
     );
-    const cutoff = ctx.nowMs - 7 * 24 * 60 * 60_000;
-    const recentMsgs = queryMessagesWithUiBlocksSince<MessageRow>(ctx.store, cutoff, 120);
 
     let feedbackDetailBytesUsed = 0;
     for (const msg of recentMsgs) {

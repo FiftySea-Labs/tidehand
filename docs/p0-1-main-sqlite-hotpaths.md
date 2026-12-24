@@ -50,13 +50,15 @@ Add Migration 23 containing strictly additive `CREATE INDEX IF NOT EXISTS ...` s
 1. `idx_records_messages_uiblocks_created`:
    Partial expression index on `(json_type(body, '$.uiBlocks'), json_extract(body, '$.createdAt') DESC)` `WHERE scope = 'messages'`, enabling SQLite to execute `json_type(body, '$.uiBlocks') = 'array' AND createdAt >= ? ORDER BY createdAt DESC` as a pure index range scan with zero `TEMP B-TREE`.
 2. `idx_records_bot_sessions_chat_unread`:
-   Partial index on `(json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC)` `WHERE scope = 'bot_sessions' AND json_extract(body, '$.purpose') = 'chat'`.
+   Scope-prefixed partial index on `(scope, json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC)` `WHERE scope = 'bot_sessions' AND json_extract(body, '$.purpose') = 'chat' AND COALESCE(json_extract(body, '$.archived'), 0) != 1`, ensuring SQLite selects `USING INDEX` without `ANALYZE` for single-BOT, multi-BOT `IN`, and unfiltered queries.
 3. `idx_records_group_sessions_group_updated`:
-   Partial index on `(json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC)` `WHERE scope = 'group_sessions'`.
+   Scope-prefixed partial index on `(scope, json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC)` `WHERE scope = 'group_sessions' AND COALESCE(json_extract(body, '$.archived'), 0) != 1`, ensuring SQLite selects `USING INDEX` without `ANALYZE`.
 4. `idx_records_run_attempts_run`:
    Partial index on `(json_extract(body, '$.runId'))` `WHERE scope = 'run_attempts'`.
 5. `idx_records_runs_mcp_auth_server`:
    Partial index on `(json_extract(body, '$.result.mcpAuthRequired.serverId'), json_extract(body, '$.createdAt') DESC)` `WHERE scope = 'runs' AND json_extract(body, '$.result.mcpAuthRequired.serverId') IS NOT NULL`.
+6. `idx_records_runs_terminal_ended`:
+   Scope-prefixed partial index on `(scope, COALESCE(json_extract(body, '$.endedAt'), json_extract(body, '$.createdAt')) DESC)` `WHERE scope = 'runs' AND json_extract(body, '$.status') IN ('succeeded', 'failed', 'interrupted', 'partial') AND COALESCE(json_extract(body, '$.request.trigger'), '') NOT IN ('memory_review', 'memory_curation', 'flow_retrospective', 'flow_builder', 'follow_up')`, ensuring long-running runs that finish after many shorter runs are ordered at the head by settlement time without internal trigger noise.
 
 ### 2.3 Cohesive Hot-Path Indexed Queries (`src/main/storage/hotpath-queries.ts`)
 
@@ -67,18 +69,19 @@ Add domain-focused indexed query helpers (re-exported from `src/main/storage/ind
 - `queryLatestPreviewMessageForBotSession(store, botId, sessionId, accept?)`: uses `idx_records_messages_session_seq` descending with bounded cursor fallback for formatting-only messages.
 - `queryLatestPreviewMessageForGroupSession(store, groupChatId, groupSessionId, accept?)`: uses `idx_records_group_messages_session_seq` descending with bounded cursor pagination so M18 non-owner unauthorized-member-BOT filtering preserves 100% parity with full scans.
 - `queryLatestAssistantMessageForBotSession(store, botId, sessionId)` and `queryLatestBotMessageForGroupSession(store, groupChatId, groupSessionId)`: O(log N) unread preview lookups for `collectUnreadConversations`.
-- `queryMessagesWithUiBlocksSince(store, sinceMs, limit)`: uses `idx_records_messages_uiblocks_created`.
+- `queryMessagesWithUiBlocksSince(store, sinceMs, limit)`: uses `idx_records_messages_uiblocks_created`. `proactiveAndFollowUpsSourceProvider` queries these messages first and fetches their exact `bot_sessions` rows via `queryRecordsByIds`, preserving `purpose: 'schedule'` and legacy omitted-`purpose` sessions.
 - `queryLatestRunsForMcpAuthServers(store, serverIds)`: uses `idx_records_runs_mcp_auth_server`.
-- `queryRecentUndeliveredTerminalRuns(store, limitPerStatus)`: per-status equality seeks on `idx_records_runs_status_created` bounded by `LIMIT` per status and filtered via primary-key `NOT EXISTS` against `notification_deliveries`.
-- `queryProjectFileIndexByProject(store, projectId)`: uses `idx_records_project_file_index_project`.
+- `queryRecentUndeliveredTerminalRuns(store, limit)`: single bounded index scan on `idx_records_runs_terminal_ended` ordered by `COALESCE(endedAt, createdAt) DESC` (excluding internal non-notifiable triggers) and filtered via primary-key `NOT EXISTS` against `notification_deliveries`.
+- `queryProjectFileIndexByProject(store, projectId)`: uses `idx_records_project_file_index_project` with `ORDER BY json_extract(body, '$.relPath')` so SQLite chooses the partial index without `ANALYZE`.
 - `queryRunAttemptsByRunId(store, runId)`: uses `idx_records_run_attempts_run`.
 - `queryRecordsByIds(store, scope, ids)`: targeted batch primary-key lookup (`WHERE scope = ? AND id IN (...)`) for `library.ts`.
 - `queryMessagesWithAttachments(store, scope)`: SQL-filtered `json_array_length(body, '$.attachments') > 0` scan for `library.ts` legacy fallback resolution.
 
 ### 2.4 Event-Driven & Indexed Notification Delivery (`src/main/core/settings.ts`, `src/main/core/host.ts`)
 
-- Expose `deliverRun(run)` and `deliverAttention(record)` on `createCoreSettings` and wire them into `host.ts` (`runtime.onSettled` and `attention.subscribe.onCreated`) when `awake` is true, achieving O(1) notification evaluation on live events without scanning `runs`.
-- Update `deliver()` (used on startup priming, resume, and direct test calls) to use `queryPendingAttentionRecords` and `queryRecentUndeliveredTerminalRuns`, short-circuiting already-delivered IDs before entity lookups and caching BOT/Flow entity reads within a delivery pass.
+- Expose `deliverRun(run)` and `deliverAttention(record)` on `createCoreSettings` and wire them into `host.ts` (`runtime.onSettled` and `attention.subscribe.onCreated`) when `awake` is true, achieving O(1) notification evaluation on live events without scanning `runs` and avoiding redundant 50ms fallback `settings.deliver()` invocations for runtime-handled events.
+- Prime `settings.deliver()` in `host.ts` right before `scheduler.resume()` and `runtime.resume()` so runs settling immediately upon resume are never dropped as unprimed.
+- Update `deliver()` (used on startup priming, resume, out-of-band fallback, and direct test calls) to use `queryPendingAttentionRecords` and `queryRecentUndeliveredTerminalRuns`, short-circuiting already-delivered IDs before entity lookups and caching BOT/Flow entity reads within a delivery pass.
 
 ### 2.5 Transactional Inbox Triage Cleanup (`src/main/domains/inbox.ts`)
 
@@ -90,19 +93,21 @@ Add domain-focused indexed query helpers (re-exported from `src/main/storage/ind
 - Track `{ syncedAt, indexedCount, epoch }` per `(store, projectId)` using a `WeakMap<Store, Map<...>>` paired with a per-`projectId` invalidation epoch counter so cache state never leaks across test stores and `invalidateProjectIndexCache(projectId)` invalidates immediately.
 - Check `!options.force && cached && cached.epoch === currentEpoch && nowMs - cached.syncedAt < INDEX_FRESHNESS_MS && cached.indexedCount > 0` **before** any store query, resulting in 0 `store.list` and 0 SQL queries on TTL hits.
 - Invalidate the cache whenever `indexSingleProjectFile`, `removeSingleProjectFileIndex`, or `removeProjectIndex` mutates the index.
+- In `indexer.ts` (`indexProjectNow`), snapshot `getProjectIndexInvalidationEpoch(store, project.id)` before starting the async directory walk and only stamp the freshness cache if `!closed` and the epoch has not advanced, ensuring concurrent file mutations or early close never leave a stale TTL cache entry.
 - Replace all full `store.list(STORE_TABLES.project_file_index)` scans in `indexer-core.ts` and `indexer.ts` with `queryProjectFileIndexByProject(store, projectId)`.
 
 ### 2.7 Library Hot-Path Optimization (`src/main/domains/library.ts`)
 
 - Single-item operations (`library.get`, `library.preview`, `library.stageToTarget`) resolve only the target record and its directly referenced `run`, `session`, and `bot`/`flow`/`group` via O(1) `store.get`, eliminating 6-table full scans.
-- `library.list` loads only `runs`, `bot_sessions`, and `group_sessions` referenced by actual `attachments`/`artifacts` via `queryRecordsByIds`, skips messages without attachments via `queryMessagesWithAttachments`, and caches synchronized L1 metadata keyed by a fast SQLite fingerprint of `attachments` + `artifacts` while keeping `library_items` synchronized via cached prepared statements and serving direct indexed `library_items` reads when clean.
+- `library.list` uses targeted batch lookups (`buildScopedLookupMaps`) instead of scanning full `runs`, `bot_sessions`, `group_sessions`, `messages`, and `group_messages` tables: it batch-fetches only the `runs` referenced by `attachments`/`artifacts` first via `queryRecordsByIds`, derives group vs. BOT session ownership from both attachment metadata and those fetched runs, batch-fetches only the referenced `bot_sessions` and `group_sessions` via `queryRecordsByIds`, and filters legacy message fallback scans via `queryMessagesWithAttachments`.
+- The SQLite `library_items` mirror table is updated using cached prepared statements and skips redundant `BEGIN IMMEDIATE` mirror writes when the serialized L1 metadata fingerprint is unchanged (reads are always assembled live from the targeted lookups and verified against live blob/artifact existence).
 
 ## 3. Failure Handling & Rollback Safety
 
 - **Mock-store fallback**: Every query helper checks `(store as { db?: DatabaseSync }).db`. When absent (pure in-memory test doubles), it executes identical semantics against `store.list(...)`.
 - **Additive-only migration**: Migration 23 contains only `CREATE INDEX IF NOT EXISTS ...`. It is idempotent, requires no destructive DDL, skips `VACUUM INTO`, and can be rolled back cleanly if interrupted inside `BEGIN IMMEDIATE`.
 - **M18 ACL preservation**: All BOT/Group preview and Library queries enforce identical `canAccessSession`, `canAccessGroupSession`, `isBotReadable`, `resolveRunAccess`, and `uploadedByPrincipalId` checks.
-- **Cache consistency**: `syncProjectIndex` cache is invalidated on every single-file or project mutation; `library.ts` validates live SQLite record counts/byte-fingerprints before reusing synchronized L1 rows and always verifies live blob/artifact existence.
+- **Cache consistency**: `syncProjectIndex` cache is invalidated on every single-file or project mutation and guarded by an invalidation epoch check across async `indexProjectNow` walks; `library.ts` builds live responses from targeted primary-key lookups and only skips redundant `library_items` mirror writes when the serialized L1 fingerprint matches.
 
 ## 4. Acceptance Criteria
 

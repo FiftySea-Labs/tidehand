@@ -363,26 +363,34 @@ export function createLibrary(options: LibraryDomainOptions) {
     for (const gc of store.list<GroupChatRecord>(STORE_TABLES.group_chats)) groups.set(gc.id, gc);
 
     const runIds = new Set<string>();
-    const botSessionIds = new Set<string>();
-    const groupSessionIds = new Set<string>();
-
     for (const att of rawAttachments) {
       if (att.runId) runIds.add(att.runId);
-      const fb = fallbackMsgs.get(att.id);
-      const isGroup = Boolean(att.groupChatId || fb?.groupChatId);
-      const sid = att.sessionId ?? fb?.sessionId;
-      if (sid) {
-        if (isGroup) groupSessionIds.add(sid);
-        else botSessionIds.add(sid);
-      }
     }
     for (const art of rawArtifacts) {
       if (art.runId) runIds.add(art.runId);
     }
 
     const runs = queryRecordsByIds<Run>(store, STORE_TABLES.runs, runIds);
+    const botSessionIds = new Set<string>();
+    const groupSessionIds = new Set<string>();
+
+    for (const att of rawAttachments) {
+      const run = att.runId ? runs.get(att.runId) : undefined;
+      const fb = fallbackMsgs.get(att.id);
+      const isGroup = Boolean(
+        att.groupChatId ||
+          fb?.groupChatId ||
+          run?.request?.trigger === 'group_message' ||
+          run?.request?.target?.groupChatId,
+      );
+      const sid = att.sessionId ?? fb?.sessionId;
+      if (sid) {
+        if (isGroup) groupSessionIds.add(sid);
+        else botSessionIds.add(sid);
+      }
+    }
     for (const run of runs.values()) {
-      if (run.request.trigger === 'group_message') {
+      if (run.request.trigger === 'group_message' || run.request.target.groupChatId) {
         if (typeof run.request.target.groupSessionId === 'string' && run.request.target.groupSessionId) {
           groupSessionIds.add(run.request.target.groupSessionId);
         }

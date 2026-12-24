@@ -115,18 +115,29 @@ const SHEET_EXTS = new Set(['.csv', '.tsv', '.xlsx', '.xls']);
 const syncCacheByStore = new WeakMap<Store, Map<string, { syncedAt: number; indexedCount: number; epoch: number }>>();
 const invalidationEpochByProject = new Map<string, number>();
 
+export function getProjectIndexInvalidationEpoch(_store: Store, projectId: string): number {
+  return invalidationEpochByProject.get(projectId) ?? 0;
+}
+
 export function invalidateProjectIndexCache(projectId: string): void {
   invalidationEpochByProject.set(projectId, (invalidationEpochByProject.get(projectId) ?? 0) + 1);
 }
 
-export function markProjectIndexSynced(projectId: string, nowMs: number, store?: Store, indexedCount?: number): void {
+export function markProjectIndexSynced(
+  projectId: string,
+  nowMs: number,
+  store?: Store,
+  indexedCount?: number,
+  expectedEpoch?: number,
+): void {
   if (!store || typeof indexedCount !== 'number') return;
+  const epoch = invalidationEpochByProject.get(projectId) ?? 0;
+  if (expectedEpoch !== undefined && epoch !== expectedEpoch) return;
   let perProject = syncCacheByStore.get(store);
   if (!perProject) {
     perProject = new Map();
     syncCacheByStore.set(store, perProject);
   }
-  const epoch = invalidationEpochByProject.get(projectId) ?? 0;
   perProject.set(projectId, { syncedAt: nowMs, indexedCount, epoch });
 }
 

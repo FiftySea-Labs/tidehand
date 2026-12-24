@@ -22,6 +22,19 @@ export function queryActiveChatBotSessions<T extends Item & { botId: string; pur
   if (botIds && botIds.size === 0) return [];
   const db = getDb(store);
   if (db) {
+    if (botIds && botIds.size === 1) {
+      const [botId] = botIds;
+      const rows = prepareCached(
+        db,
+        `SELECT body FROM records
+         WHERE scope = 'bot_sessions'
+           AND json_extract(body, '$.purpose') = 'chat'
+           AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+           AND json_extract(body, '$.botId') = ?
+         ORDER BY json_extract(body, '$.lastAssistantMessageAt') DESC`,
+      ).all(botId!) as Array<{ body: string }>;
+      return rows.map((row) => JSON.parse(row.body) as T);
+    }
     if (botIds && botIds.size <= MAX_SQL_IN_PARAMS) {
       const ids = [...botIds];
       const placeholders = ids.map(() => '?').join(',');
@@ -31,7 +44,8 @@ export function queryActiveChatBotSessions<T extends Item & { botId: string; pur
          WHERE scope = 'bot_sessions'
            AND json_extract(body, '$.purpose') = 'chat'
            AND COALESCE(json_extract(body, '$.archived'), 0) != 1
-           AND json_extract(body, '$.botId') IN (${placeholders})`,
+           AND json_extract(body, '$.botId') IN (${placeholders})
+         ORDER BY json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC`,
       ).all(...ids) as Array<{ body: string }>;
       return rows.map((row) => JSON.parse(row.body) as T);
     }
@@ -40,7 +54,8 @@ export function queryActiveChatBotSessions<T extends Item & { botId: string; pur
       `SELECT body FROM records
        WHERE scope = 'bot_sessions'
          AND json_extract(body, '$.purpose') = 'chat'
-         AND COALESCE(json_extract(body, '$.archived'), 0) != 1`,
+         AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+       ORDER BY json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC`,
     ).all() as Array<{ body: string }>;
     const parsed = rows.map((row) => JSON.parse(row.body) as T);
     return botIds ? parsed.filter((sess) => botIds.has(sess.botId)) : parsed;
@@ -61,6 +76,18 @@ export function queryActiveGroupSessions<T extends Item & { groupChatId: string;
   if (groupIds && groupIds.size === 0) return [];
   const db = getDb(store);
   if (db) {
+    if (groupIds && groupIds.size === 1) {
+      const [groupChatId] = groupIds;
+      const rows = prepareCached(
+        db,
+        `SELECT body FROM records
+         WHERE scope = 'group_sessions'
+           AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+           AND json_extract(body, '$.groupChatId') = ?
+         ORDER BY json_extract(body, '$.updatedAt') DESC`,
+      ).all(groupChatId!) as Array<{ body: string }>;
+      return rows.map((row) => JSON.parse(row.body) as T);
+    }
     if (groupIds && groupIds.size <= MAX_SQL_IN_PARAMS) {
       const ids = [...groupIds];
       const placeholders = ids.map(() => '?').join(',');
@@ -69,7 +96,8 @@ export function queryActiveGroupSessions<T extends Item & { groupChatId: string;
         `SELECT body FROM records
          WHERE scope = 'group_sessions'
            AND COALESCE(json_extract(body, '$.archived'), 0) != 1
-           AND json_extract(body, '$.groupChatId') IN (${placeholders})`,
+           AND json_extract(body, '$.groupChatId') IN (${placeholders})
+         ORDER BY json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC`,
       ).all(...ids) as Array<{ body: string }>;
       return rows.map((row) => JSON.parse(row.body) as T);
     }
@@ -77,7 +105,8 @@ export function queryActiveGroupSessions<T extends Item & { groupChatId: string;
       db,
       `SELECT body FROM records
        WHERE scope = 'group_sessions'
-         AND COALESCE(json_extract(body, '$.archived'), 0) != 1`,
+         AND COALESCE(json_extract(body, '$.archived'), 0) != 1
+       ORDER BY json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC`,
     ).all() as Array<{ body: string }>;
     const parsed = rows.map((row) => JSON.parse(row.body) as T);
     return groupIds ? parsed.filter((sess) => groupIds.has(sess.groupChatId)) : parsed;
@@ -129,7 +158,7 @@ export function queryLatestPreviewMessagesForBotSessions<
          AND json_extract(body, '$.botId') = ?
          AND json_extract(body, '$.sessionId') = ?
          AND json_extract(body, '$.role') IN ('assistant', 'user')
-         AND length(trim(COALESCE(json_extract(body, '$.text'), ''))) > 0
+         AND length(trim(COALESCE(json_extract(body, '$.text'), ''), ' \t\n\r')) > 0
        ORDER BY json_extract(body, '$.seq') DESC
        LIMIT ?`,
     );
@@ -141,7 +170,7 @@ export function queryLatestPreviewMessagesForBotSessions<
          AND json_extract(body, '$.sessionId') = ?
          AND json_extract(body, '$.seq') < ?
          AND json_extract(body, '$.role') IN ('assistant', 'user')
-         AND length(trim(COALESCE(json_extract(body, '$.text'), ''))) > 0
+         AND length(trim(COALESCE(json_extract(body, '$.text'), ''), ' \t\n\r')) > 0
        ORDER BY json_extract(body, '$.seq') DESC
        LIMIT ?`,
     );
@@ -226,7 +255,7 @@ export function queryLatestPreviewMessagesForGroupSessions<
          AND json_extract(body, '$.groupSessionId') = ?
          AND COALESCE(json_extract(body, '$.hiddenNoReply'), 0) != 1
          AND json_extract(body, '$.sender.kind') IN ('bot', 'user')
-         AND length(trim(COALESCE(json_extract(body, '$.text'), ''))) > 0
+         AND length(trim(COALESCE(json_extract(body, '$.text'), ''), ' \t\n\r')) > 0
        ORDER BY json_extract(body, '$.seq') DESC
        LIMIT ?`,
     );
@@ -239,7 +268,7 @@ export function queryLatestPreviewMessagesForGroupSessions<
          AND json_extract(body, '$.seq') < ?
          AND COALESCE(json_extract(body, '$.hiddenNoReply'), 0) != 1
          AND json_extract(body, '$.sender.kind') IN ('bot', 'user')
-         AND length(trim(COALESCE(json_extract(body, '$.text'), ''))) > 0
+         AND length(trim(COALESCE(json_extract(body, '$.text'), ''), ' \t\n\r')) > 0
        ORDER BY json_extract(body, '$.seq') DESC
        LIMIT ?`,
     );
@@ -471,62 +500,55 @@ export function queryLatestRunsForMcpAuthServers(store: Store, serverIds: readon
 }
 
 const NOTIFIABLE_TERMINAL_RUN_STATUSES = ['succeeded', 'failed', 'interrupted', 'partial'] as const;
+const NON_NOTIFIABLE_INTERNAL_TRIGGERS = new Set([
+  'memory_review',
+  'memory_curation',
+  'flow_retrospective',
+  'flow_builder',
+  'follow_up',
+]);
 
 /**
- * Queries recent terminal runs that do not yet have a `notification_deliveries` receipt,
- * using bounded per-status seeks on `idx_records_runs_status_created` plus a PK `NOT EXISTS`
- * filter so notification delivery never performs a full `runs` table scan.
+ * Queries recent notifiable terminal runs that do not yet have a `notification_deliveries` receipt,
+ * ordered by `COALESCE(endedAt, createdAt) DESC` on Migration 23 partial index
+ * `idx_records_runs_terminal_ended` plus a PK `NOT EXISTS` filter so long-running runs finishing
+ * after many shorter runs are never truncated and internal triggers cannot crowd out user runs.
  */
-export function queryRecentUndeliveredTerminalRuns(store: Store, limitPerStatus = 50): Run[] {
-  const capped = Math.max(1, Math.min(200, limitPerStatus));
+export function queryRecentUndeliveredTerminalRuns(store: Store, limit = 200): Run[] {
+  const capped = Math.max(1, Math.min(500, limit));
   const db = getDb(store);
   if (db) {
-    const results: Run[] = [];
-    for (const status of NOTIFIABLE_TERMINAL_RUN_STATUSES) {
-      const rows = prepareCached(
-        db,
-        `SELECT body FROM (
-           SELECT id, body FROM records
-           WHERE scope = 'runs'
-             AND json_extract(body, '$.status') = '${status}'
-           ORDER BY json_extract(body, '$.createdAt') DESC
-           LIMIT ?
-         ) recent
-         WHERE NOT EXISTS (
-           SELECT 1 FROM records d
-           WHERE d.scope = 'notification_deliveries'
-             AND d.id = 'run:' || recent.id
-         )`,
-      ).all(capped) as Array<{ body: string }>;
-      for (const row of rows) {
-        results.push(JSON.parse(row.body) as Run);
-      }
-    }
-    results.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+    const rows = prepareCached(
+      db,
+      `SELECT body FROM (
+         SELECT id, body FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.status') IN ('succeeded', 'failed', 'interrupted', 'partial')
+           AND COALESCE(json_extract(body, '$.request.trigger'), '') NOT IN (
+             'memory_review', 'memory_curation', 'flow_retrospective', 'flow_builder', 'follow_up'
+           )
+         ORDER BY COALESCE(json_extract(body, '$.endedAt'), json_extract(body, '$.createdAt')) DESC
+         LIMIT ?
+       ) recent
+       WHERE NOT EXISTS (
+         SELECT 1 FROM records d
+         WHERE d.scope = 'notification_deliveries'
+           AND d.id = 'run:' || recent.id
+       )`,
+    ).all(capped) as Array<{ body: string }>;
+    const results = rows.map((row) => JSON.parse(row.body) as Run);
+    results.sort((a, b) => (a.endedAt ?? a.createdAt ?? 0) - (b.endedAt ?? b.createdAt ?? 0));
     return results;
   }
 
   const allowed = new Set<string>(NOTIFIABLE_TERMINAL_RUN_STATUSES);
-  const byStatus = new Map<string, Run[]>();
-  for (const run of store.list<Run>(STORE_TABLES.runs)) {
-    if (!allowed.has(run.status)) continue;
-    let list = byStatus.get(run.status);
-    if (!list) {
-      list = [];
-      byStatus.set(run.status, list);
-    }
-    list.push(run);
-  }
-  const results: Run[] = [];
-  for (const list of byStatus.values()) {
-    list.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-    for (const run of list.slice(0, capped)) {
-      if (!store.get(STORE_TABLES.notification_deliveries, `run:${run.id}`)) {
-        results.push(run);
-      }
-    }
-  }
-  results.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+  const candidates = store
+    .list<Run>(STORE_TABLES.runs)
+    .filter((run) => allowed.has(run.status) && !NON_NOTIFIABLE_INTERNAL_TRIGGERS.has(run.request?.trigger ?? ''))
+    .sort((a, b) => (b.endedAt ?? b.createdAt ?? 0) - (a.endedAt ?? a.createdAt ?? 0))
+    .slice(0, capped);
+  const results = candidates.filter((run) => !store.get(STORE_TABLES.notification_deliveries, `run:${run.id}`));
+  results.sort((a, b) => (a.endedAt ?? a.createdAt ?? 0) - (b.endedAt ?? b.createdAt ?? 0));
   return results;
 }
 
@@ -543,7 +565,8 @@ export function queryProjectFileIndexByProject<T extends Item & { projectId: str
       db,
       `SELECT body FROM records
        WHERE scope = 'project_file_index'
-         AND json_extract(body, '$.projectId') = ?`,
+         AND json_extract(body, '$.projectId') = ?
+       ORDER BY json_extract(body, '$.relPath')`,
     ).all(projectId) as Array<{ body: string }>;
     return rows.map((row) => JSON.parse(row.body) as T);
   }
