@@ -19,7 +19,7 @@ import {
   normalizeMessageTriggerMeta,
   type MobileLocationSnapshot,
 } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import type { ControlActionRecord, Run, UiBlock } from '../../../shared/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
@@ -133,6 +133,30 @@ export function MessageItem(props: {
   const [delegationExpanded, setDelegationExpanded] = createSignal(false);
   const [userExpanded, setUserExpanded] = createSignal(false);
   const [assistantFolded, setAssistantFolded] = createSignal(false);
+  const [hoverGrace, setHoverGrace] = createSignal(false);
+  let hoverLeaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearHoverGraceTimer() {
+    if (hoverLeaveTimer !== undefined) {
+      clearTimeout(hoverLeaveTimer);
+      hoverLeaveTimer = undefined;
+    }
+  }
+
+  function handleMessagePointerEnter() {
+    clearHoverGraceTimer();
+    setHoverGrace(true);
+  }
+
+  function handleMessagePointerLeave() {
+    clearHoverGraceTimer();
+    hoverLeaveTimer = setTimeout(() => {
+      hoverLeaveTimer = undefined;
+      setHoverGrace(false);
+    }, 220);
+  }
+
+  onCleanup(clearHoverGraceTimer);
 
   // Auto-expand collapsed user/assistant messages when find-in-conversation matches them.
   createEffect(
@@ -331,6 +355,7 @@ export function MessageItem(props: {
           'message-user-row',
           {
             'is-fresh': mountedFresh,
+            'is-hover-grace': hoverGrace(),
             'is-search-hit': props.searchHit,
             'is-search-active': props.searchActive,
             'is-menu-open': moreOpen() || shareMenuOpen(),
@@ -339,6 +364,8 @@ export function MessageItem(props: {
             'is-share-unselectable': Boolean(props.shareSelectMode && !canShareUser()),
           },
         ]}
+        onPointerEnter={handleMessagePointerEnter}
+        onPointerLeave={handleMessagePointerLeave}
         onClick={(e) => {
           if (!isUserShareSelecting()) return;
           e.preventDefault();
@@ -694,6 +721,7 @@ export function MessageItem(props: {
         'message-bot',
         {
           'is-fresh': mountedFresh,
+          'is-hover-grace': hoverGrace(),
           'is-streaming': Boolean(props.streaming),
           'is-latest-assistant': Boolean(props.isLatestAssistant || props.streaming),
           'is-search-hit': props.searchHit,
@@ -707,6 +735,8 @@ export function MessageItem(props: {
           'is-share-unselectable': Boolean(props.shareSelectMode && !canShareAssistant()),
         },
       ]}
+      onPointerEnter={handleMessagePointerEnter}
+      onPointerLeave={handleMessagePointerLeave}
       onClick={(e) => {
         if (!isAssistantShareSelecting()) return;
         e.preventDefault();

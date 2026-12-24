@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { isSoftwareWebGLRenderer } from './ambient-gate';
 import { isReducedMotion } from './reduced-motion';
+import { isComposerTypingRecently, markComposerTyping } from './typing-activity';
 
 describe('ui/motion pure helpers', () => {
   it('detects software WebGL renderer strings accurately', () => {
@@ -15,5 +16,12 @@ describe('ui/motion pure helpers', () => {
 
   it('defaults isReducedMotion to false outside browser DOM', () => {
     assert.equal(isReducedMotion(), false);
+  });
+
+  it('tracks recent composer typing within decay window', () => {
+    markComposerTyping(1_000);
+    assert.equal(isComposerTypingRecently(350, 1_200), true);
+    assert.equal(isComposerTypingRecently(350, 1_350), true);
+    assert.equal(isComposerTypingRecently(350, 1_400), false);
   });
 });

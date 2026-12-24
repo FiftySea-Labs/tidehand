@@ -24,7 +24,9 @@ import type { Run } from '../../../../shared/host';
 import { activeRunStatuses } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon, type IconName } from '../../../ui/icons';
+import { createPresence } from '../../../ui/motion/createPresence';
 import { SelectMenu } from '../../../ui/SelectMenu';
+import { createSmoothCameraAnimator } from './smooth-camera';
 import { statusLabel as runStatusLabel } from '../../../ui/live';
 import type { Flow, FlowStep } from '../live-types';
 import {
@@ -347,21 +349,43 @@ export function FlowCanvas(props: {
     return [{ x: rootPos.x - 168, y: rootPos.y }, ...positions, ...extraRightBounds];
   }
 
-  function fitToView(targetSteps = steps()) {
+  const [isTidying, setIsTidying] = createSignal(false);
+  let tidyTimer: ReturnType<typeof setTimeout> | undefined;
+  const cameraAnimator = createSmoothCameraAnimator(viewport, setViewport);
+  const addMenuPresence = createPresence(addMenuOpen, { exitMs: 140 });
+
+  onCleanup(() => {
+    cameraAnimator.cancel();
+    if (tidyTimer !== undefined) clearTimeout(tidyTimer);
+  });
+
+  function fitToView(targetSteps = steps(), animate = false) {
     if (!hostRef) return;
     const rect = hostRef.getBoundingClientRect();
-    setViewport(computeFitViewport(collectFitPoints(targetSteps), rect.width, rect.height, 76));
+    const nextVp = computeFitViewport(collectFitPoints(targetSteps), rect.width, rect.height, 76);
+    if (animate) {
+      cameraAnimator.animateTo(nextVp, 280);
+    } else {
+      cameraAnimator.cancel();
+      setViewport(nextVp);
+    }
   }
 
   function handleTidy() {
     if (props.readOnly) return;
     const layout = computeAutoLayout(steps(), edges());
     const nextSteps = steps().map((s) => ({ ...s, position: layout.get(s.id) ?? s.position }));
+    if (tidyTimer !== undefined) clearTimeout(tidyTimer);
+    setIsTidying(true);
+    tidyTimer = setTimeout(() => {
+      tidyTimer = undefined;
+      setIsTidying(false);
+    }, 360);
     setSteps(nextSteps);
     if (hostRef) {
       const rect = hostRef.getBoundingClientRect();
       const nextVp = computeFitViewport(collectFitPoints(nextSteps), rect.width, rect.height, 76);
-      setViewport(nextVp);
+      cameraAnimator.animateTo(nextVp, 300);
       commitLayoutOnly(nextSteps, nextVp);
     } else {
       commitLayoutOnly(nextSteps);
@@ -517,6 +541,7 @@ export function FlowCanvas(props: {
   function onWheel(e: WheelEvent) {
     if (!hostRef) return;
     e.preventDefault();
+    cameraAnimator.cancel();
     userMovedViewport = true;
     const vp = viewport();
     if (e.ctrlKey || e.metaKey) {
@@ -549,6 +574,7 @@ export function FlowCanvas(props: {
     setAddMenuOpen(false);
     setSelectedEdgeId(undefined);
     props.onSelectStep(undefined);
+    cameraAnimator.cancel();
     setIsPanning(true);
     const startX = e.clientX;
     const startY = e.clientY;
@@ -594,6 +620,11 @@ export function FlowCanvas(props: {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement | null)?.closest('.flow-port, .flow-node-quick-btn')) return;
     e.stopPropagation();
+    if (tidyTimer !== undefined) {
+      clearTimeout(tidyTimer);
+      tidyTimer = undefined;
+    }
+    setIsTidying(false);
     setAddMenuOpen(false);
     setSelectedEdgeId(undefined);
     props.onSelectStep(step.id);
@@ -773,7 +804,7 @@ export function FlowCanvas(props: {
       </Show>
 
       <div
-        class="flow-canvas-stage"
+        class={['flow-canvas-stage', { 'is-tidying': isTidying() }]}
         style={{ transform: `translate(${viewport().x}px, ${viewport().y}px) scale(${viewport().scale})` }}
       >
         <svg class="flow-canvas-svg" aria-hidden="true">
@@ -956,6 +987,7 @@ export function FlowCanvas(props: {
                   status() ? `is-${status()}` : '',
                   {
                     'is-selected': props.selectedStepId === step().id,
+                    'is-dragging': draggingNode()?.stepId === step().id,
                     'is-ai-highlighted': Boolean(props.highlightedStepIds?.has(step().id)),
                   },
                 ]}
@@ -1067,7 +1099,10 @@ export function FlowCanvas(props: {
         <button
           type="button"
           class="flow-toolbar-btn is-icon"
-          onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale - 0.15) }))}
+          onClick={() => {
+            const base = cameraAnimator.getTargetViewport();
+            cameraAnimator.animateTo({ ...base, scale: clampZoom(base.scale - 0.15) }, 180);
+          }}
           aria-label={t('desktop.flows.zoomOut')}
         >
           −
@@ -1076,20 +1111,28 @@ export function FlowCanvas(props: {
           type="button"
           class="flow-toolbar-zoom"
           title="100%"
-          onClick={() => setViewport((vp) => ({ ...vp, scale: 1 }))}
+          onClick={() => cameraAnimator.animateTo({ ...cameraAnimator.getTargetViewport(), scale: 1 }, 220)}
         >
           {Math.round(viewport().scale * 100)}%
         </button>
         <button
           type="button"
           class="flow-toolbar-btn is-icon"
-          onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale + 0.15) }))}
+          onClick={() => {
+            const base = cameraAnimator.getTargetViewport();
+            cameraAnimator.animateTo({ ...base, scale: clampZoom(base.scale + 0.15) }, 180);
+          }}
           aria-label={t('desktop.flows.zoomIn')}
         >
           +
         </button>
         <span class="flow-toolbar-sep" />
-        <button type="button" class="flow-toolbar-btn" onClick={() => fitToView()} title={t('desktop.flows.fitToView')}>
+        <button
+          type="button"
+          class="flow-toolbar-btn"
+          onClick={() => fitToView(steps(), true)}
+          title={t('desktop.flows.fitToView')}
+        >
           {t('desktop.flows.fit')}
         </button>
       </div>
@@ -1102,8 +1145,12 @@ export function FlowCanvas(props: {
               <Icon name="plus" />
               <span>{t('desktop.flows.addStep2')}</span>
             </button>
-            <Show when={addMenuOpen()}>
-              <div class="flow-add-menu">
+            <Show when={addMenuPresence.mounted()}>
+              <div
+                class="flow-add-menu"
+                data-state={addMenuPresence.state()}
+                onAnimationEnd={addMenuPresence.onAnimationEnd}
+              >
                 <For each={addMenuKinds}>
                   {(item) => (
                     <button type="button" class="flow-add-option" onClick={() => handleAddNode(item.kind)}>

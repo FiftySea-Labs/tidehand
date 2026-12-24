@@ -29,6 +29,7 @@ function InlineAttachmentImageTile(props: {
 }) {
   const { t } = usePreferences();
   const [decodeFailed, setDecodeFailed] = createSignal(false);
+  const [imgLoaded, setImgLoaded] = createSignal(false);
 
   const preview = useAttachmentPreviewSrc({
     owner: () => props.owner,
@@ -109,11 +110,15 @@ function InlineAttachmentImageTile(props: {
           >
             {(src) => (
               <img
+                ref={(el) => {
+                  if (el.complete && el.naturalWidth > 0) setImgLoaded(true);
+                }}
                 src={src()}
                 alt={props.attachment.caption || props.attachment.name}
-                class="msg-img-el"
+                class={['msg-img-el', { 'is-loaded': imgLoaded() }]}
                 loading="lazy"
                 decoding="async"
+                onLoad={() => setImgLoaded(true)}
                 onError={() => {
                   if (!preview.handleDecodeError()) {
                     setDecodeFailed(true);

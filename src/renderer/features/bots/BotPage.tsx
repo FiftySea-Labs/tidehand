@@ -10,6 +10,7 @@ import { resolveSessionUnreadFlag, useForegroundAutoMarkRead } from '../../app/u
 import { WorkspaceLayout } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { createPresence } from '../../ui/motion/createPresence';
 import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
@@ -87,6 +88,7 @@ export function BotPage(props: BotPageProps) {
   const [inspectDiff, setInspectDiff] = createSignal<{ changeSet: TurnChangeSetSummary; initialFile?: string }>();
   const [rewindTarget, setRewindTarget] = createSignal<ConversationMessage>();
   const [draggingOver, setDraggingOver] = createSignal(false);
+  const dropOverlayPresence = createPresence(draggingOver, { exitMs: 140 });
   const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
   const [inviteOpen, setInviteOpen] = createSignal(false);
@@ -895,8 +897,13 @@ export function BotPage(props: BotPageProps) {
           </Show>
         </WorkspaceLayout>
 
-        <Show when={draggingOver()}>
-          <div class="drop-overlay" aria-hidden="true">
+        <Show when={dropOverlayPresence.mounted()}>
+          <div
+            class="drop-overlay"
+            data-state={dropOverlayPresence.state()}
+            aria-hidden="true"
+            onAnimationEnd={dropOverlayPresence.onAnimationEnd}
+          >
             <div class="drop-overlay-card">
               <Icon name="attachment" />
               <strong>{t('desktop.bots.dropFilesToAttach')}</strong>

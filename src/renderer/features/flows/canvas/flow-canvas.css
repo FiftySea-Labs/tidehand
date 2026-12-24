@@ -399,7 +399,6 @@
   gap: 8px;
   box-sizing: border-box;
   cursor: pointer;
-  will-change: transform;
   transition:
     border-color var(--duration-fast),
     box-shadow var(--duration-fast);

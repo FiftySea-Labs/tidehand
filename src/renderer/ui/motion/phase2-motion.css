@@ -1,0 +1,372 @@
+/* Kinetic Stone Phase 2 — High-Frequency Scene Craft & Vitality Layer
+ * Strictly semantic CSS tokens only (zero raw color literals).
+ * Keeps existing feature CSS monoliths within their line budgets. */
+
+/* 1. SwapNumber vertical rolling counter */
+.ui-swap-num {
+  display: inline-block;
+  position: relative;
+  overflow: hidden;
+  vertical-align: bottom;
+  line-height: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.ui-swap-num-inner {
+  display: inline-block;
+  animation: uiSwapNumIn var(--motion-base) var(--ease-spring-calm) both;
+}
+@keyframes uiSwapNumIn {
+  from {
+    opacity: 0;
+    transform: translateY(60%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 2. Raycast-style Gliding Highlight for Cmd+K */
+.unified-search-list {
+  position: relative;
+}
+.unified-search-row {
+  position: relative;
+  z-index: 1;
+}
+.unified-search-list.has-glider .unified-search-row[data-active="true"],
+.unified-search-list.has-glider .unified-search-row:hover {
+  background: transparent;
+}
+.unified-search-row > .icon:last-child {
+  opacity: 0;
+  transform: translateX(-3px);
+  color: var(--muted);
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-spring-calm);
+}
+.unified-search-row[data-active="true"] > .icon:last-child {
+  opacity: 1;
+  transform: translateX(0);
+}
+.ui-gliding-highlight {
+  position: absolute;
+  left: 0;
+  right: 2px;
+  top: 0;
+  z-index: 0;
+  border-radius: 10px;
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  pointer-events: none;
+  transition:
+    transform var(--motion-fast) var(--ease-spring-calm),
+    height var(--motion-fast) var(--ease-spring-calm);
+}
+.ui-gliding-highlight[data-instant="true"] {
+  transition: none;
+}
+
+/* 3. Chat Stream: Hover leave-debounce, attachment load fade-in */
+.message-user-row.is-hover-grace .message-actions,
+.message-bot.is-hover-grace .message-actions {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.msg-img-el {
+  opacity: 0;
+  transition: opacity var(--motion-base) var(--ease-out);
+}
+.msg-img-el.is-loaded {
+  opacity: 1;
+}
+
+/* 4. L3 Inline Approval Card smooth entrance & high-risk two-step armed pulse */
+@keyframes uiAttentionCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes uiDangerArmedPulse {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-danger) 42%, transparent);
+  }
+  55% {
+    transform: scale(1.03);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--status-danger) 0%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+.inline-attention-card {
+  animation: uiAttentionCardIn var(--motion-enter) var(--ease-spring-soft) both;
+}
+.sem-btn-danger-armed {
+  animation: uiDangerArmedPulse 340ms var(--ease-out);
+}
+
+/* 5. Composer: Staged Chip & Steer Pill spring entrance, Send arrow launch nudge */
+@keyframes uiChipPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes uiSendArrowLaunch {
+  0% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  45% {
+    transform: translateY(-9px);
+    opacity: 0;
+  }
+  55% {
+    transform: translateY(9px);
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+.staged-chip {
+  animation: uiChipPopIn var(--motion-fast) var(--ease-spring-calm) both;
+}
+.steer-button {
+  animation: uiChipPopIn var(--motion-base) var(--ease-spring-calm) both;
+}
+.composer-primary-btn.is-launched .primary-icon-slot[data-slot="send"] .icon {
+  animation: uiSendArrowLaunch 300ms var(--ease-out);
+}
+.composer-collar-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-bottom: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows var(--motion-base) var(--ease-move),
+    margin-bottom var(--motion-base) var(--ease-move),
+    opacity var(--motion-fast) var(--ease-out);
+}
+.composer-collar-collapse.is-open {
+  grid-template-rows: 1fr;
+  margin-bottom: -8px;
+  opacity: 1;
+  pointer-events: auto;
+}
+.composer-collar-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.composer-collar-collapse > .composer-collar-collapse-inner > .composer-collar-stack {
+  margin-bottom: 0;
+  animation: none;
+}
+
+/* 6. Frosted Drag-and-Drop Overlay with symmetric Presence enter/exit */
+@keyframes uiDropCardIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+@keyframes uiDropCardOut {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+}
+.drop-overlay {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: uiFadeIn var(--motion-fast) var(--ease-out) both;
+}
+:root .drop-overlay .drop-overlay-card {
+  box-shadow: var(--rim-l3), var(--shadow-l3);
+  animation: uiDropCardIn var(--motion-base) var(--ease-spring-calm) both;
+}
+.drop-overlay[data-state="exiting"] {
+  animation: uiFadeOut var(--motion-exit) var(--ease-in) both;
+}
+.drop-overlay[data-state="exiting"] .drop-overlay-card {
+  animation: uiDropCardOut var(--motion-exit) var(--ease-in) both;
+}
+
+/* 7. Flow Canvas Vitality: live aura, animated edge flow, Tidy glide, drawer/menu exits */
+@keyframes uiFlowNodeBreath {
+  0% {
+    opacity: 0.52;
+    transform: scale(0.985);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.045);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.045);
+  }
+}
+@keyframes uiFlowEdgeDash {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.flow-node {
+  will-change: auto;
+}
+.flow-node.is-dragging {
+  will-change: transform;
+  box-shadow: var(--rim-l3), var(--shadow-float);
+  z-index: 6;
+}
+.flow-canvas-stage.is-tidying .flow-node {
+  will-change: transform;
+  transition:
+    transform var(--motion-stage) var(--ease-silk),
+    border-color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out);
+}
+.flow-node.is-running::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 16px;
+  border: 1.5px solid var(--action);
+  opacity: 0;
+  pointer-events: none;
+  animation: uiFlowNodeBreath 1.7s var(--ease-out) infinite;
+}
+.flow-run-dot.is-live,
+.flow-header-live-dot,
+.flow-node-status.is-running::before {
+  animation: stepPulse 1.3s ease-in-out infinite;
+}
+.flow-edge-path.is-active {
+  stroke-dasharray: 6 8;
+  animation: uiFlowEdgeDash 0.95s linear infinite;
+}
+:root .flow-add-menu {
+  transform-origin: bottom left;
+  box-shadow: var(--rim-l3), var(--shadow-l3);
+  animation: select-menu-in-up var(--motion-fast) var(--ease-spring-calm) both;
+}
+.flow-add-menu[data-state="exiting"] {
+  pointer-events: none;
+  animation: uiPopoverExitUp var(--motion-exit) var(--ease-in) both;
+}
+.flow-builder-drawer[data-state="exiting"] {
+  pointer-events: none;
+  animation: uiModalExit var(--motion-exit) var(--ease-in) both;
+}
+
+/* 8. Unified Inbox: spring Batch Bar enter/exit & smooth leaving card settle */
+@keyframes uiBatchBarIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes uiBatchBarOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+:root .uinbox-dock-wrap .uinbox-batch-bar {
+  box-shadow: var(--rim-l3), var(--shadow-l3);
+  animation: uiBatchBarIn var(--motion-enter) var(--ease-spring-calm) both;
+}
+.uinbox-dock-wrap[data-state="exiting"] {
+  pointer-events: none;
+}
+.uinbox-dock-wrap[data-state="exiting"] .uinbox-batch-bar {
+  animation: uiBatchBarOut var(--motion-exit) var(--ease-in) both;
+}
+
+/* 9. Power Gate, GPU Fallback & Reduced Motion Collapses */
+:root[data-ambient-paused="true"] .flow-node.is-running::after,
+:root[data-ambient-paused="true"] .flow-edge-path.is-active,
+:root[data-ambient-paused="true"] .flow-run-dot.is-live,
+:root[data-ambient-paused="true"] .flow-header-live-dot,
+:root[data-ambient-paused="true"] .flow-node-status.is-running::before {
+  animation-play-state: paused;
+}
+
+:root[data-gpu-fallback="true"] .drop-overlay {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-motion="reduce"] .ui-swap-num-inner,
+:root[data-motion="reduce"] .inline-attention-card,
+:root[data-motion="reduce"] .sem-btn-danger-armed,
+:root[data-motion="reduce"] .staged-chip,
+:root[data-motion="reduce"] .steer-button,
+:root[data-motion="reduce"] .drop-overlay,
+:root[data-motion="reduce"] .drop-overlay-card,
+:root[data-motion="reduce"] .flow-node.is-running::after,
+:root[data-motion="reduce"] .flow-edge-path.is-active,
+:root[data-motion="reduce"] .flow-run-dot.is-live,
+:root[data-motion="reduce"] .flow-header-live-dot,
+:root[data-motion="reduce"] .flow-add-menu,
+:root[data-motion="reduce"] .flow-builder-drawer,
+:root[data-motion="reduce"] .uinbox-batch-bar {
+  animation: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-swap-num-inner,
+  .inline-attention-card,
+  .sem-btn-danger-armed,
+  .staged-chip,
+  .steer-button,
+  .drop-overlay,
+  .drop-overlay-card,
+  .flow-node.is-running::after,
+  .flow-edge-path.is-active,
+  .flow-run-dot.is-live,
+  .flow-header-live-dot,
+  .flow-add-menu,
+  .flow-builder-drawer,
+  .uinbox-batch-bar {
+    animation: none;
+    transition: none;
+  }
+}

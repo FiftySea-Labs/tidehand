@@ -18,6 +18,7 @@ import { isPending } from '../../features/operations/live-types';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { SwapNumber } from '../../ui/motion/SwapNumber';
 import { toast } from '../../ui/toast';
 import { AttentionCardView, resolveDesktopPresentation } from './AttentionCardView';
 import { ReadonlyApprovalWaitingBar } from './ReadonlyApprovalWaitingBar';
@@ -563,7 +564,8 @@ export function InlineAttentionCard(props: {
                 <Show when={actionablePendingItems().length > 1}>
                   <div class="inline-attention-queue-bar">
                     <span class="inline-attention-queue-count">
-                      {t('desktop.base.request')} · {activeIndex() + 1} / {actionablePendingItems().length}
+                      {t('desktop.base.request')} · <SwapNumber value={activeIndex() + 1} /> /{' '}
+                      <SwapNumber value={actionablePendingItems().length} />
                     </span>
                     <div class="inline-attention-queue-nav">
                       <button
