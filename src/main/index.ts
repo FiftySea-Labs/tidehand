@@ -26,7 +26,7 @@ import { createElectronAppIconController, type DesktopAppIconController } from '
 import { buildDesktopApplicationMenu } from './desktop/app-menu';
 import { ARTIFACT_SCHEME, handleArtifactRequest } from './desktop/artifact-sandbox';
 import { handlePreviewRequest, PREVIEW_SCHEME } from './desktop/preview-protocol';
-import { parseTideHandDeepLink } from './desktop/deep-link';
+import { createDeepLinkDispatcher } from './desktop/deep-link-dispatcher';
 import {
   createManagedDesktopTray,
   type DeferredStartupHandle,
@@ -182,9 +182,6 @@ let quitting = false;
 let quittingForUpdate = false;
 let deferredStartup: DeferredStartupHandle | undefined;
 let idleUpdateTimer: ReturnType<typeof setInterval> | undefined;
-let pendingNavigation: string | undefined;
-let pendingPairUri: string | undefined;
-let pendingHostSelectId: string | undefined;
 const rendererFile = join(__dirname, '..', 'renderer', 'index.html');
 const boundsStore = createWindowBoundsStore(join(app.getPath('userData'), 'window-bounds-v1.json'));
 const workbench = createDesktopWorkbenchBridges({
@@ -201,14 +198,7 @@ const workbench = createDesktopWorkbenchBridges({
   onAppLockStateChange: (state) => {
     broadcastToWindows({ appLock: state });
     if (!state.locked) {
-      if (pendingHostSelectId) {
-        const hostId = pendingHostSelectId;
-        pendingHostSelectId = undefined;
-        remoteClients?.selectHost(hostId);
-      }
-      if (pendingNavigation || pendingPairUri) {
-        notifyRenderer();
-      }
+      deepLinkDispatcher.onUnlocked();
     }
   },
   rendererFile,
@@ -330,10 +320,8 @@ function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[
   const primary = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
   const appLocked = workbench.isAppLocked();
   if (appLocked) return;
-  const navPayload = {
-    ...(pendingNavigation ? { navigate: pendingNavigation } : {}),
-    ...(pendingPairUri ? { pairUri: pendingPairUri } : {}),
-  };
+  const navPayload = deepLinkDispatcher.peekRendererPayload();
+  const hasNavPayload = deepLinkDispatcher.hasPendingRendererPayload();
   const sharedPayload = {
     ...(extra?.hostContextChanged ? { hostContextChanged: true } : {}),
     ...(scopes && scopes.length > 0 ? { scopes } : {}),
@@ -345,15 +333,14 @@ function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[
     const isPrimary = primary ? win === primary : true;
     const payload = isPrimary ? { ...navPayload, ...sharedPayload } : sharedPayload;
     contents.send('tidehand:changed', payload);
-    if (isPrimary && !appLocked && (pendingNavigation || pendingPairUri)) deliveredNav = true;
+    if (isPrimary && !appLocked && hasNavPayload) deliveredNav = true;
   }
   // Forward sanitized scope/host-context updates to auxiliary overlays, strictly omitting navigate/pairUri.
-  if (Object.keys(sharedPayload).length > 0 || (!pendingNavigation && !pendingPairUri)) {
+  if (Object.keys(sharedPayload).length > 0 || !hasNavPayload) {
     workbench.broadcastToAuxiliaryWindows(sharedPayload);
   }
   if (deliveredNav) {
-    pendingNavigation = undefined;
-    pendingPairUri = undefined;
+    deepLinkDispatcher.clearRendererPayload();
   }
 }
 
@@ -365,36 +352,23 @@ function ensureAndFocusMainWindow() {
   mainWindow.focus();
 }
 
+const deepLinkDispatcher = createDeepLinkDispatcher({
+  isAppReady: () => app.isReady(),
+  isAppLocked: () => workbench.isAppLocked(),
+  ensureAndFocusMainWindow,
+  openMiniDockWithAsk: (prompt, botId) => workbench.openMiniDockWithAsk(prompt, botId),
+  selectRemoteHost: (hostId) => remoteClients?.selectHost(hostId),
+  hasRemoteHost: (hostId) =>
+    Boolean(remoteClients?.getPublicState().hosts.some((item: { hostId: string }) => item.hostId === hostId)),
+  notifyRenderer,
+});
+
 function openDeepLink(rawUrl: string) {
-  const link = parseTideHandDeepLink(rawUrl);
-  if (!link) return;
-  if (link.kind === 'pair') {
-    pendingPairUri = link.uri;
-    if (app.isReady()) ensureAndFocusMainWindow();
-    notifyRenderer();
-    return;
-  }
-  if (link.kind === 'host_navigate') {
-    const knownRemote = remoteClients
-      ?.getPublicState()
-      .hosts.some((item: { hostId: string }) => item.hostId === link.hostId);
-    if (knownRemote) {
-      if (workbench.isAppLocked()) {
-        pendingHostSelectId = link.hostId;
-      } else {
-        remoteClients?.selectHost(link.hostId);
-      }
-    }
-    openPath(link.path);
-    return;
-  }
-  openPath(link.path);
+  deepLinkDispatcher.openDeepLink(rawUrl);
 }
 
 function openPath(path: string) {
-  pendingNavigation = path;
-  ensureAndFocusMainWindow();
-  notifyRenderer();
+  deepLinkDispatcher.openPath(path);
 }
 
 function allowedSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
@@ -1091,7 +1065,13 @@ async function startDesktopApp() {
           syncTrayState();
         },
       },
-      { label: 'desktop overlays', run: () => workbench.startOverlays() },
+      {
+        label: 'desktop overlays',
+        run: () => {
+          workbench.startOverlays();
+          deepLinkDispatcher.flushPendingMiniDockAsk();
+        },
+      },
       { label: 'background update polling', run: () => host?.updates.startBackgroundPolling() },
       {
         label: 'idle update timer',

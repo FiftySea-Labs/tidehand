@@ -78,6 +78,7 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.nav.shortcut.toggleTerminal': 'Toggle workspace terminal',
   'desktop.nav.shortcut.summonQuickDock': 'Summon Quick Mini Dock',
   'desktop.nav.shortcut.toggleStatusIsland': 'Toggle Top Status Island',
+  'desktop.nav.shortcut.screenAsk': 'Screen Ask (capture region to Mini Dock)',
   'desktop.nav.resizeInspector': 'Resize inspector (double-click to reset)',
   'desktop.nav.dragToResizeInspector': 'Drag to resize inspector (double-click to reset)',
   'desktop.nav.runtime': 'Runtime',
@@ -152,6 +153,10 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.overlay.collapse': 'Collapse',
   'desktop.overlay.highRiskBadge': 'High risk',
   'desktop.overlay.noActiveTasks': 'All caught up',
+  'desktop.overlay.screenAskUnsupported':
+    'Interactive region capture is built in on macOS. Paste a screenshot here instead.',
+  'desktop.overlay.screenAskFailed':
+    'Unable to capture screen region. Check Screen Recording permission in System Settings.',
 });
 
 export const enDesktop = {

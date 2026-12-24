@@ -53,6 +53,7 @@ export const ALLOWED_SHORTCUT_IDS = new Set([
   'toggleTerminal',
   'summonQuickDock',
   'toggleStatusIsland',
+  'screenAsk',
 ]);
 
 export type SettingsPlaceId =
@@ -328,6 +329,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'shortcuts.item.toggleTerminal',
     'shortcuts.item.summonQuickDock',
     'shortcuts.item.toggleStatusIsland',
+    'shortcuts.item.screenAsk',
   ],
   models: ['models.providers', 'models.defaultModel', 'models.semanticSearch'],
   routes: ['routes.defaultModels', 'routes.subagentAuxiliary'],

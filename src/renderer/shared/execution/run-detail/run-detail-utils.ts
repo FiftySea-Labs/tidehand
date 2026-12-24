@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import type { FlowStepExecutionState } from '../../../../shared/flow-graph';
 import type { Data, Run, RunStatus, RunStep } from '../../../../shared/host';
@@ -9,6 +10,11 @@ const INLINE_SECRET_RE =
   /(?:sk-ant-|sk-proj-|sk-or-|sk-|gh[pousr]_|github_pat_|xox[abeoprs]-|Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
 
 const PENDING_DRAFT_PREFIX = 'tidehand:pending-bot-draft:';
+const [botDraftVersion, setBotDraftVersion] = createSignal(0);
+
+export function useBotDraftVersion() {
+  return botDraftVersion;
+}
 
 export type FailedStepAnchor = {
   key: string;
@@ -78,24 +84,28 @@ export function resolveRunRetryStrategy(params: {
 }
 
 /**
- * Stages a prefilled composer draft for a target BOT before navigating to its workspace.
- * The user reviews and sends it explicitly so no unexpected model execution occurs.
+ * Stages a prefilled composer draft for a target BOT scoped to a host (default `'local'`)
+ * before navigating to its workspace. The user reviews and sends it explicitly so no
+ * unexpected model execution occurs.
  */
-export function stageBotDraft(botId: string, text: string): void {
+export function stageBotDraft(botId: string, text: string, hostScope = 'local'): void {
   if (!botId || !text.trim() || typeof sessionStorage === 'undefined') return;
+  const scope = hostScope.trim() || 'local';
   try {
-    sessionStorage.setItem(`${PENDING_DRAFT_PREFIX}${botId}`, text);
+    sessionStorage.setItem(`${PENDING_DRAFT_PREFIX}${scope}:${botId}`, text);
   } catch {
     // Ignore storage quota or private browsing errors.
   }
+  setBotDraftVersion((v) => v + 1);
 }
 
 /**
- * Reads and clears any staged composer draft for the given BOT.
+ * Reads and clears any staged composer draft for the given BOT and host scope.
  */
-export function consumeBotDraft(botId: string): string | undefined {
+export function consumeBotDraft(botId: string, hostScope = 'local'): string | undefined {
   if (!botId || typeof sessionStorage === 'undefined') return undefined;
-  const key = `${PENDING_DRAFT_PREFIX}${botId}`;
+  const scope = hostScope.trim() || 'local';
+  const key = `${PENDING_DRAFT_PREFIX}${scope}:${botId}`;
   try {
     const value = sessionStorage.getItem(key);
     if (!value) return undefined;

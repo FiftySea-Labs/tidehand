@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   app,
   BrowserWindow,
@@ -23,6 +24,7 @@ import { createDesktopAppLock } from './app-lock';
 import { GlobalShortcutManager } from './global-shortcuts';
 import { OverlayWindowsController } from './overlay-windows';
 import { detectPlatformCapabilities } from './platform-capabilities';
+import { createScreenAskController } from './screen-ask';
 
 const OVERLAY_RELEVANT_SCOPES = new Set([
   'runs',
@@ -181,9 +183,48 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
   });
   isAppLockedRef = () => appLock.isLocked();
 
+  const screenAsk = createScreenAskController();
+
+  async function triggerScreenAsk(): Promise<void> {
+    if (appLock.isLocked()) {
+      deps.focusMainRoute(undefined);
+      return;
+    }
+    const result = await screenAsk.capture();
+    if (appLock.isLocked()) {
+      deps.focusMainRoute(undefined);
+      return;
+    }
+    if (result.status === 'cancelled' || result.status === 'busy') {
+      return;
+    }
+    if (result.status === 'captured') {
+      overlayController.openMiniDockWithIntake({
+        id: randomUUID(),
+        kind: 'screen_ask',
+        name: result.name,
+        mimeType: result.mimeType,
+        base64: result.base64,
+        bytes: result.bytes,
+        createdAt: Date.now(),
+      });
+      return;
+    }
+    overlayController.openMiniDockWithIntake({
+      id: randomUUID(),
+      kind: 'notice',
+      noticeCode: result.status === 'unsupported' ? 'screen_ask_unsupported' : 'screen_ask_failed',
+      createdAt: Date.now(),
+    });
+  }
+
   const globalShortcuts = new GlobalShortcutManager({
     globalShortcut,
     onTrigger: (id) => {
+      if (id === 'screenAsk') {
+        void triggerScreenAsk();
+        return;
+      }
       if (appLock.isLocked()) return;
       if (id === 'summonQuickDock') {
         overlayController.toggleMiniDock();
@@ -274,6 +315,19 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     },
     onShortcutsChange(shortcuts: ShortcutOverrides) {
       globalShortcuts.reconcile(shortcuts);
+    },
+    openMiniDockWithAsk(prompt?: string, botId?: string) {
+      if (appLock.isLocked()) {
+        deps.focusMainRoute(undefined);
+        return;
+      }
+      overlayController.openMiniDockWithIntake({
+        id: randomUUID(),
+        kind: 'ask_prefill',
+        ...(prompt !== undefined ? { prompt } : {}),
+        ...(botId ? { botId } : {}),
+        createdAt: Date.now(),
+      });
     },
     onStatusIslandChange(enabled: boolean) {
       overlayController.setStatusIslandEnabled(enabled);

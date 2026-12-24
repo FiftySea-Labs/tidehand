@@ -1,7 +1,9 @@
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import type { ProjectFsDeltaEvent, ProjectMemoryProposalRecord } from '../../../shared/projects';
+import { consumeProjectDraft, useProjectDraftVersion } from '../../app/deep-link-intake';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, Modal } from '../../ui/components';
@@ -281,6 +283,21 @@ export function ProjectPage(props: {
       setSettingsOpen(false);
       setSearchState({ open: false });
     },
+  );
+
+  const remote = useRemoteContext();
+  const projectDraftVersion = useProjectDraftVersion();
+  createKeyedEffect(
+    () => `${remote.activeHost()?.hostId ?? 'local'}:${props.project.id}:${projectDraftVersion()}`,
+    () => {
+      const staged = consumeProjectDraft(props.project.id, remote.activeHost()?.hostId ?? 'local');
+      if (!staged) return;
+      setTopTab('home');
+      if (chatMode() === 'minimized') setChatMode('split');
+      pdfPromptSeq += 1;
+      setPendingPdfPrompt({ seq: pdfPromptSeq, prompt: staged, sendImmediately: false });
+    },
+    { skipInitial: false },
   );
 
   // Support deep-link `?file=<relPath>` from global Cmd+K search and SpeechTtsBar on mount, project switch, and hashchange.

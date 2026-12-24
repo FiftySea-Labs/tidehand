@@ -25,3 +25,21 @@ test('resolveDesktopSettingsPage maps capabilities section to mcp and preserves 
   assert.equal(resolveDesktopSettingsPage(['settings', 'overview']), 'overview');
   assert.equal(resolveDesktopSettingsPage(['settings', 'nonexistent']), 'overview');
 });
+
+test('normalizeDesktopNavigationTarget accepts long percent-encoded Chinese project file paths while enforcing decoded 512-char cap', () => {
+  // 85 Chinese chars -> >760 percent-encoded characters (exceeded legacy 560 limit) while decoded length <= 512.
+  const longChineseRelPath = `项目文档/${'中文目录名称测试'.repeat(10)}/设计说明.md`;
+  assert.ok(longChineseRelPath.length <= 512);
+  const encoded = encodeURIComponent(longChineseRelPath);
+  const route = `projects/proj-cn?file=${encoded}`;
+  assert.ok(route.length > 560 && route.length <= 2048);
+  assert.equal(normalizeDesktopNavigationTarget(route), route);
+
+  // Decoded path exceeding 512 characters must still be rejected.
+  const overDecoded = `docs/${'a'.repeat(510)}.md`;
+  assert.equal(normalizeDesktopNavigationTarget(`projects/proj-cn?file=${encodeURIComponent(overDecoded)}`), undefined);
+
+  // Over-2048 encoded route path must still be rejected.
+  const overEncoded = `docs/${'中'.repeat(230)}.md`;
+  assert.equal(normalizeDesktopNavigationTarget(`projects/proj-cn?file=${encodeURIComponent(overEncoded)}`), undefined);
+});

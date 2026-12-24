@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { app, BrowserWindow, screen, type WebContents } from 'electron';
 import type { HostResponse } from '../../shared/host';
 import type {
+  MiniDockIntakePayload,
   OverlayActionableItem,
   OverlayActiveRunSummary,
   OverlayHitRect,
@@ -105,6 +106,8 @@ export class OverlayWindowsController {
   private islandPinned = false;
   private islandExpanded = false;
   private miniDockOpen = false;
+  private miniDockIntakeSeq = 0;
+  private pendingMiniDockIntake: MiniDockIntakePayload | null = null;
   private statusIslandEnabled = true;
   private appLocked = false;
   private readonly routesByWindowId = new Map<number, string>();
@@ -209,6 +212,7 @@ export class OverlayWindowsController {
     if (locked) {
       this.islandPinned = false;
       this.islandExpanded = false;
+      this.pendingMiniDockIntake = null;
       this.clearCompletionReceipt();
       this.clearCollapseResizeTimer();
       this.islandGate?.setInteractive(false, false);
@@ -291,6 +295,23 @@ export class OverlayWindowsController {
       return;
     }
     this.showMiniDock();
+  }
+
+  /**
+   * Stages a single-use intake payload (Screen Ask PNG, prefill-only ask prompt, or notice)
+   * and opens & focuses Quick Mini Dock without switching to the main window.
+   */
+  openMiniDockWithIntake(payload: MiniDockIntakePayload): void {
+    if (this.disposed || this.appLocked) return;
+    this.pendingMiniDockIntake = payload;
+    this.miniDockIntakeSeq += 1;
+    this.showMiniDock();
+  }
+
+  consumeMiniDockIntake(): MiniDockIntakePayload | null {
+    const next = this.pendingMiniDockIntake;
+    this.pendingMiniDockIntake = null;
+    return next;
   }
 
   syncStatus(options: { immediateHideAfterReceipt?: boolean } = {}): void {
@@ -530,6 +551,9 @@ export class OverlayWindowsController {
       this.setReceiptHover(Boolean(data.hovered));
       return { ok: true, value: { ok: true } };
     }
+    if (action === 'overlay.consumeMiniDockIntake') {
+      return { ok: true, value: this.consumeMiniDockIntake() };
+    }
     return undefined;
   }
 
@@ -728,6 +752,7 @@ export class OverlayWindowsController {
       islandPinned: this.islandPinned,
       islandExpanded: this.islandExpanded,
       miniDockOpen: this.miniDockOpen,
+      ...(this.miniDockIntakeSeq > 0 ? { miniDockIntakeSeq: this.miniDockIntakeSeq } : {}),
       activeHostId: src.activeHostId,
       ...(src.activeHostName ? { activeHostName: src.activeHostName } : {}),
       activeRunCount: effectiveActiveCount,
@@ -1002,6 +1027,7 @@ export class OverlayWindowsController {
 
   private showMiniDock(): void {
     if (this.appLocked) return;
+    if (!screen || typeof screen.getPrimaryDisplay !== 'function') return;
     const win = this.ensureMiniDockWindow();
     if (win.isDestroyed()) return;
     const display = this.getActiveDisplay();

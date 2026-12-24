@@ -1461,3 +1461,43 @@ test('OverlayWindowsController never touches screen before app ready, attaches i
   );
   assert.equal(detached[0]?.fn, attached[0]?.fn);
 });
+
+test('OverlayWindowsController clears pendingMiniDockIntake immediately when Desktop App Lock engages', () => {
+  const controller = new OverlayWindowsController({
+    rendererFile: '/tmp/renderer.html',
+    preloadPath: '/tmp/preload.cjs',
+    readStatus: () => ({
+      statusIslandEnabled: true,
+      statusIslandQuietOnFocusedRoute: true,
+      activeHostId: 'local',
+      activeRunCount: 0,
+      activeRunSummaries: [],
+      actionableItems: [],
+    }),
+    invokeActiveHost: async () => ({ ok: true, value: {} }),
+    focusMainWindow: () => {},
+    hasFocusedPrimaryWindow: () => false,
+    sanitizeRoute: (raw) => (typeof raw === 'string' ? raw : undefined),
+    isQuitting: () => false,
+    isAppReady: () => false,
+  });
+
+  controller.openMiniDockWithIntake({
+    id: 'intake-secret-1',
+    kind: 'ask_prefill',
+    prompt: 'Sensitive prompt',
+    createdAt: Date.now(),
+  });
+  controller.setLocked(true);
+  assert.equal(controller.consumeMiniDockIntake(), null);
+
+  // Subsequent intake while locked is ignored as well.
+  controller.openMiniDockWithIntake({
+    id: 'intake-secret-2',
+    kind: 'ask_prefill',
+    prompt: 'Blocked while locked',
+    createdAt: Date.now(),
+  });
+  assert.equal(controller.consumeMiniDockIntake(), null);
+  controller.dispose();
+});

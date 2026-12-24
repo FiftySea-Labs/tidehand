@@ -95,16 +95,23 @@ test('GlobalShortcutManager reconciles defaults, reports OS failures, and fires 
 
   const initial = manager.reconcile({});
   assert.equal(initial.platformSupported, true);
-  assert.deepEqual(initial.registered, ['summonQuickDock']);
+  assert.deepEqual(initial.registered, ['summonQuickDock', 'screenAsk']);
   assert.deepEqual(initial.failed, []);
   assert.ok(fake.registered.has('CommandOrControl+Shift+Space'));
+  assert.ok(fake.registered.has('Alt+Shift+S'));
 
   fake.trigger('CommandOrControl+Shift+Space');
-  assert.deepEqual(triggered, ['summonQuickDock']);
+  fake.trigger('Alt+Shift+S');
+  assert.deepEqual(triggered, ['summonQuickDock', 'screenAsk']);
 
   const afterFailure = manager.reconcile({ toggleStatusIsland: 'Mod+Alt+I' });
-  assert.deepEqual(afterFailure.registered, ['summonQuickDock']);
+  assert.deepEqual(afterFailure.registered, ['summonQuickDock', 'screenAsk']);
   assert.deepEqual(afterFailure.failed, ['toggleStatusIsland']);
+
+  // Disabling screenAsk explicitly unregisters Alt+Shift+S while preserving summonQuickDock.
+  const disabledScreenAsk = manager.reconcile({ screenAsk: null });
+  assert.deepEqual(disabledScreenAsk.registered, ['summonQuickDock']);
+  assert.equal(fake.registered.has('Alt+Shift+S'), false);
 
   manager.dispose();
   assert.equal(fake.registered.size, 0);
@@ -120,7 +127,7 @@ test('GlobalShortcutManager suspends global shortcuts during recording and resto
   });
 
   manager.reconcile({});
-  assert.equal(fake.registered.size, 1);
+  assert.equal(fake.registered.size, 2);
 
   const sender1 = createFakeSender(10);
   const duringRecording = manager.setRecording(true, sender1.sender);
@@ -130,8 +137,8 @@ test('GlobalShortcutManager suspends global shortcuts during recording and resto
   // Stopping recording restores global shortcut registration.
   const restored = manager.setRecording(false);
   assert.equal(restored.recording, false);
-  assert.equal(fake.registered.size, 1);
-  assert.deepEqual(restored.registered, ['summonQuickDock']);
+  assert.equal(fake.registered.size, 2);
+  assert.deepEqual(restored.registered, ['summonQuickDock', 'screenAsk']);
 
   // Crash (`render-process-gone`) during recording automatically restores global shortcuts.
   const sender2 = createFakeSender(11);
@@ -139,7 +146,7 @@ test('GlobalShortcutManager suspends global shortcuts during recording and resto
   assert.equal(fake.registered.size, 0);
   sender2.emitRenderProcessGone();
   assert.equal(manager.getStatus().recording, false);
-  assert.equal(fake.registered.size, 1);
+  assert.equal(fake.registered.size, 2);
 
   // Window close (`destroyed`) during recording also restores global shortcuts.
   const sender3 = createFakeSender(12);
@@ -147,7 +154,7 @@ test('GlobalShortcutManager suspends global shortcuts during recording and resto
   assert.equal(fake.registered.size, 0);
   sender3.emitDestroyed();
   assert.equal(manager.getStatus().recording, false);
-  assert.equal(fake.registered.size, 1);
+  assert.equal(fake.registered.size, 2);
 
   manager.dispose();
 });

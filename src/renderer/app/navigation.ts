@@ -59,7 +59,29 @@ export function resolveDesktopSettingsPage(parts: readonly string[]): SettingsPa
 
 const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'library', 'schedules', 'bots', 'flows', 'projects']);
 const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs|projects)\/[A-Za-z0-9._:-]{1,128}$/;
+const PROJECT_FILE_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?file=(.+)$/;
 const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function isSafeRelativeProjectFile(rawEncoded: string): boolean {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawEncoded);
+  } catch {
+    return false;
+  }
+  if (!decoded || decoded.length > 512) return false;
+  if (
+    decoded.startsWith('/') ||
+    decoded.includes('\\') ||
+    WINDOWS_DRIVE_RE.test(decoded) ||
+    CONTROL_CHAR_RE.test(decoded)
+  ) {
+    return false;
+  }
+  return decoded.split('/').every((seg) => Boolean(seg) && seg !== '.' && seg !== '..' && !WINDOWS_DRIVE_RE.test(seg));
+}
 
 /**
  * Validates and normalizes an internal desktop navigation target received from
@@ -68,7 +90,7 @@ const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
  */
 export function normalizeDesktopNavigationTarget(raw: string): string | undefined {
   const trimmed = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
-  if (!trimmed || trimmed.length > 560) return undefined;
+  if (!trimmed || trimmed.length > 2048) return undefined;
   let normalized = trimmed === 'attention' ? 'inbox' : trimmed;
   if (normalized === 'capabilities' || normalized.startsWith('capabilities?')) {
     normalized = `settings/mcp${normalized.slice('capabilities'.length)}`;
@@ -81,6 +103,14 @@ export function normalizeDesktopNavigationTarget(raw: string): string | undefine
   if (LIBRARY_NAV_TARGET_RE.test(normalized)) {
     const [, idPart] = normalized.split('/');
     if (idPart && idPart !== '.' && idPart !== '..') return normalized;
+  }
+  const projectFileMatch = PROJECT_FILE_NAV_TARGET_RE.exec(normalized);
+  if (projectFileMatch) {
+    const [, projectId, encodedFile] = projectFileMatch;
+    if (projectId && projectId !== '.' && projectId !== '..' && encodedFile && isSafeRelativeProjectFile(encodedFile)) {
+      return normalized;
+    }
+    return undefined;
   }
   if (trimmed.length <= 200 && ENTITY_NAV_TARGET_RE.test(normalized)) {
     const [, idPart] = normalized.split('/');

@@ -313,4 +313,20 @@ export const zhCNDesktopSettingsCapabilities: ExactTranslation<typeof enDesktopS
   'desktop.settingsCapabilities.noToolPacksAvailable': '暂无可用的工具包。',
   'desktop.settingsCapabilities.scenarioPackLibraryTitle': '自定义场景包库',
   'desktop.settingsCapabilities.noCustomScenarioPacks': '暂未导入自定义场景包。',
+  'desktop.settingsCapabilities.mcpInstallLinkNoticeTitle': '来自外部链接 — 保存前请核对',
+  'desktop.settingsCapabilities.mcpInstallLinkNoticeBody':
+    '请仔细核对下方服务器名称与 Streamable HTTP 地址。搭把手不会从链接导入任何凭据，且在你主动点击保存前不会写入配置或发起连接。',
+  'desktop.settingsCapabilities.mcpInstallRefusedTitle': '已拦截不安全的外部 MCP 安装链接',
+  'desktop.settingsCapabilities.mcpInstallRefusedTitleNamed': '已拦截「{name}」的 MCP 安装链接',
+  'desktop.settingsCapabilities.mcpInstallRefusedStdio':
+    '出于安全限制，外部安装链接不允许携带本地 stdio 命令或启动参数。',
+  'desktop.settingsCapabilities.mcpInstallRefusedCredentials': '已拒绝包含请求头、环境变量或敏感凭据的外部安装链接。',
+  'desktop.settingsCapabilities.mcpInstallRefusedTransport': '外部安装链接仅支持 Streamable HTTP 类型的 MCP 端点。',
+  'desktop.settingsCapabilities.mcpInstallRefusedUrl':
+    '端点地址必须为公网 HTTPS 或本机回环 HTTP，且禁止指向私网或云元数据地址。',
+  'desktop.settingsCapabilities.mcpInstallRefusedName': '外部安装链接中的 MCP 服务器名称无效。',
+  'desktop.settingsCapabilities.mcpInstallRefusedConfig': '外部安装链接的配置格式无效或包含不受支持的字段。',
+  'desktop.settingsCapabilities.mcpInstallRemoteTitle': '切换至本机以核对外部 MCP 链接',
+  'desktop.settingsCapabilities.mcpInstallRemoteBody':
+    '外部 MCP 安装链接（「{name}」）仅支持在本机添加，无法在查看远程主机时直接导入。',
 };

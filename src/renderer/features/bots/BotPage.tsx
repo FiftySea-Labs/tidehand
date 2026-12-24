@@ -90,7 +90,7 @@ import { BOT_SEND_REFRESH_SCOPES, createBotOptimisticSend } from './page/createB
 import { createBotConversationQueries } from './page/remote-bot-open';
 import { BotHeaderSessionCluster } from './page/BotHeaderSessionCluster';
 import type { SideQuestionEntry } from './SideQuestionView';
-import { consumeBotDraft } from '../../shared/execution/run-detail/run-detail-utils';
+import { consumeBotDraft, useBotDraftVersion } from '../../shared/execution/run-detail/run-detail-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
 import type {
   AsyncBotTaskItem,
@@ -262,11 +262,12 @@ export function BotPage(props: BotPageProps) {
     stopHostWidthObserver = observeHostWidth(el, setWorkspaceWidth);
   }
 
-  // Consume any diagnosis draft staged from Run Detail when opening or switching to this BOT.
+  // Consume any staged draft (Run Detail diagnosis or prefill-only tidehand://ask) when opening or viewing this BOT.
+  const botDraftVersion = useBotDraftVersion();
   createEffect(
-    () => ({ botId: props.bot.id, sessionParam: props.sessionId }),
-    ({ botId }) => {
-      const staged = consumeBotDraft(botId);
+    () => [props.bot.id, remote.activeHost()?.hostId ?? 'local', props.sessionId, botDraftVersion()] as const,
+    ([botId, hostScope]) => {
+      const staged = consumeBotDraft(botId, hostScope);
       if (staged) {
         setDraft((prev) => (prev.trim() ? `${prev}\n\n${staged}` : staged));
         queueMicrotask(() => input?.focus());
@@ -667,19 +668,15 @@ export function BotPage(props: BotPageProps) {
     },
   );
 
-  const selectSession = quickNew.selectSession;
-  const removeStagedAttachment = quickNew.removeStagedAttachment;
-  const saveDraftAnnotations = quickNew.saveDraftAnnotations;
+  const { selectSession, removeStagedAttachment, saveDraftAnnotations } = quickNew;
 
   async function resolveAttachmentsWithBurnIn(attachmentIds: string[]): Promise<string[]> {
-    const annMap = stagedAnnotations();
-    if (!attachmentIds.some((id) => (annMap[id]?.length ?? 0) > 0)) return attachmentIds;
     setBurningAnnotations(true);
     try {
       return await resolveBurnedAttachments({
         botId: props.bot.id,
         attachmentIds,
-        annotationsByAttachmentId: annMap,
+        annotationsByAttachmentId: stagedAnnotations(),
         invoke,
       });
     } finally {

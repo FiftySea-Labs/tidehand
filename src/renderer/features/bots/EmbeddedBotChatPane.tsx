@@ -2,7 +2,7 @@ import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/compo
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { ControlActionRecord, Run } from '../../../shared/host';
-import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
+import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import {
   activeRunStatuses,
   createHostAction,
@@ -22,7 +22,6 @@ import {
   type A2uiUserAction,
   type MessageCardActionMeta,
 } from '../../shared/execution/a2ui';
-import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { registerActiveChatJumpHandler } from '../../shared/execution/chat-virtual-jump';
@@ -42,6 +41,8 @@ import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
 import { RewindPreviewModal } from './RewindPreviewModal';
 import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
+import { resolveAttachmentsWithBurnIn } from './page/bot-page-actions';
+import { clearDraftCropRegion } from '../../shared/execution/annotation-crop-store';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
 import { BOT_SEND_REFRESH_SCOPES, createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
@@ -499,34 +500,14 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   }
 
   async function resolveBurnIn(attachmentIds: string[]): Promise<string[]> {
-    const annMap = stagedAnnotations();
-    if (!attachmentIds.some((id) => (annMap[id]?.length ?? 0) > 0)) return attachmentIds;
     setBurningAnnotations(true);
     try {
-      const resolved: string[] = [];
-      for (const attId of attachmentIds) {
-        const marks = annMap[attId];
-        if (!marks?.length) {
-          resolved.push(attId);
-          continue;
-        }
-        const payload = await invoke<{ meta: AttachmentMeta; dataUrl?: string }>('attachments.read', {
-          botId: props.bot.id,
-          attachmentId: attId,
-        });
-        if (!payload.dataUrl) throw new Error('BURN_IN_SOURCE_UNAVAILABLE');
-        const burned = await burnAnnotationsToPng(payload.dataUrl, marks);
-        const staged = await invoke<AttachmentMeta>('attachments.stageFromData', {
-          botId: props.bot.id,
-          name: annotatedFileName(payload.meta.name),
-          mimeType: 'image/png',
-          base64: burned.base64,
-          annotationSummary: summarizeAnnotationRegions(marks),
-          originalAttachmentId: attId,
-        });
-        resolved.push(staged.id);
-      }
-      return resolved;
+      return await resolveAttachmentsWithBurnIn({
+        botId: props.bot.id,
+        attachmentIds,
+        annotationsByAttachmentId: stagedAnnotations(),
+        invoke,
+      });
     } finally {
       setBurningAnnotations(false);
     }
@@ -872,6 +853,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
           stagedAnnotations={stagedAnnotations()}
           onAnnotateAttachment={(att) => openAttachmentPreview(att, true)}
           onRemoveAttachment={(id) => {
+            clearDraftCropRegion(id);
             setStagedAttachments((list) => list.filter((item) => item.id !== id));
             setStagedAnnotations((prev) => {
               const next = { ...prev };

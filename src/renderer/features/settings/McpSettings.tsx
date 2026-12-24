@@ -1,5 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { AppCatalogCategory } from '../../../shared/app-catalog';
+import type { McpInstallRefusalReason } from '../../../shared/mcp-install-link';
+import { setPendingMcpInstall, usePendingMcpInstall } from '../../app/deep-link-intake';
 import { createHostQuery, HostFailure, invoke } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
@@ -88,6 +90,39 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   const [category, setCategory] = createSignal<CategoryFilter>('all');
   const [query, setQuery] = createSignal('');
   const [editor, setEditor] = createSignal<McpServer | 'new' | { preset: McpEditorPreset }>();
+  const [refusedInstallLink, setRefusedInstallLink] = createSignal<{
+    reason: McpInstallRefusalReason;
+    name: string | null;
+  }>();
+  const pendingInstallSignal = usePendingMcpInstall();
+  const remoteBlockedInstall = createMemo(() => {
+    const pending = pendingInstallSignal();
+    return remote.isRemote() && pending?.status === 'ready' ? pending.server : undefined;
+  });
+  createEffect(
+    () => ({ pending: pendingInstallSignal(), isRemote: remote.isRemote() }),
+    ({ pending, isRemote }) => {
+      if (!pending) return;
+      if (pending.status === 'refused') {
+        setPendingMcpInstall(undefined);
+        setRefusedInstallLink({ reason: pending.reason, name: pending.name });
+        return;
+      }
+      setRefusedInstallLink(undefined);
+      if (isRemote) return;
+      setPendingMcpInstall(undefined);
+      setTab('connected');
+      setEditor({
+        preset: {
+          name: pending.server.name,
+          transport: 'http',
+          url: pending.server.url,
+          authKind: 'oauth',
+          fromUntrustedLink: true,
+        },
+      });
+    },
+  );
   const initialOpenLocalImport = !remote.isRemote() && /[?&]open=import-local(?:&|$)/.test(window.location.hash);
   if (initialOpenLocalImport) {
     try {
@@ -459,6 +494,61 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
           </Show>
         </div>
       </div>
+
+      <Show when={remoteBlockedInstall()}>
+        {(server) => (
+          <div
+            class="mcp-discovery-banner mcp-install-remote-banner"
+            role="status"
+            data-testid="mcp-install-remote-notice"
+          >
+            <div>
+              <strong>{t('desktop.settingsCapabilities.mcpInstallRemoteTitle')}</strong>
+              <p class="muted">{t('desktop.settingsCapabilities.mcpInstallRemoteBody', { name: server().name })}</p>
+            </div>
+            <div class="live-actions">
+              <Action primary onClick={() => void remote.switchToLocal()}>
+                {t('desktop.settingsRemote.switchToThisMac')}
+              </Action>
+              <Action onClick={() => setPendingMcpInstall(undefined)}>{t('desktop.base.close')}</Action>
+            </div>
+          </div>
+        )}
+      </Show>
+
+      <Show when={refusedInstallLink()}>
+        {(refusal) => {
+          const reasonKey = () => {
+            switch (refusal().reason) {
+              case 'stdio':
+                return 'desktop.settingsCapabilities.mcpInstallRefusedStdio';
+              case 'credentials':
+                return 'desktop.settingsCapabilities.mcpInstallRefusedCredentials';
+              case 'transport':
+                return 'desktop.settingsCapabilities.mcpInstallRefusedTransport';
+              case 'url':
+                return 'desktop.settingsCapabilities.mcpInstallRefusedUrl';
+              case 'name':
+                return 'desktop.settingsCapabilities.mcpInstallRefusedName';
+              default:
+                return 'desktop.settingsCapabilities.mcpInstallRefusedConfig';
+            }
+          };
+          return (
+            <div class="mcp-discovery-banner mcp-install-refused-banner" role="alert" data-testid="mcp-install-refused">
+              <div>
+                <strong>
+                  {refusal().name
+                    ? t('desktop.settingsCapabilities.mcpInstallRefusedTitleNamed', { name: refusal().name! })
+                    : t('desktop.settingsCapabilities.mcpInstallRefusedTitle')}
+                </strong>
+                <p class="muted">{t(reasonKey())}</p>
+              </div>
+              <Action onClick={() => setRefusedInstallLink(undefined)}>{t('desktop.base.close')}</Action>
+            </div>
+          );
+        }}
+      </Show>
 
       <Show when={tab() === 'catalog'}>
         <RemoteLockBox class="apps-catalog-panel">

@@ -3,6 +3,7 @@ import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
 import { invoke, refreshHostViews } from '../../../app/host';
 import { go } from '../../../app/navigation';
 import { formatShortcutDisplay, resolveShortcutChord } from '../../../app/shortcuts';
+import { clearDraftCropRegion } from '../../../shared/execution/annotation-crop-store';
 import { toast, type ToastTone } from '../../../ui/toast';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import type { AttachmentMeta, Conversation, ConversationMessage } from '../live-types';
@@ -171,6 +172,7 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
   }
 
   function removeStagedAttachment(attachmentId: string) {
+    clearDraftCropRegion(attachmentId);
     opts.setStagedAttachments((list) => list.filter((item) => item.id !== attachmentId));
     opts.setStagedAnnotations((prev) => {
       if (!(attachmentId in prev)) return prev;
