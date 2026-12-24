@@ -14,6 +14,7 @@ import type { Skill, SkillDetail, ZipSkillPreview } from './capability-types';
 export function SkillDetailModal(props: { skill: Skill; onClose: () => void }) {
   const { t } = usePreferences();
   const detail = createHostQuery<SkillDetail>('skills.inspect', () => ({ id: props.skill.id }));
+  const [showAllFiles, setShowAllFiles] = createSignal(false);
 
   function originLabel(origin?: Skill['origin']): string {
     if (origin === 'system') return t('desktop.settingsCapabilities.skillOriginSystem');
@@ -55,7 +56,14 @@ export function SkillDetailModal(props: { skill: Skill; onClose: () => void }) {
                 <div class="skill-detail-companions">
                   <span class="muted">{t('desktop.settingsCapabilities.skillCompanionFiles')}</span>
                   <div class="skill-companion-list">
-                    <For each={info().files}>{(file) => <code class="skill-companion-chip">{file}</code>}</For>
+                    <For each={showAllFiles() ? info().files : info().files.slice(0, 8)}>
+                      {(file) => <code class="skill-companion-chip">{file}</code>}
+                    </For>
+                    <Show when={!showAllFiles() && info().files.length > 8}>
+                      <button type="button" class="skill-chip-overflow" onClick={() => setShowAllFiles(true)}>
+                        +{info().files.length - 8}
+                      </button>
+                    </Show>
                   </div>
                 </div>
               </Show>

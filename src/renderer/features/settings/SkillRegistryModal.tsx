@@ -67,6 +67,7 @@ interface PendingRemoteConfirm {
   fileCount: number;
   totalBytes: number;
   scriptFiles: string[];
+  scriptCount: number;
   dependencyHints: string[];
   alreadyExists: boolean;
   existingSkillName?: string;
@@ -206,16 +207,12 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
   const [previewItem, setPreviewItem] = createSignal<{ entry: RegistrySkillItem; data: RemoteSkillPreviewData }>();
   const [previewConfirmScripts, setPreviewConfirmScripts] = createSignal(false);
   const [previewConfirmOverwrite, setPreviewConfirmOverwrite] = createSignal(false);
+  const [showAllPreviewFiles, setShowAllPreviewFiles] = createSignal(false);
+  const [showAllConfirmScripts, setShowAllConfirmScripts] = createSignal(false);
   const [pendingConfirm, setPendingConfirm] = createSignal<PendingRemoteConfirm>();
   const [confirmScriptsChecked, setConfirmScriptsChecked] = createSignal(false);
   const [confirmOverwriteChecked, setConfirmOverwriteChecked] = createSignal(false);
-  const [actionError, setActionError] = createSignal<unknown>();
-  const [hasRetryAction, setHasRetryAction] = createSignal(false);
-  let retryHandler: (() => void) | undefined;
-  function setRetry(fn?: () => void) {
-    retryHandler = fn;
-    setHasRetryAction(Boolean(fn));
-  }
+  const [actionFailure, setActionFailure] = createSignal<{ error: unknown; retry?: () => void }>();
   const [installedSummary, setInstalledSummary] = createSignal<{
     message: string;
     dependencyHints: string[];
@@ -259,12 +256,12 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
   }
 
   async function openPreview(entry: RegistrySkillItem) {
-    setActionError(undefined);
-    setRetry(undefined);
+    setActionFailure(undefined);
     setPendingConfirm(undefined);
     setPreviewBusyId(entry.id);
     setPreviewConfirmScripts(false);
     setPreviewConfirmOverwrite(false);
+    setShowAllPreviewFiles(false);
     const key = `preview:${entry.id}:${Date.now()}`;
     progress.start(key);
     try {
@@ -277,8 +274,7 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
       });
       setPreviewItem({ entry, data });
     } catch (err) {
-      setActionError(err);
-      setRetry(() => void openPreview(entry));
+      setActionFailure({ error: err, retry: () => void openPreview(entry) });
     } finally {
       progress.stop();
       setPreviewBusyId('');
@@ -294,9 +290,12 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
     },
   ) {
     setBusyId(entry.id);
-    setActionError(undefined);
-    setRetry(undefined);
+    setActionFailure(undefined);
     setInstalledSummary(undefined);
+    // Clear any stale confirmation panel from a different entry before starting a new install.
+    if (pendingConfirm()?.entry.id !== entry.id) {
+      setPendingConfirm(undefined);
+    }
     const key = `install:${entry.id}:${Date.now()}`;
     progress.start(key);
     try {
@@ -331,6 +330,7 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
           fileCount: typeof details?.fileCount === 'number' ? details.fileCount : scriptFiles.length + 1,
           totalBytes: typeof details?.totalBytes === 'number' ? details.totalBytes : 0,
           scriptFiles,
+          scriptCount: typeof details?.scriptCount === 'number' ? details.scriptCount : scriptFiles.length,
           dependencyHints,
           alreadyExists: code === 'SKILL_OVERWRITE_REQUIRED' || details?.alreadyExists === true,
           existingSkillName: typeof details?.existingSkillName === 'string' ? details.existingSkillName : undefined,
@@ -338,10 +338,10 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
         });
         setConfirmScriptsChecked(scriptFiles.length === 0);
         setConfirmOverwriteChecked(false);
+        setShowAllConfirmScripts(false);
         setPreviewItem(undefined);
       } else {
-        setActionError(err);
-        setRetry(() => void installEntry(entry, options));
+        setActionFailure({ error: err, retry: () => void installEntry(entry, options) });
       }
     } finally {
       progress.stop();
@@ -376,7 +376,11 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
               type="search"
               placeholder={t('desktop.settingsCapabilities.searchSkillsByKeywordE')}
               value={search()}
-              onInput={(e) => setSearch(e.currentTarget.value)}
+              onInput={(e) => {
+                setSearch(e.currentTarget.value);
+                setPendingConfirm(undefined);
+                setActionFailure(undefined);
+              }}
             />
           </label>
           <ChoiceGroup
@@ -387,7 +391,11 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
               { value: 'skills.sh' as SkillSearchSourceFilter, label: 'Skills.sh' },
               { value: 'clawhub' as SkillSearchSourceFilter, label: 'ClawHub' },
             ]}
-            onChange={setSourceFilter}
+            onChange={(next) => {
+              setSourceFilter(next);
+              setPendingConfirm(undefined);
+              setActionFailure(undefined);
+            }}
           />
         </div>
         <Show when={results.data()?.source === 'fallback'}>
@@ -419,7 +427,9 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
         </Show>
         <Loading active={results.loading()} />
         <ErrorNotice error={results.error()} onRetry={results.refresh} />
-        <ErrorNotice error={actionError()} onRetry={hasRetryAction() ? () => retryHandler?.() : undefined} />
+        <Show when={actionFailure()} keyed>
+          {(failure) => <ErrorNotice error={failure.error} onRetry={failure.retry} />}
+        </Show>
 
         <Show when={pendingConfirm()} keyed>
           {(cur) => (
@@ -483,11 +493,22 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
                   <div class="skill-script-warning-body">
                     <strong>
                       {t('desktop.settingsCapabilities.zipContainsScriptsWarning', {
-                        count: cur.scriptFiles.length,
+                        count: cur.scriptCount,
                       })}
                     </strong>
                     <div class="skill-companion-list">
-                      <For each={cur.scriptFiles}>{(file) => <code class="skill-companion-chip">{file}</code>}</For>
+                      <For each={showAllConfirmScripts() ? cur.scriptFiles : cur.scriptFiles.slice(0, 8)}>
+                        {(file) => <code class="skill-companion-chip">{file}</code>}
+                      </For>
+                      <Show when={!showAllConfirmScripts() && cur.scriptCount > 8}>
+                        <button
+                          type="button"
+                          class="skill-chip-overflow"
+                          onClick={() => setShowAllConfirmScripts(true)}
+                        >
+                          +{cur.scriptCount - 8}
+                        </button>
+                      </Show>
                     </div>
                     <CheckField
                       label={t('desktop.settingsCapabilities.zipConfirmScripts')}
@@ -553,7 +574,14 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
                 <small class="muted">{current.data.resolvedUrl}</small>
                 <Show when={files().length > 1}>
                   <div class="skill-companion-list">
-                    <For each={files().slice(0, 24)}>{(file) => <code class="skill-companion-chip">{file}</code>}</For>
+                    <For each={showAllPreviewFiles() ? files().slice(0, 40) : files().slice(0, 6)}>
+                      {(file) => <code class="skill-companion-chip">{file}</code>}
+                    </For>
+                    <Show when={!showAllPreviewFiles() && files().length > 6}>
+                      <button type="button" class="skill-chip-overflow" onClick={() => setShowAllPreviewFiles(true)}>
+                        +{files().length - 6}
+                      </button>
+                    </Show>
                   </div>
                 </Show>
                 <Show when={current.data.alreadyExists}>
@@ -582,7 +610,14 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
                           count: scripts().length,
                         })}
                       </strong>
-                      <p class="muted">{scripts().slice(0, 20).join(', ')}</p>
+                      <div class="skill-companion-list">
+                        <For each={scripts().slice(0, 6)}>
+                          {(file) => <code class="skill-companion-chip">{file}</code>}
+                        </For>
+                        <Show when={scripts().length > 6}>
+                          <span class="muted">+{scripts().length - 6}</span>
+                        </Show>
+                      </div>
                       <CheckField
                         label={t('desktop.settingsCapabilities.zipConfirmScripts')}
                         checked={previewConfirmScripts()}
@@ -637,12 +672,14 @@ export function SkillRegistryModal(props: { onInstalled: () => void; onClose: ()
                                   type="button"
                                   class={`status-chip registry-source-chip${isSelected() ? ' active' : ''}`}
                                   aria-pressed={isSelected() ? 'true' : 'false'}
-                                  onClick={() =>
+                                  onClick={() => {
                                     setSelectedVariantByGroup((prev) => ({
                                       ...prev,
                                       [group.groupKey]: variant.id,
-                                    }))
-                                  }
+                                    }));
+                                    setPendingConfirm(undefined);
+                                    setActionFailure(undefined);
+                                  }}
                                 >
                                   {sourceLabel(variant.sourceKind, t('desktop.settingsCapabilities.curated'))}
                                   {vCount ? ` · ${vCount}` : ''}
@@ -686,19 +723,21 @@ export function InstallGitHubSkillModal(props: { onClose: () => void }) {
   const [source, setSource] = createSignal('');
   const [name, setName] = createSignal('');
   const [installing, setInstalling] = createSignal(false);
-  const [error, setError] = createSignal<unknown>();
+  const [failure, setFailure] = createSignal<{ error: unknown; retry?: () => void }>();
   const [pending, setPending] = createSignal<{
     name: string;
     bundleDigest?: string;
     fileCount: number;
     totalBytes: number;
     scriptFiles: string[];
+    scriptCount: number;
     dependencyHints: string[];
     alreadyExists: boolean;
     existingSkillName?: string;
   }>();
   const [confirmScripts, setConfirmScripts] = createSignal(false);
   const [confirmOverwrite, setConfirmOverwrite] = createSignal(false);
+  const [showAllConfirmScripts, setShowAllConfirmScripts] = createSignal(false);
   const progress = useInstallProgressPoller();
 
   async function submitInstall(options?: {
@@ -708,7 +747,7 @@ export function InstallGitHubSkillModal(props: { onClose: () => void }) {
   }) {
     const trimmed = source().trim();
     if (!trimmed || installing()) return;
-    setError(undefined);
+    setFailure(undefined);
     setInstalling(true);
     const key = `gh:${Date.now()}`;
     progress.start(key);
@@ -733,20 +772,26 @@ export function InstallGitHubSkillModal(props: { onClose: () => void }) {
         const dependencyHints = Array.isArray(details?.dependencyHints)
           ? details.dependencyHints.filter((d): d is string => typeof d === 'string')
           : [];
+        const scriptCount =
+          typeof details?.scriptCount === 'number' && Number.isFinite(details.scriptCount)
+            ? Math.max(details.scriptCount, scriptFiles.length)
+            : scriptFiles.length;
         setPending({
           name: typeof details?.name === 'string' && details.name ? details.name : trimmed,
           bundleDigest: typeof details?.bundleDigest === 'string' ? details.bundleDigest : undefined,
           fileCount: typeof details?.fileCount === 'number' ? details.fileCount : scriptFiles.length + 1,
           totalBytes: typeof details?.totalBytes === 'number' ? details.totalBytes : 0,
           scriptFiles,
+          scriptCount,
           dependencyHints,
           alreadyExists: code === 'SKILL_OVERWRITE_REQUIRED' || details?.alreadyExists === true,
           existingSkillName: typeof details?.existingSkillName === 'string' ? details.existingSkillName : undefined,
         });
-        setConfirmScripts(scriptFiles.length === 0);
+        setConfirmScripts(scriptCount === 0);
         setConfirmOverwrite(false);
+        setShowAllConfirmScripts(false);
       } else {
-        setError(err);
+        setFailure({ error: err, retry: () => void submitInstall(options) });
       }
     } finally {
       progress.stop();
@@ -773,7 +818,7 @@ export function InstallGitHubSkillModal(props: { onClose: () => void }) {
           onInput={(v) => {
             setSource(v);
             setPending(undefined);
-            setError(undefined);
+            setFailure(undefined);
           }}
         />
         <Field label={t('desktop.settingsCapabilities.displayNameOptional')} value={name()} onInput={setName} />
@@ -784,7 +829,9 @@ export function InstallGitHubSkillModal(props: { onClose: () => void }) {
             </p>
           )}
         </Show>
-        <ErrorNotice error={error()} onRetry={() => void submitInstall()} />
+        <Show when={failure()} keyed>
+          {(f) => <ErrorNotice error={f.error} onRetry={f.retry} />}
+        </Show>
         <Show when={pending()} keyed>
           {(cur) => (
             <div class="live-stack">
@@ -823,11 +870,22 @@ export function InstallGitHubSkillModal(props: { onClose: () => void }) {
                   <div class="skill-script-warning-body">
                     <strong>
                       {t('desktop.settingsCapabilities.zipContainsScriptsWarning', {
-                        count: cur.scriptFiles.length,
+                        count: cur.scriptCount,
                       })}
                     </strong>
                     <div class="skill-companion-list">
-                      <For each={cur.scriptFiles}>{(file) => <code class="skill-companion-chip">{file}</code>}</For>
+                      <For each={showAllConfirmScripts() ? cur.scriptFiles : cur.scriptFiles.slice(0, 8)}>
+                        {(file) => <code class="skill-companion-chip">{file}</code>}
+                      </For>
+                      <Show when={!showAllConfirmScripts() && cur.scriptCount > 8}>
+                        <button
+                          type="button"
+                          class="skill-chip-overflow"
+                          onClick={() => setShowAllConfirmScripts(true)}
+                        >
+                          +{cur.scriptCount - 8}
+                        </button>
+                      </Show>
                     </div>
                     <CheckField
                       label={t('desktop.settingsCapabilities.zipConfirmScripts')}

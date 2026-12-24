@@ -415,7 +415,7 @@ export const AttentionScenarioPreview = React.memo(function AttentionScenarioPre
       {pv.messagePreview ? (
         <ExpandablePreviewQuote resetKey={itemId} text={pv.messagePreview} language={language} tone="secondary" />
       ) : null}
-      {pv.rows.length > 0 ? (
+      {Array.isArray(pv.rows) && pv.rows.length > 0 ? (
         <View style={[styles.kvBox, { backgroundColor: theme.colors.quiet }]}>
           {pv.rows.map((row, idx) => (
             <View key={`r-${idx}`} style={styles.kvRow}>

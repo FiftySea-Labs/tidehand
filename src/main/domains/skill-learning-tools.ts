@@ -748,7 +748,11 @@ export async function executeSkillUpdateOrLearning(deps: {
   }
   const contentBytes = Buffer.byteLength(parsed.content, 'utf8');
   if (contentBytes > MAX_SKILL_MD_BYTES) {
-    throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_MD_BYTES });
+    throw new HostError('RESOURCE_TOO_LARGE', {
+      limitKind: 'skill_manifest',
+      maxBytes: MAX_SKILL_MD_BYTES,
+      actualBytes: contentBytes,
+    });
   }
 
   const previousContent = existsSync(skill.path) ? readBoundedFile(skill.path, skill.root, MAX_SKILL_MD_BYTES) : '';
@@ -967,13 +971,17 @@ export function restoreSkillLifecycleControlAction(deps: {
         // Ignore if executor was already archived.
       }
     }
-    void skills.handlers['skills.remove']({ id: skill.id, expectedVersion: skill.version });
-    if (dataRoot && isManagedSkillPath(skill.path, dataRoot)) {
+    const removeResult = skills.handlers['skills.remove']({ id: skill.id, expectedVersion: skill.version });
+    // `skills.remove` already handles managed directory cleanup (via OS Trash when async or sync `rmSync`).
+    // Only perform synchronous fallback cleanup if `skills.remove` returned synchronously and left the dir behind.
+    if (!(removeResult instanceof Promise) && dataRoot && isManagedSkillPath(skill.path, dataRoot)) {
       try {
         const realBase = realpathSync(resolve(dataRoot, 'skills'));
-        const realSkillDir = dirname(realpathSync(skill.path));
-        if (within(realBase, realSkillDir) && realSkillDir !== realBase) {
-          rmSync(realSkillDir, { recursive: true, force: true });
+        if (existsSync(skill.path)) {
+          const realSkillDir = dirname(realpathSync(skill.path));
+          if (within(realBase, realSkillDir) && realSkillDir !== realBase) {
+            rmSync(realSkillDir, { recursive: true, force: true });
+          }
         }
       } catch {
         // Best-effort managed directory cleanup during skill_create Undo.

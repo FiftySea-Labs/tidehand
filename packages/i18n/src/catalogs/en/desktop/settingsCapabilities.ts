@@ -273,7 +273,7 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.installSkillFromZip': 'Install skill from ZIP',
   'desktop.settingsCapabilities.zipArchivePath': 'ZIP archive path',
   'desktop.settingsCapabilities.zipContainsScriptsWarning':
-    'This archive includes {count} script file(s). Review the contents before installing.',
+    'This skill package includes {count} script file(s). Review the contents before installing.',
   'desktop.settingsCapabilities.zipConfirmScripts': 'I reviewed the script files and want to install this skill',
   'desktop.settingsCapabilities.zipAlreadyExistsWarning':
     'A managed skill named "{name}" already exists. Installing will replace its files.',

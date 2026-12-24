@@ -49,6 +49,7 @@ export const enAttention = {
   'attention.intent.createSkill': 'Create local skill',
   'attention.intent.updateSkill': 'Update local skill',
   'attention.intent.bindSkill': 'Update skill binding',
+  'attention.intent.installSkill': 'Install remote skill',
   'attention.intent.updateSettings': 'Change app settings',
   'attention.intent.resetSettings': 'Reset app settings to defaults',
   'attention.intent.modelHandoff': 'Switch to fallback model',
@@ -228,6 +229,10 @@ export const enAttention = {
   'attention.ui.currentBotOnly': 'Current BOT only',
   'attention.ui.kvDetails': 'Details',
   'attention.ui.kvSection': 'Section',
+  'attention.ui.kvSkillSource': 'Source',
+  'attention.ui.kvSkillPackage': 'Package',
+  'attention.ui.kvSkillScripts': 'Scripts',
+  'attention.ui.kvSkillDependencies': 'Requires',
   'attention.ui.otherOption': 'Other',
   'attention.ui.otherPlaceholder': 'Type your answer…',
 

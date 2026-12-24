@@ -270,6 +270,7 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
     if (hasScripts && !params.confirmScripts) {
       throw new HostError('SKILL_SCRIPTS_CONFIRM_REQUIRED', {
         scriptFiles: fetched.inspected.scriptFiles.slice(0, 20),
+        scriptCount: fetched.inspected.scriptFiles.length,
         fileCount: fetched.inspected.fileNames.length,
         totalBytes: fetched.inspected.totalBytes,
         dependencyHints: fetched.inspected.dependencyHints,

@@ -268,7 +268,7 @@ export const zhCNDesktopSettingsCapabilities: ExactTranslation<typeof enDesktopS
   'desktop.settingsCapabilities.importZip': '导入 ZIP',
   'desktop.settingsCapabilities.installSkillFromZip': '从 ZIP 技能包安装',
   'desktop.settingsCapabilities.zipArchivePath': 'ZIP 文件绝对路径',
-  'desktop.settingsCapabilities.zipContainsScriptsWarning': '此压缩包内含 {count} 个脚本文件，请先确认内容后再安装。',
+  'desktop.settingsCapabilities.zipContainsScriptsWarning': '该技能包内含 {count} 个脚本文件，请先确认内容后再安装。',
   'desktop.settingsCapabilities.zipConfirmScripts': '我已了解包含脚本文件并确认安装',
   'desktop.settingsCapabilities.zipAlreadyExistsWarning':
     '已存在名为「{name}」的应用托管技能，继续安装将替换原有文件。',

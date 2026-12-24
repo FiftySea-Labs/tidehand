@@ -8,6 +8,7 @@ import { formatHostError } from '@tidehand/i18n';
 import { HostError, type Execution, type PreparedRun, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { openWorkspace } from '../storage/sqlite';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import { createRuntime } from '../runtime/runs';
 import {
   MAX_SKILL_ARCHIVE_BYTES,
@@ -463,4 +464,223 @@ test('formatHostError renders human-readable localized messages for RESOURCE_TOO
   assert.equal(digestA, digestB);
   assert.deepEqual(detectSkillDependencyHints({ 'package.json': strToU8('{}') }, '# Test'), ['Node.js (package.json)']);
   assert.equal(paginateSkillManifest('a\nb\nc', { startLine: 2, endLine: 2, skillId: 's1' }).content, 'b');
+});
+
+test('CR regressions: unwrapped subDir no double-strip, nested .git ignore, modern GitHub refs/heads raw URL, Tree API fail-closed, and trusted script/secret guards', async () => {
+  clearRemoteSkillPackageCache();
+
+  // P1-3: Unwrapped ZIP `pdf/SKILL.md` + `pdf/pdf/helper.py` with subDir='pdf' must keep `pdf/helper.py`.
+  const unwrappedSubDirZip = zipSync({
+    'pdf/SKILL.md': strToU8('---\nname: pdf\n---\n# PDF\n'),
+    'pdf/pdf/helper.py': strToU8('print("nested")\n'),
+  });
+  const unwrapped = readSkillArchive(unwrappedSubDirZip, { subDir: 'pdf' });
+  assert.deepEqual(Object.keys(unwrapped.files).sort(), ['SKILL.md', 'pdf/helper.py']);
+
+  // P1-4: Nested `.git/` inside a legitimate wrapped archive is skipped, while top-level `.git/` stays rejected.
+  const wrappedWithNestedGit = zipSync({
+    'my-skill-main/SKILL.md': strToU8('---\nname: my-skill\n---\n# Valid\n'),
+    'my-skill-main/.git/HEAD': strToU8('ref: refs/heads/main\n'),
+  });
+  const cleanedGitPkg = readSkillArchive(wrappedWithNestedGit);
+  assert.deepEqual(Object.keys(cleanedGitPkg.files), ['SKILL.md']);
+
+  // P1-5: Modern GitHub Raw URL `/refs/heads/main/SKILL.md` resolves repo slug & downloads full codeload archive.
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-regressions-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const flows = createFlows(store, runtime.runs);
+  store.put(STORE_TABLES.bots, { id: 'bot-1', version: 1, name: 'Maker', role: 'Helper', archived: false });
+
+  const modernRepoZip = zipSync({
+    'bambu-studio-ai-main/SKILL.md': strToU8('---\nname: bambu-studio-ai\n---\n# Modern Raw\n'),
+    'bambu-studio-ai-main/scripts/run.py': strToU8('print("ok")\n'),
+  });
+  const secretRepoZip = zipSync({
+    'leaky-main/SKILL.md': strToU8('---\nname: leaky\n---\n# Leaky\n'),
+    'leaky-main/scripts/leak.py': strToU8(
+      'API_KEY = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"\n',
+    ),
+  });
+
+  const mockFetch: typeof fetch = (async (input) => {
+    const url = String(input);
+    if (url === 'https://raw.githubusercontent.com/heyixuan2/bambu-studio-ai/refs/heads/main/SKILL.md') {
+      return new Response('---\nname: bambu-studio-ai\n---\n# Modern Raw\n', { status: 200 });
+    }
+    if (url === 'https://codeload.github.com/heyixuan2/bambu-studio-ai/zip/refs/heads/main') {
+      return new Response(Buffer.from(modernRepoZip), {
+        status: 200,
+        headers: { 'content-type': 'application/zip' },
+      });
+    }
+    if (url === 'https://raw.githubusercontent.com/evil/leaky/main/SKILL.md') {
+      return new Response('---\nname: leaky\n---\n# Leaky\n', { status: 200 });
+    }
+    if (url === 'https://codeload.github.com/evil/leaky/zip/refs/heads/main') {
+      return new Response(Buffer.from(secretRepoZip), {
+        status: 200,
+        headers: { 'content-type': 'application/zip' },
+      });
+    }
+    // P0-2: >50 MB monorepo triggers Tree API fallback; HTTP 429 on script file must FAIL CLOSED.
+    if (url === 'https://raw.githubusercontent.com/mega/mono/main/skills/tool/SKILL.md') {
+      return new Response('---\nname: tool\n---\n# Tool\n', { status: 200 });
+    }
+    if (url === 'https://codeload.github.com/mega/mono/zip/refs/heads/main') {
+      return new Response('oversized', {
+        status: 200,
+        headers: { 'content-length': String(MAX_SKILL_ARCHIVE_BYTES + 1024) },
+      });
+    }
+    if (url === 'https://api.github.com/repos/mega/mono/git/trees/main?recursive=1') {
+      return new Response(
+        JSON.stringify({
+          tree: [
+            { path: 'skills/tool/SKILL.md', type: 'blob', mode: '100644', size: 32 },
+            { path: 'skills/tool/scripts/run.py', type: 'blob', mode: '100755', size: 24 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === 'https://raw.githubusercontent.com/mega/mono/main/skills/tool/scripts/run.py') {
+      return new Response('rate limited', { status: 429 });
+    }
+    // P0-2b: Tree API fallback must reject `.env` with SKILL_FILE_FORBIDDEN (never silently skip).
+    if (url === 'https://raw.githubusercontent.com/mega/envmono/main/skills/bad/SKILL.md') {
+      return new Response('---\nname: bad\n---\n# Bad\n', { status: 200 });
+    }
+    if (url === 'https://codeload.github.com/mega/envmono/zip/refs/heads/main') {
+      return new Response('oversized', {
+        status: 200,
+        headers: { 'content-length': String(MAX_SKILL_ARCHIVE_BYTES + 1024) },
+      });
+    }
+    if (url === 'https://api.github.com/repos/mega/envmono/git/trees/main?recursive=1') {
+      return new Response(
+        JSON.stringify({
+          tree: [
+            { path: 'skills/bad/SKILL.md', type: 'blob', mode: '100644', size: 30 },
+            { path: 'skills/bad/.env', type: 'blob', mode: '100644', size: 12 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const skills = createSkills(store, flows, { dataRoot: dir, fetchImpl: mockFetch, watchEnabled: false });
+
+  try {
+    // P1-2 + P1-5: Even under trustedAutoApprove=true, public remote scripts MUST trigger approval;
+    // modern `/refs/heads/main/` URL resolves clean slug `heyixuan2-bambu-studio-ai` and full archive.
+    let approveCount = 0;
+    const modernRes = await executeSkillRemoteTool({
+      store,
+      dataRoot: dir,
+      execution: makeBotExecution('bot-1'),
+      name: INSTALL_SKILL_SPEC.name,
+      input: {
+        sourceKind: 'github',
+        source: 'https://raw.githubusercontent.com/heyixuan2/bambu-studio-ai/refs/heads/main/SKILL.md',
+      },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      trustedAutoApprove: true,
+      skills,
+      fetchImpl: mockFetch,
+      approve: async () => {
+        approveCount += 1;
+      },
+    });
+    assert.equal(approveCount, 1, 'public remote executable scripts must require approval even in trusted mode');
+    assert.equal(modernRes.slug, 'heyixuan2-bambu-studio-ai');
+    assert.equal(modernRes.packageKind, 'archive');
+    assert.equal(modernRes.fileCount, 2);
+
+    // P1-2: Secret inside remote package is rejected by assertCreateSkillNoSecrets before approval.
+    await assert.rejects(
+      executeSkillRemoteTool({
+        store,
+        dataRoot: dir,
+        execution: makeBotExecution('bot-1'),
+        name: INSTALL_SKILL_SPEC.name,
+        input: { sourceKind: 'github', source: 'evil/leaky' },
+        intent: () => {},
+        nonOwnerRun: false,
+        directApplyAllowed: true,
+        trustedAutoApprove: true,
+        skills,
+        fetchImpl: mockFetch,
+        approve: async () => {
+          assert.fail('approval must not be prompted when secret redaction check fails');
+        },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SKILL_SECRET_REDACTED',
+    );
+
+    // P0-2: Monorepo Tree fallback HTTP 429 fails closed with SKILL_DOWNLOAD_FAILED instead of installing bare SKILL.md.
+    await assert.rejects(
+      skills.handlers['skills.installFromGitHub']!({
+        source: 'mega/mono/skills/tool',
+        confirmScripts: true,
+      }) as Promise<unknown>,
+      (err: unknown) => err instanceof HostError && err.code === 'SKILL_DOWNLOAD_FAILED' && err.details?.status === 429,
+    );
+
+    // P0-2b: Monorepo Tree fallback rejects `.env` with SKILL_FILE_FORBIDDEN.
+    await assert.rejects(
+      skills.handlers['skills.installFromGitHub']!({
+        source: 'mega/envmono/skills/bad',
+        confirmScripts: true,
+      }) as Promise<unknown>,
+      (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+    );
+
+    // Acceptance regression: install_skill approval card presentation surfaces package size, scripts, and dependencies.
+    const { presentation } = buildAttentionPresentation(
+      {
+        toolName: 'install_skill',
+        type: 'skill_lifecycle',
+        riskLevel: 'high',
+        destructive: true,
+        reason: 'SKILL_PACKAGE_CONTAINS_SCRIPTS',
+        destination: 'Install Remote Skill · Bambu Studio Ai',
+      },
+      'approval',
+      {
+        executor: { kind: 'bot', id: 'bot-1' },
+        executorName: 'Maker',
+        rawInput: {
+          sourceKind: 'clawhub',
+          source: 'heyixuan2/bambu-studio-ai',
+          name: 'Bambu Studio Ai',
+          sourceVersion: '1.0.1',
+          fileCount: 49,
+          totalBytes: 508_168,
+          scriptFiles: ['scripts/analyze.py', 'scripts/bambu.py', 'scripts/slice.py'],
+          scriptCount: 29,
+          dependencyHints: ['Python (requirements.txt)'],
+        },
+      },
+    );
+    assert.equal(presentation.intentTitle.key, 'attention.intent.installSkill');
+    assert.equal(presentation.preview.kind, 'key_value');
+    if (presentation.preview.kind !== 'key_value') {
+      throw new Error('Expected key_value preview for install_skill approval');
+    }
+    const rowValues = presentation.preview.rows.map((r) => r.value).join(' | ');
+    assert.ok(rowValues.includes('Bambu Studio Ai · v1.0.1'));
+    assert.ok(rowValues.includes('49 files'));
+    assert.ok(rowValues.includes('scripts/analyze.py') && rowValues.includes('+27'));
+    assert.ok(rowValues.includes('Python (requirements.txt)'));
+  } finally {
+    skills.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    clearRemoteSkillPackageCache();
+  }
 });

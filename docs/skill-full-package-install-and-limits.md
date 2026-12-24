@@ -29,19 +29,18 @@ Real-world installation of community Skills (exemplified by `heyixuan2/bambu-stu
 
 ### 1. Decoupled Budget & Limit Constants (`src/main/skills/limits.ts`)
 
-| Constant                               | Previous                          | New                   | Scope                                                                                                 |
-| -------------------------------------- | --------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------- |
-| `MAX_SKILL_MANIFEST_BYTES`             | `24_000`                          | `128 * 1024` (128 KB) | `SKILL.md` storage, preview, archive inspection, local reads, watcher refresh                         |
-| `MAX_SKILL_ARCHIVE_BYTES`              | `10 MiB`                          | `50 MiB`              | Compressed download and expanded package total size                                                   |
-| `MAX_SKILL_PACKAGE_FILES`              | `200`                             | `1_000`               | Valid files per Skill package (after ignoring cache/VCS dirs)                                         |
-| `MAX_SKILL_SINGLE_FILE_BYTES`          | none                              | `10 MiB`              | Single companion file ceiling inside a package                                                        |
-| `MAX_SKILL_COMPANION_DEPTH`            | `4`                               | `8`                   | Directory traversal depth for `listSkillCompanionFiles` and `read_skill_file`                         |
-| `MAX_SKILL_COMPANION_LIST_FILES`       | `200`                             | `500`                 | Companion file listing ceiling                                                                        |
-| `MAX_SKILL_INLINE_AUTHOR_BYTES`        | `24_000`                          | `32 * 1024` (32 KB)   | Inline `create_skill(content)` / `update_skill(content)` authoring ceiling                            |
-| `MAX_SYNTHESIS_REWRITABLE_SKILL_BYTES` | `MAX_SKILL_MANIFEST_BYTES - 2000` | `24_000` (pinned)     | Post-session skill learning synthesis stays capped so large third-party manifests are never rewritten |
-| `MAX_REQUIRED_SKILL_INLINE_CHARS`      | `16_000`                          | `16_000` (unchanged)  | Startup required-pin inline prompt budget                                                             |
-| `MAX_MENTIONED_SKILL_INLINE_CHARS`     | `16_000`                          | `16_000` (unchanged)  | `@skill` inline prompt budget                                                                         |
-| `MAX_SKILL_CATALOG_CHARS`              | `8_000`                           | `8_000` (unchanged)   | Startup catalog index prompt budget                                                                   |
+| Constant                               | Previous                          | New                                   | Scope                                                                                                              |
+| -------------------------------------- | --------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `MAX_SKILL_MANIFEST_BYTES`             | `24_000`                          | `128 * 1024` (128 KB)                 | `SKILL.md` storage, preview, archive inspection, local reads, watcher refresh                                      |
+| `MAX_SKILL_ARCHIVE_BYTES`              | `10 MiB`                          | `50 MiB`                              | Compressed download and expanded package total size                                                                |
+| `MAX_SKILL_PACKAGE_FILES`              | `200`                             | `1_000`                               | Valid files per Skill package (after ignoring cache/VCS dirs)                                                      |
+| `MAX_SKILL_SINGLE_FILE_BYTES`          | none                              | `10 MiB`                              | Single companion file ceiling inside a package                                                                     |
+| `MAX_SKILL_COMPANION_DEPTH`            | `4`                               | `8`                                   | Directory traversal depth for `listSkillCompanionFiles` and `read_skill_file`                                      |
+| `MAX_SKILL_COMPANION_LIST_FILES`       | `200`                             | `500`                                 | Companion file listing ceiling                                                                                     |
+| `MAX_SYNTHESIS_REWRITABLE_SKILL_BYTES` | `MAX_SKILL_MANIFEST_BYTES - 2000` | `22_000` (pinned; draft cap `24_000`) | Post-session skill learning synthesis and suggestion drafts stay capped so large third-party manifests never bloat |
+| `MAX_REQUIRED_SKILL_INLINE_CHARS`      | `16_000`                          | `16_000` (unchanged)                  | Startup required-pin inline prompt budget                                                                          |
+| `MAX_MENTIONED_SKILL_INLINE_CHARS`     | `16_000`                          | `16_000` (unchanged)                  | `@skill` inline prompt budget                                                                                      |
+| `MAX_SKILL_CATALOG_CHARS`              | `8_000`                           | `8_000` (unchanged)                   | Startup catalog index prompt budget                                                                                |
 
 ### 2. Unified Archive Extraction & Subdirectory Cropping (`src/main/domains/skill-package.ts`)
 

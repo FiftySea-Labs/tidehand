@@ -871,7 +871,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     const contentText = parsed.content!;
     const contentBytes = Buffer.byteLength(contentText, 'utf8');
     if (contentBytes > MAX_SKILL_MD_BYTES) {
-      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_MD_BYTES });
+      throw new HostError('RESOURCE_TOO_LARGE', {
+        limitKind: 'skill_manifest',
+        maxBytes: MAX_SKILL_MD_BYTES,
+        actualBytes: contentBytes,
+      });
     }
 
     const validatedFiles: Array<{ relPath: string; content: string }> = [];

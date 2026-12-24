@@ -112,14 +112,18 @@ function isSafeWrapperRoot(segment: string): boolean {
   return !isSensitiveWorkspacePath(segment);
 }
 
-function isIgnorableArchiveEntry(rawName: string): boolean {
+export function isIgnorableArchiveEntry(rawName: string): boolean {
   const normalized = rawName.replaceAll('\\', '/');
   if (!normalized || normalized.endsWith('/')) return true;
   const parts = normalized.split('/');
   if (IGNORED_WRAPPER_ROOTS.has(parts[0] ?? '')) return true;
-  // Skip nested runtime caches / virtualenvs / node_modules inside legitimate archives,
-  // while leaving top-level `.git/` wrapper attacks to explicit `SKILL_FILE_FORBIDDEN` rejection.
+  // Skip nested runtime caches / virtualenvs / node_modules / nested `.git` directories inside
+  // legitimate archives, while keeping top-level `.git/` wrapper attacks (`parts[0] === '.git'`)
+  // strictly rejected with `SKILL_FILE_FORBIDDEN`.
   if (parts.length > 1 && parts.slice(0, -1).some((part) => RUNTIME_CACHE_FOLDERS.has(part))) {
+    return true;
+  }
+  if (parts.length > 2 && parts.slice(1, -1).includes('.git')) {
     return true;
   }
   const base = parts.at(-1) ?? '';
@@ -348,7 +352,16 @@ export function readSkillArchive(bytes: Uint8Array, options?: SkillPackageExtrac
 
   const roots = new Set(normalizedNames.map((name) => name.split('/')[0]!));
   const singleRoot = roots.size === 1 && normalizedNames.every((name) => name.includes('/')) ? [...roots][0]! : null;
-  const wrapper = singleRoot && isSafeWrapperRoot(singleRoot) ? singleRoot : null;
+  // When extracting a `subDir`, only treat `singleRoot` as an outer archive wrapper when
+  // entries are NOT already rooted directly at `${subDir}/` (prevents double-stripping when
+  // an unwrapped archive contains `<subDir>/<subDir>/file`!).
+  const alreadyRootedAtSubDir = Boolean(subDir && normalizedNames.every((name) => name.startsWith(`${subDir}/`)));
+  const wrapper =
+    singleRoot &&
+    isSafeWrapperRoot(singleRoot) &&
+    (!alreadyRootedAtSubDir || normalizedNames.every((name) => name.startsWith(`${singleRoot}/${subDir}/`)))
+      ? singleRoot
+      : null;
 
   const files: Record<string, Uint8Array> = {};
   const seenLower = new Set<string>();

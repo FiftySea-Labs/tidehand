@@ -500,7 +500,7 @@ async function fetchClawHubSkillMarkdown(
         : typeof detail?.readme === 'string'
           ? detail.readme
           : undefined;
-  if (embedded && embedded.trim()) {
+  if (embedded?.trim()) {
     const actualBytes = Buffer.byteLength(embedded, 'utf8');
     if (actualBytes > MAX_SKILL_PREVIEW_BYTES) {
       throw new HostError('RESOURCE_TOO_LARGE', {

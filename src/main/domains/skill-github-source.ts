@@ -36,8 +36,13 @@ export function parseGitHubSkillSource(rawInput: string): ParsedGitHubSkillSourc
     }
     const fileName = parts[parts.length - 1]!;
     const rawUrl = fileName === 'SKILL.md' ? parsed.href : `${parsed.href.replace(/\/+$/, '')}/SKILL.md`;
-    const slugBase =
-      parts[parts.length - 1] === 'SKILL.md' ? (parts[parts.length - 2] ?? parts[1]!) : parts[parts.length - 1]!;
+    // Support modern GitHub Raw URLs: `/<owner>/<repo>/refs/heads/<branch>/[sub/...]SKILL.md`
+    // as well as classic `/<owner>/<repo>/<ref>/[sub/...]SKILL.md`.
+    const isRefsPath = parts[2] === 'refs' && (parts[3] === 'heads' || parts[3] === 'tags') && parts.length >= 6;
+    const subPartsRaw = isRefsPath ? parts.slice(5) : parts.slice(3);
+    const subDirParts =
+      subPartsRaw[subPartsRaw.length - 1]?.toLowerCase() === 'skill.md' ? subPartsRaw.slice(0, -1) : subPartsRaw;
+    const slugBase = subDirParts[subDirParts.length - 1] ?? parts[1]!;
     return {
       rawUrl,
       slug: `${parts[0]}-${slugBase}`

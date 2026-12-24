@@ -20,6 +20,7 @@ import { parseGitHubSkillSource } from './skill-github-source';
 import {
   computeSkillBundleDigest,
   inspectSkillPackage,
+  isIgnorableArchiveEntry,
   isUnsafeSkillArchivePath,
   isZipMagic,
   readSkillArchive,
@@ -278,8 +279,13 @@ function parseRawGitHubManifestUrl(resolvedUrl: string): {
   if (parts.length < 4 || parts[parts.length - 1]?.toLowerCase() !== 'skill.md') {
     return null;
   }
-  const [owner, repo, ref, ...rest] = parts;
-  const subParts = rest.slice(0, -1);
+  // Support both modern `/owner/repo/refs/heads/<branch>/[sub/...]SKILL.md` (and `refs/tags/<tag>`)
+  // and classic `/owner/repo/<ref>/[sub/...]SKILL.md`.
+  const isRefsPath = parts[2] === 'refs' && (parts[3] === 'heads' || parts[3] === 'tags') && parts.length >= 6;
+  const owner = parts[0];
+  const repo = parts[1];
+  const ref = isRefsPath ? parts[4] : parts[2];
+  const subParts = isRefsPath ? parts.slice(5, -1) : parts.slice(3, -1);
   if (
     !owner ||
     !repo ||
@@ -377,19 +383,34 @@ async function tryFetchGitHubSubDirViaTree(params: {
 
   const prefix = params.subDir ? `${params.subDir}/` : '';
   const selected: Array<{ fullPath: string; relPath: string; executable: boolean; size: number }> = [];
+  const seenLower = new Set<string>();
   let declaredBytes = 0;
   for (const entry of entries) {
     if (entry.type !== 'blob' || typeof entry.path !== 'string') continue;
     if (prefix && !entry.path.startsWith(prefix)) continue;
     const relPath = prefix ? entry.path.slice(prefix.length) : entry.path;
     if (!relPath) continue;
+    if (isIgnorableArchiveEntry(relPath)) continue;
     if (entry.mode === '120000') {
       throw new HostError('SKILL_FILE_FORBIDDEN', {
         path: relPath,
         reason: 'Symbolic links are not permitted in skill packages.',
       });
     }
-    if (isUnsafeSkillArchivePath(relPath)) continue;
+    if (isUnsafeSkillArchivePath(relPath)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: relPath,
+        reason: `Unsafe or disallowed file path "${relPath}" in remote skill repository.`,
+      });
+    }
+    const lowerKey = relPath.toLowerCase();
+    if (seenLower.has(lowerKey)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: relPath,
+        reason: `Duplicate case-colliding file path "${relPath}" in remote skill repository.`,
+      });
+    }
+    seenLower.add(lowerKey);
     const size = typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : 0;
     if (size > MAX_SKILL_SINGLE_FILE_BYTES) {
       throw new HostError('RESOURCE_TOO_LARGE', {
@@ -424,8 +445,13 @@ async function tryFetchGitHubSubDirViaTree(params: {
   const executable = new Set<string>();
   let totalBytes = 0;
   let index = 0;
+  const downloadController = new AbortController();
+  const downloadTimer = setTimeout(() => downloadController.abort(), params.timeoutMs);
+  downloadTimer.unref?.();
+
   const worker = async (): Promise<void> => {
     while (index < selected.length) {
+      if (downloadController.signal.aborted) return;
       const current = selected[index++]!;
       const encodedPath = current.fullPath.split('/').map(encodeURIComponent).join('/');
       const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(params.owner)}/${encodeURIComponent(params.repo)}/${encodeURIComponent(params.ref)}/${encodedPath}`;
@@ -433,11 +459,16 @@ async function tryFetchGitHubSubDirViaTree(params: {
         method: 'GET',
         headers: { 'User-Agent': 'TideHand/0.1.0' },
         redirect: 'error',
+        signal: downloadController.signal,
       });
-      if (!res.ok) continue;
+      if (!res.ok) {
+        downloadController.abort();
+        throw new HostError('SKILL_DOWNLOAD_FAILED', { status: res.status, path: current.relPath });
+      }
       const bytes = await readBinaryResponseBounded(res, MAX_SKILL_SINGLE_FILE_BYTES);
       totalBytes += bytes.byteLength;
       if (totalBytes > MAX_SKILL_ARCHIVE_BYTES) {
+        downloadController.abort();
         throw new HostError('RESOURCE_TOO_LARGE', {
           limitKind: 'skill_archive',
           maxBytes: MAX_SKILL_ARCHIVE_BYTES,
@@ -454,8 +485,16 @@ async function tryFetchGitHubSubDirViaTree(params: {
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(TREE_DOWNLOAD_CONCURRENCY, selected.length) }, () => worker()));
-  return Object.keys(files).length > 0 ? { files, executable } : null;
+  try {
+    await Promise.all(Array.from({ length: Math.min(TREE_DOWNLOAD_CONCURRENCY, selected.length) }, () => worker()));
+  } catch (err) {
+    downloadController.abort();
+    if (err instanceof HostError) throw err;
+    throw new HostError('SKILL_DOWNLOAD_FAILED', { reason: err instanceof Error ? err.message : 'Download aborted.' });
+  } finally {
+    clearTimeout(downloadTimer);
+  }
+  return Object.keys(files).length === selected.length ? { files, executable } : null;
 }
 
 async function fetchClawHubSkillPackage(params: {

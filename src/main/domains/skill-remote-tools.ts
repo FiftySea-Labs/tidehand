@@ -8,6 +8,7 @@ import type { ToolApprovalOptions } from '../tools/types';
 import { digest } from './common';
 import type { ControlActions } from './control-actions';
 import { isBotMemoryTainted } from './settings-tools/guards';
+import { assertCreateSkillNoSecrets } from './skill-learning-tools';
 import { searchSkillRegistry } from './skill-registry';
 import { fetchRemoteSkillPackage } from './skill-remote-package';
 import type { createSkills } from './skills';
@@ -81,6 +82,7 @@ export interface ExecuteSkillRemoteToolDeps {
   nonOwnerRun: boolean;
   directApplyAllowed: boolean;
   trustedAutoApprove: boolean;
+  redactSecret?: (text: string) => string;
   skills?: ReturnType<typeof createSkills>;
   fetchImpl?: typeof fetch;
   approve: (toolName: string, previewPayload: Data, options?: ToolApprovalOptions) => Promise<void>;
@@ -186,6 +188,14 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
 
     const contentDigest = digest(fetched.inspected.skillMd);
     const previewName = parsed.name ?? fetched.inspected.name ?? targetSlug;
+    assertCreateSkillNoSecrets({
+      name: previewName,
+      content: fetched.inspected.skillMd,
+      contentField: 'sourcePath',
+      contentPath: 'SKILL.md',
+      binaryFiles: fetched.pkg.files,
+      redactSecret: deps.redactSecret,
+    });
     const previewUrl = fetched.resolvedUrl;
     const previewExcerpt = fetched.inspected.skillMd.slice(0, 600);
     const companionFilePaths = fetched.inspected.fileNames.filter((file) => file !== 'SKILL.md');
@@ -203,7 +213,10 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
       },
       destructive: true,
     });
-    if (approvalDecision.requiresApproval) {
+    // Public remote packages containing executable scripts always require explicit owner confirmation,
+    // even under `trusted` mode, matching TideHand's remote supply-chain safety floor.
+    const requiresApproval = approvalDecision.requiresApproval || hasScripts;
+    if (requiresApproval) {
       await approve(
         name,
         {
@@ -220,7 +233,7 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
           contentDigest,
           ...(previewExcerpt ? { previewExcerpt } : {}),
           ...(companionFilePaths.length > 0 ? { companionFiles: companionFilePaths.slice(0, 30) } : {}),
-          ...(hasScripts ? { scriptFiles: scriptFiles.slice(0, 20) } : {}),
+          ...(hasScripts ? { scriptFiles: scriptFiles.slice(0, 20), scriptCount: scriptFiles.length } : {}),
           ...(fetched.inspected.dependencyHints.length > 0
             ? { dependencyHints: fetched.inspected.dependencyHints }
             : {}),
@@ -230,9 +243,10 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
         {
           destinationOverride: `Install Remote Skill · ${previewName}`,
           sensitiveReason: hasScripts ? 'SKILL_PACKAGE_CONTAINS_SCRIPTS' : 'EXTERNAL_SKILL_INSTALL_REVIEW',
-          destructive: approvalDecision.destructive,
+          destructive: approvalDecision.destructive || hasScripts,
           riskLevel: hasScripts ? 'high' : approvalDecision.riskLevel,
           approvalType: 'skill_lifecycle',
+          ...(hasScripts ? { nonBypassableOnTrustedUpgrade: true } : {}),
         },
       );
     }
