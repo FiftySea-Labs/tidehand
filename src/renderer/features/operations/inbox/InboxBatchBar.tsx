@@ -42,21 +42,21 @@ export function InboxBatchBar(props: {
     ).length;
 
   const batchAnchorRef = useToastBottomAnchor('inbox-batch-bar', () => selectedCount() > 0);
-  const batchPresence = createPresence(() => selectedCount() > 0, { exitMs: 140 });
+  let barRef: HTMLDivElement | undefined;
+  const batchPresence = createPresence(() => selectedCount() > 0, { exitMs: 140, element: () => barRef });
 
   return (
     <Show when={batchPresence.mounted()}>
-      <div
-        class="uinbox-dock-wrap"
-        data-state={batchPresence.state()}
-        aria-live="polite"
-        onAnimationEnd={batchPresence.onAnimationEnd}
-      >
+      <div class="uinbox-dock-wrap" data-state={batchPresence.state()} aria-live="polite">
         <div
-          ref={batchAnchorRef}
+          ref={(el) => {
+            barRef = el;
+            batchAnchorRef(el);
+          }}
           class="uinbox-batch-bar"
           role="toolbar"
           aria-label={translate('inbox.batch.selected', { count: selectedCount() })}
+          onAnimationEnd={batchPresence.onAnimationEnd}
         >
           <span class="uinbox-batch-count">{translate('inbox.batch.selected', { count: selectedCount() })}</span>
 

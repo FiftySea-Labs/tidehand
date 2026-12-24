@@ -620,6 +620,11 @@ export function FlowCanvas(props: {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement | null)?.closest('.flow-port, .flow-node-quick-btn')) return;
     e.stopPropagation();
+    if (tidyTimer !== undefined) {
+      clearTimeout(tidyTimer);
+      tidyTimer = undefined;
+    }
+    setIsTidying(false);
     setAddMenuOpen(false);
     setSelectedEdgeId(undefined);
     props.onSelectStep(step.id);
@@ -982,6 +987,7 @@ export function FlowCanvas(props: {
                   status() ? `is-${status()}` : '',
                   {
                     'is-selected': props.selectedStepId === step().id,
+                    'is-dragging': draggingNode()?.stepId === step().id,
                     'is-ai-highlighted': Boolean(props.highlightedStepIds?.has(step().id)),
                   },
                 ]}
@@ -1093,7 +1099,10 @@ export function FlowCanvas(props: {
         <button
           type="button"
           class="flow-toolbar-btn is-icon"
-          onClick={() => cameraAnimator.animateTo({ ...viewport(), scale: clampZoom(viewport().scale - 0.15) }, 180)}
+          onClick={() => {
+            const base = cameraAnimator.getTargetViewport();
+            cameraAnimator.animateTo({ ...base, scale: clampZoom(base.scale - 0.15) }, 180);
+          }}
           aria-label={t('desktop.flows.zoomOut')}
         >
           −
@@ -1102,14 +1111,17 @@ export function FlowCanvas(props: {
           type="button"
           class="flow-toolbar-zoom"
           title="100%"
-          onClick={() => cameraAnimator.animateTo({ ...viewport(), scale: 1 }, 220)}
+          onClick={() => cameraAnimator.animateTo({ ...cameraAnimator.getTargetViewport(), scale: 1 }, 220)}
         >
           {Math.round(viewport().scale * 100)}%
         </button>
         <button
           type="button"
           class="flow-toolbar-btn is-icon"
-          onClick={() => cameraAnimator.animateTo({ ...viewport(), scale: clampZoom(viewport().scale + 0.15) }, 180)}
+          onClick={() => {
+            const base = cameraAnimator.getTargetViewport();
+            cameraAnimator.animateTo({ ...base, scale: clampZoom(base.scale + 0.15) }, 180);
+          }}
           aria-label={t('desktop.flows.zoomIn')}
         >
           +

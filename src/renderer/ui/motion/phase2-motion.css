@@ -156,14 +156,17 @@
 .composer-collar-collapse {
   display: grid;
   grid-template-rows: 0fr;
+  margin-bottom: 0;
   opacity: 0;
   pointer-events: none;
   transition:
     grid-template-rows var(--motion-base) var(--ease-move),
+    margin-bottom var(--motion-base) var(--ease-move),
     opacity var(--motion-fast) var(--ease-out);
 }
 .composer-collar-collapse.is-open {
   grid-template-rows: 1fr;
+  margin-bottom: -8px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -172,6 +175,7 @@
   overflow: hidden;
 }
 .composer-collar-collapse > .composer-collar-collapse-inner > .composer-collar-stack {
+  margin-bottom: 0;
   animation: none;
 }
 
@@ -199,9 +203,9 @@
 .drop-overlay {
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
-  animation: projectDrawerScrimIn var(--motion-fast) var(--ease-out) both;
+  animation: uiFadeIn var(--motion-fast) var(--ease-out) both;
 }
-.drop-overlay .drop-overlay-card {
+:root .drop-overlay .drop-overlay-card {
   box-shadow: var(--rim-l3), var(--shadow-l3);
   animation: uiDropCardIn var(--motion-base) var(--ease-spring-calm) both;
 }
@@ -269,7 +273,7 @@
   stroke-dasharray: 6 8;
   animation: uiFlowEdgeDash 0.95s linear infinite;
 }
-.flow-add-menu {
+:root .flow-add-menu {
   transform-origin: bottom left;
   box-shadow: var(--rim-l3), var(--shadow-l3);
   animation: select-menu-in-up var(--motion-fast) var(--ease-spring-calm) both;
@@ -304,7 +308,7 @@
     transform: translateY(10px) scale(0.97);
   }
 }
-.uinbox-dock-wrap .uinbox-batch-bar {
+:root .uinbox-dock-wrap .uinbox-batch-bar {
   box-shadow: var(--rim-l3), var(--shadow-l3);
   animation: uiBatchBarIn var(--motion-enter) var(--ease-spring-calm) both;
 }
@@ -321,12 +325,12 @@
 :root[data-ambient-paused="true"] .flow-run-dot.is-live,
 :root[data-ambient-paused="true"] .flow-header-live-dot,
 :root[data-ambient-paused="true"] .flow-node-status.is-running::before {
-  animation-play-state: paused !important;
+  animation-play-state: paused;
 }
 
 :root[data-gpu-fallback="true"] .drop-overlay {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 :root[data-motion="reduce"] .ui-swap-num-inner,

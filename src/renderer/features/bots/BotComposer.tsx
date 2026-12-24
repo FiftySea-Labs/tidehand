@@ -469,7 +469,11 @@ export function BotComposer(props: BotComposerProps) {
       </Show>
       <div ref={composerAnchorRef} class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
         <div class={['composer-collar-collapse', { 'is-open': hasDockedCollar() }]}>
-          <div class="composer-collar-collapse-inner" aria-hidden={hasDockedCollar() ? undefined : 'true'}>
+          <div
+            class="composer-collar-collapse-inner"
+            inert={!hasDockedCollar()}
+            aria-hidden={hasDockedCollar() ? undefined : 'true'}
+          >
             <div class="composer-collar-stack">
               <Show when={props.composerCollarSlot}>{props.composerCollarSlot}</Show>
               <Show when={speechCollarEnabled()}>

@@ -2,7 +2,7 @@ import { Portal } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, For, Show, type Accessor } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon, type IconName } from '../icons';
-import { captureVerticalPositions, playVerticalFlip } from '../motion/flip';
+import { playVerticalFlip } from '../motion/flip';
 import {
   pauseAllToastTimers,
   resolveToastViewportPosition,
@@ -173,10 +173,7 @@ export function ToastHost(props: { inline?: boolean } = {}) {
       host: regionEl(),
     }),
     ({ host }) => {
-      if (host && prevToastTops.size > 0) {
-        playVerticalFlip(host, '.th-toast-pill', 'data-toast-id', prevToastTops, 200);
-      }
-      prevToastTops = captureVerticalPositions(host, '.th-toast-pill', 'data-toast-id');
+      prevToastTops = playVerticalFlip(host, '.th-toast-pill', 'data-toast-id', prevToastTops, 200);
     },
   );
 
