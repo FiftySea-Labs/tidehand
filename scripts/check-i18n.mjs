@@ -12,9 +12,9 @@
  *    `packages/i18n/baseline.json` during staged migration; zero-tolerance once removed).
  * 4. Orphan i18n key ratchet (`packages/i18n/orphan-baseline.json`):
  *    - Extracts every leaf key from `packages/i18n/src/catalogs/en`.
- *    - Collects referenced keys across production source files via exact string literals,
- *      template-literal prefixes (`` `a.b.${x}` ``), dynamic string concatenation
- *      (`'a.b.' + x`), and dotted key-prefix constants.
+ *    - Collects referenced keys across production source files via exact string literals
+ *      and 2+ segment dynamic prefixes from template expressions (`` `a.b.${x}` ``) and
+ *      string concatenation (`'a.b.' + x`). Plain string literals never mask namespaces.
  *    - Fails if any NEW unreferenced key appears outside `orphan-baseline.json`.
  *
  * Usage:
@@ -370,7 +370,9 @@ export function scanCodeViolations(errors = [], options = {}) {
 // ---------------------------------------------------------------------------
 
 const DOTTED_KEY_RE = /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/;
-const DOTTED_PREFIX_RE = /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]*)*\.$/;
+// Require at least 2 dotted segments (e.g. `desktop.library.`) so single-segment
+// prefixes such as `desktop.` or `onboarding.` can never mask an entire catalog namespace.
+const DOTTED_PREFIX_RE = /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]*)*\.$/;
 
 function extractLeftmostConcatPrefix(node) {
   let cur = node;
@@ -398,7 +400,7 @@ export function extractKeyReferencesFromSource(relPath, content) {
 
   function addPrefixCandidate(text) {
     if (!text || text.length < 3 || !text.includes('.')) return;
-    if (DOTTED_PREFIX_RE.test(text) || /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+$/.test(text)) {
+    if (DOTTED_PREFIX_RE.test(text)) {
       dynamicPrefixes.add(text);
     }
   }
@@ -406,12 +408,11 @@ export function extractKeyReferencesFromSource(relPath, content) {
   function visit(node) {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       const text = node.text;
-      if (text.includes('.')) {
-        if (DOTTED_KEY_RE.test(text)) {
-          exactKeys.add(text);
-        } else if (DOTTED_PREFIX_RE.test(text)) {
-          dynamicPrefixes.add(text);
-        }
+      // Plain string literals only count as exact key matches; never add them to
+      // `dynamicPrefixes` so checks like `action.startsWith('desktop.')` cannot
+      // mask entire i18n namespaces.
+      if (text.includes('.') && DOTTED_KEY_RE.test(text)) {
+        exactKeys.add(text);
       }
     } else if (ts.isTemplateExpression(node)) {
       const head = node.head.text;

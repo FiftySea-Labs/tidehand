@@ -53,8 +53,22 @@ const EXCLUDED_DIRS = new Set([
   'coverage',
   'ios',
   'android',
-  '__tests__',
 ]);
+
+// Restrict literal-path entrypoint extraction strictly to build/bundler configs so
+// audit scripts (e.g. `scripts/check-i18n.mjs` allowlists) never turn listed files
+// into fake entrypoints.
+const BUILD_CONFIG_FILE_PATTERNS = [
+  /^scripts\/build-[^/]+\.mjs$/,
+  /^vite\.[^/]+\.mts$/,
+  /^electron-builder\.config\.cjs$/,
+  /^apps\/mobile\/app\.config\.ts$/,
+];
+
+export function isBuildConfigFile(relPath) {
+  const normalized = toPosix(relPath);
+  return BUILD_CONFIG_FILE_PATTERNS.some((re) => re.test(normalized));
+}
 
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 const CONSUMER_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -79,14 +93,16 @@ function toPosix(p) {
   return p.replaceAll('\\', '/');
 }
 
-function walkFiles(dir, exts, out = []) {
+function walkFiles(dir, exts, out = [], options = {}) {
+  const { skipTestsDir = false } = options;
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir)) {
     if (EXCLUDED_DIRS.has(entry)) continue;
+    if (skipTestsDir && entry === '__tests__') continue;
     const full = join(dir, entry);
     const st = statSync(full);
     if (st.isDirectory()) {
-      walkFiles(full, exts, out);
+      walkFiles(full, exts, out, options);
     } else if (exts.has(extname(entry))) {
       out.push(full);
     }
@@ -590,9 +606,10 @@ export function analyzeUnusedModuleGraph({
     }
     resolvedEdges.set(relPath, fileEdges);
 
-    // If a non-audited script/config mentions an audited file path literally (e.g. build-desktop.mjs),
-    // treat that audited file as an entrypoint.
-    if (!auditedSet.has(relPath)) {
+    // Only extract string-literal entrypoints from build/bundler config files
+    // (never from audit/check scripts like `scripts/check-i18n.mjs` whose allowlists
+    // contain production file paths as strings).
+    if (!auditedSet.has(relPath) && isBuildConfigFile(relPath)) {
       for (const lit of parsed.literalPaths) {
         if (knownFiles.has(lit)) {
           entrypointSet.add(lit);
@@ -806,12 +823,12 @@ export function scanUnusedRepository(repoRoot = REPO_ROOT) {
   const files = {};
   const auditedFiles = new Set();
 
-  // Collect audited production files
+  // Collect audited production files (excluding `__tests__/` directories and test/story/dts files)
   for (const root of AUDITED_ROOTS) {
     const absRoot = join(repoRoot, root);
-    for (const full of walkFiles(absRoot, TS_EXTS)) {
+    for (const full of walkFiles(absRoot, TS_EXTS, [], { skipTestsDir: true })) {
       const rel = toPosix(relative(repoRoot, full));
-      if (IGNORED_AUDITED_PATTERN.test(rel)) continue;
+      if (IGNORED_AUDITED_PATTERN.test(rel) || rel.includes('/__tests__/')) continue;
       if (root === 'packages' && !/^packages\/[^/]+\/src\//.test(rel)) continue;
       auditedFiles.add(rel);
       files[rel] = readFileSync(full, 'utf8');
@@ -821,9 +838,9 @@ export function scanUnusedRepository(repoRoot = REPO_ROOT) {
   // Collect consumer files (routes, scripts, workers, configs)
   for (const root of CONSUMER_ROOTS) {
     const absRoot = join(repoRoot, root);
-    for (const full of walkFiles(absRoot, CONSUMER_EXTS)) {
+    for (const full of walkFiles(absRoot, CONSUMER_EXTS, [], { skipTestsDir: true })) {
       const rel = toPosix(relative(repoRoot, full));
-      if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(rel)) continue;
+      if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(rel) || rel.includes('/__tests__/')) continue;
       if (!(rel in files)) {
         files[rel] = readFileSync(full, 'utf8');
       }
@@ -836,13 +853,14 @@ export function scanUnusedRepository(repoRoot = REPO_ROOT) {
     }
   }
 
-  // Collect test files solely as external symbol-reference consumers (never reachability roots)
+  // Collect test files (including `__tests__/` directories) solely as external
+  // symbol-reference consumers (never reachability roots)
   const testRefFiles = {};
   for (const root of TEST_REF_ROOTS) {
     const absRoot = join(repoRoot, root);
     for (const full of walkFiles(absRoot, CONSUMER_EXTS)) {
       const rel = toPosix(relative(repoRoot, full));
-      const isTest = root === 'tests' || /\.(test|spec)\.[cm]?[jt]sx?$/.test(rel);
+      const isTest = root === 'tests' || rel.includes('/__tests__/') || /\.(test|spec)\.[cm]?[jt]sx?$/.test(rel);
       if (!isTest || rel.endsWith('.d.ts')) continue;
       if (!(rel in files) && !(rel in testRefFiles)) {
         testRefFiles[rel] = readFileSync(full, 'utf8');

@@ -36,10 +36,19 @@ Baseline file: `scripts/code-health-baseline.json` (schema preserved and extende
   - **Scope**: `src/main/**/*.ts` (excluding `*.test.ts`, `*.spec.ts`, `*.d.ts`).
   - **High-volume tables**: `messages`, `group_messages`, `runs`, `memories`, `artifacts`, `attachments`.
   - **AST detection**: Matches `CallExpression` nodes where:
-    - The callee is a `PropertyAccessExpression` whose property name is strictly `list` (so indexed helpers such as `listRecentRuns`, `listBySession`, or `listPage` are ignored).
+    - The callee is either a `PropertyAccessExpression` whose property name is strictly `list` (`store.list(...)`) OR an `ElementAccessExpression` with string literal `'list'` (`store['list'](...)`), so indexed helpers such as `listRecentRuns`, `listBySession`, or `listPage` are ignored.
     - The receiver resolves to `store` or `*.store` (e.g. `store.list(...)`, `this.store.list(...)`, `deps.store.list(...)`, `ctx.store.list(...)`, `params.store.list(...)`), unwrapping parentheses and non-null assertions.
     - The first argument resolves (unwrapping parentheses, `as`, `satisfies`, and non-null assertions) to either a string literal (`'messages'`, `"runs"`, `` `memories` ``) OR a `STORE_TABLES.<name>` / `STORE_TABLES['<name>']` reference whose table name is in the 6 high-volume tables.
   - **Ratchet**: Freezes per-file counts in `code-health-baseline.json` under `bigTableListCalls`. Fails on any new file or count increase; prints a tighten tip when counts decrease.
+
+- **Wave 1 Baseline Reconciliation (`main@2c06f912`) & Wave 2 Tightening Sequence**:
+  - When bootstrapping Rules 5–6 on `main@2c06f912`, `scripts/code-health-baseline.json` was reconciled with the exact physical line counts already present on `main` from Wave 1 performance PRs (`#518`, `#519`, `#520`):
+    1. `src/main/browser/electron-views.ts`: `1270 → 1294` (+24 lines from `#519` bounded LRU/TTL `dormant` Map and persistent partition cleanup).
+    2. `src/main/core/host.ts`: `1225 → 1227` (+2 lines from `#519` WAL checkpointer lifecycle wiring).
+    3. `src/main/domains/library.ts`: `1322 → 1333` (+11 lines from `#519` bounded `workspaceDocCache` and LRU `fileHashCache`).
+    4. `src/renderer/features/bots/BotComposer.tsx`: `1361 → 1363` (+2 lines from `#518` streaming reveal observer / scoped refresh update).
+    - Simultaneously tightened in the same snapshot: `apps/mobile/src/context/RemoteAppContext.tsx` dropped below `1200` lines and was removed from `oversizedFiles` (`#520`), `src/main/runtime/runs.ts` shrank `1504 → 1502`, and `src/renderer/features/bots/BotPage.tsx` shrank `1460 → 1453`.
+  - **Merge & final tightening sequence**: Wave 2 PRs merge in order `#523 → #524 → #525`, followed by a final `--update-baseline` pass across `check:code-health`, `check:i18n`, and `check:unused` on `main` once `#523` and `#524` land so all ratchets lock tightly onto post-Wave-2 counts.
 
 - **Rule 6 — CSS Monolith File-Size Ratchet (`oversizedCssFiles`)**:
   - **Scope**: `src/renderer/**/*.css`.
@@ -63,10 +72,10 @@ Baseline file: `packages/i18n/orphan-baseline.json` (sorted array of grandfather
 
 - **Catalog extraction**: Collects every leaf key from `packages/i18n/src/catalogs/en/**/*.ts`.
 - **Reference extraction**: Scans production code files under `src/`, `apps/mobile/src/`, `apps/mobile/app/`, and `packages/*/src/` (excluding `packages/i18n/src/catalogs/` and test/spec files) using TypeScript AST parsing (no comment/regex false positives):
-  1. **Exact string literals**: `'a.b.c'`, `"a.b.c"`, or no-substitution template literal `` `a.b.c` `` matching a catalog key (covers direct `t('...')` calls, object maps, property/enum lookup tables, and arrays).
-  2. **Template-literal prefixes**: `` `a.b.${expr}` `` extracts the static head prefix (when it contains at least one `.`, e.g., `a.b.` or `errors.host.`) and marks all catalog keys starting with that prefix as referenced.
-  3. **Dynamic string concatenation**: `'a.b.' + expr` (or left-nested binary `+` expressions starting with a dotted string literal prefix) marks all catalog keys starting with that prefix as referenced.
-  4. **Property/enum lookup patterns**: Dynamic member access over lookup tables or string-valued object literals is covered because all string-literal values and dotted prefixes inside lookup objects/maps/switches are collected.
+  1. **Exact string literals**: `'a.b.c'`, `"a.b.c"`, or no-substitution template literal `` `a.b.c` `` matching a catalog key (covers direct `t('...')` calls, object maps, property/enum lookup tables, and arrays). Plain string literals never contribute to `dynamicPrefixes`, preventing business-logic prefix checks such as `action.startsWith('desktop.')` or `'inbox.'` from masking entire namespaces.
+  2. **Template-literal prefixes (≥ 2 dotted segments)**: `` `a.b.${expr}` `` extracts the static head prefix only when it contains at least two dotted segments ending with `.` (`/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]*)*\.$/`, e.g., `desktop.library.category.`) and marks all catalog keys starting with that prefix as referenced.
+  3. **Dynamic string concatenation (≥ 2 dotted segments)**: `'a.b.' + expr` (or left-nested binary `+` expressions starting with a 2+ segment dotted string literal prefix) marks all catalog keys starting with that prefix as referenced.
+  4. **Property/enum lookup patterns**: Dynamic member access over lookup tables or string-valued object literals is covered because all exact string-literal key values inside lookup objects/maps/switches are collected.
 - **Ratchet semantics**:
   - Compares unreferenced keys against `packages/i18n/orphan-baseline.json`.
   - Fails CI if any unreferenced key is NOT present in `orphan-baseline.json`.
@@ -81,8 +90,9 @@ Baseline file: `scripts/unused-baseline.json`.
 
 #### Scope
 
-- Audited production `.ts`/`.tsx` files under `src/`, `apps/mobile/src/`, and `packages/*/src/` (excluding `*.test.*`, `*.spec.*`, `*.d.ts`, `*.stories.*`).
-- Additional consumer roots scanned for incoming edges (so library files consumed by routes, workers, or scripts are never falsely flagged): `apps/mobile/app/`, `apps/mobile/index.*`, `apps/mobile/app.config.ts`, `scripts/`, `services/*/src/`, `apps/site/src/`, `vite.*.mts`, `electron-builder.config.cjs`.
+- Audited production `.ts`/`.tsx` files under `src/`, `apps/mobile/src/`, and `packages/*/src/` (excluding `__tests__/`, `*.test.*`, `*.spec.*`, `*.d.ts`, `*.stories.*`).
+- Additional consumer roots scanned for incoming edges (so library files consumed by routes, workers, or scripts are never falsely flagged): `apps/mobile/app/`, `apps/mobile/index.*`, `apps/mobile/app.config.ts`, `scripts/`, `services/*/src/`, `apps/site/src/`, `vite.*.mts`, `electron-builder.config.cjs`. String-literal entrypoint discovery (`literalPaths`) is restricted strictly to build/bundler configs (`scripts/build-*.mjs`, `vite.*.mts`, `electron-builder.config.cjs`, `apps/mobile/app.config.ts`) so audit scripts like `scripts/check-i18n.mjs` never promote allowlisted paths into fake entrypoints.
+- Test files under `tests/` and any `*.test.*`, `*.spec.*`, or `__tests__/**` files under `src/`, `apps/mobile/src/`, and `packages/` are scanned as external symbol-reference consumers for `deadExports` without turning unreachable production files into live entrypoints.
 
 #### Checks
 
@@ -119,15 +129,18 @@ NPM script: `pnpm check:bundle-budget` (wired into `pnpm check:all` after `pnpm 
 
 #### Enforced Budgets (Strict, Non-Ratcheted)
 
-| Target                                                         | Budget                  | Purpose                                                                      |
-| -------------------------------------------------------------- | ----------------------- | ---------------------------------------------------------------------------- |
-| `out/renderer/assets/index-*.js`                               | ≤ 150 KiB (153,600 B)   | Protects desktop renderer entry shell cold-start parse cost                  |
-| `out/renderer/assets/App-*.js`                                 | ≤ 950 KiB (972,800 B)   | Prevents lazy-loaded routes/features from leaking back into main App chunk   |
-| `out/renderer/assets/OverlayRoot-*.js`                         | ≤ 100 KiB (102,400 B)   | Keeps overlay/modal shell lightweight                                        |
-| `out/renderer/assets/index-*.css`                              | ≤ 100 KiB (102,400 B)   | Prevents stylesheet bloat on first paint                                     |
-| Legacy KaTeX `.woff` / `.ttf` in `out/renderer/assets/`        | === 0                   | Enforces `.woff2`-only KaTeX font stripping (`stripLegacyKatexFontsPlugin`)  |
-| `out/main/index.cjs`                                           | ≤ 7.5 MiB (7,864,320 B) | Guards main-process bundle size against accidental heavy dependency bundling |
-| `apps/mobile/app/_layout.tsx` static `KaTeX_` imports/requires | === 0                   | Protects mobile cold-start time by ensuring KaTeX fonts remain lazy-loaded   |
+| Target                                                                         | Budget                  | Purpose                                                                      |
+| ------------------------------------------------------------------------------ | ----------------------- | ---------------------------------------------------------------------------- |
+| Entry JS from `out/renderer/index.html` (`out/renderer/assets/index-*.js`)     | ≤ 150 KiB (153,600 B)   | Protects desktop renderer entry shell cold-start parse cost                  |
+| `out/renderer/assets/App-*.js`                                                 | ≤ 950 KiB (972,800 B)   | Prevents lazy-loaded routes/features from leaking back into main App chunk   |
+| `out/renderer/assets/OverlayRoot-*.js`                                         | ≤ 100 KiB (102,400 B)   | Keeps overlay/modal shell lightweight                                        |
+| Entry CSS from `out/renderer/index.html` (`out/renderer/assets/index-*.css`)   | ≤ 100 KiB (102,400 B)   | Prevents entry stylesheet bloat on first paint                               |
+| `out/renderer/assets/App-*.css`                                                | ≤ 300 KiB (307,200 B)   | Guards main App stylesheet size against unbounded growth                     |
+| Legacy KaTeX `.woff` / `.ttf` in `out/renderer/assets/`                        | === 0                   | Enforces `.woff2`-only KaTeX font stripping (`stripLegacyKatexFontsPlugin`)  |
+| `out/main/index.cjs`                                                           | ≤ 7.5 MiB (7,864,320 B) | Guards main-process bundle size against accidental heavy dependency bundling |
+| `apps/mobile/app/_layout.tsx` `KaTeX_` imports, re-exports, `require`/`import` | === 0                   | Protects mobile cold-start time by ensuring KaTeX fonts remain lazy-loaded   |
+
+Entry JS and entry CSS filenames are resolved directly from `out/renderer/index.html` `<script src>` and `<link rel="stylesheet" href>` tags (falling back to `index-*.js` / `index-*.css` globs only if `index.html` is absent), preventing future lazy route chunks named `index-*.js` from being mis-accumulated into entry budgets.
 
 ## Testability & Failure Handling
 

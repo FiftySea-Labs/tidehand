@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   BUNDLE_BUDGETS,
   checkMobileLayoutEagerKatex,
   evaluateBundleBudgets,
+  parseRendererIndexHtmlEntries,
   validateMainBundle,
   validateRendererAssets,
 } from '../../scripts/check-bundle-budget.mjs';
@@ -20,7 +24,11 @@ import {
   extractKeyReferencesFromSource,
   findOrphanKeys,
 } from '../../scripts/check-i18n.mjs';
-import { analyzeUnusedModuleGraph, compareUnusedAgainstBaseline } from '../../scripts/check-unused.mjs';
+import {
+  analyzeUnusedModuleGraph,
+  compareUnusedAgainstBaseline,
+  scanUnusedRepository,
+} from '../../scripts/check-unused.mjs';
 
 describe('P2-3 anti-regression quality gates', () => {
   describe('check-code-health: Rule 5 big-table store.list AST ratchet', () => {
@@ -34,6 +42,8 @@ describe('P2-3 anti-regression quality gates', () => {
         "  ctx.store.list('memories');",
         '  store.list(STORE_TABLES.artifacts);',
         "  store.list(STORE_TABLES['attachments']);",
+        "  store['list']('messages');",
+        "  deps.store['list'](STORE_TABLES.runs);",
         '  // Allowed: small tables and indexed query helpers',
         "  store.list('bots');",
         '  store.list(STORE_TABLES.flows);',
@@ -44,7 +54,7 @@ describe('P2-3 anti-regression quality gates', () => {
       ].join('\n');
 
       const analysis = analyzeSourceFile('src/main/domains/sample-big-table.ts', sample);
-      assert.deepEqual(analysis.bigTableListLines, [3, 4, 5, 6, 7, 8]);
+      assert.deepEqual(analysis.bigTableListLines, [3, 4, 5, 6, 7, 8, 9, 10]);
     });
 
     it('enforces bigTableListCalls ratchet increases and reports improvements', () => {
@@ -154,6 +164,35 @@ describe('P2-3 anti-regression quality gates', () => {
       assert.deepEqual(cmp.newOrphans, ['desktop.orphan.newlyAdded']);
       assert.deepEqual(cmp.resolvedOrphans, ['desktop.orphan.cleanedUp']);
     });
+
+    it('does not allow plain single-segment string literals or 1-segment prefixes to mask entire namespaces', () => {
+      const catalogKeys = [
+        'desktop.library.category.docs',
+        'desktop.orphan.new',
+        'inbox.orphan.new',
+        'attention.orphan.new',
+      ];
+
+      const source = [
+        'export function handleAction(action: string, cat: string, t: (k: string) => string) {',
+        "  if (action.startsWith('desktop.') || action.startsWith('inbox.')) return null;",
+        "  const ns = 'attention.';",
+        '  const singleSegTpl = `desktop.${cat}`;',
+        '  const singleSegConcat = "inbox." + cat;',
+        '  const validDynamic = t(`desktop.library.category.${cat}`);',
+        '  return [ns, singleSegTpl, singleSegConcat, validDynamic];',
+        '}',
+      ].join('\n');
+
+      const refs = extractKeyReferencesFromSource('src/renderer/actions.ts', source);
+      const orphans = findOrphanKeys(catalogKeys, refs.exactKeys, refs.dynamicPrefixes);
+
+      assert.ok(refs.dynamicPrefixes.has('desktop.library.category.'));
+      assert.ok(!refs.dynamicPrefixes.has('desktop.'));
+      assert.ok(!refs.dynamicPrefixes.has('inbox.'));
+      assert.ok(!refs.dynamicPrefixes.has('attention.'));
+      assert.deepEqual(orphans, ['attention.orphan.new', 'desktop.orphan.new', 'inbox.orphan.new']);
+    });
   });
 
   describe('check-unused: unused files & truly dead exports ratchet', () => {
@@ -224,6 +263,61 @@ describe('P2-3 anti-regression quality gates', () => {
       assert.deepEqual(result.unusedFiles, []);
       assert.deepEqual(result.deadExports, []);
     });
+
+    it('restricts literal-path entrypoint extraction to build configs and ignores audit scripts like scripts/check-i18n.mjs', () => {
+      const files = {
+        'src/main/index.ts': 'export const ok = true;\n',
+        'src/main/built-worker.ts': 'export const workerEntry = true;\n',
+        'src/main/unreferenced-exempt.ts': 'export const deadHelper = true;\n',
+        'scripts/build-desktop.mjs': "const worker = 'src/main/built-worker.ts';\nexport { worker };\n",
+        'scripts/check-i18n.mjs':
+          "const EXEMPT_CODE_FILES = new Set(['src/main/unreferenced-exempt.ts']);\nexport { EXEMPT_CODE_FILES };\n",
+      };
+
+      const auditedFiles = ['src/main/index.ts', 'src/main/built-worker.ts', 'src/main/unreferenced-exempt.ts'];
+
+      const result = analyzeUnusedModuleGraph({
+        files,
+        auditedFiles,
+        entrypoints: ['src/main/index.ts'],
+      });
+
+      assert.deepEqual(result.unusedFiles, ['src/main/unreferenced-exempt.ts']);
+      assert.deepEqual(result.deadExports, []);
+    });
+
+    it('scans __tests__/ files as test consumers without auditing them or masking unreachable production files', () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'tidehand-unused-tests-'));
+      try {
+        mkdirSync(join(tmpRoot, 'src', 'main', 'features', '__tests__'), { recursive: true });
+        writeFileSync(
+          join(tmpRoot, 'src', 'main', 'index.ts'),
+          "import { liveFn } from './features/mod';\nexport const run = () => liveFn();\n",
+        );
+        writeFileSync(
+          join(tmpRoot, 'src', 'main', 'features', 'mod.ts'),
+          'export function liveFn() { return 1; }\nexport function testHookExport() { return 2; }\nexport function trulyDeadExport() { return 3; }\n',
+        );
+        writeFileSync(
+          join(tmpRoot, 'src', 'main', 'features', 'test-only-module.ts'),
+          'export function helperOnlyImportedByTest() { return 4; }\n',
+        );
+        writeFileSync(
+          join(tmpRoot, 'src', 'main', 'features', '__tests__', 'foo.test.ts'),
+          [
+            "import { testHookExport } from '../mod';",
+            "import { helperOnlyImportedByTest } from '../test-only-module';",
+            'void [testHookExport, helperOnlyImportedByTest];',
+          ].join('\n'),
+        );
+
+        const scan = scanUnusedRepository(tmpRoot);
+        assert.deepEqual(scan.unusedFiles, ['src/main/features/test-only-module.ts']);
+        assert.deepEqual(scan.deadExports, ['src/main/features/mod.ts#trulyDeadExport']);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('check-bundle-budget: desktop bundle ceilings & mobile cold-start font guard', () => {
@@ -232,8 +326,18 @@ describe('P2-3 anti-regression quality gates', () => {
       'App-def456.js': 600 * 1024,
       'OverlayRoot-ghi789.js': 35 * 1024,
       'index-css123.css': 30 * 1024,
+      'App-css456.css': 200 * 1024,
       'KaTeX_Main-Regular-xyz.woff2': 24 * 1024,
     };
+
+    const validRendererIndexHtml = [
+      '<!doctype html>',
+      '<html><head>',
+      '  <script type="module" crossorigin src="./assets/index-abc123.js"></script>',
+      '  <link rel="modulepreload" crossorigin href="./assets/index-lazyRoute.js">',
+      '  <link rel="stylesheet" crossorigin href="./assets/index-css123.css">',
+      '</head><body></body></html>',
+    ].join('\n');
 
     const validMobileLayout = [
       "import { Stack } from 'expo-router';",
@@ -246,6 +350,7 @@ describe('P2-3 anti-regression quality gates', () => {
     it('passes when all desktop bundles and mobile root layout are within budget', () => {
       const res = evaluateBundleBudgets({
         rendererAssets: validRendererAssets,
+        rendererIndexHtml: validRendererIndexHtml,
         mainBundleBytes: 6 * 1024 * 1024,
         mobileLayoutSource: validMobileLayout,
       });
@@ -253,16 +358,41 @@ describe('P2-3 anti-regression quality gates', () => {
       assert.deepEqual(res.violations, []);
     });
 
-    it('fails with actionable diagnostics on oversized index-*.js and legacy KaTeX .woff/.ttf files', () => {
+    it('resolves exact entry JS/CSS from out/renderer/index.html without accumulating lazy index-* chunks', () => {
+      const parsed = parseRendererIndexHtmlEntries(validRendererIndexHtml);
+      assert.deepEqual(parsed.entryJsFiles, ['index-abc123.js']);
+      assert.deepEqual(parsed.entryCssFiles, ['index-css123.css']);
+
+      const res = validateRendererAssets(
+        {
+          ...validRendererAssets,
+          'index-lazyRoute.js': 120 * 1024, // would exceed 150 KiB if mis-accumulated with index-abc123.js
+          'index-lazyRoute.css': 85 * 1024, // would exceed 100 KiB if mis-accumulated with index-css123.css
+        },
+        BUNDLE_BUDGETS,
+        { rendererIndexHtml: validRendererIndexHtml },
+      );
+      assert.deepEqual(res.violations, []);
+      const entryJs = res.measurements.find((m) => m.id === 'rendererIndexJs');
+      const entryCss = res.measurements.find((m) => m.id === 'rendererIndexCss');
+      assert.deepEqual(entryJs?.files, ['index-abc123.js']);
+      assert.equal(entryJs?.bytes, 80 * 1024);
+      assert.deepEqual(entryCss?.files, ['index-css123.css']);
+      assert.equal(entryCss?.bytes, 30 * 1024);
+    });
+
+    it('fails with actionable diagnostics on oversized index-*.js, App-*.css, and legacy KaTeX .woff/.ttf files', () => {
       const rendererRes = validateRendererAssets({
         ...validRendererAssets,
         'index-abc123.js': BUNDLE_BUDGETS.rendererIndexJsBytes + 1024,
+        'App-css456.css': BUNDLE_BUDGETS.rendererAppCssBytes + 1024,
         'KaTeX_Main-Regular-legacy.woff': 18 * 1024,
         'KaTeX_AMS-Regular-legacy.ttf': 30 * 1024,
       });
 
-      assert.equal(rendererRes.violations.length, 2);
+      assert.equal(rendererRes.violations.length, 3);
       assert.ok(rendererRes.violations.some((v) => v.includes('[bundleBudget]') && v.includes('index-*.js')));
+      assert.ok(rendererRes.violations.some((v) => v.includes('[bundleBudget]') && v.includes('App-*.css')));
       assert.ok(
         rendererRes.violations.some(
           (v) => v.includes('[legacyKatexFont]') && v.includes('KaTeX_Main-Regular-legacy.woff'),
@@ -276,7 +406,7 @@ describe('P2-3 anti-regression quality gates', () => {
       assert.match(mainRes.violations[0]!, /\[bundleBudget\].*out\/main\/index\.cjs/);
     });
 
-    it('fails when apps/mobile/app/_layout.tsx statically imports or requires KaTeX_ font assets', () => {
+    it('fails when apps/mobile/app/_layout.tsx imports, re-exports, or requires/imports KaTeX_ font assets (including template literals)', () => {
       const eagerRequireLayout = [
         'const APP_FONTS = {',
         "  'Geist-Regular': require('../assets/fonts/Geist-Regular.ttf'),",
@@ -292,6 +422,27 @@ describe('P2-3 anti-regression quality gates', () => {
       const importViolations = checkMobileLayoutEagerKatex(eagerImportLayout);
       assert.equal(importViolations.length, 1);
       assert.match(importViolations[0]!, /\[mobileColdStartFont\].*KaTeX_Math-Italic\.ttf/);
+
+      const reExportLayout = [
+        "export * from '../assets/fonts/KaTeX_Main-Regular.ttf';",
+        "export { default as katexAms } from '../assets/fonts/KaTeX_AMS-Regular.ttf';",
+      ].join('\n');
+      const reExportViolations = checkMobileLayoutEagerKatex(reExportLayout);
+      assert.equal(reExportViolations.length, 2);
+      assert.match(reExportViolations[0]!, /\[mobileColdStartFont\].*KaTeX_Main-Regular\.ttf/);
+      assert.match(reExportViolations[1]!, /\[mobileColdStartFont\].*KaTeX_AMS-Regular\.ttf/);
+
+      const templateCallLayout = [
+        'export async function load(variant: string, dir: string) {',
+        '  const a = require(`../assets/fonts/KaTeX_${variant}.ttf`);',
+        '  const b = await import(`${dir}/KaTeX_Main-Regular.ttf`);',
+        '  return [a, b];',
+        '}',
+      ].join('\n');
+      const templateViolations = checkMobileLayoutEagerKatex(templateCallLayout);
+      assert.equal(templateViolations.length, 2);
+      assert.match(templateViolations[0]!, /\[mobileColdStartFont\].*KaTeX_/);
+      assert.match(templateViolations[1]!, /\[mobileColdStartFont\].*KaTeX_Main-Regular\.ttf/);
     });
   });
 });

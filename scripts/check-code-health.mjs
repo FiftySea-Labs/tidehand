@@ -224,9 +224,20 @@ function isRawStoreTableCall(node) {
 
 function isBigTableListCall(node) {
   if (!ts.isCallExpression(node) || node.arguments.length < 1) return false;
-  if (!ts.isPropertyAccessExpression(node.expression)) return false;
-  if (node.expression.name.text !== 'list') return false;
-  if (!isStoreReceiver(node.expression.expression)) return false;
+  const callee = unwrapExpression(node.expression);
+  if (!callee) return false;
+
+  let receiver = null;
+  if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'list') {
+    receiver = callee.expression;
+  } else if (ts.isElementAccessExpression(callee) && callee.argumentExpression) {
+    const prop = unwrapExpression(callee.argumentExpression);
+    if (prop && ts.isStringLiteralLike(prop) && prop.text === 'list') {
+      receiver = callee.expression;
+    }
+  }
+  if (!receiver || !isStoreReceiver(receiver)) return false;
+
   const tableName = extractStoreTableName(node.arguments[0]);
   return tableName !== null && BIG_STORE_TABLES.has(tableName);
 }

@@ -4,13 +4,14 @@
  *
  * Enforces strict post-build ceilings on `out/` Desktop artifacts and a static
  * cold-start guard on Mobile's root layout:
- *  1. `out/renderer/assets/index-*.js` <= 150 KiB
+ *  1. Entry JS from `out/renderer/index.html` (`out/renderer/assets/index-*.js`) <= 150 KiB
  *  2. `out/renderer/assets/App-*.js` <= 950 KiB
  *  3. `out/renderer/assets/OverlayRoot-*.js` <= 100 KiB
- *  4. `out/renderer/assets/index-*.css` <= 100 KiB
- *  5. Zero legacy KaTeX `.woff` or `.ttf` files in `out/renderer/assets/` (only `.woff2` allowed)
- *  6. `out/main/index.cjs` <= 7.5 MiB
- *  7. `apps/mobile/app/_layout.tsx` must not statically import/require `KaTeX_` font assets.
+ *  4. Entry CSS from `out/renderer/index.html` (`out/renderer/assets/index-*.css`) <= 100 KiB
+ *  5. `out/renderer/assets/App-*.css` <= 300 KiB
+ *  6. Zero legacy KaTeX `.woff` or `.ttf` files in `out/renderer/assets/` (only `.woff2` allowed)
+ *  7. `out/main/index.cjs` <= 7.5 MiB
+ *  8. `apps/mobile/app/_layout.tsx` must not import, re-export, or require/import `KaTeX_` font assets.
  *
  * Usage:
  *   pnpm build:desktop && node scripts/check-bundle-budget.mjs
@@ -32,6 +33,7 @@ export const BUNDLE_BUDGETS = Object.freeze({
   rendererAppJsBytes: 950 * KIB,
   rendererOverlayRootJsBytes: 100 * KIB,
   rendererIndexCssBytes: 100 * KIB,
+  rendererAppCssBytes: 300 * KIB,
   mainIndexCjsBytes: Math.round(7.5 * MIB),
 });
 
@@ -40,6 +42,7 @@ const RENDERER_BUDGET_SPECS = [
     id: 'rendererIndexJs',
     label: 'out/renderer/assets/index-*.js',
     pattern: /^index-[A-Za-z0-9_-]+\.js$/,
+    htmlEntryKind: 'js',
     budgetKey: 'rendererIndexJsBytes',
     unit: 'KiB',
   },
@@ -61,7 +64,15 @@ const RENDERER_BUDGET_SPECS = [
     id: 'rendererIndexCss',
     label: 'out/renderer/assets/index-*.css',
     pattern: /^index-[A-Za-z0-9_-]+\.css$/,
+    htmlEntryKind: 'css',
     budgetKey: 'rendererIndexCssBytes',
+    unit: 'KiB',
+  },
+  {
+    id: 'rendererAppCss',
+    label: 'out/renderer/assets/App-*.css',
+    pattern: /^App-[A-Za-z0-9_-]+\.css$/,
+    budgetKey: 'rendererAppCssBytes',
     unit: 'KiB',
   },
 ];
@@ -78,22 +89,85 @@ export function formatBytes(bytes, unit = 'KiB') {
 }
 
 /**
+ * Parses `<script src="...">` and `<link rel="stylesheet" href="...">` tags from
+ * `out/renderer/index.html` to locate exact entry JS and entry CSS filenames inside
+ * `out/renderer/assets/` without accidentally accumulating lazy `index-*.js` route chunks.
+ */
+export function parseRendererIndexHtmlEntries(indexHtml) {
+  if (typeof indexHtml !== 'string' || !indexHtml.trim()) {
+    return { entryJsFiles: null, entryCssFiles: null };
+  }
+
+  const entryJsFiles = [];
+  const seenJs = new Set();
+  for (const match of indexHtml.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)) {
+    const clean = match[1].split('?')[0].split('#')[0];
+    const assetMatch = /(?:^|\/)assets\/([^/]+\.js)$/i.exec(clean);
+    if (assetMatch && !seenJs.has(assetMatch[1])) {
+      seenJs.add(assetMatch[1]);
+      entryJsFiles.push(assetMatch[1]);
+    }
+  }
+
+  const entryCssFiles = [];
+  const seenCss = new Set();
+  for (const tagMatch of indexHtml.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = tagMatch[0];
+    if (!/\brel=["']stylesheet["']/i.test(tag)) continue;
+    const hrefMatch = /\bhref=["']([^"']+)["']/i.exec(tag);
+    if (!hrefMatch) continue;
+    const clean = hrefMatch[1].split('?')[0].split('#')[0];
+    const assetMatch = /(?:^|\/)assets\/([^/]+\.css)$/i.exec(clean);
+    if (assetMatch && !seenCss.has(assetMatch[1])) {
+      seenCss.add(assetMatch[1]);
+      entryCssFiles.push(assetMatch[1]);
+    }
+  }
+
+  return {
+    entryJsFiles: entryJsFiles.length > 0 ? entryJsFiles.sort() : null,
+    entryCssFiles: entryCssFiles.length > 0 ? entryCssFiles.sort() : null,
+  };
+}
+
+/**
  * Validates desktop renderer asset sizes and verifies zero legacy KaTeX `.woff`/`.ttf` fonts.
  * Pure helper accepting `{ [fileName]: byteSize }` so unit tests do not touch `out/`.
+ * When `options.rendererIndexHtml` is provided, entry JS and entry CSS files are located
+ * directly from `index.html` `<script>` and `<link rel="stylesheet">` tags (falling back
+ * to glob patterns only when `index.html` is absent).
  */
-export function validateRendererAssets(assetSizeMap, budgets = BUNDLE_BUDGETS) {
+export function validateRendererAssets(assetSizeMap, budgets = BUNDLE_BUDGETS, options = {}) {
   const violations = [];
   const measurements = [];
-  const entries = Object.entries(assetSizeMap ?? {});
+  const sizeMap = assetSizeMap ?? {};
+  const entries = Object.entries(sizeMap);
+  const { entryJsFiles, entryCssFiles } = parseRendererIndexHtmlEntries(options?.rendererIndexHtml);
 
   for (const spec of RENDERER_BUDGET_SPECS) {
     const budgetBytes = budgets[spec.budgetKey];
-    const matching = entries.filter(([name]) => spec.pattern.test(name)).sort(([a], [b]) => a.localeCompare(b));
-    if (matching.length === 0) {
-      violations.push(
-        `[missingAsset] ${spec.label}: expected built asset was not found in out/renderer/assets/. Run \`pnpm build:desktop\` first.`,
-      );
-      continue;
+    const htmlResolvedNames =
+      spec.htmlEntryKind === 'js' ? entryJsFiles : spec.htmlEntryKind === 'css' ? entryCssFiles : null;
+
+    let matching;
+    if (htmlResolvedNames && htmlResolvedNames.length > 0) {
+      const missingFromAssets = htmlResolvedNames.filter((name) => !(name in sizeMap));
+      if (missingFromAssets.length > 0) {
+        violations.push(
+          `[missingAsset] ${spec.label}: out/renderer/index.html references missing asset(s) ` +
+            `${missingFromAssets.join(', ')} in out/renderer/assets/. Run \`pnpm build:desktop\` first.`,
+        );
+        continue;
+      }
+      matching = htmlResolvedNames.map((name) => [name, sizeMap[name]]);
+    } else {
+      matching = entries.filter(([name]) => spec.pattern.test(name)).sort(([a], [b]) => a.localeCompare(b));
+      if (matching.length === 0) {
+        violations.push(
+          `[missingAsset] ${spec.label}: expected built asset was not found in out/renderer/assets/. Run \`pnpm build:desktop\` first.`,
+        );
+        continue;
+      }
     }
     const totalBytes = matching.reduce((sum, [, size]) => sum + size, 0);
     const files = matching.map(([name]) => name);
@@ -200,8 +274,22 @@ export function checkMobileLayoutEagerKatex(sourceContent, relPath = 'apps/mobil
     );
   }
 
+  function extractKatexTemplateText(tpl) {
+    if (KATEX_FONT_SPECIFIER_RE.test(tpl.head.text)) {
+      return tpl.getText(sourceFile);
+    }
+    for (const span of tpl.templateSpans) {
+      if (KATEX_FONT_SPECIFIER_RE.test(span.literal.text)) {
+        return tpl.getText(sourceFile);
+      }
+    }
+    return null;
+  }
+
   function visit(node) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      reportIfKatex(node.moduleSpecifier.text, node);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
       reportIfKatex(node.moduleSpecifier.text, node);
     } else if (
       ts.isImportEqualsDeclaration(node) &&
@@ -213,11 +301,18 @@ export function checkMobileLayoutEagerKatex(sourceContent, relPath = 'apps/mobil
     } else if (
       ts.isCallExpression(node) &&
       node.arguments.length >= 1 &&
-      ts.isStringLiteralLike(node.arguments[0]) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === 'require'
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
     ) {
-      reportIfKatex(node.arguments[0].text, node);
+      const arg = node.arguments[0];
+      if (ts.isStringLiteralLike(arg)) {
+        reportIfKatex(arg.text, node);
+      } else if (ts.isTemplateExpression(arg)) {
+        const matched = extractKatexTemplateText(arg);
+        if (matched) {
+          reportIfKatex(matched, node);
+        }
+      }
     }
     ts.forEachChild(node, visit);
   }
@@ -231,11 +326,12 @@ export function checkMobileLayoutEagerKatex(sourceContent, relPath = 'apps/mobil
  */
 export function evaluateBundleBudgets({
   rendererAssets,
+  rendererIndexHtml = null,
   mainBundleBytes,
   mobileLayoutSource,
   budgets = BUNDLE_BUDGETS,
 }) {
-  const rendererResult = validateRendererAssets(rendererAssets, budgets);
+  const rendererResult = validateRendererAssets(rendererAssets, budgets, { rendererIndexHtml });
   const mainResult = validateMainBundle(mainBundleBytes, budgets);
   const mobileViolations = checkMobileLayoutEagerKatex(mobileLayoutSource);
 
@@ -262,6 +358,9 @@ export function collectBundleInputsFromDisk(repoRoot = REPO_ROOT) {
     }
   }
 
+  const rendererIndexHtmlPath = join(repoRoot, 'out', 'renderer', 'index.html');
+  const rendererIndexHtml = existsSync(rendererIndexHtmlPath) ? readFileSync(rendererIndexHtmlPath, 'utf8') : null;
+
   const mainBundlePath = join(repoRoot, 'out', 'main', 'index.cjs');
   const mainBundleBytes = existsSync(mainBundlePath) ? statSync(mainBundlePath).size : null;
 
@@ -270,6 +369,7 @@ export function collectBundleInputsFromDisk(repoRoot = REPO_ROOT) {
 
   return {
     rendererAssets,
+    rendererIndexHtml,
     mainBundleBytes,
     mobileLayoutSource,
   };
