@@ -330,9 +330,9 @@ test('Desktop Perf-6: Structural performance contracts stay wired across preload
     'tray.updateStatus must skip redundant rebuilds',
   );
 
-  const runs = readFileSync(join(repoRoot, 'src/main/runtime/runs.ts'), 'utf8');
-  assert.match(runs, /updateStreamingDelta/, 'runs.ts must batch streaming deltas in memory');
-  assert.match(runs, /STREAM_DB_CHECKPOINT_MS/, 'runs.ts must checkpoint SQLite periodically');
+  const runCheckpoint = readFileSync(join(repoRoot, 'src/main/runtime/run-checkpoint.ts'), 'utf8');
+  assert.match(runCheckpoint, /updateStreamingDelta/, 'run-checkpoint.ts must batch streaming deltas in memory');
+  assert.match(runCheckpoint, /STREAM_DB_CHECKPOINT_MS/, 'run-checkpoint.ts must checkpoint SQLite periodically');
 
   const md = readFileSync(join(repoRoot, 'src/renderer/shared/execution/MarkdownContent.tsx'), 'utf8');
   assert.match(md, /renderProseHtml/);
@@ -469,10 +469,12 @@ test('Desktop Perf-9: runs.ts flushLiveRunToStore preserves buffered streaming e
   let nowMs = 1_000;
   let failNextCheckpoint = true;
   let checkpointAttempts = 0;
+  let txCount = 0;
 
   const origTx = store.transaction.bind(store);
   const wrappedStore = Object.assign(Object.create(store), {
     transaction<T>(fn: () => T): T {
+      txCount += 1;
       // Fail only the first checkpoint triggered during streaming, then allow recovery.
       if (nowMs >= 1_600 && failNextCheckpoint) {
         checkpointAttempts += 1;
@@ -485,6 +487,8 @@ test('Desktop Perf-9: runs.ts flushLiveRunToStore preserves buffered streaming e
 
   const runtime = createRuntime(wrappedStore, () => nowMs, 1);
   try {
+    let txCountAfterFirstDelta = 0;
+    let txCountAfterBatchedDelta = 0;
     runtime.configure(
       {
         prepare: () => ({
@@ -499,11 +503,14 @@ test('Desktop Perf-9: runs.ts flushLiveRunToStore preserves buffered streaming e
       {
         async execute(execution: { delta: (chunk: string) => void }) {
           execution.delta('hello ');
+          txCountAfterFirstDelta = txCount;
+          execution.delta('batched '); // Within 500ms window -> must stay buffered in memory with 0 new SQLite tx
+          txCountAfterBatchedDelta = txCount;
           await new Promise((r) => setTimeout(r, 70));
           nowMs += 600; // Cross 500ms checkpoint threshold -> triggers failing tx on next flush
           execution.delta('world');
           await new Promise((r) => setTimeout(r, 70));
-          return { text: 'hello world', usage: { inputTokens: 1, outputTokens: 2 } };
+          return { text: 'hello batched world', usage: { inputTokens: 1, outputTokens: 2 } };
         },
         supportsSteer: () => false,
       } as never,
@@ -518,13 +525,18 @@ test('Desktop Perf-9: runs.ts flushLiveRunToStore preserves buffered streaming e
     });
     const settled = await runtime.runs.wait(run.id);
     assert.equal(settled.status, 'succeeded');
+    assert.equal(
+      txCountAfterBatchedDelta,
+      txCountAfterFirstDelta,
+      'runs.ts must wire run-checkpoint batching so deltas within STREAM_DB_CHECKPOINT_MS avoid extra SQLite transactions',
+    );
     assert.equal(checkpointAttempts, 1, 'simulated failing checkpoint must have been hit');
     const persistedEvents = store.events(run.id, 0, 200);
     const deltaText = persistedEvents
       .filter((e) => e.type === 'delta')
       .map((e) => String((e.payload as { text?: string })?.text ?? ''))
       .join('');
-    assert.equal(deltaText, 'hello world', 'events buffered before a failed checkpoint must NOT be lost');
+    assert.equal(deltaText, 'hello batched world', 'events buffered before a failed checkpoint must NOT be lost');
   } finally {
     await runtime.shutdown();
     store.close();

@@ -84,7 +84,7 @@ export function createChannelInboundHandler(deps: ChannelInboundDeps) {
 
   async function handleInboundAction(action: InboundChannelAction): Promise<void> {
     const channel = store.get<ChannelRecord>(table, action.channelId);
-    if (!channel || !channel.enabled) return;
+    if (!channel?.enabled) return;
 
     const binding = store.list<ApprovalCardBinding>(cardsTable).find((row) => row.attentionId === action.attentionId);
     if (!binding || binding.channelId !== channel.id) return;
@@ -94,7 +94,7 @@ export function createChannelInboundHandler(deps: ChannelInboundDeps) {
     if (!isOwner) return;
 
     const record = hooks.getAttention(action.attentionId);
-    if (!record || record.status !== 'pending') return;
+    if (record?.status !== 'pending') return;
 
     try {
       const allowRememberForSession =
@@ -121,7 +121,7 @@ export function createChannelInboundHandler(deps: ChannelInboundDeps) {
     if (!trackDedup(dedupKey)) return;
 
     const channel = store.get<ChannelRecord>(table, message.channelId);
-    if (!channel || !channel.enabled) return;
+    if (!channel?.enabled) return;
     const driver = liveDrivers.get(channel.id);
     if (!driver) return;
 
@@ -235,7 +235,7 @@ export function createChannelInboundHandler(deps: ChannelInboundDeps) {
       : numericInteractions.tryParseReply(channel.id, message.chatId, message.text, undefined, message.threadId);
     if (parsedInteraction.matched) {
       const liveAttention = hooks.getAttention(parsedInteraction.attentionId);
-      if (!liveAttention || liveAttention.status !== 'pending') {
+      if (liveAttention?.status !== 'pending') {
         // Attention was already settled on Desktop/Mobile; clear stale slot and continue as normal chat.
         numericInteractions.removeByAttention(parsedInteraction.attentionId);
       } else if (parsedInteraction.kind === 'approval') {

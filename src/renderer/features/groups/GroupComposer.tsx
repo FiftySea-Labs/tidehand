@@ -54,7 +54,10 @@ export function GroupComposer(props: {
   readOnly?: boolean;
   sending?: boolean;
   onClearReply: () => void;
-  onSend: (wireText: string, contextRefs?: StructuredContextRef[]) => void | boolean | Promise<boolean | void>;
+  onSend: (
+    wireText: string,
+    contextRefs?: StructuredContextRef[],
+  ) => void | boolean | Promise<boolean | undefined> | Promise<void>;
   onNewConversation?: () => void;
   onNotice?: (text: string) => void;
   onCancelMemberRun: (runId: string) => void;

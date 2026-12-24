@@ -24,13 +24,11 @@ export function useBotSplitPane(params: UseBotSplitPaneParams) {
   const [splitRatio, setSplitRatio] = createSignal(50);
   const [draggingSplit, setDraggingSplit] = createSignal(false);
   const [focusedPane, setFocusedPane] = createSignal<'primary' | 'secondary'>('primary');
-  let _mainHostEl: HTMLElement | undefined;
   let stopHostWidthObserver: (() => void) | undefined;
 
   onCleanup(() => stopHostWidthObserver?.());
 
   function bindMainHost(el: HTMLElement) {
-    _mainHostEl = el;
     stopHostWidthObserver?.();
     stopHostWidthObserver = observeHostWidth(el, setWorkspaceWidth);
   }

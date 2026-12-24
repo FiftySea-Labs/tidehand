@@ -91,9 +91,10 @@ export function useBotComposerPalette(params: UseBotComposerPaletteParams) {
   createEffect(
     () => params.draft(),
     (val) => {
+      const currentTracked = untrack(trackedMentions);
       if (!val) {
         params.setVoiceDictated(false);
-        if (trackedMentions().length > 0) {
+        if (currentTracked.length > 0) {
           setTrackedMentions([]);
           setCaretPos(0);
           setSelEndPos(0);
@@ -102,7 +103,7 @@ export function useBotComposerPalette(params: UseBotComposerPaletteParams) {
       }
       if (val !== lastDraftSeen) {
         params.setVoiceDictated(false);
-        if (val && trackedMentions().length > 0) {
+        if (val && currentTracked.length > 0) {
           setTrackedMentions((prev) => reconcileTrackedDraftEdit(lastDraftSeen, val, prev));
         }
         lastDraftSeen = val;
@@ -157,7 +158,7 @@ export function useBotComposerPalette(params: UseBotComposerPaletteParams) {
   });
 
   // Clear Context Tray refs and inline mention tracking only when switching BOT or conversation session.
-  let lastScopeKey = `${params.botId()}:${params.sessionId() ?? ''}`;
+  let lastScopeKey = untrack(() => `${params.botId()}:${params.sessionId() ?? ''}`);
   createEffect(
     () => `${params.botId()}:${params.sessionId() ?? ''}`,
     (scopeKey) => {
@@ -252,10 +253,14 @@ export function useBotComposerPalette(params: UseBotComposerPaletteParams) {
         .map((att) => att.id)
         .join('\u0000'),
     () => {
-      const tracked = trackedMentions();
+      const tracked = untrack(trackedMentions);
       if (!tracked.some((item) => item.kind === 'attachment')) return;
-      const validIds = new Set(params.stagedAttachments().map((att) => att.id));
-      const pruned = pruneTrackedAttachmentMentions(params.draft(), tracked, validIds);
+      const validIds = new Set(untrack(() => params.stagedAttachments()).map((att) => att.id));
+      const pruned = pruneTrackedAttachmentMentions(
+        untrack(() => params.draft()),
+        tracked,
+        validIds,
+      );
       if (pruned.changed) {
         lastDraftSeen = pruned.text;
         setTrackedMentions(pruned.tracked);

@@ -80,7 +80,7 @@ export function createRemoteWebhookRelay(deps: RemoteWebhookRelayDeps) {
       };
     }
     const sealPriv = await identity.getWebhookSealPrivKey();
-    let opened;
+    let opened: ReturnType<typeof openWebhookEnvelope>;
     try {
       opened = openWebhookEnvelope(
         nodeCryptoProvider,
@@ -171,7 +171,7 @@ export function createRemoteWebhookRelay(deps: RemoteWebhookRelayDeps) {
       do {
         webhookSyncDirty = false;
         const client = deps.getRelayClient();
-        if (!client || client.status !== 'online') break;
+        if (client?.status !== 'online') break;
         try {
           const caps = await client.probeCapabilities();
           relaySupportsWebhooks = caps.includes('webhook-ingress-v1');
@@ -217,7 +217,7 @@ export function createRemoteWebhookRelay(deps: RemoteWebhookRelayDeps) {
 
   async function drainPendingWebhooksFromRelay(): Promise<void> {
     const client = deps.getRelayClient();
-    if (!client || client.status !== 'online' || !relaySupportsWebhooks || webhookDrainInFlight) return;
+    if (client?.status !== 'online' || !relaySupportsWebhooks || webhookDrainInFlight) return;
     webhookDrainInFlight = true;
     try {
       for (let pageIdx = 0; pageIdx < 10; pageIdx++) {
@@ -251,7 +251,7 @@ export function createRemoteWebhookRelay(deps: RemoteWebhookRelayDeps) {
 
   function deletePublicWebhook(endpointId: string): Promise<void> {
     const client = deps.getRelayClient();
-    if (!client || client.status !== 'online' || !relaySupportsWebhooks) {
+    if (client?.status !== 'online' || !relaySupportsWebhooks) {
       return Promise.resolve();
     }
     return client.deleteWebhookEndpoint(endpointId).catch(() => undefined);

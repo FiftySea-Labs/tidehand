@@ -111,7 +111,7 @@ export function BotComposer(props: BotComposerProps) {
       palette.insertTextAtCursor(transcript);
     },
     onScopeReset: () => setVoiceDictated(false),
-    onNotice: props.onNotice,
+    onNotice: (text) => props.onNotice?.(text),
   });
 
   async function stageFile(file: File) {

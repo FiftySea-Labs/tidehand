@@ -71,7 +71,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const [loadedFullJson, setLoadedFullJson] = useState<string | null>(null);
   const [fullPayloadUnlocked, setFullPayloadUnlocked] = useState(false);
   const [loadingFull, setLoadingFull] = useState(false);
-  const { submitting, setSubmitting, actionError, runGuarded } = useAttentionActionGuard(language);
+  const { submitting, actionError, clearActionError, runGuarded } = useAttentionActionGuard(language);
 
   useEffect(() => {
     setArmedHighRisk(false);
@@ -79,7 +79,8 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     setLoadedFullJson(null);
     setFullPayloadUnlocked(false);
     setLoadingFull(false);
-  }, [item.id]);
+    clearActionError();
+  }, [clearActionError, item.id]);
 
   const translateAny = useCallback(
     (key: string, params?: Record<string, string | number>) => translateAttentionKey(language, key, params),
@@ -359,7 +360,8 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             sourceBotId={sourceBotId}
             sourceSessionId={sourceSessionId}
             submitting={submitting}
-            setSubmitting={setSubmitting}
+            actionError={actionError}
+            runGuarded={runGuarded}
             onRespondAllow={handleRespondAllowAnswer}
             onDeny={handleDeny}
           />
@@ -373,7 +375,8 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             isAskUser={isAskUser}
             askQuestions={askQuestions}
             submitting={submitting}
-            setSubmitting={setSubmitting}
+            actionError={actionError}
+            runGuarded={runGuarded}
             onRespondAllow={handleRespondAllowAnswer}
             onDeny={handleDeny}
           />
@@ -393,7 +396,9 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             canRememberForSession={canRememberForSession}
             sessionScopeLabel={sessionScope?.label}
             canUpgradeTrusted={canUpgradeTrusted}
-            onRespondSwitchOffer={props.onRespondSwitchOffer}
+            onRespondSwitchOffer={
+              props.onRespondSwitchOffer ? (params) => runGuarded(() => props.onRespondSwitchOffer!(params)) : undefined
+            }
             onApproval={handleApproval}
             onUpgradeTrusted={onUpgradeTrusted ? () => void runGuarded(() => onUpgradeTrusted()) : undefined}
           />

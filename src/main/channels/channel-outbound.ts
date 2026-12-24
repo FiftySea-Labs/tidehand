@@ -110,7 +110,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
           })
           .then((sent) => {
             const live = hooks.getAttention(record.id);
-            if (!live || live.status !== 'pending') {
+            if (live?.status !== 'pending') {
               if (sent.messageId && driver.updateApprovalResult) {
                 const resolved =
                   live?.status === 'approved' ? 'approved' : live?.status === 'denied' ? 'denied' : 'expired';
@@ -201,7 +201,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
       )
       .then((sent) => {
         const live = hooks.getAttention(record.id);
-        if (!live || live.status !== 'pending') {
+        if (live?.status !== 'pending') {
           if (sent.messageId && driver.updateApprovalResult) {
             const resolved =
               live?.status === 'approved' ? 'approved' : live?.status === 'denied' ? 'denied' : 'expired';
@@ -313,7 +313,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
       const chatId = typeof run.request.origin.chatId === 'string' ? run.request.origin.chatId : '';
       if (!channelId || !chatId) return;
       const channel = store.get<ChannelRecord>(table, channelId);
-      if (!channel || !channel.enabled) return;
+      if (!channel?.enabled) return;
       if (run.request.origin.bindingEpoch && channel.bindingEpoch !== run.request.origin.bindingEpoch) return;
       if (sessionId && hasNonImSessionIntervention(store, sessionId, run.id, originStartedAt)) return;
       const driver = liveDrivers.get(channelId);

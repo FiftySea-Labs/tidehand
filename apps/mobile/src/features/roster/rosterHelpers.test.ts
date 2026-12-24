@@ -263,7 +263,7 @@ test('buildBotsRosterFlatRows orders attention, pinned dock, collapsed group unr
     ],
   );
   const coreHeader = phoneRows.find((r) => r.kind === 'groupHeader' && r.groupId === 'grp-1');
-  if (!coreHeader || coreHeader.kind !== 'groupHeader') {
+  if (coreHeader?.kind !== 'groupHeader') {
     throw new Error('expected core group header');
   }
   assert.equal(coreHeader.collapsed, true);
@@ -343,7 +343,7 @@ test('buildFlowsRosterFlatRows handles active, focused group, and archived filte
     ['attentionHeader', 'flow', 'sectionLabel', 'pinnedDock', 'groupHeader'],
   );
   const firstFlowRow = activeRows.find((r) => r.kind === 'flow');
-  if (!firstFlowRow || firstFlowRow.kind !== 'flow') {
+  if (firstFlowRow?.kind !== 'flow') {
     throw new Error('expected flow row');
   }
   assert.equal(firstFlowRow.needsInput, true);
@@ -391,7 +391,7 @@ test('buildFlowsRosterFlatRows handles active, focused group, and archived filte
   });
   assert.equal(archivedRows.length, 1);
   const archivedRow = archivedRows[0];
-  if (!archivedRow || archivedRow.kind !== 'flow') {
+  if (archivedRow?.kind !== 'flow') {
     throw new Error('expected archived flow row');
   }
   assert.equal(archivedRow.runnable, false);

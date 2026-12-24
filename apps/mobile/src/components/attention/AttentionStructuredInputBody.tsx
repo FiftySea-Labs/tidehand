@@ -18,7 +18,8 @@ export interface AttentionStructuredInputBodyProps {
   isAskUser: boolean;
   askQuestions: readonly AskUserQuestion[];
   submitting: boolean;
-  setSubmitting: (next: boolean) => void;
+  actionError?: string | null;
+  runGuarded: (fn: () => Promise<void>) => Promise<void>;
   onRespondAllow: (answer: string) => Promise<void>;
   onDeny: () => Promise<void>;
 }
@@ -39,7 +40,8 @@ export const AttentionStructuredInputBody = React.memo(function AttentionStructu
     isAskUser,
     askQuestions,
     submitting,
-    setSubmitting,
+    actionError,
+    runGuarded,
     onRespondAllow,
     onDeny,
   } = props;
@@ -114,17 +116,14 @@ export const AttentionStructuredInputBody = React.memo(function AttentionStructu
 
   async function submitInput() {
     if (!structuredInputResult.canSubmit || submitting) return;
-    setSubmitting(true);
-    try {
+    await runGuarded(async () => {
       if (Platform.OS === 'ios') {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {
           // Best-effort haptics
         });
       }
       await onRespondAllow(structuredInputResult.answer);
-    } finally {
-      setSubmitting(false);
-    }
+    });
   }
 
   return (
@@ -408,6 +407,10 @@ export const AttentionStructuredInputBody = React.memo(function AttentionStructu
           </Text>
         </Pressable>
       </View>
+
+      {actionError ? (
+        <Text style={{ color: theme.colors.dangerFg, fontSize: 12, lineHeight: 17 }}>{actionError}</Text>
+      ) : null}
     </View>
   );
 });

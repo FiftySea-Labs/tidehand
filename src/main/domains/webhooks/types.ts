@@ -114,7 +114,7 @@ export interface WebhookDispatchHook {
     omittedCount?: number;
     eventType?: string;
     waitId?: string;
-  }) => Promise<{ runId?: string } | void> | { runId?: string } | void;
+  }) => Promise<{ runId?: string } | undefined> | Promise<void> | { runId?: string } | undefined;
   onWakeWait?: (params: {
     waitId: string;
     summary?: string;
@@ -123,7 +123,7 @@ export interface WebhookDispatchHook {
     expectedBotId?: string;
     expectedSourceKind?: 'local_api' | 'webhook' | 'schedule';
     expectedSourceId?: string;
-  }) => { woken: boolean; runId?: string } | void;
+  }) => { woken: boolean; runId?: string } | undefined;
 }
 
 export const WEBHOOKS_TABLE = STORE_TABLES.inbound_webhooks;

@@ -19,7 +19,8 @@ export interface AttentionLocationBodyProps {
   sourceBotId?: string;
   sourceSessionId?: string;
   submitting: boolean;
-  setSubmitting: (next: boolean) => void;
+  actionError?: string | null;
+  runGuarded: (fn: () => Promise<void>) => Promise<void>;
   onRespondAllow: (answer: string) => Promise<void>;
   onDeny: () => Promise<void>;
 }
@@ -30,7 +31,17 @@ export interface AttentionLocationBodyProps {
  * permission-blocked fallback alerts, and manual place text entry.
  */
 export const AttentionLocationBody = React.memo(function AttentionLocationBody(props: AttentionLocationBodyProps) {
-  const { itemId, language, sourceBotId, sourceSessionId, submitting, setSubmitting, onRespondAllow, onDeny } = props;
+  const {
+    itemId,
+    language,
+    sourceBotId,
+    sourceSessionId,
+    submitting,
+    actionError,
+    runGuarded,
+    onRespondAllow,
+    onDeny,
+  } = props;
   const { theme } = useMobileTheme();
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
@@ -43,6 +54,8 @@ export const AttentionLocationBody = React.memo(function AttentionLocationBody(p
   useEffect(() => {
     setManualDraft('');
     setLocationError(null);
+    setManualLocationMode(false);
+    setRememberCityForSession(false);
   }, [itemId]);
 
   const handleShareLocation = useCallback(
@@ -56,17 +69,18 @@ export const AttentionLocationBody = React.memo(function AttentionLocationBody(p
           mayAskPermission: !automatic,
         });
         if (reading.status === 'found') {
-          setSubmitting(true);
-          if (!automatic && Platform.OS === 'ios') {
-            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {
-              // Best-effort haptics
-            });
-          }
-          const encoded = encodeLocationAttentionAnswer(reading.snapshot);
-          await onRespondAllow(encoded);
-          if (precision === 'city' && rememberCityForSession && sourceBotId && sourceSessionId) {
-            setSessionCityLocationAllowed({ botId: sourceBotId, sessionId: sourceSessionId }, true);
-          }
+          await runGuarded(async () => {
+            if (!automatic && Platform.OS === 'ios') {
+              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {
+                // Best-effort haptics
+              });
+            }
+            const encoded = encodeLocationAttentionAnswer(reading.snapshot);
+            await onRespondAllow(encoded);
+            if (precision === 'city' && rememberCityForSession && sourceBotId && sourceSessionId) {
+              setSessionCityLocationAllowed({ botId: sourceBotId, sessionId: sourceSessionId }, true);
+            }
+          });
           return;
         }
         if (automatic) return;
@@ -101,19 +115,9 @@ export const AttentionLocationBody = React.memo(function AttentionLocationBody(p
         setLocationError(tMobile(language, 'mobile.inbox.locationUnavailable'));
       } finally {
         setLocating(false);
-        setSubmitting(false);
       }
     },
-    [
-      language,
-      locating,
-      onRespondAllow,
-      rememberCityForSession,
-      setSubmitting,
-      sourceBotId,
-      sourceSessionId,
-      submitting,
-    ],
+    [language, locating, onRespondAllow, rememberCityForSession, runGuarded, sourceBotId, sourceSessionId, submitting],
   );
 
   // Foreground-only automatic city-level share when the user opted in for this session.
@@ -129,18 +133,17 @@ export const AttentionLocationBody = React.memo(function AttentionLocationBody(p
   const submitManualLocation = useCallback(async () => {
     const trimmed = manualDraft.trim();
     if (!trimmed || submitting) return;
-    setSubmitting(true);
-    try {
+    await runGuarded(async () => {
       if (Platform.OS === 'ios') {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {
           // Best-effort haptics
         });
       }
       await onRespondAllow(trimmed);
-    } finally {
-      setSubmitting(false);
-    }
-  }, [manualDraft, onRespondAllow, setSubmitting, submitting]);
+    });
+  }, [manualDraft, onRespondAllow, runGuarded, submitting]);
+
+  const visibleError = locationError ?? actionError;
 
   return (
     <View style={{ gap: 10 }}>
@@ -150,8 +153,8 @@ export const AttentionLocationBody = React.memo(function AttentionLocationBody(p
           : tMobile(language, 'mobile.inbox.locationPrivacyNote')}
       </Text>
 
-      {locationError ? (
-        <Text style={{ color: theme.colors.dangerFg, fontSize: 12, lineHeight: 17 }}>{locationError}</Text>
+      {visibleError ? (
+        <Text style={{ color: theme.colors.dangerFg, fontSize: 12, lineHeight: 17 }}>{visibleError}</Text>
       ) : null}
 
       {!manualLocationMode && locationPrefs.enabled ? (

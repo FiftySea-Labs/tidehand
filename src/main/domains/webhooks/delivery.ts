@@ -154,7 +154,7 @@ export function createWebhookDeliveryController(deps: WebhookDeliveryDeps) {
   ): Promise<{ dispatched: boolean; runId?: string; batchCount?: number }> {
     clearTimer(webhookId);
     const existing = store.get<InboundWebhookRecord>(WEBHOOKS_TABLE, webhookId);
-    if (!existing || !existing.enabled) return { dispatched: false };
+    if (!existing?.enabled) return { dispatched: false };
 
     const pending = store
       .list<WebhookQueuedEventRecord>(WEBHOOK_QUEUE_TABLE)
@@ -500,7 +500,7 @@ export function createWebhookDeliveryController(deps: WebhookDeliveryDeps) {
         expectedSourceKind: 'webhook',
         expectedSourceId: existing.id,
       });
-      if (wakeResult && wakeResult.woken) {
+      if (wakeResult?.woken) {
         const nextRunCount = currentRunCount + 1;
         const hitMax = nextRunCount >= maxRuns;
         const updated = store.put<InboundWebhookRecord>(WEBHOOKS_TABLE, {

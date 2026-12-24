@@ -1,4 +1,4 @@
-import { createEffect, onCleanup } from 'solid-js';
+import { createEffect, onCleanup, untrack } from 'solid-js';
 import type { DictationStateSnapshot } from '../../../../shared/dictation';
 import { createHostQuery } from '../../../app/host';
 import { createDictationController } from '../useDictation';
@@ -28,7 +28,7 @@ export function useBotComposerDictation(params: UseBotComposerDictationParams) {
   createEffect(
     () => voiceInputEnabled(),
     (enabled) => {
-      if (!enabled && dictation.recording()) {
+      if (!enabled && untrack(dictation.recording)) {
         dictation.cancel();
       }
     },

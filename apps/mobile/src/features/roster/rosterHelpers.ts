@@ -271,9 +271,9 @@ export function buildFlowsRosterFlatRows(params: {
       count: partition.pendingFlows.length,
       hasDecide: partition.pendingFlows.some((f) => attentionMap.get(`flow:${f.id}`)?.tier === 'decide'),
     });
-    partition.pendingFlows.forEach((f, idx) =>
-      rows.push(toFlowRow(f, 'attention', idx, partition.pendingFlows.length, true)),
-    );
+    partition.pendingFlows.forEach((f, idx) => {
+      rows.push(toFlowRow(f, 'attention', idx, partition.pendingFlows.length, true));
+    });
   }
 
   if (pinnedDockItems.length > 0) {
@@ -282,9 +282,9 @@ export function buildFlowsRosterFlatRows(params: {
   }
 
   if (!partition.hasGroups) {
-    partition.regularFlows.forEach((f, idx) =>
-      rows.push(toFlowRow(f, 'regular', idx, partition.regularFlows.length, false)),
-    );
+    partition.regularFlows.forEach((f, idx) => {
+      rows.push(toFlowRow(f, 'regular', idx, partition.regularFlows.length, false));
+    });
   } else {
     for (const { group, items } of partition.groupedSections) {
       const collapsed = Boolean(collapsedGroups[group.id]);
@@ -296,7 +296,11 @@ export function buildFlowsRosterFlatRows(params: {
         count: items.length,
         collapsed,
       });
-      if (!collapsed) items.forEach((f, idx) => rows.push(toFlowRow(f, `grp:${group.id}`, idx, items.length, false)));
+      if (!collapsed) {
+        items.forEach((f, idx) => {
+          rows.push(toFlowRow(f, `grp:${group.id}`, idx, items.length, false));
+        });
+      }
     }
     if (partition.ungroupedFlows.length > 0) {
       const collapsed = Boolean(collapsedGroups.__ungrouped__);
@@ -309,9 +313,9 @@ export function buildFlowsRosterFlatRows(params: {
         collapsed,
       });
       if (!collapsed) {
-        partition.ungroupedFlows.forEach((f, idx) =>
-          rows.push(toFlowRow(f, 'ungrouped', idx, partition.ungroupedFlows.length, false)),
-        );
+        partition.ungroupedFlows.forEach((f, idx) => {
+          rows.push(toFlowRow(f, 'ungrouped', idx, partition.ungroupedFlows.length, false));
+        });
       }
     }
   }
