@@ -20,6 +20,13 @@ export const SWR_CACHEABLE_ACTIONS: ReadonlySet<string> = new Set([
   'sidebarPrefs.get',
   'models.list',
   'attention.list',
+  'projects.list',
+  'projects.get',
+  'projects.files.listDir',
+  'projects.conversations.list',
+  'inbox.snapshot',
+  'settings.get',
+  'skills.listForExecutor',
 ]);
 
 export interface QueryCacheEntry<T = unknown> {

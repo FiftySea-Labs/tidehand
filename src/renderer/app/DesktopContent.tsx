@@ -120,7 +120,7 @@ export function DesktopContent(props: {
                 />
               </Match>
               <Match when={props.page === 'inbox'}>
-                <DesktopAttention remoteActive={props.remoteActive} onClose={props.onCloseInbox} />
+                <DesktopAttention bots={props.bots} remoteActive={props.remoteActive} onClose={props.onCloseInbox} />
               </Match>
               <Match when={props.page === 'settings'}>
                 <Settings
@@ -191,6 +191,8 @@ export function DesktopContent(props: {
           <BotPage
             bot={props.bots.find((value) => value.id === id)!}
             sessionId={props.parts[2]}
+            allBots={props.bots}
+            botGroups={props.botGroups}
             projects={props.projects}
             panel={props.panel}
           />

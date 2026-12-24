@@ -27,15 +27,22 @@ type InvokeResultWithMeta<T = unknown> = {
 
 const invalidation = new EventTarget();
 const inflightInvokes = new Map<string, Promise<InvokeResultWithMeta<unknown>>>();
-const CACHE_PURGE_ERROR_CODES = new Set([
+export const CACHE_PURGE_ERROR_CODES: ReadonlySet<string> = new Set([
   'ACL_FORBIDDEN',
+  'FORBIDDEN',
   'DEVICE_REVOKED',
   'HOST_REVOKED',
   'NOT_FOUND',
   'BOT_NOT_FOUND',
   'CONVERSATION_NOT_FOUND',
   'GROUP_NOT_FOUND',
+  'PROJECT_NOT_FOUND',
+  'FILE_NOT_FOUND',
 ]);
+
+export function shouldPurgeQueryCacheForError(error: unknown): boolean {
+  return error instanceof HostFailure && CACHE_PURGE_ERROR_CODES.has(error.code);
+}
 
 export function subscribeHostInvalidation(listener: (scopes?: readonly string[]) => void): () => void {
   const handler = (event: Event) => {
@@ -220,11 +227,12 @@ export function reconcileHostQueryResponse<T>(params: {
 export function reconcileHostQueryError<T>(params: {
   scopedKey: string;
   error: unknown;
-  shouldPurgeCached: boolean;
+  shouldPurgeCached?: boolean;
   prev: HostQueryState<T>;
 }): HostQueryState<T> {
   const { scopedKey, error, shouldPurgeCached, prev } = params;
-  const keepPrevData = !shouldPurgeCached && prev.key === scopedKey && prev.data !== undefined;
+  const purge = shouldPurgeCached ?? shouldPurgeQueryCacheForError(error);
+  const keepPrevData = !purge && prev.key === scopedKey && prev.data !== undefined;
   return {
     key: scopedKey,
     ...(keepPrevData ? { data: prev.data, ...(prev.offlineFallback ? { offlineFallback: true } : {}) } : {}),
@@ -426,7 +434,7 @@ export function createHostQuery<T>(
         },
         (error: unknown) => {
           if (version !== lastVersion) return;
-          const shouldPurgeCached = error instanceof HostFailure && CACHE_PURGE_ERROR_CODES.has(error.code);
+          const shouldPurgeCached = shouldPurgeQueryCacheForError(error);
           if (shouldPurgeCached && swrEnabled) {
             deleteQueryCacheEntry(action, paramsKey, scope);
           }

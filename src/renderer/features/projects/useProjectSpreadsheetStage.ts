@@ -8,6 +8,7 @@ import type { ProjectSpreadsheetEditorState } from './ProjectSpreadsheetEditor';
  */
 export function useProjectSpreadsheetStage(params: {
   file: Accessor<ProjectFileReadResult | undefined>;
+  selectionExt?: Accessor<string>;
   isRemote: Accessor<boolean>;
   activeHostCapabilities: Accessor<readonly string[] | undefined>;
   canWrite: Accessor<boolean>;
@@ -21,7 +22,7 @@ export function useProjectSpreadsheetStage(params: {
   );
 
   const isSpreadsheetFile = createMemo(() => {
-    const ext = params.file()?.ext.toLowerCase();
+    const ext = params.selectionExt ? params.selectionExt() : (params.file()?.ext.toLowerCase() ?? '');
     return supportsProjectsV9() && (ext === '.xlsx' || ext === '.xls');
   });
 

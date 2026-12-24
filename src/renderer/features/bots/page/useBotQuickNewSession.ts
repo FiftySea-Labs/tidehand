@@ -1,6 +1,6 @@
 import type { Accessor, Setter } from 'solid-js';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
-import { invoke, refreshHostViews } from '../../../app/host';
+import { invoke, refreshHostScopes } from '../../../app/host';
 import { go } from '../../../app/navigation';
 import { formatShortcutDisplay, resolveShortcutChord } from '../../../app/shortcuts';
 import { clearDraftCropRegion } from '../../../shared/execution/annotation-crop-store';
@@ -155,7 +155,7 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
     void opts.runAction(
       () => invoke<{ sessionId?: string }>('runs.splitQueuedToNewSession', { runId }),
       (res) => {
-        refreshHostViews();
+        refreshHostScopes(['messages', 'bot_sessions', 'runs']);
         if (res?.sessionId) {
           go(`bots/${opts.botId()}/${res.sessionId}`);
           opts.showNotice(opts.t('common.session.splitQueuedDone'), undefined, 'success');

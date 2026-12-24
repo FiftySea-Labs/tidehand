@@ -66,6 +66,20 @@ export function isUserQueuedMessageRun(run: Run): boolean {
 }
 
 /**
+ * Selects and orders user-authored queued runs for a session, reusing `prev`
+ * whenever element identities match so SolidJS memos avoid prop churn during streaming.
+ */
+export function selectQueuedSessionRuns(runs: readonly Run[], activeRunId: string | undefined, prev?: Run[]): Run[] {
+  const next = runs
+    .filter((r) => isUserQueuedMessageRun(r) && r.id !== activeRunId)
+    .sort((a, b) => (a.queueOrder ?? a.createdAt) - (b.queueOrder ?? b.createdAt) || a.createdAt - b.createdAt);
+  if (prev && prev.length === next.length && prev.every((item, idx) => item === next[idx])) {
+    return prev;
+  }
+  return next;
+}
+
+/**
  * Resolves a non-empty single-line preview label for a queued run, falling
  * back cleanly across `text`, `instruction`, and attachment counts.
  */

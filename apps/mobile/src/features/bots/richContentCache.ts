@@ -31,8 +31,21 @@ function lruSet<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
   map.set(key, value);
 }
 
+export interface RichParseCacheOptions {
+  /**
+   * Set to `false` for transient streaming prefixes so intermediate parses never write to
+   * or evict settled historical entries from the global LRU caches.
+   */
+  cache?: boolean;
+}
+
 /** Cached Markdown block parser so recycled/re-rendered chat rows skip redundant regex scans. */
-export function parseRichBlocksCached(markdown: string): RichContentBlock[] {
+export function parseRichBlocksCached(markdown: string, options?: RichParseCacheOptions): RichContentBlock[] {
+  if (options?.cache === false) {
+    const existing = richBlocksCache.get(markdown);
+    if (existing) return existing;
+    return parseRichBlocks(markdown);
+  }
   const cached = lruGet(richBlocksCache, markdown);
   if (cached) {
     richBlocksCacheHits += 1;
@@ -45,7 +58,12 @@ export function parseRichBlocksCached(markdown: string): RichContentBlock[] {
 }
 
 /** Cached inline Markdown span parser. */
-export function parseInlineSpansCached(text: string): InlineMarkdownSpan[] {
+export function parseInlineSpansCached(text: string, options?: RichParseCacheOptions): InlineMarkdownSpan[] {
+  if (options?.cache === false) {
+    const existing = inlineSpansCache.get(text);
+    if (existing) return existing;
+    return parseInlineSpans(text);
+  }
   const cached = lruGet(inlineSpansCache, text);
   if (cached) return cached;
   const parsed = parseInlineSpans(text);
