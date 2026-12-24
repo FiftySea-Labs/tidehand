@@ -10,25 +10,33 @@
  *    inline bilingual fields (`labelZh`, `titleZh`, etc.), or raw CJK UI strings
  *    in application source files (enforced with an optional ratchet baseline
  *    `packages/i18n/baseline.json` during staged migration; zero-tolerance once removed).
+ * 4. Orphan i18n key ratchet (`packages/i18n/orphan-baseline.json`):
+ *    - Extracts every leaf key from `packages/i18n/src/catalogs/en`.
+ *    - Collects referenced keys across production source files via exact string literals,
+ *      template-literal prefixes (`` `a.b.${x}` ``), dynamic string concatenation
+ *      (`'a.b.' + x`), and dotted key-prefix constants.
+ *    - Fails if any NEW unreferenced key appears outside `orphan-baseline.json`.
  *
  * Usage:
- *   node scripts/check-i18n.mjs
- *   node scripts/check-i18n.mjs --update-baseline
+ *   node --import tsx scripts/check-i18n.mjs
+ *   node --import tsx scripts/check-i18n.mjs --update-baseline
  */
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 
-const ROOT = resolve(import.meta.dirname, '..');
+export const ROOT = resolve(import.meta.dirname, '..');
 const I18N_ROOT = join(ROOT, 'packages', 'i18n');
 const CATALOGS_DIR = join(I18N_ROOT, 'src', 'catalogs');
 const GLOSSARY_PATH = join(I18N_ROOT, 'glossary.json');
 const BASELINE_PATH = join(I18N_ROOT, 'baseline.json');
-const UPDATE_BASELINE = process.argv.includes('--update-baseline');
+export const ORPHAN_BASELINE_PATH = join(I18N_ROOT, 'orphan-baseline.json');
 
 const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
-const IGNORE_DIRS = new Set(['node_modules', '.git', 'dist', 'out', 'ios', 'android', '.expo']);
+const TS_CODE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
+const IGNORE_DIRS = new Set(['node_modules', '.git', '.worktree', 'dist', 'out', 'ios', 'android', '.expo']);
 
 /**
  * Explicitly exempt non-UI files containing intentional multilingual matching
@@ -76,20 +84,20 @@ const LOCALE_VALIDATION_FILES = new Set([
   'src/shared/settings-places.ts',
 ]);
 
-function walkFiles(dir, out = []) {
+function walkFiles(dir, out = [], exts = CODE_EXTS) {
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir)) {
     if (IGNORE_DIRS.has(entry)) continue;
     const full = join(dir, entry);
     const st = statSync(full);
-    if (st.isDirectory()) walkFiles(full, out);
-    else if (CODE_EXTS.has(extname(entry))) out.push(full);
+    if (st.isDirectory()) walkFiles(full, out, exts);
+    else if (exts.has(extname(entry))) out.push(full);
   }
   return out;
 }
 
 function isTestFile(rel) {
-  return /\.(test|spec)\.[jt]sx?$/.test(rel) || rel.startsWith('tests/');
+  return /\.(test|spec)\.[cm]?[jt]sx?$/.test(rel) || rel.startsWith('tests/') || rel.includes('/__tests__/');
 }
 
 function extractPlaceholders(value) {
@@ -108,19 +116,18 @@ function flattenCatalogObject(modExports) {
   return exported && typeof exported === 'object' ? exported : null;
 }
 
-const errors = [];
-
 // ---------------------------------------------------------------------------
 // 1. Catalog parity & glossary checks
 // ---------------------------------------------------------------------------
 
-async function checkCatalogs() {
+export async function checkCatalogs(errors = []) {
   const enDir = join(CATALOGS_DIR, 'en');
   const zhDir = join(CATALOGS_DIR, 'zh-CN');
+  const allEnKeys = new Set();
 
   if (!existsSync(enDir) || !existsSync(zhDir)) {
     errors.push('Missing packages/i18n/src/catalogs/en or zh-CN directory.');
-    return;
+    return { allEnKeys: [] };
   }
 
   const enFiles = walkFiles(enDir)
@@ -173,6 +180,7 @@ async function checkCatalogs() {
     const zhKeySet = new Set(zhKeys);
 
     for (const key of enKeys) {
+      allEnKeys.add(key);
       if (!zhKeySet.has(key)) {
         errors.push(`Missing zh-CN translation for "${key}" in zh-CN/${rel}`);
         continue;
@@ -247,6 +255,8 @@ async function checkCatalogs() {
       }
     }
   }
+
+  return { allEnKeys: [...allEnKeys].sort() };
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +274,8 @@ function stripComments(source) {
   return source.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')).replace(/\/\/[^\n]*/g, '');
 }
 
-function scanCodeViolations() {
+export function scanCodeViolations(errors = [], options = {}) {
+  const { updateBaseline = false } = options;
   const scanRoots = ['src', 'apps/mobile/src', 'apps/mobile/app', 'packages'];
   const current = {};
 
@@ -314,9 +325,13 @@ function scanCodeViolations() {
 
   const sorted = Object.fromEntries(Object.entries(current).sort(([a], [b]) => a.localeCompare(b)));
 
-  if (UPDATE_BASELINE) {
-    writeFileSync(BASELINE_PATH, `${JSON.stringify({ schemaVersion: 1, files: sorted }, null, 2)}\n`);
-    console.log(`Updated i18n migration baseline (${Object.keys(sorted).length} files tracked).`);
+  if (updateBaseline) {
+    // Only maintain `baseline.json` if inline violations exist or the file already exists.
+    // When inline violations are zero and the file is absent, keep zero-tolerance mode.
+    if (existsSync(BASELINE_PATH) || Object.keys(sorted).length > 0) {
+      writeFileSync(BASELINE_PATH, `${JSON.stringify({ schemaVersion: 1, files: sorted }, null, 2)}\n`);
+      console.log(`Updated i18n migration baseline (${Object.keys(sorted).length} files tracked).`);
+    }
     return;
   }
 
@@ -350,18 +365,239 @@ function scanCodeViolations() {
   }
 }
 
-await checkCatalogs();
-scanCodeViolations();
+// ---------------------------------------------------------------------------
+// 3. Orphan i18n key ratchet
+// ---------------------------------------------------------------------------
 
-if (errors.length > 0) {
-  console.error(`i18n check failed with ${errors.length} error(s):`);
-  for (const err of errors.slice(0, 60)) {
-    console.error(`  - ${err}`);
+const DOTTED_KEY_RE = /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/;
+const DOTTED_PREFIX_RE = /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]*)*\.$/;
+
+function extractLeftmostConcatPrefix(node) {
+  let cur = node;
+  while (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    cur = cur.left;
   }
-  if (errors.length > 60) {
-    console.error(`  ... and ${errors.length - 60} more.`);
+  if (ts.isStringLiteralLike(cur)) {
+    return cur.text;
   }
-  process.exit(1);
+  return null;
 }
 
-console.log('i18n check passed.');
+/**
+ * Extracts exact i18n key references and dynamic key prefixes from a single source file
+ * using the TypeScript AST parser.
+ */
+export function extractKeyReferencesFromSource(relPath, content) {
+  const normalizedPath = relPath.replace(/\\/g, '/');
+  const scriptKind =
+    normalizedPath.endsWith('.tsx') || normalizedPath.endsWith('.jsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(normalizedPath, content, ts.ScriptTarget.Latest, false, scriptKind);
+
+  const exactKeys = new Set();
+  const dynamicPrefixes = new Set();
+
+  function addPrefixCandidate(text) {
+    if (!text || text.length < 3 || !text.includes('.')) return;
+    if (DOTTED_PREFIX_RE.test(text) || /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+$/.test(text)) {
+      dynamicPrefixes.add(text);
+    }
+  }
+
+  function visit(node) {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      const text = node.text;
+      if (text.includes('.')) {
+        if (DOTTED_KEY_RE.test(text)) {
+          exactKeys.add(text);
+        } else if (DOTTED_PREFIX_RE.test(text)) {
+          dynamicPrefixes.add(text);
+        }
+      }
+    } else if (ts.isTemplateExpression(node)) {
+      const head = node.head.text;
+      addPrefixCandidate(head);
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const leftPrefix = extractLeftmostConcatPrefix(node);
+      if (leftPrefix) {
+        addPrefixCandidate(leftPrefix);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+
+  return { exactKeys, dynamicPrefixes };
+}
+
+/**
+ * Computes unreferenced catalog keys given the full `en` catalog key list and
+ * collected exact + dynamic prefix references.
+ */
+export function findOrphanKeys(allKeys, exactKeys, dynamicPrefixes) {
+  const prefixes = [...dynamicPrefixes];
+  const orphans = [];
+
+  for (const key of allKeys) {
+    if (exactKeys.has(key)) continue;
+    let matchedPrefix = false;
+    for (const prefix of prefixes) {
+      if (key.startsWith(prefix)) {
+        matchedPrefix = true;
+        break;
+      }
+    }
+    if (!matchedPrefix) {
+      orphans.push(key);
+    }
+  }
+
+  return orphans.sort();
+}
+
+/**
+ * Compares currently unreferenced i18n keys against the frozen orphan baseline.
+ */
+export function compareOrphanKeysAgainstBaseline(currentOrphans, baselineOrphans) {
+  const currentSet = new Set(currentOrphans);
+  const baselineSet = new Set(baselineOrphans);
+
+  const newOrphans = [];
+  for (const key of currentOrphans) {
+    if (!baselineSet.has(key)) {
+      newOrphans.push(key);
+    }
+  }
+
+  const resolvedOrphans = [];
+  for (const key of baselineOrphans) {
+    if (!currentSet.has(key)) {
+      resolvedOrphans.push(key);
+    }
+  }
+
+  return {
+    newOrphans: newOrphans.sort(),
+    resolvedOrphans: resolvedOrphans.sort(),
+  };
+}
+
+export function scanOrphanKeys(allEnKeys, repoRoot = ROOT) {
+  const exactKeys = new Set();
+  const dynamicPrefixes = new Set();
+  const scanRoots = ['src', 'apps/mobile/src', 'apps/mobile/app', 'packages'];
+  let scannedFiles = 0;
+
+  for (const dir of scanRoots) {
+    for (const full of walkFiles(join(repoRoot, dir), [], TS_CODE_EXTS)) {
+      const rel = relative(repoRoot, full).replace(/\\/g, '/');
+      if (isTestFile(rel) || rel.endsWith('.d.ts')) continue;
+      if (rel.startsWith('packages/i18n/src/catalogs/')) continue;
+      if (dir === 'packages' && !/^packages\/[^/]+\/src\//.test(rel)) continue;
+
+      scannedFiles++;
+      const content = readFileSync(full, 'utf8');
+      const refs = extractKeyReferencesFromSource(rel, content);
+      for (const k of refs.exactKeys) exactKeys.add(k);
+      for (const p of refs.dynamicPrefixes) dynamicPrefixes.add(p);
+    }
+  }
+
+  const orphans = findOrphanKeys(allEnKeys, exactKeys, dynamicPrefixes);
+  return {
+    scannedFiles,
+    totalKeys: allEnKeys.length,
+    referencedKeys: allEnKeys.length - orphans.length,
+    orphans,
+  };
+}
+
+async function runCli() {
+  const args = new Set(process.argv.slice(2));
+  const updateBaseline = args.has('--update-baseline');
+  const allowIncrease = args.has('--allow-increase');
+  const errors = [];
+
+  const { allEnKeys } = await checkCatalogs(errors);
+  scanCodeViolations(errors, { updateBaseline });
+
+  const orphanScan = scanOrphanKeys(allEnKeys, ROOT);
+
+  if (updateBaseline) {
+    if (errors.length > 0) {
+      console.error(`ERROR: Cannot update i18n orphan baseline while ${errors.length} catalog/inline error(s) exist:`);
+      for (const err of errors.slice(0, 40)) {
+        console.error(`  - ${err}`);
+      }
+      process.exit(1);
+    }
+    if (existsSync(ORPHAN_BASELINE_PATH) && !allowIncrease) {
+      const existing = JSON.parse(readFileSync(ORPHAN_BASELINE_PATH, 'utf8'));
+      const { newOrphans } = compareOrphanKeysAgainstBaseline(orphanScan.orphans, existing.orphans ?? []);
+      if (newOrphans.length > 0) {
+        console.error(
+          `ERROR: Refusing to raise i18n orphan baseline with ${newOrphans.length} new orphan key(s) without --allow-increase:`,
+        );
+        for (const k of newOrphans.slice(0, 40)) console.error(`  - ${k}`);
+        process.exit(1);
+      }
+    }
+    const payload = {
+      schemaVersion: 1,
+      orphanCount: orphanScan.orphans.length,
+      orphans: orphanScan.orphans,
+    };
+    writeFileSync(ORPHAN_BASELINE_PATH, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    console.log(
+      `Updated i18n orphan baseline (${orphanScan.totalKeys} keys across ${orphanScan.scannedFiles} production files): ` +
+        `referenced=${orphanScan.referencedKeys}, orphans=${orphanScan.orphans.length}.`,
+    );
+    return;
+  }
+
+  let resolvedOrphans = [];
+  if (!existsSync(ORPHAN_BASELINE_PATH)) {
+    errors.push(
+      `Missing i18n orphan baseline at ${relative(ROOT, ORPHAN_BASELINE_PATH)}. Run \`pnpm check:i18n -- --update-baseline\` first.`,
+    );
+  } else {
+    const baseline = JSON.parse(readFileSync(ORPHAN_BASELINE_PATH, 'utf8'));
+    const cmp = compareOrphanKeysAgainstBaseline(orphanScan.orphans, baseline.orphans ?? []);
+    resolvedOrphans = cmp.resolvedOrphans;
+    for (const key of cmp.newOrphans) {
+      errors.push(
+        `New unreferenced i18n key "${key}" (not in packages/i18n/orphan-baseline.json). Reference it in production code or remove it from both en and zh-CN catalogs.`,
+      );
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(`i18n check failed with ${errors.length} error(s):`);
+    for (const err of errors.slice(0, 60)) {
+      console.error(`  - ${err}`);
+    }
+    if (errors.length > 60) {
+      console.error(`  ... and ${errors.length - 60} more.`);
+    }
+    process.exit(1);
+  }
+
+  console.log(
+    `OK i18n: ${orphanScan.totalKeys} keys verified across ${orphanScan.scannedFiles} files ` +
+      `(referenced=${orphanScan.referencedKeys}, orphans=${orphanScan.orphans.length}, newOrphans=0).`,
+  );
+  if (resolvedOrphans.length > 0) {
+    console.log(
+      `TIP: ${resolvedOrphans.length} previously orphaned i18n key(s) were cleaned up or referenced. ` +
+        'Run `pnpm check:i18n -- --update-baseline` to tighten packages/i18n/orphan-baseline.json.',
+    );
+  }
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (isMain) {
+  runCli().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

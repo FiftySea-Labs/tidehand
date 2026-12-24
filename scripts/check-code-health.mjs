@@ -2,23 +2,28 @@
 /**
  * Mechanical code-health and architectural-boundary AST gate for TideHand.
  *
- * Enforces three anti-regression invariants across production TS/TSX source files
- * (`src/`, `apps/mobile/src/`, `apps/mobile/app/`, `packages/`):
- *  1. Monolith file-size ratchet (`MONOLITH_LINE_THRESHOLD = 1200`, `HARD_LINE_CEILING = 2200`):
- *     - No production file may ever exceed `HARD_LINE_CEILING` lines.
+ * Enforces six anti-regression invariants across production source files:
+ *  1. TS/TSX monolith file-size ratchet (`MONOLITH_LINE_THRESHOLD = 1200`, `HARD_LINE_CEILING = 2200`):
+ *     - No production TS/TSX file may ever exceed `HARD_LINE_CEILING` lines.
  *     - New files exceeding `MONOLITH_LINE_THRESHOLD` lines fail immediately.
  *     - Existing files in `(1200, 2200]` are frozen at their baseline line count in
  *       `scripts/code-health-baseline.json` and may only shrink.
  *  2. Strict cross-layer import isolation (0 exemptions):
  *     - `src/renderer/**` must not import from `src/main/**`.
  *     - `src/shared/**` must not import from `src/main/**` or `src/renderer/**`.
- *     - `packages/**` must not import from `src/**` or `apps/**`.
+ *     - `packages/**` and `services/**` must not import from `src/**` or `apps/**`.
  *     - `apps/mobile/**` must not import from `src/main/**` or `src/renderer/**`.
+ *     - Main-process internal layer boundaries (`models`, `remote`, `runtime`, `context`, `capabilities`, `tools`).
  *  3. Undocumented silent empty `catch {}` ratchet:
- *     - Empty `catch` blocks with zero statements and no explanatory comment (`//` or `/*`)
+ *     - Empty `catch` blocks with zero statements and no explanatory comment (`//` or block comment)
  *       are frozen per-file in `scripts/code-health-baseline.json` and may only decrease.
- *     - Intentional no-op catches carrying an explanatory comment (e.g. `// Best-effort cleanup`)
- *       are permitted.
+ *  4. Raw string literal store table ratchet (`STORE_TABLES.*` SSoT) under `src/main/`.
+ *  5. Big-table `store.list` AST ratchet (`bigTableListCalls`) under `src/main/`:
+ *     - Full-table `*.list(...)` scans against high-volume tables (`messages`, `group_messages`,
+ *       `runs`, `memories`, `artifacts`, `attachments`) via either string literals or `STORE_TABLES.*`
+ *       are frozen per-file and may only decrease.
+ *  6. CSS monolith file-size ratchet (`oversizedCssFiles`, `CSS_MONOLITH_LINE_THRESHOLD = 1200`):
+ *     - CSS files under `src/renderer/` exceeding 1,200 lines are frozen and may only shrink.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -32,8 +37,12 @@ export const DEFAULT_BASELINE_PATH = join(REPO_ROOT, 'scripts', 'code-health-bas
 
 export const MONOLITH_LINE_THRESHOLD = 1200;
 export const HARD_LINE_CEILING = 2200;
+export const CSS_MONOLITH_LINE_THRESHOLD = 1200;
+export const WATCH_ZONE_MIN_LINES = 1000;
+export const BIG_STORE_TABLES = new Set(['messages', 'group_messages', 'runs', 'memories', 'artifacts', 'attachments']);
 
 const SCAN_ROOTS = ['src', 'apps/mobile/src', 'apps/mobile/app', 'packages', 'services'];
+const CSS_SCAN_ROOTS = ['src/renderer'];
 const EXCLUDED_DIRS = new Set([
   'node_modules',
   '.git',
@@ -152,10 +161,47 @@ function resolveRelativeTarget(relPath, specifier, repoRoot) {
 
 const STORE_CRUD_METHODS = new Set(['get', 'list', 'put', 'remove', 'search']);
 
+function unwrapExpression(node) {
+  let cur = node;
+  while (
+    cur &&
+    (ts.isParenthesizedExpression(cur) ||
+      ts.isAsExpression(cur) ||
+      ts.isSatisfiesExpression(cur) ||
+      ts.isNonNullExpression(cur))
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
 function isStoreReceiver(node) {
-  if (ts.isIdentifier(node) && node.text === 'store') return true;
-  if (ts.isPropertyAccessExpression(node) && node.name.text === 'store') return true;
+  const cur = unwrapExpression(node);
+  if (!cur) return false;
+  if (ts.isIdentifier(cur) && cur.text === 'store') return true;
+  if (ts.isPropertyAccessExpression(cur) && cur.name.text === 'store') return true;
   return false;
+}
+
+function extractStoreTableName(arg) {
+  const cur = unwrapExpression(arg);
+  if (!cur) return null;
+  if (ts.isStringLiteralLike(cur)) {
+    return cur.text;
+  }
+  if (ts.isPropertyAccessExpression(cur) && ts.isIdentifier(cur.expression) && cur.expression.text === 'STORE_TABLES') {
+    return cur.name.text;
+  }
+  if (
+    ts.isElementAccessExpression(cur) &&
+    ts.isIdentifier(cur.expression) &&
+    cur.expression.text === 'STORE_TABLES' &&
+    cur.argumentExpression &&
+    ts.isStringLiteralLike(cur.argumentExpression)
+  ) {
+    return cur.argumentExpression.text;
+  }
+  return null;
 }
 
 function isRawStoreTableCall(node) {
@@ -176,6 +222,15 @@ function isRawStoreTableCall(node) {
   return isStoreReceiver(node.expression.expression);
 }
 
+function isBigTableListCall(node) {
+  if (!ts.isCallExpression(node) || node.arguments.length < 1) return false;
+  if (!ts.isPropertyAccessExpression(node.expression)) return false;
+  if (node.expression.name.text !== 'list') return false;
+  if (!isStoreReceiver(node.expression.expression)) return false;
+  const tableName = extractStoreTableName(node.arguments[0]);
+  return tableName !== null && BIG_STORE_TABLES.has(tableName);
+}
+
 /**
  * Analyzes a single production TS/TSX file via the TypeScript AST parser.
  */
@@ -188,7 +243,8 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
   const crossLayerViolations = [];
   const emptyCatchLines = [];
   const rawStoreTableLines = [];
-  const trackRawStoreTables = normalizedPath.startsWith('src/main/');
+  const bigTableListLines = [];
+  const trackMainStoreRules = normalizedPath.startsWith('src/main/');
 
   function inspectSpecifier(specifierText, node) {
     const targetRel = resolveRelativeTarget(normalizedPath, specifierText, repoRoot);
@@ -238,10 +294,19 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
         const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
         emptyCatchLines.push(line + 1);
       }
-    } else if (trackRawStoreTables && isRawStoreTableCall(node)) {
-      const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-      rawStoreTableLines.push(line + 1);
     }
+
+    if (trackMainStoreRules && ts.isCallExpression(node)) {
+      if (isRawStoreTableCall(node)) {
+        const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+        rawStoreTableLines.push(line + 1);
+      }
+      if (isBigTableListCall(node)) {
+        const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+        bigTableListLines.push(line + 1);
+      }
+    }
+
     ts.forEachChild(node, visit);
   }
 
@@ -253,6 +318,21 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
     crossLayerViolations,
     emptyCatchLines,
     rawStoreTableLines,
+    bigTableListLines,
+  };
+}
+
+/**
+ * Analyzes a single renderer CSS file for monolith size tracking.
+ */
+export function analyzeCssFile(relPath, content) {
+  const normalizedPath = relPath.replaceAll('\\', '/');
+  const lineCount = countSourceLines(content);
+  return {
+    relPath: normalizedPath,
+    lineCount,
+    oversized: lineCount > CSS_MONOLITH_LINE_THRESHOLD,
+    inWatchZone: lineCount >= WATCH_ZONE_MIN_LINES && lineCount <= CSS_MONOLITH_LINE_THRESHOLD,
   };
 }
 
@@ -280,13 +360,43 @@ function collectSourceFiles(repoRoot) {
   return results.sort();
 }
 
+function collectCssFiles(repoRoot) {
+  const results = [];
+
+  function walk(dir) {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir)) {
+      if (EXCLUDED_DIRS.has(entry)) continue;
+      const full = join(dir, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (entry.endsWith('.css')) {
+        results.push(relative(repoRoot, full).replaceAll('\\', '/'));
+      }
+    }
+  }
+
+  for (const root of CSS_SCAN_ROOTS) {
+    walk(join(repoRoot, root));
+  }
+
+  return results.sort();
+}
+
 export function scanRepository(repoRoot = REPO_ROOT) {
   const relFiles = collectSourceFiles(repoRoot);
+  const cssFiles = collectCssFiles(repoRoot);
   const oversizedFiles = {};
+  const oversizedCssFiles = {};
   const emptyCatches = {};
   const rawStoreTableCalls = {};
+  const bigTableListCalls = {};
   const crossLayerViolations = [];
   const analyses = [];
+  const cssAnalyses = [];
+  const watchZoneSourceFiles = [];
+  const watchZoneCssFiles = [];
 
   for (const relPath of relFiles) {
     const content = readFileSync(join(repoRoot, relPath), 'utf8');
@@ -295,6 +405,8 @@ export function scanRepository(repoRoot = REPO_ROOT) {
 
     if (analysis.lineCount > MONOLITH_LINE_THRESHOLD) {
       oversizedFiles[relPath] = analysis.lineCount;
+    } else if (analysis.lineCount >= WATCH_ZONE_MIN_LINES) {
+      watchZoneSourceFiles.push({ relPath, lineCount: analysis.lineCount });
     }
     if (analysis.emptyCatchLines.length > 0) {
       emptyCatches[relPath] = analysis.emptyCatchLines.length;
@@ -302,22 +414,44 @@ export function scanRepository(repoRoot = REPO_ROOT) {
     if (analysis.rawStoreTableLines.length > 0) {
       rawStoreTableCalls[relPath] = analysis.rawStoreTableLines.length;
     }
+    if (analysis.bigTableListLines.length > 0) {
+      bigTableListCalls[relPath] = analysis.bigTableListLines.length;
+    }
     for (const v of analysis.crossLayerViolations) {
       crossLayerViolations.push({ relPath, ...v });
     }
   }
 
+  for (const relPath of cssFiles) {
+    const content = readFileSync(join(repoRoot, relPath), 'utf8');
+    const analysis = analyzeCssFile(relPath, content);
+    cssAnalyses.push(analysis);
+
+    if (analysis.oversized) {
+      oversizedCssFiles[relPath] = analysis.lineCount;
+    } else if (analysis.inWatchZone) {
+      watchZoneCssFiles.push({ relPath, lineCount: analysis.lineCount });
+    }
+  }
+
   return {
     totalFiles: relFiles.length,
+    totalCssFiles: cssFiles.length,
     analyses,
+    cssAnalyses,
+    watchZoneSourceFiles,
+    watchZoneCssFiles,
     crossLayerViolations,
     snapshot: {
       schemaVersion: 1,
       monolithThreshold: MONOLITH_LINE_THRESHOLD,
       hardLineCeiling: HARD_LINE_CEILING,
+      cssMonolithThreshold: CSS_MONOLITH_LINE_THRESHOLD,
       oversizedFiles,
+      oversizedCssFiles,
       emptyCatches,
       rawStoreTableCalls,
+      bigTableListCalls,
     },
   };
 }
@@ -337,11 +471,13 @@ export function compareAgainstBaseline(currentSnapshot, baseline, crossLayerViol
   }
 
   const baselineOversized = baseline?.oversizedFiles ?? {};
+  const baselineOversizedCss = baseline?.oversizedCssFiles ?? {};
   const baselineEmptyCatches = baseline?.emptyCatches ?? {};
   const baselineRawStoreTables = baseline?.rawStoreTableCalls;
+  const baselineBigTableList = baseline?.bigTableListCalls ?? {};
 
-  // 2. Monolith file-size ratchet + hard ceiling
-  for (const [relPath, lineCount] of Object.entries(currentSnapshot.oversizedFiles)) {
+  // 2. TS/TSX monolith file-size ratchet + hard ceiling
+  for (const [relPath, lineCount] of Object.entries(currentSnapshot.oversizedFiles ?? {})) {
     if (lineCount > HARD_LINE_CEILING) {
       violations.push(
         `[hardLineCeiling] ${relPath}: ${lineCount} lines exceeds hard ceiling ${HARD_LINE_CEILING}. ` +
@@ -364,7 +500,7 @@ export function compareAgainstBaseline(currentSnapshot, baseline, crossLayerViol
   }
 
   // 3. Undocumented silent empty catch ratchet
-  for (const [relPath, count] of Object.entries(currentSnapshot.emptyCatches)) {
+  for (const [relPath, count] of Object.entries(currentSnapshot.emptyCatches ?? {})) {
     const allowed = baselineEmptyCatches[relPath] ?? 0;
     if (count > allowed) {
       violations.push(
@@ -393,17 +529,58 @@ export function compareAgainstBaseline(currentSnapshot, baseline, crossLayerViol
     }
   }
 
+  // 5. Big-table store.list AST ratchet (messages, group_messages, runs, memories, artifacts, attachments)
+  for (const [relPath, count] of Object.entries(currentSnapshot.bigTableListCalls ?? {})) {
+    const allowed = baselineBigTableList[relPath] ?? 0;
+    if (count > allowed) {
+      violations.push(
+        `[bigTableList] ${relPath}: ${count} full-table store.list() call(s) on high-volume table(s) > baseline ${allowed}. ` +
+          'Use an indexed query method (e.g. listBySession, listRecentRuns, search) instead of scanning the entire table.',
+      );
+    }
+  }
+  for (const [relPath, prevCount] of Object.entries(baselineBigTableList)) {
+    const curCount = currentSnapshot.bigTableListCalls?.[relPath] ?? 0;
+    if (curCount < prevCount) {
+      improvements.push(`${relPath} bigTableListCalls decreased (${prevCount} -> ${curCount})`);
+    }
+  }
+
+  // 6. CSS monolith file-size ratchet (> 1200 lines in src/renderer/**/*.css)
+  for (const [relPath, lineCount] of Object.entries(currentSnapshot.oversizedCssFiles ?? {})) {
+    const allowed = baselineOversizedCss[relPath];
+    if (allowed === undefined) {
+      violations.push(
+        `[cssMonolithRatchet] ${relPath}: new CSS file has ${lineCount} lines (> ${CSS_MONOLITH_LINE_THRESHOLD}). ` +
+          'Split styles into feature-scoped CSS files <= 1200 lines.',
+      );
+    } else if (lineCount > allowed) {
+      violations.push(
+        `[cssMonolithRatchet] ${relPath}: ${lineCount} lines > baseline ${allowed}. ` +
+          'Split styles into cohesive feature stylesheets instead of growing an existing CSS monolith.',
+      );
+    }
+  }
+
   // Detect tighten-able baseline entries
   for (const [relPath, prevLines] of Object.entries(baselineOversized)) {
-    const curLines = currentSnapshot.oversizedFiles[relPath];
+    const curLines = currentSnapshot.oversizedFiles?.[relPath];
     if (curLines === undefined) {
       improvements.push(`${relPath} dropped <= ${MONOLITH_LINE_THRESHOLD} lines (was ${prevLines})`);
     } else if (curLines < prevLines) {
       improvements.push(`${relPath} shrank (${prevLines} -> ${curLines} lines)`);
     }
   }
+  for (const [relPath, prevLines] of Object.entries(baselineOversizedCss)) {
+    const curLines = currentSnapshot.oversizedCssFiles?.[relPath];
+    if (curLines === undefined) {
+      improvements.push(`${relPath} dropped <= ${CSS_MONOLITH_LINE_THRESHOLD} lines (was ${prevLines})`);
+    } else if (curLines < prevLines) {
+      improvements.push(`${relPath} shrank (${prevLines} -> ${curLines} lines)`);
+    }
+  }
   for (const [relPath, prevCount] of Object.entries(baselineEmptyCatches)) {
-    const curCount = currentSnapshot.emptyCatches[relPath] ?? 0;
+    const curCount = currentSnapshot.emptyCatches?.[relPath] ?? 0;
     if (curCount < prevCount) {
       improvements.push(`${relPath} emptyCatches decreased (${prevCount} -> ${curCount})`);
     }
@@ -413,21 +590,29 @@ export function compareAgainstBaseline(currentSnapshot, baseline, crossLayerViol
 }
 
 function summarizeSnapshot(snapshot) {
-  const oversizedCount = Object.keys(snapshot.oversizedFiles).length;
+  const oversizedCount = Object.keys(snapshot.oversizedFiles ?? {}).length;
+  const oversizedCssCount = Object.keys(snapshot.oversizedCssFiles ?? {}).length;
   let totalEmptyCatches = 0;
-  for (const n of Object.values(snapshot.emptyCatches)) {
+  for (const n of Object.values(snapshot.emptyCatches ?? {})) {
     totalEmptyCatches += n;
   }
   let totalRawStoreTableCalls = 0;
   for (const n of Object.values(snapshot.rawStoreTableCalls ?? {})) {
     totalRawStoreTableCalls += n;
   }
+  let totalBigTableListCalls = 0;
+  for (const n of Object.values(snapshot.bigTableListCalls ?? {})) {
+    totalBigTableListCalls += n;
+  }
   return {
     oversizedCount,
-    emptyCatchFiles: Object.keys(snapshot.emptyCatches).length,
+    oversizedCssCount,
+    emptyCatchFiles: Object.keys(snapshot.emptyCatches ?? {}).length,
     totalEmptyCatches,
     rawStoreTableFiles: Object.keys(snapshot.rawStoreTableCalls ?? {}).length,
     totalRawStoreTableCalls,
+    bigTableListFiles: Object.keys(snapshot.bigTableListCalls ?? {}).length,
+    totalBigTableListCalls,
   };
 }
 
@@ -436,8 +621,10 @@ function runCli() {
   const updateBaseline = args.has('--update-baseline');
   const allowIncrease = args.has('--allow-increase');
 
-  const { totalFiles, crossLayerViolations, snapshot } = scanRepository(REPO_ROOT);
+  const { totalFiles, totalCssFiles, watchZoneSourceFiles, watchZoneCssFiles, crossLayerViolations, snapshot } =
+    scanRepository(REPO_ROOT);
   const summary = summarizeSnapshot(snapshot);
+  const watchZoneTotal = watchZoneSourceFiles.length + watchZoneCssFiles.length;
 
   if (updateBaseline) {
     if (crossLayerViolations.length > 0) {
@@ -463,7 +650,14 @@ function runCli() {
     }
     if (existsSync(DEFAULT_BASELINE_PATH) && !allowIncrease) {
       const existing = JSON.parse(readFileSync(DEFAULT_BASELINE_PATH, 'utf8'));
-      const { violations } = compareAgainstBaseline(snapshot, existing, crossLayerViolations);
+      // Allow bootstrapping newly added ratchet sections without `--allow-increase`,
+      // while still refusing any regression on previously tracked sections.
+      const existingForGuard = {
+        ...existing,
+        oversizedCssFiles: existing.oversizedCssFiles ?? snapshot.oversizedCssFiles,
+        bigTableListCalls: existing.bigTableListCalls ?? snapshot.bigTableListCalls,
+      };
+      const { violations } = compareAgainstBaseline(snapshot, existingForGuard, crossLayerViolations);
       if (violations.length > 0) {
         console.error('ERROR: Refusing to raise code-health baseline without --allow-increase:');
         for (const v of violations) console.error(`  - ${v}`);
@@ -472,10 +666,14 @@ function runCli() {
     }
     writeFileSync(DEFAULT_BASELINE_PATH, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
     console.log(
-      `Updated code-health baseline (${totalFiles} production files scanned): ` +
+      `Updated code-health baseline (${totalFiles} TS/TSX + ${totalCssFiles} CSS files scanned): ` +
         `oversizedFiles(>${MONOLITH_LINE_THRESHOLD}L)=${summary.oversizedCount}, ` +
+        `oversizedCssFiles(>${CSS_MONOLITH_LINE_THRESHOLD}L)=${summary.oversizedCssCount}, ` +
         `emptyCatches=${summary.totalEmptyCatches} (${summary.emptyCatchFiles} files), ` +
-        `rawStoreTableCalls=${summary.totalRawStoreTableCalls}, crossLayerImports=0.`,
+        `rawStoreTableCalls=${summary.totalRawStoreTableCalls}, ` +
+        `bigTableListCalls=${summary.totalBigTableListCalls} (${summary.bigTableListFiles} files), ` +
+        `watchZone(${WATCH_ZONE_MIN_LINES}-${MONOLITH_LINE_THRESHOLD}L)=${watchZoneTotal} ` +
+        `(${watchZoneSourceFiles.length} TS/TSX, ${watchZoneCssFiles.length} CSS), crossLayerImports=0.`,
     );
     return;
   }
@@ -495,9 +693,13 @@ function runCli() {
   }
 
   console.log(
-    `OK code-health: ${totalFiles} production files verified ` +
-      `(oversizedFiles=${summary.oversizedCount}, hardCeiling<=${HARD_LINE_CEILING}L, ` +
-      `emptyCatches=${summary.totalEmptyCatches}, rawStoreTableCalls=${summary.totalRawStoreTableCalls}, crossLayerImports=0).`,
+    `OK code-health: ${totalFiles} TS/TSX + ${totalCssFiles} CSS files verified ` +
+      `(oversizedFiles=${summary.oversizedCount}, oversizedCssFiles=${summary.oversizedCssCount}, ` +
+      `hardCeiling<=${HARD_LINE_CEILING}L, emptyCatches=${summary.totalEmptyCatches}, ` +
+      `rawStoreTableCalls=${summary.totalRawStoreTableCalls}, ` +
+      `bigTableListCalls=${summary.totalBigTableListCalls}, ` +
+      `watchZone=${watchZoneTotal} [${watchZoneSourceFiles.length} TS/TSX, ${watchZoneCssFiles.length} CSS], ` +
+      `crossLayerImports=0).`,
   );
   if (improvements.length > 0) {
     console.log(
