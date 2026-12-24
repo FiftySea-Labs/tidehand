@@ -75,6 +75,8 @@ This document specifies TideHand **P0-4**, a cohesive desktop productivity and s
 - **Copy & Save with Rendered Marks**:
   - Copy button renders the current image + marks (and active crop region when enabled) to PNG and writes it to the clipboard (`copyPngBlobToClipboard`).
   - Save button renders the current image + marks (and active crop region when enabled) to PNG and saves/downloads it (`downloadPngBlob`).
+- **Toolbar Row Grouping**:
+  - `.annotator-toolbar` organizes controls into explicit semantic rows (`Tools | Colors`, `Weights | Visibility & History`, and `Crop/Export + Cancel/Done`) so vertical separators only sit between same-row groups and never dangle orphaned at wrapped row edges.
 
 ### 3.2 "Send Annotated Region Only" (`cropRegion`)
 

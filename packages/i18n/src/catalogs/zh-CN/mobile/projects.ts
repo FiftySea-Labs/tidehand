@@ -352,8 +352,12 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.scheduleInspectTitle': '自动化详情',
   'mobile.projects.viewCalendar': '日历',
   'mobile.projects.wordCountSummary': '{files} 篇 · {words} 字',
+  'mobile.projects.wordCountSummaryOneFile': '{files} 篇 · {words} 字',
+  'mobile.projects.wordCountSummaryOneFileOneWord': '{files} 篇 · {words} 字',
+  'mobile.projects.wordCountSummaryOneWord': '{files} 篇 · {words} 字',
   'mobile.projects.wordCountTarget': '{words} / {target} 字 · {percent}%',
   'mobile.projects.wordCountCompact': '{words} 字',
+  'mobile.projects.wordCountCompactOne': '{words} 字',
   'mobile.projects.compileAndShare': '合并导出并分享',
   'mobile.projects.compileFormatTitle': '选择合并导出格式',
   'mobile.projects.compileFormatMd': 'Markdown (.md)',
@@ -490,4 +494,5 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.xlsxConflictToast': '宿主机文件已更新，已重新加载最新内容。',
   'mobile.projects.xlsxRecalculatedToast': '已保存 {cell} · 重算 {count} 个关联公式',
   'mobile.projects.xlsxSavedToast': '已保存 {cell}',
+  'mobile.projects.xlsxCellLoadFailed': '加载单元格原始公式失败，请重试后再编辑。',
 });

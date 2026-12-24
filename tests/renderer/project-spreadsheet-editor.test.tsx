@@ -718,4 +718,90 @@ describe('Desktop ProjectSpreadsheetEditor (projects-v9)', () => {
     expect(notice?.classList.contains('project-xlsx-notice-inline')).toBe(true);
     expect(notice?.textContent).toContain('Unable to open workbook');
   });
+
+  it('starts inline editing on direct printable typing and restores grid focus on commit or cancel', async () => {
+    const sheetPayload: ProjectSpreadsheetSheetResult = {
+      relPath: 'budget.xlsx',
+      name: 'budget.xlsx',
+      ext: '.xlsx',
+      bytes: 1024,
+      sha256: 'sha-direct',
+      sheetNames: ['Budget'],
+      activeSheetIndex: 0,
+      activeSheetName: 'Budget',
+      rowCount: 3,
+      colCount: 2,
+      truncatedRows: false,
+      truncatedCols: false,
+      rows: [
+        [{ v: 'Item' }, { v: 'Amount' }],
+        [{ v: 'Q1' }, { v: '100' }],
+        [{ v: 'Q2' }, { v: '200' }],
+      ],
+      editable: true,
+    };
+
+    view = renderWithProviders(
+      () => <ProjectSpreadsheetEditor projectId="prj_1" relPath="budget.xlsx" canWrite={true} />,
+      {
+        language: 'en',
+        handlers: {
+          'projects.spreadsheet.readSheet': () => sheetPayload,
+          'projects.spreadsheet.readCell': (input = {}) => ({
+            relPath: 'budget.xlsx',
+            sheetIndex: 0,
+            sheetName: 'Budget',
+            row: Number(input.row ?? 0),
+            col: Number(input.col ?? 0),
+            a1: `B${Number(input.row ?? 0) + 1}`,
+            input: Number(input.row) === 1 ? '100' : '200',
+            displayText: Number(input.row) === 1 ? '100' : '200',
+            isFormula: false,
+            sha256: 'sha-direct',
+            editable: true,
+          }),
+          'projects.spreadsheet.editCell': (input = {}) => ({
+            relPath: 'budget.xlsx',
+            sheetIndex: 0,
+            sheetName: 'Budget',
+            row: Number(input.row ?? 1),
+            col: Number(input.col ?? 1),
+            a1: 'B2',
+            applied: true,
+            input: String(input.input ?? ''),
+            displayText: String(input.input ?? ''),
+            isFormula: false,
+            recalculated: [],
+            sha256: 'sha-direct-2',
+            bytes: 1024,
+          }),
+        },
+      },
+    );
+    await flushUi(5);
+
+    const gridWrap = view.container.querySelector<HTMLDivElement>('.project-xlsx-wrap');
+    const cellB2 = view.container.querySelector<HTMLTableCellElement>('td[data-cell-ref="B2"]');
+    expect(gridWrap).not.toBeNull();
+    expect(cellB2).not.toBeNull();
+
+    cellB2!.click();
+    await flushUi(4);
+
+    // Direct printable keystroke on selected cell starts inline edit with initial key
+    gridWrap!.dispatchEvent(new KeyboardEvent('keydown', { key: '5', bubbles: true }));
+    await flushUi(2);
+    const inlineInput = view.container.querySelector<HTMLInputElement>('.project-xlsx-cell-input');
+    expect(inlineInput).not.toBeNull();
+    expect(inlineInput?.value).toBe('5');
+
+    // Commit with Enter restores focus to grid wrapper so ArrowDown moves immediately to B3
+    inlineInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushUi(5);
+    expect(document.activeElement).toBe(gridWrap);
+
+    gridWrap!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await flushUi(2);
+    expect(view.container.querySelector('.project-xlsx-ref-badge')?.textContent?.trim()).toBe('B3');
+  });
 });

@@ -94,6 +94,7 @@ export function ProjectSpreadsheetEditor(props: ProjectSpreadsheetEditorProps) {
 
   let formulaInputRef: HTMLInputElement | undefined;
   let inlineInputRef: HTMLInputElement | undefined;
+  let gridWrapRef: HTMLDivElement | undefined;
   let sheetReqSeq = 0;
   let cellReqSeq = 0;
   let lastFileKey = '';
@@ -271,9 +272,17 @@ export function ProjectSpreadsheetEditor(props: ProjectSpreadsheetEditorProps) {
     queueMicrotask(() => {
       if (target === 'formula') {
         formulaInputRef?.focus();
-      } else {
-        inlineInputRef?.focus();
+      } else if (inlineInputRef) {
+        inlineInputRef.focus();
+        const len = inlineInputRef.value.length;
+        inlineInputRef.setSelectionRange?.(len, len);
       }
+    });
+  }
+
+  function restoreGridFocus() {
+    queueMicrotask(() => {
+      gridWrapRef?.focus();
     });
   }
 
@@ -282,6 +291,7 @@ export function ProjectSpreadsheetEditor(props: ProjectSpreadsheetEditorProps) {
     setEditing(false);
     setDraftTouched(false);
     setDraftInput(cellRawInput());
+    restoreGridFocus();
   }
 
   async function commitEdit() {
@@ -293,6 +303,7 @@ export function ProjectSpreadsheetEditor(props: ProjectSpreadsheetEditorProps) {
     if (nextInput === cellRawInput()) {
       setEditing(false);
       setDraftTouched(false);
+      restoreGridFocus();
       return;
     }
 
@@ -344,6 +355,7 @@ export function ProjectSpreadsheetEditor(props: ProjectSpreadsheetEditorProps) {
       setDraftInput(res.input);
       setDraftTouched(false);
       setEditing(false);
+      restoreGridFocus();
       clearHighlightSoon(changedKeys);
       props.onStateChange?.({ editable: data.editable, sha256: res.sha256 });
 
@@ -395,6 +407,11 @@ export function ProjectSpreadsheetEditor(props: ProjectSpreadsheetEditorProps) {
       if (canEdit()) {
         e.preventDefault();
         startEditing('inline');
+      }
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (canEdit()) {
+        e.preventDefault();
+        startEditing('inline', e.key);
       }
     }
   }
@@ -542,7 +559,12 @@ export function ProjectSpreadsheetEditor(props: ProjectSpreadsheetEditorProps) {
                 </Show>
               </div>
 
-              <div class="project-csv-wrap project-xlsx-wrap" tabindex={0} onKeyDown={handleGridKeyDown}>
+              <div
+                ref={gridWrapRef}
+                class="project-csv-wrap project-xlsx-wrap"
+                tabindex={0}
+                onKeyDown={handleGridKeyDown}
+              >
                 <table class="project-csv-table project-xlsx-table">
                   <thead>
                     <tr>

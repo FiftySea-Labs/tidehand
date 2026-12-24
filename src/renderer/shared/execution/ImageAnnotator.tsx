@@ -776,141 +776,143 @@ export function ImageAnnotator(props: {
       </div>
 
       <div class="annotator-toolbar" role="toolbar" aria-label={t('desktop.execution.annotationTools')}>
-        <div class="annotator-tool-group" role="group" aria-label={t('desktop.execution.drawingTool')}>
-          <For each={toolButtons}>
-            {(btn) => (
+        <div class="annotator-toolbar-row">
+          <div class="annotator-tool-group" role="group" aria-label={t('desktop.execution.drawingTool')}>
+            <For each={toolButtons}>
+              {(btn) => (
+                <button
+                  type="button"
+                  class={['annotator-tool-btn', { 'is-active': tool() === btn.id }]}
+                  aria-pressed={tool() === btn.id ? 'true' : 'false'}
+                  data-annotator-tool={btn.id}
+                  onClick={() => setTool(btn.id)}
+                >
+                  {btn.label()}
+                </button>
+              )}
+            </For>
+          </div>
+
+          <span class="annotator-sep" aria-hidden="true" />
+
+          <div class="annotator-color-group" role="radiogroup" aria-label={t('desktop.execution.inkColor')}>
+            <For each={ANNOTATION_COLORS}>
+              {(swatch) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={color() === swatch ? 'true' : 'false'}
+                  aria-label={swatch}
+                  data-annotator-color={swatch}
+                  class={['annotator-color-dot', `is-swatch-${swatch}`, { 'is-active': color() === swatch }]}
+                  onClick={() => applyColor(swatch)}
+                />
+              )}
+            </For>
+          </div>
+        </div>
+
+        <div class="annotator-toolbar-row">
+          <div class="annotator-weight-group" role="radiogroup" aria-label={t('desktop.execution.strokeWeight')}>
+            <For each={weightButtons}>
+              {(wBtn) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={weight() === wBtn.id ? 'true' : 'false'}
+                  data-annotator-weight={wBtn.id}
+                  class={['annotator-tool-btn', { 'is-active': weight() === wBtn.id }]}
+                  onClick={() => applyWeight(wBtn.id)}
+                >
+                  {wBtn.label()}
+                </button>
+              )}
+            </For>
+          </div>
+
+          <span class="annotator-sep" aria-hidden="true" />
+
+          <div class="annotator-history-group">
+            <Show when={selectedId()}>
               <button
                 type="button"
-                class={['annotator-tool-btn', { 'is-active': tool() === btn.id }]}
-                aria-pressed={tool() === btn.id ? 'true' : 'false'}
-                data-annotator-tool={btn.id}
-                onClick={() => setTool(btn.id)}
+                class="annotator-tool-btn"
+                title={t('common.action.delete')}
+                aria-label={t('common.action.delete')}
+                onClick={deleteSelected}
               >
-                {btn.label()}
+                <Icon name="trash" size="sm" />
               </button>
-            )}
-          </For>
+            </Show>
+            <button
+              type="button"
+              class={['annotator-tool-btn', { 'is-active': marksHidden() }]}
+              aria-pressed={marksHidden() ? 'true' : 'false'}
+              title={t('desktop.execution.toggleHideMarksHint')}
+              aria-label={t('desktop.execution.toggleHideMarks')}
+              data-annotator-toggle-hide="true"
+              onClick={() => setMarksHiddenToggle((v) => !v)}
+            >
+              <Icon name={marksHidden() ? 'eyeOff' : 'eye'} size="sm" />
+            </button>
+            <button type="button" class="annotator-tool-btn" disabled={!undoStack().length} onClick={undo}>
+              {t('desktop.flows.undo')}
+            </button>
+            <button type="button" class="annotator-tool-btn" disabled={!redoStack().length} onClick={redo}>
+              {t('desktop.flows.redo')}
+            </button>
+            <button type="button" class="annotator-tool-btn" disabled={!items().length} onClick={clearAll}>
+              {t('common.action.clear')}
+            </button>
+          </div>
         </div>
 
-        <span class="annotator-sep" aria-hidden="true" />
-
-        <div class="annotator-color-group" role="radiogroup" aria-label={t('desktop.execution.inkColor')}>
-          <For each={ANNOTATION_COLORS}>
-            {(swatch) => (
-              <button
-                type="button"
-                role="radio"
-                aria-checked={color() === swatch ? 'true' : 'false'}
-                aria-label={swatch}
-                data-annotator-color={swatch}
-                class={['annotator-color-dot', `is-swatch-${swatch}`, { 'is-active': color() === swatch }]}
-                onClick={() => applyColor(swatch)}
-              />
-            )}
-          </For>
-        </div>
-
-        <span class="annotator-sep" aria-hidden="true" />
-
-        <div class="annotator-weight-group" role="radiogroup" aria-label={t('desktop.execution.strokeWeight')}>
-          <For each={weightButtons}>
-            {(wBtn) => (
-              <button
-                type="button"
-                role="radio"
-                aria-checked={weight() === wBtn.id ? 'true' : 'false'}
-                data-annotator-weight={wBtn.id}
-                class={['annotator-tool-btn', { 'is-active': weight() === wBtn.id }]}
-                onClick={() => applyWeight(wBtn.id)}
-              >
-                {wBtn.label()}
+        <div class="annotator-toolbar-row annotator-toolbar-footer">
+          <div class="annotator-crop-actions">
+            <button
+              type="button"
+              class={['annotator-tool-btn', { 'is-active': cropEnabled() }]}
+              aria-pressed={cropEnabled() ? 'true' : 'false'}
+              data-annotator-crop-toggle="true"
+              onClick={toggleCropOnly}
+            >
+              {t('desktop.execution.sendAnnotatedRegionOnly')}
+            </button>
+            <Show when={cropEnabled() && items().length > 0}>
+              <button type="button" class="annotator-tool-btn" onClick={refitCropToMarks}>
+                {t('desktop.execution.fitMarks')}
               </button>
-            )}
-          </For>
-        </div>
-
-        <span class="annotator-sep" aria-hidden="true" />
-
-        <div class="annotator-history-group">
-          <Show when={selectedId()}>
+            </Show>
             <button
               type="button"
               class="annotator-tool-btn"
-              title={t('common.action.delete')}
-              aria-label={t('common.action.delete')}
-              onClick={deleteSelected}
+              disabled={exportBusy() !== undefined}
+              title={t('common.action.copy')}
+              onClick={() => void handleCopyImage()}
             >
-              <Icon name="trash" size="sm" />
+              <Icon name={copiedFeedback() ? 'check' : 'copy'} size="sm" />
             </button>
-          </Show>
-          <button
-            type="button"
-            class={['annotator-tool-btn', { 'is-active': marksHidden() }]}
-            aria-pressed={marksHidden() ? 'true' : 'false'}
-            title={t('desktop.execution.toggleHideMarksHint')}
-            aria-label={t('desktop.execution.toggleHideMarks')}
-            data-annotator-toggle-hide="true"
-            onClick={() => setMarksHiddenToggle((v) => !v)}
-          >
-            <Icon name={marksHidden() ? 'eyeOff' : 'eye'} size="sm" />
-          </button>
-          <button type="button" class="annotator-tool-btn" disabled={!undoStack().length} onClick={undo}>
-            {t('desktop.flows.undo')}
-          </button>
-          <button type="button" class="annotator-tool-btn" disabled={!redoStack().length} onClick={redo}>
-            {t('desktop.flows.redo')}
-          </button>
-          <button type="button" class="annotator-tool-btn" disabled={!items().length} onClick={clearAll}>
-            {t('common.action.clear')}
-          </button>
-        </div>
-
-        <span class="annotator-sep" aria-hidden="true" />
-
-        <div class="annotator-crop-actions">
-          <button
-            type="button"
-            class={['annotator-tool-btn', { 'is-active': cropEnabled() }]}
-            aria-pressed={cropEnabled() ? 'true' : 'false'}
-            data-annotator-crop-toggle="true"
-            onClick={toggleCropOnly}
-          >
-            {t('desktop.execution.sendAnnotatedRegionOnly')}
-          </button>
-          <Show when={cropEnabled() && items().length > 0}>
-            <button type="button" class="annotator-tool-btn" onClick={refitCropToMarks}>
-              {t('desktop.execution.fitMarks')}
+            <button
+              type="button"
+              class="annotator-tool-btn"
+              disabled={exportBusy() !== undefined}
+              title={t('desktop.execution.saveAnnotatedImage')}
+              onClick={() => void handleSaveImage()}
+            >
+              <Icon name="download" size="sm" />
             </button>
-          </Show>
-          <button
-            type="button"
-            class="annotator-tool-btn"
-            disabled={exportBusy() !== undefined}
-            title={t('common.action.copy')}
-            onClick={() => void handleCopyImage()}
-          >
-            <Icon name={copiedFeedback() ? 'check' : 'copy'} size="sm" />
-          </button>
-          <button
-            type="button"
-            class="annotator-tool-btn"
-            disabled={exportBusy() !== undefined}
-            title={t('desktop.execution.saveAnnotatedImage')}
-            onClick={() => void handleSaveImage()}
-          >
-            <Icon name="download" size="sm" />
-          </button>
-        </div>
+          </div>
 
-        <div class="annotator-commit-group">
-          <Action onClick={props.onCancel}>{t('common.action.cancel')}</Action>
-          <Action
-            primary
-            disabled={props.committing}
-            onClick={() => props.onCommit(items(), cropEnabled() ? cropRegion() : undefined)}
-          >
-            {props.commitLabel}
-          </Action>
+          <div class="annotator-commit-group">
+            <Action onClick={props.onCancel}>{t('common.action.cancel')}</Action>
+            <Action
+              primary
+              disabled={props.committing}
+              onClick={() => props.onCommit(items(), cropEnabled() ? cropRegion() : undefined)}
+            >
+              {props.commitLabel}
+            </Action>
+          </div>
         </div>
       </div>
     </div>

@@ -497,10 +497,19 @@ export function MobileProjectFileBrowser(props: {
             <View style={{ gap: 5, paddingHorizontal: 2, paddingVertical: 2 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <Text style={[styles.metaText, { color: c.muted, fontVariant: ['tabular-nums'] }]}>
-                  {t('mobile.projects.wordCountSummary', {
-                    files: wordSummary.fileCount.toLocaleString(),
-                    words: wordSummary.totalWords.toLocaleString(),
-                  })}
+                  {t(
+                    wordSummary.fileCount === 1
+                      ? wordSummary.totalWords === 1
+                        ? 'mobile.projects.wordCountSummaryOneFileOneWord'
+                        : 'mobile.projects.wordCountSummaryOneFile'
+                      : wordSummary.totalWords === 1
+                        ? 'mobile.projects.wordCountSummaryOneWord'
+                        : 'mobile.projects.wordCountSummary',
+                    {
+                      files: wordSummary.fileCount.toLocaleString(),
+                      words: wordSummary.totalWords.toLocaleString(),
+                    },
+                  )}
                 </Text>
                 {wordTargetPercent !== undefined && wordSummary.targetWords ? (
                   <Text style={[styles.metaText, { color: c.textSecondary, fontVariant: ['tabular-nums'] }]}>
@@ -627,7 +636,12 @@ export function MobileProjectFileBrowser(props: {
                       <View style={styles.rowBadgeLine}>
                         {typeof entry.wordCount === 'number' && entry.wordCount > 0 ? (
                           <Text style={[styles.metaText, { color: c.muted, fontVariant: ['tabular-nums'] }]}>
-                            {t('mobile.projects.wordCountCompact', { words: entry.wordCount.toLocaleString() })}
+                            {t(
+                              entry.wordCount === 1
+                                ? 'mobile.projects.wordCountCompactOne'
+                                : 'mobile.projects.wordCountCompact',
+                              { words: entry.wordCount.toLocaleString() },
+                            )}
                           </Text>
                         ) : null}
                         {rowBadges.map((label) => (

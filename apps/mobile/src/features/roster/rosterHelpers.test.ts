@@ -396,3 +396,54 @@ test('buildFlowsRosterFlatRows handles active, focused group, and archived filte
   }
   assert.equal(archivedRow.runnable, false);
 });
+
+test('buildFlowsRosterFlatRows uses singular English grammar for 1 step and 1 schedule', () => {
+  const oneStepFlow: MobileFlowSummary = {
+    id: 'f-one',
+    version: 1,
+    name: 'Single Step Flow',
+    goal: 'Quick check',
+    steps: [{ id: 's1', kind: 'instruction', title: 'Check', instruction: 'Check' }],
+    edges: [],
+  };
+  const twoStepFlow: MobileFlowSummary = {
+    id: 'f-two',
+    version: 1,
+    name: 'Two Step Flow',
+    goal: 'Double check',
+    steps: [
+      { id: 's1', kind: 'instruction', title: 'One', instruction: 'One' },
+      { id: 's2', kind: 'instruction', title: 'Two', instruction: 'Two' },
+    ],
+    edges: [],
+  };
+  const partition = partitionMobileFlows({
+    flows: [oneStepFlow, twoStepFlow],
+    flowGroups: [],
+    sidebarPrefs: undefined,
+    attentionMap: new Map(),
+    ownerAccess: true,
+  });
+  const rows = buildFlowsRosterFlatRows({
+    flowFilter: 'active',
+    activeFlows: [oneStepFlow, twoStepFlow],
+    archivedFlows: [],
+    partition,
+    pinnedDockItems: [],
+    effectiveGroupFilter: null,
+    attentionMap: new Map(),
+    activeRunsByKey: new Map(),
+    activeRunByFlow: {},
+    scheduleCountByFlow: new Map([['f-two', 1]]),
+    pinnedFlowIds: new Set(),
+    collapsedGroups: {},
+    effectiveAcl: OWNER_ACL,
+    hostOnline: true,
+    language: 'en',
+  });
+  const byId = new Map(
+    rows.filter((r): r is Extract<typeof r, { kind: 'flow' }> => r.kind === 'flow').map((r) => [r.flow.id, r.subtitle]),
+  );
+  assert.equal(byId.get('f-one'), '1 step');
+  assert.equal(byId.get('f-two'), '1 schedule');
+});

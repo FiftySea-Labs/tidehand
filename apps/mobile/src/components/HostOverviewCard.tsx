@@ -130,9 +130,15 @@ export function HostOverviewCard({
           <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>
             {isHealthy
               ? tMobile(language, 'mobile.settings.hostOverviewHealthy')
-              : tMobile(language, 'mobile.settings.hostOverviewAttentionCount', {
-                  count: snapshot.attention.length,
-                })}
+              : tMobile(
+                  language,
+                  snapshot.attention.length === 1
+                    ? 'mobile.settings.hostOverviewAttentionCountOne'
+                    : 'mobile.settings.hostOverviewAttentionCount',
+                  {
+                    count: snapshot.attention.length,
+                  },
+                )}
           </Text>
         </View>
         <Pressable

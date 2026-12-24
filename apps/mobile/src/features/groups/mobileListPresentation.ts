@@ -232,12 +232,20 @@ export function resolveMobileFlowSubtitle(input: {
   }
   const schedCount = input.scheduleCount ?? 0;
   if (schedCount > 0) {
-    parts.push(tMobile(input.language, 'mobile.flows.schedulesCount', { count: schedCount }));
+    parts.push(
+      tMobile(input.language, schedCount === 1 ? 'mobile.flows.schedulesCountOne' : 'mobile.flows.schedulesCount', {
+        count: schedCount,
+      }),
+    );
   }
   if (parts.length === 0) {
     const stepCount = input.flow.steps?.length ?? input.flow.cachedStepCount ?? 0;
     if (stepCount > 0) {
-      parts.push(tMobile(input.language, 'mobile.flows.stepsShort', { count: stepCount }));
+      parts.push(
+        tMobile(input.language, stepCount === 1 ? 'mobile.flows.stepsShortOne' : 'mobile.flows.stepsShort', {
+          count: stepCount,
+        }),
+      );
     }
   }
   return parts.join(' · ');

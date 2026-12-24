@@ -356,7 +356,13 @@ export function SettingsHomeList({
                 boxSize={18}
               />
               <Text style={[styles.attentionText, { color: theme.colors.text }]} numberOfLines={1}>
-                {tMobile(language, 'mobile.settings.hostOverviewAttentionCount', { count: attentionCount })}
+                {tMobile(
+                  language,
+                  attentionCount === 1
+                    ? 'mobile.settings.hostOverviewAttentionCountOne'
+                    : 'mobile.settings.hostOverviewAttentionCount',
+                  { count: attentionCount },
+                )}
               </Text>
               <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
             </Pressable>

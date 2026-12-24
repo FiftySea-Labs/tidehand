@@ -213,8 +213,8 @@ Add `'projects-v9'` to:
   - **Formula bar**: monospace cell address badge (`A1`, `B4`), raw formula/value `<input>` (displaying `=SUM(B2:B3)` for formulas), and inline Save (neutral CTA) / Cancel buttons while editing.
   - **Grid table** (`project-csv-wrap` / `project-csv-table` extended with sticky column letters `A, B, C...` and row numbers `1, 2, 3...`):
     - Click selects a cell and loads its raw formula via `projects.spreadsheet.readCell`.
-    - Double-click, `Enter`, or `F2` enters edit mode (typing directly on a selected editable cell also starts editing).
-    - `Enter` commits, `Escape` cancels (ignored while a save is in-flight so edits cannot be orphaned), arrow keys / `Tab` navigate cells when not editing.
+    - Double-click, `Enter`, or `F2` enters edit mode (typing a printable non-modifier character directly on a selected editable cell also starts editing with that initial character).
+    - `Enter` commits, `Escape` cancels (ignored while a save is in-flight so edits cannot be orphaned), inline edit commit/cancel returns keyboard focus to the grid wrapper so immediate arrow-key / `Tab` navigation keeps working seamlessly, and arrow keys / `Tab` navigate cells when not editing.
     - Edited cells and recalculated dependent cells briefly pulse with a calm accent tint (`~1.2s`) using existing semantic CSS tokens (`prefers-reduced-motion` safe).
     - On `FILE_CONFLICT`, shows an inline conflict notice with a one-click **Reload** action.
   - **Toolbar tier badge**: Syncs to `Editable` when the live spreadsheet editor reports `editable: true` and user has write access (keeping `Read-only preview` for `.xls`, corrupt/oversized workbooks, `immutableDirs`, or `view_only` ACL).
@@ -224,10 +224,11 @@ Add `'projects-v9'` to:
 
 - When viewing an `.xlsx` file online on a host advertising `projects-v9`, loads the workbook via `projects.spreadsheet.readSheet` (falling back seamlessly to `projects.files.preview` on older hosts without `projects-v9`).
 - Renders sheet tabs, sticky column letters / row numbers, `tabular-nums` cells, and a subtle read-only status strip when locked/non-editable.
-- When `canEdit && sheet.editable`, tapping any cell fetches `projects.spreadsheet.readCell` and opens a clean calm bottom sheet (`Modal`) displaying:
+- When `canEdit && sheet.editable`, tapping any cell fetches `projects.spreadsheet.readCell` and opens a clean calm bottom sheet (`Modal`, constrained to `maxWidth: 520, width: '100%', alignSelf: 'center'` so iPad landscape never stretches the dialog edge-to-edge) displaying:
   - Header with cell reference (`Sheet1!B4`) and formula indicator
   - Raw value/formula `TextInput`
   - Current calculated display preview (for formulas)
+  - Inline error notice with a one-tap **Retry** action if loading the raw cell value fails (`rawLoadFailed`), rather than leaving Save silently disabled
   - Cancel + Save (`ctaNeutral` neutral inverse CTA) buttons with loading state and stale-`sha256` conflict reload handling
 - On successful save, updates the edited cell and all recalculated dependent cells on the active sheet immediately in place and syncs `sha256`.
 

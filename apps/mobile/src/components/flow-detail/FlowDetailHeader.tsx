@@ -57,7 +57,11 @@ export function FlowDetailHeader(props: {
         <Text style={{ color: flow?.paused ? theme.colors.warningFg : theme.colors.muted, fontSize: 11.5 }}>
           {flow?.paused
             ? `${tMobile(language, 'common.state.paused')} · v${flow.version}`
-            : `v${flow?.version ?? 1} · ${tMobile(language, 'mobile.flows.stepsShort', { count: props.stepCount })}`}
+            : `v${flow?.version ?? 1} · ${tMobile(
+                language,
+                props.stepCount === 1 ? 'mobile.flows.stepsShortOne' : 'mobile.flows.stepsShort',
+                { count: props.stepCount },
+              )}`}
         </Text>
       </View>
 
