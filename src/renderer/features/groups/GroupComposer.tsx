@@ -24,22 +24,16 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack }
 import type { JSX } from '@solidjs/web';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
-import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { Icon } from '../../ui/icons';
 import { useToastBottomAnchor } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
-import {
-  getCachedMentionCatalog,
-  type MentionCatalogResponse,
-  setCachedMentionCatalog,
-  useMentionCatalogEpoch,
-} from '../bots/mention-catalog-cache';
 import { loadMentionRecency, recordMentionUsage } from '../bots/mention-recency';
 import { SpeechTtsBar } from '../bots/SpeechTtsBar';
 import { UnifiedMentionPalette } from '../bots/UnifiedMentionPalette';
 import { ComposerShortcutTriggers, createComposerTriggerController } from '../bots/composer/ComposerShortcutTriggers';
+import { createMentionCatalogState } from '../bots/composer/useMentionCatalog';
 import { isSpeechTtsActive, registerInlineSpeechHost, useSpeechTtsState } from '../bots/useSpeechTts';
 import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './live-types';
 
@@ -83,15 +77,14 @@ export function GroupComposer(props: {
   const [paletteIndex, setPaletteIndex] = createSignal(0);
   const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string>();
   const [syntheticSlashOpen, setSyntheticSlashOpen] = createSignal(false);
-  const [catalogData, setCatalogData] = createSignal<MentionCatalogResponse>();
-  const [catalogTruncated, setCatalogTruncated] = createSignal(false);
-  const [catalogLoading, setCatalogLoading] = createSignal(false);
   const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
   let groupComposerAnchorRef: HTMLDivElement | undefined;
   let editorHandle: RichComposerHandle | undefined;
 
   const botsById = createMemo(() => new Map(props.members.map((b) => [b.id, b])));
   const leadBot = createMemo(() => botsById().get(props.groupChat.leadBotId) ?? props.members[0]);
+  const catalog = createMentionCatalogState();
+  const { catalogData, catalogLoading } = catalog;
 
   const rawTrigger = createMemo(() => {
     const candidateNames = (catalogData()?.items ?? [])
@@ -116,6 +109,16 @@ export function GroupComposer(props: {
   const trigger = createMemo<ComposerTrigger | undefined>(() => {
     if (syntheticSlashOpen()) return { mode: 'slash', query: '', start: 0, end: 0 };
     return typedTrigger();
+  });
+
+  // Fetch full 7-entity catalog (group members + lead BOT workspace files/dirs + skills + flows + sessions).
+  catalog.bindFetch({
+    trigger,
+    target: () => ({
+      kind: 'group',
+      id: props.groupChat.id,
+      projectId: props.projectId,
+    }),
   });
 
   createEffect(
@@ -193,60 +196,6 @@ export function GroupComposer(props: {
     }
     return items;
   });
-
-  // Fetch full 7-entity catalog (group members + lead BOT workspace files/dirs + skills + flows + sessions).
-  // Use a primitive key so typing characters while the initial fetch is in flight does not cancel and
-  // restart the unfiltered request unless the unfiltered catalog is known to have truncated files.
-  createEffect(
-    () => {
-      const active = trigger();
-      if (active?.mode !== 'mention') return '';
-      const truncatedQuery = catalogTruncated() ? active.query.trim() : '';
-      return `${props.groupChat.id}\u0000${props.projectId ?? ''}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
-    },
-    (fetchKey) => {
-      if (!fetchKey) return;
-      const [groupChatId, projectId, , query] = fetchKey.split('\u0000');
-      if (!groupChatId) return;
-      const cacheKey = projectId ? `group:${groupChatId}:project:${projectId}` : `group:${groupChatId}`;
-      const cached = getCachedMentionCatalog(cacheKey);
-      if (cached) {
-        setCatalogTruncated(Boolean(cached.truncatedFiles));
-        setCatalogData(cached);
-        if (!cached.truncatedFiles || !query) return;
-      } else {
-        setCatalogTruncated(false);
-        setCatalogData(undefined);
-      }
-      let cancelled = false;
-      const delay = query ? 180 : 0;
-      const timer = setTimeout(() => {
-        setCatalogLoading(true);
-        void invoke<MentionCatalogResponse>('composer.mentionCatalog', {
-          groupChatId,
-          ...(projectId ? { projectId } : {}),
-          ...(query ? { query } : {}),
-          fileLimit: 600,
-        })
-          .then((res) => {
-            if (cancelled) return;
-            if (!query) {
-              setCachedMentionCatalog(cacheKey, res);
-              setCatalogTruncated(Boolean(res.truncatedFiles));
-            }
-            setCatalogData(res);
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (!cancelled) setCatalogLoading(false);
-          });
-      }, delay);
-      return () => {
-        cancelled = true;
-        clearTimeout(timer);
-      };
-    },
-  );
 
   const slashItems = createMemo<SlashCommandSpec[]>(() => {
     const active = trigger();

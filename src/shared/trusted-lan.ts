@@ -1,4 +1,4 @@
-import type { Item } from './host';
+import type { Item } from './host-primitives';
 
 export type TrustedLanScheme = 'http' | 'https';
 

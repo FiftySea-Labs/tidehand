@@ -1,5 +1,6 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import type { AttachmentMeta, Run } from './host';
+import type { AttachmentMeta } from './host-primitives';
+import type { Run } from './host-run';
 
 export const LIBRARY_CATEGORIES = [
   'document',

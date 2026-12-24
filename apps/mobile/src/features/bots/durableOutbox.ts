@@ -7,7 +7,7 @@ import {
   type MobileLocationSnapshot,
 } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import type { MobileChatAttachment, MobileChatMessage } from './botChatStore';
+import type { MobileChatAttachment, MobileChatMessage } from './botChatTypes';
 
 export const DURABLE_OUTBOX_KEY_PREFIX = 'tidehand:durable-outbox:v1:';
 export const ACCEPTED_OUTBOX_ENTRY_TTL_MS = 10 * 60_000;

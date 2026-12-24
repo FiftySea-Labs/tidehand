@@ -1,224 +1,60 @@
-import QRCode from 'qrcode';
 import {
-  decodeStandardBase64,
-  formatRelayPinShortCode,
   isOfficialRelayUrl,
-  isPairingSafeDirectUrl,
   isRelayEnvironment,
   isValidRelaySpkiPin,
   OFFICIAL_PUSH_PROXY_URLS,
   OFFICIAL_RELAY_URLS,
-  openWebhookEnvelope,
-  RELAY_CLOSE_DEVICE_REMOVED,
-  RemoteProtocolError,
-  validateRelayBaseUrl,
   type RelayEnvironment,
-  type SealedWebhookEnvelope,
-  type WebhookEndpointSyncEntry,
-  type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
-import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
-import { startRelayServer, type RelayServerHandle } from '@tidehand/remote-relay';
-import { HostError, type Data, type Handler, type Store, type WebhookPublicRelayStatus } from '../../shared/host';
+import type { RelayServerHandle } from '@tidehand/remote-relay';
 import { createLogger } from '../diagnostics/logger';
-import {
-  createRemoteAclStore,
-  detectHighRiskCapabilityElevations,
-  listLocalAclTargets,
-  OWNER_PRINCIPAL_ID,
-  type PrincipalAclPolicy,
-  type RemoteAclStore,
-  type SavePrincipalInput,
-} from './acl';
+import { createRemoteAclStore, type RemoteAclStore } from './acl';
 import { createRemoteAuditStore, type RemoteAuditStore } from './audit';
-import {
-  createRemoteDeviceStore,
-  type PushDeliveryMode,
-  type PushNotificationLevel,
-  type RelayMode,
-  type RelayProxyMode,
-  type RemoteDevicePublicView,
-  type RemoteDeviceStore,
-  type RemoteSettingsRecord,
-} from './devices';
-import type { RemoteGateway } from './gateway';
-import type { HostIdentity, SecretVault } from './identity';
-import { listLocalLanIpv4, startHostLanServer, type HostLanServer } from './lan-server';
+import { createRemoteDeviceStore, type RemoteDeviceStore, type RemoteSettingsRecord } from './devices';
+import { startHostLanServer, type HostLanServer } from './lan-server';
 import { createOverlayDirectDiscovery, type OverlayDirectDiscovery } from './overlay-network';
-import { createHostPairingCoordinator, type HostPendingPairing } from './pairing';
-import { createRemotePairingBackend, resolveShortCodeScopeMeta } from './pairing-backend';
-import {
-  createRelayProxyDiagnostics,
-  type RelayDiagnosticsSummary,
-  type RelayProxyDiagnostics,
-} from './proxy-diagnostics';
+import { createHostPairingCoordinator } from './pairing';
+import { createRemotePairingBackend } from './pairing-backend';
 import { resetCachedMacSystemProxy } from './proxy-agent';
-import type { RemotePushService } from './push';
+import { createRelayProxyDiagnostics, type RelayProxyDiagnostics } from './proxy-diagnostics';
 import { createHostRelayClient, type HostRelayClient } from './relay-client';
-import { createRelayHostTokenResolver, relayRegisterSecretVaultKey } from './relay-host-token';
-import { createRelayMigrationCoordinator, type RelayMigrationBridgeStatus } from './relay-migration';
+import { createRelayHostTokenResolver } from './relay-host-token';
+import { createRelayMigrationCoordinator } from './relay-migration';
 import {
   buildRelayEndpointDescriptor,
-  parseSetDirectAccessPatch,
   resolveBlindPushEndpointUrl as resolveBlindPushUrlHelper,
   resolveEffectiveRelayEnv as resolveRelayEnvHelper,
   resolveEffectiveRelayHttpUrl,
-  resolvePublicWebhookRelayStatus,
 } from './relay-mode-config';
-import { probeRelayServer } from './relay-probe';
+import { createRemoteServiceHandlers } from './service/handlers';
+import {
+  buildRemoteDesktopState,
+  createPowerBlockerController,
+  resolveRemotePushDeliveryTarget,
+} from './service/state';
+import {
+  DEFAULT_RELAY_HTTP_URL,
+  normalizeRelayUrl,
+  redactRelayOrigin,
+  toWsUrl,
+  type PowerBlocker,
+  type PushDeliveryTarget,
+  type RemoteActiveConnection,
+  type RemoteDesktopState,
+  type RemoteServiceOptions,
+} from './service/types';
+import { createRemoteWebhookRelay } from './service/webhook-relay';
 
-export const DEFAULT_RELAY_HTTP_URL = 'https://relay.tidehand.app';
+export {
+  DEFAULT_RELAY_HTTP_URL,
+  type PowerBlocker,
+  type PushDeliveryTarget,
+  type RemoteActiveConnection,
+  type RemoteDesktopState,
+  type RemoteServiceOptions,
+};
+
 const remoteServiceLog = createLogger('remote:service');
-
-function redactRelayOrigin(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return `${parsed.protocol}//${parsed.host}`;
-  } catch {
-    return '<invalid-relay-url>';
-  }
-}
-
-export interface PowerBlocker {
-  start(type: 'prevent-app-suspension'): number;
-  stop(id: number): void;
-  isStarted(id: number): boolean;
-}
-
-export interface RemoteActiveConnection {
-  deviceId: string;
-  route: 'lan' | 'overlay' | 'relay';
-}
-
-export type PushDeliveryTarget =
-  | { mode: 'disabled' }
-  | { mode: 'relay'; httpUrl: string; hostToken?: string }
-  | { mode: 'blind_proxy'; endpointUrl: string };
-
-export interface RemoteDesktopState {
-  settings: RemoteSettingsRecord;
-  identity: {
-    hostId: string;
-    fingerprint: string;
-    hostName: string;
-  };
-  lan: {
-    listening: boolean;
-    dualStackIpv6?: boolean;
-    port?: number;
-    addresses: string[];
-    lanHint?: string;
-  };
-  overlay: {
-    enabled: boolean;
-    tailscaleDetected: boolean;
-    tailscaleDnsName?: string;
-    easyTierDetected: boolean;
-    publicIpv6Enabled: boolean;
-    publicIpv6Endpoints: string[];
-    endpoints: string[];
-    customEndpoints: string[];
-  };
-  relay: {
-    mode: RelayMode;
-    proxyMode: RelayProxyMode;
-    env: RelayEnvironment;
-    testEntryEnabled: boolean;
-    url: string;
-    spkiPin?: string;
-    pinShortCode?: string;
-    hasRegisterSecret?: boolean;
-    status: 'stopped' | 'connecting' | 'online' | 'error';
-    errorCode?: string;
-    diagnostics: RelayDiagnosticsSummary;
-    migrationBridge?: RelayMigrationBridgeStatus;
-    localRelay?: {
-      running: boolean;
-      port?: number;
-      httpUrl?: string;
-      wsUrl?: string;
-    };
-  };
-  keepAwakeActive: boolean;
-  activeConnections: RemoteActiveConnection[];
-  pendingPairings: HostPendingPairing[];
-  devices: RemoteDevicePublicView[];
-  principals: PrincipalAclPolicy[];
-}
-
-export interface RemoteServiceOptions {
-  store: Store;
-  secrets?: SecretVault;
-  getIdentity: () => Promise<HostIdentity>;
-  gateway: RemoteGateway;
-  aclStore?: RemoteAclStore;
-  pushService?: RemotePushService;
-  audit?: RemoteAuditStore;
-  powerBlocker?: PowerBlocker;
-  hasActiveRuns?: () => boolean;
-  dispatchWebhook?: (input: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
-  listPublicWebhookEndpoints?: () => WebhookEndpointSyncEntry[];
-  onWebhookQuotaNotice?: (quota: { dailyUsed: number; dailyLimit: number; resetAt: number }) => void;
-  onChange?: () => void;
-  lanHost?: string;
-  lanPort?: number;
-  advertiseMdns?: boolean;
-  /** Trust `X-Forwarded-For` / `X-Forwarded-Proto` from trusted reverse proxies (loopback by default). */
-  trustProxy?: boolean;
-  /** Optional list of trusted reverse-proxy IPs/CIDRs (only applied when `trustProxy` is true). */
-  trustedProxyCidrs?: readonly string[];
-  localRelayDataDir?: string;
-  /** Exposes the Production <-> Staging environment switcher in test/dev builds only. */
-  testEntryEnabled?: boolean;
-  /** Optional official relay URL overrides used by automated tests. */
-  officialRelayUrls?: Readonly<Record<RelayEnvironment, string>>;
-  /** Optional official blind push proxy base URL overrides used by automated tests. */
-  officialPushProxyUrls?: Readonly<Record<RelayEnvironment, string>>;
-  /** Optional override for the default relay base URL (e.g. from TIDEHAND_DEFAULT_RELAY_URL or TIDEHAND_RELAY_URL). */
-  defaultRelayUrl?: string;
-  /** Optional pre-provisioned relay configuration (skips /v1/hosts/register). */
-  relayConfig?: {
-    httpUrl: string;
-    wsUrl: string;
-    hostToken: string;
-  };
-  /** Optional injected overlay network discovery (Tailscale / WireGuard / ZeroTier) for deterministic testing. */
-  overlayDiscovery?: OverlayDirectDiscovery;
-  /** Optional injected relay proxy disconnect diagnostics tracker for deterministic testing. */
-  relayDiagnostics?: RelayProxyDiagnostics;
-  /** Optional custom system proxy resolver (e.g. Electron `session.defaultSession.resolveProxy`). */
-  resolveSystemProxy?: (url: string) => Promise<string | undefined>;
-  /** Optional seamless relay migration timing overrides for deterministic testing. */
-  relayMigrationAckBarrierMs?: number;
-  relayMigrationBridgeTtlMs?: number;
-  relayPreWarmTimeoutMs?: number;
-  now?: () => number;
-}
-
-function normalizeRelayUrl(raw: string): string {
-  try {
-    return validateRelayBaseUrl(raw);
-  } catch (err) {
-    if (err instanceof RemoteProtocolError) {
-      throw new HostError('INVALID_RELAY_URL');
-    }
-    throw new HostError('INVALID_RELAY_URL');
-  }
-}
-
-function toWsUrl(httpUrl: string): string {
-  const parsed = new URL(httpUrl);
-  parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-  parsed.pathname = '/v1/ws';
-  parsed.search = '';
-  return parsed.toString();
-}
-
-function readOptionalVersion(input: Data): number | undefined {
-  return typeof input.expectedVersion === 'number' && Number.isInteger(input.expectedVersion)
-    ? input.expectedVersion
-    : undefined;
-}
 
 /**
  * Desktop Remote Access control plane (M06).
@@ -244,24 +80,14 @@ export function createRemoteService(options: RemoteServiceOptions) {
   let relayClient: HostRelayClient | undefined;
   let localRelay: RelayServerHandle | undefined;
   let relayErrorCode: string | undefined;
-  let relaySupportsWebhooks = false;
   let activeRelayOrigin: string | undefined;
-  let webhookSyncPromise: Promise<void> | undefined;
-  let webhookSyncDirty = false;
-  let webhookDrainInFlight = false;
-  let webhookQuotaState: {
-    dailyUsed?: number;
-    dailyLimit?: number;
-    dailyResetAt?: number;
-    droppedSinceLastDrain?: number;
-  } = {};
-  let powerBlockerId: number | undefined;
   let registerRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let registerAttempt = 0;
   let startListenersInFlight: Promise<void> | undefined;
   let lastNetworkResumeAt = 0;
   let paused = false;
   let closed = false;
+
   const hostTokenResolver = createRelayHostTokenResolver({
     relayConfig: options.relayConfig,
     getLocalRelay: () => localRelay,
@@ -297,14 +123,31 @@ export function createRemoteService(options: RemoteServiceOptions) {
       if (!closed && !paused && devices.getSettings().enabled && !relayClient) {
         void startListeners()
           .then(() => notifyChange())
-          .catch(() => {});
+          .catch(() => {
+            // Retry loop re-schedules on subsequent failures.
+          });
       }
     }, jitter);
     registerRetryTimer.unref?.();
   }
 
+  function activeConnections(): RemoteActiveConnection[] {
+    const byId = new Map<string, 'lan' | 'overlay' | 'relay'>();
+    for (const id of relayClient?.activeDeviceIds() ?? []) byId.set(id, 'relay');
+    for (const peer of lanServer?.activePeerRoutes() ?? []) byId.set(peer.deviceId, peer.route);
+    return [...byId.entries()].map(([deviceId, route]) => ({ deviceId, route }));
+  }
+
+  const powerBlockerCtrl = createPowerBlockerController({
+    powerBlocker: options.powerBlocker,
+    devices,
+    isActive: () => !closed && !paused,
+    getActiveConnectionsCount: () => activeConnections().length,
+    hasActiveRuns: options.hasActiveRuns,
+  });
+
   function notifyChange(): void {
-    reconcilePowerBlocker();
+    powerBlockerCtrl.reconcile();
     options.onChange?.();
   }
 
@@ -322,71 +165,24 @@ export function createRemoteService(options: RemoteServiceOptions) {
     }),
   });
 
-  function activeConnections(): RemoteActiveConnection[] {
-    const byId = new Map<string, 'lan' | 'overlay' | 'relay'>();
-    for (const id of relayClient?.activeDeviceIds() ?? []) byId.set(id, 'relay');
-    for (const peer of lanServer?.activePeerRoutes() ?? []) byId.set(peer.deviceId, peer.route);
-    return [...byId.entries()].map(([deviceId, route]) => ({ deviceId, route }));
-  }
-
-  function isKeepAwakeActive(): boolean {
-    if (powerBlockerId === undefined || !options.powerBlocker) return false;
-    return options.powerBlocker.isStarted(powerBlockerId);
-  }
-
-  function releasePowerBlocker(): void {
-    if (powerBlockerId === undefined || !options.powerBlocker) return;
-    if (options.powerBlocker.isStarted(powerBlockerId)) {
-      options.powerBlocker.stop(powerBlockerId);
-    }
-    powerBlockerId = undefined;
-  }
-
-  function reconcilePowerBlocker(): void {
-    if (!options.powerBlocker) return;
-    const settings = devices.getSettings();
-    const shouldHold =
-      !closed &&
-      !paused &&
-      settings.enabled &&
-      settings.keepAwakeWhileConnected &&
-      (activeConnections().length > 0 || (options.hasActiveRuns?.() ?? false));
-
-    if (shouldHold) {
-      if (powerBlockerId === undefined || !options.powerBlocker.isStarted(powerBlockerId)) {
-        powerBlockerId = options.powerBlocker.start('prevent-app-suspension');
-      }
-    } else {
-      releasePowerBlocker();
-    }
-  }
-
   const testEntryEnabled = options.testEntryEnabled === true;
   const officialRelayUrls = options.officialRelayUrls ?? OFFICIAL_RELAY_URLS;
   const officialPushProxyUrls = options.officialPushProxyUrls ?? OFFICIAL_PUSH_PROXY_URLS;
 
-  function resolveEffectiveRelayEnv(settings: RemoteSettingsRecord): RelayEnvironment {
-    return resolveRelayEnvHelper(settings, testEntryEnabled);
-  }
-
-  function resolveOfficialRelayHttpUrl(env: RelayEnvironment): string {
-    return officialRelayUrls[env] ?? DEFAULT_RELAY_HTTP_URL;
-  }
-
-  function resolveBlindPushEndpointUrl(settings: RemoteSettingsRecord): string {
-    return resolveBlindPushUrlHelper(settings, { testEntryEnabled, officialPushProxyUrls });
-  }
-
-  function resolveRelayHttpUrl(settings: RemoteSettingsRecord): string {
-    return resolveEffectiveRelayHttpUrl(settings, {
+  const resolveEffectiveRelayEnv = (settings: RemoteSettingsRecord): RelayEnvironment =>
+    resolveRelayEnvHelper(settings, testEntryEnabled);
+  const resolveOfficialRelayHttpUrl = (env: RelayEnvironment): string =>
+    officialRelayUrls[env] ?? DEFAULT_RELAY_HTTP_URL;
+  const resolveBlindPushEndpointUrl = (settings: RemoteSettingsRecord): string =>
+    resolveBlindPushUrlHelper(settings, { testEntryEnabled, officialPushProxyUrls });
+  const resolveRelayHttpUrl = (settings: RemoteSettingsRecord): string =>
+    resolveEffectiveRelayHttpUrl(settings, {
       localRelayHttpUrl: localRelay?.httpUrl,
       relayConfigHttpUrl: options.relayConfig?.httpUrl,
       defaultRelayUrl: options.defaultRelayUrl,
       testEntryEnabled,
       officialRelayUrls,
     });
-  }
-
   const resolveRelayHostToken = hostTokenResolver.resolve;
 
   const relayMigration = createRelayMigrationCoordinator({
@@ -403,208 +199,20 @@ export function createRemoteService(options: RemoteServiceOptions) {
     onRelayMigrationAck: (deviceId, ack) => relayMigration.handleDeviceAck(deviceId, ack),
   });
 
-  function getPublicWebhookRelayStatus(): WebhookPublicRelayStatus {
-    return resolvePublicWebhookRelayStatus({
-      settings: devices.getSettings(),
-      localBaseUrl: lanServer?.httpUrl,
-      activeRelayOrigin,
-      relayConnected: relayClient?.status === 'online',
-      relaySupportsWebhooks,
-      resolveRelayHttpUrl,
-      webhookQuotaState,
-    });
-  }
-
-  async function openAndDispatchSealedWebhook(
-    delivery: {
-      deliveryId: string;
-      endpointId: string;
-      relayReceivedAt: number;
-      sealed: SealedWebhookEnvelope;
-    },
-    deliverySource: 'relay_live' | 'relay_buffered',
-  ): Promise<WebhookSyncReply> {
-    if (!options.dispatchWebhook) {
-      return { deliveryId: delivery.deliveryId, status: 404, body: JSON.stringify({ error: { code: 'NOT_FOUND' } }) };
-    }
-    const identity = await options.getIdentity();
-    if (!identity.getWebhookSealPrivKey || !identity.webhookSealKeyId) {
-      return {
-        deliveryId: delivery.deliveryId,
-        status: 503,
-        contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify({ error: { code: 'HOST_SEAL_KEY_MISSING' } }),
-      };
-    }
-    const sealPriv = await identity.getWebhookSealPrivKey();
-    let opened;
-    try {
-      opened = openWebhookEnvelope(
-        nodeCryptoProvider,
-        sealPriv,
-        {
-          hostId: identity.hostId,
-          endpointId: delivery.endpointId,
-          deliveryId: delivery.deliveryId,
-          relayReceivedAt: delivery.relayReceivedAt,
-          keyId: identity.webhookSealKeyId,
-        },
-        delivery.sealed,
-      );
-    } catch {
-      return {
-        deliveryId: delivery.deliveryId,
-        status: 400,
-        contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify({ error: { code: 'E2EE_DECRYPT_FAILED' } }),
-      };
-    } finally {
-      sealPriv.fill(0);
-    }
-
-    const rawBody = Buffer.from(decodeStandardBase64(opened.rawBodyB64)).toString('utf8');
-    try {
-      const result = await options.dispatchWebhook({
-        id: delivery.endpointId,
-        rawBody,
-        headers: opened.headers,
-        waitId: opened.query.waitId,
-        deliverySource,
-        relayReceivedAt: delivery.relayReceivedAt,
-        relayDeliveryId: delivery.deliveryId,
-        enqueue: true,
-      });
-      if (result.challengeReply && typeof result.challengeReply === 'object') {
-        const challenge = result.challengeReply as { status?: number; contentType?: string; body?: string };
-        return {
-          deliveryId: delivery.deliveryId,
-          status: typeof challenge.status === 'number' ? challenge.status : 200,
-          contentType: challenge.contentType ?? 'application/json; charset=utf-8',
-          body: challenge.body ?? '{}',
-        };
-      }
-      if (result.ping === true) {
-        return {
-          deliveryId: delivery.deliveryId,
-          status: 200,
-          contentType: 'application/json; charset=utf-8',
-          body: JSON.stringify({ ok: true, pong: true }),
-        };
-      }
-      const status = result.deduplicated === true || result.filtered === true ? 200 : 202;
-      return {
-        deliveryId: delivery.deliveryId,
-        status,
-        contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify({ accepted: true, deliveryId: delivery.deliveryId }),
-      };
-    } catch (err) {
-      const code = err instanceof Error && 'code' in err ? String((err as { code: unknown }).code) : 'WEBHOOK_FAILED';
-      const status =
-        code === 'WEBHOOK_SIGNATURE_INVALID'
-          ? 401
-          : code === 'WEBHOOK_DISABLED'
-            ? 403
-            : code === 'WEBHOOK_NOT_FOUND'
-              ? 404
-              : code === 'PAYLOAD_TOO_LARGE'
-                ? 413
-                : 400;
-      return {
-        deliveryId: delivery.deliveryId,
-        status,
-        contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify({ error: { code } }),
-      };
-    }
-  }
-
-  function syncPublicWebhooksToRelay(): Promise<void> {
-    if (webhookSyncPromise) {
-      webhookSyncDirty = true;
-      return webhookSyncPromise;
-    }
-    const run = (async () => {
-      do {
-        webhookSyncDirty = false;
-        const client = relayClient;
-        if (!client || client.status !== 'online') break;
-        try {
-          const caps = await client.probeCapabilities();
-          relaySupportsWebhooks = caps.includes('webhook-ingress-v1');
-          if (!relaySupportsWebhooks) {
-            notifyChange();
-            break;
-          }
-          const identity = await options.getIdentity();
-          if (!identity.signWebhookSealKey) {
-            relaySupportsWebhooks = false;
-            notifyChange();
-            break;
-          }
-          const proof = await identity.signWebhookSealKey(now());
-          const registered = await client.registerWebhookSealKey(proof);
-          if (!registered) {
-            relaySupportsWebhooks = false;
-            notifyChange();
-            break;
-          }
-          const endpoints = options.listPublicWebhookEndpoints?.() ?? [];
-          const syncRes = await client.syncWebhookEndpoints(endpoints);
-          if (syncRes?.limits) {
-            webhookQuotaState = {
-              ...webhookQuotaState,
-              dailyLimit: syncRes.limits.dailyQuota,
-            };
-          }
-          notifyChange();
-        } catch (err) {
-          remoteServiceLog.warn('Failed to sync public webhook endpoints to relay', {
-            error: err instanceof Error ? err.message : String(err),
-          });
-          break;
-        }
-      } while (webhookSyncDirty);
-    })().finally(() => {
-      webhookSyncPromise = undefined;
-    });
-    webhookSyncPromise = run;
-    return run;
-  }
-
-  async function drainPendingWebhooksFromRelay(): Promise<void> {
-    const client = relayClient;
-    if (!client || client.status !== 'online' || !relaySupportsWebhooks || webhookDrainInFlight) return;
-    webhookDrainInFlight = true;
-    try {
-      for (let pageIdx = 0; pageIdx < 10; pageIdx++) {
-        if (relayClient !== client || client.status !== 'online') break;
-        const page = await client.fetchPendingWebhooks(20);
-        if (!page) break;
-        webhookQuotaState = {
-          dailyUsed: page.dailyUsed,
-          dailyLimit: page.dailyLimit,
-          dailyResetAt: page.dailyResetAt,
-          droppedSinceLastDrain: (webhookQuotaState.droppedSinceLastDrain ?? 0) + (page.droppedSinceLastDrain ?? 0),
-        };
-        if (page.items.length === 0) break;
-        const ackIds: string[] = [];
-        for (const item of page.items) {
-          await openAndDispatchSealedWebhook(item, 'relay_buffered').catch(() => undefined);
-          ackIds.push(item.deliveryId);
-        }
-        await client.ackWebhooks(ackIds);
-        if (page.remaining <= 0) break;
-      }
-      notifyChange();
-    } catch (err) {
-      remoteServiceLog.warn('Failed to drain pending public webhooks from relay', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      webhookDrainInFlight = false;
-    }
-  }
+  const webhookRelay = createRemoteWebhookRelay({
+    devices,
+    getIdentity: options.getIdentity,
+    dispatchWebhook: options.dispatchWebhook,
+    listPublicWebhookEndpoints: options.listPublicWebhookEndpoints,
+    onWebhookQuotaNotice: options.onWebhookQuotaNotice,
+    getLanServer: () => lanServer,
+    getRelayClient: () => relayClient,
+    getActiveRelayOrigin: () => activeRelayOrigin,
+    resolveRelayHttpUrl,
+    notifyChange,
+    log: remoteServiceLog,
+    now,
+  });
 
   function startListeners(): Promise<void> {
     if (startListenersInFlight) return startListenersInFlight;
@@ -716,7 +324,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       }
     }
 
-    reconcilePowerBlocker();
+    powerBlockerCtrl.reconcile();
   }
 
   function createBoundRelayClient(params: {
@@ -739,30 +347,23 @@ export function createRemoteService(options: RemoteServiceOptions) {
         if (relayClient !== client) return;
         relayErrorCode = next === 'error' ? 'RELAY_UNREACHABLE' : undefined;
         if (next === 'online') {
-          void syncPublicWebhooksToRelay()
-            .then(() => drainPendingWebhooksFromRelay())
+          void webhookRelay
+            .syncPublicWebhooksToRelay()
+            .then(() => webhookRelay.drainPendingWebhooksFromRelay())
             .catch(() => undefined);
         }
         notifyChange();
       },
       onConnectionChange: () => notifyChange(),
-      onWebhookDeliver: (delivery) => openAndDispatchSealedWebhook(delivery, 'relay_live'),
+      onWebhookDeliver: (delivery) => webhookRelay.openAndDispatchSealedWebhook(delivery, 'relay_live'),
       onWebhookPendingDetected: () => {
         if (relayClient !== client) return;
-        void syncPublicWebhooksToRelay()
-          .then(() => drainPendingWebhooksFromRelay())
+        void webhookRelay
+          .syncPublicWebhooksToRelay()
+          .then(() => webhookRelay.drainPendingWebhooksFromRelay())
           .catch(() => undefined);
       },
-      onWebhookQuotaExhausted: (quota) => {
-        webhookQuotaState = {
-          ...webhookQuotaState,
-          dailyUsed: quota.dailyUsed,
-          dailyLimit: quota.dailyLimit,
-          dailyResetAt: quota.resetAt,
-        };
-        options.onWebhookQuotaNotice?.(quota);
-        notifyChange();
-      },
+      onWebhookQuotaExhausted: (quota) => webhookRelay.handleQuotaExhausted(quota),
       onUnexpectedDisconnect: (info) => {
         if (relayClient !== client) return;
         relayDiagnostics.recordUnexpectedDisconnect(info);
@@ -798,544 +399,98 @@ export function createRemoteService(options: RemoteServiceOptions) {
       relayClient = undefined;
     }
     activeRelayOrigin = undefined;
-    relaySupportsWebhooks = false;
+    webhookRelay.resetRelaySupport();
     if (lanServer) {
       lanServer.disconnectAll(closeCode, closeReason);
       const server = lanServer;
       lanServer = undefined;
       await server.close();
     }
-    releasePowerBlocker();
+    powerBlockerCtrl.release();
   }
 
-  async function getState(): Promise<RemoteDesktopState> {
-    const settings = devices.getSettings();
-    const identity = await options.getIdentity();
-    const active = activeConnections();
-    const activeSet = new Set(active.map((entry) => entry.deviceId));
-    const sortedDevices = devices.listDevices().sort((a, b) => {
-      const aOnline = activeSet.has(a.id) ? 1 : 0;
-      const bOnline = activeSet.has(b.id) ? 1 : 0;
-      if (aOnline !== bOnline) return bOnline - aOnline;
-      return (b.lastSeenAt ?? b.pairedAt) - (a.lastSeenAt ?? a.pairedAt);
-    });
-
-    const overlayEnabled = settings.allowOverlayDirect !== false;
-    const publicIpv6Enabled = settings.allowPublicIpv6Direct === true;
-    const overlaySnap = overlayDiscovery.getSnapshot({
-      port: lanServer?.port,
-      customEndpoints: settings.customDirectEndpoints,
-      allowPublicIpv6Direct: publicIpv6Enabled,
-    });
-
-    const activeRelayHttpUrl = resolveRelayHttpUrl(settings);
-    const activeSpkiPin =
-      settings.relayMode === 'custom' && settings.customRelaySpkiPin && isValidRelaySpkiPin(settings.customRelaySpkiPin)
-        ? settings.customRelaySpkiPin
-        : undefined;
-    const hasCustomRegisterSecret =
-      settings.relayMode === 'custom' && settings.customRelayUrl && options.secrets
-        ? Boolean(
-            (
-              await options.secrets.get(relayRegisterSecretVaultKey(settings.customRelayUrl)).catch(() => undefined)
-            )?.trim(),
-          )
-        : false;
-    const migrationBridge = relayMigration.getBridgeStatus();
-
-    return {
-      settings,
-      identity: {
-        hostId: identity.hostId,
-        fingerprint: identity.fingerprint,
-        hostName: settings.hostName || identity.hostName,
-      },
-      lan: {
-        listening: Boolean(lanServer),
-        dualStackIpv6: lanServer?.dualStackIpv6 ?? false,
-        port: lanServer?.port,
-        addresses: lanServer ? listLocalLanIpv4() : [],
-        lanHint: lanServer?.lanHint,
-      },
-      overlay: {
-        enabled: overlayEnabled,
-        tailscaleDetected: overlaySnap.tailscaleDetected,
-        ...(overlaySnap.tailscaleDnsName ? { tailscaleDnsName: overlaySnap.tailscaleDnsName } : {}),
-        easyTierDetected: overlaySnap.easyTierDetected,
-        publicIpv6Enabled,
-        publicIpv6Endpoints: overlayEnabled && publicIpv6Enabled ? overlaySnap.publicIpv6Endpoints : [],
-        endpoints: overlayEnabled ? overlaySnap.endpoints : [],
-        customEndpoints: overlaySnap.customEndpoints,
-      },
-      relay: {
-        mode: settings.relayMode,
-        proxyMode: settings.relayProxyMode ?? 'auto',
-        env: resolveEffectiveRelayEnv(settings),
-        testEntryEnabled,
-        url: activeRelayHttpUrl,
-        ...(activeSpkiPin ? { spkiPin: activeSpkiPin, pinShortCode: formatRelayPinShortCode(activeSpkiPin) } : {}),
-        hasRegisterSecret: hasCustomRegisterSecret,
-        status: relayClient?.status ?? 'stopped',
-        ...(relayErrorCode ? { errorCode: relayErrorCode } : {}),
-        diagnostics: relayDiagnostics.getSummary(),
-        ...(migrationBridge ? { migrationBridge } : {}),
-        localRelay: {
-          running: Boolean(localRelay),
-          port: localRelay?.port,
-          httpUrl: localRelay?.httpUrl,
-          wsUrl: localRelay?.wsUrl,
-        },
-      },
-      keepAwakeActive: isKeepAwakeActive(),
-      activeConnections: active,
+  const getState = (): Promise<RemoteDesktopState> =>
+    buildRemoteDesktopState({
+      devices,
+      aclStore,
+      secrets: options.secrets,
+      getIdentity: options.getIdentity,
+      lanServer,
+      relayClient,
+      localRelay,
+      relayErrorCode,
+      overlayDiscovery,
+      relayDiagnostics,
+      migrationBridge: relayMigration.getBridgeStatus(),
+      testEntryEnabled,
+      activeConnections: activeConnections(),
       pendingPairings: pairing.listPending(),
-      devices: sortedDevices,
-      principals: aclStore.listPrincipals(),
-    };
-  }
+      keepAwakeActive: powerBlockerCtrl.isKeepAwakeActive(),
+      resolveEffectiveRelayEnv,
+      resolveRelayHttpUrl,
+    });
 
   const adoptRelayClient = (nextClient: HostRelayClient | undefined, nextOrigin?: string) => {
     clearRegisterRetry();
     registerAttempt = 0;
     relayClient = nextClient;
     activeRelayOrigin = nextOrigin;
-    relaySupportsWebhooks = false;
+    webhookRelay.resetRelaySupport();
     if (nextOrigin) relayErrorCode = undefined;
     if (nextClient?.status === 'online') {
-      void syncPublicWebhooksToRelay()
-        .then(() => drainPendingWebhooksFromRelay())
+      void webhookRelay
+        .syncPublicWebhooksToRelay()
+        .then(() => webhookRelay.drainPendingWebhooksFromRelay())
         .catch(() => undefined);
     }
   };
 
-  const relaySwitchDeps = () => ({
-    getActiveRelayOrigin: () => activeRelayOrigin,
-    getCurrentRelayClient: () => relayClient,
-    canCommitSwitch: () => !closed && !paused,
-    resolveRelayHttpUrl,
-    toWsUrl,
-    resolveHostToken: resolveRelayHostToken,
-    persistHostToken: (url: string, token: string) => hostTokenResolver.persist(url, token),
-    getLastRegisterErrorCode: () => hostTokenResolver.lastErrorCode,
-    createClient: createBoundRelayClient,
-    adoptRelayClient,
-    startListenersIfEnabled: () => startListeners(),
-  });
-
-  const commitSettings = (patch: Parameters<typeof devices.updateSettings>[0], input: Data) => {
-    devices.updateSettings(patch, readOptionalVersion(input));
-    notifyChange();
-    return getState();
-  };
-
-  const handlers: Record<string, Handler> = {
-    'remote.getState': async () => getState(),
-
-    'remote.setEnabled': async (input) => {
-      if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
-      devices.updateSettings({ enabled: input.enabled }, readOptionalVersion(input));
-      if (input.enabled) await startListeners();
-      else await stopListeners(1000, 'REMOTE_DISABLED');
-      notifyChange();
-      return getState();
-    },
-
-    'remote.setKeepAwake': async (input) => {
-      if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
-      return commitSettings({ keepAwakeWhileConnected: input.enabled }, input);
-    },
-
-    'remote.setAllowPrivilegeElevation': async (input) => {
-      if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
-      const state = commitSettings({ allowRemotePrivilegeElevation: input.enabled }, input);
-      options.gateway.notifyAclChanged();
-      return state;
-    },
-
-    'remote.setHostName': async (input) => {
-      const raw = typeof input.hostName === 'string' ? input.hostName.trim().slice(0, 64) : '';
-      if (!raw) throw new HostError('INVALID_INPUT');
-      return commitSettings({ hostName: raw }, input);
-    },
-
-    'remote.setRelayMode': async (input) => {
-      await relayMigration.executeSetRelayMode({
-        ...relaySwitchDeps(),
-        input,
-        expectedVersion: readOptionalVersion(input),
-        secrets: options.secrets,
-        deleteCachedHostToken: (url) => hostTokenResolver.delete(url),
-      });
-      notifyChange();
-      return getState();
-    },
-
-    'remote.stopRelayMigrationBridge': async () => {
-      relayMigration.stopBridgeNow();
-      return getState();
-    },
-
-    'remote.setRelayProxyMode': async (input) => {
-      const mode = input.relayProxyMode;
-      if (mode !== 'auto' && mode !== 'direct' && mode !== 'system') {
-        throw new HostError('INVALID_INPUT', { field: 'relayProxyMode' });
-      }
-      devices.updateSettings({ relayProxyMode: mode as RelayProxyMode }, readOptionalVersion(input));
+  const handlers = createRemoteServiceHandlers({
+    store: options.store,
+    secrets: options.secrets,
+    devices,
+    aclStore,
+    audit,
+    gateway: options.gateway,
+    pushService: options.pushService,
+    overlayDiscovery,
+    pairing,
+    hostTokenResolver,
+    relayMigration,
+    testEntryEnabled,
+    localRelayDataDir: options.localRelayDataDir,
+    hasPreconfiguredRelay: Boolean(options.relayConfig),
+    resolveSystemProxy: options.resolveSystemProxy,
+    now,
+    getState,
+    notifyChange,
+    startListeners,
+    stopListeners,
+    clearRegisterRetryAndResetAttempts: () => {
       clearRegisterRetry();
       registerAttempt = 0;
-      if (relayClient) {
-        relayClient.disconnectAll(1000, 'RELAY_PROXY_MODE_CHANGED');
-        relayClient.close();
-        relayClient = undefined;
-      }
-      if (devices.getSettings().enabled) {
-        await startListeners();
-      }
-      notifyChange();
-      return getState();
     },
-
-    'remote.setDirectAccess': async (input) => {
-      const patch = parseSetDirectAccessPatch(input);
-      devices.updateSettings(patch, readOptionalVersion(input));
-      if (patch.allowOverlayDirect === true) {
-        void overlayDiscovery.refresh(true);
+    isActive: () => !closed && !paused,
+    getLanServer: () => lanServer,
+    getRelayClient: () => relayClient,
+    closeAndClearRelayClient: (disconnectCode, disconnectReason) => {
+      if (!relayClient) return;
+      if (disconnectCode !== undefined && disconnectReason !== undefined) {
+        relayClient.disconnectAll(disconnectCode, disconnectReason);
       }
-      notifyChange();
-      return getState();
+      relayClient.close();
+      relayClient = undefined;
     },
-
-    'remote.setPushDeliveryMode': async (input) => {
-      const mode = input.pushDeliveryMode;
-      if (mode !== 'auto' && mode !== 'official_blind_proxy' && mode !== 'disabled') {
-        throw new HostError('INVALID_INPUT', { field: 'pushDeliveryMode' });
-      }
-      return commitSettings({ pushDeliveryMode: mode as PushDeliveryMode }, input);
+    getLocalRelay: () => localRelay,
+    setLocalRelay: (handle) => {
+      localRelay = handle;
     },
-
-    'remote.setPushNotificationLevel': async (input) => {
-      const level = input.pushNotificationLevel;
-      if (level !== 'needs_me' && level !== 'all' && level !== 'off') {
-        throw new HostError('INVALID_INPUT', { field: 'pushNotificationLevel' });
-      }
-      return commitSettings({ pushNotificationLevel: level as PushNotificationLevel }, input);
-    },
-
-    'remote.setRelayEnv': async (input) => {
-      if (!testEntryEnabled) {
-        throw new HostError('TEST_BUILD_ONLY');
-      }
-      if (!isRelayEnvironment(input.relayEnv)) {
-        throw new HostError('INVALID_INPUT', { field: 'relayEnv' });
-      }
-      await relayMigration.executeSetRelayEnv({
-        ...relaySwitchDeps(),
-        relayEnv: input.relayEnv,
-        allowMigrationBridge: input.allowMigrationBridge !== false,
-        expectedVersion: readOptionalVersion(input),
-      });
-      notifyChange();
-      return getState();
-    },
-
-    'remote.probeRelay': (input) =>
-      probeRelayServer({
-        url: input.url,
-        ...(input.spkiPin !== undefined ? { spkiPin: input.spkiPin } : {}),
-        ...(input.discoverPin === true ? { discoverPin: true } : {}),
-        proxyMode: devices.getSettings().relayProxyMode ?? 'auto',
-        resolveSystemProxy: options.resolveSystemProxy,
-      }),
-
-    'remote.startLocalRelay': async (input) => {
-      const port = typeof input.port === 'number' && Number.isInteger(input.port) && input.port >= 0 ? input.port : 0;
-      const bindHost = input.host === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
-      if (!localRelay) {
-        localRelay = await startRelayServer({
-          host: bindHost,
-          port,
-          dataDir: options.localRelayDataDir,
-          now,
-        });
-        if (
-          !closed &&
-          !paused &&
-          devices.getSettings().enabled &&
-          devices.getSettings().relayMode === 'default' &&
-          !options.relayConfig
-        ) {
-          if (relayClient) {
-            relayClient.close();
-            relayClient = undefined;
-          }
-          await startListeners();
-        }
-      }
-      notifyChange();
-      return {
-        running: true,
-        port: localRelay.port,
-        httpUrl: localRelay.httpUrl,
-        wsUrl: localRelay.wsUrl,
-      };
-    },
-
-    'remote.stopLocalRelay': async () => {
-      const stoppedUrl = localRelay?.httpUrl;
-      await stopLocalRelayServer();
-      if (stoppedUrl) {
-        hostTokenResolver.delete(stoppedUrl);
-      }
-      if (relayClient && devices.getSettings().relayMode === 'default' && !options.relayConfig) {
-        relayClient.close();
-        relayClient = undefined;
-        if (!closed && !paused && devices.getSettings().enabled) {
-          await startListeners();
-        }
-      }
-      notifyChange();
-      return { running: false };
-    },
-
-    'remote.startPairing': async () => {
-      const settings = devices.getSettings();
-      if (!settings.enabled) throw new HostError('REMOTE_DISABLED');
-      if (!lanServer) await startListeners();
-      const primaryDirectUrl =
-        settings.allowOverlayDirect !== false
-          ? (settings.customDirectEndpoints ?? []).find((ep) => isPairingSafeDirectUrl(ep))
-          : undefined;
-      const relayHttpUrl = settings.relayMode === 'lan_only' ? '' : resolveRelayHttpUrl(settings);
-      const relayPin =
-        settings.relayMode === 'custom' &&
-        settings.customRelaySpkiPin &&
-        isValidRelaySpkiPin(settings.customRelaySpkiPin)
-          ? settings.customRelaySpkiPin
-          : undefined;
-      const started = await pairing.startPairing({
-        // Never embed any official relay URL into LAN-only pairing QR codes (M17 §3.1).
-        relayUrl: relayHttpUrl,
-        ...(relayPin ? { relayPin } : {}),
-        lanHint: lanServer?.lanHint,
-        ...(primaryDirectUrl ? { directUrl: primaryDirectUrl } : {}),
-      });
-      const qrSvg = await QRCode.toString(started.pairUri, {
-        type: 'svg',
-        errorCorrectionLevel: 'M',
-        margin: 0,
-        color: { dark: '#111111', light: '#ffffff' },
-      });
-      const shortCodeAvailable = started.relayRegistered || Boolean(lanServer?.lanHint);
-      const { shortCodeScope, shortCodeEndpointHint } = resolveShortCodeScopeMeta(
-        settings.relayMode,
-        relayHttpUrl,
-        lanServer?.lanHint,
-        started.relayRegistered,
-      );
-      return {
-        codeId: started.codeId,
-        pairUri: started.pairUri,
-        ...(shortCodeAvailable
-          ? {
-              shortCode: started.shortCode,
-              shortCodeScope,
-              ...(shortCodeEndpointHint ? { shortCodeEndpointHint } : {}),
-            }
-          : {}),
-        qrSvg,
-        expiresAt: started.expiresAt,
-      };
-    },
-
-    'remote.cancelPairing': (input) => {
-      if (typeof input.codeId !== 'string' || !input.codeId.trim()) throw new HostError('INVALID_INPUT');
-      pairing.cancelPairing(input.codeId.trim());
-      return { cancelled: true };
-    },
-
-    'remote.decidePairing': async (input) => {
-      if (typeof input.requestId !== 'string' || typeof input.approve !== 'boolean') {
-        throw new HostError('INVALID_INPUT');
-      }
-      let targetPrincipalId: string | undefined;
-      if (input.approve) {
-        if (input.newPrincipal && typeof input.newPrincipal === 'object' && !Array.isArray(input.newPrincipal)) {
-          const created = aclStore.savePrincipal(input.newPrincipal as unknown as SavePrincipalInput);
-          targetPrincipalId = created.id;
-        } else if (typeof input.principalId === 'string' && input.principalId.trim()) {
-          const requested = input.principalId.trim();
-          if (requested !== OWNER_PRINCIPAL_ID && !aclStore.getPrincipal(requested)) {
-            throw new HostError('PRINCIPAL_NOT_FOUND');
-          }
-          targetPrincipalId = requested;
-        }
-      }
-      const decision = await pairing.decidePairing(
-        input.requestId,
-        input.approve,
-        targetPrincipalId ? { principalId: targetPrincipalId } : undefined,
-      );
-      const dev = devices.getDevice(decision.deviceId);
-      audit.record({
-        deviceId: decision.deviceId,
-        deviceName: dev?.name ?? decision.deviceId,
-        event: input.approve ? 'pair.approved' : 'pair.rejected',
-        summary: input.approve
-          ? `Approved mobile pairing request (principal: ${decision.principalId ?? OWNER_PRINCIPAL_ID})`
-          : 'Rejected mobile pairing request',
-        outcome: input.approve ? 'ok' : 'denied',
-      });
-      notifyChange();
-      return decision;
-    },
-
-    'remote.listPrincipals': () => aclStore.listPrincipals(),
-
-    'remote.savePrincipal': (input) => {
-      if (!input || typeof input !== 'object') throw new HostError('INVALID_INPUT');
-      const saveInput = input as unknown as SavePrincipalInput;
-      const prev =
-        typeof saveInput.id === 'string' && saveInput.id.trim()
-          ? aclStore.getPrincipal(saveInput.id.trim())
-          : undefined;
-      const saved = aclStore.savePrincipal(saveInput);
-      options.gateway.notifyAclChanged(saved.id);
-      audit.record({
-        deviceId: 'host',
-        deviceName: 'Mac Host',
-        event: 'acl.updated',
-        summary: `Updated Host ACL policy for ${saved.displayName} (v${saved.version})`,
-        outcome: 'ok',
-      });
-      for (const elevation of detectHighRiskCapabilityElevations(prev, saved)) {
-        audit.record({
-          deviceId: 'host',
-          deviceName: 'Mac Host',
-          event: 'acl.high_risk_granted',
-          action: elevation.capability,
-          summary: `[Tier ${elevation.tier}] ${elevation.summary} for ${saved.displayName}`,
-          outcome: 'ok',
-        });
-      }
-      notifyChange();
-      return saved;
-    },
-
-    'remote.deletePrincipal': (input) => {
-      const rawId =
-        typeof input.principalId === 'string' ? input.principalId : typeof input.id === 'string' ? input.id : '';
-      const principalId = rawId.trim();
-      if (!principalId) throw new HostError('INVALID_INPUT');
-      const result = aclStore.deletePrincipal(principalId);
-      options.gateway.notifyAclChanged(principalId);
-      audit.record({
-        deviceId: 'host',
-        deviceName: 'Mac Host',
-        event: 'acl.updated',
-        summary: `Deleted Host ACL principal ${principalId}`,
-        outcome: 'ok',
-      });
-      notifyChange();
-      return result;
-    },
-
-    'remote.assignDevicePrincipal': (input) => {
-      if (typeof input.deviceId !== 'string' || typeof input.principalId !== 'string') {
-        throw new HostError('INVALID_INPUT');
-      }
-      const principalId = input.principalId.trim();
-      if (principalId !== OWNER_PRINCIPAL_ID && !aclStore.getPrincipal(principalId)) {
-        throw new HostError('PRINCIPAL_NOT_FOUND');
-      }
-      const updated = devices.assignDevicePrincipal(input.deviceId, principalId, readOptionalVersion(input));
-      options.gateway.notifyDeviceAclChanged(updated.id);
-      audit.record({
-        deviceId: updated.id,
-        deviceName: updated.name,
-        event: 'acl.updated',
-        summary: `Assigned device ${updated.name} to principal ${principalId}`,
-        outcome: 'ok',
-      });
-      notifyChange();
-      return updated;
-    },
-
-    'remote.renameDevice': (input) => {
-      if (typeof input.deviceId !== 'string' || typeof input.name !== 'string') {
-        throw new HostError('INVALID_INPUT');
-      }
-      const updated = devices.renameDevice(input.deviceId, input.name, readOptionalVersion(input));
-      notifyChange();
-      return updated;
-    },
-
-    'remote.setDeviceEnabled': (input) => {
-      if (typeof input.deviceId !== 'string' || typeof input.enabled !== 'boolean') {
-        throw new HostError('INVALID_INPUT');
-      }
-      const updated = devices.setDeviceEnabled(input.deviceId, input.enabled, readOptionalVersion(input));
-      if (!input.enabled) {
-        lanServer?.disconnectDevice(input.deviceId, 4401, 'DEVICE_DISABLED');
-        relayClient?.disconnectDevice(input.deviceId, 4401, 'DEVICE_DISABLED');
-        relayMigration.handleDeviceDisabled(input.deviceId);
-        options.gateway.disconnectDevice(input.deviceId);
-      }
-      audit.record({
-        deviceId: updated.id,
-        deviceName: updated.name,
-        event: input.enabled ? 'device.resumed' : 'device.paused',
-        summary: input.enabled ? 'Resumed mobile device access' : 'Paused mobile device access',
-        outcome: 'ok',
-      });
-      notifyChange();
-      return updated;
-    },
-
-    'remote.revokeDevice': async (input) => {
-      if (typeof input.deviceId !== 'string') throw new HostError('INVALID_INPUT');
-      const updated = devices.revokeDevice(input.deviceId, readOptionalVersion(input));
-      options.gateway.disconnectDevice(input.deviceId);
-      lanServer?.disconnectDevice(input.deviceId, RELAY_CLOSE_DEVICE_REMOVED, 'DEVICE_REVOKED');
-      if (relayClient) {
-        await relayClient.revokeDevice(input.deviceId);
-      }
-      await relayMigration.handleDeviceRevoked(input.deviceId);
-      await options.pushService?.unregister(input.deviceId).catch(() => {});
-      audit.record({
-        deviceId: updated.id,
-        deviceName: updated.name,
-        event: 'device.revoked',
-        summary: 'Revoked mobile device and triggered cache wipe',
-        outcome: 'ok',
-      });
-      notifyChange();
-      return updated;
-    },
-
-    'remote.disconnectAll': () => {
-      lanServer?.disconnectAll(1000, 'HOST_DISCONNECT_ALL');
-      relayClient?.disconnectAll(1000, 'HOST_DISCONNECT_ALL');
-      relayMigration.stopBridgeNow();
-      options.gateway.disconnectAllDevices();
-      audit.record({
-        deviceId: 'host',
-        deviceName: 'Mac Host',
-        event: 'session.disconnected',
-        summary: 'Disconnected all active mobile sessions',
-        outcome: 'ok',
-      });
-      notifyChange();
-      return { disconnected: true };
-    },
-
-    'remote.listAuditLogs': (input) => {
-      const limit = typeof input.limit === 'number' && Number.isInteger(input.limit) ? input.limit : 50;
-      const deviceId = typeof input.deviceId === 'string' ? input.deviceId : undefined;
-      return audit.list({ limit, deviceId });
-    },
-
-    'remote.listLocalAclTargets': () => listLocalAclTargets(options.store),
-  };
+    stopLocalRelayServer,
+    getActiveRelayOrigin: () => activeRelayOrigin,
+    resolveRelayHttpUrl,
+    createBoundRelayClient,
+    adoptRelayClient,
+  });
 
   return {
     devices,
@@ -1343,8 +498,8 @@ export function createRemoteService(options: RemoteServiceOptions) {
     pairing,
     handlers,
     getState,
-    reconcilePowerBlocker,
-    isKeepAwakeActive,
+    reconcilePowerBlocker: powerBlockerCtrl.reconcile,
+    isKeepAwakeActive: powerBlockerCtrl.isKeepAwakeActive,
     getActiveRelayHttpUrl(): string | undefined {
       const settings = devices.getSettings();
       if (!settings.enabled || settings.relayMode === 'lan_only') return undefined;
@@ -1357,33 +512,13 @@ export function createRemoteService(options: RemoteServiceOptions) {
       const hostToken = await resolveRelayHostToken(httpUrl).catch(() => undefined);
       return { httpUrl, ...(hostToken ? { hostToken } : {}) };
     },
-    async resolvePushDeliveryTarget(): Promise<PushDeliveryTarget> {
-      const settings = devices.getSettings();
-      if (!settings.enabled) {
-        return { mode: 'disabled' };
-      }
-      const pushMode: PushDeliveryMode = settings.pushDeliveryMode ?? 'auto';
-      if (pushMode === 'disabled') {
-        return { mode: 'disabled' };
-      }
-      if (settings.relayMode === 'lan_only') {
-        // Default ('auto') in lan_only / direct-only mode makes strictly zero official requests (M17).
-        // Explicit opt-in ('official_blind_proxy') allows encrypted offline push without a relay.
-        if (pushMode === 'official_blind_proxy') {
-          return { mode: 'blind_proxy', endpointUrl: resolveBlindPushEndpointUrl(settings) };
-        }
-        return { mode: 'disabled' };
-      }
-      if (settings.relayMode === 'custom') {
-        return { mode: 'blind_proxy', endpointUrl: resolveBlindPushEndpointUrl(settings) };
-      }
-      if (pushMode === 'official_blind_proxy') {
-        return { mode: 'blind_proxy', endpointUrl: resolveBlindPushEndpointUrl(settings) };
-      }
-      const httpUrl = resolveRelayHttpUrl(settings);
-      const hostToken = await resolveRelayHostToken(httpUrl).catch(() => undefined);
-      return { mode: 'relay', httpUrl, ...(hostToken ? { hostToken } : {}) };
-    },
+    resolvePushDeliveryTarget: (): Promise<PushDeliveryTarget> =>
+      resolveRemotePushDeliveryTarget({
+        settings: devices.getSettings(),
+        resolveBlindPushEndpointUrl,
+        resolveRelayHttpUrl,
+        resolveRelayHostToken,
+      }),
     get lanServer() {
       return lanServer;
     },
@@ -1402,19 +537,10 @@ export function createRemoteService(options: RemoteServiceOptions) {
     get relayClient() {
       return relayClient;
     },
-    getPublicWebhookRelayStatus,
-    syncPublicWebhooks(): Promise<void> {
-      return syncPublicWebhooksToRelay();
-    },
-    deletePublicWebhook(endpointId: string): Promise<void> {
-      if (!relayClient || relayClient.status !== 'online' || !relaySupportsWebhooks) {
-        return Promise.resolve();
-      }
-      return relayClient.deleteWebhookEndpoint(endpointId).catch(() => undefined);
-    },
-    drainPendingWebhooks(): Promise<void> {
-      return drainPendingWebhooksFromRelay();
-    },
+    getPublicWebhookRelayStatus: webhookRelay.getPublicWebhookRelayStatus,
+    syncPublicWebhooks: (): Promise<void> => webhookRelay.syncPublicWebhooksToRelay(),
+    deletePublicWebhook: (endpointId: string): Promise<void> => webhookRelay.deletePublicWebhook(endpointId),
+    drainPendingWebhooks: (): Promise<void> => webhookRelay.drainPendingWebhooksFromRelay(),
     listPendingPairings() {
       return pairing.listPending();
     },
@@ -1466,7 +592,9 @@ export function createRemoteService(options: RemoteServiceOptions) {
         registerAttempt = 0;
         void startListeners()
           .then(() => notifyChange())
-          .catch(() => {});
+          .catch(() => {
+            // Registration retry scheduler will retry on failure.
+          });
       }
     },
     async close(): Promise<void> {

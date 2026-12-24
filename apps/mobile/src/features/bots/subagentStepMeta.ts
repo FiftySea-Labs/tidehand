@@ -1,5 +1,5 @@
 import { parseSubagentStepMeta, type OverlaySubagentMeta } from '@tidehand/remote-protocol';
-import type { MobileRunErrorDetail } from './botChatStore';
+import type { MobileRunErrorDetail } from './botChatTypes';
 
 export interface MobileAsyncBotTask {
   id: string;

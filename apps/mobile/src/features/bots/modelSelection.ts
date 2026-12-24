@@ -1,6 +1,6 @@
 import { formatCompactTokens as formatCompactTokensShared } from '@tidehand/i18n';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import type { MobileModelCatalog } from './botChatStore';
+import type { MobileModelCatalog } from './botChatTypes';
 
 export function formatCompactTokens(tokens: number | undefined | null): string {
   return formatCompactTokensShared(tokens, {
