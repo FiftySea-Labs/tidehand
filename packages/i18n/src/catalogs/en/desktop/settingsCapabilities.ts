@@ -105,7 +105,6 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.installFromGithub': 'Install from GitHub',
   'desktop.settingsCapabilities.installSkillFromGithub': 'Install skill from GitHub',
   'desktop.settingsCapabilities.installed': 'Installed',
-  'desktop.settingsCapabilities.installedBindItToA': 'Installed "{name}". Bind it to a BOT or Flow to activate.',
   'desktop.settingsCapabilities.installing': 'Installing…',
   'desktop.settingsCapabilities.knowledge': 'Knowledge',
   'desktop.settingsCapabilities.leaveEmptyWhenServerSupports': 'Leave empty when server supports dynamic registration',
@@ -274,7 +273,7 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.installSkillFromZip': 'Install skill from ZIP',
   'desktop.settingsCapabilities.zipArchivePath': 'ZIP archive path',
   'desktop.settingsCapabilities.zipContainsScriptsWarning':
-    'This archive includes {count} script file(s). Review the contents before installing.',
+    'This skill package includes {count} script file(s). Review the contents before installing.',
   'desktop.settingsCapabilities.zipConfirmScripts': 'I reviewed the script files and want to install this skill',
   'desktop.settingsCapabilities.zipAlreadyExistsWarning':
     'A managed skill named "{name}" already exists. Installing will replace its files.',
@@ -332,4 +331,21 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.mcpInstallRemoteTitle': 'Switch to This Mac to review external MCP link',
   'desktop.settingsCapabilities.mcpInstallRemoteBody':
     'External MCP install links ({name}) can only be added on This Mac, not while viewing a remote host.',
+  'desktop.settingsCapabilities.skillRemoveManagedHint':
+    'Removing a managed skill moves its local folder to the Trash so you can recover it if needed. Externally linked folders are never deleted.',
+  'desktop.settingsCapabilities.registryFetchingPackage': 'Fetching skill package…',
+  'desktop.settingsCapabilities.registryDownloadingProgress': 'Downloading package… {received} / {total}',
+  'desktop.settingsCapabilities.registryDownloadingBytes': 'Downloading package… {received}',
+  'desktop.settingsCapabilities.registryExtractingPackage': 'Extracting and verifying files…',
+  'desktop.settingsCapabilities.registryInstallingPackage': 'Installing skill…',
+  'desktop.settingsCapabilities.registryConfirmTitle': 'Review before installing · {name}',
+  'desktop.settingsCapabilities.registryInstalledFullSummary':
+    'Installed "{name}" ({files} files, {scripts} scripts). Globally enabled.',
+  'desktop.settingsCapabilities.registryInstalledTextSummary': 'Installed "{name}" ({files} files). Globally enabled.',
+  'desktop.settingsCapabilities.registryDependencyHint':
+    'Detected runtime dependencies: {deps}. You can ask any BOT to help set up the environment.',
+  'desktop.settingsCapabilities.registryManifestOnlyNote':
+    'Installed SKILL.md only (the remote source did not provide a full archive).',
+  'desktop.settingsCapabilities.registryPackageFilesSummary': '{files} files · {size}',
+  'desktop.settingsCapabilities.githubInstallAndReview': 'Install',
 });

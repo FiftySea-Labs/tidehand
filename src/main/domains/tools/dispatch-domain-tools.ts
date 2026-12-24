@@ -385,6 +385,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       nonOwnerRun,
       directApplyAllowed: ctx.directApplyAllowed,
       trustedAutoApprove: ctx.trustedAutoApprove,
+      redactSecret: extras?.redactSecret,
       skills: extras?.skills,
       approve: async (toolName, previewPayload, options) => {
         await approve(execution, toolName, previewPayload, undefined, options);

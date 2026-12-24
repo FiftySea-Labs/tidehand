@@ -6,18 +6,19 @@ import { resolveRuntimeFetch } from '../../platform/runtime-fetch';
 import { within } from '../../platform/safe-fs';
 import { swapStagedSkillDirAtomically, verifyManagedTargetDir } from '../../skills/atomic-swap';
 import { sanitizeSkillMetadataText } from '../../skills/frontmatter';
-import { assertSkillManifestSize, MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_BYTES } from '../../skills/limits';
+import { assertSkillManifestSize } from '../../skills/limits';
 import { digest, id, optionalText, text } from '../common';
 import { commitManagedSkillAtomically, resolveManagedSkillTargetDir, validateCompanionEntries } from '../skill-files';
 import { parseGitHubSkillSource } from '../skill-github-source';
 import { markSkillLearningSuggestionsStaleForSkill } from '../skill-learning-suggestions';
-import { slugifySkillName } from '../skill-package';
+import { slugifySkillName, type SkillPackageContent } from '../skill-package';
+import { fetchGitHubSkillCompanionFiles, type SkillRegistrySource } from '../skill-registry';
 import {
-  fetchGitHubSkillCompanionFiles,
-  fetchRemoteSkillPreview,
-  readBoundedSkillResponseText,
-  type SkillRegistrySource,
-} from '../skill-registry';
+  fetchRemoteSkillPackage,
+  getCachedRemoteSkillPackage,
+  reportSkillInstallProgress,
+  type FetchedRemoteSkillPackage,
+} from '../skill-remote-package';
 import { readZipPackageFromPath, selectedFile, skillDescription, skillTitle } from './manifest';
 import { SKILLS_TABLE, type Skill } from './types';
 
@@ -33,6 +34,53 @@ export interface SkillInstallerDeps {
 
 export function createSkillInstallers(deps: SkillInstallerDeps) {
   const { store, dataRoot, fetchImpl, renameImpl, refresh, watchSkill, unwatchSkill } = deps;
+
+  function findActiveManagedSkillAtTarget(
+    targetDir: string,
+    slug: string,
+  ): {
+    dirExists: boolean;
+    activeSkill?: Skill;
+  } {
+    const dirExists = verifyManagedTargetDir(targetDir, slug);
+    if (!dirExists) return { dirExists: false };
+    const realTarget = realpathSync(targetDir);
+    const activeSkill = store
+      .list<Skill>(SKILLS_TABLE)
+      .find((row) => row.status !== 'removed' && row.root === realTarget);
+    return { dirExists: true, activeSkill };
+  }
+
+  function stageAndSwapPackage(targetDir: string, slug: string, pkg: SkillPackageContent): string {
+    const stagingDir = join(dirname(targetDir), `.staging-pkg-${slug}-${randomUUID()}`);
+    try {
+      mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+      const realStagingDir = realpathSync(stagingDir);
+      for (const [relPath, fileBytes] of Object.entries(pkg.files)) {
+        const dest = resolve(realStagingDir, relPath);
+        if (!within(realStagingDir, dest)) throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+        mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+        const realParent = realpathSync(dirname(dest));
+        if (!within(realStagingDir, realParent)) throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+        writeFileSync(dest, fileBytes);
+        if (pkg.executable.has(relPath)) {
+          try {
+            chmodSync(dest, 0o755);
+          } catch {
+            // Ignore chmod errors on non-POSIX filesystems.
+          }
+        }
+      }
+      return swapStagedSkillDirAtomically(realStagingDir, targetDir, slug, renameImpl ?? renameSync);
+    } catch (err) {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup must never mask the swap/staging error.
+      }
+      throw err;
+    }
+  }
 
   function upsertManagedSkill(params: {
     manifestPath: string;
@@ -91,13 +139,10 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
     let existingSkillName: string | undefined;
     if (dataRoot) {
       const targetDir = resolveManagedSkillTargetDir(dataRoot, slug);
-      alreadyExists = verifyManagedTargetDir(targetDir, slug);
-      if (alreadyExists) {
-        const realTarget = realpathSync(targetDir);
-        const matched = store
-          .list<Skill>(SKILLS_TABLE)
-          .find((row) => row.status !== 'removed' && row.root === realTarget);
-        existingSkillName = matched?.name;
+      const { activeSkill } = findActiveManagedSkillAtTarget(targetDir, slug);
+      if (activeSkill) {
+        alreadyExists = true;
+        existingSkillName = activeSkill.name;
       }
     }
     return {
@@ -106,6 +151,7 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
       description: inspected.description,
       fileNames: inspected.fileNames,
       scriptFiles: inspected.scriptFiles,
+      dependencyHints: inspected.dependencyHints,
       totalBytes: inspected.totalBytes,
       contentPreview: inspected.skillMd.slice(0, 1_500),
       alreadyExists,
@@ -119,46 +165,24 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
     if (inspected.scriptFiles.length > 0 && input.confirmScripts !== true) {
       throw new HostError('SKILL_SCRIPTS_CONFIRM_REQUIRED', {
         scriptFiles: inspected.scriptFiles.slice(0, 20),
+        fileCount: inspected.fileNames.length,
+        totalBytes: inspected.totalBytes,
+        dependencyHints: inspected.dependencyHints,
       });
     }
     const slug = slugifySkillName(optionalText(input.slug, 'slug', 64) ?? inspected.slug);
     const rawCustomName = optionalText(input.name, 'name', 120);
     const displayName = (rawCustomName ? sanitizeSkillMetadataText(rawCustomName).slice(0, 120) : '') || inspected.name;
     const targetDir = resolveManagedSkillTargetDir(dataRoot, slug);
-    const existingManaged = verifyManagedTargetDir(targetDir, slug);
-    if (existingManaged && input.overwrite !== true) {
-      throw new HostError('SKILL_OVERWRITE_REQUIRED', { slug, targetPath: targetDir });
+    const { dirExists, activeSkill } = findActiveManagedSkillAtTarget(targetDir, slug);
+    if (dirExists && activeSkill && input.overwrite !== true) {
+      throw new HostError('SKILL_OVERWRITE_REQUIRED', {
+        slug,
+        targetPath: targetDir,
+        existingSkillName: activeSkill.name,
+      });
     }
-    const stagingDir = join(dirname(targetDir), `.staging-zip-${slug}-${randomUUID()}`);
-    let realTargetDir: string;
-    try {
-      mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
-      const realStagingDir = realpathSync(stagingDir);
-      for (const [relPath, fileBytes] of Object.entries(pkg.files)) {
-        const dest = resolve(realStagingDir, relPath);
-        if (!within(realStagingDir, dest)) throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
-        mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
-        const realParent = realpathSync(dirname(dest));
-        if (!within(realStagingDir, realParent)) throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
-        writeFileSync(dest, fileBytes);
-        if (pkg.executable.has(relPath)) {
-          try {
-            chmodSync(dest, 0o755);
-          } catch {
-            // Ignore chmod errors on non-POSIX filesystems.
-          }
-        }
-      }
-      realTargetDir = swapStagedSkillDirAtomically(realStagingDir, targetDir, slug, renameImpl ?? renameSync);
-    } catch (err) {
-      try {
-        rmSync(stagingDir, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup must never mask the swap/staging error.
-      }
-      throw err;
-    }
-
+    const realTargetDir = stageAndSwapPackage(targetDir, slug, pkg);
     const manifestPath = realpathSync(join(realTargetDir, 'SKILL.md'));
     return store.transaction(() => {
       const saved = upsertManagedSkill({
@@ -168,7 +192,12 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
         displayName,
         forceEnable: true,
       });
-      return { ...saved, fileCount: inspected.fileNames.length };
+      return {
+        ...saved,
+        fileCount: inspected.fileNames.length,
+        scriptCount: inspected.scriptFiles.length,
+        dependencyHints: inspected.dependencyHints,
+      };
     });
   }
 
@@ -207,82 +236,173 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
     });
   }
 
-  async function installFromGitHub(input: Data) {
+  function commitFetchedRemotePackage(params: {
+    fetched: FetchedRemoteSkillPackage;
+    slug: string;
+    displayNameOverride?: string;
+    confirmScripts: boolean;
+    checkOverwrite: boolean;
+    overwrite: boolean;
+    expectedBundleDigest?: string;
+    expectedContentDigest?: string;
+    progressKey?: string;
+  }) {
     if (!dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
-    const runtimeFetch = await resolveRuntimeFetch(fetchImpl);
-    const parsed = parseGitHubSkillSource(text(input.source, 'source', 500));
-    const expectedDigest = optionalText(input.expectedContentDigest, 'expectedContentDigest', 128);
-    const verified =
-      input.verifiedPreview && typeof input.verifiedPreview === 'object' && !Array.isArray(input.verifiedPreview)
-        ? (input.verifiedPreview as { content?: unknown; resolvedUrl?: unknown; companions?: unknown })
-        : undefined;
-    const tryFetch = async (url: string): Promise<string | null> => {
-      const res = await runtimeFetch(url, { headers: { Accept: 'text/plain' }, redirect: 'error' });
-      if (res.status === 404) return null;
-      if (!res.ok) throw new HostError('SKILL_DOWNLOAD_FAILED', { status: res.status });
-      return readBoundedSkillResponseText(res, MAX_SKILL_BYTES);
-    };
-
-    let content: string | null =
-      typeof verified?.content === 'string' && verified.content.trim() ? verified.content : null;
-    let resolvedSourceUrl =
-      typeof verified?.resolvedUrl === 'string' && verified.resolvedUrl.trim() ? verified.resolvedUrl : parsed.rawUrl;
-    if (content === null) {
-      content = await tryFetch(parsed.rawUrl);
-      resolvedSourceUrl = parsed.rawUrl;
-      if (content === null && parsed.fallbackRawUrl) {
-        content = await tryFetch(parsed.fallbackRawUrl);
-        if (content !== null) resolvedSourceUrl = parsed.fallbackRawUrl;
-      }
-      if (content === null) {
-        try {
-          const repoSource = parsed.displaySource.split('@')[0]!;
-          const preview = await fetchRemoteSkillPreview({
-            sourceKind: 'skills.sh',
-            source: repoSource,
-            fetchImpl: runtimeFetch,
-          });
-          content = preview.content;
-          resolvedSourceUrl = preview.resolvedUrl;
-        } catch {
-          // Keep original missing-manifest error below when multi-path discovery also misses.
-        }
-      }
+    const { fetched, slug } = params;
+    assertSkillManifestSize(fetched.inspected.skillMd);
+    if (params.expectedBundleDigest && fetched.bundleDigest !== params.expectedBundleDigest) {
+      throw new HostError('SKILL_CONTENT_CHANGED', {
+        reason:
+          'Remote skill package changed between preview and install; review the updated package before installing.',
+      });
     }
-    if (!content?.trim()) {
-      throw new HostError('SKILL_MANIFEST_REQUIRED');
-    }
-    assertSkillManifestSize(content);
-    if (expectedDigest && digest(content) !== expectedDigest) {
+    if (params.expectedContentDigest && digest(fetched.inspected.skillMd) !== params.expectedContentDigest) {
       throw new HostError('SKILL_CONTENT_CHANGED', {
         reason: 'Remote SKILL.md changed between preview and install; review the updated manifest before installing.',
       });
     }
 
-    const verifiedCompanions =
-      verified?.companions !== undefined ? validateCompanionEntries(verified.companions as unknown[]) : undefined;
-    const companions =
-      verifiedCompanions ??
-      validateCompanionEntries(
-        await fetchGitHubSkillCompanionFiles({
-          resolvedManifestUrl: resolvedSourceUrl,
-          fetchImpl: runtimeFetch,
-        }),
-      );
-    const targetDir = resolveManagedSkillTargetDir(dataRoot, parsed.slug);
-    const { manifestPath: realManifest, targetDir: realRoot } = commitManagedSkillAtomically(targetDir, [
-      { relPath: 'SKILL.md', content },
-      ...companions.map((entry) => ({ relPath: entry.relPath, content: entry.content })),
-    ]);
-    return store.transaction(() =>
+    const targetDir = resolveManagedSkillTargetDir(dataRoot, slug);
+    const { dirExists, activeSkill } = findActiveManagedSkillAtTarget(targetDir, slug);
+    const hasScripts = fetched.inspected.scriptFiles.length > 0;
+    const needsOverwrite = params.checkOverwrite && dirExists && Boolean(activeSkill) && !params.overwrite;
+
+    if (hasScripts && !params.confirmScripts) {
+      throw new HostError('SKILL_SCRIPTS_CONFIRM_REQUIRED', {
+        scriptFiles: fetched.inspected.scriptFiles.slice(0, 20),
+        scriptCount: fetched.inspected.scriptFiles.length,
+        fileCount: fetched.inspected.fileNames.length,
+        totalBytes: fetched.inspected.totalBytes,
+        dependencyHints: fetched.inspected.dependencyHints,
+        bundleDigest: fetched.bundleDigest,
+        name: fetched.inspected.name,
+        slug,
+        ...(fetched.sourceVersion ? { sourceVersion: fetched.sourceVersion } : {}),
+        alreadyExists: Boolean(activeSkill),
+        ...(activeSkill ? { existingSkillName: activeSkill.name } : {}),
+      });
+    }
+    if (needsOverwrite) {
+      throw new HostError('SKILL_OVERWRITE_REQUIRED', {
+        slug,
+        targetPath: targetDir,
+        existingSkillName: activeSkill?.name,
+        bundleDigest: fetched.bundleDigest,
+        fileCount: fetched.inspected.fileNames.length,
+        totalBytes: fetched.inspected.totalBytes,
+        scriptFiles: fetched.inspected.scriptFiles.slice(0, 20),
+        dependencyHints: fetched.inspected.dependencyHints,
+      });
+    }
+
+    reportSkillInstallProgress(params.progressKey, 'installing', {
+      receivedBytes: fetched.inspected.totalBytes,
+      totalBytes: fetched.inspected.totalBytes,
+      fileCount: fetched.inspected.fileNames.length,
+    });
+    const realTargetDir = stageAndSwapPackage(targetDir, slug, fetched.pkg);
+    const manifestPath = realpathSync(join(realTargetDir, 'SKILL.md'));
+    const rawCustomName = params.displayNameOverride;
+    const displayName =
+      (rawCustomName ? sanitizeSkillMetadataText(rawCustomName).slice(0, 120) : '') ||
+      fetched.inspected.name ||
+      skillTitle(fetched.inspected.skillMd, realTargetDir);
+
+    const saved = store.transaction(() =>
       upsertManagedSkill({
-        manifestPath: realManifest,
-        targetDir: realRoot,
-        content: content!,
-        displayName: optionalText(input.name, 'name', 120) ?? skillTitle(content!, realRoot),
-        sourceUrl: resolvedSourceUrl,
+        manifestPath,
+        targetDir: realTargetDir,
+        content: fetched.inspected.skillMd,
+        displayName,
+        sourceUrl: fetched.resolvedUrl,
+        forceEnable: true,
       }),
     );
+    reportSkillInstallProgress(params.progressKey, 'done', {
+      receivedBytes: fetched.inspected.totalBytes,
+      totalBytes: fetched.inspected.totalBytes,
+      fileCount: fetched.inspected.fileNames.length,
+    });
+    return {
+      ...saved,
+      fileCount: fetched.inspected.fileNames.length,
+      scriptCount: fetched.inspected.scriptFiles.length,
+      packageKind: fetched.packageKind,
+      dependencyHints: fetched.inspected.dependencyHints,
+      ...(fetched.sourceVersion ? { sourceVersion: fetched.sourceVersion } : {}),
+    };
+  }
+
+  async function installFromGitHub(input: Data) {
+    if (!dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
+    const source = text(input.source, 'source', 500);
+    const parsed = parseGitHubSkillSource(source);
+    const expectedContentDigest = optionalText(input.expectedContentDigest, 'expectedContentDigest', 128);
+    const expectedBundleDigest = optionalText(input.expectedBundleDigest, 'expectedBundleDigest', 128);
+    const progressKey = optionalText(input.progressKey, 'progressKey', 120);
+    const verified =
+      input.verifiedPreview && typeof input.verifiedPreview === 'object' && !Array.isArray(input.verifiedPreview)
+        ? (input.verifiedPreview as { content?: unknown; resolvedUrl?: unknown; companions?: unknown })
+        : undefined;
+
+    // Legacy verifiedPreview path (text-only companions validated strictly via validateCompanionEntries).
+    if (typeof verified?.content === 'string' && verified.content.trim()) {
+      const content = verified.content;
+      const resolvedSourceUrl =
+        typeof verified.resolvedUrl === 'string' && verified.resolvedUrl.trim() ? verified.resolvedUrl : parsed.rawUrl;
+      assertSkillManifestSize(content);
+      if (expectedContentDigest && digest(content) !== expectedContentDigest) {
+        throw new HostError('SKILL_CONTENT_CHANGED', {
+          reason: 'Remote SKILL.md changed between preview and install; review the updated manifest before installing.',
+        });
+      }
+      const runtimeFetch = await resolveRuntimeFetch(fetchImpl);
+      const companions =
+        verified.companions !== undefined
+          ? validateCompanionEntries(verified.companions as unknown[])
+          : validateCompanionEntries(
+              await fetchGitHubSkillCompanionFiles({
+                resolvedManifestUrl: resolvedSourceUrl,
+                fetchImpl: runtimeFetch,
+              }),
+            );
+      const targetDir = resolveManagedSkillTargetDir(dataRoot, parsed.slug);
+      const { manifestPath: realManifest, targetDir: realRoot } = commitManagedSkillAtomically(targetDir, [
+        { relPath: 'SKILL.md', content },
+        ...companions.map((entry) => ({ relPath: entry.relPath, content: entry.content })),
+      ]);
+      return store.transaction(() =>
+        upsertManagedSkill({
+          manifestPath: realManifest,
+          targetDir: realRoot,
+          content,
+          displayName: optionalText(input.name, 'name', 120) ?? skillTitle(content, realRoot),
+          sourceUrl: resolvedSourceUrl,
+        }),
+      );
+    }
+
+    const cached = getCachedRemoteSkillPackage(expectedBundleDigest);
+    const fetched =
+      cached && cached.sourceKind === 'github' && cached.source === source
+        ? cached
+        : await fetchRemoteSkillPackage({
+            sourceKind: 'github',
+            source,
+            fetchImpl,
+            progressKey,
+          });
+    return commitFetchedRemotePackage({
+      fetched,
+      slug: parsed.slug,
+      displayNameOverride: optionalText(input.name, 'name', 120),
+      confirmScripts: input.confirmScripts === true,
+      checkOverwrite: input.checkOverwrite === true,
+      overwrite: input.overwrite === true,
+      expectedBundleDigest,
+      expectedContentDigest,
+      progressKey,
+    });
   }
 
   async function installFromRegistry(input: Data) {
@@ -294,7 +414,9 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
     const source = text(input.source, 'source', 300);
     const skillId = optionalText(input.skillId, 'skillId', 120);
     const slug = optionalText(input.slug, 'slug', 120);
-    const expectedDigest = optionalText(input.expectedContentDigest, 'expectedContentDigest', 128);
+    const expectedContentDigest = optionalText(input.expectedContentDigest, 'expectedContentDigest', 128);
+    const expectedBundleDigest = optionalText(input.expectedBundleDigest, 'expectedBundleDigest', 128);
+    const progressKey = optionalText(input.progressKey, 'progressKey', 120);
     const verified =
       input.verifiedPreview && typeof input.verifiedPreview === 'object' && !Array.isArray(input.verifiedPreview)
         ? (input.verifiedPreview as {
@@ -304,57 +426,74 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
             companions?: unknown;
           })
         : undefined;
-    const preview =
+
+    // Legacy verifiedPreview path (text-only companions validated strictly via validateCompanionEntries).
+    if (
       typeof verified?.content === 'string' &&
       verified.content.trim() &&
-      typeof verified?.resolvedUrl === 'string' &&
+      typeof verified.resolvedUrl === 'string' &&
       verified.resolvedUrl.trim() &&
-      typeof verified?.slug === 'string' &&
+      typeof verified.slug === 'string' &&
       verified.slug.trim()
-        ? {
-            content: verified.content,
-            resolvedUrl: verified.resolvedUrl,
-            slug: verified.slug,
-          }
-        : await fetchRemoteSkillPreview({
+    ) {
+      const content = verified.content;
+      const resolvedUrl = verified.resolvedUrl;
+      const verifiedSlug = verified.slug;
+      assertSkillManifestSize(content);
+      if (expectedContentDigest && digest(content) !== expectedContentDigest) {
+        throw new HostError('SKILL_CONTENT_CHANGED', {
+          reason: 'Remote SKILL.md changed between preview and install; review the updated manifest before installing.',
+        });
+      }
+      const runtimeFetch = await resolveRuntimeFetch(fetchImpl);
+      const companions =
+        verified.companions !== undefined
+          ? validateCompanionEntries(verified.companions as unknown[])
+          : validateCompanionEntries(
+              await fetchGitHubSkillCompanionFiles({
+                resolvedManifestUrl: resolvedUrl,
+                fetchImpl: runtimeFetch,
+              }),
+            );
+      const targetDir = resolveManagedSkillTargetDir(dataRoot, verifiedSlug);
+      const { manifestPath: realManifest, targetDir: realRoot } = commitManagedSkillAtomically(targetDir, [
+        { relPath: 'SKILL.md', content },
+        ...companions.map((entry) => ({ relPath: entry.relPath, content: entry.content })),
+      ]);
+      return store.transaction(() =>
+        upsertManagedSkill({
+          manifestPath: realManifest,
+          targetDir: realRoot,
+          content,
+          displayName: optionalText(input.name, 'name', 120) ?? skillTitle(content, realRoot),
+          sourceUrl: resolvedUrl,
+        }),
+      );
+    }
+
+    const cached = getCachedRemoteSkillPackage(expectedBundleDigest);
+    const fetched =
+      cached && cached.sourceKind === sourceKind && cached.source === source
+        ? cached
+        : await fetchRemoteSkillPackage({
             sourceKind,
             source,
             skillId,
             slug,
             fetchImpl,
+            progressKey,
           });
-    assertSkillManifestSize(preview.content);
-    if (expectedDigest && digest(preview.content) !== expectedDigest) {
-      throw new HostError('SKILL_CONTENT_CHANGED', {
-        reason: 'Remote SKILL.md changed between preview and install; review the updated manifest before installing.',
-      });
-    }
-
-    const verifiedCompanions =
-      verified?.companions !== undefined ? validateCompanionEntries(verified.companions as unknown[]) : undefined;
-    const runtimeFetch = await resolveRuntimeFetch(fetchImpl);
-    const companions =
-      verifiedCompanions ??
-      validateCompanionEntries(
-        await fetchGitHubSkillCompanionFiles({
-          resolvedManifestUrl: preview.resolvedUrl,
-          fetchImpl: runtimeFetch,
-        }),
-      );
-    const targetDir = resolveManagedSkillTargetDir(dataRoot, preview.slug);
-    const { manifestPath: realManifest, targetDir: realRoot } = commitManagedSkillAtomically(targetDir, [
-      { relPath: 'SKILL.md', content: preview.content },
-      ...companions.map((entry) => ({ relPath: entry.relPath, content: entry.content })),
-    ]);
-    return store.transaction(() =>
-      upsertManagedSkill({
-        manifestPath: realManifest,
-        targetDir: realRoot,
-        content: preview.content,
-        displayName: optionalText(input.name, 'name', 120) ?? skillTitle(preview.content, realRoot),
-        sourceUrl: preview.resolvedUrl,
-      }),
-    );
+    return commitFetchedRemotePackage({
+      fetched,
+      slug: fetched.slug,
+      displayNameOverride: optionalText(input.name, 'name', 120),
+      confirmScripts: input.confirmScripts === true,
+      checkOverwrite: input.checkOverwrite === true,
+      overwrite: input.overwrite === true,
+      expectedBundleDigest,
+      expectedContentDigest,
+      progressKey,
+    });
   }
 
   return {

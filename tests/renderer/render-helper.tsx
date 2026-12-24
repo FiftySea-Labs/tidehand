@@ -121,7 +121,11 @@ export function installMockBridge(options?: {
           return { ok: true, value: await custom(input) };
         } catch (err) {
           const code = err instanceof Error ? err.message : 'MOCK_ERROR';
-          return { ok: false, error: { code } };
+          const details =
+            err && typeof err === 'object' && 'details' in err && (err as { details?: unknown }).details
+              ? (err as { details: Data }).details
+              : undefined;
+          return { ok: false, error: details ? { code, details } : { code } };
         }
       }
       const fallback = defaultHandlers[action];

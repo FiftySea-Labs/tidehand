@@ -319,16 +319,16 @@ test('ACP HTTP & Stdio bridges disable 300s timeouts, stream SSE progress keepal
   }
 });
 
-test('Skill manifest 24 KB SSOT rejects oversized GitHub/registry installs including verifiedPreview with zero leftover files (B-27)', async () => {
-  assert.equal(MAX_SKILL_MANIFEST_BYTES, 24_000);
+test('Skill manifest 128 KB SSOT rejects oversized GitHub/registry installs including verifiedPreview with zero leftover files (B-27)', async () => {
+  assert.equal(MAX_SKILL_MANIFEST_BYTES, 128 * 1024);
   assert.equal(FILES_LIMIT, MAX_SKILL_MANIFEST_BYTES);
   assert.equal(PACKAGE_LIMIT, MAX_SKILL_MANIFEST_BYTES);
   assert.equal(LEARNING_LIMIT, MAX_SKILL_MANIFEST_BYTES);
 
-  const dir = mkdtempSync(join(tmpdir(), 'tidehand-skill-24kb-'));
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-skill-128kb-'));
   const store = openWorkspace(join(dir, 'state.sqlite'));
   const runtime = createRuntime(store);
-  const hugeContent = `---\nname: Huge Skill\n---\n${'A'.repeat(40_000)}\n`;
+  const hugeContent = `---\nname: Huge Skill\n---\n${'A'.repeat(140_000)}\n`;
 
   const mockFetch: typeof fetch = (async () =>
     new Response(hugeContent, { status: 200, headers: { 'content-type': 'text/plain' } })) as typeof fetch;
@@ -381,7 +381,7 @@ test('Skill manifest 24 KB SSOT rejects oversized GitHub/registry installs inclu
         approve: async () => {},
       }),
       (err: unknown) =>
-        err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE' && err.details?.maxBytes === 24_000,
+        err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE' && err.details?.maxBytes === 128 * 1024,
     );
 
     // 2. Direct skills.installFromGitHub with oversized verifiedPreview rejects BEFORE writing to disk.
@@ -394,7 +394,7 @@ test('Skill manifest 24 KB SSOT rejects oversized GitHub/registry installs inclu
         },
       }) as Promise<unknown>,
       (err: unknown) =>
-        err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE' && err.details?.maxBytes === 24_000,
+        err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE' && err.details?.maxBytes === 128 * 1024,
     );
     assert.equal(existsSync(join(dir, 'skills', 'huge-skill')), false);
 
@@ -411,7 +411,7 @@ test('Skill manifest 24 KB SSOT rejects oversized GitHub/registry installs inclu
         },
       }) as Promise<unknown>,
       (err: unknown) =>
-        err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE' && err.details?.maxBytes === 24_000,
+        err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE' && err.details?.maxBytes === 128 * 1024,
     );
     assert.equal(existsSync(join(dir, 'skills', 'huge-reg-skill')), false);
 

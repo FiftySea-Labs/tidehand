@@ -106,7 +106,6 @@ export const zhCNDesktopSettingsCapabilities: ExactTranslation<typeof enDesktopS
   'desktop.settingsCapabilities.installFromGithub': '从 GitHub 安装',
   'desktop.settingsCapabilities.installSkillFromGithub': '从 GitHub 安装 Skill',
   'desktop.settingsCapabilities.installed': '已安装',
-  'desktop.settingsCapabilities.installedBindItToA': '已安装「{name}」，绑定到助手或流程后即可生效。',
   'desktop.settingsCapabilities.installing': '安装中…',
   'desktop.settingsCapabilities.knowledge': '文档知识',
   'desktop.settingsCapabilities.leaveEmptyWhenServerSupports': '服务端支持自动注册时可留空',
@@ -269,7 +268,7 @@ export const zhCNDesktopSettingsCapabilities: ExactTranslation<typeof enDesktopS
   'desktop.settingsCapabilities.importZip': '导入 ZIP',
   'desktop.settingsCapabilities.installSkillFromZip': '从 ZIP 技能包安装',
   'desktop.settingsCapabilities.zipArchivePath': 'ZIP 文件绝对路径',
-  'desktop.settingsCapabilities.zipContainsScriptsWarning': '此压缩包内含 {count} 个脚本文件，请先确认内容后再安装。',
+  'desktop.settingsCapabilities.zipContainsScriptsWarning': '该技能包内含 {count} 个脚本文件，请先确认内容后再安装。',
   'desktop.settingsCapabilities.zipConfirmScripts': '我已了解包含脚本文件并确认安装',
   'desktop.settingsCapabilities.zipAlreadyExistsWarning':
     '已存在名为「{name}」的应用托管技能，继续安装将替换原有文件。',
@@ -322,4 +321,20 @@ export const zhCNDesktopSettingsCapabilities: ExactTranslation<typeof enDesktopS
   'desktop.settingsCapabilities.mcpInstallRemoteTitle': '切换至本机以核对外部 MCP 链接',
   'desktop.settingsCapabilities.mcpInstallRemoteBody':
     '外部 MCP 安装链接（「{name}」）仅支持在本机添加，无法在查看远程主机时直接导入。',
+  'desktop.settingsCapabilities.skillRemoveManagedHint':
+    '移除应用托管技能时，其本地目录会移入系统废纸篓以便误删找回；外部关联目录绝不会被删除。',
+  'desktop.settingsCapabilities.registryFetchingPackage': '正在获取技能包信息…',
+  'desktop.settingsCapabilities.registryDownloadingProgress': '正在下载技能包… {received} / {total}',
+  'desktop.settingsCapabilities.registryDownloadingBytes': '正在下载技能包… {received}',
+  'desktop.settingsCapabilities.registryExtractingPackage': '正在解压并校验安全边界…',
+  'desktop.settingsCapabilities.registryInstallingPackage': '正在写入并启用技能…',
+  'desktop.settingsCapabilities.registryConfirmTitle': '安装前确认 · {name}',
+  'desktop.settingsCapabilities.registryInstalledFullSummary':
+    '已安装「{name}」（共 {files} 个文件，含 {scripts} 个脚本），全局已启用。',
+  'desktop.settingsCapabilities.registryInstalledTextSummary': '已安装「{name}」（共 {files} 个文件），全局已启用。',
+  'desktop.settingsCapabilities.registryDependencyHint':
+    '检测到运行依赖：{deps}。你可以直接让任意助手协助体检并配置运行环境。',
+  'desktop.settingsCapabilities.registryManifestOnlyNote': '本次仅安装了 SKILL.md 主说明文件（远端未提供完整压缩包）。',
+  'desktop.settingsCapabilities.registryPackageFilesSummary': '共 {files} 个文件 · {size}',
+  'desktop.settingsCapabilities.githubInstallAndReview': '安装',
 };

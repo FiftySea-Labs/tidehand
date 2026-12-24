@@ -63,7 +63,7 @@ import { createGlobalSearch } from './global-search';
 import { createSemanticRetrievalSubsystem } from './semantic-indexer';
 import { createGitWorktreeHandlers } from './git-worktrees';
 import { createRegistryHandlers } from './registry';
-import { createSkillRegistryHandlers } from './skill-registry';
+import { createSkillRegistryHandlers } from './skill-remote-package';
 import { createVault } from './vault';
 import type { SecretRedactionRegistry } from './vault-redaction-registry';
 import { createInboundWebhooks, type WebhookPublicRelayStatus } from './webhooks';
@@ -512,6 +512,7 @@ export function createDomains(
   const skills = createSkills(store, flows, {
     dataRoot: root,
     aclStore,
+    trashItem: options?.trashItem,
     onHotReload: (skillId) => {
       options?.onSkillsHotReload?.(skillId);
     },
@@ -749,7 +750,7 @@ export function createDomains(
       }
     },
   });
-  const skillRegistryHandlers = createSkillRegistryHandlers();
+  const skillRegistryHandlers = createSkillRegistryHandlers({ store, dataRoot: root });
   const skillLearningSuggestions = createSkillLearningSuggestions(store, {
     skills,
     dataRoot: root,

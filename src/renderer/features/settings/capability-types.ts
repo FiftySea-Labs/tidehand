@@ -66,6 +66,7 @@ export interface ZipSkillPreview {
   description: string;
   fileNames: string[];
   scriptFiles: string[];
+  dependencyHints?: string[];
   totalBytes: number;
   contentPreview: string;
   alreadyExists?: boolean;

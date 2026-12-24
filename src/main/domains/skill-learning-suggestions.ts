@@ -23,7 +23,9 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
-import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_MD_BYTES } from '../skills/limits';
+import { MAX_SYNTHESIS_REWRITABLE_SKILL_BYTES, SKILL_SYNTHESIS_HEADROOM_BYTES } from '../skills/limits';
+
+const MAX_SKILL_MD_BYTES = MAX_SYNTHESIS_REWRITABLE_SKILL_BYTES + SKILL_SYNTHESIS_HEADROOM_BYTES; // 24,000 bytes (pinned for learning drafts)
 import { clipInboxText, type InboxSourceContext, type InboxSourceProvider } from './inbox-types';
 import { isBotMemoryTainted } from './settings-tools/guards';
 import {

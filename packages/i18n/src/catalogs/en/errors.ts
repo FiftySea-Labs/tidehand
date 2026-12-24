@@ -455,9 +455,37 @@ export const enErrors = defineMessages('errors', {
     'Archived memories must be restored from the Archived tab instead of toggled directly.',
   'errors.host.SKILL_EXPORT_EXISTS': 'A skill with this name already exists in ~/.agents/skills.',
   'errors.host.SKILL_SCRIPTS_CONFIRM_REQUIRED':
-    'This skill archive contains script files and requires confirmation before installation.',
+    'This skill package includes script files and requires confirmation before installation.',
   'errors.host.SKILL_OVERWRITE_REQUIRED':
     'A managed skill with this name already exists. Confirm overwrite before installing.',
+  'errors.host.SKILL_MANIFEST_REQUIRED': 'No valid SKILL.md manifest was found in the selected source.',
+  'errors.host.SKILL_ARCHIVE_INVALID':
+    'The skill archive is invalid or corrupted. Make sure it is a valid ZIP containing SKILL.md.',
+  'errors.host.SKILL_FILE_FORBIDDEN': 'This skill package contains a disallowed file or unsafe path and was blocked.',
+  'errors.host.SKILL_FILE_FORBIDDEN_PATH':
+    'This skill package contains a disallowed file or unsafe path ({path}) and was blocked.',
+  'errors.host.SKILL_DOWNLOAD_FAILED':
+    'Could not download the remote skill. Check your network connection and try again.',
+  'errors.host.SKILL_DOWNLOAD_FAILED_HTTP': 'Remote skill download failed (HTTP {status}). Try again later.',
+  'errors.host.SKILL_SOURCE_INVALID':
+    'Invalid skill source address. Enter a GitHub repository URL or choose a skill from Online Registry.',
+  'errors.host.SKILL_ALREADY_EXISTS': 'A managed skill with this identifier already exists.',
+  'errors.host.SKILL_ALREADY_EXISTS_NAMED':
+    'A managed skill named "{name}" already exists. Update or remove it before installing again.',
+  'errors.host.SKILL_CONTENT_CHANGED':
+    'The remote skill package changed after preview. Review the updated contents before installing.',
+  'errors.host.RESOURCE_TOO_LARGE': 'The target file or package exceeds the allowed size limit.',
+  'errors.host.RESOURCE_TOO_LARGE_LIMIT': 'The target file or package exceeds the {limit} size limit.',
+  'errors.host.RESOURCE_TOO_LARGE_SKILL_MANIFEST':
+    'SKILL.md is too large ({actual}, limit {limit}). Move lengthy reference docs into companion files.',
+  'errors.host.RESOURCE_TOO_LARGE_SKILL_MANIFEST_LIMIT':
+    'SKILL.md exceeds the {limit} limit. Move lengthy reference docs into companion files.',
+  'errors.host.RESOURCE_TOO_LARGE_SKILL_ARCHIVE': 'This skill package is too large ({actual}, limit {limit}).',
+  'errors.host.RESOURCE_TOO_LARGE_SKILL_ARCHIVE_LIMIT': 'This skill package exceeds the {limit} size limit.',
+  'errors.host.RESOURCE_TOO_LARGE_SKILL_FILES': 'This skill package contains too many files ({actual}, limit {limit}).',
+  'errors.host.RESOURCE_TOO_LARGE_SKILL_FILES_LIMIT': 'This skill package exceeds the maximum limit of {limit} files.',
+  'errors.host.RESOURCE_TOO_LARGE_SKILL_SINGLE_FILE':
+    'File "{path}" inside the skill package exceeds the {limit} single-file limit.',
   'errors.host.WORKTREE_LOCKED':
     'This Git worktree is locked by another process or lock file. Unlock it or enable force removal.',
   'errors.host.GIT_INDEX_LOCKED':

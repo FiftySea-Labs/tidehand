@@ -1,9 +1,8 @@
-import { HostError, type Handlers } from '../../shared/host';
+import { HostError } from '../../shared/host';
 import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
 import { ALLOWED_SKILL_COMPANION_EXTENSIONS, parseSkillFrontmatter } from '../skills/frontmatter';
 import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_PREVIEW_BYTES } from '../skills/limits';
-import { optionalText, text } from './common';
 import { readBodyLimited } from './net-guard';
 import { isUnsafeSkillArchivePath } from './skill-package';
 
@@ -46,16 +45,25 @@ const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
  * oversized upstream payloads cannot exhaust memory before size validation.
  */
 export async function readBoundedSkillResponseText(res: Response, maxBytes: number): Promise<string> {
+  const limitKind = maxBytes === MAX_SKILL_PREVIEW_BYTES ? 'skill_manifest' : undefined;
   if (res.body) {
     const { buffer, truncated } = await readBodyLimited(res.body, maxBytes);
     if (truncated) {
-      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes });
+      throw new HostError('RESOURCE_TOO_LARGE', {
+        ...(limitKind ? { limitKind } : {}),
+        maxBytes,
+      });
     }
     return buffer.toString('utf8');
   }
   const body = await res.text();
-  if (Buffer.byteLength(body, 'utf8') > maxBytes) {
-    throw new HostError('RESOURCE_TOO_LARGE', { maxBytes });
+  const actualBytes = Buffer.byteLength(body, 'utf8');
+  if (actualBytes > maxBytes) {
+    throw new HostError('RESOURCE_TOO_LARGE', {
+      ...(limitKind ? { limitKind } : {}),
+      maxBytes,
+      actualBytes,
+    });
   }
   return body;
 }
@@ -353,13 +361,21 @@ export function buildGitHubSkillCandidateUrls(source: string, skillId?: string):
     const normalizedExtra = extra[extra.length - 1] === 'SKILL.md' ? extra.slice(0, -1) : extra;
     subPaths.push(normalizedExtra.join('/'));
   }
+  // When `skillId` matches the repository name (single-skill repo like `owner/my-skill`),
+  // probe the repo root first so we do not waste multiple round-trips on monorepo subpaths.
+  const isSingleSkillRepo = Boolean(cleanSkillId && cleanSkillId.toLowerCase() === repo.toLowerCase());
+  if (isSingleSkillRepo) {
+    subPaths.push('');
+  }
   if (cleanSkillId) {
     subPaths.push(`skills/${cleanSkillId}`);
     subPaths.push(cleanSkillId);
     subPaths.push(`.agents/skills/${cleanSkillId}`);
     subPaths.push(`.claude/skills/${cleanSkillId}`);
   }
-  subPaths.push('');
+  if (!isSingleSkillRepo) {
+    subPaths.push('');
+  }
 
   const urls: string[] = [];
   const seen = new Set<string>();
@@ -484,9 +500,14 @@ async function fetchClawHubSkillMarkdown(
         : typeof detail?.readme === 'string'
           ? detail.readme
           : undefined;
-  if (embedded && embedded.trim()) {
-    if (Buffer.byteLength(embedded, 'utf8') > MAX_SKILL_PREVIEW_BYTES) {
-      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_PREVIEW_BYTES });
+  if (embedded?.trim()) {
+    const actualBytes = Buffer.byteLength(embedded, 'utf8');
+    if (actualBytes > MAX_SKILL_PREVIEW_BYTES) {
+      throw new HostError('RESOURCE_TOO_LARGE', {
+        limitKind: 'skill_manifest',
+        maxBytes: MAX_SKILL_PREVIEW_BYTES,
+        actualBytes,
+      });
     }
     return { content: embedded, resolvedUrl: detailUrl };
   }
@@ -691,31 +712,4 @@ export async function fetchGitHubSkillCompanionFiles(params: {
     fetched.push({ relPath, content: body });
   }
   return fetched;
-}
-
-export function createSkillRegistryHandlers(fetchImpl?: typeof fetch): Handlers {
-  return {
-    'registry.searchSkills': async (input) => {
-      const query = optionalText(input.query, 'query', 120);
-      const limit = typeof input.limit === 'number' ? input.limit : undefined;
-      const source =
-        input.source === 'skills.sh' ||
-        input.source === 'clawhub' ||
-        input.source === 'curated' ||
-        input.source === 'all'
-          ? input.source
-          : 'all';
-      return searchSkillRegistry({ query, source, limit, fetchImpl });
-    },
-    'registry.previewSkill': async (input) => {
-      const sourceKind =
-        input.sourceKind === 'clawhub' || input.sourceKind === 'curated' || input.sourceKind === 'skills.sh'
-          ? input.sourceKind
-          : 'skills.sh';
-      const source = text(input.source, 'source', 300);
-      const skillId = optionalText(input.skillId, 'skillId', 120);
-      const slug = optionalText(input.slug, 'slug', 120);
-      return fetchRemoteSkillPreview({ sourceKind, source, skillId, slug, fetchImpl });
-    },
-  };
 }

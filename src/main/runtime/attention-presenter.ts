@@ -962,6 +962,70 @@ export function buildAttentionPresentation(
     }
     preview = { kind: 'key_value', rows };
     notificationBodyFallback = targetLabel ?? intentTitle.fallback;
+  } else if (rawType === 'skill_lifecycle' || toolName === 'install_skill') {
+    category = 'settings';
+    icon = 'sliders';
+    intentTitle = loc('attention.intent.installSkill', 'Install remote skill');
+    const a = args ?? {};
+    const skillName = asString(a.name) ?? asString(a.slug) ?? targetLabel;
+    const version = asString(a.sourceVersion);
+    const sourceKind = asString(a.sourceKind);
+    const source = asString(a.source);
+    const fileCount = typeof a.fileCount === 'number' && Number.isFinite(a.fileCount) ? a.fileCount : undefined;
+    const totalBytes = typeof a.totalBytes === 'number' && Number.isFinite(a.totalBytes) ? a.totalBytes : undefined;
+    const scriptFiles = Array.isArray(a.scriptFiles)
+      ? a.scriptFiles.filter((f): f is string => typeof f === 'string')
+      : [];
+    const scriptCount =
+      typeof a.scriptCount === 'number' && Number.isFinite(a.scriptCount)
+        ? Math.max(a.scriptCount, scriptFiles.length)
+        : scriptFiles.length;
+    const depHints = Array.isArray(a.dependencyHints)
+      ? a.dependencyHints.filter((d): d is string => typeof d === 'string')
+      : [];
+    const rows: Array<{ label: LocalizedText; value: string; mono?: boolean }> = [];
+    if (skillName) {
+      rows.push({
+        label: loc('attention.ui.kvTarget', 'Target'),
+        value: version ? `${skillName} · v${version}` : skillName,
+      });
+    }
+    if (source || sourceKind) {
+      rows.push({
+        label: loc('attention.ui.kvSkillSource', 'Source'),
+        value: [sourceKind, source].filter(Boolean).join(' · '),
+        mono: true,
+      });
+    }
+    if (fileCount !== undefined) {
+      const sizeStr =
+        totalBytes !== undefined
+          ? totalBytes >= 1024 * 1024
+            ? `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`
+            : `${(totalBytes / 1024).toFixed(1)} KB`
+          : undefined;
+      rows.push({
+        label: loc('attention.ui.kvSkillPackage', 'Package'),
+        value: sizeStr ? `${fileCount} files · ${sizeStr}` : `${fileCount} files`,
+      });
+    }
+    if (scriptCount > 0) {
+      const shown = scriptFiles.slice(0, 2);
+      const overflow = scriptCount > shown.length ? ` (+${scriptCount - shown.length})` : '';
+      rows.push({
+        label: loc('attention.ui.kvSkillScripts', 'Scripts'),
+        value: shown.length > 0 ? `${shown.join(', ')}${overflow}` : `${scriptCount}`,
+        mono: true,
+      });
+    }
+    if (depHints.length > 0) {
+      rows.push({
+        label: loc('attention.ui.kvSkillDependencies', 'Requires'),
+        value: depHints.join(', '),
+      });
+    }
+    preview = { kind: 'key_value', rows };
+    notificationBodyFallback = skillName ?? targetLabel ?? intentTitle.fallback;
   } else if (
     rawType === 'bot_collab' ||
     toolName === 'invoke_bot' ||

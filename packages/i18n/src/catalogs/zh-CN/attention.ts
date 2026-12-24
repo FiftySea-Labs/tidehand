@@ -49,6 +49,7 @@ export const zhCNAttention = {
   'attention.intent.createSkill': '新建本地技能',
   'attention.intent.updateSkill': '修改本地技能',
   'attention.intent.bindSkill': '调整技能绑定',
+  'attention.intent.installSkill': '安装远程技能',
   'attention.intent.updateSettings': '修改应用设置',
   'attention.intent.resetSettings': '重置应用设为默认值',
   'attention.intent.modelHandoff': '切换到备用模型继续',
@@ -219,6 +220,10 @@ export const zhCNAttention = {
   'attention.ui.currentBotOnly': '仅当前助手',
   'attention.ui.kvDetails': '详情',
   'attention.ui.kvSection': '设置项',
+  'attention.ui.kvSkillSource': '来源',
+  'attention.ui.kvSkillPackage': '技能包',
+  'attention.ui.kvSkillScripts': '脚本文件',
+  'attention.ui.kvSkillDependencies': '运行依赖',
   'attention.ui.otherOption': '其他',
   'attention.ui.otherPlaceholder': '请输入你的回复…',
 
