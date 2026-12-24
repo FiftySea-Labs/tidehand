@@ -24,6 +24,7 @@ import {
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { createMcp, McpServerRecord } from './mcp';
 import type { createSkills } from './skills';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 type SkillRow = Item & {
   version: number;
@@ -92,11 +93,11 @@ function stripUrlQuery(rawUrl?: string): string | undefined {
 
 function isServerBoundToBot(store: Store, botId: string, server: McpServerRecord): boolean {
   if (!server.enabled || server.status !== 'ready' || server.tools.length === 0) return false;
-  return !store.get('mcp_server_optouts', `bot:${botId}:${server.id}`);
+  return !store.get(STORE_TABLES.mcp_server_optouts, `bot:${botId}:${server.id}`);
 }
 
 function getRawServer(store: Store, serverId: string): McpServerRecord {
-  const row = store.get<McpServerRecord>('mcp_servers', serverId);
+  const row = store.get<McpServerRecord>(STORE_TABLES.mcp_servers, serverId);
   if (!row || row.status === 'removed') {
     throw new HostError('MCP_SERVER_NOT_FOUND', { serverId });
   }
@@ -104,7 +105,7 @@ function getRawServer(store: Store, serverId: string): McpServerRecord {
 }
 
 export function buildMcpDiscovery(store: Store, botId: string): Data {
-  const servers = store.list<McpServerRecord>('mcp_servers').filter((row) => row.status !== 'removed');
+  const servers = store.list<McpServerRecord>(STORE_TABLES.mcp_servers).filter((row) => row.status !== 'removed');
   return {
     section: 'mcp',
     tier: 'confirm',
@@ -172,7 +173,7 @@ export function buildSkillsDiscovery(store: Store, botId: string, skills?: Retur
     systemSkills: sysRows.map((row) => {
       const optedOut = Array.isArray(row.optOuts)
         ? row.optOuts.some((ref) => ref.kind === 'bot' && ref.id === botId)
-        : Boolean(store.get('skill_optouts', `bot:${botId}:${row.id}`));
+        : Boolean(store.get(STORE_TABLES.skill_optouts, `bot:${botId}:${row.id}`));
       return {
         id: row.id,
         slug: row.slug,
@@ -186,7 +187,7 @@ export function buildSkillsDiscovery(store: Store, botId: string, skills?: Retur
     skills: rows.map((row) => {
       const optedOut = Array.isArray(row.optOuts)
         ? row.optOuts.some((ref) => ref.kind === 'bot' && ref.id === botId)
-        : Boolean(store.get('skill_optouts', `bot:${botId}:${row.id}`));
+        : Boolean(store.get(STORE_TABLES.skill_optouts, `bot:${botId}:${row.id}`));
       return {
         id: row.id,
         version: row.version,
@@ -256,7 +257,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
   }
 
   const rawServerId = typeof patch.serverId === 'string' ? patch.serverId.trim() : '';
-  const targetServer = rawServerId ? store.get<McpServerRecord>('mcp_servers', rawServerId) : undefined;
+  const targetServer = rawServerId ? store.get<McpServerRecord>(STORE_TABLES.mcp_servers, rawServerId) : undefined;
   const liveTarget = targetServer && targetServer.status !== 'removed' ? targetServer : undefined;
 
   // Hard guard: never allow moving endpoints/commands/env on MCP servers via AI tools.
@@ -369,7 +370,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
           expectedVersion: updated.version,
         })) as typeof updated;
       } catch (probeError) {
-        const latestAfterFail = store.get<McpServerRecord>('mcp_servers', server.id);
+        const latestAfterFail = store.get<McpServerRecord>(STORE_TABLES.mcp_servers, server.id);
         if (latestAfterFail && latestAfterFail.status !== 'removed' && latestAfterFail.enabled) {
           mcp.handlers['tools.setEnabled']({
             id: server.id,
@@ -754,7 +755,7 @@ export function restoreMcpControlAction(
 ): void {
   const { store, mcp, bindMcpServer, unbindMcpServer } = deps;
   if (!mcp) throw new HostError('CONTROL_ACTION_UNSUPPORTED');
-  const server = store.get<McpServerRecord>('mcp_servers', targetId);
+  const server = store.get<McpServerRecord>(STORE_TABLES.mcp_servers, targetId);
   if (!server || server.status === 'removed') {
     throw new HostError('CONTROL_ACTION_STALE', { reason: 'This MCP server no longer exists.' });
   }
@@ -839,7 +840,7 @@ export function restoreSkillControlAction(
   }
   if (op === 'bind' && snapExecutor) {
     const optOutKey = `${snapExecutor.kind}:${snapExecutor.id}:${skill.id}`;
-    if (store.get('skill_optouts', optOutKey)) {
+    if (store.get(STORE_TABLES.skill_optouts, optOutKey)) {
       throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill was already opted out.' });
     }
     void skills.handlers['skills.unbind']({ skillId: skill.id, executor: snapExecutor });
@@ -847,7 +848,7 @@ export function restoreSkillControlAction(
   }
   if (op === 'unbind' && snapExecutor) {
     const optOutKey = `${snapExecutor.kind}:${snapExecutor.id}:${skill.id}`;
-    if (!skill.enabled || !store.get('skill_optouts', optOutKey)) {
+    if (!skill.enabled || !store.get(STORE_TABLES.skill_optouts, optOutKey)) {
       throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill or opt-out state was modified again.' });
     }
     void skills.handlers['skills.bind']({

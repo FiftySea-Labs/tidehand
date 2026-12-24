@@ -212,7 +212,7 @@ export function createComposerMentions(
       let groupMemberSet = new Set<string>();
       let groupLeadBotId: string | undefined;
       if (groupChatId) {
-        const gc = store.get<GroupChatRow>('group_chats', groupChatId);
+        const gc = store.get<GroupChatRow>(STORE_TABLES.group_chats, groupChatId);
         if (gc && !gc.archived) {
           if (!policy || isGroupReadable(getGroupGrantMode(policy, groupChatId))) {
             const authorizedMemberIds = policy
@@ -281,7 +281,7 @@ export function createComposerMentions(
       }
 
       // 3. Active readable BOTs (excluding current 1:1 BOT; highlighting group members in group chat).
-      for (const bot of store.list<BotRow>('bots')) {
+      for (const bot of store.list<BotRow>(STORE_TABLES.bots)) {
         if (bot.archived) continue;
         if (botId && bot.id === botId) continue;
         if (policy && !isBotReadable(getBotGrantMode(policy, bot.id))) continue;
@@ -310,7 +310,7 @@ export function createComposerMentions(
           }
         }
         if (skillScopeBotIds.size > 0) {
-          for (const binding of store.list<SkillBindingRow>('capability_refs')) {
+          for (const binding of store.list<SkillBindingRow>(STORE_TABLES.capability_refs)) {
             if (binding.executor?.kind === 'bot' && binding.executor?.id && skillScopeBotIds.has(binding.executor.id)) {
               boundSkillIds.add(binding.skillId);
             }
@@ -330,7 +330,7 @@ export function createComposerMentions(
           }
         }
         const primaryBotRef: ObjectRef | undefined = botId ? { kind: 'bot', id: botId } : undefined;
-        for (const skill of store.list<SkillRow>('skills')) {
+        for (const skill of store.list<SkillRow>(STORE_TABLES.skills)) {
           if (!skill.enabled || skill.status !== 'ready') continue;
           if (primaryBotRef && deps.skills.isOptedOut?.(primaryBotRef, skill.id)) continue;
           const skillDesc = (skill as SkillRow & { description?: string }).description;
@@ -347,7 +347,7 @@ export function createComposerMentions(
 
       // 5. Active readable Flows with latest run status.
       const latestRunByFlow = new Map<string, Run>();
-      for (const run of store.list<Run>('runs')) {
+      for (const run of store.list<Run>(STORE_TABLES.runs)) {
         if (run.request.executor.kind !== 'flow') continue;
         const fid = run.request.executor.id;
         const prev = latestRunByFlow.get(fid);
@@ -355,7 +355,7 @@ export function createComposerMentions(
           latestRunByFlow.set(fid, run);
         }
       }
-      for (const flow of store.list<FlowRow>('flows')) {
+      for (const flow of store.list<FlowRow>(STORE_TABLES.flows)) {
         if (flow.archived) continue;
         if (policy && getFlowGrantMode(policy, flow.id) === 'none') continue;
         const latest = latestRunByFlow.get(flow.id);
@@ -373,7 +373,7 @@ export function createComposerMentions(
       if (botId) {
         const botMode = policy ? getBotGrantMode(policy, botId) : 'chat_shared';
         const recentSessions = store
-          .list<BotSessionRow>('bot_sessions')
+          .list<BotSessionRow>(STORE_TABLES.bot_sessions)
           .filter((s) => {
             if (s.botId !== botId || s.archived) return false;
             if (s.purpose && s.purpose !== 'chat') return false;
@@ -433,7 +433,7 @@ export function createComposerMentions(
     // (lead BOT when authorized, else first authorized member) so every member reads the exact file picked.
     let fileSourceBotId = params.botId;
     if (params.isGroupChat && params.groupChatId) {
-      const gc = store.get<GroupChatRow>('group_chats', params.groupChatId);
+      const gc = store.get<GroupChatRow>(STORE_TABLES.group_chats, params.groupChatId);
       if (gc && !gc.archived && (!policy || isGroupReadable(getGroupGrantMode(policy, params.groupChatId)))) {
         const authorizedMemberIds = policy
           ? filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false)
@@ -553,11 +553,11 @@ export function createComposerMentions(
 
       if (ref.kind === 'flow') {
         if (blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
-        const flow = store.get<FlowRow>('flows', ref.id);
+        const flow = store.get<FlowRow>(STORE_TABLES.flows, ref.id);
         if (!flow || flow.archived) continue;
         if (policy && getFlowGrantMode(policy, flow.id) === 'none') continue;
         const latestRun = store
-          .list<Run>('runs')
+          .list<Run>(STORE_TABLES.runs)
           .filter((r) => r.request.executor.kind === 'flow' && r.request.executor.id === flow.id)
           .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
         const inputsSummary =
@@ -575,13 +575,13 @@ export function createComposerMentions(
 
       if (ref.kind === 'session' && !params.isGroupChat) {
         if (blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
-        const sess = store.get<BotSessionRow>('bot_sessions', ref.id);
+        const sess = store.get<BotSessionRow>(STORE_TABLES.bot_sessions, ref.id);
         if (!sess || sess.botId !== params.botId || sess.archived) continue;
         if (!isSessionVisibleForActiveProject(store, sess, params.projectId)) continue;
         const botMode = policy ? getBotGrantMode(policy, params.botId) : 'chat_shared';
         if (policy && !canAccessSession(policy, botMode, sess, { store, botId: params.botId })) continue;
         const msgs = store
-          .list<MessageRow>('messages')
+          .list<MessageRow>(STORE_TABLES.messages)
           .filter((m) => m.botId === params.botId && m.sessionId === sess.id && m.kind !== 'compaction')
           .sort((a, b) => a.seq - b.seq);
         const tail = msgs
@@ -596,7 +596,7 @@ export function createComposerMentions(
 
       if (ref.kind === 'bot' && !params.isGroupChat && ref.id !== params.botId) {
         if (blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
-        const peer = store.get<BotRow>('bots', ref.id);
+        const peer = store.get<BotRow>(STORE_TABLES.bots, ref.id);
         if (!peer || peer.archived) continue;
         if (policy && !isBotReadable(getBotGrantMode(policy, peer.id))) continue;
         peerBots.push(peer);

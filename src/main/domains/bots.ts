@@ -8,7 +8,7 @@ import {
   resolveExplicitCreateTitle,
   type SessionTitleService,
 } from './session-title';
-import { STORE_TABLES } from '../../shared/store-tables';
+import { STORE_TABLES as T } from '../../shared/store-tables';
 import {
   HostError,
   type AttachmentMeta,
@@ -172,15 +172,15 @@ export function createBots(
   const nowMs = extras?.now ?? Date.now;
   const scheduleDigests = createScheduleDigestStore(store, nowMs);
   const { listUnreadScheduleDigests } = scheduleDigests;
-  const get = (botId: string) => read<Bot>(store, STORE_TABLES.bots, botId, 'BOT_NOT_FOUND');
+  const get = (botId: string) => read<Bot>(store, T.bots, botId, 'BOT_NOT_FOUND');
 
   // DEC-01 Option A: smoothly migrate legacy non-archived BOTs using an isolated default sandbox directory
   // without an explicit `permissionPolicy` from `ask` -> `workspace_auto` (external dirs / family principals untouched).
   if (extras?.dataRoot) {
-    const migrationFlag = store.get<Item>('host_migrations', 'bot-default-policy-v1');
+    const migrationFlag = store.get<Item>(T.host_migrations, 'bot-default-policy-v1');
     if (!migrationFlag) {
       store.transaction(() => {
-        for (const bot of store.list<Bot>('bots')) {
+        for (const bot of store.list<Bot>(T.bots)) {
           if (
             !bot.archived &&
             !bot.dedicatedPrincipalId &&
@@ -188,7 +188,7 @@ export function createBots(
             bot.permissionPolicyExplicit !== true &&
             isDefaultBotWorkspace(extras.dataRoot!, bot.id, bot.workspacePath)
           ) {
-            store.put<Bot>('bots', {
+            store.put<Bot>(T.bots, {
               ...bot,
               permissionPolicy: 'workspace_auto',
               version: bot.version + 1,
@@ -196,7 +196,7 @@ export function createBots(
             });
           }
         }
-        store.put('host_migrations', { id: 'bot-default-policy-v1', appliedAt: Date.now() });
+        store.put(T.host_migrations, { id: 'bot-default-policy-v1', appliedAt: Date.now() });
       });
     }
   }
@@ -208,7 +208,7 @@ export function createBots(
   }
 
   function getSession(botId: string, sessionId: string, requireActive = false) {
-    const session = store.get<Session>('bot_sessions', sessionId);
+    const session = store.get<Session>(T.bot_sessions, sessionId);
     if (!session || session.botId !== botId) throw new HostError('CONVERSATION_NOT_FOUND', { id: sessionId });
     if (requireActive && session.archived) throw new HostError('CONVERSATION_ARCHIVED', { id: sessionId });
     return session;
@@ -242,7 +242,7 @@ export function createBots(
         : OWNER_PRINCIPAL_ID;
     const visibility: 'private' | 'shared' = ownership?.visibility === 'shared' ? 'shared' : 'private';
     const normalizedOverride = normalizeSessionModelOverride(store, bot, ownership?.modelOverride);
-    const created = store.put<Session>('bot_sessions', {
+    const created = store.put<Session>(T.bot_sessions, {
       id: id(),
       version: 1,
       botId,
@@ -280,7 +280,7 @@ export function createBots(
       active(botId);
       const title = customTitle?.trim().slice(0, 120);
       const existing = store
-        .list<Session>('bot_sessions')
+        .list<Session>(T.bot_sessions)
         .find((r) => r.botId === botId && r.purpose === purpose && r.purposeRef === purposeRef);
       if (!existing) {
         const cleanTitle = title || (purpose === 'schedule' ? 'Schedule run' : 'Delegation');
@@ -291,7 +291,7 @@ export function createBots(
       }
       const loaded = getSession(botId, existing.id, true);
       if (title && LEGACY_SYSTEM_SESSION_TITLES.has(loaded.title) && loaded.title !== title) {
-        store.put<Session>('bot_sessions', {
+        store.put<Session>(T.bot_sessions, {
           ...loaded,
           title,
           titleSource: 'system_sync',
@@ -316,13 +316,13 @@ export function createBots(
   function writeMessage(session: Session, role: Message['role'], body: string, fields: Partial<Message> = {}) {
     const completedSeq = fields.completedSeq ?? session.completedSeq;
     const ts = nowMs();
-    store.put<Session>('bot_sessions', {
+    store.put<Session>(T.bot_sessions, {
       ...session,
       nextSeq: session.nextSeq + 1,
       completedSeq,
       updatedAt: ts,
     });
-    const saved = store.put<Message>('messages', {
+    const saved = store.put<Message>(T.messages, {
       ...fields,
       id: fields.id ?? id(),
       botId: session.botId,
@@ -396,7 +396,7 @@ export function createBots(
 
     let replayed = false;
     const committed = store.transaction(() => {
-      const previous = store.get<ConversationRequest>('conversation_requests', botId + ':' + key);
+      const previous = store.get<ConversationRequest>(T.conversation_requests, botId + ':' + key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
         replayed = true;
@@ -581,7 +581,7 @@ export function createBots(
         ...(deferUserMessage ? { queued: true } : {}),
         ...(rolledOverFromSessionId ? { rolledOverFromSessionId, rolloverReason } : {}),
       });
-      store.put<ConversationRequest>('conversation_requests', { id: botId + ':' + key, fingerprint, ...result });
+      store.put<ConversationRequest>(T.conversation_requests, { id: botId + ':' + key, fingerprint, ...result });
       return result;
     });
     if (!replayed) {
@@ -610,12 +610,12 @@ export function createBots(
     let replayed = false;
     const committed = store.transaction(() => {
       active(params.botId);
-      const explicitSession = params.sessionId ? store.get<Session>('bot_sessions', params.sessionId) : undefined;
+      const explicitSession = params.sessionId ? store.get<Session>(T.bot_sessions, params.sessionId) : undefined;
       const existing =
         explicitSession && explicitSession.botId === params.botId && !explicitSession.archived
           ? explicitSession
           : store
-              .list<Session>('bot_sessions')
+              .list<Session>(T.bot_sessions)
               .find(
                 (row) =>
                   row.botId === params.botId &&
@@ -631,7 +631,7 @@ export function createBots(
         });
       const key = `${params.botId}:${params.requestId}`;
       const fingerprint = digest({ sessionId: session.id, messageText, rawAttachments });
-      const previous = store.get<ConversationRequest>('conversation_requests', key);
+      const previous = store.get<ConversationRequest>(T.conversation_requests, key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
         replayed = true;
@@ -676,7 +676,7 @@ export function createBots(
             runId: resolved.sessionRunId,
             resolvedAttentionId: resolved.attentionId,
           };
-          store.put<ConversationRequest>(STORE_TABLES.conversation_requests, { id: key, fingerprint, ...result });
+          store.put<ConversationRequest>(T.conversation_requests, { id: key, fingerprint, ...result });
           return { ...result, deduped: true };
         }
       }
@@ -714,7 +714,7 @@ export function createBots(
         });
       }
       const result = { sessionId: session.id, messageId, runId: run.id, ...(deferUserMessage ? { queued: true } : {}) };
-      store.put<ConversationRequest>('conversation_requests', { id: key, fingerprint, ...result });
+      store.put<ConversationRequest>(T.conversation_requests, { id: key, fingerprint, ...result });
       return { ...result, deduped: false };
     });
     if (!replayed) {
@@ -727,7 +727,7 @@ export function createBots(
     const updated = store.transaction(() => {
       const row = get(text(input.id ?? input.botId, 'botId', 200));
       version(row, input.expectedVersion);
-      return store.put<Bot>('bots', { ...row, archived, version: row.version + 1, updatedAt: Date.now() });
+      return store.put<Bot>(T.bots, { ...row, archived, version: row.version + 1, updatedAt: Date.now() });
     });
     if (archived) autoCompactor.forgetBot(updated.id);
     return updated;
@@ -737,7 +737,7 @@ export function createBots(
     return store.transaction(() => {
       const row = getSession(text(input.botId, 'botId', 200), text(input.sessionId ?? input.id, 'sessionId', 200));
       version(row, input.expectedVersion);
-      return store.put<Session>('bot_sessions', {
+      return store.put<Session>(T.bot_sessions, {
         ...row,
         ...update(row),
         version: row.version + 1,
@@ -772,8 +772,8 @@ export function createBots(
     autoCompactor.resetSessionFailures(sessionId, { removeWorkspaceDocSnapshots: true });
     removeSessionMemorySnapshots(store, sessionId);
     const canonicalKey = computeHarnessSessionKey(botId, sessionId);
-    store.remove(STORE_TABLES.harness_sessions, canonicalKey);
-    store.remove(STORE_TABLES.harness_sessions, sessionId);
+    store.remove(T.harness_sessions, canonicalKey);
+    store.remove(T.harness_sessions, sessionId);
     clearSessionHandoffApprovals(canonicalKey);
   };
   const idleSessionArchiver = createIdleSessionAutoArchiver({
@@ -799,7 +799,7 @@ export function createBots(
     aclStore: extras?.aclStore,
     getUserProfile: extras?.getUserProfile,
     onSessionReset: (sessionId: string, botId?: string) => {
-      const resolvedBotId = botId ?? store.get<Session>('bot_sessions', sessionId)?.botId;
+      const resolvedBotId = botId ?? store.get<Session>(T.bot_sessions, sessionId)?.botId;
       if (resolvedBotId) {
         resetSessionRuntimeState(resolvedBotId, sessionId);
       } else {
@@ -820,7 +820,7 @@ export function createBots(
       enrichBotsList(
         store,
         store
-          .list<Bot>('bots')
+          .list<Bot>(T.bots)
           .filter((row) => input.includeArchived === true || !row.archived)
           .sort((a, b) => b.updatedAt - a.updatedAt),
         resolveCallerPrincipalId(input),
@@ -850,7 +850,7 @@ export function createBots(
               ? input.avatar === null
                 ? resolveDefaultBotAvatar(nextId)
                 : (previous.avatar ?? resolveDefaultBotAvatar(nextId))
-              : allocateAvatarPreset('bot', store.list<Bot>(STORE_TABLES.bots)));
+              : allocateAvatarPreset('bot', store.list<Bot>(T.bots)));
           // Legacy color-only clients may still write this compatibility field.
           const explicitColor = normalizeAvatarColor(input.avatarColor);
           const avatarColor =
@@ -902,7 +902,7 @@ export function createBots(
           if (previous && previous.permissionPolicy !== 'trusted' && permissionPolicy === 'trusted') {
             upgradedToTrustedBotId = nextId;
           }
-          return store.put<Bot>('bots', {
+          return store.put<Bot>(T.bots, {
             id: nextId,
             version: (previous?.version ?? 0) + 1,
             name: text(input.name, 'name', 120),
@@ -952,14 +952,14 @@ export function createBots(
         const next: Bot = { ...bot, version: bot.version + 1, updatedAt: Date.now() };
         if (allowWebSearch) next.allowWebSearch = true;
         else delete next.allowWebSearch;
-        return store.put<Bot>('bots', next);
+        return store.put<Bot>(T.bots, next);
       }),
     'bots.setAllowShell': (input) =>
       store.transaction(() => {
         const bot = active(text(input.id ?? input.botId, 'botId', 200));
         if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
         const allowShell = bool(input.allowShell, 'allowShell');
-        const saved = store.put<Bot>('bots', { ...bot, allowShell, version: bot.version + 1, updatedAt: Date.now() });
+        const saved = store.put<Bot>(T.bots, { ...bot, allowShell, version: bot.version + 1, updatedAt: Date.now() });
         revokeExecutorRulesOnTightening(store, { kind: 'bot', id: saved.id }, bot, saved);
         return saved;
       }),
@@ -971,7 +971,7 @@ export function createBots(
         const next: Bot = { ...bot, version: bot.version + 1, updatedAt: Date.now() };
         if (notificationLevel) next.notificationLevel = notificationLevel;
         else delete next.notificationLevel;
-        return store.put<Bot>('bots', next);
+        return store.put<Bot>(T.bots, next);
       }),
     'bots.ensureDefaultWorkspace': (input) => {
       if (!extras?.dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
@@ -986,7 +986,7 @@ export function createBots(
           const provisioned = ensureDefaultBotWorkspace(dataRoot, bot.id);
           if (provisioned.created) createdDefaultDir = provisioned.path;
           if (bot.workspacePath === provisioned.path) return bot;
-          const saved = store.put<Bot>('bots', {
+          const saved = store.put<Bot>(T.bots, {
             ...bot,
             workspacePath: provisioned.path,
             version: bot.version + 1,
@@ -1098,7 +1098,7 @@ export function createBots(
         const row = getSession(botId, sessionId);
         version(row, input.expectedVersion);
         if (input.confirmed !== true) throw new HostError('CONFIRM_REQUIRED');
-        const relatedRuns = store.list<Run>('runs').filter((run) => run.request.target.sessionId === row.id);
+        const relatedRuns = store.list<Run>(T.runs).filter((run) => run.request.target.sessionId === row.id);
         if (relatedRuns.some((run) => !terminal.has(run.status))) throw new HostError('CONVERSATION_BUSY');
         const ids = sourceIds(botId, row.id);
         const { policy: delPolicy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
@@ -1106,16 +1106,16 @@ export function createBots(
         invalidateCompactions(store, botId, ids);
         attachments?.removeSessionAttachments(botId, row.id);
         extras?.turnChanges?.removeForSession(botId, row.id);
-        for (const message of sessionMessages(botId, row.id)) store.remove('messages', message.id);
+        for (const message of sessionMessages(botId, row.id)) store.remove(T.messages, message.id);
         deleteVectorEmbeddingsForSession(store, row.id);
         redactDeletedSessionRuns(store, relatedRuns);
-        for (const item of store.list('schedule_open_items')) {
+        for (const item of store.list(T.schedule_open_items)) {
           if (item.sessionId === row.id || item.id.startsWith(row.id + ':'))
-            store.remove('schedule_open_items', item.id);
+            store.remove(T.schedule_open_items, item.id);
         }
         removeSessionMemorySnapshots(store, row.id);
         deleteSessionFileHistory(store, row.id);
-        store.remove('bot_sessions', row.id);
+        store.remove(T.bot_sessions, row.id);
         turnContextSessions.delete(row.id);
         extras?.getSessionTitleService?.()?.cancel(row.id);
         extras?.onSessionDeleted?.(row.id);

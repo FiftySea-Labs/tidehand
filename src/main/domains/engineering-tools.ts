@@ -416,10 +416,6 @@ export const ANDROID_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   ANDROID_ACT_SPEC,
 ];
 
-export const ENGINEERING_TOOL_NAMES = new Set(
-  [...CODE_NAV_SPECS, ...SSH_TOOL_SPECS, ...ANDROID_TOOL_SPECS].map((spec) => spec.name),
-);
-
 // ---------------------------------------------------------------------------
 // Code Navigation Helpers
 // ---------------------------------------------------------------------------
@@ -860,7 +856,7 @@ export async function executeEngineeringTool(deps: {
       if (parsed.action === 'update' && !existing) throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
       if (parsed.vaultSecretName && getVaultEntryMeta) {
         const meta = getVaultEntryMeta(parsed.vaultSecretName);
-        if (!meta || meta.scope !== 'ssh') {
+        if (meta?.scope !== 'ssh') {
           throw new HostError('VAULT_ENTRY_NOT_FOUND', {
             vaultSecretName: parsed.vaultSecretName,
             expectedScope: 'ssh',
@@ -973,7 +969,7 @@ export async function executeEngineeringTool(deps: {
       }
       if (getVaultEntryMeta) {
         const meta = getVaultEntryMeta(managedHost.vaultSecretName);
-        if (!meta || meta.scope !== 'ssh') {
+        if (meta?.scope !== 'ssh') {
           throw new HostError('VAULT_ENTRY_NOT_FOUND', {
             vaultSecretName: managedHost.vaultSecretName,
             expectedScope: 'ssh',

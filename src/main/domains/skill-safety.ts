@@ -203,22 +203,6 @@ export function checkNonOwnerReadSkillAccess(params: {
   });
 }
 
-export function assertNonOwnerSkillReadable(params: {
-  skillAccess: SkillAccessMode;
-  skillId: string;
-  skillRoot: string;
-  isSystem: boolean;
-  isWorkspace: boolean;
-  isWorkspaceTrusted: boolean;
-  hasExplicitBinding: boolean;
-  toolName: string;
-  onDeny: () => never;
-}): void {
-  if (!checkNonOwnerReadSkillAccess(params)) {
-    params.onDeny();
-  }
-}
-
 export function guardNonOwnerSkillToolRead(params: {
   nonOwnerRun: boolean;
   isGroupChannel: boolean;

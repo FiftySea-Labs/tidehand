@@ -1,5 +1,5 @@
 import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
-import { STORE_TABLES } from '../../shared/store-tables';
+import { STORE_TABLES as T } from '../../shared/store-tables';
 import type { Bots } from './bots';
 import { bool, digest, id, integer, lookupText, optionalText, read, text, version } from './common';
 import {
@@ -85,7 +85,7 @@ export function createMemory(
   let readdGuardHooks: MemoryReaddGuardHooks | undefined;
 
   function get(botId: string, memoryId: string): Memory {
-    const result = read<Memory>(store, STORE_TABLES.memories, memoryId, 'MEMORY_NOT_FOUND');
+    const result = read<Memory>(store, T.memories, memoryId, 'MEMORY_NOT_FOUND');
     if (botId !== result.botId) throw new HostError('MEMORY_NOT_FOUND');
     return normalizeMemoryRecord(result);
   }
@@ -96,7 +96,7 @@ export function createMemory(
     if (
       items.some(
         (source) =>
-          store.get('messages', source)?.botId !== botId && store.get('bot_sessions', source)?.botId !== botId,
+          store.get(T.messages, source)?.botId !== botId && store.get(T.bot_sessions, source)?.botId !== botId,
       )
     )
       throw new HostError('MEMORY_SOURCE_NOT_FOUND');
@@ -104,12 +104,12 @@ export function createMemory(
   }
 
   function currentEpoch(botId: string): number {
-    return store.get<Epoch>('memory_epochs', botId)?.value ?? 0;
+    return store.get<Epoch>(T.memory_epochs, botId)?.value ?? 0;
   }
 
   function bump(botId: string): number {
     const next = currentEpoch(botId) + 1;
-    store.put<Epoch>('memory_epochs', { id: botId, value: next });
+    store.put<Epoch>(T.memory_epochs, { id: botId, value: next });
     return next;
   }
 
@@ -164,7 +164,7 @@ export function createMemory(
   function snapshot(botId: string, nowMs = clock()) {
     const localToday = localDateString(nowMs);
     const allForBot = store
-      .list<Memory>('memories')
+      .list<Memory>(T.memories)
       .filter((row) => row.botId === botId)
       .map(normalizeMemoryRecord);
 
@@ -208,12 +208,12 @@ export function createMemory(
     },
   ): Memory {
     const normalized = normalizeMemoryRecord(row);
-    store.put<MemoryRevision>('memory_revisions', {
+    store.put<MemoryRevision>(T.memory_revisions, {
       ...normalized,
       id: `${normalized.id}:${normalized.version}`,
       memoryId: normalized.id,
     });
-    store.put<Memory>('memories', normalized);
+    store.put<Memory>(T.memories, normalized);
     syncMemoryVectorIndex(store, options?.semanticIndexer, normalized);
     const epoch =
       change?.overrideEpoch ?? (change?.skipEpochBump ? currentEpoch(normalized.botId) : bump(normalized.botId));
@@ -235,7 +235,7 @@ export function createMemory(
 
   function activeEssentialRows(botId: string, ownerPrincipalId?: string): Memory[] {
     return store
-      .list<Memory>('memories')
+      .list<Memory>(T.memories)
       .filter((r) => isActiveEssentialForOwner(r, botId, ownerPrincipalId))
       .map(normalizeMemoryRecord);
   }
@@ -277,7 +277,7 @@ export function createMemory(
     nextRow: Memory,
     meta: { op: MemoryChangeOp; actor: MemoryChangeActor; batchId: string; nowMs: number },
   ): Memory {
-    const before = store.get<Memory>('memories', nextRow.id);
+    const before = store.get<Memory>(T.memories, nextRow.id);
     return saveRevision(nextRow, {
       op: meta.op,
       actor: meta.actor,
@@ -405,11 +405,11 @@ export function createMemory(
       row.botId === botId && row.sourceRefs.some((ref) => removed.has(ref));
     return {
       memoryIds: store
-        .list<Memory>('memories')
+        .list<Memory>(T.memories)
         .filter(references)
         .map((row) => row.id),
       candidateIds: store
-        .list<Candidate>('memory_candidates')
+        .list<Candidate>(T.memory_candidates)
         .filter((row) => row.status !== 'invalidated' && references(row))
         .map((row) => row.id),
     };
@@ -422,16 +422,16 @@ export function createMemory(
     const removedRows: Memory[] = [];
     const references = (row: { botId: string; sourceRefs: string[] }) =>
       row.botId === botId && row.sourceRefs.some((ref) => removed.has(ref));
-    for (const row of store.list<Memory>('memories').filter(references)) {
+    for (const row of store.list<Memory>(T.memories).filter(references)) {
       removedRows.push(normalizeMemoryRecord(row));
-      store.remove('memories', row.id);
+      store.remove(T.memories, row.id);
       deleteMemoryVectorIndex(store, botId, row.id);
       changed = true;
     }
-    for (const row of store.list<MemoryRevision>('memory_revisions').filter(references))
-      store.remove('memory_revisions', row.id);
-    for (const row of store.list<Candidate>('memory_candidates').filter(references)) {
-      store.put<Candidate>('memory_candidates', { ...row, text: '', status: 'invalidated', version: row.version + 1 });
+    for (const row of store.list<MemoryRevision>(T.memory_revisions).filter(references))
+      store.remove(T.memory_revisions, row.id);
+    for (const row of store.list<Candidate>(T.memory_candidates).filter(references)) {
+      store.put<Candidate>(T.memory_candidates, { ...row, text: '', status: 'invalidated', version: row.version + 1 });
     }
     if (changed) {
       const epoch = bump(botId);
@@ -472,7 +472,7 @@ export function createMemory(
       input.confidence === 'high' || input.confidence === 'medium' ? input.confidence : undefined;
     const candidateId = digest([botId, proposalText, sourceRefs.sort(), target?.id, target?.version, validUntil]);
     return (
-      store.get<Candidate>('memory_candidates', candidateId) ?? {
+      store.get<Candidate>(T.memory_candidates, candidateId) ?? {
         id: candidateId,
         version: 1,
         botId,
@@ -494,7 +494,7 @@ export function createMemory(
     const botId = text(input.botId, 'botId', 200);
     getBots().active(botId);
     const candidateId = text(input.candidateId ?? input.id, 'candidateId', 200);
-    const item = read<Candidate>(store, STORE_TABLES.memory_candidates, candidateId, 'CANDIDATE_NOT_FOUND');
+    const item = read<Candidate>(store, T.memory_candidates, candidateId, 'CANDIDATE_NOT_FOUND');
     if (item.botId !== botId) throw new HostError('CANDIDATE_NOT_FOUND');
     version(item, input.expectedVersion ?? input.expectedCandidateVersion);
     if (item.status !== 'pending') throw new HostError('CANDIDATE_RESOLVED');
@@ -539,7 +539,7 @@ export function createMemory(
       getBots().get(botId);
       const query = optionalText(input.query, 'query', 200);
       const statusFilter = optionalText(input.statusFilter, 'statusFilter', 20);
-      const rows = query ? lookupText<Memory>(store, 'memories', botId, query, 'text') : store.list<Memory>('memories');
+      const rows = query ? lookupText<Memory>(store, 'memories', botId, query, 'text') : store.list<Memory>(T.memories);
       return rows
         .filter((row) => row.botId === botId)
         .map(normalizeMemoryRecord)
@@ -760,7 +760,7 @@ export function createMemory(
       const memoryId = text(input.id ?? input.memoryId, 'memoryId', 200);
       get(botId, memoryId);
       return store
-        .list<MemoryRevision>('memory_revisions')
+        .list<MemoryRevision>(T.memory_revisions)
         .filter((row) => row.memoryId === memoryId && row.botId === botId)
         .sort((a, b) => b.version - a.version)
         .slice(0, 100);
@@ -820,7 +820,7 @@ export function createMemory(
         const number = integer(input.revision, 'revision', 1, Number.MAX_SAFE_INTEGER);
         const revision = read<MemoryRevision>(
           store,
-          STORE_TABLES.memory_revisions,
+          T.memory_revisions,
           `${row.id}:${number}`,
           'MEMORY_REVISION_NOT_FOUND',
         );
@@ -874,10 +874,10 @@ export function createMemory(
         getBots().get(botId);
         const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
         version(row, input.expectedVersion);
-        store.remove('memories', row.id);
+        store.remove(T.memories, row.id);
         deleteMemoryVectorIndex(store, botId, row.id);
-        for (const revision of store.list<MemoryRevision>('memory_revisions')) {
-          if (revision.memoryId === row.id) store.remove('memory_revisions', revision.id);
+        for (const revision of store.list<MemoryRevision>(T.memory_revisions)) {
+          if (revision.memoryId === row.id) store.remove(T.memory_revisions, revision.id);
         }
         const epoch = bump(botId);
         appendChangeLog({
@@ -897,7 +897,7 @@ export function createMemory(
       getBots().get(botId);
       const nowMs = clock();
       return store
-        .list<Candidate>('memory_candidates')
+        .list<Candidate>(T.memory_candidates)
         .filter(
           (row) =>
             row.botId === botId &&
@@ -930,14 +930,14 @@ export function createMemory(
           sourceRefs,
           { actor: 'user' },
         );
-        store.put<Candidate>('memory_candidates', { ...item, status: 'accepted', version: item.version + 1 });
+        store.put<Candidate>(T.memory_candidates, { ...item, status: 'accepted', version: item.version + 1 });
         return saved;
       }),
     'memory.rejectCandidate': (input) =>
       store.transaction(() => {
         const nowMs = clock();
         const item = candidate(input);
-        const rejected = store.put<Candidate>('memory_candidates', {
+        const rejected = store.put<Candidate>(T.memory_candidates, {
           ...item,
           status: 'rejected',
           version: item.version + 1,
@@ -984,11 +984,11 @@ export function createMemory(
         target?.version,
         validUntil,
       ]);
-      const existing = store.get<Candidate>('memory_candidates', candidateId);
+      const existing = store.get<Candidate>(T.memory_candidates, candidateId);
       if (existing && existing.status === 'pending' && !isCandidateExpired(existing, nowMs)) {
         return { proposed: true, candidateId: existing.id, pendingApproval: true, duplicate: true };
       }
-      const saved = store.put<Candidate>('memory_candidates', {
+      const saved = store.put<Candidate>(T.memory_candidates, {
         id: candidateId,
         version: (existing?.version ?? 0) + 1,
         botId,
@@ -1084,7 +1084,7 @@ export function createMemory(
           beforeSnapshot,
         };
       }
-      const duplicate = findActiveDuplicateMemory(store.list<Memory>('memories'), botId, scopeOwner, normalized);
+      const duplicate = findActiveDuplicateMemory(store.list<Memory>(T.memories), botId, scopeOwner, normalized);
       if (duplicate) return { memory: duplicate, created: false, duplicate: true };
       const saved = save(
         { botId, text: body, ...originPatch, ...(input.until !== undefined ? { until: input.until } : {}) },
@@ -1114,7 +1114,7 @@ export function createMemory(
       const row = get(botId, text(memoryId, 'memoryId', 200));
       version(row, expectedVersion);
       if (beforeSnapshot && typeof beforeSnapshot.version === 'number') {
-        const prevRevision = store.get<MemoryRevision>('memory_revisions', `${row.id}:${beforeSnapshot.version}`);
+        const prevRevision = store.get<MemoryRevision>(T.memory_revisions, `${row.id}:${beforeSnapshot.version}`);
         const restoredText =
           prevRevision?.text ?? (typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : row.text);
         const restoredEnabled =

@@ -25,11 +25,6 @@ export function parseSemver(raw: string | undefined): ParsedSemver | undefined {
   return { major, minor, patch, ...(match[4] ? { prerelease: match[4] } : {}) };
 }
 
-export function parseSemverTriplet(raw: string | undefined): readonly [number, number, number] | undefined {
-  const parsed = parseSemver(raw);
-  return parsed ? [parsed.major, parsed.minor, parsed.patch] : undefined;
-}
-
 export function compareSemver(a: readonly [number, number, number], b: readonly [number, number, number]): number {
   if (a[0] !== b[0]) return a[0] - b[0];
   if (a[1] !== b[1]) return a[1] - b[1];
@@ -57,7 +52,7 @@ export function clampAutomatedPersistentEffort(
   effort: string | undefined,
   supportedEfforts?: readonly string[],
 ): string | undefined {
-  if (!effort || effort.trim().toLowerCase() !== 'persistent') return effort;
+  if (effort?.trim().toLowerCase() !== 'persistent') return effort;
   if (supportedEfforts && supportedEfforts.length > 0) {
     const preferred = ['ultra', 'xhigh', 'high', 'medium'].find((tier) => supportedEfforts.includes(tier));
     if (preferred) return preferred;

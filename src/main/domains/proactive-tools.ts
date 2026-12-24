@@ -30,6 +30,7 @@ import {
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const proposalActionSchema = z.strictObject({
   id: z.string().trim().min(1).max(64).optional(),
@@ -432,7 +433,7 @@ export async function executeProactiveTool(deps: {
       ...(u.reason ? { reason: u.reason } : {}),
     }));
     intent();
-    store.put('flow_no_update_stage', {
+    store.put(STORE_TABLES.flow_no_update_stage, {
       id: run.id,
       reason: parsed.reason,
       ...(parsed.nextDigest ? { nextDigest: parsed.nextDigest } : {}),

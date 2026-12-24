@@ -198,39 +198,6 @@ export function createInboundDeliveryTracker(store: Store, instanceId = randomUU
   return tracker;
 }
 
-/**
- * Atomically claims outbound delivery for a settled inbound run so concurrent
- * or replayed wait handlers can never send duplicate replies or attachments.
- */
-export function claimInboundReplyDelivery(
-  store: Store,
-  params: { channelId: string; chatId: string; runId: string; inboundMessageId: string; now?: number },
-): boolean {
-  const replyKey = buildReplyDeliveryKey(params.runId, params.channelId);
-  const now = params.now ?? Date.now();
-  return store.transaction(() => {
-    const existing = store.get<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries, replyKey);
-    if (existing) {
-      if (isDeliveryMarkedSent(existing)) return false;
-      if (existing.status === 'sending') {
-        const stale = typeof existing.sentAt !== 'number' || now - existing.sentAt >= STALE_SENDING_CLAIM_MS;
-        if (!stale) return false;
-      }
-    }
-    store.put<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries, {
-      id: replyKey,
-      kind: 'inbound_reply',
-      channelId: params.channelId,
-      chatId: params.chatId,
-      runId: params.runId,
-      inboundMessageId: params.inboundMessageId,
-      status: 'sending',
-      sentAt: now,
-    });
-    return true;
-  });
-}
-
 export function rollbackInboundReplyClaim(store: Store, runId: string, channelId: string): void {
   try {
     store.remove(STORE_TABLES.channel_outbound_deliveries, buildReplyDeliveryKey(runId, channelId));

@@ -493,7 +493,7 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
       const existing = store.get<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, principalId);
       if (!existing) throw new HostError('PRINCIPAL_NOT_FOUND');
       const boundDevices = store
-        .list<Item & { status?: string; principalId?: string }>('remote_devices')
+        .list<Item & { status?: string; principalId?: string }>(STORE_TABLES.remote_devices)
         .filter((d) => d.status !== 'revoked' && d.principalId === principalId);
       if (boundDevices.length > 0) {
         throw new HostError('PRINCIPAL_IN_USE', { deviceCount: boundDevices.length });

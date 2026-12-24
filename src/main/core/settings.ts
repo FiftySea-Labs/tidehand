@@ -88,7 +88,7 @@ export function createCoreSettings(
   let runtimeLanguage: DesktopLanguage = 'en';
 
   const get = (): Settings => {
-    const stored = store.get<Settings>('settings', 'desktop');
+    const stored = store.get<Settings>(STORE_TABLES.settings, 'desktop');
     const storedLanguage: DesktopLanguage | undefined =
       stored?.language === 'zh-CN' || stored?.language === 'en' ? stored.language : undefined;
     return {
@@ -152,7 +152,7 @@ export function createCoreSettings(
       throw new HostError('VERSION_CONFLICT');
     }
     runtimeLanguage = next;
-    store.put<Settings>('settings', {
+    store.put<Settings>(STORE_TABLES.settings, {
       ...current,
       version: current.version + 1,
       language: next,
@@ -173,7 +173,7 @@ export function createCoreSettings(
       sound: typeof patch.sound === 'boolean' ? patch.sound : (current.notifications.sound ?? true),
       summarize: typeof patch.summarize === 'boolean' ? patch.summarize : (current.notifications.summarize ?? true),
     };
-    store.put<Settings>('settings', {
+    store.put<Settings>(STORE_TABLES.settings, {
       ...current,
       version: current.version + 1,
       notifications: nextNotifications,
@@ -202,7 +202,7 @@ export function createCoreSettings(
         next[key] = trimmed;
       }
     }
-    store.put<Settings>('settings', { ...current, version: current.version + 1, shortcuts: next });
+    store.put<Settings>(STORE_TABLES.settings, { ...current, version: current.version + 1, shortcuts: next });
     hooks.onShortcutsChange?.(next);
     return snapshot();
   }
@@ -252,7 +252,7 @@ export function createCoreSettings(
       (currentBehavior.statusIslandEnabled ?? true) !== (nextBehavior.statusIslandEnabled ?? true) ||
       (currentBehavior.statusIslandQuietOnFocusedRoute ?? true) !==
         (nextBehavior.statusIslandQuietOnFocusedRoute ?? true);
-    store.put<Settings>('settings', {
+    store.put<Settings>(STORE_TABLES.settings, {
       ...current,
       version: current.version + 1,
       behavior: nextBehavior,
@@ -312,7 +312,7 @@ export function createCoreSettings(
       }
       const raw = (input.quietHours && typeof input.quietHours === 'object' ? input.quietHours : input) as Data;
       const next = normalizeQuietHours(raw, current.quietHours ?? DEFAULT_QUIET_HOURS);
-      store.put<Settings>('settings', {
+      store.put<Settings>(STORE_TABLES.settings, {
         ...current,
         version: current.version + 1,
         quietHours: next,
@@ -334,7 +334,7 @@ export function createCoreSettings(
         pins.unshift({ kind, id: entityId });
         if (pins.length > MAX_SIDEBAR_PINS) pins.length = MAX_SIDEBAR_PINS;
       }
-      store.put<Settings>('settings', { ...current, version: current.version + 1, sidebarPins: pins });
+      store.put<Settings>(STORE_TABLES.settings, { ...current, version: current.version + 1, sidebarPins: pins });
       return snapshot();
     },
     'settings.updateShortcuts': (input) => {
@@ -424,7 +424,7 @@ export function createCoreSettings(
   function resolveEntityName(run?: Run): string | undefined {
     if (!run) return undefined;
     if (run.request.trigger === 'group_message' && run.request.target.groupChatId) {
-      const gc = store.get<Item & { name?: string }>('group_chats', run.request.target.groupChatId);
+      const gc = store.get<Item & { name?: string }>(STORE_TABLES.group_chats, run.request.target.groupChatId);
       if (gc?.name) return gc.name;
     }
     const entityTable = run.request.executor.kind === 'flow' ? 'flows' : 'bots';
@@ -458,7 +458,7 @@ export function createCoreSettings(
     summaryBody?: string;
     path: string;
   } {
-    const run = store.get<Run>('runs', record.runId);
+    const run = store.get<Run>(STORE_TABLES.runs, record.runId);
     const entityName = resolveEntityName(run);
     const details = record.details && typeof record.details === 'object' ? record.details : undefined;
     const toolLabel =
@@ -502,10 +502,14 @@ export function createCoreSettings(
     summaryBody?: string,
     customTitle?: string,
   ) {
-    if (store.get('notification_deliveries', id)) return;
+    if (store.get(STORE_TABLES.notification_deliveries, id)) return;
     const prefs = get().notifications;
     const allowed = primed && prefs[kind] && Boolean(hooks.notify?.isSupported());
-    const record = store.put('notification_deliveries', { id, kind, status: allowed ? 'requested' : 'skipped' });
+    const record = store.put(STORE_TABLES.notification_deliveries, {
+      id,
+      kind,
+      status: allowed ? 'requested' : 'skipped',
+    });
     if (!allowed || !hooks.notify) return;
     const t = translateForMain(getLanguage());
     const baseBodyKey =
@@ -526,10 +530,10 @@ export function createCoreSettings(
       body,
       silent: prefs.sound === false,
       onShow: () => {
-        store.put('notification_deliveries', { ...record, status: 'shown' });
+        store.put(STORE_TABLES.notification_deliveries, { ...record, status: 'shown' });
       },
       onFailed: () => {
-        store.put('notification_deliveries', { ...record, status: 'failed' });
+        store.put(STORE_TABLES.notification_deliveries, { ...record, status: 'failed' });
         if (dispose) activeClosers.delete(dispose);
       },
       onClose: () => {

@@ -165,7 +165,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           const mode = getBotGrantMode(policy, entity.id);
           if (!isBotReadable(mode)) return false;
           if (entity.sessionId) {
-            const sess = ctx.store.get<BotSessionAclRow>('bot_sessions', entity.sessionId);
+            const sess = ctx.store.get<BotSessionAclRow>(STORE_TABLES.bot_sessions, entity.sessionId);
             return Boolean(sess && canAccessSession(policy, mode, sess, { store: ctx.store, botId: entity.id }));
           }
           return true;
@@ -175,10 +175,10 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           if (owner) return true;
           const mode = getGroupGrantMode(policy, entity.id);
           if (!isGroupReadable(mode)) return false;
-          const gc = ctx.store.get<Item & { memberBotIds?: string[] }>('group_chats', entity.id);
+          const gc = ctx.store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, entity.id);
           if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
           if (entity.sessionId) {
-            const sess = ctx.store.get<GroupSessionAclRow>('group_sessions', entity.sessionId);
+            const sess = ctx.store.get<GroupSessionAclRow>(STORE_TABLES.group_sessions, entity.sessionId);
             return Boolean(
               sess && canAccessGroupSession(policy, mode, sess, { store: ctx.store, groupChatId: entity.id }),
             );
@@ -201,7 +201,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             item.kind === 'flow_optimization' ||
             item.kind === 'skill_learning_suggestion' ||
             item.kind === 'proactive_feedback' ||
-            (item.kind === 'follow_up' && (!item.entity.sessionId || !item.entity.sessionId.trim())) ||
+            (item.kind === 'follow_up' && !item.entity.sessionId?.trim()) ||
             (item.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel))
         ) {
           continue;
@@ -265,7 +265,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             entry.kind === 'flow_optimization' ||
             entry.kind === 'skill_learning_suggestion' ||
             entry.kind === 'proactive_feedback' ||
-            (entry.kind === 'follow_up' && (!entry.entity.sessionId || !entry.entity.sessionId.trim())) ||
+            (entry.kind === 'follow_up' && !entry.entity.sessionId?.trim()) ||
             (entry.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel))
         ) {
           return false;
@@ -336,13 +336,13 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       if (!Array.isArray(value)) return value;
       // Never expose empty groups that would leak private owner BOTs or groups.
       const visibleGroupIds = new Set<string>();
-      for (const bot of ctx.store.list<Item & { archived?: boolean; groupId?: string }>('bots')) {
+      for (const bot of ctx.store.list<Item & { archived?: boolean; groupId?: string }>(STORE_TABLES.bots)) {
         if (!bot.archived && bot.groupId && isBotReadable(getBotGrantMode(policy, bot.id))) {
           visibleGroupIds.add(bot.groupId);
         }
       }
       for (const gc of ctx.store.list<Item & { archived?: boolean; groupId?: string; memberBotIds?: string[] }>(
-        'group_chats',
+        STORE_TABLES.group_chats,
       )) {
         if (
           !gc.archived &&
@@ -365,7 +365,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
     filter: (ctx, policy, _input, value) => {
       if (!Array.isArray(value)) return value;
       const visibleFlowGroupIds = new Set<string>();
-      for (const flow of ctx.store.list<Item & { archived?: boolean; groupId?: string }>('flows')) {
+      for (const flow of ctx.store.list<Item & { archived?: boolean; groupId?: string }>(STORE_TABLES.flows)) {
         if (!flow.archived && flow.groupId && getFlowGrantMode(policy, flow.id) !== 'none') {
           visibleFlowGroupIds.add(flow.groupId);
         }
@@ -791,7 +791,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           return false;
         }
         if (typeof row.childRunId === 'string' && row.childRunId) {
-          const childRun = ctx.store.get<Run>('runs', row.childRunId);
+          const childRun = ctx.store.get<Run>(STORE_TABLES.runs, row.childRunId);
           if (childRun && !resolveRunAccess(ctx.store, policy, childRun).readable) return false;
         }
         return true;
@@ -810,7 +810,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         if (!isBotReadable(mode)) return false;
         const sessionId = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
         if (!sessionId) return false;
-        const sess = ctx.store.get<BotSessionAclRow>('bot_sessions', sessionId);
+        const sess = ctx.store.get<BotSessionAclRow>(STORE_TABLES.bot_sessions, sessionId);
         return Boolean(
           sess &&
             sess.botId === row.botId &&
@@ -835,16 +835,16 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         const mode = getBotGrantMode(policy, row.parentBotId);
         if (!isBotReadable(mode)) return false;
         if (row.parentSessionId) {
-          const sess = ctx.store.get<BotSessionAclRow>('bot_sessions', row.parentSessionId);
+          const sess = ctx.store.get<BotSessionAclRow>(STORE_TABLES.bot_sessions, row.parentSessionId);
           return Boolean(sess && canAccessSession(policy, mode, sess, { store: ctx.store, botId: row.parentBotId }));
         }
         // Fail-closed when parentSessionId is absent: verify ownership via parentRunId or childRunId.
         if (row.parentRunId) {
-          const parentRun = ctx.store.get<Run>('runs', row.parentRunId);
+          const parentRun = ctx.store.get<Run>(STORE_TABLES.runs, row.parentRunId);
           if (parentRun) return resolveRunAccess(ctx.store, policy, parentRun).readable;
         }
         if (row.childRunId) {
-          const childRun = ctx.store.get<Run>('runs', row.childRunId);
+          const childRun = ctx.store.get<Run>(STORE_TABLES.runs, row.childRunId);
           if (childRun) return resolveRunAccess(ctx.store, policy, childRun).readable;
         }
         return false;
@@ -1009,7 +1009,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         }
       }
       const authorizedBots = ctx.store
-        .list<Item & { archived?: boolean; selection?: { modelId?: string; connectionId?: string } }>('bots')
+        .list<Item & { archived?: boolean; selection?: { modelId?: string; connectionId?: string } }>(STORE_TABLES.bots)
         .filter((b) => !b.archived && isBotReadable(getBotGrantMode(policy, b.id)));
       const authorizedBotModeById = new Map(authorizedBots.map((b) => [b.id, getBotGrantMode(policy, b.id)]));
       const usedModelIds = new Set(

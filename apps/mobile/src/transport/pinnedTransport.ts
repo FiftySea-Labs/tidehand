@@ -131,17 +131,6 @@ export function isPinnedTransportAvailable(): boolean {
   return resolveNativeModule() !== null;
 }
 
-/**
- * Performs a zero-credential read-only TLS handshake to inspect a self-hosted relay's SPKI fingerprint.
- */
-export async function inspectMobileRelayPeerPin(url: string, timeoutMs = 5_000): Promise<InspectedPeerPin> {
-  const mod = resolveNativeModule();
-  if (!mod) {
-    throw new RemoteProtocolError('PINNED_TRANSPORT_UNAVAILABLE');
-  }
-  return mod.inspectPeerPin(url, timeoutMs);
-}
-
 function normalizeHeaders(raw?: HeadersInit): Record<string, string> {
   const out: Record<string, string> = {};
   if (!raw) return out;

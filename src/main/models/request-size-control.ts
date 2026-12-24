@@ -3,7 +3,6 @@ import type { PromptMessage, PromptPart } from '../../shared/host';
 
 const MiB = 1024 * 1024;
 export const DEFAULT_IMAGE_TRIGGER_BYTES = 12 * MiB;
-export const DEFAULT_IMAGE_TARGET_BYTES = Math.floor(DEFAULT_IMAGE_TRIGGER_BYTES * 0.45);
 
 export type RequestSizeModelFamily = 'gpt' | 'claude' | 'other';
 

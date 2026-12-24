@@ -10,6 +10,7 @@ import {
   sanitizeFlowDirectoryBindingsForExport,
   sanitizeFlowDirectoryBindingsForImport,
 } from './flows/portable-sanitize';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const PORTABLE_FORMAT = 'tidehand-portable-v1';
 const MAX_IMPORT_ZIP_BYTES = 2 * 1024 * 1024;
@@ -202,13 +203,13 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
       const strippedFields = ['workspacePath', 'selection', 'credentials'];
 
       if (kind === 'bot') {
-        const bot = store.get<Bot>('bots', entityId);
+        const bot = store.get<Bot>(STORE_TABLES.bots, entityId);
         if (!bot) throw new HostError('BOT_NOT_FOUND');
         name = bot.name;
         payload = sanitizeBotForExport(bot);
         readme = `# ${payload.name}\n\nExported TideHand BOT package.\n\n## Role\n\n${payload.role}\n`;
       } else {
-        const flow = store.get<Flow>('flows', entityId);
+        const flow = store.get<Flow>(STORE_TABLES.flows, entityId);
         if (!flow) throw new HostError('FLOW_NOT_FOUND');
         name = flow.name;
         const sanitized = sanitizeFlowForExport(flow);

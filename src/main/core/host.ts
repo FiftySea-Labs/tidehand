@@ -9,16 +9,8 @@ import {
   forwardBotChannelRunActivity,
   type LocalRuntimeRunEvent,
 } from './host/local-run-event';
-import {
-  HostError,
-  type Data,
-  type Domains,
-  type HostChangeDetail,
-  type Item,
-  type Models,
-  type Runs,
-  type Store,
-} from '../../shared/host';
+import { HostError } from '../../shared/host';
+import type { Data, Domains, HostChangeDetail, Item, Models, Runs, Store } from '../../shared/host';
 import { createDiagnosticsService, type DiagnosticsDesktopHooks } from '../diagnostics';
 import { createDesktopTelemetryService, type CrashReporterSyncPayload } from '../telemetry';
 import {
@@ -99,6 +91,7 @@ import { createHostSystemPermissionsBridge } from './host/system-permissions-bri
 import { createCoreSecrets, type SecretBackend } from './secrets';
 import { buildOverlayStatusProjection } from './overlay-status';
 import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior, type ShortcutOverrides } from './settings';
+import { STORE_TABLES as T } from '../../shared/store-tables';
 
 export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
 
@@ -263,7 +256,7 @@ export function createCoreHost(
           platform.setBadgeCount(counts.actionable + counts.unread);
         } else {
           const pendingAtt = store
-            .list<Item & { status?: string }>('attention_requests')
+            .list<Item & { status?: string }>(T.attention_requests)
             .filter((r) => r.status === 'pending').length;
           platform.setBadgeCount(pendingAtt);
         }
@@ -508,7 +501,7 @@ export function createCoreHost(
 
   const getRemoteHostIdentity = async () => {
     const id = await remoteIdentity.ensure();
-    const configuredName = store.get<{ id: string; hostName?: string }>('remote_settings', 'remote-mobile')?.hostName;
+    const configuredName = store.get<{ id: string; hostName?: string }>(T.remote_settings, 'remote-mobile')?.hostName;
     return { hostId: id.hostId, hostName: configuredName || id.hostName };
   };
 
@@ -615,7 +608,7 @@ export function createCoreHost(
       isOwnerPolicy(policy) || policy.capabilities.allowOverlayDirect === true
         ? (remoteService?.getActiveOverlayHints() ?? [])
         : [],
-    isEnabled: () => store.get<{ id: string; enabled?: boolean }>('remote_settings', 'remote-mobile')?.enabled === true,
+    isEnabled: () => store.get<{ id: string; enabled?: boolean }>(T.remote_settings, 'remote-mobile')?.enabled === true,
     invokeHostAction: (action, input) => invoke(action, input),
     stageAttachmentBuffer: domains.stageAttachmentBuffer
       ? (params) => domains.stageAttachmentBuffer!(params)
@@ -819,12 +812,12 @@ export function createCoreHost(
     scheduler.onRunSettled(run);
     const flowRecord =
       run.request.executor.kind === 'flow'
-        ? store.get<{ id: string; name?: string; notifyPolicy?: FlowNotifyPolicy }>('flows', run.request.executor.id)
+        ? store.get<{ id: string; name?: string; notifyPolicy?: FlowNotifyPolicy }>(T.flows, run.request.executor.id)
         : undefined;
     const botRecord =
       run.request.executor.kind === 'bot'
         ? store.get<{ id: string; name?: string; notificationLevel?: 'all' | 'needs_me' | 'muted' }>(
-            'bots',
+            T.bots,
             run.request.executor.id,
           )
         : undefined;
@@ -836,7 +829,7 @@ export function createCoreHost(
     });
     if (decision.deliver && (run.status === 'succeeded' || run.status === 'failed' || run.status === 'partial')) {
       const groupRecord = run.request.target.groupChatId
-        ? store.get<{ id: string; name?: string }>('group_chats', run.request.target.groupChatId)
+        ? store.get<{ id: string; name?: string }>(T.group_chats, run.request.target.groupChatId)
         : undefined;
       const entityName =
         groupRecord?.name ||

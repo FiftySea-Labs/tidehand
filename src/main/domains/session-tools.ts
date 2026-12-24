@@ -24,6 +24,7 @@ import { resolveActiveProjectForRun } from '../policy/workspace-scope';
 import type { Bots, Session } from './bots';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export const sessionStartNewSchema = z.strictObject({
   title: z.string().trim().min(1).max(120).optional().describe('Optional title for the new conversation.'),
@@ -135,7 +136,7 @@ export function executeSessionLifecycleTool(deps: ExecuteSessionToolDeps): Data 
       bots().appendHandoffMessage(botId, created.id, parsed.handoffSummary);
       handoffInjected = true;
     }
-    const fresh = store.get<Session>('bot_sessions', created.id) ?? created;
+    const fresh = store.get<Session>(STORE_TABLES.bot_sessions, created.id) ?? created;
     const controlAction = recordControlAction?.({
       runId: run.id,
       botId,
@@ -162,7 +163,7 @@ export function executeSessionLifecycleTool(deps: ExecuteSessionToolDeps): Data 
     intent();
     const limit = parsed.limit ?? 15;
     const rows = store
-      .list<Session>('bot_sessions')
+      .list<Session>(STORE_TABLES.bot_sessions)
       .filter(
         (row) =>
           row.botId === botId &&
@@ -241,7 +242,7 @@ export function executeSessionLifecycleTool(deps: ExecuteSessionToolDeps): Data 
   if (!inPrivacyIsolatedProject && !isSessionInPrivacyIsolatedProject(store, existing)) {
     onSessionBoundary?.(botId);
   }
-  const archived = store.put<Session>('bot_sessions', {
+  const archived = store.put<Session>(STORE_TABLES.bot_sessions, {
     ...existing,
     archived: true,
     version: existing.version + 1,
@@ -277,14 +278,14 @@ export function restoreSessionControlAction(
   beforeSnapshot: Data | undefined,
   expectedVersion: number,
 ): void {
-  const current = store.get<Session>('bot_sessions', targetId);
+  const current = store.get<Session>(STORE_TABLES.bot_sessions, targetId);
   if (!current || current.version !== expectedVersion) {
     throw new HostError('CONTROL_ACTION_STALE', {
       reason: 'This conversation was modified again and cannot be undone here.',
     });
   }
   if (kind === 'session_create') {
-    store.put<Session>('bot_sessions', {
+    store.put<Session>(STORE_TABLES.bot_sessions, {
       ...current,
       archived: true,
       version: current.version + 1,
@@ -294,7 +295,7 @@ export function restoreSessionControlAction(
   }
   if (kind === 'session_rename') {
     const prevTitle = typeof beforeSnapshot?.title === 'string' ? beforeSnapshot.title : current.title;
-    store.put<Session>('bot_sessions', {
+    store.put<Session>(STORE_TABLES.bot_sessions, {
       ...current,
       title: prevTitle,
       version: current.version + 1,
@@ -302,7 +303,7 @@ export function restoreSessionControlAction(
     });
     return;
   }
-  store.put<Session>('bot_sessions', {
+  store.put<Session>(STORE_TABLES.bot_sessions, {
     ...current,
     archived: false,
     version: current.version + 1,

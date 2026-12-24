@@ -106,9 +106,9 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
     if (committed.ok && committed.value && typeof committed.value === 'object') {
       const meta = committed.value as { id?: string };
       if (typeof meta.id === 'string' && meta.id) {
-        const stored = ctx.store.get<Item & Data>('attachments', meta.id);
+        const stored = ctx.store.get<Item & Data>(STORE_TABLES.attachments, meta.id);
         if (stored) {
-          ctx.store.put('attachments', { ...stored, uploadedByPrincipalId: policy.id });
+          ctx.store.put(STORE_TABLES.attachments, { ...stored, uploadedByPrincipalId: policy.id });
         }
       }
     }

@@ -350,26 +350,6 @@ export async function writeProjectSimpleTextFile(params: {
   await invoke('projects.files.write', params);
 }
 
-/**
- * Attaches Escape + outside-pointerdown listeners to close an anchored popover cleanly.
- */
-export function attachPopoverDismissListeners(allowedSelectors: readonly string[], onDismiss: () => void): () => void {
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') onDismiss();
-  };
-  const onPointerDown = (e: MouseEvent) => {
-    const target = e.target as HTMLElement | null;
-    if (allowedSelectors.some((sel) => target?.closest(sel))) return;
-    onDismiss();
-  };
-  window.addEventListener('keydown', onKey);
-  window.addEventListener('pointerdown', onPointerDown);
-  return () => {
-    window.removeEventListener('keydown', onKey);
-    window.removeEventListener('pointerdown', onPointerDown);
-  };
-}
-
 export async function patchProjectFrontmatterOrDraft(params: {
   projectId: string;
   file: ProjectFileReadResult;

@@ -20,6 +20,7 @@ import {
 } from './workspace-files-ops';
 import { createWorkspaceWatcher } from './workspace-watcher';
 import { resolveScopedBotSessionFile } from './session-file-history';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export { validateWorkspaceEntryName, type WorkspaceFilePreviewPayload };
 
@@ -133,7 +134,7 @@ async function resolveApprovedRootsAsync(
   };
 
   await pushRoot(workspacePath, true);
-  for (const grant of store.list<GrantRow>('grants')) {
+  for (const grant of store.list<GrantRow>(STORE_TABLES.grants)) {
     if (grant.revoked) continue;
     if (grant.executor?.kind === 'bot' && grant.executor?.id === botId && grant.toolName === 'read_file') {
       await pushRoot(grant.resourcePath, false);
@@ -165,7 +166,7 @@ function resolveApprovedRoots(
   };
 
   pushRoot(workspacePath, true);
-  for (const grant of store.list<GrantRow>('grants')) {
+  for (const grant of store.list<GrantRow>(STORE_TABLES.grants)) {
     if (grant.revoked) continue;
     if (grant.executor?.kind === 'bot' && grant.executor?.id === botId && grant.toolName === 'read_file') {
       pushRoot(grant.resourcePath, false);

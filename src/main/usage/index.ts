@@ -27,6 +27,7 @@ import {
   repriceUnpricedLedgerRows,
 } from './ledger';
 import { countUserPriceOverrides, loadCachedPricingCatalog } from './pricing';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const VALID_RANGES = new Set(['today', '7d', '30d', 'all']);
 const VALID_METRICS = new Set<UsageMetric>(['tokens', 'cost']);
@@ -238,7 +239,7 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
         dailyBudgetUsd: parseBudget(input.dailyBudgetUsd, current.dailyBudgetUsd),
         monthlyBudgetUsd: parseBudget(input.monthlyBudgetUsd, current.monthlyBudgetUsd),
       };
-      store.put('settings', { id: 'usage_preferences_v1', ...next, updatedAt: Date.now() });
+      store.put(STORE_TABLES.settings, { id: 'usage_preferences_v1', ...next, updatedAt: Date.now() });
       const prunedRuns = retentionDays > 0 ? pruneUsageLedger(db, retentionDays) : 0;
       return { preferences: next, prunedRuns };
     },
@@ -247,7 +248,7 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       const retentionDays: UsageRetentionDays = days === 30 || days === 90 || days === 365 ? days : 0;
       const current = readUsagePreferences(store);
       const next: UsagePreferences = { ...current, retentionDays };
-      store.put('settings', { id: 'usage_preferences_v1', ...next, updatedAt: Date.now() });
+      store.put(STORE_TABLES.settings, { id: 'usage_preferences_v1', ...next, updatedAt: Date.now() });
       const prunedRuns = retentionDays > 0 ? pruneUsageLedger(db, retentionDays) : 0;
       return { preferences: next, prunedRuns };
     },

@@ -1,7 +1,6 @@
 import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
 import { HostError, type AttachmentMeta, type Data, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import type { ChannelOutboundTarget } from '../domains/channel-outbound-tools';
 import { object, optionalText, text } from '../domains/common';
 import { DINGTALK_MEDIA_MAX_BYTES, DingTalkChannelDriver } from './dingtalk';
 import { DISCORD_MEDIA_MAX_OUTBOUND_BYTES, DiscordChannelDriver } from './discord';
@@ -9,13 +8,7 @@ import { FEISHU_MEDIA_MAX_BYTES, FeishuChannelDriver } from './feishu';
 import { SLACK_MEDIA_MAX_BYTES, SlackChannelDriver } from './slack';
 import { TELEGRAM_MEDIA_MAX_OUTBOUND_BYTES, TelegramChannelDriver } from './telegram';
 import { WECOM_MEDIA_MAX_BYTES, WeComChannelDriver } from './wecom';
-import {
-  type ChannelDriver,
-  type ChannelPlatform,
-  type ChannelRecord,
-  type InboundChannelMessage,
-  isChannelScheduleBroadcastEnabled,
-} from './types';
+import type { ChannelDriver, ChannelPlatform, ChannelRecord, InboundChannelMessage } from './types';
 import {
   type IlinkFetchLike,
   WEIXIN_MEDIA_MAX_BYTES,
@@ -405,45 +398,6 @@ export function buildDefaultChannelDriver(
         onDeliveryError: (errorCode) => onWeixinDeliveryError(channel.id, errorCode),
       });
   }
-}
-
-export function listConnectedChannelOutboundTargets(
-  channels: readonly ChannelRecord[],
-  liveDriverIds: ReadonlySet<string>,
-): ChannelOutboundTarget[] {
-  const out: ChannelOutboundTarget[] = [];
-  for (const ch of channels) {
-    if (!ch.enabled) continue;
-    if (ch.status !== 'connected' && !liveDriverIds.has(ch.id)) continue;
-    if (ch.ownerDmChatId) {
-      out.push({
-        channelId: ch.id,
-        channelName: ch.name,
-        platform: ch.platform,
-        status: ch.status,
-        chatId: ch.ownerDmChatId,
-        chatType: 'owner_dm',
-        label: `${ch.name} · Owner DM`,
-        pushSchedules: isChannelScheduleBroadcastEnabled(ch),
-      });
-    }
-    if (ch.groupBotOverrides && typeof ch.groupBotOverrides === 'object') {
-      for (const chatId of Object.keys(ch.groupBotOverrides)) {
-        if (!chatId.trim()) continue;
-        out.push({
-          channelId: ch.id,
-          channelName: ch.name,
-          platform: ch.platform,
-          status: ch.status,
-          chatId,
-          chatType: 'group',
-          label: `${ch.name} · Group (${chatId.slice(0, 24)})`,
-          pushSchedules: false,
-        });
-      }
-    }
-  }
-  return out;
 }
 
 export function resolveOutboundMediaLimitBytes(platform: ChannelPlatform, driver: ChannelDriver): number | undefined {

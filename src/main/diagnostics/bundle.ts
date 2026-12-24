@@ -33,6 +33,7 @@ import { EXPORT_EXCLUDED_SUMMARY, isScopeExportAllowed } from './allowlist';
 import { buildErrorRef } from './error-ref';
 import { redactText, redactValue, type RedactOptions } from './redact';
 import type { DiagnosticsLogger } from './logger';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const STANDARD_LOOKBACK_MS = 48 * 60 * 60 * 1000;
 const MAX_RECORDS_PER_STREAM = 2_000;
@@ -91,13 +92,13 @@ function collectWorkspacePathAliases(store: Store, homeDir?: string): Array<{ pa
     if (masked !== rawPath && masked.length > 1) aliases.push({ path: masked, alias });
   };
   try {
-    for (const bot of store.list<Item & { workspacePath?: string }>('bots')) {
+    for (const bot of store.list<Item & { workspacePath?: string }>(STORE_TABLES.bots)) {
       addAlias(bot.workspacePath, `<workspace:bot:${bot.id.slice(0, 8)}>`);
     }
-    for (const flow of store.list<Item & { workspacePath?: string }>('flows')) {
+    for (const flow of store.list<Item & { workspacePath?: string }>(STORE_TABLES.flows)) {
       addAlias(flow.workspacePath, `<workspace:flow:${flow.id.slice(0, 8)}>`);
     }
-    for (const grant of store.list<Item & { resourcePath?: string }>('grants')) {
+    for (const grant of store.list<Item & { resourcePath?: string }>(STORE_TABLES.grants)) {
       addAlias(grant.resourcePath, `<grant-path:${grant.id.slice(0, 8)}>`);
     }
   } catch {
@@ -329,7 +330,7 @@ function buildRuntimeTopology(store: Store, redactOptions: RedactOptions): Data 
 function buildRecentRunsSummary(store: Store, focusRunId: string | undefined, redactOptions: RedactOptions): Data[] {
   let runs: Run[] = [];
   try {
-    runs = store.list<Run>('runs');
+    runs = store.list<Run>(STORE_TABLES.runs);
   } catch {
     return [];
   }
@@ -337,7 +338,7 @@ function buildRecentRunsSummary(store: Store, focusRunId: string | undefined, re
     try {
       return store.list<
         Item & { runId?: string; toolName?: string; status?: string; error?: string; updatedAt?: number }
-      >('tool_receipts');
+      >(STORE_TABLES.tool_receipts);
     } catch {
       return [];
     }
@@ -424,7 +425,7 @@ export function buildDiagnosticBundle(
     options.mode === 'run' && options.runId
       ? (() => {
           try {
-            return context.store.get<Run>('runs', options.runId);
+            return context.store.get<Run>(STORE_TABLES.runs, options.runId);
           } catch {
             return undefined;
           }

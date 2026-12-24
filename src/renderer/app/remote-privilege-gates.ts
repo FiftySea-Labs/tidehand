@@ -9,7 +9,6 @@ import {
   canEditFlowConfig,
   canElevateRemotePrivilege,
   canEnableWorkspaceSkillTrust,
-  canManageHostUpdates,
   canManageWorkspaceSkillTrust,
   canRegenerateSessionTitle,
   canSelectFlowRunModel,
@@ -102,10 +101,6 @@ export function canEditBotDefaultModelForHost(
  */
 export function canEditFlowConfigForHost(host: RemoteHostPublicEntry | undefined): boolean {
   return canEditFlowConfig(toHostAclContext(host));
-}
-
-export function canManageHostUpdatesForHost(host: RemoteHostPublicEntry | undefined): boolean {
-  return canManageHostUpdates(toHostAclContext(host));
 }
 
 /**

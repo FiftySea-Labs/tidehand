@@ -605,7 +605,7 @@ export function resolveRunAccess(
             ownerPrincipalId?: string;
             visibility?: 'private' | 'shared';
           }
-        >('group_sessions', gSessId);
+        >(STORE_TABLES.group_sessions, gSessId);
         if (gSess && gSess.groupChatId === groupChatId) {
           const readable = canAccessGroupSession(policy, groupMode, gSess, { store, groupChatId });
           const writable =
@@ -634,7 +634,7 @@ export function resolveRunAccess(
           ownerPrincipalId?: string;
           visibility?: 'private' | 'shared';
         }
-      >('bot_sessions', sessionId);
+      >(STORE_TABLES.bot_sessions, sessionId);
       if (session && session.botId === botId) {
         // Delegated object_call runs execute inside a shared system `purpose: 'call'` session whose
         // ownerPrincipalId defaults to 'owner'; authorize by caller principal + target BOT + parent session.
@@ -658,7 +658,7 @@ export function resolveRunAccess(
                 ownerPrincipalId?: string;
                 visibility?: 'private' | 'shared';
               }
-            >('bot_sessions', parentSessionId);
+            >(STORE_TABLES.bot_sessions, parentSessionId);
             if (!parentSession || parentSession.botId !== callerRef.id) {
               parentReadable = false;
               parentWritable = false;
@@ -713,14 +713,14 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
   const flowModes: Record<string, Exclude<FlowGrantMode, 'none'>> = {};
   const projectModes: Record<string, Exclude<ProjectGrantMode, 'none'>> = {};
 
-  const bots = store.list<Item & { archived?: boolean }>('bots').filter((b) => !b.archived);
+  const bots = store.list<Item & { archived?: boolean }>(STORE_TABLES.bots).filter((b) => !b.archived);
   for (const bot of bots) {
     const mode = getBotGrantMode(policy, bot.id);
     if (mode !== 'none') botModes[bot.id] = mode;
   }
 
   const groupChats = store
-    .list<Item & { archived?: boolean; memberBotIds?: string[] }>('group_chats')
+    .list<Item & { archived?: boolean; memberBotIds?: string[] }>(STORE_TABLES.group_chats)
     .filter((g) => !g.archived);
   for (const gc of groupChats) {
     const mode = getGroupGrantMode(policy, gc.id);
@@ -731,7 +731,7 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
     }
   }
 
-  const flows = store.list<Item & { archived?: boolean }>('flows').filter((t) => !t.archived);
+  const flows = store.list<Item & { archived?: boolean }>(STORE_TABLES.flows).filter((t) => !t.archived);
   for (const flow of flows) {
     const mode = getFlowGrantMode(policy, flow.id);
     if (mode !== 'none') flowModes[flow.id] = mode;

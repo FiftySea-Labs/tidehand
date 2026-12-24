@@ -16,7 +16,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { startRelayServer } from '@tidehand/remote-relay';
-import { buildRelayWsUrl } from '../../../apps/mobile/src/transport/relayLink';
+import { buildRelayWsUrl } from '@tidehand/remote-client';
 import type { Item, Store } from '../../shared/host';
 import { createRemoteGateway } from './gateway';
 import { createHostIdentityService, type SecretVault } from './identity';

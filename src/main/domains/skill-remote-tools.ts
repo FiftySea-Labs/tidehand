@@ -19,6 +19,7 @@ import {
 } from './tool-registry';
 import { MAX_SKILL_MANIFEST_BYTES } from '../skills/limits';
 import { isExternalGroupChannel, isInteractiveBotMessage } from './trusted-policy';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const searchSkillRegistrySchema = z
   .object({
@@ -167,7 +168,7 @@ function findExistingManagedSkill(
 ): (Item & { name?: string; path?: string; status?: string }) | undefined {
   if (!store || !slug) return undefined;
   const rows = store
-    .list<Item & { name?: string; path?: string; status?: string }>('skills')
+    .list<Item & { name?: string; path?: string; status?: string }>(STORE_TABLES.skills)
     .filter((row) => row.status !== 'removed');
   if (dataRoot) {
     const expectedManifest = join(dataRoot, 'skills', slug, 'SKILL.md');

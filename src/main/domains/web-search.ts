@@ -6,6 +6,7 @@ import type { DomainSecrets } from './mcp';
 import { assertPublicUrl, guardedFetch, readBodyLimited, type DnsLookupFn } from './net-guard';
 import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
 import { defineBuiltinTool, parseToolArguments } from './tool-registry';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export const WEB_SEARCH_PROVIDERS = ['auto', 'tavily', 'brave', 'exa', 'firecrawl', 'searxng'] as const;
 export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
@@ -260,7 +261,7 @@ export function createWebSearch(store: Store, secrets?: DomainSecrets, options: 
         baseUrl?: string;
         secretId?: string;
       }
-    >('model_connections');
+    >(STORE_TABLES.model_connections);
     return rows
       .filter(
         (conn) =>
@@ -284,7 +285,7 @@ export function createWebSearch(store: Store, secrets?: DomainSecrets, options: 
         disconnected?: boolean;
         accountFingerprint?: string;
       }
-    >('model_connections');
+    >(STORE_TABLES.model_connections);
     return rows.some(
       (conn) =>
         conn.kind === 'codex' &&

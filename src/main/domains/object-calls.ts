@@ -452,7 +452,7 @@ export function buildVisibleWorkspaceRoster(
   const groupById = new Map(rawGroups.map((g) => [g.id, g]));
 
   const visibleBots = store
-    .list<Bot>('bots')
+    .list<Bot>(STORE_TABLES.bots)
     .filter((bot) => !bot.archived && !bot.deleted)
     .filter((bot) => {
       if (!isRestricted) return true;
@@ -647,7 +647,7 @@ export function executeListFlows(
   const limit = input.limit ?? 20;
   const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
   const activeFlows = store
-    .list<Flow>('flows')
+    .list<Flow>(STORE_TABLES.flows)
     .filter((flow) => !flow.archived && !flow.deleted)
     .filter((flow) => {
       if (nonOwnerRun && !memberAcl) return false;
@@ -737,7 +737,7 @@ export function createCalls(
           throw new HostError('INVALID_FIELD', { field: 'skillIds', reason: 'Expected array of up to 20 Skill IDs.' });
         }
         for (const skillId of new Set(input.skillIds.map((s) => s.trim()))) {
-          const row = store.get<Item & { enabled?: boolean; status?: string }>('skills', skillId);
+          const row = store.get<Item & { enabled?: boolean; status?: string }>(STORE_TABLES.skills, skillId);
           if (!row || row.status === 'removed') throw new HostError('SKILL_NOT_FOUND', { skillId });
           if (row.enabled !== true) throw new HostError('SKILL_DISABLED', { skillId });
         }
@@ -854,7 +854,7 @@ export function createCalls(
   }
   function create(execution: Execution, key: string, input: Data) {
     return store.transaction(() => {
-      const existing = store.get<Item & { flowId: string; version: number }>('flow_creation_receipts', key);
+      const existing = store.get<Item & { flowId: string; version: number }>(STORE_TABLES.flow_creation_receipts, key);
       if (existing) return { flowId: existing.flowId, version: existing.version };
       const activeRun = runs.get(execution.run.id);
       if (!activeRun || terminal.has(activeRun.status) || activeRun.status === 'cancelling')
@@ -865,7 +865,7 @@ export function createCalls(
         { definition },
         { kind: 'bot', id: execution.run.request.executor.id, runId: execution.run.id },
       );
-      store.put('flow_creation_receipts', { id: key, flowId: flow.id, version: flow.version });
+      store.put(STORE_TABLES.flow_creation_receipts, { id: key, flowId: flow.id, version: flow.version });
       return { flowId: flow.id, version: flow.version };
     });
   }

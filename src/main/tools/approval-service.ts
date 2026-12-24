@@ -631,11 +631,14 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
     const executorBot =
       run.request.executor.kind === 'bot'
-        ? store.get<Item & { name?: string }>('bots', run.request.executor.id)
+        ? store.get<Item & { name?: string }>(STORE_TABLES.bots, run.request.executor.id)
         : undefined;
     const executorFlow =
       run.request.executor.kind === 'flow'
-        ? store.get<Item & { name?: string; definition?: { name?: string } }>('flows', run.request.executor.id)
+        ? store.get<Item & { name?: string; definition?: { name?: string } }>(
+            STORE_TABLES.flows,
+            run.request.executor.id,
+          )
         : undefined;
     const flowName =
       typeof executorFlow?.definition?.name === 'string'
@@ -649,7 +652,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       typeof run.request.origin?.groupChatName === 'string'
         ? run.request.origin.groupChatName
         : groupChatId
-          ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name
+          ? store.get<Item & { name?: string }>(STORE_TABLES.group_chats, groupChatId)?.name
           : undefined;
     const baseDetails: Data = {
       ...params.prefixDetails,

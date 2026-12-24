@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -69,14 +68,6 @@ type ModelMarker = {
   totalBytes: number;
   installedAt: number;
 };
-
-export function verifyAssetSha256(bytes: Buffer, expectedSha256?: string): string {
-  const actual = createHash('sha256').update(bytes).digest('hex');
-  if (expectedSha256 && expectedSha256.trim() && actual !== expectedSha256.trim().toLowerCase()) {
-    throw new HostError('DICTATION_ASSET_CORRUPT', { expected: expectedSha256, actual });
-  }
-  return actual;
-}
 
 function wrapBufferFetcher(fetchBytes: FetchDictationBytes): RuntimeFetch {
   return async (url, init) => {

@@ -268,7 +268,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
   function matchingGrants(executor: ObjectRef, found: { server: McpServerRecord; tool: McpToolEntry }) {
     const nowMs = Date.now();
     return store
-      .list<GrantRow>('grants')
+      .list<GrantRow>(STORE_TABLES.grants)
       .filter(
         (grant) =>
           isGrantActiveForExecutor(grant, executor, nowMs) &&
@@ -421,7 +421,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
         let groupMessage: GroupMessageRecord | undefined;
 
         if (runId) {
-          run = store.get<Run>('runs', runId);
+          run = store.get<Run>(STORE_TABLES.runs, runId);
           if (!run && !messageId) throw new HostError('RUN_NOT_FOUND');
           if (run) {
             const execTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
@@ -440,7 +440,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
                 throw new HostError('MESSAGE_NOT_FOUND');
               }
               const candidateId = messageId ?? `run:${run.id}`;
-              const gm = store.get<GroupMessageRecord>('group_messages', candidateId);
+              const gm = store.get<GroupMessageRecord>(STORE_TABLES.group_messages, candidateId);
               if (
                 gm &&
                 (gm.id === `run:${run.id}` || gm.runId === run.id) &&
@@ -460,7 +460,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
                 throw new HostError('MESSAGE_NOT_FOUND');
               }
               const candidateId = messageId ?? `run:${run.id}`;
-              const m = store.get<MessageRecord>('messages', candidateId);
+              const m = store.get<MessageRecord>(STORE_TABLES.messages, candidateId);
               if (
                 m &&
                 (m.id === `run:${run.id}` || m.runId === run.id) &&
@@ -482,26 +482,26 @@ export function createMcpApps(store: Store, mcp: McpApi) {
           if (groupChatId) {
             const resolvedGroupSessionId = text(input.groupSessionId, 'groupSessionId', 200);
             const resolvedMessageId = text(input.messageId, 'messageId', 200);
-            const gm = store.get<GroupMessageRecord>('group_messages', resolvedMessageId);
+            const gm = store.get<GroupMessageRecord>(STORE_TABLES.group_messages, resolvedMessageId);
             if (!gm || gm.groupChatId !== groupChatId || gm.groupSessionId !== resolvedGroupSessionId) {
               throw new HostError('MESSAGE_NOT_FOUND');
             }
             groupMessage = gm;
             if (typeof gm.runId === 'string' && gm.runId.trim()) {
-              run = store.get<Run>('runs', gm.runId.trim());
+              run = store.get<Run>(STORE_TABLES.runs, gm.runId.trim());
             }
           } else {
             const resolvedBotId = text(input.botId, 'botId', 200);
             const resolvedSessionId = text(input.sessionId, 'sessionId', 200);
             const resolvedMessageId = text(input.messageId, 'messageId', 200);
             activeExecutor({ kind: 'bot', id: resolvedBotId });
-            const m = store.get<MessageRecord>('messages', resolvedMessageId);
+            const m = store.get<MessageRecord>(STORE_TABLES.messages, resolvedMessageId);
             if (!m || m.botId !== resolvedBotId || m.sessionId !== resolvedSessionId) {
               throw new HostError('MESSAGE_NOT_FOUND');
             }
             message = m;
             if (typeof m.runId === 'string' && m.runId.trim()) {
-              run = store.get<Run>('runs', m.runId.trim());
+              run = store.get<Run>(STORE_TABLES.runs, m.runId.trim());
             }
           }
         }

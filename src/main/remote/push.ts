@@ -164,7 +164,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
 
       const secretStr = await options.secrets.get(pushSecretVaultKey(reg.id));
       const secretBytes = secretStr ? decodeBase64Url(secretStr) : null;
-      if (!secretBytes || secretBytes.byteLength !== 32) continue;
+      if (secretBytes?.byteLength !== 32) continue;
       try {
         const sealedPayload = sealPushNotification(crypto, secretBytes, {
           hostId: host.hostId,
@@ -187,7 +187,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           collapseId: params.collapseId,
           sealedPayload,
         });
-        if (delivery && delivery.unregistered) {
+        if (delivery?.unregistered) {
           await unregister(reg.id);
         } else {
           sent++;
@@ -216,12 +216,12 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     if (currentPushLevel() === 'off') return;
     const host = await options.getHostIdentity();
     const highRisk = record.kind === 'approval' && isHighRiskAttentionDetails(record.details);
-    const run = options.store.get<Run>('runs', record.runId);
+    const run = options.store.get<Run>(STORE_TABLES.runs, record.runId);
     const requesterPrincipalId = run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
     const isFromNonOwner = requesterPrincipalId !== OWNER_PRINCIPAL_ID;
     const requesterPolicy = isFromNonOwner ? aclStore.resolvePolicy(requesterPrincipalId) : undefined;
 
-    const storedSettings = options.store.get<Item & { language?: string }>('settings', 'desktop');
+    const storedSettings = options.store.get<Item & { language?: string }>(STORE_TABLES.settings, 'desktop');
     const t = translateForMain(resolveLocale(storedSettings?.language));
     const translateAny = (key: string, params?: Record<string, string | number>) =>
       (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
@@ -479,7 +479,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     const collapseTarget = groupRoundId ?? groupSessionId ?? params.sessionId ?? params.runId;
     const originPrincipal = run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
     const session = params.sessionId
-      ? options.store.get<Item & { ownerPrincipalId?: string }>('bot_sessions', params.sessionId)
+      ? options.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.bot_sessions, params.sessionId)
       : undefined;
     const sessionOwner = session?.ownerPrincipalId || originPrincipal;
 
@@ -620,7 +620,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
 
       const secretStr = await options.secrets.get(pushSecretVaultKey(reg.id));
       const secretBytes = secretStr ? decodeBase64Url(secretStr) : null;
-      if (!secretBytes || secretBytes.byteLength !== 32) {
+      if (secretBytes?.byteLength !== 32) {
         results.push({
           deviceId: reg.id,
           platform: reg.platform,

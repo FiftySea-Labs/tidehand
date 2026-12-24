@@ -578,20 +578,6 @@ export function detectBlockedGitState(repoRoot: string, deadlineAtMs?: number): 
   }
 }
 
-export async function detectBlockedGitStateAsync(
-  repoRoot: string,
-  deadlineAtMs?: number,
-  options?: GitSavepointExecOptions,
-): Promise<BlockedGitStateReason | undefined> {
-  try {
-    return await withIsolationScratch((scratch) =>
-      detectBlockedGitStateWithScratch(repoRoot, scratch, deadlineAtMs, options),
-    );
-  } catch {
-    return 'conflict';
-  }
-}
-
 async function readRefCommit(
   repoRoot: string,
   scratch: IsolationScratch,

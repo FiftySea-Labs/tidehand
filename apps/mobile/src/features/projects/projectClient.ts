@@ -358,15 +358,6 @@ export async function getRemoteProject(
   return active.invoke<MobileProjectDetail>('projects.get', { projectId });
 }
 
-export async function updateRemoteProject(
-  rpc: RemoteRpcClient | null,
-  hostCapabilities: MobileCapabilitiesCollection,
-  params: { projectId: string; expectedVersion?: number; name?: string },
-): Promise<{ project: MobileProjectSummary }> {
-  const active = assertProjectsSupported(rpc, hostCapabilities);
-  return active.invoke('projects.update', params);
-}
-
 export async function listRemoteProjectDir(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,

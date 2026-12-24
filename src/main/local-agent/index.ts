@@ -20,6 +20,7 @@ import {
   type LocalApiScope,
   type LocalApiSettings,
 } from './types';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const SETTINGS_ID = 'local-agent-api';
 const SETTINGS_TABLE = 'local_api_settings';
@@ -268,9 +269,9 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
 
   function authenticate(req: IncomingMessage, requiredScopes: readonly LocalApiScope[]): LocalApiClientRecord {
     const auth = req.headers.authorization;
-    if (!auth || !auth.startsWith('Bearer ')) throw new HostError('UNAUTHORIZED');
+    if (!auth?.startsWith('Bearer ')) throw new HostError('UNAUTHORIZED');
     const rawToken = auth.slice('Bearer '.length).trim();
-    if (!rawToken || !rawToken.startsWith('th_app_')) throw new HostError('UNAUTHORIZED');
+    if (!rawToken?.startsWith('th_app_')) throw new HostError('UNAUTHORIZED');
     const hash = sha256Hex(rawToken);
     const match = store
       .list<LocalApiClientRecord>(CLIENTS_TABLE)
@@ -289,7 +290,7 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
 
   function getOwnedRun(clientId: string, runId: string): Run {
     const run = runs.get(runId);
-    if (!run || run.request.origin?.kind !== 'local_api' || run.request.origin?.clientId !== clientId) {
+    if (run?.request.origin?.kind !== 'local_api' || run.request.origin?.clientId !== clientId) {
       throw new HostError('RUN_NOT_FOUND');
     }
     return run;
@@ -425,7 +426,7 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
       if (method === 'GET' && pathname === '/v1/bots') {
         authenticate(req, ['bots:read']);
         const items = store
-          .list<Item & { name: string; role: string; archived?: boolean; updatedAt?: number }>('bots')
+          .list<Item & { name: string; role: string; archived?: boolean; updatedAt?: number }>(STORE_TABLES.bots)
           .filter((bot) => !bot.archived)
           .map((bot) => ({ id: bot.id, name: bot.name, role: bot.role, updatedAt: bot.updatedAt }));
         writeJson(res, 200, { items });
@@ -436,7 +437,7 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
         authenticate(req, ['flows:read']);
         const items = store
           .list<Item & { name: string; goal: string; inputFields?: unknown[]; archived?: boolean; updatedAt?: number }>(
-            'flows',
+            STORE_TABLES.flows,
           )
           .filter((flow) => !flow.archived)
           .map((flow) => ({
@@ -737,7 +738,7 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
       const decision = input.decision === 'allow' || input.decision === 'deny' ? input.decision : undefined;
       if (!decision) throw new HostError('INVALID_FIELD', { field: 'decision' });
       const pending = pendingRequests.get(requestId);
-      if (!pending || pending.status !== 'pending') throw new HostError('AUTHORIZE_REQUEST_NOT_FOUND');
+      if (pending?.status !== 'pending') throw new HostError('AUTHORIZE_REQUEST_NOT_FOUND');
 
       if (decision === 'deny') {
         pending.status = 'denied';

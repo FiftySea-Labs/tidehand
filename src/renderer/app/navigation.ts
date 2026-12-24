@@ -35,13 +35,6 @@ export const settingsItems = [
   { key: 'updates', icon: 'download', group: 'system', scope: 'app' },
 ] as const satisfies readonly { key: string; icon: IconName; group: SettingsGroupKey; scope: SettingsScopeKey }[];
 
-export const settingsGroups = [
-  { key: 'preferences', labelKey: 'desktop.base.settingsGroupPreferences' },
-  { key: 'ai', labelKey: 'desktop.base.settingsGroupAi' },
-  { key: 'connections', labelKey: 'desktop.base.settingsGroupConnections' },
-  { key: 'system', labelKey: 'desktop.base.settingsGroupSystem' },
-] as const;
-
 export type SettingsPage = 'overview' | (typeof settingsItems)[number]['key'] | 'routes' | 'runtimes';
 
 /**

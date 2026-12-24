@@ -559,7 +559,7 @@ export function createTurnChanges(
         unifiedDiff,
         files: fileSnapshots,
       });
-      store.put<TurnChangeSetSummary>('turn_change_sets', summary);
+      store.put<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, summary);
       return summary;
     }
 
@@ -757,7 +757,7 @@ export function createTurnChanges(
   ): TurnChangeActionResult {
     if (botId.startsWith('flow:')) assertFlow?.(botId.slice(5));
     else assertSession?.(botId, sessionId);
-    const summary = store.get<TurnChangeSetSummary>('turn_change_sets', changeSetId);
+    const summary = store.get<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, changeSetId);
     if (!summary || summary.botId !== botId || summary.sessionId !== sessionId) {
       throw new HostError('TURN_CHANGE_NOT_FOUND');
     }
@@ -801,7 +801,7 @@ export function createTurnChanges(
     const inflight = inFlightFinalizations.get(changeSetId);
     if (inflight) inflight.mutated = true;
     const updated: TurnChangeSetSummary = { ...summary, workspaceState: desiredState };
-    store.put<TurnChangeSetSummary>('turn_change_sets', updated);
+    store.put<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, updated);
     return { action, changed: true, summary: updated };
   }
 
@@ -818,7 +818,7 @@ export function createTurnChanges(
   ): TurnChangeSetDetail {
     if (botId.startsWith('flow:')) assertFlow?.(botId.slice(5));
     else assertSession?.(botId, sessionId);
-    const summary = store.get<TurnChangeSetSummary>('turn_change_sets', changeSetId);
+    const summary = store.get<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, changeSetId);
     if (!summary || summary.botId !== botId || summary.sessionId !== sessionId) {
       throw new HostError('TURN_CHANGE_NOT_FOUND');
     }
@@ -1070,7 +1070,7 @@ export function createTurnChanges(
     }
     for (const cs of listForSession(botId, sessionId)) {
       if (removedMessageIds.has(cs.anchorMessageId)) {
-        store.remove('turn_change_sets', cs.id);
+        store.remove(STORE_TABLES.turn_change_sets, cs.id);
         removeDetail(sessionId, cs.id);
       }
     }
@@ -1083,7 +1083,7 @@ export function createTurnChanges(
       }
     }
     for (const cs of listForSession(botId, sessionId)) {
-      store.remove('turn_change_sets', cs.id);
+      store.remove(STORE_TABLES.turn_change_sets, cs.id);
       removeDetail(sessionId, cs.id);
     }
   }
@@ -1151,7 +1151,7 @@ export function createTurnChanges(
       if (typeof input.flowId === 'string' && input.flowId.trim()) {
         const flowId = text(input.flowId, 'flowId', 200);
         assertFlow?.(flowId);
-        const found = store.get<TurnChangeSetSummary>('turn_change_sets', changeSetId);
+        const found = store.get<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, changeSetId);
         if (!found || found.botId !== `flow:${flowId}`) throw new HostError('TURN_CHANGE_NOT_FOUND');
         return applyAction(`flow:${flowId}`, found.sessionId, changeSetId, action);
       }
@@ -1166,7 +1166,7 @@ export function createTurnChanges(
       if (typeof input.flowId === 'string' && input.flowId.trim()) {
         const flowId = text(input.flowId, 'flowId', 200);
         assertFlow?.(flowId);
-        const found = store.get<TurnChangeSetSummary>('turn_change_sets', changeSetId);
+        const found = store.get<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, changeSetId);
         if (!found || found.botId !== `flow:${flowId}`) throw new HostError('TURN_CHANGE_NOT_FOUND');
         return revertHunk(`flow:${flowId}`, found.sessionId, changeSetId, filePath, hunkIndex);
       }

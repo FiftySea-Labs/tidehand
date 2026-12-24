@@ -3,7 +3,6 @@ import { defineMessages } from '../../message';
 export const enControlActions = defineMessages('controlActions', {
   'controlActions.sheetTitle': 'Applied changes',
   'controlActions.collapse': 'Collapse',
-  'controlActions.expand': 'Expand changes',
   'controlActions.undoBlockedByNewer': 'Undo newer change first',
   'controlActions.undoBlockedByNewerDetail': 'Undo the newer change on this item first',
 

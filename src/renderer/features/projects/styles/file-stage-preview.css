@@ -1,0 +1,302 @@
+/* Stage: File + Chat (Spatial continuity: File always left, Chat always right) */
+.project-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.project-file-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.project-file-stage.is-full {
+  border-right: 0;
+}
+
+.project-file-toolbar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 46px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  flex-shrink: 0;
+  container-type: inline-size;
+}
+
+.project-file-crumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 140px;
+  min-width: 110px;
+}
+
+.project-file-path {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.project-tier-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@container (max-width: 680px) {
+  .project-file-crumb .project-tier-meta {
+    display: none;
+  }
+}
+
+.project-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.project-file-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 28px 36px;
+}
+
+.project-doc-measure {
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.project-doc-measure.is-wide {
+  max-width: 100%;
+}
+
+.project-wiki-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.92em;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background var(--motion-fast) var(--ease-out);
+}
+
+.project-wiki-link:hover {
+  background: var(--hover);
+  text-decoration: underline;
+}
+
+.project-editor-textarea {
+  width: 100%;
+  min-height: 460px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--field-line);
+  background: var(--surface-l2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: 1.65;
+  resize: vertical;
+  outline: none;
+}
+
+.project-editor-textarea:focus {
+  border-color: var(--field-line-focus);
+  background: var(--surface);
+}
+
+/* L2 calm container for CSV table, PDF viewer, external card */
+.project-l2-card {
+  border-radius: 14px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  padding: 16px 18px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+pre.project-l2-card {
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  tab-size: 2;
+}
+
+.project-editable-plugin-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.project-editable-plugin-banner-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.project-csv-wrap {
+  overflow-x: auto;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+}
+
+.project-csv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-csv-table th,
+.project-csv-table td {
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.project-csv-table th {
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--quiet);
+}
+
+.project-csv-cell-input {
+  width: 100%;
+  min-width: 76px;
+  max-width: 180px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 3px 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.project-csv-cell-input:focus {
+  outline: none;
+  border-color: var(--field-line-focus);
+  background: var(--surface);
+}
+
+/* Smart Folder views (List | Table | Gallery) */
+.project-folder-gallery-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.project-gallery-batch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-gallery-batch-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.project-gallery-batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.project-folder-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px;
+}
+
+.project-gallery-card {
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  padding: 12px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.project-gallery-card.is-selected {
+  border-color: var(--accent);
+}
+
+.project-gallery-select-dot {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line);
+  background: var(--surface-l3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-cta-neutral);
+}
+
+.project-gallery-select-dot.is-checked {
+  border-color: var(--cta-neutral);
+  background: var(--cta-neutral);
+}
+
+.project-gallery-card:hover {
+  background: var(--hover);
+}
+
+.project-gallery-thumb {
+  height: 92px;
+  border-radius: 10px;
+  background: var(--quiet);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}

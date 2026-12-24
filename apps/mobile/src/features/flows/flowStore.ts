@@ -1,5 +1,11 @@
 import { type EntityAvatarConfig, resolveFlowAvatar } from '@tidehand/avatar-kit';
-import type { ScheduleChannelDelivery, ScheduleChannelDeliveryReceipt } from '@tidehand/remote-protocol';
+import type {
+  ScheduleChannelDelivery,
+  ScheduleChannelDeliveryReceipt,
+  ScheduleReadinessBlocker,
+  ScheduleReadinessBlockerCode,
+  ScheduleReadinessReport,
+} from '@tidehand/remote-protocol';
 import { translateForShared, type SupportedLocale } from '@tidehand/i18n';
 import { enSharedCatalog, type SharedStaticKey } from '@tidehand/i18n/shared';
 import {
@@ -42,42 +48,9 @@ export interface MobileFlowPreRunGuard {
 export type MobileFlowStepKind = FlowStepKindShared;
 export type MobileFlowStepExecutionState = FlowStepExecutionState;
 
-export type MobileScheduleReadinessBlockerCode =
-  | 'EXECUTOR_ASK_POLICY'
-  | 'BOT_NOT_TRUSTED_FOR_SCHEDULE'
-  | 'FLOW_NOT_TRUSTED_FOR_SCHEDULE'
-  | 'FLOW_UNPINNED_DELEGATION_STEP'
-  | 'FLOW_CHILD_BOT_NOT_TRUSTED'
-  | 'FLOW_CHILD_FLOW_NOT_TRUSTED'
-  | 'FLOW_APPROVAL_STEP_BLOCKED'
-  | 'FLOW_MCP_GRANT_MISSING'
-  | 'FLOW_MCP_SERVER_UNHEALTHY'
-  | 'FLOW_MCP_DRIFT_DETECTED'
-  | 'FLOW_MCP_IRREVERSIBLE_TOOL'
-  | 'WORKSPACE_SKILLS_UNTRUSTED'
-  | 'FLOW_NESTING_DEPTH_EXCEEDED'
-  | 'FLOW_CHILD_PRIVILEGE_DRIFT';
-
-export interface MobileScheduleReadinessBlocker {
-  code: MobileScheduleReadinessBlockerCode;
-  severity: 'blocking' | 'warning';
-  executor: { kind: 'bot' | 'flow'; id: string };
-  executorName: string;
-  currentPolicy: 'ask' | 'workspace_auto' | 'trusted';
-  canUpgradeToTrusted: boolean;
-  stepId?: string;
-  stepTitle?: string;
-  toolName?: string;
-  serverId?: string;
-  serverName?: string;
-}
-
-export interface MobileScheduleReadinessReport {
-  ready: boolean;
-  target: { kind: 'bot' | 'flow'; id: string };
-  targetName: string;
-  blockers: MobileScheduleReadinessBlocker[];
-}
+export type MobileScheduleReadinessBlockerCode = ScheduleReadinessBlockerCode;
+export type MobileScheduleReadinessBlocker = ScheduleReadinessBlocker;
+export type MobileScheduleReadinessReport = ScheduleReadinessReport;
 
 export interface MobileFlowStepSummary {
   id: string;

@@ -29,11 +29,9 @@ import {
   canWriteBotMemory,
   hasAclCapability,
   isOwnerEffectiveAcl,
-  isOwnPersonalScheduleAcl,
   LIBRARY_CAPABILITY,
   RemoteProtocolError,
   resolveBotAclMode,
-  resolveFlowAclMode,
   resolveGroupAclMode,
   SEARCH_CAPABILITY,
   USAGE_CAPABILITY,
@@ -123,10 +121,6 @@ export function canUndoBotTurnChanges(acl: EffectiveAclView | null | undefined, 
   return canUndoBotTurnChangesShared(toMobileAclContext(acl), botId);
 }
 
-export function getFlowAclMode(acl: EffectiveAclView | null | undefined, flowId?: string): MobileFlowAclMode {
-  return resolveFlowAclMode(toMobileAclContext(acl), flowId);
-}
-
 export function canRunFlow(acl: EffectiveAclView | null | undefined, flowId?: string): boolean {
   return canRunFlowShared(toMobileAclContext(acl), flowId);
 }
@@ -137,13 +131,6 @@ export function canSelectFlowModel(acl: EffectiveAclView | null | undefined, flo
 
 export function canManageSchedules(acl: EffectiveAclView | null | undefined): boolean {
   return canManageSchedulesAcl(toMobileAclContext(acl));
-}
-
-export function isOwnPersonalSchedule(
-  acl: EffectiveAclView | null | undefined,
-  rule: { ownerPrincipalId?: string } | null | undefined,
-): boolean {
-  return isOwnPersonalScheduleAcl(toMobileAclContext(acl), rule);
 }
 
 export function canToggleScheduleRule(

@@ -186,27 +186,6 @@ export function assertSafeDirectoryRootSync(rawPath: string, options: DirectoryB
   return real;
 }
 
-export async function isProtectedReadTarget(
-  realPath: string,
-  options: {
-    dataRoot?: string;
-    ownWorkspacePath?: string;
-    allowedReadFilePaths?: readonly string[];
-    signal?: AbortSignal;
-    allowSafeSshConfig?: boolean;
-    trustedOwnerBypass?: boolean;
-  },
-): Promise<boolean> {
-  return isProtectedExternalPath(
-    realPath,
-    options.dataRoot,
-    options.ownWorkspacePath,
-    options.allowedReadFilePaths,
-    options.signal,
-    { allowSafeSshConfig: options.allowSafeSshConfig, trustedOwnerBypass: options.trustedOwnerBypass },
-  );
-}
-
 /**
  * Blocks hard-protected OS credential stores and TideHand's internal dataRoot
  * (SQLite DB, Vault, sibling BOT workspaces, other BOTs' attachments) while

@@ -11,12 +11,7 @@ import { parseMentionTokens, renderMentionDisplayText, type StructuredContextRef
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
 import type { Data, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import {
-  findEligibleAskUserForMessage,
-  resolveAskUserByMessageForStore,
-  type AskUserDirectReplyResolution,
-  type AskUserDirectReplyTarget,
-} from '../../runtime/attention';
+import { resolveAskUserByMessageForStore, type AskUserDirectReplyResolution } from '../../runtime/attention';
 import { formatLocationDirectReplyAnnotation } from '../device-location-tool';
 import type { ConversationRequest } from './types';
 
@@ -67,30 +62,6 @@ export function isEligibleDirectReplyPayload(payload: DirectReplyPayloadCheck): 
   }
   const rendered = renderMentionDisplayText(raw).trim();
   return rendered.length > 0 && rendered.length <= MAX_DIRECT_REPLY_CHARS;
-}
-
-export function findPendingAskUserForChatReply(
-  store: Store,
-  params: {
-    botId: string;
-    sessionId: string;
-    callerPrincipalId: string;
-    callerOrigin?: Data;
-  },
-): AskUserDirectReplyTarget | undefined {
-  return findEligibleAskUserForMessage(store, params);
-}
-
-export function hasEligiblePendingAskUserForSession(
-  store: Store,
-  params: {
-    botId: string;
-    sessionId: string;
-    callerPrincipalId: string;
-    callerOrigin?: Data;
-  },
-): boolean {
-  return Boolean(findEligibleAskUserForMessage(store, params));
 }
 
 export function tryResolvePendingAskUserByMessage(

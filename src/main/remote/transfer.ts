@@ -13,6 +13,7 @@ import {
 import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { resolveAttachmentUploaderPrincipalId } from './acl/grants';
 import { OWNER_PRINCIPAL_ID } from './acl/types';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export const MAX_REMOTE_UPLOAD_BYTES = MAX_ATTACHMENT_BYTES;
 export const DEFAULT_REMOTE_CHUNK_SIZE = 256 * 1024;
@@ -291,7 +292,7 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
           ? context.principalId.trim()
           : OWNER_PRINCIPAL_ID;
       const existingAttachment = options.store
-        .list<AttachmentMeta>('attachments')
+        .list<AttachmentMeta>(STORE_TABLES.attachments)
         .find(
           (meta) =>
             meta.sha256 === sha256 &&

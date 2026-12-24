@@ -4,15 +4,10 @@ import { describe, it } from 'node:test';
 import { HostError, type Data, type Item, type Runs, type Store } from '../../shared/host';
 import { fontDirectoriesForPlatform } from '../appearance/fonts';
 import { createChannels } from '../channels';
-import {
-  computeDingTalkSign,
-  DingTalkChannelDriver,
-  DiscordChannelDriver,
-  SlackChannelDriver,
-  verifySlackSignature,
-  verifyWeComSignature,
-  WeComChannelDriver,
-} from '../channels/extended-drivers';
+import { computeDingTalkSign, DingTalkChannelDriver } from '../channels/dingtalk';
+import { DiscordChannelDriver } from '../channels/discord';
+import { SlackChannelDriver, verifySlackSignature } from '../channels/slack';
+import { verifyWeComSignature, WeComChannelDriver } from '../channels/wecom';
 import type { DomainSecrets } from '../domains/mcp';
 import { CURATED_ACP_REGISTRY, searchMcpRegistry } from '../domains/registry';
 import { createVault } from '../domains/vault';

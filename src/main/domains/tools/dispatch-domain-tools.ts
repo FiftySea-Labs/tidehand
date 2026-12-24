@@ -86,6 +86,7 @@ import { executeSkillRemoteTool, SKILL_REMOTE_TOOL_NAMES } from '../skill-remote
 import { isSystemSkillId } from '../system-skills';
 import { isNonOwnerChannelOrigin } from '../trusted-policy';
 import type { PreparedToolIndex, ToolsExtras } from './types';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 export interface DomainToolDispatchDeps {
   store: Store;
@@ -216,7 +217,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
     });
     if (name === APP_SETTINGS_UPDATE_SPEC.name && (result.section === 'mcp' || result.section === 'skills')) {
       const entity = store.get<Item & { version?: number; allowShell?: boolean }>(
-        'bots',
+        STORE_TABLES.bots,
         execution.run.request.executor.id,
       );
       let nextSkillMeta: Data = {};
@@ -228,7 +229,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
                 if (isSystemSkillId(item.id) || isWorkspaceSkillId(item.id)) {
                   return !extras?.skills?.isOptedOut(executor, item.id);
                 }
-                const row = store.get<Item & { enabled?: boolean; status?: string }>('skills', item.id);
+                const row = store.get<Item & { enabled?: boolean; status?: string }>(STORE_TABLES.skills, item.id);
                 return Boolean(
                   row?.enabled && row.status !== 'removed' && !extras?.skills?.isOptedOut(executor, item.id),
                 );
@@ -311,7 +312,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
     });
     if (result.updatedSelf === true) {
       const entity = store.get<Item & { version?: number; allowShell?: boolean }>(
-        'bots',
+        STORE_TABLES.bots,
         execution.run.request.executor.id,
       );
       if (!isShellAllowed('bot', entity)) {
@@ -438,7 +439,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
               }
               const row = store.get<
                 Item & { enabled?: boolean; status?: string; version?: number; contentDigest?: string }
-              >('skills', item.id);
+              >(STORE_TABLES.skills, item.id);
               if (!row?.enabled || row.status === 'removed' || extras?.skills?.isOptedOut(executor, item.id)) {
                 return [];
               }

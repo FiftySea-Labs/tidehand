@@ -2,13 +2,6 @@ import React from 'react';
 import { View } from 'react-native';
 import Svg, { Circle, Line, Path, Polyline, Rect } from 'react-native-svg';
 
-export const MOBILE_ICON_SIZE = {
-  xs: 12,
-  sm: 14,
-  md: 16,
-  lg: 18,
-} as const;
-
 export type ReiconName =
   | 'bots'
   | 'flows'

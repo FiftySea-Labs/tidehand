@@ -147,7 +147,7 @@ export function readSafeWorkspaceFile(
     throw new HostError('WORKSPACE_PATH_BLOCKED');
   }
 
-  const bot = store.get<Item & { workspacePath?: string }>('bots', cleanBotId);
+  const bot = store.get<Item & { workspacePath?: string }>(STORE_TABLES.bots, cleanBotId);
   if (!bot) throw new HostError('BOT_NOT_FOUND');
   if (!bot.workspacePath || !existsSync(bot.workspacePath)) {
     throw new HostError('WORKSPACE_NOT_BOUND');

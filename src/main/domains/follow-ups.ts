@@ -1,6 +1,7 @@
 import { HostError, type Data, type Handlers, type Item, type Run, type Runs, type Store } from '../../shared/host';
 import type { Bots } from './bots';
 import { bool, digest, id, integer, optionalText, text, version } from './common';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 type Preferences = Item & { version: number; enabled: boolean };
 type Condition = 'time' | 'blocked' | 'missing_input';
@@ -27,7 +28,7 @@ export function createFollowUps(store: Store, runs: Runs, bots: Bots) {
   const table = 'follow_ups';
   const recurring = new Set<State>(['pending', 'queued', 'awaiting']);
   const preferences = (botId: string) =>
-    store.get<Preferences>('follow_up_settings', botId) ?? { id: botId, version: 0, enabled: false };
+    store.get<Preferences>(STORE_TABLES.follow_up_settings, botId) ?? { id: botId, version: 0, enabled: false };
   function get(botId: string, followUpId: string) {
     const item = store.get<FollowUp>(table, followUpId);
     if (!item || item.botId !== botId) throw new HostError('FOLLOW_UP_NOT_FOUND');
@@ -58,8 +59,7 @@ export function createFollowUps(store: Store, runs: Runs, bots: Bots) {
       if (sourceRunId) {
         const run = runs.get(sourceRunId);
         if (
-          !run ||
-          run.request.executor.kind !== 'bot' ||
+          run?.request.executor.kind !== 'bot' ||
           run.request.executor.id !== botId ||
           run.request.target.sessionId !== sessionId
         )
@@ -120,7 +120,7 @@ export function createFollowUps(store: Store, runs: Runs, bots: Bots) {
         const before = preferences(botId);
         if (before.version || input.expectedVersion !== undefined) version(before, input.expectedVersion);
         const enabled = bool(input.enabled, 'enabled');
-        const result = store.put<Preferences>('follow_up_settings', {
+        const result = store.put<Preferences>(STORE_TABLES.follow_up_settings, {
           ...before,
           version: before.version + 1,
           enabled,
@@ -264,9 +264,9 @@ export function createFollowUps(store: Store, runs: Runs, bots: Bots) {
     const followUpId = run.request.origin?.followUpId;
     const row = typeof followUpId === 'string' ? store.get<FollowUp>(table, followUpId) : undefined;
     if (!row || row.runId !== run.id || row.status !== 'queued') return false;
-    const bot = store.get('bots', row.botId);
-    const session = store.get('bot_sessions', row.sessionId);
-    const source = row.sourceMessageId ? store.get('messages', row.sourceMessageId) : undefined;
+    const bot = store.get(STORE_TABLES.bots, row.botId);
+    const session = store.get(STORE_TABLES.bot_sessions, row.sessionId);
+    const source = row.sourceMessageId ? store.get(STORE_TABLES.messages, row.sourceMessageId) : undefined;
     const sourceStillUsable =
       !row.sourceMessageId || (source?.botId === row.botId && source?.sessionId === row.sessionId);
     const canPublish =

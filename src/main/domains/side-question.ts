@@ -14,6 +14,7 @@ import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
 import { createRemoteAclStore, isOwnerPolicy, OWNER_PRINCIPAL_ID, type RemoteAclStore } from '../remote/acl';
 import { id, optionalText, text } from './common';
 import { readWorkspaceInstructions } from './context';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const MAX_CONTEXT_MESSAGES = 50;
 const MAX_CONTEXT_BYTES = 48 * 1024;
@@ -117,17 +118,17 @@ export function createSideQuestion(store: Store, models: Models, extras?: { aclS
       !isNonOwnerChannel &&
       (!isNonOwnerPrincipal || callerPolicy?.capabilities.workspaceBrowseAndDiff === true);
 
-    const bot = store.get<BotRecord>('bots', botId);
+    const bot = store.get<BotRecord>(STORE_TABLES.bots, botId);
     if (!bot || bot.archived) throw new HostError('BOT_NOT_FOUND');
 
     let sessionTitle = '';
     const transcriptLines: string[] = [];
     if (sessionId) {
-      const session = store.get<SessionRecord>('bot_sessions', sessionId);
+      const session = store.get<SessionRecord>(STORE_TABLES.bot_sessions, sessionId);
       if (!session || session.botId !== botId) throw new HostError('SESSION_NOT_FOUND');
       sessionTitle = session.title;
       const messages = store
-        .list<MessageRecord>('messages')
+        .list<MessageRecord>(STORE_TABLES.messages)
         .filter(
           (m) =>
             m.botId === botId &&

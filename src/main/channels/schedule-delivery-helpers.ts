@@ -257,7 +257,7 @@ export function resolveScheduledPushTargetsWithDiagnostics(params: {
       if (seen.has(channelId)) continue;
       seen.add(channelId);
       const channel = byId.get(channelId);
-      if (!channel || !channel.enabled || !channel.ownerDmChatId) continue;
+      if (!channel?.enabled || !channel.ownerDmChatId) continue;
       const isOriginSession = Boolean(
         boundChannelDm && boundChannelDm.channelId === channel.id && boundChannelDm.chatId === channel.ownerDmChatId,
       );
@@ -274,7 +274,7 @@ export function resolveScheduledPushTargetsWithDiagnostics(params: {
   if (delivery?.mode === 'bound_channel' || (!delivery && boundChannelDm)) {
     if (!boundChannelDm) return { targets: [], blocked: [] };
     const channel = byId.get(boundChannelDm.channelId);
-    if (!channel || !channel.enabled || !channel.ownerDmChatId) return { targets: [], blocked: [] };
+    if (!channel?.enabled || !channel.ownerDmChatId) return { targets: [], blocked: [] };
     if (channel.ownerDmChatId !== boundChannelDm.chatId) {
       return {
         targets: [],
@@ -311,14 +311,6 @@ export function resolveScheduledPushTargetsWithDiagnostics(params: {
     targets.push({ channel, chatId: channel.ownerDmChatId, isOriginSession: false });
   }
   return { targets, blocked: [] };
-}
-
-export function resolveScheduledPushTargets(params: {
-  store: Store;
-  run: Run;
-  channels: ReadonlyArray<ScheduledPushChannelCandidate>;
-}): ResolvedScheduledPushTarget[] {
-  return resolveScheduledPushTargetsWithDiagnostics(params).targets;
 }
 
 /**

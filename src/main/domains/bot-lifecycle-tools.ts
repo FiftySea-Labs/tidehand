@@ -17,7 +17,7 @@ import {
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
-import { STORE_TABLES } from '../../shared/store-tables';
+import { STORE_TABLES as T } from '../../shared/store-tables';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
@@ -642,23 +642,23 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const group = bot.groupId ? store.get<BotGroup>(BOT_GROUPS_TABLE, bot.groupId) : undefined;
     const agentsDoc = readWorkspaceAgentsMd(bot.workspacePath);
     const boundSkills = store
-      .list<SkillBindingRecord>('capability_refs')
+      .list<SkillBindingRecord>(T.capability_refs)
       .filter((ref) => ref.executor.kind === 'bot' && ref.executor.id === bot.id)
       .map((ref) => {
-        const row = store.get<SkillRecord>('skills', ref.skillId);
+        const row = store.get<SkillRecord>(T.skills, ref.skillId);
         return row && row.status !== 'removed'
           ? { id: row.id, name: row.name, enabled: row.enabled, status: row.status, required: ref.required }
           : null;
       })
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
     const optedOutMcpServerIds = store
-      .list<Item & { executor?: ObjectRef; serverId?: string }>('mcp_server_optouts')
+      .list<Item & { executor?: ObjectRef; serverId?: string }>(T.mcp_server_optouts)
       .filter((row) => row.executor?.kind === 'bot' && row.executor?.id === bot.id && typeof row.serverId === 'string')
       .map((row) => row.serverId!);
     const scheduleCount = store
-      .list<ScheduleRuleLike>('schedules')
+      .list<ScheduleRuleLike>(T.schedules)
       .filter((row) => !row.deleted && row.mode === 'bot' && row.targetId === bot.id).length;
-    const reviewSettings = store.get<Item & { enabled?: boolean; cadence?: string }>('memory_review_settings', bot.id);
+    const reviewSettings = store.get<Item & { enabled?: boolean; cadence?: string }>(T.memory_review_settings, bot.id);
 
     intent();
     return {
@@ -726,14 +726,14 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
 
     const uniqueSkillIds = [...new Set(parsed.skillIds ?? [])];
     for (const skillId of uniqueSkillIds) {
-      const row = store.get<SkillRecord>('skills', skillId);
+      const row = store.get<SkillRecord>(T.skills, skillId);
       if (!row || row.status === 'removed') throw new HostError('SKILL_NOT_FOUND', { skillId });
       if (!row.enabled) throw new HostError('SKILL_DISABLED', { skillId });
     }
 
     const uniqueOptOutIds = [...new Set(parsed.optOutMcpServerIds ?? [])];
     for (const serverId of uniqueOptOutIds) {
-      const server = store.get<McpServerRecord>('mcp_servers', serverId);
+      const server = store.get<McpServerRecord>(T.mcp_servers, serverId);
       if (!server || server.status === 'removed') throw new HostError('MCP_SERVER_NOT_FOUND', { serverId });
     }
 
@@ -830,9 +830,9 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     } catch (err) {
       // Compensate partial creation by archiving the newly created BOT so no orphan active state remains.
       try {
-        const orphan = store.get<Bot>('bots', created.id);
+        const orphan = store.get<Bot>(T.bots, created.id);
         if (orphan && !orphan.archived) {
-          store.put<Bot>('bots', { ...orphan, archived: true, version: orphan.version + 1, updatedAt: Date.now() });
+          store.put<Bot>(T.bots, { ...orphan, archived: true, version: orphan.version + 1, updatedAt: Date.now() });
         }
       } catch {
         // Ignore secondary cleanup error and surface original failure.
@@ -945,7 +945,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     // Editing instructions (`role` / `workspaceAgentsMd`) on a peer BOT that holds broader
     // privileges (higher policy, shell access, or another workspace) than the caller is a
     // privilege-escalation vector and must remain gated even under `trusted` mode.
-    const callerBot = existing.id !== callerBotId ? store.get<Bot>(STORE_TABLES.bots, callerBotId) : undefined;
+    const callerBot = existing.id !== callerBotId ? store.get<Bot>(T.bots, callerBotId) : undefined;
     const callerPolicy: ExecutorPermissionPolicy = callerBot?.permissionPolicy ?? 'workspace_auto';
     const callerAllowShell = callerBot ? isShellAllowed('bot', callerBot) : false;
     const crossBotInstructionEscalation =
@@ -1069,7 +1069,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
             cadence?: string;
             useBacklogGate?: boolean;
           }
-        >('memory_review_settings', latest.id)
+        >(T.memory_review_settings, latest.id)
       : undefined;
     const nextAutoCompactThreshold =
       parsed.autoCompactThreshold === null
@@ -1130,7 +1130,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const saved = bots().handlers['bots.save'](savePayload) as Bot;
 
     if (hasReviewPatch) {
-      store.put('memory_review_settings', {
+      store.put(T.memory_review_settings, {
         id: latest.id,
         botId: latest.id,
         version: (existingReviewSettings?.version ?? 0) + 1,
@@ -1170,12 +1170,12 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           });
           if (hasReviewPatch) {
             if (existingReviewSettings) {
-              store.put('memory_review_settings', {
+              store.put(T.memory_review_settings, {
                 ...existingReviewSettings,
                 version: (nextReviewVersion ?? existingReviewSettings.version ?? 0) + 1,
               });
             } else {
-              store.remove('memory_review_settings', latest.id);
+              store.remove(T.memory_review_settings, latest.id);
             }
           }
         } catch {
@@ -1287,10 +1287,10 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         version: latest.version + 1,
         updatedAt: Date.now(),
       };
-      store.put<Bot>('bots', nextBot);
-      for (const rule of store.list<ScheduleRuleLike>('schedules')) {
+      store.put<Bot>(T.bots, nextBot);
+      for (const rule of store.list<ScheduleRuleLike>(T.schedules)) {
         if (rule.mode === 'bot' && rule.targetId === nextBot.id && rule.enabled === true && !rule.deleted) {
-          store.put<ScheduleRuleLike>('schedules', {
+          store.put<ScheduleRuleLike>(T.schedules, {
             ...rule,
             enabled: false,
             version: rule.version + 1,
@@ -1497,11 +1497,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     throw new HostError('TOOL_TARGET_CHANGED', { groupId: parsed.groupId });
   }
   const memberBotIds = store
-    .list<Bot>('bots')
+    .list<Bot>(T.bots)
     .filter((b) => b.groupId === latest.id)
     .map((b) => b.id);
   const memberGroupChatIds = store
-    .list<Item & { groupId?: string }>('group_chats')
+    .list<Item & { groupId?: string }>(T.group_chats)
     .filter((c) => c.groupId === latest.id)
     .map((c) => c.id);
 

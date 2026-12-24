@@ -1,5 +1,4 @@
 import type { BrowserSettingsState } from '../../shared/browser';
-import type { ToolDefinition } from '../../shared/host';
 import {
   BROWSER_ACT_SPEC,
   BROWSER_CONSOLE_NETWORK_SPEC,
@@ -34,7 +33,6 @@ import {
   type ResolvedBrowserProfile,
 } from '../browser';
 import type { BrowserInspection, BrowserSettingsRecord } from '../browser/types';
-import { toToolDefinition } from '../domains/tool-registry';
 
 export type BrowserSettings = BrowserSettingsRecord;
 export type {
@@ -67,8 +65,6 @@ export const BROWSER_TOOL_NAMES = [
 ] as const;
 
 export type BrowserToolName = (typeof BROWSER_TOOL_NAMES)[number];
-
-export const BROWSER_TOOLS: readonly ToolDefinition[] = BUILTIN_BROWSER_SPECS.map(toToolDefinition);
 
 /**
  * Compatibility alias retained for existing desktop host & test call sites.

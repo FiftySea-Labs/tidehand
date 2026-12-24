@@ -4,7 +4,6 @@ import { DEFAULT_SESSION_TITLE, type SessionTitleSource } from '@tidehand/remote
 export const AUTO_TITLE_MAX_CHARS = 40;
 export const PLACEHOLDER_CJK_MAX_CHARS = 22;
 export const PLACEHOLDER_LATIN_MAX_CHARS = 38;
-export const DELEGATION_TITLE_MAX_CHARS = 32;
 
 const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/u;
 const LEADING_MENTION_RE = /^(?:@(?:"[^"]+"|[^\s@:：,，;；]+)\s*[:：,，]?\s*)+/u;

@@ -132,7 +132,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
 
       const botCache = new Map<string, Item | undefined>();
       const getBot = (botId: string) => {
-        if (!botCache.has(botId)) botCache.set(botId, store.get('bots', botId));
+        if (!botCache.has(botId)) botCache.set(botId, store.get(STORE_TABLES.bots, botId));
         return botCache.get(botId);
       };
 
@@ -162,7 +162,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       // Include authorized multi-BOT group chats whose name or instructions match the query.
       for (const gc of store.list<
         Item & { name?: string; instructions?: string; memberBotIds?: string[]; archived?: boolean; updatedAt?: number }
-      >('group_chats')) {
+      >(STORE_TABLES.group_chats)) {
         if (hits.length >= limit) break;
         if (excludedGroupChatIds.has(gc.id)) continue;
         const gcArchived = gc.archived === true;
@@ -401,7 +401,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           const groupSessionId = typeof body.groupSessionId === 'string' ? body.groupSessionId : '';
           if (!groupChatId || !groupSessionId) continue;
           const gc = store.get<Item & { name?: string; memberBotIds?: string[]; archived?: boolean }>(
-            'group_chats',
+            STORE_TABLES.group_chats,
             groupChatId,
           );
           if (!gc) continue;

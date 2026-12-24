@@ -280,7 +280,7 @@ export function createDomains(
     store,
     root,
     (botId, sessionId) => {
-      if (store.get('group_sessions', sessionId)) return;
+      if (store.get(STORE_TABLES.group_sessions, sessionId)) return;
       bots.getSession(botId, sessionId);
     },
     (flowId) => {
@@ -949,7 +949,7 @@ export function createDomains(
       attachments.removeUnboundAttachments(owner, attachmentIds);
     },
     readAttachmentBytes(attachmentId, owner) {
-      const meta = store.get<import('../../shared/host').AttachmentMeta>('attachments', attachmentId);
+      const meta = store.get<import('../../shared/host').AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
       if (!meta) throw new HostError('ATTACHMENT_NOT_FOUND');
       const resolvedOwner: ObjectRef = meta.owner ?? { kind: 'bot', id: meta.botId };
       if (owner && (resolvedOwner.kind !== owner.kind || resolvedOwner.id !== owner.id)) {
@@ -1111,7 +1111,7 @@ export function createDomains(
     ): Partial<Run> | undefined {
       const commit = (patch?: Partial<Run>): Run => {
         if (options?.commitSettledRun) return options.commitSettledRun(patch);
-        return patch ? store.put<Run>('runs', { ...run, ...patch }) : run;
+        return patch ? store.put<Run>(STORE_TABLES.runs, { ...run, ...patch }) : run;
       };
       if (run.request.trigger === 'memory_review') {
         reviews.settle(run, prepared);

@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { MessageItem } from '../../src/renderer/features/bots/MessageItem';
-import { BotStreamingTurn } from '../../src/renderer/features/bots/page/BotStreamingTurn';
 import type { Bot, ConversationMessage } from '../../src/renderer/features/bots/live-types';
-import type { Run } from '../../src/shared/host';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 const sampleBot: Bot = {
@@ -76,45 +74,6 @@ describe('Desktop automated trigger attribution', () => {
     const article = view.container.querySelector('article.message-bot');
     expect(article?.classList.contains('has-trigger-boundary')).toBe(false);
     expect(view.container.querySelector('.message-trigger-meta')).toBeNull();
-  });
-
-  it('derives trigger attribution in BotStreamingTurn from activeRun.request', () => {
-    const activeRun: Run = {
-      id: 'run-live-sched',
-      version: 1,
-      status: 'running',
-      lastSeq: 3,
-      text: 'Checking latest positions…',
-      createdAt: Date.now(),
-      request: {
-        requestId: 'schedule:s1:1',
-        trigger: 'schedule',
-        executor: { kind: 'bot', id: 'bot-1' },
-        target: { sessionId: 'sess-1' },
-        origin: { scheduleId: 'sched-1', sourceLabel: 'Daily Holdings Sync' },
-      },
-    };
-
-    view = renderWithProviders(() => (
-      <BotStreamingTurn
-        bot={sampleBot}
-        sessionId="sess-1"
-        activeRun={activeRun}
-        interim={activeRun.text}
-        botLiveState="working"
-        isStepCommittedConnection={false}
-        onSendMessage={() => {}}
-        onInsertDraft={() => {}}
-        onPreviewAttachment={() => {}}
-        onNotice={() => {}}
-      />
-    ));
-
-    const article = view.container.querySelector('article.message-bot.is-streaming');
-    expect(article?.classList.contains('has-trigger-boundary')).toBe(true);
-    const triggerEl = view.container.querySelector('.message-trigger-meta');
-    expect(triggerEl?.getAttribute('data-trigger-kind')).toBe('schedule');
-    expect(triggerEl?.textContent).toContain('Scheduled · Daily Holdings Sync');
   });
 
   it('keeps trigger attribution visible when a long automated reply is folded and ignores unknown future kinds', async () => {

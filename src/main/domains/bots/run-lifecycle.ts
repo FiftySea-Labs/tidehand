@@ -239,7 +239,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
     const openItem =
       isSchedule && typeof run.request.origin?.scheduleId === 'string'
-        ? store.get<Item & { text: string }>('schedule_open_items', session.id + ':' + run.request.origin.scheduleId)
+        ? store.get<Item & { text: string }>(
+            STORE_TABLES.schedule_open_items,
+            session.id + ':' + run.request.origin.scheduleId,
+          )
         : undefined;
 
     // Self-heal if this BOT's default managed workspace folder was removed externally.
@@ -385,7 +388,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
                 revoked?: boolean;
                 expiresAt?: number;
               }
-            >('grants')
+            >(STORE_TABLES.grants)
             .filter(
               (grant) =>
                 !grant.revoked &&
@@ -843,8 +846,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     pendingTurnContextCommits.delete(run.id);
     const noUpdateStage = store.get<
       Item & { reason?: string; nextDigest?: string; innerJournal?: string; loopUpdates?: unknown[] }
-    >('flow_no_update_stage', run.id);
-    if (noUpdateStage) store.remove('flow_no_update_stage', run.id);
+    >(STORE_TABLES.flow_no_update_stage, run.id);
+    if (noUpdateStage) store.remove(STORE_TABLES.flow_no_update_stage, run.id);
     const failureStage = consumeScheduleFailureStage(store, run.id);
     if (failureStage && (run.status === 'succeeded' || run.error === 'MODEL_TOOL_LOOP_DETECTED'))
       patchRun(buildScheduleReportedFailurePatch(run, failureStage.reason));
@@ -1030,14 +1033,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ...(memoryReads.length > 0 ? { memoryReads } : {}),
     });
     if (completed || shouldMarkSessionUnread) {
-      const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
+      const freshSession = store.get<Session>(STORE_TABLES.bot_sessions, session.id) ?? session;
       const syncSnap = completed ? (prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined) : undefined;
       const {
         syncWatermark: _legacySyncWatermark,
         pendingRewindHandoff: _consumedRewindHandoff,
         ...cleanSession
       } = freshSession;
-      store.put<Session>('bot_sessions', {
+      store.put<Session>(STORE_TABLES.bot_sessions, {
         ...(completed ? cleanSession : freshSession),
         lastAssistantMessageAt: Date.now(),
       });
@@ -1050,7 +1053,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             consumedDigestIds.filter((v): v is string => typeof v === 'string'),
           );
         }
-        const bot = store.get<Bot>('bots', session.botId);
+        const bot = store.get<Bot>(STORE_TABLES.bots, session.botId);
         if (bot && !bot.archived) {
           const dispatchedWarm = prepared?.metadata?.__dispatchedWarmSnapshot as
             | {
@@ -1175,8 +1178,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     ) {
       const key = session.id + ':' + scheduleId;
       if (typeof openItem === 'string' && openItem.trim()) {
-        store.put('schedule_open_items', { id: key, text: openItem.slice(0, 4000), runId: run.id });
-      } else if (openItem === null) store.remove('schedule_open_items', key);
+        store.put(STORE_TABLES.schedule_open_items, { id: key, text: openItem.slice(0, 4000), runId: run.id });
+      } else if (openItem === null) store.remove(STORE_TABLES.schedule_open_items, key);
       if (run.request.trigger === 'schedule' && session.purpose === 'schedule' && run.text?.trim()) {
         scheduleDigests.appendScheduleDigest({
           botId: session.botId,

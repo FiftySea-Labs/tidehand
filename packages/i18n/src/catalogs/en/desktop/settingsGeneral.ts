@@ -36,8 +36,6 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.availableInPackagedDesktopBuilds': 'Available in packaged desktop builds.',
   'desktop.settingsGeneral.baseUrl': 'Base URL',
   'desktop.settingsGeneral.beta': 'Beta',
-  'desktop.settingsGeneral.bubble': 'Bubble',
-  'desktop.settingsGeneral.chatStyle': 'Chat style',
   'desktop.settingsGeneral.chatWidth': 'Chat width',
   'desktop.settingsGeneral.checkForUpdatesAutomatically': 'Check for updates automatically',
   'desktop.settingsGeneral.checkNow': 'Check now',
@@ -53,8 +51,6 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.commaSeparatedTermsNamesOr':
     'Comma-separated terms, names, or acronyms to boost recognition accuracy.',
   'desktop.settingsGeneral.contrastCheckNeeded': 'Contrast check needed',
-  'desktop.settingsGeneral.copyThisHmacSha256Signing':
-    'Copy this HMAC-SHA256 signing secret now. It will not be shown again.',
   'desktop.settingsGeneral.coral': 'Coral',
   'desktop.settingsGeneral.couldNotCheckForUpdates': 'Could not check for updates right now. Try again later.',
   'desktop.settingsGeneral.credentialsSource': 'Credentials source',
@@ -71,7 +67,6 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.descriptionOptional': 'Description (optional)',
   'desktop.settingsGeneral.desktopLifecycle': 'Desktop lifecycle',
   'desktop.settingsGeneral.developmentBuildReadOnlyRelease': 'Development build (read-only release check)',
-  'desktop.settingsGeneral.document': 'Document',
   'desktop.settingsGeneral.download': 'Download',
   'desktop.settingsGeneral.download2': 'Download',
   'desktop.settingsGeneral.downloadCancelled': 'Download cancelled',
@@ -112,7 +107,6 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.keepRunningInBackground': 'Keep running in background',
   'desktop.settingsGeneral.keepsSchedulesImChannelsAnd':
     'Keeps schedules, IM channels, and mobile remote access online after closing the window.',
-  'desktop.settingsGeneral.keyboardShortcuts': 'Keyboard shortcuts',
   'desktop.settingsGeneral.language': 'Language',
   'desktop.settingsGeneral.launchAtLogin': 'Launch at login',
   'desktop.settingsGeneral.layoutDensity': 'Layout density',
@@ -125,7 +119,6 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.modelRuntimeDownload': 'model runtime download',
   'desktop.settingsGeneral.moveTidehandIntoTheApplications':
     'Move TideHand into the Applications folder before installing automatic updates.',
-  'desktop.settingsGeneral.newInboundWebhook': 'New inbound webhook',
   'desktop.settingsGeneral.noInboundWebhooksConfigured': 'No inbound webhooks configured',
   'desktop.settingsGeneral.noOpenaiCompatibleProviderFound': 'No OpenAI-compatible provider found yet. ',
   'desktop.settingsGeneral.noPermissionsGranted': 'No permissions granted',
@@ -251,7 +244,6 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.voiceInput': 'Voice input',
   'desktop.settingsGeneral.voiceSettingsSaved': 'Voice settings saved',
   'desktop.settingsGeneral.waitingForAPreviousLocal': 'Waiting for a previous local process to exit',
-  'desktop.settingsGeneral.webhookName': 'Webhook name',
   'desktop.settingsGeneral.wide': 'Wide',
   'desktop.settingsGeneral.willRequestPermissionWhenYou': 'Will request permission when you start dictating',
   'desktop.settingsGeneral.workerActive': 'Worker active',
@@ -343,7 +335,6 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.sysPerm.action.manageSystemPermissions': 'System permissions',
   'desktop.settingsGeneral.sysPerm.notificationsBlockedNotice':
     'macOS notifications are turned off for TideHand in System Settings.',
-  'desktop.settingsGeneral.sysPerm.appleAppsQuickAuthTitle': 'Pre-authorize Apple apps',
   'desktop.settingsGeneral.readAloudTts': 'Read aloud',
   'desktop.settingsGeneral.speechEngine': 'Speech engine',
   'desktop.settingsGeneral.speechEngineSystem': 'System',

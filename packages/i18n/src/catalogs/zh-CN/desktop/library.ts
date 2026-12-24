@@ -22,7 +22,6 @@ export const zhCNDesktopLibrary: ExactTranslation<typeof enDesktopLibrary> = {
   'desktop.library.allOrigins': '全部归类',
   'desktop.library.origin.deliverable': '交付物',
   'desktop.library.origin.upload': '对话附件',
-  'desktop.library.origin.generated': '生成内容',
   'desktop.library.origin.annotation': '标注图',
   'desktop.library.origin.artifact': '运行产物',
   'desktop.library.origin.workspace_doc': '助手空间',

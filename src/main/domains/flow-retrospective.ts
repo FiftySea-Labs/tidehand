@@ -206,7 +206,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
   };
 
   function resolvePersistedMcpTool(toolName: string): ResolvedMcpToolInfo {
-    const mcpServers = store.list<PersistedMcpServer>('mcp_servers');
+    const mcpServers = store.list<PersistedMcpServer>(STORE_TABLES.mcp_servers);
     for (const srv of mcpServers) {
       const tools = Array.isArray(srv.tools) ? srv.tools : [];
       const match = tools.find((tool) => tool.qualifiedName === toolName || tool.name === toolName);
@@ -274,11 +274,11 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
   function buildStageAEnv(): StageAEnvironmentCheck {
     return {
       isBotActive: (botId) => {
-        const bot = store.get<Item & { archived?: boolean }>('bots', botId);
+        const bot = store.get<Item & { archived?: boolean }>(STORE_TABLES.bots, botId);
         return Boolean(bot && !bot.archived);
       },
       isFlowActive: (flowId) => {
-        const flow = store.get<Flow>('flows', flowId);
+        const flow = store.get<Flow>(STORE_TABLES.flows, flowId);
         return Boolean(flow && !flow.archived);
       },
       lookupBoundToolStatus: (toolName) => {
@@ -479,7 +479,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
   }
 
   function evaluateFlow(flowId: string, nowMs = clock()) {
-    const flow = store.get<Flow>('flows', flowId);
+    const flow = store.get<Flow>(STORE_TABLES.flows, flowId);
     if (!flow || flow.archived) return null;
 
     const recentRuns = queryFlowHistory(store, flowId, undefined, RETRO_HISTORY_LOOKBACK_LIMIT);
@@ -587,7 +587,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
 
     const triggeredFlowIds: string[] = [];
     const activeFlows = store
-      .list<Flow>('flows')
+      .list<Flow>(STORE_TABLES.flows)
       .filter((f) => !f.archived)
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
@@ -639,7 +639,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
         : typeof origin?.baseFlowVersion === 'number'
           ? origin.baseFlowVersion
           : undefined;
-    const flow = store.get<Flow>('flows', flowId);
+    const flow = store.get<Flow>(STORE_TABLES.flows, flowId);
     if (!flow || flow.archived || (baseFlowVersion !== undefined && flow.version !== baseFlowVersion)) {
       return;
     }
@@ -856,7 +856,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
 
     let rerunId: string | undefined;
     if (rerunAfterApply) {
-      const latestFailedRun = store.get<Run>('runs', applied.suggestion.analyzedRunIds[0] ?? '');
+      const latestFailedRun = store.get<Run>(STORE_TABLES.runs, applied.suggestion.analyzedRunIds[0] ?? '');
       const started = flows().start(
         {
           flowId: applied.flow.id,
@@ -987,8 +987,8 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
 
     return store.transaction(() => {
       const sug = store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, entry.suggestionId);
-      if (!sug || sug.status !== 'dismissed') throw new HostError('UNDO_EXPIRED');
-      const flow = store.get<Flow>('flows', entry.flowId);
+      if (sug?.status !== 'dismissed') throw new HostError('UNDO_EXPIRED');
+      const flow = store.get<Flow>(STORE_TABLES.flows, entry.flowId);
       if (!flow || flow.archived || flow.version !== sug.baseFlowVersion) {
         throw new HostError('FLOW_VERSION_CONFLICT');
       }
@@ -1031,13 +1031,13 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
     let targetBotId = optionalText(input.botId, 'botId', 200);
     if (!targetBotId) {
       const activeBots = store
-        .list<Item & { archived?: boolean; updatedAt?: number }>('bots')
+        .list<Item & { archived?: boolean; updatedAt?: number }>(STORE_TABLES.bots)
         .filter((b) => !b.archived)
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
       targetBotId = activeBots[0]?.id;
     }
     if (!targetBotId) throw new HostError('BOT_NOT_FOUND');
-    const bot = store.get<Item & { archived?: boolean }>('bots', targetBotId);
+    const bot = store.get<Item & { archived?: boolean }>(STORE_TABLES.bots, targetBotId);
     if (!bot || bot.archived) throw new HostError('BOT_NOT_FOUND');
 
     const diffLines = (suggestion.proposedPatch?.diffItems ?? []).map((item) => {

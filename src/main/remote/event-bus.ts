@@ -448,7 +448,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     const getRunRecord = (): Run | undefined => {
       if (!runRecordLoaded) {
         runRecordLoaded = true;
-        runRecord = options?.store ? options.store.get<Run>('runs', runId) : undefined;
+        runRecord = options?.store ? options.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
       }
       return runRecord;
     };
@@ -671,7 +671,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         session =
           sessionId && options?.store
             ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                'bot_sessions',
+                STORE_TABLES.bot_sessions,
                 sessionId,
               )
             : undefined;
@@ -724,7 +724,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     const getGroupChat = () => {
       if (!groupChatLoaded) {
         groupChatLoaded = true;
-        groupChat = options?.store?.get<Item & { memberBotIds?: string[] }>('group_chats', groupChatId);
+        groupChat = options?.store?.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, groupChatId);
       }
       return groupChat;
     };
@@ -737,7 +737,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         session =
           groupSessionId && options?.store
             ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                'group_sessions',
+                STORE_TABLES.group_sessions,
                 groupSessionId,
               )
             : undefined;
@@ -827,7 +827,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       if (!scheduleRuleLoaded) {
         scheduleRuleLoaded = true;
         scheduleRule =
-          scheduleId && options?.store ? options.store.get<Item & Data>('schedules', scheduleId) : undefined;
+          scheduleId && options?.store ? options.store.get<Item & Data>(STORE_TABLES.schedules, scheduleId) : undefined;
       }
       return scheduleRule;
     };

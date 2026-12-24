@@ -14,6 +14,7 @@ import { id, optionalText, text, version } from './common';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export const BOT_EVENT_WAITS_TABLE = 'bot_event_waits';
 const MAX_ACTIVE_WAITS_PER_BOT = 20;
@@ -183,7 +184,7 @@ export function createWaitsDomain(store: Store, _runs: Runs, bots: Bots, now = D
         return { woken: false, waitId: wait.id, botId: wait.botId, sessionId: wait.sessionId };
       }
       bots.active(wait.botId);
-      const session = store.get<Session>('bot_sessions', wait.sessionId);
+      const session = store.get<Session>(STORE_TABLES.bot_sessions, wait.sessionId);
       if (!session || session.archived) {
         store.put<BotEventWaitRecord>(BOT_EVENT_WAITS_TABLE, {
           ...wait,

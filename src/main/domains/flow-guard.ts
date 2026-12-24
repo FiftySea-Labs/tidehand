@@ -11,6 +11,7 @@ import { buildStaticSafeGitArgs } from './git-savepoints';
 import { resolveSandboxTempDir, wrapWithProcessSandbox } from './process-sandbox';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export type FlowPreRunGuardMode = 'none' | 'workspace_changed' | 'git_dirty' | 'file_exists' | 'check_script';
 
@@ -292,7 +293,7 @@ export function evaluatePreRunGuard(
 
   if (guard.mode === 'workspace_changed') {
     const fingerprint = computeWorkspaceFingerprint(realRoot);
-    const previous = store.get<GuardBaseline>('flow_guard_state', flowId);
+    const previous = store.get<GuardBaseline>(STORE_TABLES.flow_guard_state, flowId);
     if (previous?.fingerprint === fingerprint) {
       return {
         skip: true,
@@ -349,7 +350,7 @@ export function evaluatePreRunGuard(
 
 export function recordGuardBaseline(store: Store, flowId: string, fingerprint: string | undefined): void {
   if (!fingerprint) return;
-  store.put<GuardBaseline>('flow_guard_state', {
+  store.put<GuardBaseline>(STORE_TABLES.flow_guard_state, {
     id: flowId,
     fingerprint,
     updatedAt: Date.now(),
@@ -365,10 +366,9 @@ function buildCheckScriptEnv(
   workspacePath: string,
   meta: { scheduleId: string; botId: string; scheduledFor?: number },
 ): NodeJS.ProcessEnv {
-  const basePath =
-    process.env.PATH && process.env.PATH.trim()
-      ? process.env.PATH
-      : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+  const basePath = process.env.PATH?.trim()
+    ? process.env.PATH
+    : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
   return {
     PATH: basePath,
     HOME: homedir(),

@@ -154,27 +154,3 @@ export async function selectDocumentFile(): Promise<PickedMobileAssetMeta | null
     skipUploadPreprocess: true,
   };
 }
-
-/** Captures a compressed photo via the system camera (M13). */
-export async function pickPhotoFromCamera(): Promise<PickedMobileFile | null> {
-  const meta = await selectPhotoFromCamera();
-  if (!meta) return null;
-  const bytes = await readPickedFileBytes(meta.uri);
-  return { ...meta, bytes };
-}
-
-/** Picks a compressed photo from the system photo library (M13). */
-export async function pickPhotoFromLibrary(): Promise<PickedMobileFile | null> {
-  const meta = await selectPhotoFromLibrary();
-  if (!meta) return null;
-  const bytes = await readPickedFileBytes(meta.uri);
-  return { ...meta, bytes };
-}
-
-/** Picks a local document/file for chunked E2EE upload (M13). */
-export async function pickDocumentFile(): Promise<PickedMobileFile | null> {
-  const meta = await selectDocumentFile();
-  if (!meta) return null;
-  const bytes = await readPickedFileBytes(meta.uri);
-  return { ...meta, bytes };
-}

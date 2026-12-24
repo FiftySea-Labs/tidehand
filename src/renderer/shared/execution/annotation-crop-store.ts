@@ -23,10 +23,6 @@ export function getDraftCropRegion(attachmentId: string): ImageCropRegion | unde
   return cropsByAttachment()[attachmentId];
 }
 
-export function getAllDraftCropRegions(): Record<string, ImageCropRegion> {
-  return cropsByAttachment();
-}
-
 export function clearDraftCropRegion(attachmentId: string): void {
   setCropsByAttachment((prev) => {
     if (!(attachmentId in prev)) return prev;

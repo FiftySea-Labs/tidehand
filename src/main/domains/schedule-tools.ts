@@ -302,7 +302,7 @@ export async function executeScheduleTool(
       }
     }
     const rules = store
-      .list<ScheduleRuleRecord>('schedules')
+      .list<ScheduleRuleRecord>(STORE_TABLES.schedules)
       .filter((rule) => includeDeleted || !rule.deleted)
       .filter((rule) => includeDisabled || rule.enabled || (includeDeleted && rule.deleted))
       .filter((rule) => scope === 'all' || ownsSchedule(run, rule))
@@ -415,7 +415,7 @@ export async function executeScheduleTool(
             reason: 'Creating schedules for another BOT is only permitted in an owner 1:1 conversation.',
           });
         }
-        const targetBot = store.get<Item & { name?: string; archived?: boolean }>('bots', requestedBotId!);
+        const targetBot = store.get<Item & { name?: string; archived?: boolean }>(STORE_TABLES.bots, requestedBotId!);
         if (!targetBot) throw new HostError('BOT_NOT_FOUND', { botId: requestedBotId });
         if (targetBot.archived === true) throw new HostError('BOT_ARCHIVED', { botId: requestedBotId });
         targetId = targetBot.id;
@@ -424,7 +424,7 @@ export async function executeScheduleTool(
         if (input.bindToCurrentSession !== false && typeof run.request.target.sessionId === 'string') {
           const session = store.get<
             Item & { botId?: string; archived?: boolean; deleted?: boolean; ownerPrincipalId?: string }
-          >('bot_sessions', run.request.target.sessionId);
+          >(STORE_TABLES.bot_sessions, run.request.target.sessionId);
           const sessionOwner = session?.ownerPrincipalId?.trim() || 'owner';
           const canBind = !nonOwner || (Boolean(principalPolicy?.id) && sessionOwner === principalPolicy!.id);
           if (canBind && session && session.botId === botId && session.archived !== true && session.deleted !== true) {
@@ -565,7 +565,7 @@ export async function executeScheduleTool(
       point,
       nextAt: point?.at,
     };
-    const saved = store.put<ScheduleRuleRecord>('schedules', rule);
+    const saved = store.put<ScheduleRuleRecord>(STORE_TABLES.schedules, rule);
     const controlAction = !requiresCreateApproval
       ? hooks?.recordControlAction?.({
           runId: run.id,
@@ -827,7 +827,7 @@ export async function executeScheduleTool(
       point,
       nextAt: point?.at,
     };
-    const saved = store.put<ScheduleRuleRecord>('schedules', updated);
+    const saved = store.put<ScheduleRuleRecord>(STORE_TABLES.schedules, updated);
     const controlAction = !requiresUpdateApproval
       ? hooks?.recordControlAction?.({
           runId: run.id,
@@ -980,7 +980,7 @@ export async function executeScheduleTool(
     const exemptRunId = run.request.origin?.scheduleId === latest.id ? run.id : undefined;
 
     intent();
-    const saved = store.put<ScheduleRuleRecord>('schedules', {
+    const saved = store.put<ScheduleRuleRecord>(STORE_TABLES.schedules, {
       ...latest,
       enabled: input.enabled,
       version: latest.version + 1,
@@ -1078,7 +1078,7 @@ export async function executeScheduleTool(
     const exemptRunId = run.request.origin?.scheduleId === latest.id ? run.id : undefined;
 
     intent();
-    const saved = store.put<ScheduleRuleRecord>('schedules', {
+    const saved = store.put<ScheduleRuleRecord>(STORE_TABLES.schedules, {
       ...latest,
       enabled: false,
       deleted: true,

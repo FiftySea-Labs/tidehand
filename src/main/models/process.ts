@@ -836,7 +836,6 @@ export class ProtocolClient {
 }
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
-export const DEFAULT_MAX_RUN_TIMEOUT_MS = 30 * 60_000;
 
 export function completion<T>(
   signal: AbortSignal,

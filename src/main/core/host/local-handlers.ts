@@ -126,7 +126,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
     'bots.revealWorkspace': async (input) => {
       if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
       if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
-      const bot = store.get<{ id: string; workspacePath?: string }>('bots', input.botId.trim());
+      const bot = store.get<{ id: string; workspacePath?: string }>(STORE_TABLES.bots, input.botId.trim());
       if (!bot) throw new HostError('BOT_NOT_FOUND');
       if (!bot.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
       if (!existsSync(bot.workspacePath) || !statSync(bot.workspacePath).isDirectory()) {
@@ -613,7 +613,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
 
     'artifacts.list': (input) => {
       if (typeof input.runId !== 'string' || !runs.get(input.runId)) throw new HostError('NOT_FOUND');
-      return store.list('artifacts').filter((artifact) => artifact.runId === input.runId);
+      return store.list(STORE_TABLES.artifacts).filter((artifact) => artifact.runId === input.runId);
     },
 
     'artifacts.read': (input) => {
@@ -670,7 +670,9 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!run || (run.status !== 'succeeded' && run.status !== 'partial') || !run.text) {
         throw new HostError('RESULT_UNAVAILABLE');
       }
-      const existing = store.list('artifacts').find((item) => item.runId === run.id && item.name === 'result.txt');
+      const existing = store
+        .list(STORE_TABLES.artifacts)
+        .find((item) => item.runId === run.id && item.name === 'result.txt');
       if (existing) return existing;
       return artifacts.publish(run.id, 'result.txt', Buffer.from(run.text));
     },

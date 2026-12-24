@@ -8,7 +8,7 @@ import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import type { AppActiveTrigger, CaptureCrashContext, DailyFeatureKey, OnboardingStepName } from '@tidehand/telemetry';
+import type { CaptureCrashContext, DailyFeatureKey, OnboardingStepName } from '@tidehand/telemetry';
 import { currentMobileLanguage } from '../../i18n';
 import { resolveMobileBuildInfo } from '../diagnostics/buildInfo';
 import { buildMobileRemoteConnectEvent, buildMobileStartupEvent } from './healthSignals';
@@ -153,10 +153,6 @@ export function resetMobileAnonymousId(): Promise<MobileTelemetryPublicState> {
 
 export function acknowledgeMobileTelemetryNotice(): Promise<MobileTelemetryPublicState> {
   return singleton.acknowledgeNotice();
-}
-
-export function recordMobileActivity(trigger: AppActiveTrigger): boolean {
-  return singleton.recordActivity(trigger);
 }
 
 export function recordMobileFeatureUsed(feature: DailyFeatureKey): void {

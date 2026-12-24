@@ -1082,7 +1082,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       },
       allowDownloadRun: (runId) => {
         if (!policy.capabilities.artifactDownload) return false;
-        const run = deps.store.get<Run>('runs', runId);
+        const run = deps.store.get<Run>(STORE_TABLES.runs, runId);
         return Boolean(run && resolveRunAccess(deps.store, policy, run).readable);
       },
       allowDownloadAttachment: (owner) => {

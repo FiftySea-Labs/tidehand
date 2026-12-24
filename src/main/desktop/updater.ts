@@ -23,6 +23,7 @@ import {
   type UpdateBlockerReason,
   type UpdateSystemIdleState,
 } from './update-readiness';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export type { UpdateChannel, UpdateSourceMode, UpdateReleaseInfo, UpdateDownloadProgress, UpdateBackend };
 
@@ -199,7 +200,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
   }
 
   function readPreferences(): StoredUpdatePreferences {
-    const stored = options.store.get<StoredUpdatePreferences>('settings', PREFS_RECORD_ID);
+    const stored = options.store.get<StoredUpdatePreferences>(STORE_TABLES.settings, PREFS_RECORD_ID);
     return {
       id: PREFS_RECORD_ID,
       version: stored?.version ?? 0,
@@ -610,7 +611,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
       const nextChannel: UpdateChannel =
         input.channel === 'beta' || input.channel === 'stable' ? input.channel : current.channel;
 
-      options.store.put<StoredUpdatePreferences>('settings', {
+      options.store.put<StoredUpdatePreferences>(STORE_TABLES.settings, {
         id: PREFS_RECORD_ID,
         version: current.version + 1,
         // Always pin to official source (legacy sourceMode/customFeedUrl fields are ignored).

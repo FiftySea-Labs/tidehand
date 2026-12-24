@@ -188,14 +188,6 @@ export function scheduleJumpMessage(messageId: string): void {
   }
 }
 
-export function peekJumpMessage(): string | undefined {
-  try {
-    return sessionStorage.getItem(JUMP_MESSAGE_STORAGE_KEY) || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function consumeJumpMessageIf(predicate: (messageId: string) => boolean): string | undefined {
   try {
     const id = sessionStorage.getItem(JUMP_MESSAGE_STORAGE_KEY);

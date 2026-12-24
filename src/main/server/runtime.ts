@@ -18,6 +18,7 @@ import { getActiveVideoTranscoder } from '../platform/video-transcoder';
 import type { PushDeliveryMode, RelayMode } from '../remote/devices';
 import { startControlSocket, type ControlSocketHandle } from './control-socket';
 import { createFileSecretBackend } from './file-secrets';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 declare const __TIDEHAND_TEST_BUILD__: boolean | undefined;
 
@@ -207,7 +208,7 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
 
   // Configure remote access settings before starting listeners.
   // Preserve persisted settings across restarts unless explicitly overridden via CLI/env.
-  const hasPersistedRemoteSettings = Boolean(coreHost.store.get('remote_settings', 'remote-mobile'));
+  const hasPersistedRemoteSettings = Boolean(coreHost.store.get(STORE_TABLES.remote_settings, 'remote-mobile'));
   const existingRemote = coreHost.remote.service.devices.getSettings();
   const desiredHostName = options.hostName?.trim() || process.env.TIDEHAND_HOST_NAME?.trim() || hostname();
   const publicUrl = options.publicUrl?.trim() || process.env.TIDEHAND_PUBLIC_URL?.trim();
@@ -302,7 +303,7 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
 
   async function getStatus(): Promise<HeadlessServerStatus> {
     const state = await coreHost.remote.service.getState();
-    const bots = coreHost.store.list('bots');
+    const bots = coreHost.store.list(STORE_TABLES.bots);
     const modelRes = await coreHost.invoke('models.list', {});
     const connections =
       modelRes.ok &&

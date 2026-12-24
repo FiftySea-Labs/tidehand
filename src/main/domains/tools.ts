@@ -128,6 +128,7 @@ import {
   type PreparedToolIndex,
   type ToolsExtras,
 } from './tools/types';
+import { STORE_TABLES as T } from '../../shared/store-tables';
 
 export { buildRedactedInputPreview, buildRedactedOutputPreview, MCP_PROGRESSIVE_DISCOVERY_THRESHOLD };
 
@@ -1153,22 +1154,22 @@ export function createTools(
     primedBrowserRuns.delete(run.id);
     clearRunMemoryReads(run.id);
     subagentStepLimiter.clear(run.id);
-    if (store.get('flow_no_update_stage', run.id)) store.remove('flow_no_update_stage', run.id);
+    if (store.get(T.flow_no_update_stage, run.id)) store.remove(T.flow_no_update_stage, run.id);
     if (store.get(SCHEDULE_FAILURE_STAGE_TABLE, run.id)) store.remove(SCHEDULE_FAILURE_STAGE_TABLE, run.id);
     const stage = store.get<Item & { scheduleId: string; sessionId: string; text: string }>(
-      'schedule_open_item_stage',
+      T.schedule_open_item_stage,
       run.id,
     );
     if (!stage) return;
     if (run.status === 'succeeded') {
       const key = stage.sessionId + ':' + stage.scheduleId;
       if (stage.text) {
-        store.put('schedule_open_items', { id: key, runId: run.id, text: stage.text, sessionId: stage.sessionId });
+        store.put(T.schedule_open_items, { id: key, runId: run.id, text: stage.text, sessionId: stage.sessionId });
       } else {
-        store.remove('schedule_open_items', key);
+        store.remove(T.schedule_open_items, key);
       }
     }
-    store.remove('schedule_open_item_stage', run.id);
+    store.remove(T.schedule_open_item_stage, run.id);
   }
 
   function spillToolOutput(runId: string, toolName: string, rawText: string): { resultId: string } {

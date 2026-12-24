@@ -33,6 +33,7 @@ import {
   type ExecuteSettingsToolDeps,
   type StoredBotForSettings,
 } from './specs';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 export function assertOwnerControlScope(run: Run, nonOwnerRun: boolean): void {
   const isGroupChannel = isExternalGroupChannel(run);
@@ -237,7 +238,8 @@ export function executeOpenSettingsLink(deps: ExecuteSettingsToolDeps): Data {
     if (!isValidExecutorInspectorRoutePath(routePath)) {
       throw new HostError('INVALID_FIELD', { field: 'section', value: parsed.section });
     }
-    const currentBot = executorKind === 'bot' ? store.get<StoredBotForSettings>('bots', executorId) : undefined;
+    const currentBot =
+      executorKind === 'bot' ? store.get<StoredBotForSettings>(STORE_TABLES.bots, executorId) : undefined;
     const sectionTitles: Record<ExecutorInspectorSection, string> = {
       permissions: 'Permissions & Safety',
       shell: 'Shell Execution',

@@ -19,6 +19,7 @@ import { defineBuiltinTool, parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 export const memorySearchSchema = z.strictObject({
   query: z.string().trim().min(1).max(200).describe('Lookup query (whitespace-separated terms match with AND).'),
@@ -295,7 +296,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
             ownerPrincipalId?: string;
             visibility?: 'private' | 'shared';
           }
-        >('memories', parsed.targetMemoryId)
+        >(STORE_TABLES.memories, parsed.targetMemoryId)
       : undefined;
     if (
       existingTarget &&

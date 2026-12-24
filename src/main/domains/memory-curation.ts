@@ -1,13 +1,5 @@
-import {
-  HostError,
-  type Data,
-  type Handlers,
-  type Item,
-  type PreparedRun,
-  type Run,
-  type Runs,
-  type Store,
-} from '../../shared/host';
+import { HostError } from '../../shared/host';
+import type { Data, Handlers, Item, PreparedRun, Run, Runs, Store } from '../../shared/host';
 import type { Bots } from './bots';
 import { bool, digest, id, optionalText, text, version } from './common';
 import type { Memories } from './memory';
@@ -50,6 +42,7 @@ import {
 } from './memory-curation-helpers';
 import { parseCurationJson, type ParsedCurationOp } from './memory-curation-parser';
 import { planEssentialOverflow } from './memory-overflow';
+import { STORE_TABLES as T } from '../../shared/store-tables';
 
 export const CURATION_MIN_EDITABLE_FOR_SCHEDULED = 8;
 export const CURATION_MIN_EDITABLE_FOR_MANUAL = 2;
@@ -142,7 +135,7 @@ export function createMemoryCuration(
 
   function hasActiveInteractiveRun(botId: string): boolean {
     return store
-      .list<Run>('runs')
+      .list<Run>(T.runs)
       .some(
         (run) =>
           ACTIVE_INTERACTIVE_STATUSES.has(run.status) &&
@@ -154,7 +147,7 @@ export function createMemoryCuration(
 
   function hasQueuedCurationRun(botId: string): boolean {
     return store
-      .list<Run>('runs')
+      .list<Run>(T.runs)
       .some(
         (run) =>
           ACTIVE_INTERACTIVE_STATUSES.has(run.status) &&
@@ -175,7 +168,7 @@ export function createMemoryCuration(
 
   function activeBotMemories(botId: string): Memory[] {
     return store
-      .list<Memory>('memories')
+      .list<Memory>(T.memories)
       .filter((row) => row.botId === botId && effectiveStatus(row) === 'active')
       .map(normalizeMemoryRecord);
   }
@@ -303,7 +296,7 @@ export function createMemoryCuration(
     hasExpired: boolean;
     editableCount: number;
   } {
-    const bot = store.get<Item & { archived?: boolean }>('bots', botId);
+    const bot = store.get<Item & { archived?: boolean }>(T.bots, botId);
     if (!bot || bot.archived) return { eligible: false, reason: 'bot_archived', hasExpired: false, editableCount: 0 };
 
     const state = getState(botId);
@@ -397,7 +390,7 @@ export function createMemoryCuration(
     lastTickAt = nowMs;
 
     const allBots = store
-      .list<Item & { archived?: boolean }>('bots')
+      .list<Item & { archived?: boolean }>(T.bots)
       .filter((bot) => !bot.archived)
       .sort((a, b) => a.id.localeCompare(b.id));
     if (allBots.length === 0) return { queuedBotIds: [], expirySweptBotIds: [] };
@@ -570,7 +563,7 @@ export function createMemoryCuration(
 
       // Stage A: Deterministic expiry soft-retire (exempt from 1/5 mutation budget).
       for (const expected of preparedExpired) {
-        const raw = store.get<Memory>('memories', expected.id);
+        const raw = store.get<Memory>(T.memories, expected.id);
         if (!raw || raw.botId !== botId) continue;
         const current = normalizeMemoryRecord(raw);
         if (
@@ -619,7 +612,7 @@ export function createMemoryCuration(
       const resolveLiveUnchanged = (entryIndex: number): Memory | undefined => {
         const expected = byIndex.get(entryIndex);
         if (!expected || touchedIds.has(expected.id)) return undefined;
-        const raw = store.get<Memory>('memories', expected.id);
+        const raw = store.get<Memory>(T.memories, expected.id);
         if (!raw || raw.botId !== botId) return undefined;
         const current = normalizeMemoryRecord(raw);
         if (current.version !== expected.version) return undefined;
@@ -926,8 +919,8 @@ export function createMemoryCuration(
 
   function hasValidSources(botId: string, sourceRefs: readonly string[]): boolean {
     for (const ref of sourceRefs) {
-      const msg = store.get<Item & { botId?: string }>('messages', ref);
-      const sess = store.get<Item & { botId?: string }>('bot_sessions', ref);
+      const msg = store.get<Item & { botId?: string }>(T.messages, ref);
+      const sess = store.get<Item & { botId?: string }>(T.bot_sessions, ref);
       if (msg?.botId !== botId && sess?.botId !== botId) {
         return false;
       }
@@ -981,7 +974,7 @@ export function createMemoryCuration(
       const isCreated = createdIdSet.has(memoryId);
       if ((!beforeRow && !isCreated) || typeof expectedVersion !== 'number') continue;
 
-      const currentRaw = store.get<Memory>('memories', memoryId);
+      const currentRaw = store.get<Memory>(T.memories, memoryId);
       const groupIds = mergeGroups.get(memoryId);
       const previewText =
         beforeRow?.text.slice(0, 120) ??
@@ -1100,7 +1093,7 @@ export function createMemoryCuration(
       const createdIdSet = new Set(batch.createdMemoryIds ?? []);
 
       for (const memoryId of restorableIds) {
-        const current = normalizeMemoryRecord(store.get<Memory>('memories', memoryId)!);
+        const current = normalizeMemoryRecord(store.get<Memory>(T.memories, memoryId)!);
 
         if (createdIdSet.has(memoryId) && !batch.beforeStates[memoryId]) {
           memories.applyCurationMutation(

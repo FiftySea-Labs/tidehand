@@ -196,13 +196,13 @@ export function createScheduler(
     throw new HostError('SCHEDULE_SESSION_UNAVAILABLE');
   }
   function current(input: Data): Rule {
-    const rule = store.get<Rule>('schedules', identifier(input.id));
+    const rule = store.get<Rule>(STORE_TABLES.schedules, identifier(input.id));
     if (!rule || rule.deleted) throw new HostError('NOT_FOUND');
     if (input.expectedVersion !== rule.version) throw new HostError('VERSION_CONFLICT');
     return rule;
   }
   function savePoint(rule: Rule, point: TimePoint | undefined) {
-    return store.put<Rule>('schedules', { ...rule, point, nextAt: point?.at });
+    return store.put<Rule>(STORE_TABLES.schedules, { ...rule, point, nextAt: point?.at });
   }
   function draft(input: Data, id: string, version: number, previous?: Rule): Rule {
     const timing = readTiming(input);
@@ -599,7 +599,7 @@ export function createScheduler(
 
   function claim(ruleId: string, timestamp: number, cold: boolean) {
     const pendingCheck = store.transaction((): PendingCheckScriptClaim | undefined => {
-      const rule = store.get<Rule>('schedules', ruleId);
+      const rule = store.get<Rule>(STORE_TABLES.schedules, ruleId);
       const point = rule?.point;
       if (!rule?.enabled || rule.deleted) return undefined;
       if (hasScheduleReachedEnd(rule, timestamp)) {
@@ -661,7 +661,7 @@ export function createScheduler(
       const key =
         point.scheduledForUtc === undefined ? `${rule.timeZone}:${point.nominalLocal}` : String(point.scheduledForUtc);
       const id = `${rule.id}:${key}`;
-      if (store.get('schedule_occurrences', id)) return undefined;
+      if (store.get(STORE_TABLES.schedule_occurrences, id)) return undefined;
       const occurrence: Occurrence = {
         id,
         scheduleId: rule.id,
@@ -671,16 +671,16 @@ export function createScheduler(
         status: 'skipped',
       };
       if (point.scheduledForUtc === undefined) {
-        store.put('schedule_occurrences', { ...occurrence, reason: 'DST_GAP' });
+        store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, reason: 'DST_GAP' });
         return undefined;
       }
       if (missed && !catchUp) {
-        store.put('schedule_occurrences', { ...occurrence, status: 'missed', reason: 'APP_UNAVAILABLE' });
+        store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, status: 'missed', reason: 'APP_UNAVAILABLE' });
         return undefined;
       }
       const unfinished = inFlightCheckScripts.has(rule.id) || hasActiveScheduleRun(store, rule.id);
       if (unfinished) {
-        store.put('schedule_occurrences', { ...occurrence, reason: 'PREVIOUS_RUN_ACTIVE' });
+        store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, reason: 'PREVIOUS_RUN_ACTIVE' });
         return undefined;
       }
       // Fail-closed consent verification for project-materialized schedules before execution.
@@ -697,7 +697,11 @@ export function createScheduler(
           version: rule.version + 1,
           updatedAt: now(),
         });
-        store.put('schedule_occurrences', { ...occurrence, status: 'blocked', reason: 'AUTOMATION_CONSENT_REQUIRED' });
+        store.put(STORE_TABLES.schedule_occurrences, {
+          ...occurrence,
+          status: 'blocked',
+          reason: 'AUTOMATION_CONSENT_REQUIRED',
+        });
         return undefined;
       }
       // Zero-token pre-run guard for BOT schedules (reuses Flow guard engine).
@@ -762,11 +766,11 @@ export function createScheduler(
           if (catchUp && !runtime.permitsReadOnlyCatchUp(runRequest)) throw new HostError('READ_ONLY_UNVERIFIED');
           if (runtime.isBusy(runRequest)) throw new HostError('RESOURCE_BUSY');
           const run = runtime.runs.start(runRequest);
-          store.put('schedule_occurrences', { ...occurrence, status: 'claimed', runId: run.id });
+          store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, status: 'claimed', runId: run.id });
         });
       } catch (error) {
         if (!(error instanceof HostError)) throw error;
-        store.put('schedule_occurrences', {
+        store.put(STORE_TABLES.schedule_occurrences, {
           ...occurrence,
           status:
             error.code === 'RESOURCE_BUSY' ? 'skipped' : error.code === 'READ_ONLY_UNVERIFIED' ? 'missed' : 'blocked',
@@ -788,13 +792,13 @@ export function createScheduler(
 
   function reconcile(cold = false) {
     const timestamp = now();
-    for (const rule of store.list<Rule>('schedules')) {
+    for (const rule of store.list<Rule>(STORE_TABLES.schedules)) {
       if (rule.enabled && !rule.deleted && hasScheduleReachedEnd(rule, timestamp)) {
         deactivateExpiredRule(rule, timestamp);
         continue;
       }
       for (let count = 0; count < 64; count++) {
-        const currentRule = store.get<Rule>('schedules', rule.id);
+        const currentRule = store.get<Rule>(STORE_TABLES.schedules, rule.id);
         if (!currentRule?.enabled || currentRule.deleted || !currentRule.point || currentRule.point.at > timestamp)
           break;
         claim(rule.id, timestamp, cold);
@@ -809,7 +813,7 @@ export function createScheduler(
     if (!enabled) return;
     const next = Math.min(
       ...store
-        .list<Rule>('schedules')
+        .list<Rule>(STORE_TABLES.schedules)
         .filter((rule) => rule.enabled && !rule.deleted)
         .map((rule) => Math.min(rule.nextAt ?? Infinity, rule.endAt ?? Infinity)),
     );
@@ -836,7 +840,7 @@ export function createScheduler(
       const principalPolicy = resolveCallerPolicy(input);
       return {
         rules: store
-          .list<Rule>('schedules')
+          .list<Rule>(STORE_TABLES.schedules)
           .filter((rule) => !rule.deleted && isScheduleRuleVisibleToPrincipal(store, principalPolicy, rule))
           .sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity)),
         occurrences: listUnifiedScheduleOccurrences(store, runtime, { limit: 300, principalPolicy }),

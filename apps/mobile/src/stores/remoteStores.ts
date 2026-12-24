@@ -929,10 +929,6 @@ export const useSessionQueued = (sessionId: string | undefined): readonly Remote
   useChatStore((s) => (sessionId ? (s.queuedBySession[sessionId] ?? EMPTY_QUEUED) : EMPTY_QUEUED));
 export const useBotConversations = (botId: string | undefined): readonly MobileConversationItem[] =>
   useChatStore((s) => (botId ? (s.conversationsByBot[botId] ?? EMPTY_CONVERSATIONS) : EMPTY_CONVERSATIONS));
-export const useSessionStream = (sessionId: string | undefined): MobileActiveRunStream | undefined =>
-  useRunStreamStore((s) => (sessionId ? s.activeRunsBySession[sessionId] : undefined));
-export const useSettledRunActivity = (runId: string | undefined): MobileSettledRunActivity | undefined =>
-  useRunStreamStore((s) => (runId ? s.settledRunActivityByRunId[runId] : undefined));
 export const useSessionUsageTick = (hostId: string | undefined, sessionId: string | undefined): number =>
   useRunStreamStore((s) =>
     hostId && sessionId ? (s.usageTickBySession[makeSessionUsageKey(hostId, sessionId)] ?? 0) : 0,
@@ -944,10 +940,6 @@ export const useGroupSessions = (groupChatId: string): readonly MobileGroupSessi
 export const useGroupMessages = (sessionId: string | undefined): readonly MobileGroupMessage[] =>
   useChatStore((s) =>
     sessionId ? (s.groupMessagesBySession[sessionId] ?? EMPTY_GROUP_MESSAGES) : EMPTY_GROUP_MESSAGES,
-  );
-export const useGroupSessionStreams = (sessionId: string | undefined): readonly RemoteActiveGroupRunEntry[] =>
-  useRunStreamStore((s) =>
-    sessionId ? (s.activeRunsByGroupSession[sessionId] ?? EMPTY_GROUP_RUNS) : EMPTY_GROUP_RUNS,
   );
 export const useFlowLiveRun = (flowId: string | undefined): MobileActiveRunStream | undefined =>
   useRunStreamStore((s) => (flowId ? s.activeRunByFlow[flowId] : undefined));

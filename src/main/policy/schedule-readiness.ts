@@ -1,3 +1,8 @@
+import type {
+  ScheduleReadinessBlocker,
+  ScheduleReadinessBlockerCode,
+  ScheduleReadinessReport,
+} from '@tidehand/remote-protocol';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Store, ToolAnnotations } from '../../shared/host';
@@ -12,42 +17,7 @@ import {
   resolveEffectiveExecutorPolicy,
 } from './trusted-policy';
 
-export type ScheduleReadinessBlockerCode =
-  | 'EXECUTOR_ASK_POLICY'
-  | 'BOT_NOT_TRUSTED_FOR_SCHEDULE'
-  | 'FLOW_NOT_TRUSTED_FOR_SCHEDULE'
-  | 'FLOW_UNPINNED_DELEGATION_STEP'
-  | 'FLOW_CHILD_BOT_NOT_TRUSTED'
-  | 'FLOW_CHILD_FLOW_NOT_TRUSTED'
-  | 'FLOW_APPROVAL_STEP_BLOCKED'
-  | 'FLOW_MCP_GRANT_MISSING'
-  | 'FLOW_MCP_SERVER_UNHEALTHY'
-  | 'FLOW_MCP_DRIFT_DETECTED'
-  | 'FLOW_MCP_IRREVERSIBLE_TOOL'
-  | 'WORKSPACE_SKILLS_UNTRUSTED'
-  | 'FLOW_NESTING_DEPTH_EXCEEDED'
-  | 'FLOW_CHILD_PRIVILEGE_DRIFT';
-
-export interface ScheduleReadinessBlocker {
-  code: ScheduleReadinessBlockerCode;
-  severity: 'blocking' | 'warning';
-  executor: ObjectRef;
-  executorName: string;
-  currentPolicy: ExecutorPermissionPolicy;
-  canUpgradeToTrusted: boolean;
-  stepId?: string;
-  stepTitle?: string;
-  toolName?: string;
-  serverId?: string;
-  serverName?: string;
-}
-
-export interface ScheduleReadinessReport {
-  ready: boolean;
-  target: ObjectRef;
-  targetName: string;
-  blockers: ScheduleReadinessBlocker[];
-}
+export type { ScheduleReadinessBlocker, ScheduleReadinessBlockerCode, ScheduleReadinessReport };
 
 export interface CallerBotPrivilegeLike {
   readonly id?: string;
