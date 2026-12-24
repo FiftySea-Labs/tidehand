@@ -165,3 +165,21 @@ test('Mobile tableLayout protects indivisible domain and price tokens', () => {
   assert.ok(layout.columnWidths[0]! >= 100);
   assert.ok(layout.columnWidths[1]! >= 90);
 });
+
+test('Mobile tableLayout gives Progress column enough headroom for Completed on a 393pt iPhone viewport', () => {
+  // 393pt viewport with 16pt horizontal margins -> ~361pt card container width.
+  const layout = computeMarkdownTableLayout(
+    ['Module', 'Progress', 'Highlight'],
+    [
+      ['Mobile Onboarding', 'Completed', '3-step guide + 8-char short code'],
+      ['Offline Demo Mode', 'Ready', 'Interactive sample workspace'],
+      ['Relay Handshake', 'Verified', 'LAN direct first + E2EE fallback'],
+    ],
+    361,
+  );
+  // Progress column (index 1) has 24px horizontal cell padding; inner width >= 76px prevents
+  // single-letter "Complete\nd" wrapping at 13pt proportional iOS font metrics without over-widening.
+  const progressColWidth = layout.columnWidths[1]!;
+  assert.ok(progressColWidth >= 100, `expected Progress col >= 100px, got ${progressColWidth}`);
+  assert.ok(progressColWidth <= 140, `expected Progress col <= 140px to avoid bloating table, got ${progressColWidth}`);
+});

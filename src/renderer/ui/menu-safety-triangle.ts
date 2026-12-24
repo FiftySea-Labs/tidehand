@@ -72,6 +72,7 @@ export interface SubmenuSafetyControllerOptions {
 
 export interface SubmenuSafetyController {
   getActiveId(): string | null;
+  activateNow(itemId: string | null): void;
   onPointerEnterParent(itemId: string, pointer: Point2D, activeSubmenuRect?: RectBounds | null): void;
   onPointerMove(pointer: Point2D, activeSubmenuRect?: RectBounds | null): void;
   onPointerLeaveParent(pointer: Point2D, activeSubmenuRect?: RectBounds | null): void;
@@ -131,6 +132,11 @@ export function createSubmenuSafetyController(options: SubmenuSafetyControllerOp
       return activeId;
     },
 
+    activateNow(itemId) {
+      departure = null;
+      activate(itemId);
+    },
+
     onPointerEnterParent(itemId, pointer, activeSubmenuRect) {
       if (itemId === activeId) {
         clearAllTimers();
@@ -152,6 +158,12 @@ export function createSubmenuSafetyController(options: SubmenuSafetyControllerOp
       if (isProtectedByTriangle(pointer, activeSubmenuRect)) {
         if (pendingId !== null) {
           scheduleSwitch(pendingId, closeDelayMs);
+        } else if (closeTimer !== undefined) {
+          clearAllTimers();
+          closeTimer = setTimer(() => {
+            closeTimer = undefined;
+            activate(null);
+          }, closeDelayMs);
         }
         return;
       }
@@ -165,7 +177,11 @@ export function createSubmenuSafetyController(options: SubmenuSafetyControllerOp
 
     onPointerLeaveParent(pointer, activeSubmenuRect) {
       departure = pointer;
-      if (!activeId) return;
+      if (!activeId) {
+        clearAllTimers();
+        pendingId = null;
+        return;
+      }
       if (activeSubmenuRect) {
         clearAllTimers();
         closeTimer = setTimer(() => {

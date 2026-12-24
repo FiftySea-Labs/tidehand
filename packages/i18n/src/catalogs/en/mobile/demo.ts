@@ -117,6 +117,26 @@ export const enMobileDemo = defineMessages('mobile.demo', {
   'mobile.demo.skillReviewName': 'Release Readiness Checklist',
   'mobile.demo.skillReviewDesc': 'Verifies tests, edge cases, and release notes (demo)',
 
+  // Sample Projects (projects-v1 Demo Showcase)
+  'mobile.demo.projectLaunchName': 'Q2 Release Launchpad',
+  'mobile.demo.projectLaunchRoadmapTitle': 'Q2 Launch Roadmap',
+  'mobile.demo.projectLaunchRoadmapBody':
+    '# Q2 Launch Roadmap\n\n> Read-only Demo Mode preview. Connect your Mac to edit local project files and collaborate with BOTs.\n\n| Milestone | Status | Owner |\n| --- | --- | --- |\n| Mobile Onboarding | Completed | Weekly Brief Assistant |\n| Offline Demo Mode | Ready | Code Review Assistant |\n| Projects Remote Sync | Verified | Release Readiness Room |\n\n## Upcoming Checkpoints\n- [x] Verify LAN direct pairing and E2EE relay fallback\n- [x] Ship unified iPhone & iPad navigation shell\n- [ ] Complete final TestFlight sign-off',
+  'mobile.demo.projectLaunchNotesTitle': 'Weekly Launch Sync Notes',
+  'mobile.demo.projectLaunchNotesBody':
+    '# Weekly Launch Sync Notes\n\n## Key Decisions\n- Keep all project files and credentials strictly local on Mac.\n- Surface pending tool approvals in both chat and Unified Inbox.\n\n## Follow-ups\n1. Share Q2 Week 14 summary table with stakeholders.\n2. Confirm weekday 09:00 briefing schedule before rollout.',
+  'mobile.demo.projectLaunchMemory':
+    'Focus on Q2 release milestones, mobile onboarding readiness, and concise stakeholder updates.',
+  'mobile.demo.projectNotesName': 'Architecture & Research Notes',
+  'mobile.demo.projectNotesMainTitle': 'Local-First Architecture Notes',
+  'mobile.demo.projectNotesMainBody':
+    '# Local-First Architecture Notes\n\n## Core Principles\n- **Zero cloud custody**: Models, keys, files, and memory remain on your Mac.\n- **Direct LAN first**: Mobile connects over local Wi-Fi before falling back to the encrypted relay.\n\n## Open Questions\n- Benchmark large Markdown tables on compact 393pt screens.\n- Review read-only remote project grant defaults.',
+  'mobile.demo.projectNotesRoadmapTitle': 'Research Backlog',
+  'mobile.demo.projectNotesRoadmapBody':
+    '# Research Backlog\n\n1. Evaluate lightweight local embedding models for offline note search.\n2. Document multi-BOT delegation handoff patterns for engineering projects.',
+  'mobile.demo.projectNotesMemory':
+    'Track architecture notes, protocol trade-offs, and research findings with concise Markdown summaries.',
+
   // Interactive Simulator Replies
   'mobile.demo.newChatTitle': 'New Demo Chat',
   'mobile.demo.simThinking': 'Reviewing sample context and drafting reply…',

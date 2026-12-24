@@ -652,7 +652,8 @@ strong {
 .field .choices {
   justify-self: start;
 }
-.field :is(input, textarea, select) {
+.field :is(input, textarea, select),
+.field-input {
   min-width: 0;
   width: 100%;
   min-height: 38px;
@@ -660,8 +661,29 @@ strong {
   border: 1px solid var(--field-line);
   border-radius: 10px;
   background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  transition:
+    border-color var(--motion-instant) var(--ease-out),
+    background-color var(--motion-instant) var(--ease-out),
+    box-shadow var(--motion-instant) var(--ease-out);
 }
-.field textarea {
+.field :is(input, textarea, select)::placeholder,
+.field-input::placeholder {
+  color: var(--muted);
+}
+.field :is(input, textarea, select):hover:not(:disabled),
+.field-input:hover:not(:disabled) {
+  border-color: var(--field-line-focus);
+}
+.field :is(input, textarea, select):focus-visible,
+.field-input:focus-visible {
+  border-color: var(--field-line-focus);
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+.field textarea,
+textarea.field-input {
   resize: vertical;
 }
 

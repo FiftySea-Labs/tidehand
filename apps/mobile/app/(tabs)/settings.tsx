@@ -34,6 +34,7 @@ import {
 import {
   type MobileSettingsSectionId,
   resolveDefaultSettingsSection,
+  resolveSettingsSplitMasterWidth,
 } from '../../src/features/settings/settingsSummaries';
 import { useMobileTelemetryState } from '../../src/features/telemetry/runtime';
 import { type MobileLanguage, tMobile, translateMobile } from '../../src/i18n';
@@ -120,6 +121,7 @@ export default function SettingsTab() {
   const isOnline = connectionState.kind === 'online';
   const activeHostKey = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : 'none');
   const isSplitExpanded = shell.geometry.sizeClass === 'expanded';
+  const splitMasterWidth = resolveSettingsSplitMasterWidth(adaptive.width);
   const [selectedSection, setSelectedSection] = useState<MobileSettingsSectionId>(() =>
     resolveDefaultSettingsSection(Boolean(activeHost)),
   );
@@ -270,6 +272,7 @@ export default function SettingsTab() {
             style={[
               styles.splitMaster,
               {
+                width: splitMasterWidth,
                 backgroundColor: theme.colors.background,
                 borderRightColor: theme.colors.border,
               },
@@ -401,11 +404,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   splitMaster: {
-    width: 308,
+    width: 328,
     borderRightWidth: StyleSheet.hairlineWidth,
   },
   splitMasterContent: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingTop: 12,
     paddingBottom: 32,
   },

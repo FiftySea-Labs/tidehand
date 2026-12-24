@@ -614,7 +614,8 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   rowTitle: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
     minWidth: 0,
     fontSize: 15,
     fontWeight: '500',
@@ -636,8 +637,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    flexShrink: 1,
-    maxWidth: '52%',
+    flexShrink: 4,
+    maxWidth: '42%',
   },
   rowValue: {
     fontSize: 13.5,

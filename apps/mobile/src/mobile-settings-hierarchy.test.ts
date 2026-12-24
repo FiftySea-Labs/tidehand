@@ -17,6 +17,7 @@ import {
   formatUpdatesRowSummary,
   formatUsageRowSummary,
   resolveDefaultSettingsSection,
+  resolveSettingsSplitMasterWidth,
 } from './features/settings/settingsSummaries';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -348,4 +349,13 @@ test('Mobile Settings Hierarchy (CR Regressions): host switch reload, root SafeM
     'utf8',
   );
   assert.ok(appearanceSectionSrc.includes('testID="settings.appearance.screen"'));
+
+  // iPad split-view Settings master pane widens on large iPads and preserves primary row label priority.
+  assert.equal(resolveSettingsSplitMasterWidth(1298), 352);
+  assert.equal(resolveSettingsSplitMasterWidth(1024), 352);
+  assert.equal(resolveSettingsSplitMasterWidth(960), 328);
+  assert.equal(resolveSettingsSplitMasterWidth(820), 308);
+  assert.ok(settingsTabSrc.includes('resolveSettingsSplitMasterWidth(adaptive.width)'));
+  assert.ok(primitivesSrc.includes('flexGrow: 1'));
+  assert.ok(primitivesSrc.includes("maxWidth: '42%'"));
 });
