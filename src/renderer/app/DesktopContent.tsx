@@ -76,14 +76,14 @@ export function DesktopContent(props: {
           <SolidLoading
             fallback={
               <div class="page-query">
-                <Loading active />
+                <Loading active variant="rows" rows={4} />
               </div>
             }
           >
             <Switch>
               <Match when={props.page === 'bots'}>
                 <div class="page-query">
-                  <Loading active={props.loadingBots} />
+                  <Loading active={props.loadingBots} variant="rows" rows={4} avatar />
                   <ErrorNotice error={props.botsError} onRetry={props.refreshBots} />
                 </div>
                 <Show when={!props.loadingBots}>
@@ -98,7 +98,7 @@ export function DesktopContent(props: {
               </Match>
               <Match when={props.page === 'flows'}>
                 <div class="page-query">
-                  <Loading active={props.loadingFlows} />
+                  <Loading active={props.loadingFlows} variant="rows" rows={4} avatar />
                   <ErrorNotice error={props.flowsError} onRetry={props.refreshFlows} />
                 </div>
                 <Show when={!props.loadingFlows}>

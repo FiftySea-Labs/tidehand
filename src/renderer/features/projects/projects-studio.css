@@ -884,3 +884,17 @@
   transform: translate3d(0, -1.5px, 0);
   box-shadow: var(--shadow-soft);
 }
+
+/* Subview reveal & quick dialog entrance */
+.project-subview-stage {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  animation: projectSubviewReveal var(--motion-base, 220ms) var(--project-ease-silk) both;
+}
+
+.dialog.project-quick-dialog[open] {
+  animation: projectQuickDialogIn var(--project-dur-glide) var(--project-ease-spring) both;
+}

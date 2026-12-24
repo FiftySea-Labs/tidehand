@@ -234,6 +234,13 @@
   gap: 24px;
 }
 
+.ps-stage-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  animation: projectSubviewReveal var(--motion-base, 220ms) var(--ease-silk, cubic-bezier(0.19, 1, 0.22, 1)) both;
+}
+
 /* ─── Section & Borderless Row Grammar ─── */
 .ps-group {
   display: flex;
@@ -907,7 +914,15 @@
 @media (prefers-reduced-motion: reduce) {
   .ps-backdrop,
   .ps-modal,
-  .ps-dirty-bar {
+  .ps-dirty-bar,
+  .ps-stage-panel {
     animation: none;
   }
+}
+
+:root[data-motion="reduce"] .ps-backdrop,
+:root[data-motion="reduce"] .ps-modal,
+:root[data-motion="reduce"] .ps-dirty-bar,
+:root[data-motion="reduce"] .ps-stage-panel {
+  animation: none;
 }

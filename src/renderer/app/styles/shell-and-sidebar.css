@@ -15,8 +15,8 @@
   overflow: clip;
   padding: 10px 10px 10px 0;
   transition:
-    grid-template-columns var(--motion-enter) var(--ease-out),
-    padding var(--motion-enter) var(--ease-out);
+    grid-template-columns var(--motion-enter) var(--ease-move),
+    padding var(--motion-enter) var(--ease-move);
 }
 .app-shell.is-resizing-sidebar {
   transition: none;
@@ -106,7 +106,7 @@
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  transition: opacity 180ms ease;
+  transition: opacity var(--motion-base) var(--ease-out);
 }
 .sidebar-drag-zone {
   height: 6px;
@@ -1334,12 +1334,12 @@
   min-height: 34px;
   -webkit-app-region: no-drag;
   transition:
-    left 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease;
+    left 260ms var(--ease-move),
+    top 260ms var(--ease-move),
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out);
 }
 .app-shell.sidebar-collapsed .workspace-sidebar-toggle {
   top: 23px;

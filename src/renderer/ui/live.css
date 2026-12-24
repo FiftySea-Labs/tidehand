@@ -149,11 +149,21 @@
   left: var(--switch-inset);
   width: var(--switch-thumb);
   height: var(--switch-thumb);
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--muted);
   transition:
-    transform var(--motion-base) var(--ease-move),
+    transform var(--motion-base) var(--ease-spring-snappy),
+    width var(--motion-instant) var(--ease-out),
     background-color var(--motion-base) var(--ease-out);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .switch-control:active:not(:disabled)::before {
+    width: calc(var(--switch-thumb) + 3px);
+  }
+  :root:not([data-motion="reduce"]) .switch-control[aria-checked="true"]:active:not(:disabled)::before {
+    transform: translateX(calc(var(--switch-travel) - 3px));
+    width: calc(var(--switch-thumb) + 3px);
+  }
 }
 .switch-control--sm {
   --switch-w: 32px;

@@ -929,15 +929,19 @@ export function ProjectPage(props: {
             </Match>
 
             <Match when={topTab() === 'flows'}>
-              <ProjectFlowsView
-                project={detail.data()?.project ?? props.project}
-                flows={props.flows}
-                canManage={props.canManage}
-              />
+              <div class="project-subview-stage">
+                <ProjectFlowsView
+                  project={detail.data()?.project ?? props.project}
+                  flows={props.flows}
+                  canManage={props.canManage}
+                />
+              </div>
             </Match>
 
             <Match when={topTab() === 'schedules'}>
-              <ProjectSchedulesView project={detail.data()?.project ?? props.project} canManage={props.canManage} />
+              <div class="project-subview-stage">
+                <ProjectSchedulesView project={detail.data()?.project ?? props.project} canManage={props.canManage} />
+              </div>
             </Match>
           </Switch>
         </div>

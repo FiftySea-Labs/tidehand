@@ -1,8 +1,18 @@
 import type { DesktopStaticKey } from '@tidehand/i18n/desktop';
 import type { JSX } from '@solidjs/web';
-import { createUniqueId, For, onSettled, Show, type ParentProps } from 'solid-js';
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  type ParentProps,
+} from 'solid-js';
 import { usePreferences } from '../i18n/preferences';
 import { Icon, type IconName } from './icons';
+import { isReducedMotion } from './motion/reduced-motion';
 
 export function IconButton(props: {
   icon: IconName;
@@ -90,11 +100,76 @@ export function ChoiceGroup<T extends string>(props: {
   disabled?: boolean;
   onChange: (value: T) => void;
 }) {
+  let trackRef: HTMLDivElement | undefined;
+  const buttonRefs = new Map<T, HTMLButtonElement>();
+  const [pill, setPill] = createSignal<{ x: number; w: number; ready: boolean }>({ x: 0, w: 0, ready: false });
+
+  function measure(val: T) {
+    const track = trackRef;
+    const activeBtn = buttonRefs.get(val);
+    if (!track || !activeBtn) {
+      setPill((prev) => (prev.ready ? { x: 0, w: 0, ready: false } : prev));
+      return;
+    }
+    // Only render the gliding pill when all options sit on a single horizontal row.
+    const buttons = [...buttonRefs.values()].filter((b) => b.isConnected);
+    const firstTop = buttons[0]?.offsetTop ?? activeBtn.offsetTop;
+    const singleRow = buttons.every((b) => Math.abs(b.offsetTop - firstTop) <= 2);
+    if (!singleRow || activeBtn.offsetWidth <= 0) {
+      setPill((prev) => (prev.ready ? { x: 0, w: 0, ready: false } : prev));
+      return;
+    }
+    setPill({ x: activeBtn.offsetLeft, w: activeBtn.offsetWidth, ready: true });
+  }
+
+  createEffect(
+    () => [props.value, props.items.map((item) => `${item.value}:${item.label}`).join('|')] as const,
+    ([val]) => {
+      for (const [key, el] of buttonRefs) {
+        if (!el.isConnected) buttonRefs.delete(key);
+      }
+      measure(val);
+      const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => measure(val)) : undefined;
+      const track = trackRef;
+      let ro: ResizeObserver | undefined;
+      if (track && typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(() => measure(val));
+        ro.observe(track);
+        for (const btn of buttonRefs.values()) {
+          if (btn.isConnected) ro.observe(btn);
+        }
+      }
+      return () => {
+        if (raf !== undefined) cancelAnimationFrame(raf);
+        ro?.disconnect();
+      };
+    },
+  );
+
   return (
-    <div class="choices" role="group" aria-label={props.label} aria-disabled={props.disabled ? 'true' : undefined}>
+    <div
+      ref={trackRef}
+      class={['choices', { 'has-sliding-pill': pill().ready }]}
+      role="group"
+      aria-label={props.label}
+      aria-disabled={props.disabled ? 'true' : undefined}
+    >
+      <Show when={pill().ready}>
+        <span
+          class="choices-sliding-pill"
+          aria-hidden="true"
+          style={{
+            width: `${pill().w}px`,
+            transform: `translate3d(${pill().x}px, 0, 0)`,
+          }}
+        />
+      </Show>
       <For each={props.items}>
         {(item) => (
           <button
+            ref={(el) => {
+              buttonRefs.set(item.value, el);
+            }}
             type="button"
             disabled={props.disabled}
             aria-pressed={item.value === props.value ? 'true' : 'false'}
@@ -126,32 +201,88 @@ export function KeyValues(props: { items: readonly (readonly [string, JSX.Elemen
   );
 }
 
+const MODAL_EXIT_FALLBACK_MS = 180;
+
+function canAnimateDialogExit(el: HTMLDialogElement | undefined): boolean {
+  if (!el || isReducedMotion()) return false;
+  if (typeof navigator !== 'undefined' && /\bjsdom\b/i.test(navigator.userAgent || '')) return false;
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
+  const duration = window.getComputedStyle(el).transitionDuration;
+  return Boolean(duration && duration !== '0s' && duration !== '0ms');
+}
+
 export function Modal(props: ParentProps<{ title: string; onClose: () => void; class?: string }>) {
   const { t } = usePreferences();
   let dialog!: HTMLDialogElement;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  const [closing, setClosing] = createSignal(false);
   const title = createUniqueId();
   const opener = document.activeElement;
   onSettled(() => dialog.showModal());
 
+  function clearCloseTimer() {
+    if (closeTimer !== undefined) {
+      clearTimeout(closeTimer);
+      closeTimer = undefined;
+    }
+  }
+
+  function finalizeClose() {
+    clearCloseTimer();
+    if (dialog.open) {
+      dialog.close();
+    } else {
+      restoreFocus();
+    }
+  }
+
+  function requestClose() {
+    if (closing()) return;
+    if (!dialog.open) {
+      restoreFocus();
+      return;
+    }
+    setClosing(true);
+    if (!canAnimateDialogExit(dialog)) {
+      dialog.close();
+      return;
+    }
+    closeTimer = setTimeout(finalizeClose, MODAL_EXIT_FALLBACK_MS);
+  }
+
   function restoreFocus() {
+    clearCloseTimer();
     props.onClose();
     if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
   }
+
+  onCleanup(clearCloseTimer);
 
   return (
     <dialog
       ref={dialog}
       class={`dialog ${props.class ?? ''}`}
+      data-closing={closing() ? 'true' : undefined}
       aria-labelledby={title}
+      onCancel={(event) => {
+        if (!canAnimateDialogExit(dialog)) return;
+        event.preventDefault();
+        requestClose();
+      }}
+      onTransitionEnd={(event) => {
+        if (closing() && event.target === dialog && event.propertyName === 'opacity') {
+          finalizeClose();
+        }
+      }}
       onClose={restoreFocus}
       onClick={(event) => {
-        if (event.target === dialog) dialog.close();
+        if (event.target === dialog) requestClose();
       }}
     >
       <div class="dialog-body">
         <header>
           <h2 id={title}>{props.title}</h2>
-          <IconButton icon="close" label={t('desktop.base.close')} onClick={() => dialog.close()} />
+          <IconButton icon="close" label={t('desktop.base.close')} onClick={requestClose} />
         </header>
         <div class="dialog-content">{props.children}</div>
       </div>

@@ -7,6 +7,7 @@ import {
   resolveAnchoredPortalScrollAction,
   type MenuPosition,
 } from './anchored-menu-position';
+import { createPresence } from './motion/createPresence';
 
 const VIEWPORT_MARGIN = 8;
 
@@ -35,6 +36,7 @@ export function AnchoredMenuPortal(
   }>,
 ) {
   let menuRef: HTMLDivElement | undefined;
+  const presence = createPresence(() => props.open, { exitMs: 140, element: () => menuRef });
   const [pos, setPos] = createSignal<MenuPosition>({
     top: VIEWPORT_MARGIN,
     left: VIEWPORT_MARGIN,
@@ -214,13 +216,14 @@ export function AnchoredMenuPortal(
   );
 
   return (
-    <Show when={props.open}>
+    <Show when={presence.mounted()}>
       <Portal mount={props.anchorEl?.closest('dialog') ?? document.body}>
         <div
           ref={menuRef}
           role={props.role ?? 'menu'}
           aria-label={props.ariaLabel}
           data-anchored-menu-portal="true"
+          data-state={presence.state()}
           class={['action-popover', 'anchored-menu-portal', pos().openUpward ? 'is-upward' : '', props.class ?? '']
             .filter(Boolean)
             .join(' ')}
@@ -230,6 +233,8 @@ export function AnchoredMenuPortal(
             'min-width': `${props.minWidth ?? 196}px`,
             'max-height': `${pos().maxHeight}px`,
           }}
+          onAnimationEnd={presence.onAnimationEnd}
+          onTransitionEnd={presence.onTransitionEnd}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >

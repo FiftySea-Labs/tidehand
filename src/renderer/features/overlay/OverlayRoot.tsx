@@ -3,6 +3,7 @@ import type { OverlayKind, OverlayStateSnapshot } from '../../../shared/overlay'
 import { desktopBridge, invoke } from '../../app/host';
 import { OverlayMiniDock } from './OverlayMiniDock';
 import { OverlayStatusIsland } from './OverlayStatusIsland';
+import '../../ui/motion/motion.css';
 
 const EMPTY_OVERLAY_STATE: OverlayStateSnapshot = {
   statusIslandEnabled: true,

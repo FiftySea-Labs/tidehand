@@ -1082,6 +1082,11 @@ export function resolveAppearanceTokens(
     '--shadow-soft': surface.shadowSoft,
     '--shadow-float': surface.shadowFloat,
     '--shadow-l3': shadowL3,
+    '--rim-l3': resolvedHighContrast
+      ? 'none'
+      : resolvedScheme === 'dark'
+        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.07)'
+        : 'inset 0 1px 0 rgba(255, 255, 255, 0.78)',
     '--cta-neutral': ctaNeutral,
     '--cta-neutral-hover': ctaNeutralHover,
     '--on-cta-neutral': onCtaNeutral,
@@ -1114,14 +1119,24 @@ export function resolveAppearanceTokens(
     '--duration-fast': resolvedReducedMotion ? '0ms' : '120ms',
     '--duration-normal': resolvedReducedMotion ? '0ms' : '140ms',
     '--duration-panel': resolvedReducedMotion ? '0ms' : '260ms',
+    '--motion-hover': '0ms',
     '--motion-instant': resolvedReducedMotion ? '0ms' : '80ms',
     '--motion-fast': resolvedReducedMotion ? '0ms' : '150ms',
     '--motion-base': resolvedReducedMotion ? '0ms' : '220ms',
     '--motion-enter': resolvedReducedMotion ? '0ms' : '260ms',
     '--motion-exit': resolvedReducedMotion ? '0ms' : '140ms',
+    '--motion-stage': resolvedReducedMotion ? '0ms' : '320ms',
+    '--delay-loading-show': resolvedReducedMotion ? '0ms' : '240ms',
     '--ease-out': 'cubic-bezier(0.16, 1, 0.3, 1)',
     '--ease-in': 'cubic-bezier(0.4, 0, 1, 1)',
-    '--ease-move': 'cubic-bezier(0.4, 0, 0.2, 1)',
+    '--ease-move': 'cubic-bezier(0.32, 0.72, 0, 1)',
+    '--ease-silk': 'cubic-bezier(0.19, 1, 0.22, 1)',
+    '--ease-spring-calm':
+      'linear(0, 0.006, 0.025 3.1%, 0.101 6.4%, 0.226 10.2%, 0.515 18.8%, 0.795 28.4%, 0.957 38.6%, 1.012 49.5%, 1.014 58.2%, 1.004 74%, 1)',
+    '--ease-spring-snappy':
+      'linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.105 24%, 1.095 28%, 1.038 38%, 0.996 52%, 1.002 74%, 1)',
+    '--ease-spring-soft':
+      'linear(0, 0.004, 0.016, 0.035, 0.063 9.1%, 0.141, 0.25 18.2%, 0.391, 0.563 29.5%, 0.765 40.9%, 0.891 50%, 0.953 59.1%, 0.984 68.2%, 0.996 77.3%, 1)',
   };
 
   return {
