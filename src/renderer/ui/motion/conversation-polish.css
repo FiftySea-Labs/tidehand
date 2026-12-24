@@ -1,0 +1,457 @@
+/* Desktop Conversation Area Design Polish — Refined Editorial Canvas
+ * Covers:
+ * 1. Bare-at-rest right workspace header utility buttons + symmetric 24px top scroll fade.
+ * 2. 1:1 compact author rows, expanded inter-turn breathing room, editorial user pill corner taper,
+ *    latest settled assistant quiet persistent action bar, and optically aligned composer input.
+ * 3. Floating L3 Jump-to-Bottom / live-replying capsule with symmetric presence motion.
+ * 4. Tightly grouped L1 step rail with ambient-gated active pulse + 14px L2 sticky-header soft-wrap code blocks.
+ * 5. Centered empty-conversation focus launchpad stage gliding smoothly to the bottom dock on first send.
+ * Strictly semantic CSS tokens only; zero raw color literals. */
+
+/* 1. Bare-at-rest Right Workspace Utility Controls & Symmetric Top Scroll Fade */
+:root .entity-actions {
+  gap: 2px;
+}
+:root .entity-actions .icon-button.header-utility-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  box-shadow: none;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
+}
+:root .entity-actions .icon-button.header-utility-btn:hover:not(:disabled) {
+  background: var(--quiet);
+  border-color: transparent;
+  color: var(--text);
+}
+:root .entity-actions .icon-button.header-utility-btn.is-active {
+  background: var(--accent-wash);
+  border-color: transparent;
+  color: var(--accent);
+}
+:root .entity-actions .icon-button.header-utility-btn.is-active:hover:not(:disabled) {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.entity-scroll-stage.has-top-scroll-fade::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 24px;
+  background: linear-gradient(
+    to bottom,
+    var(--surface) 0%,
+    color-mix(in srgb, var(--surface) 82%, transparent) 44%,
+    transparent 100%
+  );
+  pointer-events: none;
+  z-index: 6;
+}
+
+/* 2. 1:1 Editorial Typography, Turn Rhythm, Latest Quiet Actions & Composer Alignment */
+:root .message-bot + .message-user-row,
+:root .compaction-marker + .message-user-row,
+:root .compaction-marker + .message-bot {
+  margin-top: 22px;
+}
+:root .message-user {
+  border-radius: 18px 18px 6px 18px;
+}
+.message-author.is-compact-direct {
+  gap: 7px;
+}
+.message-author.is-compact-direct time {
+  opacity: 0.84;
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.message-bot:hover .message-author.is-compact-direct time {
+  opacity: 1;
+  color: var(--muted);
+}
+.md-prose li::marker {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+:root .md-prose code {
+  font-size: 0.85em;
+  padding: 1px 5.5px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+:root .md-table tbody tr:hover td {
+  background: var(--surface-l2);
+}
+
+/* Quiet persistent actions on the latest settled assistant message */
+:root .message-bot.is-latest-assistant:not(.is-streaming):not(.is-share-selecting) .message-actions {
+  opacity: 0.56;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+:root
+  .message-bot.is-latest-assistant:not(.is-streaming):not(.is-share-selecting):is(
+    :hover,
+    :focus-within,
+    .is-menu-open,
+    .is-hover-grace
+  )
+  .message-actions {
+  opacity: 1;
+}
+
+/* Optical left alignment of composer editor with bottom toolbar + trigger */
+:root .live-composer .composer-editor-stack {
+  padding-left: 5px;
+}
+
+/* 3. Floating L3 Jump-to-Bottom / Streaming Activity Capsule */
+@keyframes uiJumpPillIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+@keyframes uiJumpPillOut {
+  from {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.95);
+  }
+}
+@keyframes uiJumpLiveDot {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.jump-bottom-wrap {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 16;
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: uiJumpPillIn var(--motion-base) var(--ease-spring-calm) both;
+}
+.jump-bottom-wrap[data-state="exiting"] {
+  animation: uiJumpPillOut var(--motion-exit) var(--ease-in) both;
+}
+.jump-bottom-pill {
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--field-line);
+  background: var(--surface-l3);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--rim-l3), var(--shadow-float);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
+}
+.jump-bottom-pill.is-compact {
+  width: 32px;
+  padding: 0;
+}
+.jump-bottom-pill:hover {
+  background: var(--quiet);
+  border-color: var(--field-line-focus);
+}
+.jump-bottom-pill:active {
+  transform: scale(0.95);
+}
+.jump-bottom-pill:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.jump-bottom-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--accent);
+  animation: uiJumpLiveDot 1.3s ease-in-out infinite;
+}
+.jump-bottom-label {
+  white-space: nowrap;
+}
+
+/* 4. Tightly Grouped L1 Step Rail & 14px L2 Sticky-Header Soft-Wrap Code Blocks */
+:root .message-steps-bar {
+  justify-content: flex-start;
+  gap: 6px;
+}
+:root .message-steps-toggle {
+  flex: 0 1 auto;
+}
+.message-steps-sep {
+  flex: none;
+  color: var(--text-disabled);
+  font-size: 11px;
+  user-select: none;
+}
+:root .message-steps-details-link {
+  font-size: 11.5px;
+  opacity: 0.72;
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out);
+}
+:root .message-steps-bar:is(:hover, :focus-within) .message-steps-details-link {
+  opacity: 1;
+}
+.message-steps-semantic-hint {
+  color: var(--text-disabled);
+  font-weight: 400;
+}
+:root .message-steps-body {
+  position: relative;
+}
+@keyframes uiStepRailPulse {
+  0% {
+    transform: translateY(0);
+    opacity: 0.22;
+  }
+  50% {
+    transform: translateY(120%);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 0.22;
+  }
+}
+.message-steps.is-active .message-steps-body::before {
+  content: "";
+  position: absolute;
+  left: -1.5px;
+  top: 0;
+  width: 1.5px;
+  height: 40%;
+  background: linear-gradient(to bottom, transparent, var(--accent), transparent);
+  pointer-events: none;
+  animation: uiStepRailPulse 1.8s ease-in-out infinite;
+}
+
+/* L2 Code Block 14px unified corners, sticky header, and soft-wrap support */
+:root .md-content {
+  grid-template-columns: minmax(0, 1fr);
+}
+:root .md-code-block,
+:root .md-mermaid-block {
+  border-radius: 14px;
+  min-width: 0;
+  width: 100%;
+}
+:root .md-code-block {
+  overflow: clip;
+}
+:root .md-code-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: color-mix(in srgb, var(--code-bg) 94%, var(--surface));
+}
+.md-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.md-code-wrap-btn.is-active {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+.md-code-block.is-wrapped .md-code-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 5. Centered Empty-Conversation Launchpad Stage -> Smooth 320ms Glide to Bottom Dock */
+.entity-main.has-empty-stage-shell {
+  display: flex;
+  flex-direction: column;
+}
+.entity-main.has-empty-stage-shell > .entity-header {
+  flex: none;
+}
+.entity-main.has-empty-stage-shell > .entity-scroll-stage,
+.entity-main.has-empty-stage-shell > .entity-split-body {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.entity-main.has-empty-stage-shell > .entity-footer {
+  flex: none;
+}
+.entity-empty-tail {
+  flex: 0 0 0px;
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    flex-grow var(--motion-stage) var(--ease-silk),
+    opacity var(--motion-exit) var(--ease-in);
+}
+.entity-main.is-centered-empty-stage > .entity-scroll-stage > .entity-scroll {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.entity-main.is-centered-empty-stage > .entity-scroll-stage .transcript {
+  padding-bottom: 18px;
+}
+.entity-main.is-centered-empty-stage > .entity-scroll-stage .starter-empty {
+  padding: 24px 20px 6px;
+}
+.entity-main.is-centered-empty-stage > .entity-footer .composer-wrap {
+  padding-top: 4px;
+  padding-bottom: 8px;
+}
+.entity-main.is-centered-empty-stage > .entity-footer .composer-wrap::before {
+  opacity: 0;
+}
+.entity-main.is-centered-empty-stage > .entity-empty-tail {
+  flex: 1.15 1 0;
+  opacity: 1;
+  pointer-events: auto;
+  overflow-y: auto;
+  padding: 6px var(--workspace-inset, 28px) 20px;
+  transition:
+    flex-grow var(--motion-stage) var(--ease-silk),
+    opacity var(--motion-enter) var(--ease-out);
+}
+.empty-stage-starters {
+  width: min(var(--workspace-measure), 100%);
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.empty-stage-starter-card {
+  appearance: none;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  animation: uiStarterPillIn var(--motion-enter) var(--ease-spring-calm) both;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-spring-calm),
+    box-shadow var(--motion-fast) var(--ease-out);
+}
+.empty-stage-starter-card:nth-child(2) {
+  animation-delay: 35ms;
+}
+.empty-stage-starter-card:nth-child(3) {
+  animation-delay: 70ms;
+}
+.empty-stage-starter-card:nth-child(4) {
+  animation-delay: 105ms;
+}
+.empty-stage-starter-card:hover:not(:disabled) {
+  background: var(--raised);
+  border-color: var(--field-line);
+  transform: translateY(-1.5px);
+  box-shadow: var(--shadow-soft);
+}
+.empty-stage-starter-card:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.empty-stage-starter-card:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.empty-stage-starter-card .icon {
+  flex: none;
+  color: var(--muted);
+}
+.empty-stage-starter-card > span:not(.icon) {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@media (max-width: 600px) {
+  .empty-stage-starters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-height: 540px) {
+  .entity-main.is-centered-empty-stage > .entity-empty-tail {
+    flex-grow: 0.5;
+  }
+}
+
+/* Ambient pause & Reduced Motion guards */
+:root[data-ambient-paused="true"] .jump-bottom-live-dot,
+:root[data-ambient-paused="true"] .message-steps.is-active .message-steps-body::before,
+:root[data-app-hidden="true"] .jump-bottom-live-dot,
+:root[data-app-hidden="true"] .message-steps.is-active .message-steps-body::before {
+  animation-play-state: paused;
+}
+
+:root[data-motion="reduce"] .jump-bottom-wrap,
+:root[data-motion="reduce"] .jump-bottom-live-dot,
+:root[data-motion="reduce"] .message-steps.is-active .message-steps-body::before,
+:root[data-motion="reduce"] .entity-empty-tail,
+:root[data-motion="reduce"] .empty-stage-starter-card {
+  animation: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jump-bottom-wrap,
+  .jump-bottom-live-dot,
+  .message-steps.is-active .message-steps-body::before,
+  .entity-empty-tail,
+  .empty-stage-starter-card {
+    animation: none;
+    transition: none;
+  }
+}

@@ -20,20 +20,20 @@ export function BotWorkspaceHeaderActions(props: {
     <>
       <Show when={localDesktop()}>
         <IconButton
-          class={['outlined', { 'is-active': browserOpen() }].filter(Boolean).join(' ')}
+          class={['header-utility-btn', { 'is-active': browserOpen() }].filter(Boolean).join(' ')}
           icon="globe"
           label={t('desktop.bots.browserDockOpen')}
           onClick={() => toggleBrowserDock({ executor: { kind: 'bot', id: props.botId } })}
         />
         <IconButton
-          class={['outlined', { 'is-active': props.terminalOpen }].filter(Boolean).join(' ')}
+          class={['header-utility-btn', { 'is-active': props.terminalOpen }].filter(Boolean).join(' ')}
           icon="terminal"
           label={t('desktop.bots.terminalToggle')}
           onClick={props.onToggleTerminal}
         />
       </Show>
       <IconButton
-        class={['outlined', { 'is-active': props.sideQuestionActive }].filter(Boolean).join(' ')}
+        class={['header-utility-btn', { 'is-active': props.sideQuestionActive }].filter(Boolean).join(' ')}
         icon="help"
         label={t('desktop.bots.sideQuestion')}
         onClick={props.onToggleSideQuestion}

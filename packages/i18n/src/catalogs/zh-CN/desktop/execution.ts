@@ -220,4 +220,10 @@ export const zhCNDesktopExecution: ExactTranslation<typeof enDesktopExecution> =
   'desktop.execution.fitMarks': '贴合标注',
   'desktop.execution.saveAnnotatedImage': '保存带标注图片',
   'desktop.execution.croppedBadge': '已裁切',
+  'desktop.execution.wrapCode': '换行',
+  'desktop.execution.unwrapCode': '不换行',
+  'desktop.execution.stepCatRead': '查阅 {count}',
+  'desktop.execution.stepCatEdit': '编辑 {count}',
+  'desktop.execution.stepCatShell': '终端 {count}',
+  'desktop.execution.stepCatWeb': '联网 {count}',
 };

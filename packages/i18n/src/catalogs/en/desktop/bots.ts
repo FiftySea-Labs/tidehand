@@ -457,4 +457,6 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.mergedQueuedMessages': 'Merged {count} queued messages',
   'desktop.bots.rewindCrossEngineNote':
     'This rewind crosses a model switch boundary. The active model will start a clean session from a summary of earlier turns.',
+  'desktop.bots.jumpToBottom': 'Jump to bottom',
+  'desktop.bots.replyingJumpToBottom': 'Replying · Jump to bottom',
 });

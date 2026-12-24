@@ -48,6 +48,8 @@ export function WorkspaceLayout(
     scrollOverlay?: JSX.Element;
     inspector: JSX.Element;
     footer?: JSX.Element;
+    centeredEmptyStage?: boolean;
+    emptyTail?: JSX.Element;
   }>,
 ) {
   const { t } = usePreferences();
@@ -123,7 +125,19 @@ export function WorkspaceLayout(
       ]}
       style={{ '--inspector-width': `${inspectorWidth()}px` }}
     >
-      <main ref={props.mainRef} class="entity-main" id="main-content" tabindex={-1} inert={overlayOpen()}>
+      <main
+        ref={props.mainRef}
+        class={[
+          'entity-main',
+          {
+            'has-empty-stage-shell': Boolean(props.emptyTail !== undefined),
+            'is-centered-empty-stage': Boolean(props.centeredEmptyStage),
+          },
+        ]}
+        id="main-content"
+        tabindex={-1}
+        inert={overlayOpen()}
+      >
         <header class={['entity-header', { 'is-full-bleed': Boolean(props.fullBleed) }]}>
           <div class="entity-header-leading" aria-hidden={props.headerLeading ? undefined : 'true'}>
             {props.headerLeading}
@@ -152,7 +166,7 @@ export function WorkspaceLayout(
           <div class="entity-actions">
             {props.actions}
             <IconButton
-              class={['outlined', { 'is-active': props.panel.open }].filter(Boolean).join(' ')}
+              class={['header-utility-btn', { 'is-active': props.panel.open }].filter(Boolean).join(' ')}
               icon="sidebarRight"
               label={t(props.panel.open ? 'desktop.base.hideDetails' : 'desktop.base.showDetails')}
               onClick={props.panel.toggle}
@@ -162,7 +176,10 @@ export function WorkspaceLayout(
         <Show
           when={props.splitBody}
           fallback={
-            <div class="entity-scroll-stage" ref={props.scrollStageRef}>
+            <div
+              class={['entity-scroll-stage', { 'has-top-scroll-fade': !props.fullBleed }]}
+              ref={props.scrollStageRef}
+            >
               <div class={['entity-scroll', { 'is-full-bleed': Boolean(props.fullBleed) }]} ref={props.scrollRef}>
                 {props.children}
               </div>
@@ -174,6 +191,15 @@ export function WorkspaceLayout(
         </Show>
         <Show when={props.footer}>
           <div class="entity-footer">{props.footer}</div>
+        </Show>
+        <Show when={props.emptyTail !== undefined}>
+          <div
+            class="entity-empty-tail"
+            inert={!props.centeredEmptyStage ? true : undefined}
+            aria-hidden={!props.centeredEmptyStage ? 'true' : undefined}
+          >
+            {props.emptyTail}
+          </div>
         </Show>
       </main>
 

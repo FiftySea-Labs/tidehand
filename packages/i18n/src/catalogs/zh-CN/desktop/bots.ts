@@ -449,4 +449,6 @@ export const zhCNDesktopBots: ExactTranslation<typeof enDesktopBots> = {
   'desktop.bots.mergedQueuedMessages': '已合并 {count} 条排队消息',
   'desktop.bots.rewindCrossEngineNote':
     '本次回退跨越了模型切换边界，当前模型将基于此前对话摘要自动重建干净上下文继续执行。',
+  'desktop.bots.jumpToBottom': '回到底部',
+  'desktop.bots.replyingJumpToBottom': '正在回复 · 回到底部',
 };

@@ -28,7 +28,7 @@ import { Collapse } from '../../ui/Collapse';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { AnimatedCopyIcon } from '../../ui/motion/AnimatedCopyIcon';
-import { Status, timestamp } from '../../ui/live';
+import { shortTime, Status, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { CardActionUserBubble } from '../../shared/execution/CardActionUserBubble';
@@ -760,11 +760,20 @@ export function MessageItem(props: {
           when={assistantCollapsible() && assistantFolded() && assistantSummary()}
           fallback={
             <>
-              <div class="message-author">
+              <div class={['message-author', { 'is-compact-direct': !triggerMeta() }]}>
                 <Avatar bot={props.bot} size="small" state={props.streaming ? props.botLiveState : undefined} />
-                <strong>{props.bot.name}</strong>
+                <strong class={{ 'sr-only': !triggerMeta() }}>{props.bot.name}</strong>
                 <MessageTriggerAttribution trigger={triggerMeta()} runId={props.message.runId} />
-                <Show when={props.streaming} fallback={<time>{timestamp(props.message.createdAt, language())}</time>}>
+                <Show
+                  when={props.streaming}
+                  fallback={
+                    <time title={timestamp(props.message.createdAt, language())}>
+                      {!triggerMeta()
+                        ? shortTime(props.message.createdAt, language())
+                        : timestamp(props.message.createdAt, language())}
+                    </time>
+                  }
+                >
                   <Show when={props.run}>{(value) => <Status value={value().status} />}</Show>
                 </Show>
                 <Show when={!props.streaming && isSpeakingThis()}>

@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { stripMarkdownForQuotePreview } from './quote-preview';
+
+test('stripMarkdownForQuotePreview removes bold, italic, inline code, links, headings, and fences', () => {
+  assert.equal(
+    stripMarkdownForQuotePreview('已完成 **P0 / P1 / P2** 修复，见 `transcript.css` 与 [说明](https://example.com)'),
+    '已完成 P0 / P1 / P2 修复，见 transcript.css 与 说明',
+  );
+  assert.equal(
+    stripMarkdownForQuotePreview('## 标题\n> 引用一段 *斜体* 和 ~~删除线~~\n- 列表项'),
+    '标题 引用一段 斜体 和 删除线 列表项',
+  );
+  assert.equal(stripMarkdownForQuotePreview('```ts\nconst x = 1;\n```\n完成'), 'const x = 1; 完成');
+  assert.equal(stripMarkdownForQuotePreview(''), '');
+});

@@ -126,6 +126,7 @@ export interface BotTranscriptBodyProps {
   pinnedAtBottom?: boolean;
   navKeepMessageId?: string | null;
   hasActiveDecision?: boolean;
+  centeredEmptyStage?: boolean;
   isSettledOptimisticMessage?: (messageId: string) => boolean;
   onVirtualizerReady?: (handle: BotTranscriptVirtualHandle | undefined) => void;
 }
@@ -687,26 +688,36 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
           fallback={
             <Show when={!props.loading}>
               <Show
-                when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived}
-                fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
+                when={props.centeredEmptyStage}
+                fallback={
+                  <Show
+                    when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived}
+                    fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
+                  >
+                    <div class="starter-empty">
+                      <Avatar bot={props.bot} size="large" state={props.botLiveState} alive hoverWake pokeable />
+                      <h2>{props.bot.name}</h2>
+                      <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
+                        <For each={props.bot.starterPrompts}>
+                          {(prompt) => (
+                            <button
+                              type="button"
+                              class="starter-pill"
+                              disabled={props.starterSending || props.actionPending}
+                              onClick={() => props.onSendStarterPrompt(prompt)}
+                            >
+                              {prompt}
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                  </Show>
+                }
               >
                 <div class="starter-empty">
                   <Avatar bot={props.bot} size="large" state={props.botLiveState} alive hoverWake pokeable />
                   <h2>{props.bot.name}</h2>
-                  <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
-                    <For each={props.bot.starterPrompts}>
-                      {(prompt) => (
-                        <button
-                          type="button"
-                          class="starter-pill"
-                          disabled={props.starterSending || props.actionPending}
-                          onClick={() => props.onSendStarterPrompt(prompt)}
-                        >
-                          {prompt}
-                        </button>
-                      )}
-                    </For>
-                  </div>
                 </div>
               </Show>
             </Show>
