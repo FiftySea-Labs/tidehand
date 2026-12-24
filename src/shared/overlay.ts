@@ -74,6 +74,30 @@ export interface OverlayActionableItem {
   route: string;
 }
 
+export type MiniDockIntakePayload =
+  | {
+      id: string;
+      kind: 'screen_ask';
+      name: string;
+      mimeType: string;
+      base64: string;
+      bytes: number;
+      createdAt: number;
+    }
+  | {
+      id: string;
+      kind: 'ask_prefill';
+      prompt?: string;
+      botId?: string;
+      createdAt: number;
+    }
+  | {
+      id: string;
+      kind: 'notice';
+      noticeCode: 'screen_ask_unsupported' | 'screen_ask_failed';
+      createdAt: number;
+    };
+
 export interface OverlayStateSnapshot {
   statusIslandEnabled: boolean;
   statusIslandQuietOnFocusedRoute?: boolean;
@@ -81,6 +105,7 @@ export interface OverlayStateSnapshot {
   islandPinned: boolean;
   islandExpanded: boolean;
   miniDockOpen: boolean;
+  miniDockIntakeSeq?: number;
   activeHostId: string;
   activeHostName?: string;
   activeRunCount: number;
@@ -139,13 +164,14 @@ export function routesMatchForQuietSuppression(
   return false;
 }
 
-export type GlobalShortcutId = 'summonQuickDock' | 'toggleStatusIsland';
+export type GlobalShortcutId = 'summonQuickDock' | 'toggleStatusIsland' | 'screenAsk';
 
-export const GLOBAL_SHORTCUT_IDS: readonly GlobalShortcutId[] = ['summonQuickDock', 'toggleStatusIsland'];
+export const GLOBAL_SHORTCUT_IDS: readonly GlobalShortcutId[] = ['summonQuickDock', 'toggleStatusIsland', 'screenAsk'];
 
 export const GLOBAL_SHORTCUT_DEFAULTS: Readonly<Record<GlobalShortcutId, string | null>> = {
   summonQuickDock: 'Mod+Shift+Space',
   toggleStatusIsland: null,
+  screenAsk: 'Alt+Shift+S',
 };
 
 export interface GlobalShortcutsStatus {
@@ -165,7 +191,7 @@ export interface GlobalShortcutValidationResult {
 }
 
 export function isGlobalShortcutId(id: string): id is GlobalShortcutId {
-  return id === 'summonQuickDock' || id === 'toggleStatusIsland';
+  return id === 'summonQuickDock' || id === 'toggleStatusIsland' || id === 'screenAsk';
 }
 
 const MODIFIER_CANONICAL_MAP: Record<string, 'Mod' | 'Ctrl' | 'Alt' | 'Shift' | 'Super'> = {

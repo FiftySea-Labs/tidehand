@@ -721,6 +721,38 @@ html[data-overlay] #root {
   color: var(--text-secondary);
 }
 
+.mini-dock-attachment-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.mini-dock-attachment-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.mini-dock-attachment-action:hover {
+  color: var(--text);
+}
+
+.mini-dock-annotator-overlay {
+  position: fixed;
+  inset: 8px;
+  z-index: 40;
+  padding: 10px;
+  border-radius: 18px;
+  background: var(--surface-l3);
+  border: 1px solid var(--field-line);
+  box-shadow: var(--shadow-l3);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
 .mini-dock-input-row {
   display: flex;
   align-items: flex-end;

@@ -2,7 +2,12 @@ import { formatCompactBytes } from '@tidehand/i18n';
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { AttachmentMeta, ObjectRef } from '../../../shared/host';
 import type { LibraryPreviewDocxData, LibraryPreviewPptxData, LibraryPreviewSheetData } from '../../../shared/library';
-import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
+import {
+  isSubImageCrop,
+  summarizeAnnotationRegions,
+  type ImageAnnotationItem,
+  type ImageCropRegion,
+} from '../../../shared/image-annotation';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -11,6 +16,7 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { annotatedFileName, burnAnnotationsToPng } from './annotation-burn-in';
+import { getDraftCropRegion, setDraftCropRegion } from './annotation-crop-store';
 import { HtmlArtifactFrame } from './HtmlArtifactFrame';
 import { ImageAnnotator } from './ImageAnnotator';
 import { MarkdownContent } from './MarkdownContent';
@@ -281,16 +287,18 @@ export function AttachmentPreviewModal(props: {
     void invoke(action, { owner, attachmentId: props.attachment.id }).catch(() => {});
   }
 
-  async function handleAnnotationCommit(items: ImageAnnotationItem[]) {
+  async function handleAnnotationCommit(items: ImageAnnotationItem[], cropRegion?: ImageCropRegion) {
     if (!props.attachment) return;
     setAnnotateError(undefined);
+    const activeCrop = isSubImageCrop(cropRegion) ? cropRegion : undefined;
     if (props.isDraftAttachment && props.onSaveDraftAnnotations) {
+      setDraftCropRegion(props.attachment.id, activeCrop);
       props.onSaveDraftAnnotations(props.attachment.id, items);
       props.onClose();
       return;
     }
     if (!props.onQuoteAnnotatedAttachment) return;
-    if (!items.length) {
+    if (!items.length && !activeCrop) {
       setAnnotating(false);
       return;
     }
@@ -302,8 +310,20 @@ export function AttachmentPreviewModal(props: {
     }
     setBurning(true);
     try {
-      const burned = await burnAnnotationsToPng(dataUrl, items);
-      const summary = summarizeAnnotationRegions(items);
+      const burned = await burnAnnotationsToPng(dataUrl, items, {
+        ...(activeCrop ? { cropRegion: activeCrop } : {}),
+      });
+      const summary = summarizeAnnotationRegions(items, {
+        ...(burned.cropRegion
+          ? {
+              cropRegion: burned.cropRegion,
+              ...(burned.originalWidth && burned.originalHeight
+                ? { originalDimensions: { width: burned.originalWidth, height: burned.originalHeight } }
+                : {}),
+              croppedDimensions: { width: burned.width, height: burned.height },
+            }
+          : {}),
+      });
       const staged = await invoke<AttachmentMeta>('attachments.stageFromData', {
         owner,
         name: annotatedFileName(props.attachment.name),
@@ -432,11 +452,16 @@ export function AttachmentPreviewModal(props: {
                       dataUrl={data().dataUrl!}
                       alt={data().meta.name}
                       initialItems={props.initialAnnotations}
+                      initialCropRegion={
+                        props.isDraftAttachment && props.attachment
+                          ? getDraftCropRegion(props.attachment.id)
+                          : undefined
+                      }
                       committing={burning()}
                       commitLabel={
                         props.isDraftAttachment ? t('common.action.done') : t('desktop.execution.quoteToComposer')
                       }
-                      onCommit={(items) => void handleAnnotationCommit(items)}
+                      onCommit={(items, crop) => void handleAnnotationCommit(items, crop)}
                       onCancel={() => setAnnotating(false)}
                     />
                   </Show>

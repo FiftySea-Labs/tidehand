@@ -12,7 +12,8 @@ export type AppShortcutId =
   | 'switchHost'
   | 'toggleTerminal'
   | 'summonQuickDock'
-  | 'toggleStatusIsland';
+  | 'toggleStatusIsland'
+  | 'screenAsk';
 export type ShortcutOverrides = Record<string, string | null>;
 
 export interface AppShortcutDefinition {
@@ -42,6 +43,12 @@ export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
     id: 'toggleStatusIsland',
     labelKey: 'desktop.nav.shortcut.toggleStatusIsland',
     defaultChord: null,
+    scope: 'global',
+  },
+  {
+    id: 'screenAsk',
+    labelKey: 'desktop.nav.shortcut.screenAsk',
+    defaultChord: 'Alt+Shift+S',
     scope: 'global',
   },
 ];

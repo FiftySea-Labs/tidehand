@@ -2,6 +2,7 @@ import { createEffect, createSignal, Show } from 'solid-js';
 import type { Bot } from '../../../features/bots/live-types';
 import { createHostQuery } from '../../../app/host';
 import { go } from '../../../app/navigation';
+import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, ChoiceGroup, Modal } from '../../../ui/components';
 import { ErrorNotice, Loading, SelectField } from '../../../ui/live';
@@ -13,6 +14,7 @@ import { stageBotDraft } from './run-detail-utils';
  */
 export function RunDiagnoseModal(props: { defaultBotId?: string; prompt: string; onClose: () => void }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}));
   const activeBots = () => (bots.data() ?? []).filter((b) => !b.archived);
   const [botId, setBotId] = createSignal(props.defaultBotId ?? '');
@@ -32,7 +34,7 @@ export function RunDiagnoseModal(props: { defaultBotId?: string; prompt: string;
   function openInComposer() {
     const target = botId();
     if (!target) return;
-    stageBotDraft(target, props.prompt);
+    stageBotDraft(target, props.prompt, remote.activeHost()?.hostId ?? 'local');
     props.onClose();
     go(sessionMode() === 'new' ? `bots/${target}/new` : `bots/${target}`);
   }

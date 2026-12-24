@@ -1,12 +1,16 @@
 import getStroke from 'perfect-freehand';
 import {
+  ANNOTATION_BADGE_FG,
   ANNOTATION_COLOR_HEX,
   ANNOTATION_HALO_STROKE,
   ANNOTATION_TEXT_BADGE_BG,
   ANNOTATION_TEXT_BADGE_FG,
   computeAdaptiveStrokeWidth,
+  computeCropPixelRect,
+  isSubImageCrop,
   type AnnotationPoint,
   type ImageAnnotationItem,
+  type ImageCropRegion,
 } from '../../../shared/image-annotation';
 
 const WHITE_HALO_STROKE = ANNOTATION_HALO_STROKE;
@@ -118,15 +122,31 @@ function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w:
   ctx.closePath();
 }
 
+export interface BurnAnnotationsOptions {
+  cropRegion?: ImageCropRegion;
+}
+
+export interface BurnAnnotationsResult {
+  base64: string;
+  width: number;
+  height: number;
+  originalWidth?: number;
+  originalHeight?: number;
+  cropRegion?: ImageCropRegion;
+}
+
 /**
  * Renders non-destructive vector annotations onto the original natural-resolution image
  * using double-pass white halo + primary ink burn-in and returns a PNG base64 string.
+ * When `options.cropRegion` is a valid sub-image region, extracts the cropped high-resolution
+ * sub-image after burning annotations so marks stay crisp and unclipped.
  * Throws on any failure so callers enforce `burnFailure: 'abort'`.
  */
 export async function burnAnnotationsToPng(
   sourceDataUrl: string,
   items: ImageAnnotationItem[],
-): Promise<{ base64: string; width: number; height: number }> {
+  options?: BurnAnnotationsOptions,
+): Promise<BurnAnnotationsResult> {
   if (!sourceDataUrl.startsWith('data:image/')) throw new Error('BURN_IN_INVALID_SOURCE');
   const img = await loadImage(sourceDataUrl);
   const w = img.naturalWidth;
@@ -138,13 +158,12 @@ export async function burnAnnotationsToPng(
   if (!ctx) throw new Error('BURN_IN_CANVAS_UNAVAILABLE');
 
   ctx.drawImage(img, 0, 0, w, h);
-
-  const metrics = computeAdaptiveStrokeWidth(w, h);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
   // Pass 1: White outer halo for crisp legibility on any background (dark IDE, bright UI, red buttons).
   for (const item of items) {
+    const metrics = computeAdaptiveStrokeWidth(w, h, item.weight);
     if (item.kind === 'freehand') {
       const scaled = item.points.map((p) => [p.x * w, p.y * h] as [number, number]);
       const haloOutline = getStroke(scaled, {
@@ -166,6 +185,23 @@ export async function burnAnnotationsToPng(
       ctx.strokeStyle = WHITE_HALO_STROKE;
       ctx.lineWidth = metrics.outlineWidth;
       ctx.strokeRect(x, y, rw, rh);
+    } else if (item.kind === 'ellipse') {
+      const cx = ((item.x0 + item.x1) / 2) * w;
+      const cy = ((item.y0 + item.y1) / 2) * h;
+      const rx = Math.max(1, (Math.abs(item.x1 - item.x0) / 2) * w);
+      const ry = Math.max(1, (Math.abs(item.y1 - item.y0) / 2) * h);
+      ctx.strokeStyle = WHITE_HALO_STROKE;
+      ctx.lineWidth = metrics.outlineWidth;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (item.kind === 'line') {
+      ctx.strokeStyle = WHITE_HALO_STROKE;
+      ctx.lineWidth = metrics.outlineWidth;
+      ctx.beginPath();
+      ctx.moveTo(item.x0 * w, item.y0 * h);
+      ctx.lineTo(item.x1 * w, item.y1 * h);
+      ctx.stroke();
     } else if (item.kind === 'arrow') {
       const x0 = item.x0 * w;
       const y0 = item.y0 * h;
@@ -184,8 +220,9 @@ export async function burnAnnotationsToPng(
     }
   }
 
-  // Pass 2: Primary colored strokes and high-contrast text tags.
+  // Pass 2: Primary colored strokes, numbered badges, and high-contrast text tags.
   for (const item of items) {
+    const metrics = computeAdaptiveStrokeWidth(w, h, item.weight);
     const hex = ANNOTATION_COLOR_HEX[item.color];
     if (item.kind === 'freehand') {
       const scaled = item.points.map((p) => [p.x * w, p.y * h] as [number, number]);
@@ -208,6 +245,23 @@ export async function burnAnnotationsToPng(
       ctx.strokeStyle = hex;
       ctx.lineWidth = metrics.primaryWidth;
       ctx.strokeRect(x, y, rw, rh);
+    } else if (item.kind === 'ellipse') {
+      const cx = ((item.x0 + item.x1) / 2) * w;
+      const cy = ((item.y0 + item.y1) / 2) * h;
+      const rx = Math.max(1, (Math.abs(item.x1 - item.x0) / 2) * w);
+      const ry = Math.max(1, (Math.abs(item.y1 - item.y0) / 2) * h);
+      ctx.strokeStyle = hex;
+      ctx.lineWidth = metrics.primaryWidth;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (item.kind === 'line') {
+      ctx.strokeStyle = hex;
+      ctx.lineWidth = metrics.primaryWidth;
+      ctx.beginPath();
+      ctx.moveTo(item.x0 * w, item.y0 * h);
+      ctx.lineTo(item.x1 * w, item.y1 * h);
+      ctx.stroke();
     } else if (item.kind === 'arrow') {
       const x0 = item.x0 * w;
       const y0 = item.y0 * h;
@@ -223,6 +277,24 @@ export async function burnAnnotationsToPng(
       ctx.lineTo(x1, y1);
       ctx.lineTo(head.rightX, head.rightY);
       ctx.stroke();
+    } else if (item.kind === 'badge') {
+      const cx = item.x * w;
+      const cy = item.y * h;
+      const r = metrics.badgeRadius;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + Math.max(2, metrics.primaryWidth * 0.4), 0, Math.PI * 2);
+      ctx.fillStyle = WHITE_HALO_STROKE;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = hex;
+      ctx.fill();
+      ctx.fillStyle = ANNOTATION_BADGE_FG;
+      ctx.font = `700 ${Math.round(r * 1.18)}px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(item.number), cx, cy + 0.5);
+      ctx.textAlign = 'start';
     } else if (item.kind === 'text') {
       const fontSize = metrics.fontSize;
       ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif`;
@@ -246,8 +318,44 @@ export async function burnAnnotationsToPng(
     }
   }
 
-  const outUrl = canvas.toDataURL('image/png');
+  let outputCanvas = canvas;
+  let outW = w;
+  let outH = h;
+  const activeCrop = isSubImageCrop(options?.cropRegion) ? options?.cropRegion : undefined;
+  if (activeCrop) {
+    const rect = computeCropPixelRect(w, h, activeCrop);
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = rect.sw;
+    cropCanvas.height = rect.sh;
+    const cropCtx = cropCanvas.getContext('2d');
+    if (!cropCtx) throw new Error('BURN_IN_CANVAS_UNAVAILABLE');
+    cropCtx.drawImage(canvas, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, rect.sw, rect.sh);
+    outputCanvas = cropCanvas;
+    outW = rect.sw;
+    outH = rect.sh;
+  }
+
+  const outUrl = outputCanvas.toDataURL('image/png');
   const comma = outUrl.indexOf(',');
   if (comma < 0) throw new Error('BURN_IN_ENCODE_FAILED');
-  return { base64: outUrl.slice(comma + 1), width: w, height: h };
+  return {
+    base64: outUrl.slice(comma + 1),
+    width: outW,
+    height: outH,
+    originalWidth: w,
+    originalHeight: h,
+    ...(activeCrop ? { cropRegion: activeCrop } : {}),
+  };
+}
+
+/**
+ * Converts a burned PNG result to a `Blob` suitable for clipboard copy or file download.
+ */
+export function burnedPngToBlob(base64: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'image/png' });
 }

@@ -943,6 +943,8 @@ export interface TideHandBridge {
       scopes?: string[];
       navigate?: string;
       pairUri?: string;
+      askPrefill?: { prompt?: string; botId?: string; projectId?: string };
+      mcpInstall?: import('./mcp-install-link').McpInstallLinkResult;
       hostContextChanged?: boolean;
       language?: 'en' | 'zh-CN';
       behavior?: import('./settings-places').DesktopBehavior;

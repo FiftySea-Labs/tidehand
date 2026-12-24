@@ -356,6 +356,15 @@ const entries = defineSettingsSearch([
     sectionKey: 'desktop.base.shortcuts',
     synonymKeys: ['desktop.search.synonyms.shortcuts'],
   },
+  {
+    id: 'shortcuts.screenAsk',
+    placeId: 'shortcuts',
+    anchorId: 'shortcuts.item.screenAsk',
+    fallbackAnchorId: 'shortcuts.list',
+    titleKey: 'desktop.nav.shortcut.screenAsk',
+    sectionKey: 'desktop.base.shortcuts',
+    synonymKeys: ['desktop.search.synonyms.shortcuts'],
+  },
 ]);
 
 const preferencesSearchModule: SettingSearchModule = {

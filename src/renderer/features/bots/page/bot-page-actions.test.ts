@@ -7,6 +7,12 @@ import {
   resolveAttachmentsWithBurnIn,
   resolveBotModelSetupBannerMode,
 } from './bot-page-actions';
+import { formatAnnotationPromptHint, type ImageAnnotationSummary } from '../../../../shared/image-annotation';
+import {
+  clearDraftCropRegion,
+  getDraftCropRegion,
+  setDraftCropRegion,
+} from '../../../shared/execution/annotation-crop-store';
 import type { ModelDirectory } from '../../settings/model-types';
 
 test('resolveAttachmentsWithBurnIn bypasses unannotated items and stages burned copies for annotated attachments', async () => {
@@ -55,6 +61,71 @@ test('resolveAttachmentsWithBurnIn bypasses unannotated items and stages burned 
   assert.equal(calls[0]?.action, 'attachments.read');
   assert.equal(calls[1]?.action, 'attachments.stageFromData');
   assert.equal(calls[1]?.input?.originalAttachmentId, 'att-2');
+});
+
+test('resolveAttachmentsWithBurnIn burns and injects crop coordinates for crop-only attachments with zero marks', async () => {
+  const calls: Array<{ action: string; input?: Record<string, unknown> }> = [];
+  const invoke = async <T = unknown>(action: string, input?: Record<string, unknown>): Promise<T> => {
+    calls.push({ action, input });
+    if (action === 'attachments.read') {
+      return {
+        meta: { id: 'att-crop', name: 'dashboard.png', mimeType: 'image/png', bytes: 1024, kind: 'image' },
+        dataUrl: 'data:image/png;base64,AAAA',
+      } as T;
+    }
+    if (action === 'attachments.stageFromData') {
+      return {
+        id: 'att-crop-burned',
+        name: 'dashboard-annotated.png',
+        mimeType: 'image/png',
+        bytes: 512,
+        kind: 'image',
+      } as T;
+    }
+    throw new Error(`unexpected ${action}`);
+  };
+
+  const cropRegion = { x0: 0.15, y0: 0.2, x1: 0.75, y1: 0.8 };
+  setDraftCropRegion('att-crop', cropRegion);
+  const resolved = await resolveAttachmentsWithBurnIn({
+    botId: 'bot-1',
+    attachmentIds: ['att-crop'],
+    annotationsByAttachmentId: {},
+    invoke,
+    burn: async (_dataUrl, items, opts) => {
+      assert.equal(items.length, 0);
+      assert.deepEqual(opts?.cropRegion, cropRegion);
+      return {
+        base64: 'Q1JPUFBFRF9PTkxZ',
+        width: 600,
+        height: 480,
+        originalWidth: 1000,
+        originalHeight: 800,
+        cropRegion,
+      };
+    },
+  });
+
+  assert.deepEqual(resolved, ['att-crop-burned']);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]?.action, 'attachments.read');
+  assert.equal(calls[1]?.action, 'attachments.stageFromData');
+  const summary = calls[1]?.input?.annotationSummary as ImageAnnotationSummary;
+  assert.deepEqual(summary, {
+    count: 0,
+    regions: [],
+    cropRegion,
+    originalDimensions: { width: 1000, height: 800 },
+    croppedDimensions: { width: 600, height: 480 },
+  });
+  const promptHint = formatAnnotationPromptHint('dashboard-annotated.png', summary);
+  assert.ok(promptHint.includes('cropped from original 1000x800 at x 0.15-0.75, y 0.20-0.80 -> 600x480px'));
+  // Draft crop region is cleared after burn-in and when removing draft attachments.
+  assert.equal(getDraftCropRegion('att-crop'), undefined);
+
+  setDraftCropRegion('att-removed', cropRegion);
+  clearDraftCropRegion('att-removed');
+  assert.equal(getDraftCropRegion('att-removed'), undefined);
 });
 
 test('exportBotSessionMarkdown falls back to clipboard when file save is cancelled', async () => {

@@ -2,6 +2,7 @@ import { getFileVisualKind, type TrayContextRef } from '@tidehand/composer-kit';
 import { For, Show } from 'solid-js';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
 import { usePreferences } from '../../../i18n/preferences';
+import { getDraftCropRegion } from '../../../shared/execution/annotation-crop-store';
 import { formatBytes } from '../../../shared/execution/AttachmentPreviewModal';
 import { fileVisualToDesktopIcon } from '../../../shared/icons/web-brand-icons';
 import { Icon } from '../../../ui/icons';
@@ -60,8 +61,9 @@ export function ComposerAttachmentsStrip(props: {
           {(att) => {
             const markCount = () =>
               (props.stagedAnnotations?.[att.id]?.length ?? 0) || (att.annotationSummary?.count ?? 0);
+            const hasCrop = () => Boolean(getDraftCropRegion(att.id) || att.annotationSummary?.cropRegion);
             return (
-              <div class={['staged-chip', { 'is-annotated': markCount() > 0 }]}>
+              <div class={['staged-chip', { 'is-annotated': markCount() > 0 || hasCrop() }]}>
                 <button type="button" class="staged-chip-main" onClick={() => props.onPreviewAttachment(att)}>
                   <Icon
                     name={
@@ -74,6 +76,9 @@ export function ComposerAttachmentsStrip(props: {
                   <span>{att.name}</span>
                   <Show when={markCount() > 0}>
                     <span class="staged-chip-annotated">{t('desktop.bots.marks', { p0: markCount() })}</span>
+                  </Show>
+                  <Show when={hasCrop()}>
+                    <span class="staged-chip-annotated">{t('desktop.execution.croppedBadge')}</span>
                   </Show>
                   <small class="muted">{formatBytes(att.bytes)}</small>
                 </button>

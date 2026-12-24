@@ -536,3 +536,31 @@
   align-items: flex-end;
   gap: 8px;
 }
+
+/* Untrusted external MCP install link review notice & refusal banner */
+.mcp-untrusted-link-notice {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-l2, var(--quiet));
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--status-warning);
+  font-size: 13px;
+}
+
+.mcp-untrusted-link-notice strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mcp-untrusted-link-notice p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.mcp-install-refused-banner {
+  border-left: 2px solid var(--status-danger);
+}

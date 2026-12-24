@@ -16,6 +16,7 @@ export interface McpEditorPreset {
   args?: string[];
   envHints?: RegistryInputFieldHint[];
   headerHints?: RegistryInputFieldHint[];
+  fromUntrustedLink?: boolean;
 }
 
 type PairRow = { key: string; value: string; secret?: boolean; savedSecret?: boolean; hint?: string };
@@ -206,6 +207,13 @@ export function McpEditorModal(props: { server?: McpServer; preset?: McpEditorPr
         }}
         onSuccess={props.onClose}
       >
+        <Show when={preset?.fromUntrustedLink && !props.server}>
+          <div class="mcp-untrusted-link-notice" role="status" data-testid="mcp-install-link-review-notice">
+            <strong>{t('desktop.settingsCapabilities.mcpInstallLinkNoticeTitle')}</strong>
+            <p class="muted">{t('desktop.settingsCapabilities.mcpInstallLinkNoticeBody')}</p>
+          </div>
+        </Show>
+
         <Show when={!props.server}>
           <div class="field">
             <span>{t('desktop.settingsCapabilities.connectionType')}</span>

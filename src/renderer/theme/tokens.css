@@ -39,6 +39,18 @@
   --pdf-hl-lavender: #a88cdd;
   --pdf-hl-lavender-bg: rgba(173, 146, 224, 0.38);
   --pdf-hl-swatch-border: rgba(0, 0, 0, 0.14);
+
+  /* Image annotation ink swatches & regional crop scrim */
+  --ann-swatch-red: #ff3b30;
+  --ann-swatch-amber: #f59e0b;
+  --ann-swatch-cobalt: #2563eb;
+  --ann-swatch-emerald: #10b981;
+  --ann-swatch-violet: #8b5cf6;
+  --ann-swatch-ink: #18181b;
+  --ann-crop-scrim: rgba(15, 15, 18, 0.52);
+  --ann-crop-frame: rgba(255, 255, 255, 0.94);
+  --ann-handle-fill: #ffffff;
+  --ann-handle-stroke: #18181b;
   color-scheme: light;
   --font-sans: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "Cascadia Code", monospace;

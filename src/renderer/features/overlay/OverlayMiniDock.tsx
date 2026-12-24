@@ -1,13 +1,27 @@
 import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  Loading as SolidLoading,
+  onCleanup,
+  Show,
+  untrack,
+} from 'solid-js';
 import type { Run } from '../../../shared/host';
-import type { OverlayActionableItem, OverlayStateSnapshot } from '../../../shared/overlay';
+import { isSubImageCrop, type ImageAnnotationItem, type ImageCropRegion } from '../../../shared/image-annotation';
+import type { MiniDockIntakePayload, OverlayActionableItem, OverlayStateSnapshot } from '../../../shared/overlay';
 import { desktopBridge, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { resolveAttachmentsWithBurnIn } from '../../shared/execution/attachment-burn-in';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { OPTIMISTIC_ACK_TTL_MS } from '../bots/page/optimistic-send';
 import './overlay.css';
+
+const ImageAnnotator = lazy(() => import('../../shared/execution/ImageAnnotator'), { export: 'ImageAnnotator' });
 
 interface MiniDockBot {
   id: string;
@@ -42,7 +56,23 @@ interface MiniDockOptimisticMessage {
 
 interface StagedPasteAttachment {
   id: string;
+  ownerBotId: string;
   name: string;
+  mimeType?: string;
+  base64?: string;
+  dataUrl?: string;
+  annotations?: ImageAnnotationItem[];
+  cropRegion?: ImageCropRegion;
+}
+
+function extractInlineImagePayload(att: StagedPasteAttachment): { mimeType: string; base64: string } | undefined {
+  if (att.base64) {
+    return { mimeType: att.mimeType || 'image/png', base64: att.base64 };
+  }
+  if (!att.dataUrl) return undefined;
+  const match = /^data:([^;]+);base64,(.+)$/.exec(att.dataUrl);
+  if (!match) return undefined;
+  return { mimeType: match[1]!, base64: match[2]! };
 }
 
 const LAST_BOT_STORAGE_KEY = 'tidehand:overlay:lastBotId';
@@ -96,9 +126,18 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
   const [optimisticMessages, setOptimisticMessages] = createSignal<MiniDockOptimisticMessage[]>([]);
   const [draft, setDraft] = createSignal('');
   const [attachments, setAttachments] = createSignal<StagedPasteAttachment[]>([]);
+  const [annotatingId, setAnnotatingId] = createSignal<string>();
+  const [pendingScreenAsk, setPendingScreenAsk] =
+    createSignal<Extract<MiniDockIntakePayload, { kind: 'screen_ask' }>>();
   const [sending, setSending] = createSignal(false);
   const [errorText, setErrorText] = createSignal('');
   const [queuedNotice, setQueuedNotice] = createSignal('');
+  let lastIntakeSeq = 0;
+
+  const annotatingAttachment = createMemo(() => {
+    const id = annotatingId();
+    return id ? attachments().find((att) => att.id === id) : undefined;
+  });
 
   let inputRef: HTMLTextAreaElement | undefined;
   let transcriptRef: HTMLDivElement | undefined;
@@ -244,10 +283,95 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
     }
   }
 
+  async function stageScreenAskForBot(botId: string, intake: Extract<MiniDockIntakePayload, { kind: 'screen_ask' }>) {
+    try {
+      const staged = await invoke<{ id: string; name?: string }>('attachments.stageFromData', {
+        botId,
+        name: intake.name,
+        mimeType: intake.mimeType,
+        base64: intake.base64,
+      });
+      if (disposed || !staged?.id) return;
+      const dataUrl = `data:${intake.mimeType};base64,${intake.base64}`;
+      setAttachments((prev) => [
+        ...prev,
+        {
+          id: staged.id,
+          ownerBotId: botId,
+          name: staged.name ?? intake.name,
+          mimeType: intake.mimeType,
+          base64: intake.base64,
+          dataUrl,
+        },
+      ]);
+      setErrorText('');
+      queueMicrotask(() => inputRef?.focus());
+    } catch {
+      if (!disposed) setErrorText(t('desktop.overlay.screenAskFailed'));
+    }
+  }
+
+  async function pullPendingIntake() {
+    try {
+      const intake = await invoke<MiniDockIntakePayload | null>('overlay.consumeMiniDockIntake', {});
+      if (disposed || !intake) return;
+      if (intake.kind === 'screen_ask') {
+        const bot = selectedBot();
+        if (bot) {
+          await stageScreenAskForBot(bot.id, intake);
+        } else {
+          setPendingScreenAsk(intake);
+        }
+        return;
+      }
+      if (intake.kind === 'ask_prefill') {
+        if (intake.botId && bots().some((b) => b.id === intake.botId)) {
+          setSelectedBotId(intake.botId);
+          rememberBotId(intake.botId);
+        }
+        if (typeof intake.prompt === 'string' && intake.prompt.trim()) {
+          setDraft(intake.prompt);
+        }
+        setErrorText('');
+        queueMicrotask(() => inputRef?.focus());
+        return;
+      }
+      if (intake.kind === 'notice') {
+        setErrorText(
+          intake.noticeCode === 'screen_ask_unsupported'
+            ? t('desktop.overlay.screenAskUnsupported')
+            : t('desktop.overlay.screenAskFailed'),
+        );
+      }
+    } catch {
+      // Ignore intake polling errors in degraded/test environments.
+    }
+  }
+
+  createEffect(
+    () => props.state.miniDockIntakeSeq ?? 0,
+    (seq) => {
+      if (seq > 0 && seq !== lastIntakeSeq) {
+        lastIntakeSeq = seq;
+        void pullPendingIntake();
+      }
+    },
+  );
+
+  createEffect(
+    () => ({ bot: selectedBot(), pending: pendingScreenAsk() }),
+    ({ bot, pending }) => {
+      if (!bot || !pending) return;
+      setPendingScreenAsk(undefined);
+      void stageScreenAskForBot(bot.id, pending);
+    },
+  );
+
   createEffect(
     () => true,
     () => {
       inputRef?.focus();
+      void pullPendingIntake();
       const unsub = desktopBridge()?.subscribe((event) => {
         if (event.hostContextChanged) {
           void loadBots();
@@ -267,11 +391,15 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
       const onGlobalKey = (e: KeyboardEvent) => {
         if (e.key === 'Escape') {
           e.preventDefault();
+          if (annotatingId()) {
+            setAnnotatingId(undefined);
+            return;
+          }
           dismiss();
         }
       };
       const onWindowFocus = () => {
-        inputRef?.focus();
+        if (!annotatingId()) inputRef?.focus();
       };
       window.addEventListener('keydown', onGlobalKey);
       window.addEventListener('focus', onWindowFocus);
@@ -353,7 +481,53 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
       if (transcriptRef) transcriptRef.scrollTop = transcriptRef.scrollHeight;
     });
 
+    let migratedStaged = staged;
     try {
+      const preparedStaged: StagedPasteAttachment[] = [];
+      for (const att of staged) {
+        if (att.ownerBotId && att.ownerBotId !== botIdAtSend) {
+          const inline = extractInlineImagePayload(att);
+          if (!inline) {
+            throw new Error('ATTACHMENT_NOT_FOUND');
+          }
+          const restaged = await invoke<{ id: string; name?: string }>('attachments.stageFromData', {
+            botId: botIdAtSend,
+            name: att.name,
+            mimeType: inline.mimeType,
+            base64: inline.base64,
+          });
+          if (!restaged?.id) {
+            throw new Error('ATTACHMENT_NOT_FOUND');
+          }
+          preparedStaged.push({
+            ...att,
+            id: restaged.id,
+            ownerBotId: botIdAtSend,
+            name: restaged.name ?? att.name,
+          });
+        } else {
+          preparedStaged.push(att);
+        }
+      }
+      migratedStaged = preparedStaged;
+
+      const annotationsByAttachmentId: Record<string, ImageAnnotationItem[]> = {};
+      const cropRegionsByAttachmentId: Record<string, ImageCropRegion | undefined> = {};
+      for (const att of preparedStaged) {
+        if (att.annotations?.length) annotationsByAttachmentId[att.id] = att.annotations;
+        if (isSubImageCrop(att.cropRegion)) cropRegionsByAttachmentId[att.id] = att.cropRegion;
+      }
+      const finalAttachmentIds =
+        preparedStaged.length > 0
+          ? await resolveAttachmentsWithBurnIn({
+              botId: botIdAtSend,
+              attachmentIds: preparedStaged.map((a) => a.id),
+              annotationsByAttachmentId,
+              cropRegionsByAttachmentId,
+              invoke,
+            })
+          : [];
+
       let targetSessionId = sessionIdAtSend ?? '';
       if (!targetSessionId) {
         const created = await invoke<{ id: string }>('conversations.create', { botId: botIdAtSend });
@@ -372,7 +546,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           sessionId: targetSessionId,
           requestId: reqId,
           text: displayText,
-          ...(staged.length > 0 ? { attachmentIds: staged.map((a) => a.id) } : {}),
+          ...(finalAttachmentIds.length > 0 ? { attachmentIds: finalAttachmentIds } : {}),
         },
       );
       if (!disposed) {
@@ -421,7 +595,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticId));
         if (selectedBot()?.id === botIdAtSend && !draft().trim() && attachments().length === 0) {
           setDraft(rawDraft);
-          if (staged.length > 0) setAttachments(staged);
+          if (migratedStaged.length > 0) setAttachments(migratedStaged);
         }
         setErrorText(err instanceof Error ? err.message : 'Send failed');
       }
@@ -458,9 +632,17 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           base64,
         });
         if (staged?.id) {
+          const mime = file.type || 'image/png';
           setAttachments((prev) => [
             ...prev,
-            { id: staged.id, name: staged.name ?? file.name ?? t('desktop.overlay.pasteAttachment') },
+            {
+              id: staged.id,
+              ownerBotId: bot.id,
+              name: staged.name ?? file.name ?? t('desktop.overlay.pasteAttachment'),
+              mimeType: mime,
+              base64,
+              dataUrl: `data:${mime};base64,${base64}`,
+            },
           ]);
         }
       } catch {
@@ -623,18 +805,40 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           <Show when={attachments().length > 0}>
             <div class="mini-dock-attachments">
               <For each={attachments()}>
-                {(att) => (
-                  <span class="mini-dock-attachment-chip">
-                    <span>{att.name}</span>
-                    <button
-                      type="button"
-                      aria-label={t('desktop.overlay.removeAttachment')}
-                      onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
-                    >
-                      ×
-                    </button>
-                  </span>
-                )}
+                {(att) => {
+                  const markCount = () => att.annotations?.length ?? 0;
+                  const cropped = () => isSubImageCrop(att.cropRegion);
+                  return (
+                    <span class="mini-dock-attachment-chip" data-mini-dock-attachment={att.id}>
+                      <span>{att.name}</span>
+                      <Show when={markCount() > 0}>
+                        <span class="mini-dock-attachment-badge">{t('desktop.bots.marks', { p0: markCount() })}</span>
+                      </Show>
+                      <Show when={cropped()}>
+                        <span class="mini-dock-attachment-badge">{t('desktop.execution.croppedBadge')}</span>
+                      </Show>
+                      <Show when={att.dataUrl}>
+                        <button
+                          type="button"
+                          class="mini-dock-attachment-action"
+                          data-testid="mini-dock-annotate-btn"
+                          title={t('desktop.bots.annotateImage')}
+                          aria-label={t('desktop.bots.annotateImage')}
+                          onClick={() => setAnnotatingId(att.id)}
+                        >
+                          <Icon name="edit" size="xs" />
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        aria-label={t('desktop.overlay.removeAttachment')}
+                        onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                }}
               </For>
             </div>
           </Show>
@@ -683,6 +887,40 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           </div>
         </div>
       </div>
+      <Show when={annotatingAttachment()}>
+        {(target) => (
+          <div class="mini-dock-annotator-overlay" role="dialog" aria-label={t('desktop.bots.annotateImage')}>
+            <SolidLoading>
+              <ImageAnnotator
+                dataUrl={target().dataUrl!}
+                alt={target().name}
+                initialItems={target().annotations}
+                initialCropRegion={target().cropRegion}
+                commitLabel={t('common.action.done')}
+                onCommit={(nextItems, nextCrop) => {
+                  setAttachments((prev) =>
+                    prev.map((item) =>
+                      item.id === target().id
+                        ? {
+                            ...item,
+                            annotations: nextItems,
+                            cropRegion: isSubImageCrop(nextCrop) ? nextCrop : undefined,
+                          }
+                        : item,
+                    ),
+                  );
+                  setAnnotatingId(undefined);
+                  queueMicrotask(() => inputRef?.focus());
+                }}
+                onCancel={() => {
+                  setAnnotatingId(undefined);
+                  queueMicrotask(() => inputRef?.focus());
+                }}
+              />
+            </SolidLoading>
+          </div>
+        )}
+      </Show>
     </div>
   );
 }

@@ -1,17 +1,29 @@
 /**
  * Deep link parser for `tidehand://` URLs.
- * Supports M19 desktop-to-desktop pairing links as well as direct entity and
- * remote host navigation links while rejecting malformed or traversal paths.
+ * Supports pairing links, direct entity/project/remote host navigation,
+ * prefill-only `ask` links, and strict fail-closed `mcp/install` links
+ * while rejecting malformed or traversal paths.
  */
+
+import { type McpInstallLinkResult, parseMcpInstallUrl } from '../../shared/mcp-install-link';
 
 export type TideHandDeepLink =
   | { kind: 'pair'; uri: string }
   | { kind: 'navigate'; path: string }
-  | { kind: 'host_navigate'; hostId: string; path: string };
+  | { kind: 'host_navigate'; hostId: string; path: string }
+  | { kind: 'ask'; prompt?: string; botId?: string; projectId?: string }
+  | { kind: 'project'; projectId: string; filePath?: string }
+  | { kind: 'mcp_install'; request: McpInstallLinkResult };
+
+export const MAX_DEEP_LINK_URL_LENGTH = 16_384;
+export const MAX_ASK_PROMPT_LENGTH = 4_096;
+export const MAX_PROJECT_REL_PATH_LENGTH = 512;
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const SAFE_SETTINGS_ANCHOR_RE = /^[A-Za-z0-9._-]{1,96}$/;
 const SAFE_SETTINGS_FOCUS_RE = /^[A-Za-z0-9._:-]{1,96}$/;
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 const ALLOWED_SETTINGS_SECTIONS = new Set([
   'overview',
@@ -48,13 +60,33 @@ function safeSegment(value: string | undefined): string | undefined {
 }
 
 /**
- * Parses a `tidehand://` URL into a validated internal navigation or pairing action.
+ * Validates a relative file path inside a Project for `tidehand://project/<id>/file?path=<relPath>`.
+ * Strictly rejects traversal (`..`, `.`), leading `/`, backslashes `\`, Windows drive prefixes,
+ * null bytes, and control characters.
+ */
+export function validateSafeProjectRelPath(rawPath: string | null | undefined): string | undefined {
+  if (typeof rawPath !== 'string') return undefined;
+  if (!rawPath || rawPath.length > MAX_PROJECT_REL_PATH_LENGTH) return undefined;
+  if (rawPath.includes('\0') || CONTROL_CHAR_RE.test(rawPath)) return undefined;
+  if (rawPath.startsWith('/') || rawPath.includes('\\') || WINDOWS_DRIVE_RE.test(rawPath)) return undefined;
+
+  const segments = rawPath.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return undefined;
+    if (seg.includes('\0') || CONTROL_CHAR_RE.test(seg) || WINDOWS_DRIVE_RE.test(seg)) return undefined;
+  }
+  return segments.join('/');
+}
+
+/**
+ * Parses a `tidehand://` URL into a validated internal navigation, pairing, ask-prefill,
+ * project-file, or MCP-install review action.
  * Returns `null` for unsupported schemes, unknown routes, or unsafe path segments.
  */
 export function parseTideHandDeepLink(rawUrl: string): TideHandDeepLink | null {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 4_096) return null;
+  if (!trimmed || trimmed.length > MAX_DEEP_LINK_URL_LENGTH) return null;
 
   let parsed: URL;
   try {
@@ -68,8 +100,71 @@ export function parseTideHandDeepLink(rawUrl: string): TideHandDeepLink | null {
   const segments = parsed.pathname.split('/').filter(Boolean);
 
   if (host === 'pair') {
+    if (trimmed.length > 4_096) return null;
     return { kind: 'pair', uri: trimmed };
   }
+
+  if (host === 'mcp') {
+    const mcpResult = parseMcpInstallUrl(trimmed);
+    if (!mcpResult) return null;
+    return { kind: 'mcp_install', request: mcpResult };
+  }
+
+  if (host === 'ask') {
+    if (segments.length > 0) return null;
+    const rawPrompt = parsed.searchParams.get('prompt');
+    let prompt: string | undefined;
+    if (rawPrompt !== null) {
+      if (rawPrompt.includes('\0') || rawPrompt.length > MAX_ASK_PROMPT_LENGTH) return null;
+      prompt = rawPrompt;
+    }
+
+    const rawBotId = parsed.searchParams.get('botId');
+    let botId: string | undefined;
+    if (rawBotId !== null && rawBotId.trim() !== '') {
+      const checked = safeSegment(rawBotId);
+      if (!checked) return null;
+      botId = checked;
+    }
+
+    const rawProjectId = parsed.searchParams.get('projectId');
+    let projectId: string | undefined;
+    if (rawProjectId !== null && rawProjectId.trim() !== '') {
+      const checked = safeSegment(rawProjectId);
+      if (!checked) return null;
+      projectId = checked;
+    }
+
+    return {
+      kind: 'ask',
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(botId ? { botId } : {}),
+      ...(projectId ? { projectId } : {}),
+    };
+  }
+
+  if (host === 'project' || host === 'projects') {
+    const projectId = safeSegment(segments[0]);
+    if (!projectId) return null;
+    if (segments.length === 1) {
+      const inlineFileParam = parsed.searchParams.get('file') ?? parsed.searchParams.get('path');
+      if (inlineFileParam !== null) {
+        const safeRel = validateSafeProjectRelPath(inlineFileParam);
+        if (!safeRel) return null;
+        return { kind: 'project', projectId, filePath: safeRel };
+      }
+      return { kind: 'project', projectId };
+    }
+    if (segments.length === 2 && segments[1]?.toLowerCase() === 'file') {
+      const rawPath = parsed.searchParams.get('path');
+      const safeRel = validateSafeProjectRelPath(rawPath);
+      if (!safeRel) return null;
+      return { kind: 'project', projectId, filePath: safeRel };
+    }
+    return null;
+  }
+
+  if (trimmed.length > 4_096) return null;
 
   if (host === 'home' || host === 'runs' || host === 'schedules' || host === 'inbox' || host === 'attention') {
     return { kind: 'navigate', path: host === 'attention' ? 'inbox' : host };

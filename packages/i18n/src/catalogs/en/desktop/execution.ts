@@ -267,4 +267,18 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.rollbackElevateConfirmTitle': 'Restore higher-permission version?',
   'desktop.execution.rollbackElevateConfirmBody':
     'Restoring v{version} raises this Flow’s permissions on the host computer. Confirm to continue.',
+  'desktop.execution.selectMark': 'Select',
+  'desktop.execution.ellipse': 'Ellipse',
+  'desktop.execution.line': 'Line',
+  'desktop.execution.badge': 'Number',
+  'desktop.execution.strokeWeight': 'Stroke weight',
+  'desktop.execution.weightThin': 'Thin',
+  'desktop.execution.weightMedium': 'Medium',
+  'desktop.execution.weightBold': 'Bold',
+  'desktop.execution.toggleHideMarks': 'Hide marks',
+  'desktop.execution.toggleHideMarksHint': 'Hide or show annotations (hold H)',
+  'desktop.execution.sendAnnotatedRegionOnly': 'Send annotated region only',
+  'desktop.execution.fitMarks': 'Fit marks',
+  'desktop.execution.saveAnnotatedImage': 'Save annotated image',
+  'desktop.execution.croppedBadge': 'Cropped',
 });

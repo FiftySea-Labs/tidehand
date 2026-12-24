@@ -59,6 +59,8 @@ import {
   readStoredSidebarWidth,
   writeStoredSidebarWidth,
 } from './shell-storage';
+import { handleRendererDeepLinkEvent } from './deep-link-intake';
+import { buildPreviewGroupFixtures, handlePinnedDigitShortcut, resolvePinnedSwitcherTargets } from './pinned-switcher';
 import { matchesAppShortcut, syncShortcutOverrides } from './shortcuts';
 import { HostSwitcher, resolveHostSwitcherTriggerId } from './HostSwitcher';
 import { Sidebar } from './Sidebar';
@@ -338,6 +340,7 @@ export function App() {
     !crashBannerDismissed() &&
     diagnosticsState.data()?.lastExitReport?.kind === 'abnormal-crash-or-hang';
   const unlisten = desktop?.subscribe((event) => {
+    handleRendererDeepLinkEvent(event);
     const target = 'navigate' in event ? event.navigate : undefined;
     if (typeof target === 'string') {
       const safeTarget = normalizeDesktopNavigationTarget(target);
@@ -447,43 +450,12 @@ export function App() {
   const navigationBots = createMemo((prev?: ReturnType<typeof buildNavigationBots>) =>
     stabilizeQueryData(prev, buildNavigationBots()),
   );
-  const previewBotGroups = createMemo<BotGroup[]>(() =>
-    !desktop && previewParams.get('previewGroups') === '1'
-      ? [
-          {
-            id: 'grp-preview-work',
-            version: 1,
-            name: t('desktop.nav.workspace'),
-            order: 0,
-            createdAt: 1,
-            updatedAt: 1,
-          },
-        ]
-      : [],
+  const previewGroups = createMemo(() =>
+    buildPreviewGroupFixtures(!desktop && previewParams.get('previewGroups') === '1', t),
   );
-  const previewGroupChats = createMemo<GroupChat[]>(() =>
-    !desktop && previewParams.get('previewGroups') === '1'
-      ? [
-          {
-            id: 'gchat-preview-1',
-            version: 1,
-            name: t('desktop.nav.productReview'),
-            groupId: 'grp-preview-work',
-            memberBotIds: ['harbor', 'atlas', 'quill'],
-            leadBotId: 'harbor',
-            defaultResponder: 'lead',
-            allowHandoff: false,
-            archived: false,
-            createdAt: 1,
-            updatedAt: 2,
-            lastActivityAt: 2,
-          },
-        ]
-      : [],
-  );
-  const activeBotGroups = () => (desktop ? (liveBotGroups.data() ?? []) : previewBotGroups());
+  const activeBotGroups = () => (desktop ? (liveBotGroups.data() ?? []) : previewGroups().botGroups);
   const activeFlowGroups = () => (desktop ? (liveFlowGroups.data() ?? []) : []);
-  const activeGroupChats = () => (desktop ? (liveGroupChats.data() ?? []) : previewGroupChats());
+  const activeGroupChats = () => (desktop ? (liveGroupChats.data() ?? []) : previewGroups().groupChats);
   const navigationFlows = createMemo(() =>
     desktop
       ? (liveFlows.data() ?? []).filter((item) => !item.archived)
@@ -774,6 +746,24 @@ export function App() {
     if (!modalOpen && matchesAppShortcut(event, 'search')) {
       event.preventDefault();
       openSearch();
+      return;
+    }
+    if (
+      !modalOpen &&
+      handlePinnedDigitShortcut(
+        event,
+        resolvePinnedSwitcherTargets({
+          kind: kind(),
+          pinOrder: liveSidebarPrefs.data()?.pins,
+          pinnedKeys: pinnedKeys(),
+          botIds: navigationBots(),
+          groupChatIds: activeGroupChats().filter((g) => !g.archived),
+          flowIds: flowSummaries(),
+          projectIds: activeProjects(),
+        }),
+        go,
+      )
+    ) {
       return;
     }
     if (!modalOpen && matchesAppShortcut(event, 'openInbox')) {

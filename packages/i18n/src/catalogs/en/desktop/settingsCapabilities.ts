@@ -320,4 +320,23 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.noToolPacksAvailable': 'No tool packs available.',
   'desktop.settingsCapabilities.scenarioPackLibraryTitle': 'Custom scenario packs',
   'desktop.settingsCapabilities.noCustomScenarioPacks': 'No custom scenario packs imported yet.',
+  'desktop.settingsCapabilities.mcpInstallLinkNoticeTitle': 'Opened from an external link — review before saving',
+  'desktop.settingsCapabilities.mcpInstallLinkNoticeBody':
+    'Verify the server name and Streamable HTTP endpoint below. TideHand never imports credentials from links and has not saved or connected to this server yet.',
+  'desktop.settingsCapabilities.mcpInstallRefusedTitle': 'External MCP install link blocked',
+  'desktop.settingsCapabilities.mcpInstallRefusedTitleNamed': 'MCP install link for "{name}" was blocked',
+  'desktop.settingsCapabilities.mcpInstallRefusedStdio':
+    'Local stdio commands and arguments are never allowed in external install links for security.',
+  'desktop.settingsCapabilities.mcpInstallRefusedCredentials':
+    'Install links containing headers, environment variables, or credentials are blocked.',
+  'desktop.settingsCapabilities.mcpInstallRefusedTransport':
+    'Only Streamable HTTP MCP endpoints are supported by external install links.',
+  'desktop.settingsCapabilities.mcpInstallRefusedUrl':
+    'The endpoint URL must use public HTTPS or local loopback HTTP and cannot target private or metadata hosts.',
+  'desktop.settingsCapabilities.mcpInstallRefusedName': 'The MCP server name in the install link is invalid.',
+  'desktop.settingsCapabilities.mcpInstallRefusedConfig':
+    'The MCP install link configuration is malformed or contains unsupported fields.',
+  'desktop.settingsCapabilities.mcpInstallRemoteTitle': 'Switch to This Mac to review external MCP link',
+  'desktop.settingsCapabilities.mcpInstallRemoteBody':
+    'External MCP install links ({name}) can only be added on This Mac, not while viewing a remote host.',
 });

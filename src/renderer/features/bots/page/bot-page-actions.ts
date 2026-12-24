@@ -1,6 +1,5 @@
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import type { ModelSelection } from '../../../../shared/host';
-import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../../shared/image-annotation';
 import {
   collectA2uiBlocksFromMessages,
   ensureCardActionMeta,
@@ -9,62 +8,19 @@ import {
   type A2uiUserAction,
   type MessageCardActionMeta,
 } from '../../../shared/execution/a2ui';
-import { annotatedFileName, burnAnnotationsToPng } from '../../../shared/execution/annotation-burn-in';
+import { resolveAttachmentsWithBurnIn, type HostInvoker } from '../../../shared/execution/attachment-burn-in';
 import type { WorkspacePanel } from '../../../app/workspace/WorkspaceLayout';
 import type { ModelDirectory } from '../../settings/model-types';
-import type { AttachmentMeta, Bot } from '../live-types';
+import type { Bot } from '../live-types';
 import type { SessionProjectRef } from '../SessionPopover';
+
+export { resolveAttachmentsWithBurnIn, type HostInvoker };
 
 export interface BotPageProps {
   bot: Bot;
   sessionId?: string;
   projects?: readonly SessionProjectRef[];
   panel: WorkspacePanel;
-}
-
-export type HostInvoker = <T = unknown>(action: string, input?: Record<string, unknown>) => Promise<T>;
-
-/**
- * Atomically burns vector annotations into natural-resolution PNG copies before sending.
- * Enforces `burnFailure: 'abort'`: if any annotated image fails to burn or stage,
- * throws immediately so the message is NOT sent and all user draft/strokes stay intact.
- */
-export async function resolveAttachmentsWithBurnIn(params: {
-  botId: string;
-  attachmentIds: string[];
-  annotationsByAttachmentId: Record<string, ImageAnnotationItem[]>;
-  invoke: HostInvoker;
-  burn?: typeof burnAnnotationsToPng;
-}): Promise<string[]> {
-  const { botId, attachmentIds, annotationsByAttachmentId, invoke, burn = burnAnnotationsToPng } = params;
-  const needsBurn = attachmentIds.some((id) => (annotationsByAttachmentId[id]?.length ?? 0) > 0);
-  if (!needsBurn) return attachmentIds;
-
-  const resolved: string[] = [];
-  for (const attId of attachmentIds) {
-    const marks = annotationsByAttachmentId[attId];
-    if (!marks?.length) {
-      resolved.push(attId);
-      continue;
-    }
-    const payload = await invoke<{ meta: AttachmentMeta; dataUrl?: string }>('attachments.read', {
-      botId,
-      attachmentId: attId,
-    });
-    if (!payload.dataUrl) throw new Error('BURN_IN_SOURCE_UNAVAILABLE');
-    const burned = await burn(payload.dataUrl, marks);
-    const summary = summarizeAnnotationRegions(marks);
-    const staged = await invoke<AttachmentMeta>('attachments.stageFromData', {
-      botId,
-      name: annotatedFileName(payload.meta.name),
-      mimeType: 'image/png',
-      base64: burned.base64,
-      annotationSummary: summary,
-      originalAttachmentId: attId,
-    });
-    resolved.push(staged.id);
-  }
-  return resolved;
 }
 
 /**

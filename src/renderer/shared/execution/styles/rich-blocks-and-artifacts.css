@@ -298,6 +298,31 @@
   height: 100%;
   cursor: crosshair;
 }
+.annotator-svg.is-select-tool {
+  cursor: default;
+}
+.annotator-selection-box {
+  fill: none;
+  stroke: var(--focus);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.annotator-resize-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  margin-top: -6px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--ann-handle-fill);
+  border: 2px solid var(--ann-handle-stroke);
+  box-shadow: var(--shadow-soft);
+  cursor: nwse-resize;
+  z-index: 8;
+}
 .annotator-text-badge {
   position: absolute;
   transform: translate(0, -50%);
@@ -309,7 +334,7 @@
   line-height: 1.25;
   background: var(--surface);
   color: var(--text);
-  border: 2px solid var(--status-danger);
+  border: 2px solid var(--ann-swatch-red);
   box-shadow: var(--shadow-soft);
   max-width: 240px;
   overflow: hidden;
@@ -317,10 +342,121 @@
   white-space: nowrap;
 }
 .annotator-text-badge.is-color-amber {
-  border-color: var(--status-warning);
+  border-color: var(--ann-swatch-amber);
 }
 .annotator-text-badge.is-color-cobalt {
-  border-color: var(--status-info);
+  border-color: var(--ann-swatch-cobalt);
+}
+.annotator-text-badge.is-color-emerald {
+  border-color: var(--ann-swatch-emerald);
+}
+.annotator-text-badge.is-color-violet {
+  border-color: var(--ann-swatch-violet);
+}
+.annotator-text-badge.is-color-ink {
+  border-color: var(--ann-swatch-ink);
+}
+.annotator-text-badge.is-selected {
+  outline: 2px dashed var(--focus);
+  outline-offset: 2px;
+}
+.annotator-crop-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 7;
+}
+.annotator-crop-scrim {
+  position: absolute;
+  background: var(--ann-crop-scrim);
+  pointer-events: none;
+}
+.annotator-crop-box {
+  position: absolute;
+  border: 2px solid var(--ann-crop-frame);
+  box-shadow: var(--shadow-soft);
+  pointer-events: none;
+}
+.annotator-crop-edge {
+  position: absolute;
+  pointer-events: auto;
+  cursor: move;
+  z-index: 1;
+}
+.annotator-crop-edge.is-edge-n {
+  left: 6px;
+  right: 6px;
+  top: -5px;
+  height: 10px;
+}
+.annotator-crop-edge.is-edge-s {
+  left: 6px;
+  right: 6px;
+  bottom: -5px;
+  height: 10px;
+}
+.annotator-crop-edge.is-edge-e {
+  top: 6px;
+  bottom: 6px;
+  right: -5px;
+  width: 10px;
+}
+.annotator-crop-edge.is-edge-w {
+  top: 6px;
+  bottom: 6px;
+  left: -5px;
+  width: 10px;
+}
+.annotator-crop-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 3px;
+  background: var(--ann-handle-fill);
+  border: 1.5px solid var(--ann-handle-stroke);
+  pointer-events: auto;
+  z-index: 2;
+}
+.annotator-crop-handle.is-handle-nw {
+  left: -6px;
+  top: -6px;
+  cursor: nwse-resize;
+}
+.annotator-crop-handle.is-handle-n {
+  left: calc(50% - 6px);
+  top: -6px;
+  cursor: ns-resize;
+}
+.annotator-crop-handle.is-handle-ne {
+  right: -6px;
+  top: -6px;
+  cursor: nesw-resize;
+}
+.annotator-crop-handle.is-handle-e {
+  right: -6px;
+  top: calc(50% - 6px);
+  cursor: ew-resize;
+}
+.annotator-crop-handle.is-handle-se {
+  right: -6px;
+  bottom: -6px;
+  cursor: nwse-resize;
+}
+.annotator-crop-handle.is-handle-s {
+  left: calc(50% - 6px);
+  bottom: -6px;
+  cursor: ns-resize;
+}
+.annotator-crop-handle.is-handle-sw {
+  left: -6px;
+  bottom: -6px;
+  cursor: nesw-resize;
+}
+.annotator-crop-handle.is-handle-w {
+  left: -6px;
+  top: calc(50% - 6px);
+  cursor: ew-resize;
 }
 .annotator-text-popover {
   position: absolute;
@@ -354,7 +490,9 @@
 }
 .annotator-tool-group,
 .annotator-color-group,
+.annotator-weight-group,
 .annotator-history-group,
+.annotator-crop-actions,
 .annotator-commit-group {
   display: flex;
   align-items: center;
@@ -400,13 +538,22 @@
   transition: transform var(--duration-fast) ease;
 }
 .annotator-color-dot.is-swatch-red {
-  background: var(--status-danger);
+  background: var(--ann-swatch-red);
 }
 .annotator-color-dot.is-swatch-amber {
-  background: var(--status-warning);
+  background: var(--ann-swatch-amber);
 }
 .annotator-color-dot.is-swatch-cobalt {
-  background: var(--status-info);
+  background: var(--ann-swatch-cobalt);
+}
+.annotator-color-dot.is-swatch-emerald {
+  background: var(--ann-swatch-emerald);
+}
+.annotator-color-dot.is-swatch-violet {
+  background: var(--ann-swatch-violet);
+}
+.annotator-color-dot.is-swatch-ink {
+  background: var(--ann-swatch-ink);
 }
 .annotator-color-dot.is-active {
   transform: scale(1.18);

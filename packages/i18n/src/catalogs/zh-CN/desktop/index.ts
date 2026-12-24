@@ -74,6 +74,7 @@ export const zhCNDesktopCore: ExactTranslation<typeof enDesktopCore> = {
   'desktop.nav.shortcut.toggleTerminal': '展开/收起工作区终端',
   'desktop.nav.shortcut.summonQuickDock': '唤起悬浮 Mini Dock',
   'desktop.nav.shortcut.toggleStatusIsland': '显示/隐藏顶部状态岛',
+  'desktop.nav.shortcut.screenAsk': '截屏提问（框选屏幕送入 Mini Dock）',
   'desktop.nav.resizeInspector': '拖动调整右侧栏宽度（双击恢复默认）',
   'desktop.nav.dragToResizeInspector': '拖动调整右侧栏宽度（双击恢复默认）',
   'desktop.nav.runtime': '运行参数',
@@ -147,6 +148,8 @@ export const zhCNDesktopCore: ExactTranslation<typeof enDesktopCore> = {
   'desktop.overlay.collapse': '收起',
   'desktop.overlay.highRiskBadge': '高风险',
   'desktop.overlay.noActiveTasks': '当前无活跃任务',
+  'desktop.overlay.screenAskUnsupported': '交互式区域截屏目前仅在 macOS 内置支持，可直接粘贴截图到此输入框。',
+  'desktop.overlay.screenAskFailed': '无法截取屏幕区域，请检查系统设置中的屏幕录制权限。',
 };
 
 export const zhCNDesktop = {

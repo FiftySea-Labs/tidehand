@@ -37,6 +37,7 @@ import { useToastBottomAnchor } from '../../ui/toast';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { ExecutorSkillsPayload } from '../settings/capability-types';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
+import { clearDraftCropRegion } from '../../shared/execution/annotation-crop-store';
 import { ContextGauge } from './ContextGauge';
 import { BackgroundCommandsCollar } from './composer/BackgroundCommandsCollar';
 import {
@@ -1133,8 +1134,12 @@ export function BotComposer(props: BotComposerProps) {
             onInsertAttachmentRef={insertAttachmentReference}
             onAnnotateAttachment={props.onAnnotateAttachment}
             onRemoveAttachment={(attId) => {
-              if (props.onRemoveAttachment) props.onRemoveAttachment(attId);
-              else props.setStagedAttachments((list) => list.filter((item) => item.id !== attId));
+              if (props.onRemoveAttachment) {
+                props.onRemoveAttachment(attId);
+              } else {
+                clearDraftCropRegion(attId);
+                props.setStagedAttachments((list) => list.filter((item) => item.id !== attId));
+              }
             }}
             onEditPaste={setEditingPaste}
             onRemovePaste={(pasteId) => setPastes((list) => list.filter((item) => item.id !== pasteId))}
