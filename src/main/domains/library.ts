@@ -57,6 +57,8 @@ const WORKSPACE_SCAN_MAX_FILES_PER_BOT = 200;
 const WORKSPACE_SCAN_MAX_FILE_BYTES = MAX_ATTACHMENT_BYTES;
 const WORKSPACE_EAGER_HASH_MAX_BYTES = 10 * 1024 * 1024;
 const WORKSPACE_CACHE_TTL_MS = 30_000;
+const MAX_WORKSPACE_DOC_CACHE_BOTS = 64;
+const MAX_FILE_HASH_CACHE_ENTRIES = 4_000;
 const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
 
@@ -237,13 +239,21 @@ export function createLibrary(options: LibraryDomainOptions) {
     else workspaceDocCache.clear();
   }
 
+  function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+    map.delete(key);
+    while (map.size >= maxEntries) map.delete(map.keys().next().value as K);
+    map.set(key, value);
+  }
+
   function computeFileSha256(realPath: string, mtimeMs: number, size: number): string {
     const cacheKey = `${realPath}:${mtimeMs}:${size}`;
     const cached = fileHashCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      setBoundedLru(fileHashCache, cacheKey, cached, MAX_FILE_HASH_CACHE_ENTRIES);
+      return cached;
+    }
     const hash = sha256Buffer(readFileSync(realPath));
-    if (fileHashCache.size > 4000) fileHashCache.clear();
-    fileHashCache.set(cacheKey, hash);
+    setBoundedLru(fileHashCache, cacheKey, hash, MAX_FILE_HASH_CACHE_ENTRIES);
     return hash;
   }
 
@@ -263,6 +273,7 @@ export function createLibrary(options: LibraryDomainOptions) {
     const now = Date.now();
     const cached = workspaceDocCache.get(bot.id);
     if (!forceRefresh && cached && cached.rootReal === rootReal && now - cached.scannedAt < WORKSPACE_CACHE_TTL_MS) {
+      setBoundedLru(workspaceDocCache, bot.id, cached, MAX_WORKSPACE_DOC_CACHE_BOTS);
       return cached.docs;
     }
 
@@ -335,7 +346,7 @@ export function createLibrary(options: LibraryDomainOptions) {
     };
 
     walk(rootReal, 0);
-    workspaceDocCache.set(bot.id, { rootReal, scannedAt: now, docs });
+    setBoundedLru(workspaceDocCache, bot.id, { rootReal, scannedAt: now, docs }, MAX_WORKSPACE_DOC_CACHE_BOTS);
     return docs;
   }
 

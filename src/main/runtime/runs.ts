@@ -198,8 +198,6 @@ export function createRuntime(
         // Keep buffered events intact for the next checkpoint or terminal flush.
         store.emitScopeChange?.(enteredReasoning || enteredResponding ? 'runs:step' : 'runs:delta', false);
       }
-    } else {
-      store.emitScopeChange?.('runs:delta', false);
     }
     notifyListeners(
       eventListeners,

@@ -203,3 +203,30 @@ export function sliceUtf8Tail(text: string, maxBytes: number): string {
   }
   return buf.subarray(offset).toString('utf8');
 }
+
+/**
+ * Selects oldest exited terminal IDs exceeding per-run or global retention caps.
+ */
+export function selectExitedTerminalIdsToEvict(
+  sessions: Iterable<{ id: string; runId: string; running: boolean; startedAt: number }>,
+  options: { runId?: string; maxPerRun: number; maxTotal: number },
+): string[] {
+  const toEvict = new Set<string>();
+  const exited: Array<{ id: string; runId: string; startedAt: number }> = [];
+  for (const s of sessions) {
+    if (!s.running) exited.push(s);
+  }
+  if (options.runId) {
+    const forRun = exited.filter((s) => s.runId === options.runId);
+    if (forRun.length > options.maxPerRun) {
+      forRun.sort((a, b) => a.startedAt - b.startedAt);
+      for (const old of forRun.slice(0, forRun.length - options.maxPerRun)) toEvict.add(old.id);
+    }
+  }
+  const remaining = toEvict.size > 0 ? exited.filter((s) => !toEvict.has(s.id)) : exited;
+  if (remaining.length > options.maxTotal) {
+    remaining.sort((a, b) => a.startedAt - b.startedAt);
+    for (const old of remaining.slice(0, remaining.length - options.maxTotal)) toEvict.add(old.id);
+  }
+  return [...toEvict];
+}

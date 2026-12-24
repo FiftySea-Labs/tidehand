@@ -59,6 +59,7 @@ interface ActiveSocket {
  */
 export class RelayHub {
   private readonly activeByPeer = new Map<string, ActiveSocket>();
+  private readonly activeByHost = new Map<string, Set<ActiveSocket>>();
   private readonly burstBuckets = new Map<string, RelayBurstBucket>();
   private readonly idleTimer: ReturnType<typeof setInterval>;
 
@@ -96,12 +97,12 @@ export class RelayHub {
     const previous = this.activeByPeer.get(peer.peerId);
     if (previous) {
       this.clearDrainWatch(previous);
-      this.activeByPeer.delete(peer.peerId);
+      this.removeActiveSocket(previous);
       previous.ws.close(RELAY_CLOSE_REPLACED, 'replaced by newer connection');
     }
 
     const entry: ActiveSocket = { ws, peer, lastInboundAt: this.now(), queuedSinceWatch: 0 };
-    this.activeByPeer.set(peer.peerId, entry);
+    this.addActiveSocket(entry);
     this.store.touch(peer.peerId, entry.lastInboundAt);
 
     const pendingWebhookCount = peer.role === 'host' ? this.hooks?.getPendingWebhookCount?.(peer.hostId) : undefined;
@@ -185,7 +186,7 @@ export class RelayHub {
     ws.on('close', () => {
       this.clearDrainWatch(entry);
       if (this.activeByPeer.get(peer.peerId) === entry) {
-        this.activeByPeer.delete(peer.peerId);
+        this.removeActiveSocket(entry);
         this.burstBuckets.delete(peer.peerId);
         this.broadcastPresence(
           peer.hostId,
@@ -218,7 +219,7 @@ export class RelayHub {
     const entry = this.activeByPeer.get(peerId);
     if (!entry) return;
     this.clearDrainWatch(entry);
-    this.activeByPeer.delete(peerId);
+    this.removeActiveSocket(entry);
     this.burstBuckets.delete(peerId);
     entry.ws.close(code, reason);
     if (broadcastReason) {
@@ -233,12 +234,34 @@ export class RelayHub {
       entry.ws.close(code, reason);
     }
     this.activeByPeer.clear();
+    this.activeByHost.clear();
+    this.burstBuckets.clear();
+  }
+
+  private addActiveSocket(entry: ActiveSocket): void {
+    this.activeByPeer.set(entry.peer.peerId, entry);
+    let hostPeers = this.activeByHost.get(entry.peer.hostId);
+    if (!hostPeers) {
+      hostPeers = new Set();
+      this.activeByHost.set(entry.peer.hostId, hostPeers);
+    }
+    hostPeers.add(entry);
+  }
+
+  private removeActiveSocket(entry: ActiveSocket): void {
+    this.activeByPeer.delete(entry.peer.peerId);
+    const hostPeers = this.activeByHost.get(entry.peer.hostId);
+    if (!hostPeers) return;
+    hostPeers.delete(entry);
+    if (hostPeers.size === 0) this.activeByHost.delete(entry.peer.hostId);
   }
 
   private broadcastPresence(hostId: string, changedPeerId: string, online: boolean, reason?: string): void {
+    const hostPeers = this.activeByHost.get(hostId);
+    if (!hostPeers || hostPeers.size === 0) return;
     const envelope = buildPresenceEnvelope({ peerId: changedPeerId, online, reason });
-    for (const entry of this.activeByPeer.values()) {
-      if (entry.peer.hostId !== hostId || entry.peer.peerId === changedPeerId) continue;
+    for (const entry of hostPeers) {
+      if (entry.peer.peerId === changedPeerId) continue;
       this.sendEnvelope(entry, envelope);
     }
   }

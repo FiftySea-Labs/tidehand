@@ -648,11 +648,13 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         };
       }
       if ((kind === 'image' || kind === 'pdf') && bytes.length <= maxBinaryPreview) {
+        const dataUrlPrefixIdx = unified.dataUrl?.indexOf(';base64,') ?? -1;
+        const b64 = dataUrlPrefixIdx >= 0 ? unified.dataUrl!.slice(dataUrlPrefixIdx + 8) : bytes.toString('base64');
         return {
           ...unified,
           meta,
-          base64: bytes.toString('base64'),
-          dataUrl: unified.dataUrl ?? `data:${mimeType};base64,${bytes.toString('base64')}`,
+          base64: b64,
+          dataUrl: unified.dataUrl ?? `data:${mimeType};base64,${b64}`,
         };
       }
       return { ...unified, meta };

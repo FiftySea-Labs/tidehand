@@ -212,9 +212,12 @@ export class RelayHostHub extends DurableObject<Env> {
     let disconnected = false;
     for (const socket of this.ctx.getWebSockets(peerTag(peerId))) {
       const att = this.getAttachment(socket);
-      if (att && !att.replaced) {
-        socket.serializeAttachment({ ...att, replaced: true } satisfies RelaySocketAttachment);
-        disconnected = true;
+      if (att) {
+        this.burstBuckets.delete(att.connId);
+        if (!att.replaced) {
+          socket.serializeAttachment({ ...att, replaced: true } satisfies RelaySocketAttachment);
+          disconnected = true;
+        }
       }
       try {
         socket.close(code, reason);
@@ -865,8 +868,11 @@ export class RelayHostHub extends DurableObject<Env> {
     // so `webSocketClose` never broadcasts a spurious offline presence event.
     for (const oldSocket of existingSamePeer) {
       const oldAtt = this.getAttachment(oldSocket);
-      if (oldAtt && !oldAtt.replaced) {
-        oldSocket.serializeAttachment({ ...oldAtt, replaced: true } satisfies RelaySocketAttachment);
+      if (oldAtt) {
+        this.burstBuckets.delete(oldAtt.connId);
+        if (!oldAtt.replaced) {
+          oldSocket.serializeAttachment({ ...oldAtt, replaced: true } satisfies RelaySocketAttachment);
+        }
       }
       try {
         oldSocket.close(RELAY_CLOSE_REPLACED, 'replaced by newer connection');
@@ -980,6 +986,11 @@ export class RelayHostHub extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const now = Date.now();
+    for (const [connId, bucket] of this.burstBuckets) {
+      if (now - bucket.windowStart >= BURST_WINDOW_MS) {
+        this.burstBuckets.delete(connId);
+      }
+    }
     for (const expiredId of this.storage.pruneExpired(now)) {
       this.wakePollers(expiredId);
     }

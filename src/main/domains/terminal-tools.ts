@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import type { BackgroundTerminalSummary, BackgroundTerminalTail } from '../../shared/terminals';
 import { assertTerminalPayloadShellGuards } from '../capabilities/macos-headless-chrome-guard';
@@ -27,11 +26,26 @@ import {
   extractLocalServiceUrls,
   extractTailLines,
   isTerminalStalled,
+  selectExitedTerminalIdsToEvict,
   sliceUtf8Tail,
   splitUtf8Chunks,
   TERMINAL_STALL_MS,
 } from './terminal-service-urls';
-import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { parseToolArguments } from './tool-registry';
+import {
+  MAX_WAIT_MS,
+  MAX_WRITE_CHARS,
+  TERMINAL_READ_SPEC,
+  TERMINAL_START_SPEC,
+  TERMINAL_STOP_SPEC,
+  TERMINAL_TOOL_NAMES,
+  TERMINAL_TOOL_SPECS,
+  TERMINAL_WRITE_SPEC,
+  terminalReadSchema,
+  terminalStartSchema,
+  terminalStopSchema,
+  terminalWriteSchema,
+} from './terminal-tool-specs';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 import type { Vault } from './vault';
 import type { RedactableVaultSecret } from './vault-redactor';
@@ -44,122 +58,29 @@ export const MAX_TERMINAL_TTL_MS = 30 * 60_000;
 export const MAX_RING_BYTES = 256 * 1024;
 export const MAX_RING_CHUNKS = 256;
 export const MAX_READ_BYTES = 64 * 1024;
-export const MAX_WRITE_CHARS = 65_536;
 export const DEFAULT_START_WAIT_MS = 500;
-export const MAX_WAIT_MS = 10_000;
 export const STOP_SIGKILL_GRACE_MS = 1_500;
+export {
+  MAX_WAIT_MS,
+  MAX_WRITE_CHARS,
+  TERMINAL_READ_SPEC,
+  TERMINAL_START_SPEC,
+  TERMINAL_STOP_SPEC,
+  TERMINAL_TOOL_NAMES,
+  TERMINAL_TOOL_SPECS,
+  TERMINAL_WRITE_SPEC,
+  terminalReadSchema,
+  terminalStartSchema,
+  terminalStopSchema,
+  terminalWriteSchema,
+};
 
 const MAX_RETAINED_EXITED_PER_RUN = 32;
+const MAX_RETAINED_EXITED_TOTAL = 128;
 const MAX_STOP_TAIL_BYTES = 8 * 1024;
 const OUTPUT_SETTLE_MS = 15;
 const MAX_STDIN_LINE_BUFFER_CHARS = 4_096;
 const HTTP_SCHEME_HINT_RE = /https?:\/\//i;
-
-export const terminalStartSchema = z.strictObject({
-  command: z.string().trim().min(1).max(4000).describe('Shell command.'),
-  cwd: z.string().trim().min(1).max(4096).optional().describe('Workspace subdir.'),
-  allowNetwork: z.boolean().optional().describe('Allow network.'),
-  vaultEnv: z
-    .union([z.array(z.string()), z.record(z.string(), z.string())])
-    .optional()
-    .describe('Vault env keys or { ENV_VAR: vaultKey } map.'),
-  waitMs: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe('Initial wait ms (0-10000, default 500).'),
-  keepAliveAfterRun: z
-    .boolean()
-    .optional()
-    .describe('Keep background service alive after this turn ends until explicitly stopped or session closes.'),
-  backgroundService: z.boolean().optional().describe('Alias for keepAliveAfterRun for long-lived local dev servers.'),
-});
-
-export const terminalReadSchema = z.strictObject({
-  terminalId: z.string().trim().min(1).max(128).optional().describe('Terminal ID (omit to list).'),
-  cursor: z.number().int().min(0).optional().describe('Last seen cursor (default 0).'),
-  waitMs: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe('Max wait ms for output (0-10000, default 0).'),
-});
-
-export const terminalWriteSchema = z.strictObject({
-  terminalId: z.string().trim().min(1).max(128).describe('Terminal ID.'),
-  data: z.string().max(MAX_WRITE_CHARS).describe('UTF-8 stdin data (max 65536 chars).'),
-  eof: z.boolean().optional().describe('Close stdin after writing.'),
-});
-
-export const terminalStopSchema = z.strictObject({
-  terminalId: z.string().trim().min(1).max(128).describe('Terminal ID.'),
-});
-
-export const TERMINAL_START_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'terminal_start',
-  domain: 'workspace',
-  description: 'Start a managed background terminal process in the workspace.',
-  guidance:
-    'Use for dev servers, watch tests, long builds, or interactive CLIs; read via terminal_read and stop via terminal_stop.',
-  schema: terminalStartSchema,
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: false,
-    openWorldHint: true,
-  },
-  approvalTier: 'L2_confirm',
-  exposure: 'deferred',
-});
-
-export const TERMINAL_READ_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'terminal_read',
-  domain: 'workspace',
-  description: 'List run background terminals or read incremental output by cursor.',
-  guidance: 'Omit terminalId to list terminals; pass cursor from previous read for incremental output.',
-  schema: terminalReadSchema,
-  annotations: {
-    readOnlyHint: true,
-    destructiveHint: false,
-    idempotentHint: true,
-    openWorldHint: false,
-  },
-  approvalTier: 'L0_auto',
-  exposure: 'deferred',
-});
-
-export const TERMINAL_WRITE_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'terminal_write',
-  domain: 'workspace',
-  description: 'Write UTF-8 data to a running background terminal stdin.',
-  guidance: 'Set eof: true to close stdin after writing.',
-  schema: terminalWriteSchema,
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: false,
-    openWorldHint: false,
-  },
-  approvalTier: 'L2_confirm',
-  exposure: 'deferred',
-  maxInputChars: MAX_WRITE_CHARS + 4096,
-});
-
-export const TERMINAL_STOP_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'terminal_stop',
-  domain: 'workspace',
-  description: 'Stop a running background terminal process group and return tail output.',
-  schema: terminalStopSchema,
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: true,
-    openWorldHint: false,
-  },
-  approvalTier: 'L0_auto',
-  exposure: 'deferred',
-});
-
-export const TERMINAL_TOOL_SPECS: readonly BuiltinToolSpec[] = [
-  TERMINAL_START_SPEC,
-  TERMINAL_READ_SPEC,
-  TERMINAL_WRITE_SPEC,
-  TERMINAL_STOP_SPEC,
-];
-
-export const TERMINAL_TOOL_NAMES: ReadonlySet<string> = new Set(TERMINAL_TOOL_SPECS.map((spec) => spec.name));
 
 export interface TerminalBaseContext {
   store: Store;
@@ -197,6 +118,8 @@ export interface TerminalChangeEvent {
 export interface TerminalManagerOptions {
   maxActivePerRun?: number;
   maxActiveServicesPerSession?: number;
+  maxRetainedExitedPerRun?: number;
+  maxRetainedExitedTotal?: number;
   maxTtlMs?: number;
   maxRingBytes?: number;
   maxRingChunks?: number;
@@ -285,6 +208,8 @@ interface TerminalSession {
 export function createTerminalManager(options: TerminalManagerOptions = {}): TerminalManager {
   const maxActivePerRun = options.maxActivePerRun ?? MAX_ACTIVE_TERMINALS_PER_RUN;
   const maxActiveServicesPerSession = options.maxActiveServicesPerSession ?? MAX_ACTIVE_SERVICES_PER_SESSION;
+  const maxRetainedExitedPerRun = Math.max(0, options.maxRetainedExitedPerRun ?? MAX_RETAINED_EXITED_PER_RUN);
+  const maxRetainedExitedTotal = Math.max(0, options.maxRetainedExitedTotal ?? MAX_RETAINED_EXITED_TOTAL);
   const maxTtlMs = options.maxTtlMs ?? MAX_TERMINAL_TTL_MS;
   const maxRingBytes = options.maxRingBytes ?? MAX_RING_BYTES;
   const maxRingChunks = options.maxRingChunks ?? MAX_RING_CHUNKS;
@@ -454,11 +379,13 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     pruneExitedForRun(session.runId);
   }
 
-  function pruneExitedForRun(runId: string): void {
-    const exited = [...sessions.values()].filter((s) => s.runId === runId && !s.running);
-    if (exited.length <= MAX_RETAINED_EXITED_PER_RUN) return;
-    exited.sort((a, b) => a.startedAt - b.startedAt);
-    for (const oldest of exited.slice(0, exited.length - MAX_RETAINED_EXITED_PER_RUN)) sessions.delete(oldest.id);
+  function pruneExitedForRun(runId?: string): void {
+    const evictIds = selectExitedTerminalIdsToEvict(sessions.values(), {
+      runId,
+      maxPerRun: maxRetainedExitedPerRun,
+      maxTotal: maxRetainedExitedTotal,
+    });
+    for (const id of evictIds) sessions.delete(id);
   }
 
   function attachRunAbortHook(runId: string, signal: AbortSignal): void {
@@ -1059,6 +986,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     const tail = collectTail(session);
     session.secrets.length = 0;
     session.secretNeedles = [];
+    pruneExitedForRun(session.runId);
     return { terminalId: session.id, stopped: true, exitCode: session.exitCode, signal: session.signal, tail };
   }
 
@@ -1143,6 +1071,8 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     scrubBufferedChunks(session);
     session.secrets.length = 0;
     session.secretNeedles = [];
+    if (!session.keepAliveAfterRun) sessions.delete(terminalId);
+    else pruneExitedForRun(session.runId);
     emitChange(session, 'stopped');
     return {
       terminalId: session.id,

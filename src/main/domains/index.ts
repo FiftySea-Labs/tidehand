@@ -150,6 +150,7 @@ export function createDomains(
   optionsOrRoot?: CreateDomainsOptions | string,
 ): Domains & {
   close(): Promise<void>;
+  releaseWatcherOwner?(ownerKey: string): number;
   validatePrepared(run: Run, prepared: PreparedRun, context?: { toolName?: string; input?: Data }): void;
   bindRuntimePorts(ports: DomainRuntimePorts): void;
   startWatchers?(): void;
@@ -257,6 +258,7 @@ export function createDomains(
   let flowRetrospectiveRef: FlowRetrospective | undefined;
   let skillLearningSuggestionsRef: ReturnType<typeof createSkillLearningSuggestions> | undefined;
   let toolsRef: ReturnType<typeof createTools> | undefined;
+  let libraryRef: ReturnType<typeof createLibrary> | undefined;
   const getCapabilityProbes = () => ({
     browser,
     computer,
@@ -337,6 +339,7 @@ export function createDomains(
         groupChatsRef?.onBotDeleted(botId);
         projectsRef?.cleanupDeletedEntity('bot', botId);
         toolsRef?.disposeTerminalsForBot(botId);
+        libraryRef?.invalidateWorkspaceCache(botId);
         options.onBotDeleted?.(botId);
       },
       onSessionDeleted: (sessionId) => {
@@ -692,6 +695,7 @@ export function createDomains(
     dataRoot: root,
     aclStore,
   });
+  libraryRef = library;
   const botTasks = createBotTasksDomain(store, runs, bots, attachments);
   const globalSearch = createGlobalSearch(store, aclStore);
   const portability = createPortability(store, bots, flows);
@@ -931,6 +935,9 @@ export function createDomains(
     },
     resolveWorkspacePath: workspaceFiles.resolveApprovedPath,
     resolveProjectFilePath: projects.resolveFilePath,
+    releaseWatcherOwner(ownerKey: string) {
+      return workspaceFiles.releaseOwner(ownerKey) + projects.releaseWatcherOwner(ownerKey);
+    },
     attachmentPath(ownerOrBotId, attachmentId) {
       const { meta, path } = attachments.readAttachmentFilePath(ownerOrBotId, attachmentId);
       return { path, dangerous: meta.dangerous };

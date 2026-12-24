@@ -97,6 +97,7 @@ export interface RemoteGatewayDeps {
   pushService?: RemotePushService;
   audit?: RemoteAuditStore;
   onPrivilegeElevated?: (event: RemotePrivilegeElevationEvent) => void;
+  onDeviceDisconnected?: (deviceId: string) => void;
   aclStore?: RemoteAclStore;
   accessRevisions?: AccessRevisionTracker;
   readPrincipalUsage?: PrincipalUsageReader;
@@ -209,12 +210,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     };
   }
 
-  function computePayloadEtag(value: unknown): string {
-    return createHash('sha256')
-      .update(JSON.stringify(value ?? null), 'utf8')
-      .digest('hex')
-      .slice(0, 16);
-  }
+  const computePayloadEtagFromJson = (serialized: string) =>
+    createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 16);
+  const computePayloadEtag = (value: unknown) => computePayloadEtagFromJson(JSON.stringify(value ?? null));
 
   function extractRunTopicsFromResult(action: string, value: unknown): RemoteTopic[] {
     if (!value || typeof value !== 'object') return [];
@@ -366,6 +364,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       origin: _untrustedOrigin,
       _deviceName: _untrustedDeviceName,
       _returnRawBytes: _untrustedRawBytes,
+      _watchOwnerKey: _untrustedWatchOwnerKey,
       ...sanitizedInput
     } = rawInput;
     const policy = resolvePolicyForDevice(device);
@@ -842,6 +841,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         }
       }
       let projected = projectRemoteResult(action, scoped, projectionOptions);
+      let encodedBytes: number | undefined;
       if (
         action === 'conversations.page' &&
         sanitizedInput.beforeSeq === undefined &&
@@ -849,22 +849,25 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         typeof projected === 'object' &&
         !Array.isArray(projected)
       ) {
-        const etag = computePayloadEtag(projected);
+        const serializedBase = JSON.stringify(projected);
+        const etag = computePayloadEtagFromJson(serializedBase);
         if (typeof sanitizedInput.ifNoneMatch === 'string' && sanitizedInput.ifNoneMatch === etag) {
           return { ok: true, value: { unchanged: true, etag } };
         }
+        const hadEtag = Object.hasOwn(projected, 'etag');
         projected = { ...(projected as Record<string, unknown>), etag };
+        if (!hadEtag) encodedBytes = Buffer.byteLength(serializedBase, 'utf8') + (serializedBase === '{}' ? 25 : 26);
       }
       // Leave headroom for AES-256-GCM tag, base64url expansion (~4/3x), WirePacket, and RelayEnvelope JSON escaping
       // so responses never exceed the relay's 1 MiB MAX_FRAME_BYTES ceiling and get silently dropped.
       const maxPlaintextResultBytes = Math.min(MAX_FRAME_BYTES, 700 * 1024);
-      const encodedBytes = Buffer.byteLength(JSON.stringify(projected ?? null), 'utf8');
-      if (encodedBytes > maxPlaintextResultBytes) {
+      const finalBytes = encodedBytes ?? Buffer.byteLength(JSON.stringify(projected ?? null), 'utf8');
+      if (finalBytes > maxPlaintextResultBytes) {
         return {
           ok: false,
           error: {
             code: 'PAYLOAD_TOO_LARGE',
-            details: { maxBytes: maxPlaintextResultBytes, actualBytes: encodedBytes },
+            details: { maxBytes: maxPlaintextResultBytes, actualBytes: finalBytes },
           },
         };
       }
@@ -1155,6 +1158,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     deviceCapabilities.delete(deviceId);
     eventBus.disconnectDevice(deviceId);
     transferManager.cancelDeviceTransfers(deviceId);
+    deps.onDeviceDisconnected?.(deviceId);
   }
 
   function disconnectAllDevices(): void {

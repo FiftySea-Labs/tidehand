@@ -34,6 +34,7 @@ const DEFAULT_DEBOUNCE_MS = 300;
 const DEFAULT_MAX_ACTIVE_ROOTS = 12;
 const MAX_DELTA_REL_PATHS = 100;
 const MAX_RECENT_EDITS_PER_PROJECT = 128;
+const MAX_INTERNAL_WRITE_MARKS_PER_PROJECT = 512;
 const INTERNAL_WRITE_GRACE_MS = 1_500;
 
 export function isIgnoredProjectWatchPath(rawFilename: string | Buffer | null | undefined): boolean {
@@ -122,19 +123,63 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
 
   const byProjectId = new Map<string, ActiveProjectRootWatcher>();
   const tokenToProjectId = new Map<string, string>();
+  const tokenToOwnerKey = new Map<string, string>();
+  const ownerKeyToTokens = new Map<string, Set<string>>();
   const recentExternalEdits = new Map<string, Map<string, number>>();
   const internalWriteMarks = new Map<string, Map<string, number>>();
   let closed = false;
 
+  function registerOwnerToken(watchId: string, ownerKey?: string): void {
+    const cleanOwner = typeof ownerKey === 'string' ? ownerKey.trim() : '';
+    if (!cleanOwner) return;
+    tokenToOwnerKey.set(watchId, cleanOwner);
+    let set = ownerKeyToTokens.get(cleanOwner);
+    if (!set) {
+      set = new Set();
+      ownerKeyToTokens.set(cleanOwner, set);
+    }
+    set.add(watchId);
+  }
+
+  function unregisterOwnerToken(watchId: string): void {
+    const ownerKey = tokenToOwnerKey.get(watchId);
+    if (!ownerKey) return;
+    tokenToOwnerKey.delete(watchId);
+    const set = ownerKeyToTokens.get(ownerKey);
+    if (!set) return;
+    set.delete(watchId);
+    if (set.size === 0) ownerKeyToTokens.delete(ownerKey);
+  }
+
   function markInternalWrite(projectId: string, relPath: string): void {
     const clean = normalizeProjectRelPath(relPath);
     if (!clean) return;
+    const nowMs = nowFn();
     let map = internalWriteMarks.get(projectId);
     if (!map) {
       map = new Map();
       internalWriteMarks.set(projectId, map);
     }
-    map.set(clean, nowFn());
+    // Re-insert so Map iteration order tracks recency; prune expired entries from oldest first.
+    map.delete(clean);
+    for (const [key, markedAt] of map.entries()) {
+      if (nowMs - markedAt > INTERNAL_WRITE_GRACE_MS) {
+        map.delete(key);
+      } else {
+        break;
+      }
+    }
+    if (map.size >= MAX_INTERNAL_WRITE_MARKS_PER_PROJECT) {
+      for (const [key, markedAt] of map.entries()) {
+        if (nowMs - markedAt > INTERNAL_WRITE_GRACE_MS) map.delete(key);
+      }
+      while (map.size >= MAX_INTERNAL_WRITE_MARKS_PER_PROJECT) {
+        const oldest = map.keys().next().value;
+        if (oldest === undefined) break;
+        map.delete(oldest);
+      }
+    }
+    map.set(clean, nowMs);
   }
 
   function isRecentlyMarkedInternal(projectId: string, relPath: string, nowMs: number): boolean {
@@ -146,6 +191,7 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
       return true;
     }
     map.delete(relPath);
+    if (map.size === 0) internalWriteMarks.delete(projectId);
     return false;
   }
 
@@ -228,6 +274,7 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
     }
     for (const token of entry.refIds) {
       tokenToProjectId.delete(token);
+      unregisterOwnerToken(token);
     }
     try {
       entry.watcher.close();
@@ -236,7 +283,7 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
     }
   }
 
-  function start(projectId: string, rootPath: string): { watchId: string; active: boolean } {
+  function start(projectId: string, rootPath: string, ownerKey?: string): { watchId: string; active: boolean } {
     if (closed || !projectId || !rootPath) return { watchId: '', active: false };
     let realRoot: string;
     try {
@@ -253,6 +300,7 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
       const watchId = randomUUID();
       existing.refIds.add(watchId);
       tokenToProjectId.set(watchId, projectId);
+      registerOwnerToken(watchId, ownerKey);
       return { watchId, active: true };
     }
 
@@ -290,6 +338,7 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
       });
       byProjectId.set(projectId, entry);
       tokenToProjectId.set(watchId, projectId);
+      registerOwnerToken(watchId, ownerKey);
       return { watchId, active: true };
     } catch {
       return { watchId: '', active: false };
@@ -300,6 +349,7 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
     const projectId = tokenToProjectId.get(watchId);
     if (!projectId) return { stopped: false };
     tokenToProjectId.delete(watchId);
+    unregisterOwnerToken(watchId);
     const entry = byProjectId.get(projectId);
     if (!entry) return { stopped: true };
     entry.refIds.delete(watchId);
@@ -307,6 +357,19 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
       tearDownProject(projectId);
     }
     return { stopped: true };
+  }
+
+  function releaseOwner(ownerKey: string): number {
+    const cleanOwner = typeof ownerKey === 'string' ? ownerKey.trim() : '';
+    if (!cleanOwner) return 0;
+    const tokens = ownerKeyToTokens.get(cleanOwner);
+    if (!tokens || tokens.size === 0) return 0;
+    let released = 0;
+    for (const watchId of [...tokens]) {
+      if (stop(watchId).stopped) released += 1;
+    }
+    ownerKeyToTokens.delete(cleanOwner);
+    return released;
   }
 
   function stopForProject(projectId: string): void {
@@ -331,16 +394,26 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
       tearDownProject(projectId);
     }
     tokenToProjectId.clear();
+    tokenToOwnerKey.clear();
+    ownerKeyToTokens.clear();
   }
 
   return {
     start,
     stop,
+    releaseOwner,
     stopForProject,
     closeAll,
     markInternalWrite,
     recordExternalEdit,
     getRecentExternalEditsSince,
+    hasWatchId: (watchId: string) => tokenToProjectId.has(watchId),
+    internalWriteMarksSize: (projectId?: string) => {
+      if (projectId !== undefined) return internalWriteMarks.get(projectId)?.size ?? 0;
+      let total = 0;
+      for (const map of internalWriteMarks.values()) total += map.size;
+      return total;
+    },
     activeRootCount: () => byProjectId.size,
   };
 }

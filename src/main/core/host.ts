@@ -600,6 +600,7 @@ export function createCoreHost(
     pushService: remotePush,
     audit: remoteAudit,
     onPrivilegeElevated: (event) => dispatchPrivilegeElevationNotification(event, settings, onChange, store),
+    onDeviceDisconnected: (deviceId) => domains.releaseWatcherOwner?.(`remote:${deviceId}`),
     readArtifactBytes: (runId, artifactId) => {
       const { artifact, bytes } = artifacts.read(artifactId, runId);
       const { mimeType } = classifyAttachment(artifact.name);
@@ -1170,6 +1171,7 @@ export function createCoreHost(
       }),
     isAwake: () => awake,
     startWatchers: () => domains.startWatchers?.(),
+    releaseWatcherOwner: (ownerKey: string) => domains.releaseWatcherOwner?.(ownerKey) ?? 0,
     getRelayProxyMode: () => remoteService.devices.getSettings().relayProxyMode ?? 'auto',
     prepareModels: () => models.prepareConfiguredRuntimes?.(),
     setBrowserDockHostWindow: (win: Electron.BrowserWindow | null) => domains.setBrowserDockHostWindow?.(win),

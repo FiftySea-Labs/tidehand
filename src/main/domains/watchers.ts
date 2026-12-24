@@ -60,6 +60,16 @@ function isIgnoredPath(relPath: string, kind: WorkspaceWatcherKind): boolean {
   return parts.some((part) => IGNORED_SEGMENTS.has(part));
 }
 
+function isAlwaysIgnoredWatchPath(normalized: string): boolean {
+  if (!normalized) return true;
+  if (normalized.endsWith('.tmp') || normalized.endsWith('.swp') || normalized.endsWith('~')) return true;
+  if (normalized.includes('.git/index.lock')) return true;
+  if (normalized !== '.git' && !normalized.startsWith('.git/')) {
+    return normalized.split('/').some((part) => IGNORED_SEGMENTS.has(part));
+  }
+  return false;
+}
+
 type GlobToken =
   | { kind: 'globstar_slash' }
   | { kind: 'globstar' }
@@ -245,6 +255,7 @@ export function createWatchersDomain(
   const debounceMs = options.debounceMs ?? DEBOUNCE_MS;
   const enableFsWatch = options.enableFsWatch !== false;
   const liveWatchers = new Map<string, FSWatcher>();
+  const liveWatcherKinds = new Map<string, WorkspaceWatcherKind>();
   const pendingBatches = new Map<string, { files: Set<string>; timer?: ReturnType<typeof setTimeout> }>();
 
   function get(watcherId: string): WorkspaceWatcherRecord {
@@ -317,6 +328,7 @@ export function createWatchersDomain(
       }
       liveWatchers.delete(watcherId);
     }
+    liveWatcherKinds.delete(watcherId);
     const batch = pendingBatches.get(watcherId);
     if (batch?.timer) clearTimeout(batch.timer);
     pendingBatches.delete(watcherId);
@@ -347,6 +359,7 @@ export function createWatchersDomain(
           // Guard background timer from throwing.
         }
       }, remainingMs);
+      deferred.timer.unref?.();
       pendingBatches.set(watcherId, deferred);
       return { dispatched: false, reason: 'COOLDOWN_DEFERRED' };
     }
@@ -552,10 +565,17 @@ export function createWatchersDomain(
     return { dispatched: true, runId };
   }
 
-  function recordFileEvent(watcherId: string, rawFilename: string | undefined): boolean {
+  function recordFileEvent(
+    watcherId: string,
+    rawFilename: string | undefined,
+    kindHint?: WorkspaceWatcherKind,
+  ): boolean {
+    const rel = (rawFilename ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const effectiveKind = kindHint ?? liveWatcherKinds.get(watcherId);
+    if (effectiveKind ? isIgnoredPath(rel, effectiveKind) : isAlwaysIgnoredWatchPath(rel)) return false;
+
     const watcher = store.get<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE, watcherId);
     if (!watcher || !watcher.enabled) return false;
-    const rel = (rawFilename ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
     if (isIgnoredPath(rel, watcher.kind)) return false;
     if (watcher.kind !== 'git_change' && !matchesSimpleGlob(rel, watcher.glob)) return false;
 
@@ -576,6 +596,7 @@ export function createWatchersDomain(
         // Guard background timer from throwing.
       }
     }, debounceMs);
+    entry.timer.unref?.();
     return true;
   }
 
@@ -584,13 +605,14 @@ export function createWatchersDomain(
     if (!enableFsWatch || !watcher.enabled) return;
     try {
       const { absDir } = resolveAuthorizedWatchDir(watcher.botId, watcher.relativePath, watcher.projectId);
+      liveWatcherKinds.set(watcher.id, watcher.kind);
       const fsWatcher = watch(absDir, { recursive: true }, (eventType, filename) => {
         const name = typeof filename === 'string' ? filename : filename ? String(filename) : undefined;
         if (watcher.kind === 'file_added') {
           if (eventType !== 'rename' || !name) return;
           if (!existsSync(join(absDir, name))) return;
         }
-        recordFileEvent(watcher.id, name);
+        recordFileEvent(watcher.id, name, watcher.kind);
       });
       fsWatcher.on('error', () => {
         stopLiveWatcher(watcher.id);
