@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnimatedCopyIcon } from '../../src/renderer/ui/motion/AnimatedCopyIcon';
 import { installAmbientMotionGate } from '../../src/renderer/ui/motion/ambient-gate';
 import { createPresence } from '../../src/renderer/ui/motion/createPresence';
+import { GlidingHighlight } from '../../src/renderer/ui/motion/GlidingHighlight';
 import { isReducedMotion } from '../../src/renderer/ui/motion/reduced-motion';
 import { SkeletonRows } from '../../src/renderer/ui/motion/Skeleton';
+import { SwapNumber } from '../../src/renderer/ui/motion/SwapNumber';
 
 describe('Kinetic Stone renderer motion primitives', () => {
   afterEach(() => {
@@ -139,6 +141,54 @@ describe('Kinetic Stone renderer motion primitives', () => {
       expect(document.documentElement.dataset.ambientPaused).toBeUndefined();
     } finally {
       dispose();
+    }
+  });
+
+  it('renders SwapNumber updates and GlidingHighlight instant pointer flag', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const [count, setCount] = createSignal(1);
+    const [activeIdx, setActiveIdx] = createSignal(0);
+    const [instant, setInstant] = createSignal(false);
+    let listEl: HTMLDivElement | undefined;
+
+    const dispose = render(
+      () => (
+        <div>
+          <SwapNumber value={count()} />
+          <div ref={listEl}>
+            <GlidingHighlight container={() => listEl} activeSelector={() => `#opt-${activeIdx()}`} instant={instant} />
+            <button id="opt-0" type="button">
+              One
+            </button>
+            <button id="opt-1" type="button">
+              Two
+            </button>
+          </div>
+        </div>
+      ),
+      container,
+    );
+
+    try {
+      expect(container.querySelector('.ui-swap-num-inner')?.textContent).toBe('1');
+      setCount(2);
+      flush();
+      expect(container.querySelector('.ui-swap-num-inner')?.textContent).toBe('2');
+
+      const opt1 = container.querySelector<HTMLElement>('#opt-1')!;
+      Object.defineProperty(opt1, 'offsetTop', { value: 36, configurable: true });
+      Object.defineProperty(opt1, 'offsetHeight', { value: 32, configurable: true });
+      setInstant(true);
+      setActiveIdx(1);
+      flush();
+      const glider = container.querySelector<HTMLElement>('.ui-gliding-highlight');
+      expect(glider).not.toBeNull();
+      expect(glider?.getAttribute('data-instant')).toBe('true');
+      expect(glider?.style.transform).toMatch(/translate3d\(0(?:px)?,\s*36px,\s*0(?:px)?\)/);
+    } finally {
+      dispose();
+      container.remove();
     }
   });
 });

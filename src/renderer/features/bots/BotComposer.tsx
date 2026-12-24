@@ -9,7 +9,7 @@ import {
   type StructuredContextRef,
   type TrayContextRef,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -305,9 +305,27 @@ export function BotComposer(props: BotComposerProps) {
     }
   }
 
+  const [sendLaunched, setSendLaunched] = createSignal(false);
+  let sendLaunchTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function pulseSendLaunch() {
+    if (sendLaunchTimer !== undefined) clearTimeout(sendLaunchTimer);
+    setSendLaunched(false);
+    queueMicrotask(() => setSendLaunched(true));
+    sendLaunchTimer = setTimeout(() => {
+      sendLaunchTimer = undefined;
+      setSendLaunched(false);
+    }, 320);
+  }
+
+  onCleanup(() => {
+    if (sendLaunchTimer !== undefined) clearTimeout(sendLaunchTimer);
+  });
+
   function submit(event?: Event) {
     event?.preventDefault();
     if (disabled() || props.pending || uploading() || !hasPayload()) return;
+    if (primaryMode() === 'send') pulseSendLaunch();
     const trimmed = props.draft.trim();
     // Execute explicit slash commands even when typed with arguments (e.g. `/compact keep metrics`).
     if (
@@ -450,58 +468,66 @@ export function BotComposer(props: BotComposerProps) {
         <div class="composer-quick-actions-slot">{props.quickActionsSlot}</div>
       </Show>
       <div ref={composerAnchorRef} class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
-        <div class="composer-collar-stack" style={hasDockedCollar() ? undefined : { display: 'none' }}>
-          <Show when={props.composerCollarSlot}>{props.composerCollarSlot}</Show>
-          <Show when={speechCollarEnabled()}>
-            <SpeechTtsBar variant="collar" />
-          </Show>
-          <BackgroundCommandsCollar
-            botId={props.bot.id}
-            sessionId={props.session?.id}
-            onActiveCountChange={setBgCmdCount}
-          />
-          <ComposerQueueCollar
-            botId={props.bot.id}
-            sessionId={props.session?.id}
-            queuedRuns={props.queuedRuns}
-            inProgress={inProgress()}
-            nativeSteer={nativeSteer()}
-            editingRunId={queueEdit.editingQueued()?.runId}
-            onStartEdit={queueEdit.startEditQueued}
-            onSplitToNewSession={props.onSplitQueuedToNewSession}
-            onNotice={props.onNotice}
-            onError={queueEdit.setQueueError}
-          />
+        <div class={['composer-collar-collapse', { 'is-open': hasDockedCollar() }]}>
+          <div
+            class="composer-collar-collapse-inner"
+            inert={!hasDockedCollar()}
+            aria-hidden={hasDockedCollar() ? undefined : 'true'}
+          >
+            <div class="composer-collar-stack">
+              <Show when={props.composerCollarSlot}>{props.composerCollarSlot}</Show>
+              <Show when={speechCollarEnabled()}>
+                <SpeechTtsBar variant="collar" />
+              </Show>
+              <BackgroundCommandsCollar
+                botId={props.bot.id}
+                sessionId={props.session?.id}
+                onActiveCountChange={setBgCmdCount}
+              />
+              <ComposerQueueCollar
+                botId={props.bot.id}
+                sessionId={props.session?.id}
+                queuedRuns={props.queuedRuns}
+                inProgress={inProgress()}
+                nativeSteer={nativeSteer()}
+                editingRunId={queueEdit.editingQueued()?.runId}
+                onStartEdit={queueEdit.startEditQueued}
+                onSplitToNewSession={props.onSplitQueuedToNewSession}
+                onNotice={props.onNotice}
+                onError={queueEdit.setQueueError}
+              />
 
-          <Show when={props.replyTo}>
-            {(reply) => (
-              <div class="reply-quote-bar">
-                <Icon name="reply" size="sm" />
-                <span class="reply-quote-text">
-                  <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong> {(() => {
-                    const cardOpts = {
-                      ...createCardActionDisplayOptions(language()),
-                      surfaceBlocks: props.surfaceBlocks,
-                    };
-                    const cardMeta =
-                      reply().role === 'user' ? resolveUserMessageCardActionView(reply(), cardOpts) : null;
-                    const text = cardMeta
-                      ? formatCardActionSingleLineSummary(cardMeta, { ...cardOpts, includeCardTitle: true })
-                      : renderMentionDisplayText(reply().text).trim() || reply().location?.label || '';
-                    return text.slice(0, 140);
-                  })()}
-                </span>
-                <button
-                  type="button"
-                  class="mini-icon-btn"
-                  aria-label={t('desktop.base.close')}
-                  onClick={props.onClearReply}
-                >
-                  <Icon name="close" />
-                </button>
-              </div>
-            )}
-          </Show>
+              <Show when={props.replyTo}>
+                {(reply) => (
+                  <div class="reply-quote-bar">
+                    <Icon name="reply" size="sm" />
+                    <span class="reply-quote-text">
+                      <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong> {(() => {
+                        const cardOpts = {
+                          ...createCardActionDisplayOptions(language()),
+                          surfaceBlocks: props.surfaceBlocks,
+                        };
+                        const cardMeta =
+                          reply().role === 'user' ? resolveUserMessageCardActionView(reply(), cardOpts) : null;
+                        const text = cardMeta
+                          ? formatCardActionSingleLineSummary(cardMeta, { ...cardOpts, includeCardTitle: true })
+                          : renderMentionDisplayText(reply().text).trim() || reply().location?.label || '';
+                        return text.slice(0, 140);
+                      })()}
+                    </span>
+                    <button
+                      type="button"
+                      class="mini-icon-btn"
+                      aria-label={t('desktop.base.close')}
+                      onClick={props.onClearReply}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                )}
+              </Show>
+            </div>
+          </div>
         </div>
         <Show when={palette.trigger()}>
           {(active) => (
@@ -708,7 +734,10 @@ export function BotComposer(props: BotComposerProps) {
               </Show>
               <button
                 type={primaryMode() === 'stop' ? 'button' : 'submit'}
-                class={['icon-button send-button composer-primary-btn', { 'stop-button': primaryMode() === 'stop' }]}
+                class={[
+                  'icon-button send-button composer-primary-btn',
+                  { 'stop-button': primaryMode() === 'stop', 'is-launched': sendLaunched() },
+                ]}
                 data-mode={primaryMode()}
                 title={
                   primaryMode() === 'stop'

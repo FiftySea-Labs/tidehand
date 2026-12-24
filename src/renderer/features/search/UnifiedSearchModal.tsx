@@ -9,7 +9,9 @@ import { usePreferences } from '../../i18n/preferences';
 import { useAppearance } from '../../theme/context';
 import { Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
+import { GlidingHighlight } from '../../ui/motion/GlidingHighlight';
 import { SectionErrorBoundary } from '../../ui/SectionErrorBoundary';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { BatchModelSwitchModal } from '../settings/BatchModelSwitchModal';
 import '../settings/settings-overview.css';
 import type { ModelDirectory } from '../settings/model-types';
@@ -124,6 +126,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
   const [selectedScope, setSelectedScope] = createSignal<SearchScope>('all');
   const [archiveFilter, setArchiveFilter] = createSignal<'active' | 'archived' | 'all'>('active');
   const [activeIndex, setActiveIndex] = createSignal(0);
+  const [pointerNav, setPointerNav] = createSignal(false);
   const [ftsHits, setFtsHits] = createSignal<FtsSearchHit[]>([]);
   const [searchingFts, setSearchingFts] = createSignal(false);
   const [batchModalTarget, setBatchModalTarget] = createSignal<ModelSelection | null | undefined>(undefined);
@@ -750,9 +753,11 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
     if (items.length === 0) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
+      setPointerNav(false);
       setActiveIndex((cur) => (cur + 1) % items.length);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
+      setPointerNav(false);
       setActiveIndex((cur) => (cur - 1 + items.length) % items.length);
     } else if (event.key === 'Enter') {
       event.preventDefault();
@@ -862,8 +867,14 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
                 id="unified-search-listbox"
                 role="listbox"
                 aria-label={t('desktop.base.search')}
-                class="unified-search-list"
+                class={['unified-search-list', { 'has-glider': allHits().length > 0 }]}
               >
+                <GlidingHighlight
+                  container={() => listEl}
+                  activeSelector={() => (allHits().length > 0 ? `#unified-search-opt-${activeIndex()}` : undefined)}
+                  instant={pointerNav}
+                  layoutKey={() => `${allHits().length}:${parsed().scope}:${archiveFilter()}:${rawQuery()}`}
+                />
                 <For each={allHits()}>
                   {(hit, index) => {
                     const showGroupHeader = () => index() === 0 || allHits()[index() - 1]?.group !== hit.group;
@@ -884,7 +895,10 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
                           class="unified-search-row"
                           data-active={isSelected() ? 'true' : undefined}
                           onMouseMove={() => {
-                            if (activeIndex() !== index()) setActiveIndex(index());
+                            if (activeIndex() !== index()) {
+                              setPointerNav(true);
+                              setActiveIndex(index());
+                            }
                           }}
                           onClick={() => runHit(hit)}
                         >
@@ -918,7 +932,9 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
                 </For>
 
                 <Show when={searchingFts() && parsed().query}>
-                  <div class="unified-search-group-label muted">{t('desktop.nav.searchingFullTextIndex')}</div>
+                  <div class="unified-search-group-label muted">
+                    <StreamingIndicator compact label={t('desktop.nav.searchingFullTextIndex')} />
+                  </div>
                 </Show>
 
                 <Show when={allHits().length === 0 && !searchingFts()}>
