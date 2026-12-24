@@ -26,9 +26,20 @@ describe('ui/motion pure helpers', () => {
     assert.equal(isComposerTypingRecently(350, 1_400), false);
   });
 
-  it('classifies cross-route transitions and runs view transitions safely outside DOM', () => {
+  it('classifies cross-route transitions strictly across top-level sections and skips intra-section switches', () => {
     assert.equal(isCrossRouteTransition('#/bots/bot-1', 'flows/flow-1'), true);
+    assert.equal(isCrossRouteTransition('#/bots/bot-1', 'settings/general'), true);
+    assert.equal(isCrossRouteTransition('#/inbox', 'bots/bot-1'), true);
+    // Intra-section conversation & workspace switches skip View Transitions for instant response.
+    assert.equal(isCrossRouteTransition('#/bots/bot-1', 'bots/bot-2'), false);
+    assert.equal(isCrossRouteTransition('#/bots/bot-1/sess-1', 'bots/bot-1/sess-2'), false);
+    assert.equal(isCrossRouteTransition('#/bots/bot-1', 'bots/bot-1/sess-1'), false);
+    assert.equal(isCrossRouteTransition('#/bots/bot-1/sess-1', 'bots/bot-1/new'), false);
+    assert.equal(isCrossRouteTransition('#/home', 'bots/bot-1'), false);
+    assert.equal(isCrossRouteTransition('#/groups/g-1', 'groups/g-2'), false);
+    assert.equal(isCrossRouteTransition('#/projects/p-1', 'projects/p-2'), false);
     assert.equal(isCrossRouteTransition('#/settings/general?target=foo', 'settings/general?target=bar'), false);
+    assert.equal(isCrossRouteTransition('#/settings/general', 'settings/models'), false);
     assert.equal(isCrossRouteTransition('', 'bots/bot-1'), false);
 
     let ran = false;

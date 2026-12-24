@@ -24,7 +24,7 @@ describe('Desktop long-conversation true virtualization (@tanstack/virtual-core)
     view = undefined;
   });
 
-  it('enforces 100/90 hysteresis threshold to prevent flicker near boundary', () => {
+  it('enforces 36/28 hysteresis threshold to prevent flicker near boundary', () => {
     const [count, setCount] = createSignal(VIRTUALIZATION_ENABLE_THRESHOLD);
     const states: boolean[] = [];
     let v!: ReturnType<typeof createChatVirtualizer>;

@@ -319,9 +319,7 @@
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  transition:
-    flex-grow var(--motion-stage) var(--ease-silk),
-    opacity var(--motion-exit) var(--ease-in);
+  transition: opacity var(--motion-exit) var(--ease-in);
 }
 .entity-main.is-centered-empty-stage > .entity-scroll-stage > .entity-scroll {
   display: flex;
@@ -358,9 +356,7 @@
   opacity: 1;
   pointer-events: auto;
   overflow-y: auto;
-  transition:
-    flex-grow var(--motion-stage) var(--ease-silk),
-    opacity var(--motion-enter) var(--ease-out);
+  transition: opacity var(--motion-enter) var(--ease-out);
 }
 .empty-stage-starters {
   width: min(var(--workspace-measure), 100%);

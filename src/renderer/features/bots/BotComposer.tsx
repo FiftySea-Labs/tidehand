@@ -435,6 +435,37 @@ export function BotComposer(props: BotComposerProps) {
     onSubmitSteer: submitSteer,
   });
 
+  // Reset transient per-BOT composer state cleanly when `BotPage` is reused across BOT switches.
+  let lastComposerBotId: string | undefined;
+  createEffect(
+    () => props.bot.id,
+    (botId) => {
+      if (lastComposerBotId === undefined) {
+        lastComposerBotId = botId;
+        return;
+      }
+      if (lastComposerBotId === botId) return;
+      lastComposerBotId = botId;
+      setPastes([]);
+      setEditingPaste(undefined);
+      setAttachError(undefined);
+      setModelPopoverOpen(false);
+      setDraftModelOverride(undefined);
+      setModelError(undefined);
+      setHelpOpen(false);
+      setPlusMenuOpen(false);
+      setVoiceDictated(false);
+      queueEdit.closeEditQueued();
+      queueEdit.setQueueError(undefined);
+      palette.setTrackedMentions([]);
+      palette.setTrayContextRefs([]);
+      palette.setSyntheticSlashOpen(false);
+      palette.setPaletteDismissedFor(undefined);
+      palette.setDrillDir(undefined);
+      keyboard.resetHistory();
+    },
+  );
+
   const directAskUserReplyReady = () =>
     Boolean(props.pendingAskUser && hasPayload() && !props.replyTo) &&
     props.stagedAttachments.length + palette.trayContextRefs().length === 0;

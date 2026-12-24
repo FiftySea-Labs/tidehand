@@ -108,7 +108,7 @@ export function GroupChatPage(props: {
     'runs.list',
     () =>
       selectedSessionId()
-        ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40 }
+        ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40, projection: 'chat' }
         : undefined,
     true,
     { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'] },

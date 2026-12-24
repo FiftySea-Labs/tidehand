@@ -478,6 +478,27 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   });
 
   const [expandedAutomatedGroups, setExpandedAutomatedGroups] = createSignal<Set<string>>(new Set());
+
+  // Reset transient per-session disclosure/jump state and reclaim stale virtualizer measurements
+  // when reusing `BotPage` across BOT or session switches.
+  let lastTranscriptScopeKey: string | undefined;
+  createEffect(
+    () => `${props.bot.id}:${props.sessionId ?? ''}`,
+    (scopeKey) => {
+      if (lastTranscriptScopeKey === undefined) {
+        lastTranscriptScopeKey = scopeKey;
+        return;
+      }
+      if (lastTranscriptScopeKey === scopeKey) return;
+      lastTranscriptScopeKey = scopeKey;
+      setExpandedAutomatedGroups(new Set<string>());
+      pinJumpTarget(undefined);
+      queueMicrotask(() => {
+        const valid = new Set(unifiedItems().map((item) => item.id));
+        virtualizer.reconcileAfterReclaim(valid);
+      });
+    },
+  );
   const automatedGrouping = createMemo(() => {
     const orderedTranscript = orderBotTranscriptByTurnAnchor(props.transcript);
     const runMeta = runGroupingMetaById();

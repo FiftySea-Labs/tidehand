@@ -9,6 +9,7 @@ import {
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
 import type { Run, RunStep, RunStepNote } from '../../../shared/host';
+import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
@@ -123,12 +124,19 @@ export function MessageSteps(props: {
   const [hasOverflow, setHasOverflow] = createSignal(false);
   const [tickerText, setTickerText] = createSignal('');
   const [tickerSeq, setTickerSeq] = createSignal(0);
+  const [hydratedReasoning, setHydratedReasoning] = createSignal<{ runId: string; text: string }>();
   let tickerTimer: ReturnType<typeof setTimeout> | undefined;
   let lastTickerSwapAt = 0;
   let reasoningScrollEl: HTMLDivElement | undefined;
   let rafId: number | undefined;
+  let hydratingReasoningForRunId: string | undefined;
 
-  const reasoning = () => props.run?.reasoning?.trim() ?? '';
+  const reasoning = () => {
+    const id = props.run?.id;
+    const hydrated = hydratedReasoning();
+    if (id && hydrated?.runId === id) return hydrated.text;
+    return props.run?.reasoning?.trim() ?? '';
+  };
   const steps = () => props.run?.steps ?? [];
   const stepNotes = () => props.run?.stepNotes ?? [];
   const nonEmptyStepNoteCount = () => countNonEmptyStepNotes(stepNotes());
@@ -178,10 +186,40 @@ export function MessageSteps(props: {
     const shouldReset = shouldResetRunDisclosure(prevRunId, id);
     prevRunId = id;
     if (!shouldReset) return;
+    hydratingReasoningForRunId = undefined;
+    setHydratedReasoning(undefined);
     setUserOverride(props.defaultOpen ? 'expanded' : 'auto');
     setPinnedToBottom(true);
     setHasOverflow(false);
   });
+
+  // Lazily hydrate full settled reasoning via `runs.get` only when the reader expands a
+  // truncated `projection: 'chat'` run, keeping collapsed list payloads lightweight.
+  createEffect(
+    () => ({
+      id: props.run?.id,
+      truncated: Boolean(props.run?.reasoningTruncated),
+      isOpen: open(),
+      active: Boolean(props.active),
+    }),
+    ({ id, truncated, isOpen, active }) => {
+      if (!id || !truncated || !isOpen || active) return;
+      if (untrack(hydratedReasoning)?.runId === id || hydratingReasoningForRunId === id) return;
+      hydratingReasoningForRunId = id;
+      void invoke<Run>('runs.get', { runId: id })
+        .then((full) => {
+          if (hydratingReasoningForRunId !== id) return;
+          const text = full?.reasoning?.trim();
+          if (text) setHydratedReasoning({ runId: id, text });
+        })
+        .catch(() => {
+          // Keep showing the 2,000-char prefix if full hydration fails.
+        })
+        .finally(() => {
+          if (hydratingReasoningForRunId === id) hydratingReasoningForRunId = undefined;
+        });
+    },
+  );
 
   createEffect(
     () => ({ len: reasoning().length, isOpen: open(), live: isLiveThinking() }),

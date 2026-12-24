@@ -269,12 +269,13 @@ export function App() {
     () => (hostScopeReady() ? { includeResolved: false } : undefined),
     true,
   );
-  const liveRuns = createHostQuery<Run[]>('runs.list', () => (hostScopeReady() ? { limit: 60 } : undefined), true, {
-    // App-level sidebar summaries, waiting badges, and avatar live states only depend on run
-    // status and step transitions; excluding high-frequency streaming text deltas (`runs:delta`)
-    // avoids 10Hz full `runs.list` IPC refetches while any run is streaming.
-    scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
-  });
+  const liveRuns = createHostQuery<Run[]>(
+    'runs.list',
+    () => (hostScopeReady() ? { limit: 60, projection: 'summary' } : undefined),
+    true,
+    // Exclude high-frequency `runs:delta` so streaming never triggers full `runs.list` refetches.
+    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'] },
+  );
   const canCreateInActiveHost = () => {
     const remote = activeRemoteHost();
     if (!remote) return true;

@@ -119,6 +119,81 @@ export function attachActiveToolPreparingRuns(
   });
 }
 
+export type RunListProjection = 'summary' | 'chat';
+
+const SUMMARY_LIST_ACTIVE_TEXT_MAX_CHARS = 500;
+const CHAT_LIST_SETTLED_REASONING_MAX_CHARS = 2_000;
+
+function stripStepPreviews(step: Run['steps'] extends Array<infer S> | undefined ? S : never) {
+  if (step.inputPreview === undefined && step.outputPreview === undefined) return step;
+  const { inputPreview: _in, outputPreview: _out, ...rest } = step;
+  return rest;
+}
+
+/**
+ * Applies an optional lightweight list projection to `runs.list` records so high-frequency
+ * desktop shell and conversation list IPCs avoid serializing hundreds of kilobytes of
+ * `step.inputPreview` / `step.outputPreview` and settled `reasoning` blobs.
+ * Full payloads remain available via `runs.get` / `runs.listAllSteps`.
+ */
+export function projectRunForList(
+  run: Run,
+  projection: RunListProjection | undefined,
+  isTerminal: (status: Run['status']) => boolean,
+): Run {
+  if (!projection) return run;
+  const active = !isTerminal(run.status);
+
+  if (projection === 'summary') {
+    const out: Run = {
+      id: run.id,
+      version: run.version,
+      request: run.request,
+      status: run.status,
+      lastSeq: run.lastSeq,
+      createdAt: run.createdAt,
+      text: active ? run.text.slice(0, SUMMARY_LIST_ACTIVE_TEXT_MAX_CHARS) : '',
+      ...(run.updatedAt !== undefined ? { updatedAt: run.updatedAt } : {}),
+      ...(run.queueOrder !== undefined ? { queueOrder: run.queueOrder } : {}),
+      ...(run.editLockedAt !== undefined ? { editLockedAt: run.editLockedAt } : {}),
+      ...(run.restorePaused ? { restorePaused: true } : {}),
+      ...(run.restorePauseReason !== undefined ? { restorePauseReason: run.restorePauseReason } : {}),
+      ...(run.userPaused ? { userPaused: true } : {}),
+      ...(run.userPausedAt !== undefined ? { userPausedAt: run.userPausedAt } : {}),
+      ...(run.startedAt !== undefined ? { startedAt: run.startedAt } : {}),
+      ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
+      ...(run.totalStepCount !== undefined ? { totalStepCount: run.totalStepCount } : {}),
+      ...(run.error !== undefined ? { error: run.error } : {}),
+      ...(run.errorDetail !== undefined ? { errorDetail: run.errorDetail } : {}),
+      ...(run.errorDismissed ? { errorDismissed: true } : {}),
+      ...(run.modelRetryAt !== undefined ? { modelRetryAt: run.modelRetryAt } : {}),
+      ...(run.needsVerification !== undefined ? { needsVerification: run.needsVerification } : {}),
+      ...(run.actualModel !== undefined ? { actualModel: run.actualModel } : {}),
+      ...(run.result !== undefined ? { result: run.result } : {}),
+      ...(active && run.toolPreparing !== undefined ? { toolPreparing: run.toolPreparing } : {}),
+      ...(active && run.steps?.length ? { steps: run.steps.map(stripStepPreviews) } : {}),
+    };
+    return out;
+  }
+
+  // `chat` projection: strip tool input/output previews from steps (never rendered in inline
+  // MessageSteps rails) and cap settled reasoning blobs with lazy `runs.get` hydration on expand.
+  const strippedSteps = run.steps?.length ? run.steps.map(stripStepPreviews) : run.steps;
+  const truncateSettledReasoning =
+    !active && typeof run.reasoning === 'string' && run.reasoning.length > CHAT_LIST_SETTLED_REASONING_MAX_CHARS;
+  if (strippedSteps === run.steps && !truncateSettledReasoning) return run;
+  return {
+    ...run,
+    ...(strippedSteps !== undefined ? { steps: strippedSteps } : {}),
+    ...(truncateSettledReasoning
+      ? {
+          reasoning: run.reasoning!.slice(0, CHAT_LIST_SETTLED_REASONING_MAX_CHARS),
+          reasoningTruncated: true,
+        }
+      : {}),
+  };
+}
+
 export function projectPublicRun(
   run: Run,
   isTerminal: (status: Run['status']) => boolean,

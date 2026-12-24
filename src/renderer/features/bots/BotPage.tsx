@@ -66,11 +66,16 @@ export function BotPage(props: BotPageProps) {
     () => props.bot.id,
     () => props.sessionId,
   );
-  const runs = createHostQuery<Run[]>('runs.list', () => ({ botId: props.bot.id, limit: 30 }), true, {
-    // Ephemeral local/remote run stream overlays deliver incremental text/reasoning deltas directly;
-    // exclude `runs:delta` so active streaming never triggers full `runs.list` IPC refetches.
-    scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
-  });
+  const runs = createHostQuery<Run[]>(
+    'runs.list',
+    () => ({ botId: props.bot.id, limit: 30, projection: 'chat' }),
+    true,
+    {
+      // Ephemeral local/remote run stream overlays deliver incremental text/reasoning deltas directly;
+      // exclude `runs:delta` so active streaming never triggers full `runs.list` IPC refetches.
+      scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
+    },
+  );
   const activeDelegations = createHostQuery<AsyncBotTaskItem[]>(
     'botTasks.list',
     () => (selected() ? { botId: props.bot.id, sessionId: selected(), includeTerminal: false } : undefined),
@@ -337,6 +342,46 @@ export function BotPage(props: BotPageProps) {
       return `${items.length}:${derived.inProgress() ? '1' : '0'}:${tail?.id ?? ''}`;
     },
   });
+
+  // Reset transient per-BOT UI state cleanly when reusing the mounted `BotPage` instance across BOT switches.
+  let lastMountedBotId: string | undefined;
+  createEffect(
+    () => props.bot.id,
+    (botId) => {
+      if (lastMountedBotId === undefined) {
+        lastMountedBotId = botId;
+        return;
+      }
+      if (lastMountedBotId === botId) return;
+      lastMountedBotId = botId;
+      setDelegationsOpen(false);
+      setPreviewTarget(undefined);
+      setInspectDiff(undefined);
+      setRewindTarget(undefined);
+      setDraggingOver(false);
+      setInspectorMenuAnchor(undefined);
+      setEditing(false);
+      setInviteOpen(false);
+      setRightRailMode('inspector');
+      setInspectorSubpage('none');
+      setArchiveConfirm(false);
+      setArchiveError(undefined);
+      setDeleteConfirm(false);
+      setSideEntries([]);
+      setSideQuote(undefined);
+      setSidePendingQuestion(undefined);
+      setNavKeepMessageId(null);
+      setPinnedAtBottom(true);
+      split.setSecondarySessionId(undefined);
+      split.setFocusedPane('primary');
+      shortcuts.setFindOpen(false);
+      shortcuts.setFindQuery('');
+      commands.setDismissedFailedRunId(null);
+      commands.setStarterSending(false);
+      action.clearError();
+      stopAction.clearError();
+    },
+  );
 
   createEffect(
     () => [props.bot.id, selected()] as const,
