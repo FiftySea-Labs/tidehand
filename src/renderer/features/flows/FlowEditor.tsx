@@ -18,6 +18,7 @@ import type {
   FlowOutputMode,
   FlowStep,
 } from './live-types';
+import './flows.css';
 
 export function decodeInput(type: InputType, value: string, multiple?: boolean): unknown {
   if (type === 'number') {
