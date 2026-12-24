@@ -6,7 +6,7 @@ import type { Flow } from '../features/flows/live-types';
 import type { BotGroup, GroupChat } from '../features/groups/live-types';
 import type { ProjectListItem } from '../features/projects/live-types';
 import { ErrorNotice, Loading } from '../ui/live';
-import type { SettingsPage } from './navigation';
+import { registerRoutePreloader, type SettingsPage } from './navigation';
 import type { WorkspacePanel } from './workspace/WorkspaceLayout';
 
 const FirstVisit = lazy(() => import('../features/onboarding/FirstVisit'), { export: 'FirstVisit' });
@@ -23,6 +23,34 @@ const Settings = lazy(() => import('../features/settings/Settings'), { export: '
 const FlowPage = lazy(() => import('../features/flows/FlowPage'), { export: 'FlowPage' });
 const DesktopFlowCatalog = lazy(() => import('../features/flows/FlowPage'), { export: 'DesktopFlowCatalog' });
 const ProjectPage = lazy(() => import('../features/projects/ProjectPage'), { export: 'ProjectPage' });
+
+registerRoutePreloader((rawPath) => {
+  const normalized = rawPath.replace(/^#\/?/, '').split('?')[0] ?? '';
+  const [section, id] = normalized.split('/').filter(Boolean);
+  switch (section) {
+    case 'inbox':
+    case 'attention':
+      return DesktopAttention.preload();
+    case 'flows':
+      return id ? FlowPage.preload() : DesktopFlowCatalog.preload();
+    case 'projects':
+      return ProjectPage.preload();
+    case 'settings':
+      return Settings.preload();
+    case 'runs':
+      return DesktopRuns.preload();
+    case 'schedules':
+      return DesktopSchedules.preload();
+    case 'library':
+      return DesktopLibrary.preload();
+    case 'groups':
+      return GroupChatPage.preload();
+    case 'bots':
+      return id ? undefined : DesktopBotCatalog.preload();
+    default:
+      return undefined;
+  }
+});
 
 export function DesktopContent(props: {
   firstVisit?: boolean;

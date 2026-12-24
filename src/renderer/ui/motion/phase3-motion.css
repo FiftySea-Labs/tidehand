@@ -1,0 +1,269 @@
+/* Kinetic Stone Phase 3 — Spatial Continuity, Edge Peek & Calm Celebrations
+ * Strictly semantic CSS tokens only (zero raw color literals). */
+
+/* 1. Scoped Main-Stage View Transitions (sidebar & window chrome stay rock-steady) */
+.workspace-content {
+  view-transition-name: tidehand-main-stage;
+}
+::view-transition-old(tidehand-main-stage) {
+  animation: uiViewFadeOut 130ms var(--ease-in) both;
+}
+::view-transition-new(tidehand-main-stage) {
+  animation: uiViewFadeIn 170ms var(--ease-out) both;
+}
+@keyframes uiViewFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes uiViewFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 2. Inspector Gliding Underline Tab Indicator & Ambient Split Resizers */
+.inspector-tabs.has-glider {
+  position: sticky;
+  isolation: isolate;
+}
+.inspector-tabs.has-glider > .inspector-tab::after {
+  display: none;
+}
+.inspector-tabs-glider {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  pointer-events: none;
+  transition:
+    transform var(--motion-base) var(--ease-spring-calm),
+    width var(--motion-base) var(--ease-spring-calm);
+}
+
+/* Ambient scaleY glow on global Sidebar, Inspector & Browser Dock resizers (higher specificity than base rules) */
+:root .sidebar-resizer::after,
+:root .inspector-resizer::after,
+:root .browser-dock-resizer::after {
+  transform: scaleY(0.35);
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    transform var(--motion-base) var(--ease-spring-calm);
+}
+:root .sidebar-resizer:hover::after,
+:root .sidebar-resizer:focus-visible::after,
+:root .app-shell.is-resizing-sidebar .sidebar-resizer::after,
+:root .inspector-resizer:hover::after,
+:root .inspector-resizer:focus-visible::after,
+:root .entity-workspace.is-resizing-inspector .inspector-resizer::after,
+:root .browser-dock-resizer:hover::after,
+:root .browser-dock-resizer:focus-visible::after,
+:root .browser-dock-pane.is-resizing .browser-dock-resizer::after {
+  transform: scaleY(1);
+}
+
+/* 3. Collapsed Sidebar Left-Edge Hover-Peek Overlay (positioned strictly below traffic lights & expand button) */
+.sidebar-peek-edge {
+  position: absolute;
+  top: 64px;
+  bottom: 16px;
+  left: 0;
+  width: 8px;
+  z-index: 15;
+  -webkit-app-region: no-drag;
+}
+.app-shell.sidebar-collapsed.is-sidebar-peeking > .workspace-content {
+  grid-column: 2;
+}
+.app-shell.sidebar-collapsed.is-sidebar-peeking > .sidebar {
+  position: absolute;
+  top: 64px;
+  bottom: 10px;
+  left: 10px;
+  width: var(--sidebar-width);
+  z-index: 32;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  padding: 10px 12px 6px 14px;
+  border-radius: 16px;
+  background: var(--sidebar);
+  border: 1px solid var(--field-line);
+  box-shadow: var(--rim-l3), var(--shadow-l3);
+  transition:
+    opacity var(--motion-base) var(--ease-out),
+    visibility 0s linear 0s;
+  animation: uiSidebarPeekIn var(--motion-base) var(--ease-spring-calm) both;
+}
+.app-shell.sidebar-collapsed.is-sidebar-peeking > .sidebar .sidebar-drag-zone {
+  display: none;
+}
+.app-shell.sidebar-collapsed.is-sidebar-peeking.is-sidebar-peek-exiting > .sidebar {
+  pointer-events: none;
+  animation: uiSidebarPeekOut var(--motion-exit) var(--ease-in) both;
+}
+@keyframes uiSidebarPeekIn {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes uiSidebarPeekOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+}
+
+/* 4. Warm Empty States, Capped Stagger Starter Pills & Restrained Celebration Mark */
+@keyframes uiEmptyMarkIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes uiStarterPillIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.empty-mark {
+  animation: uiEmptyMarkIn var(--motion-enter) var(--ease-spring-calm) both;
+}
+.starter-prompts > .starter-pill {
+  animation: uiStarterPillIn var(--motion-enter) var(--ease-spring-calm) both;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-spring-calm),
+    box-shadow var(--motion-fast) var(--ease-out);
+}
+.starter-prompts > .starter-pill:nth-child(2) {
+  animation-delay: 35ms;
+}
+.starter-prompts > .starter-pill:nth-child(3) {
+  animation-delay: 70ms;
+}
+.starter-prompts > .starter-pill:nth-child(4) {
+  animation-delay: 105ms;
+}
+.starter-prompts > .starter-pill:nth-child(n + 5) {
+  animation-delay: 140ms;
+}
+.starter-prompts > .starter-pill:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow: var(--shadow-soft);
+}
+.starter-prompts > .starter-pill:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/* Restrained SVG checkmark stroke-draw & single soft halo bloom */
+@keyframes uiCelebrationBloom {
+  0% {
+    transform: scale(0.82);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-success) 38%, transparent);
+  }
+  55% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 10px color-mix(in srgb, var(--status-success) 0%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@keyframes uiCelebrationDraw {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.ui-celebration-mark {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--status-success-bg);
+  color: var(--status-success);
+  flex: none;
+  animation: uiCelebrationBloom 520ms var(--ease-spring-calm) both;
+}
+.ui-celebration-mark > svg {
+  width: 52%;
+  height: 52%;
+}
+.ui-celebration-check {
+  stroke-dasharray: 28;
+  stroke-dashoffset: 0;
+  animation: uiCelebrationDraw 340ms var(--ease-out) 60ms both;
+}
+
+/* Success Toast subtle leading icon pop */
+@keyframes uiToastSuccessPop {
+  0% {
+    transform: scale(0.65);
+  }
+  60% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.th-toast-pill[data-tone="success"] .th-toast-icon {
+  animation: uiToastSuccessPop 280ms var(--ease-spring-snappy) both;
+}
+
+/* Reduced motion collapses */
+:root[data-motion="reduce"] .empty-mark,
+:root[data-motion="reduce"] .starter-prompts > .starter-pill,
+:root[data-motion="reduce"] .ui-celebration-mark,
+:root[data-motion="reduce"] .ui-celebration-check,
+:root[data-motion="reduce"] .th-toast-pill[data-tone="success"] .th-toast-icon,
+:root[data-motion="reduce"] .app-shell.sidebar-collapsed.is-sidebar-peeking > .sidebar {
+  animation: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(tidehand-main-stage),
+  ::view-transition-new(tidehand-main-stage),
+  .empty-mark,
+  .starter-prompts > .starter-pill,
+  .ui-celebration-mark,
+  .ui-celebration-check,
+  .th-toast-pill[data-tone="success"] .th-toast-icon,
+  .app-shell.sidebar-collapsed.is-sidebar-peeking > .sidebar {
+    animation: none;
+    transition: none;
+  }
+}

@@ -65,12 +65,12 @@ import { buildPreviewGroupFixtures, handlePinnedDigitShortcut, resolvePinnedSwit
 import { matchesAppShortcut, syncShortcutOverrides } from './shortcuts';
 import { HostSwitcher, resolveHostSwitcherTriggerId } from './HostSwitcher';
 import { Sidebar } from './Sidebar';
+import { useSidebarPeek } from './useSidebarPeek';
 import { createSidebarMutations } from './sidebar-mutations';
 import { computeEntityAttentionMap } from './waiting-keys';
 import { useWorkspacePanels } from './workspace/useWorkspacePanels';
 import './app.css';
-import '../ui/motion/motion.css';
-import '../ui/motion/phase2-motion.css';
+import '../ui/motion/all.css';
 
 const AppPreviewContent = lazy(() => import('./AppPreviewContent'), { export: 'AppPreviewContent' });
 
@@ -718,6 +718,9 @@ export function App() {
     ),
   );
   const sidebarOpen = () => (firstVisit() || firstVisitPending() ? introNavigation() : panels.sidebarOpen());
+  const sidebarPeek = useSidebarPeek(
+    () => !panels.compact() && !sidebarOpen() && !firstVisit() && !firstVisitPending(),
+  );
 
   function toggleSidebar() {
     if (panels.compact()) {
@@ -917,6 +920,8 @@ export function App() {
               {
                 'mobile-nav-open': panels.navigationOpen(),
                 'sidebar-collapsed': !panels.compact() && !sidebarOpen(),
+                'is-sidebar-peeking': sidebarPeek.peeking(),
+                'is-sidebar-peek-exiting': sidebarPeek.exiting(),
                 'has-collapsed-remote-chip': showCollapsedRemoteChip(),
                 'is-resizing-sidebar': resizingSidebar(),
                 'is-desktop': Boolean(desktop),
@@ -937,6 +942,9 @@ export function App() {
                 aria-label={t('desktop.base.closeNav')}
                 onClick={closeMobileNav}
               />
+            </Show>
+            <Show when={!panels.compact() && !sidebarOpen() && !firstVisit() && !firstVisitPending()}>
+              <div class="sidebar-peek-edge" {...sidebarPeek.edgeProps} />
             </Show>
             <Sidebar
               page={page()}
@@ -1005,7 +1013,11 @@ export function App() {
                 setExamples(!examples());
                 closeMobileNav();
               }}
-              onNavigate={closeMobileNav}
+              onNavigate={() => {
+                sidebarPeek.closeNow();
+                closeMobileNav();
+              }}
+              {...sidebarPeek.sidebarProps}
             />
             <div
               class="sidebar-resizer"
