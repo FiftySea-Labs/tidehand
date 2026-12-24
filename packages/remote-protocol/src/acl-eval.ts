@@ -205,6 +205,7 @@ export function canSwitchBotModel(
   session?: AclSessionTarget,
 ): boolean {
   if (typeof bot === 'object' && bot?.archived) return false;
+  if (session?.archived === true) return false;
   if (ctx.isLocal) return true;
   const acl = ctx.acl;
   if (!acl) return false;
@@ -288,7 +289,12 @@ export function canChatInGroup(ctx: AclEvalContext, groupChat?: string | AclGrou
   if (acl.isOwner) return true;
   const groupChatId = typeof groupChat === 'string' ? groupChat : groupChat?.id;
   if (!groupChatId) return false;
-  const mode = acl.groupModes?.[groupChatId] ?? (typeof groupChat === 'object' ? groupChat.remoteGrantMode : undefined);
+  const mode =
+    acl.groupModes !== undefined
+      ? (acl.groupModes[groupChatId] ?? 'none')
+      : typeof groupChat === 'object'
+        ? groupChat.remoteGrantMode
+        : undefined;
   return isGroupWritableGrantMode(mode);
 }
 
@@ -382,14 +388,45 @@ export function canRegenerateSessionTitle(ctx: AclEvalContext, session?: AclSess
   return resolveSessionOwnerPrincipalId(session) === acl.principalId;
 }
 
+export function resolveProjectAclMode(ctx: AclEvalContext, project?: AclProjectTarget): ProjectGrantMode {
+  if (ctx.isLocal) return 'manage';
+  const acl = ctx.acl;
+  if (!acl) return 'none';
+  if (acl.isOwner) return 'manage';
+  if (project?.id && acl.projectModes !== undefined) {
+    return acl.projectModes[project.id] ?? 'none';
+  }
+  return project?.remoteGrantMode ?? 'none';
+}
+
+/**
+ * Whether the active principal may collaborate inside a Project (edit files, quick capture,
+ * upload attachments, or write project content). Mirrors server-side project write policies
+ * (`collaborate` or `manage`).
+ */
+export function canCollaborateProject(ctx: AclEvalContext, project?: AclProjectTarget): boolean {
+  if (project?.archived) return false;
+  if (ctx.isLocal) return true;
+  const acl = ctx.acl;
+  if (!acl) return false;
+  if (acl.isOwner) return true;
+  const mode = resolveProjectAclMode(ctx, project);
+  return mode === 'collaborate' || mode === 'manage';
+}
+
+/**
+ * Whether the active principal may edit Project Settings / manifest configuration (`projects.update`).
+ * Strictly mirrors server-side `evalDelegatedProjectManagePolicy`: owner OR
+ * (`acl.capabilities.canManageProjects === true` AND project grant mode === `'manage'`).
+ */
 export function canEditProjectConfig(ctx: AclEvalContext, project?: AclProjectTarget): boolean {
   if (project?.archived) return false;
   if (ctx.isLocal) return true;
   const acl = ctx.acl;
   if (!acl) return false;
   if (acl.isOwner) return true;
-  const mode = (project?.id ? acl.projectModes?.[project.id] : undefined) ?? project?.remoteGrantMode;
-  return mode === 'collaborate' || mode === 'manage';
+  if (acl.capabilities?.canManageProjects !== true) return false;
+  return resolveProjectAclMode(ctx, project) === 'manage';
 }
 
 export function canManageSchedulesAcl(ctx: AclEvalContext): boolean {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyCatchUpEvents,
+  applyDeltaSegment,
   applyRunEventToOverlayMap,
   applySettledOverlayText,
   applySettledToOverlayMap,
@@ -10,6 +11,7 @@ import {
   MAX_OVERLAY_UI_BLOCKS,
   mergeOverlayStepNotes,
   mergeRunWithOverlay,
+  parseOverlayStep,
   parseSubagentStepMeta,
   pruneSettledRunOverlays,
   upsertOverlayStep,
@@ -274,4 +276,175 @@ test('bounded steps (<=80), stepNotes (<=80), uiBlocks (<=12), error clearing on
       { id: 'm-2', text: 'Keep it concise' },
     ],
   );
+});
+
+test('PoC 2a/2b/2c: settled secret redaction never reverts across discrete segments, coalesced segments, or undefined seq', () => {
+  // PoC 2a: Discrete streamed segments [1..1] + [2..2], then settled with shorter redacted text.
+  // Stale textFromSeq/textLastSeq/textSegments MUST be cleared and grace-window prune MUST NOT trim them back.
+  let discrete: Record<string, RunOverlayState> = {};
+  discrete = applyRunEventToOverlayMap(discrete, {
+    runId: 'run-2a',
+    type: 'run.delta',
+    seq: 1,
+    payload: { text: 'Token: ', fromSeq: 1 },
+  });
+  discrete = applyRunEventToOverlayMap(discrete, {
+    runId: 'run-2a',
+    type: 'run.delta',
+    seq: 2,
+    payload: { text: 'SECRET999', fromSeq: 2 },
+  });
+  discrete = applySettledToOverlayMap(
+    discrete,
+    'run-2a',
+    { status: 'succeeded', text: 'Token: [REDACTED]' },
+    10_000,
+    3,
+  );
+  assert.equal(discrete['run-2a']?.text, 'Token: [REDACTED]');
+  assert.equal(discrete['run-2a']?.textFromSeq, undefined);
+  assert.equal(discrete['run-2a']?.textLastSeq, undefined);
+  assert.equal(discrete['run-2a']?.textSegments, undefined);
+  assert.equal(discrete['run-2a']?.textReplacedSeq, 3);
+
+  const snap2a = makeAuthRun({ id: 'run-2a', status: 'running', text: 'Token: ', lastSeq: 1 });
+  const pruned2a = pruneSettledRunOverlays(discrete, [snap2a], 10_500);
+  assert.equal(pruned2a['run-2a']?.text, 'Token: [REDACTED]');
+  assert.equal(pruned2a['run-2a']?.textReplacedSeq, 3);
+  assert.equal(mergeRunWithOverlay(snap2a, pruned2a['run-2a']).text, 'Token: [REDACTED]');
+
+  // PoC 2b: Coalesced segment [1..5], then settled with redacted text at seq 6.
+  // Lagging non-terminal straddling snapshot during 3s grace window MUST NOT clear overlay text or textReplacedSeq.
+  let coalesced: Record<string, RunOverlayState> = {};
+  coalesced = applyRunEventToOverlayMap(coalesced, {
+    runId: 'run-2b',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: 'Token: sk-live-SECRET', fromSeq: 1 },
+  });
+  coalesced = applySettledToOverlayMap(
+    coalesced,
+    'run-2b',
+    { status: 'succeeded', text: 'Token: [REDACTED]' },
+    20_000,
+    6,
+  );
+  const straddleSnap = makeAuthRun({ id: 'run-2b', status: 'running', text: 'Token: ', lastSeq: 3 });
+  const equalPreSettleSnap = makeAuthRun({
+    id: 'run-2b',
+    status: 'running',
+    text: 'Token: sk-live-SECRET',
+    lastSeq: 5,
+  });
+  const pruned2bStraddle = pruneSettledRunOverlays(coalesced, [straddleSnap], 20_500);
+  assert.equal(pruned2bStraddle['run-2b']?.text, 'Token: [REDACTED]');
+  assert.equal(pruned2bStraddle['run-2b']?.needsCatchUp, undefined);
+  assert.equal(mergeRunWithOverlay(straddleSnap, pruned2bStraddle['run-2b']).text, 'Token: [REDACTED]');
+
+  const pruned2bLag = pruneSettledRunOverlays(coalesced, [equalPreSettleSnap], 21_000);
+  assert.equal(pruned2bLag['run-2b']?.text, 'Token: [REDACTED]');
+  assert.equal(mergeRunWithOverlay(equalPreSettleSnap, pruned2bLag['run-2b']).text, 'Token: [REDACTED]');
+
+  // PoC 2c: Settled payload without seq (incomingSeq === undefined) computes textReplacedSeq = (lastSeq ?? 0) + 1
+  // so an unredacted authoritative snapshot at the same lastSeq NEVER overrides [REDACTED].
+  let noSeq: Record<string, RunOverlayState> = {};
+  noSeq = applyRunEventToOverlayMap(noSeq, {
+    runId: 'run-2c',
+    type: 'run.delta',
+    seq: 5,
+    payload: { text: 'Token: sk-live-SECRET', fromSeq: 1 },
+  });
+  noSeq = applySettledToOverlayMap(noSeq, 'run-2c', { status: 'succeeded', text: 'Token: [REDACTED]' }, 30_000);
+  assert.equal(noSeq['run-2c']?.text, 'Token: [REDACTED]');
+  assert.equal(noSeq['run-2c']?.textReplacedSeq, 6);
+  const sameSeqSnap = makeAuthRun({ id: 'run-2c', status: 'running', text: 'Token: sk-live-SECRET', lastSeq: 5 });
+  const pruned2c = pruneSettledRunOverlays(noSeq, [sameSeqSnap], 30_500);
+  assert.equal(pruned2c['run-2c']?.text, 'Token: [REDACTED]');
+  assert.equal(mergeRunWithOverlay(sameSeqSnap, pruned2c['run-2c']).text, 'Token: [REDACTED]');
+
+  // Direct helper with undefined incomingSeq & undefined currentLastSeq yields textReplacedSeq === 1.
+  const noSeqDirect = applySettledOverlayText({ incomingText: 'Token: [REDACTED]' });
+  assert.equal(noSeqDirect.replaced, true);
+  assert.equal(noSeqDirect.textReplacedSeq, 1);
+});
+
+test('PoC 4: parseOverlayStep preserves error/errorDetail for non-standard failure statuses when defaultStatus is confirmed', () => {
+  for (const rawStatus of ['denied', 'cancelled', 'error']) {
+    const parsed = parseOverlayStep(
+      {
+        stepId: `st-${rawStatus}`,
+        label: 'Run shell',
+        status: rawStatus,
+        error: `Step ${rawStatus}`,
+        errorDetail: `detail:${rawStatus}`,
+      },
+      1,
+      { defaultStatus: 'confirmed' },
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.error, `Step ${rawStatus}`);
+    assert.equal(parsed.errorDetail, `detail:${rawStatus}`);
+  }
+
+  for (const okStatus of ['confirmed', 'succeeded', 'completed']) {
+    const parsed = parseOverlayStep(
+      {
+        stepId: `st-${okStatus}`,
+        label: 'Run shell',
+        status: okStatus,
+        error: 'stale error',
+        errorDetail: 'stale detail',
+      },
+      2,
+      { defaultStatus: 'confirmed' },
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.error, undefined);
+    assert.equal(parsed.errorDetail, undefined);
+  }
+});
+
+test('PoC 5: applyDeltaSegment accepts replace=true frames even when [fromSeq, seq] overlaps baselineSeq', () => {
+  const res = applyDeltaSegment({
+    chunk: 'Token: [REDACTED]',
+    replace: true,
+    fromSeq: 1,
+    seq: 6,
+    currentText: 'Token: sk-live-SECRET',
+    currentFromSeq: 1,
+    currentLastSeq: 4,
+    cursorSeq: 4,
+  });
+  assert.equal(res.kind, 'applied');
+  if (res.kind === 'applied') {
+    assert.equal(res.text, 'Token: [REDACTED]');
+    assert.equal(res.replacedSeq, 6);
+    assert.equal(res.lastSeq, 6);
+  }
+
+  // End-to-end overlay map applies replace=true without triggering catch-up overlap.
+  const catchUps: string[] = [];
+  let overlays = applyRunEventToOverlayMap(
+    {},
+    { runId: 'run-rep', type: 'run.delta', seq: 4, payload: { text: 'Token: sk-live-SECRET', fromSeq: 1 } },
+  );
+  overlays = applyRunEventToOverlayMap(overlays, {
+    runId: 'run-rep',
+    type: 'run.delta',
+    seq: 6,
+    payload: { text: 'Token: [REDACTED]', fromSeq: 1, replace: true },
+    onCatchUpNeeded: (id) => catchUps.push(id),
+  });
+  assert.deepEqual(catchUps, []);
+  assert.equal(overlays['run-rep']?.needsCatchUp, undefined);
+  assert.equal(overlays['run-rep']?.text, 'Token: [REDACTED]');
+  assert.equal(overlays['run-rep']?.textReplacedSeq, 6);
+});
+
+test('P2: upsertOverlayStep handles maxSteps <= 1 cleanly without slice(-0) unbounded growth', () => {
+  const afterOne = upsertOverlayStep<OverlayStepLike>([{ id: 's1' }, { id: 's2' }], { id: 's3' }, 1);
+  assert.deepEqual(afterOne, [{ id: 's3' }]);
+
+  const afterZero = upsertOverlayStep<OverlayStepLike>([{ id: 's1' }], { id: 's2' }, 0);
+  assert.deepEqual(afterZero, []);
 });

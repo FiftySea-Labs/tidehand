@@ -196,7 +196,7 @@ export function upsertOverlayStep<T extends OverlayStepLike>(
     });
   }
   if (maxSteps <= 0) return [];
-  return [...steps.slice(-(maxSteps - 1)), incoming];
+  return maxSteps <= 1 ? [incoming] : [...steps.slice(-(maxSteps - 1)), incoming];
 }
 
 export function mergeOverlaySteps<T extends OverlayStepLike>(
@@ -325,7 +325,7 @@ export function parseOverlayStep(
           ? `step-${seq}`
           : '';
   if (!rawId) return undefined;
-  const rawStatus = payload.status;
+  const rawStatus = typeof payload.status === 'string' && payload.status.trim() ? payload.status.trim() : undefined;
   const status: OverlayRunStep['status'] =
     rawStatus === 'running' || rawStatus === 'confirmed' || rawStatus === 'failed' || rawStatus === 'unknown'
       ? rawStatus
@@ -345,7 +345,11 @@ export function parseOverlayStep(
   const startedAt = typeof payload.startedAt === 'number' ? payload.startedAt : (options?.nowMs ?? Date.now());
   const endedAt = typeof payload.endedAt === 'number' ? payload.endedAt : undefined;
   const summary = typeof payload.summary === 'string' && payload.summary.trim() ? payload.summary.trim() : undefined;
-  const succeeded = isStepSucceededStatus(status);
+  // Only strip error fields when the raw status itself is genuinely a succeeded status
+  // (or when status was omitted and defaulted to a succeeded status); never strip errors
+  // when an unrecognized non-empty failure status (e.g. 'denied', 'cancelled', 'error')
+  // fell back to defaultStatus.
+  const succeeded = rawStatus !== undefined ? isStepSucceededStatus(rawStatus) : isStepSucceededStatus(status);
   const error =
     !succeeded && typeof payload.error === 'string' && payload.error.trim() ? payload.error.trim() : undefined;
   const errorDetail =

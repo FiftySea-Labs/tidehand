@@ -399,8 +399,9 @@
         "packages/i18n/src/**/*.tsx",
         "packages/avatar-kit/src/**/*.ts",
         "packages/avatar-kit/src/**/*.tsx",
+        "packages/telemetry/src/**/*.ts",
+        "packages/telemetry/src/**/*.tsx",
         "!packages/remote-protocol/src/crypto/node.ts",
-        "!packages/remote-client/src/node*.ts",
         "!**/*.test.ts",
         "!**/*.test.tsx"
       ],

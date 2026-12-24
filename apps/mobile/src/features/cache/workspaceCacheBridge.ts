@@ -416,6 +416,9 @@ export function toCacheableConversations(
     id: c.id,
     botId: c.botId || botId,
     title: c.title || 'Session',
+    ...(typeof c.ownerPrincipalId === 'string' && c.ownerPrincipalId.trim()
+      ? { ownerPrincipalId: c.ownerPrincipalId.trim() }
+      : {}),
     ...(typeof c.updatedAt === 'number' ? { updatedAt: c.updatedAt } : {}),
     ...(typeof c.pinned === 'boolean' ? { pinned: c.pinned } : {}),
     ...(typeof c.archived === 'boolean' ? { archived: c.archived } : {}),

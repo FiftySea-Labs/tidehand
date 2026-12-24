@@ -65,14 +65,16 @@ Core invariants:
   - `resolveGroupAclMode`, `canChatInGroup`, `canCreateGroupSession`
   - `resolveFlowAclMode`, `canRunFlow`, `canEditFlowConfig`, `canSelectFlowRunModel`
   - `canManageHostUpdates`, `canElevateRemotePrivilege`, `canManageWorkspaceSkillTrust`, `canEnableWorkspaceSkillTrust`
-  - `canRegenerateSessionTitle`, `canEditProjectConfig`
+  - `canRegenerateSessionTitle`, `resolveProjectAclMode`, `canCollaborateProject` (`collaborate | manage` for file editing/quick capture), `canEditProjectConfig` (owner or `canManageProjects && mode === 'manage'` matching server `projects.update`).
+  - **Live Revocation Safety**: Whenever `acl.projectModes` or `acl.groupModes` is defined, evaluators strictly resolve `map[id] ?? 'none'` and never fall back to stale cached DTO `remoteGrantMode`.
+  - **Archived Session Guard**: `canSwitchBotModel` denies switches whenever `session?.archived === true` (matching `bot.archived`).
   - Schedule, attachment, capability, and library predicates: `canManageSchedules`, `isOwnPersonalSchedule`, `canToggleScheduleRule`, `canEditScheduleRule`, `canEditSchedules`, `canDownloadAttachments`, `canInspectCapabilities`, `canManageCapabilities`, `canBrowseWorkspaceTree`, `canPreviewOrDownloadLibraryItem`, `canStageLibraryToBot`.
 
 Platform wrappers:
 
 - `src/renderer/app/remote-privilege-gates.ts` translates `RemoteHostPublicEntry | undefined` into `{ isLocal: !host, acl: host?.effectiveAcl, capabilities: host?.capabilities }` and delegates to `@tidehand/remote-protocol`.
 - `apps/mobile/src/features/security/aclPermissions.ts` translates `(acl, hostCapabilities)` into `{ isLocal: false, acl, capabilities: hostCapabilities }` and delegates to `@tidehand/remote-protocol` (keeping localization helpers `getAclRoleLabel`, `getAclPresetLabel`, and `formatRemoteErrorMessage` in Mobile).
-- `apps/mobile/src/features/bots/botChatStore.ts` adds `ownerPrincipalId?: string` to `MobileConversationItem`, and `EmbeddedBotChatView.tsx` passes `activeConversation` to `canSwitchBotModel(effectiveAcl, botId, activeConversation)`.
+- `apps/mobile/src/features/bots/botChatStore.ts` adds `ownerPrincipalId?: string` to `MobileConversationItem`, `apps/mobile/src/features/cache/workspaceCacheBridge.ts` + `packages/remote-protocol/src/workspace-cache.ts` + `useOfflineCacheHydration.ts` persist/restore `ownerPrincipalId` across cold offline cache loads, and `EmbeddedBotChatView.tsx` passes `activeConversation` to `canSwitchBotModel(effectiveAcl, botId, activeConversation)`.
 - `apps/mobile/app/(tabs)/bots.tsx` gates the shared-member ACL banner on `effectiveAcl && !ownerAccess` so cold-start `effectiveAcl === null` fails closed without flashing a spurious "Shared member" banner before hydration.
 
 ### 2.2 Shared Run Overlay Reducer (`packages/remote-protocol/src/run-overlay-reducer.ts`)
@@ -89,8 +91,11 @@ Pure, zero-framework primitives exported from `@tidehand/remote-protocol`:
 - **`[fromSeq, toSeq]` Segment Reconciliation & Catch-Up**:
   - `trimStreamSegmentsAfterAuthSeq`, `reconcileTextSegment`, `applyDeltaSegment`.
   - Detects partial overlap (`fromSeq <= baselineSeq < seq`), marks `needsCatchUp: true` and tracks `catchUpTargetSeq`, holds live non-settled events during pending catch-up, and heals via `applyCatchUpEvents` (`runs.events` un-coalesced replay).
-- **Retroactive Secret-Redaction Safe Settled Text**:
-  - `applySettledOverlayText` replaces accumulated text whenever a non-stale `settled` payload supplies non-empty text (or `replace === true`), **even when shorter** than the prior streamed buffer, recording `textReplacedSeq`. Empty `text: ""` without `replace: true` never wipes already-streamed partial text.
+- **Retroactive Secret-Redaction Safe Settled Text & Snapshots**:
+  - `applySettledOverlayText` replaces accumulated text whenever a non-stale `settled` payload supplies non-empty text (or `replace === true`), **even when shorter** than the prior streamed buffer, recording `textReplacedSeq` (defaulting to `(currentLastSeq ?? 0) + 1` when `incomingSeq` is omitted). `applySettledToOverlayMap` clears stale `textFromSeq`/`textLastSeq`/`textSegments` when replacing, and `pruneSettledRunOverlays` preserves settled overlays intact during the grace window without trimming against lagging non-terminal snapshots.
+  - `applyDeltaSegment` bypasses overlap rejection whenever `replace === true` so full replacement frames apply cleanly.
+  - `parseOverlayStep` inspects raw non-empty `status` before clearing `error`/`errorDetail` so non-standard failure statuses (`denied`, `cancelled`, `error`) retain error context even when `defaultStatus === 'confirmed'`.
+  - Mobile `applyAuthoritativeRunSnapshot` ignores stale lower-seq snapshots (backfilling missing `trigger`/`startedAt` only), protects replaced/settled redacted text on equal `lastSeq`, and never wipes text on empty-text `stepNotes` snapshots.
 - **Full Overlay Map Reducers**:
   - `applyStepNoteToOverlayMap`, `applyStatusToOverlayMap`, `applySettledToOverlayMap`, `applyRunEventToOverlayMap`, `applyCatchUpEvents`, `mergeRunWithOverlay`, `pruneSettledRunOverlays`.
 
@@ -110,7 +115,8 @@ Add a Biome override enforcing `"correctness": { "noNodejsModules": "error" }` o
 - `packages/remote-client/src/**/*.{ts,tsx}`
 - `packages/i18n/src/**/*.{ts,tsx}`
 - `packages/avatar-kit/src/**/*.{ts,tsx}`
-- Excluding Node-specific entrypoints (`packages/remote-protocol/src/crypto/node.ts`, `packages/remote-client/src/node*.ts`) and test files (`**/*.test.ts`, `**/*.test.tsx`).
+- `packages/telemetry/src/**/*.{ts,tsx}`
+- Excluding Node-specific entrypoints (`packages/remote-protocol/src/crypto/node.ts`) and test files (`**/*.test.ts`, `**/*.test.tsx`).
 
 ---
 

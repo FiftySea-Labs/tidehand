@@ -200,6 +200,7 @@ export function applyDeltaSegment(params: {
       : (cursorSeq ?? authoritativeLastSeq);
 
   if (
+    !replace &&
     typeof baselineSeq === 'number' &&
     baselineSeq > 0 &&
     typeof fromSeq === 'number' &&
@@ -261,7 +262,7 @@ export function applySettledOverlayText(params: {
   if (incomingText.length === 0 && replace !== true) {
     return { text: currentText, replaced: false };
   }
-  const replacedSeq = incomingSeq ?? (currentLastSeq !== undefined ? currentLastSeq : 0);
+  const replacedSeq = incomingSeq ?? (currentLastSeq ?? 0) + 1;
   return {
     text: incomingText,
     replaced: true,
@@ -486,6 +487,8 @@ export function applySettledToOverlayMap<
       ...(isValidRunStatus(candidateStatus) ? { status: candidateStatus } : {}),
       ...(settledText.replaced
         ? {
+            ...CLEAR_TEXT_STREAM,
+            textReset: undefined,
             text: settledText.text,
             ...(settledText.textReplacedSeq !== undefined
               ? { textReplacedSeq: settledText.textReplacedSeq }
@@ -578,6 +581,7 @@ export function applyRunEventToOverlayMap<
     const contentPatch = result.hasContent
       ? isText
         ? {
+            ...(result.replacedSeq !== undefined ? CLEAR_TEXT_STREAM : {}),
             text: result.text,
             ...(result.replacedSeq !== undefined ? { textReplacedSeq: result.replacedSeq } : {}),
             ...(result.fromSeq !== undefined ? { textFromSeq: result.fromSeq } : {}),
@@ -585,6 +589,7 @@ export function applyRunEventToOverlayMap<
             ...(result.segments ? { textSegments: result.segments } : {}),
           }
         : {
+            ...(result.replacedSeq !== undefined ? CLEAR_REASONING_STREAM : {}),
             reasoning: result.text,
             ...(result.replacedSeq !== undefined ? { reasoningReplacedSeq: result.replacedSeq } : {}),
             ...(result.fromSeq !== undefined ? { reasoningFromSeq: result.fromSeq } : {}),
@@ -712,6 +717,12 @@ export function pruneSettledRunOverlays<
     }
     if (overlay.settledAt !== undefined && nowMs - overlay.settledAt >= graceMs) {
       changed = true;
+      continue;
+    }
+    // Keep settled overlays intact during the grace window so lagging non-terminal
+    // snapshots never trim segments or clear redacted text / textReplacedSeq.
+    if (overlay.settledAt !== undefined) {
+      next[runId] = overlay;
       continue;
     }
     if (

@@ -71,14 +71,18 @@ export function ProjectSettingsModal(props: {
   const [dirtyState, setDirtyState] = createSignal<DirtySectionState | null>(null);
   const [pendingAction, setPendingAction] = createSignal<(() => void) | null>(null);
 
-  const access = createMemo(() =>
-    resolveProjectSettingsAccess({
+  const access = createMemo(() => {
+    const hostAcl = remote.activeHost()?.effectiveAcl;
+    return resolveProjectSettingsAccess({
       isRemote: remote.isRemote(),
-      activeHostIsOwner: remote.activeHost()?.effectiveAcl?.isOwner,
+      activeHostIsOwner: hostAcl?.isOwner,
       canManageProp: props.canManage,
-      grantMode: remote.activeHost()?.effectiveAcl?.projectModes?.[props.project.id] ?? props.detail?.remoteGrantMode,
-    }),
-  );
+      grantMode:
+        hostAcl?.projectModes !== undefined
+          ? (hostAcl.projectModes[props.project.id] ?? 'none')
+          : props.detail?.remoteGrantMode,
+    });
+  });
 
   const proposalsQuery = createHostQuery<{ proposals: ProjectMemoryProposalRecord[] }>(
     'projects.memory.proposals.list',

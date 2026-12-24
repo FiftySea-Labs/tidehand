@@ -96,15 +96,20 @@ export function mergeHydratedActiveRunStream(
       ? mergeMobileStepNotes(existing.stepNotes, snapshot.stepNotes)
       : existing.stepNotes;
   const snapshotNewer = snapshot.lastSeq > existing.lastSeq;
+  const textProtectedByReplacement =
+    existing.textReplacedSeq !== undefined && snapshot.lastSeq <= existing.textReplacedSeq;
   return {
     merged: {
       ...clone(existing),
       status: snapshot.status,
-      // Prefer newer snapshots even when shorter (e.g. retroactive secret redaction replacing a long token with [REDACTED]).
+      // Prefer newer snapshots even when shorter (e.g. retroactive secret redaction replacing a long token with [REDACTED]),
+      // while never letting an equal-seq unredacted snapshot overwrite replaced/redacted text.
       text:
-        snapshotNewer || notesAdvanced || snapshot.text.length > existing.text.length ? snapshot.text : existing.text,
+        !textProtectedByReplacement && (snapshotNewer || notesAdvanced || snapshot.text.length > existing.text.length)
+          ? snapshot.text
+          : existing.text,
       reasoningText:
-        snapshotNewer || snapshot.reasoningText.length > existing.reasoningText.length
+        !textProtectedByReplacement && (snapshotNewer || snapshot.reasoningText.length > existing.reasoningText.length)
           ? snapshot.reasoningText
           : existing.reasoningText,
       steps: (snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps]).slice(
@@ -197,7 +202,8 @@ export function applyRunEventToStream(
     const parsed = parseOverlayStep(payload, seq, { defaultStatus: 'confirmed', nowMs: options?.nowMs });
     if (parsed) {
       const explicitName = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : undefined;
-      const rawStatus = typeof payload.status === 'string' ? payload.status : parsed.status;
+      const rawStatus =
+        typeof payload.status === 'string' && payload.status.trim() ? payload.status.trim() : parsed.status;
       current.steps = upsertOverlayStep(
         current.steps,
         {

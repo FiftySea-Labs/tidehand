@@ -6,6 +6,7 @@ import {
   canBrowseWorkspaceTreeAcl,
   canChatInGroup,
   canChatWithBotAcl,
+  canCollaborateProject,
   canConfigureHostModels,
   canCreateBot,
   canCreateBotSession,
@@ -171,6 +172,7 @@ test('strict fail-closed: remote host with null/undefined ACL denies every privi
     assert.equal(canManageWorkspaceSkillTrust(ctx, { canManage: true }), false);
     assert.equal(canEnableWorkspaceSkillTrust(ctx), false);
     assert.equal(canRegenerateSessionTitle(ctx, { ownerPrincipalId: 'owner' }), false);
+    assert.equal(canCollaborateProject(ctx, { id: 'proj-1', remoteGrantMode: 'collaborate' }), false);
     assert.equal(canEditProjectConfig(ctx, { id: 'proj-1', remoteGrantMode: 'manage' }), false);
     assert.equal(canManageSchedulesAcl(ctx), false);
     assert.equal(isOwnPersonalScheduleAcl(ctx, { ownerPrincipalId: 'member:alice' }), false);
@@ -199,6 +201,7 @@ test('local desktop workspace (isLocal: true) grants full local owner privileges
   assert.equal(canEditBotConfig(localCtx, { id: 'bot-1', archived: true }), false);
   assert.equal(canSwitchBotModel(localCtx, { id: 'bot-1' }), true);
   assert.equal(canSwitchBotModel(localCtx, { id: 'bot-1', archived: true }), false);
+  assert.equal(canSwitchBotModel(localCtx, { id: 'bot-1' }, { archived: true }), false);
   assert.equal(canCreateGroupSession(localCtx, { id: 'grp-1' }), true);
   assert.equal(canCreateGroupSession(localCtx, { id: 'grp-1', archived: true }), false);
   assert.equal(canCreateGroupSession(localCtx, { id: 'grp-1', remoteGrantMode: 'read_only' }), false);
@@ -228,6 +231,8 @@ test('canSwitchBotModel enforces chat_shared session ownership (SESSION_OWNER_RE
   // Owner can switch model even on a member-owned chat_shared session.
   assert.equal(canSwitchBotModel(ownerCtx, 'bot-shared', { ownerPrincipalId: 'member:alice' }), true);
   assert.equal(canSwitchBotModel(ownerCtx, { id: 'bot-shared', archived: true }, { ownerPrincipalId: 'owner' }), false);
+  assert.equal(canSwitchBotModel(ownerCtx, 'bot-shared', { ownerPrincipalId: 'owner', archived: true }), false);
+  assert.equal(canSwitchBotModel(memberCtx, 'bot-shared', { ownerPrincipalId: 'member:alice', archived: true }), false);
 
   // Member with canSelectBotModel on chat_shared:
   // - allowed on own session (`ownerPrincipalId === acl.principalId`)
@@ -295,8 +300,55 @@ test('scoped member permissions enforce dedicated BOTs, privilege elevation togg
     canEditScheduleRuleAcl(memberCtx, { ownerPrincipalId: 'owner' }, { requireManageCapability: true }),
     false,
   );
-  assert.equal(canEditProjectConfig(memberCtx, { id: 'proj-collab' }), true);
+  // Collaborator can edit project files (`canCollaborateProject`), but cannot edit Project Settings
+  // (`canEditProjectConfig`), which strictly requires owner OR (canManageProjects && mode === 'manage').
+  assert.equal(canCollaborateProject(memberCtx, { id: 'proj-collab' }), true);
+  assert.equal(canCollaborateProject(memberCtx, { id: 'proj-view' }), false);
+  assert.equal(canEditProjectConfig(memberCtx, { id: 'proj-collab' }), false);
   assert.equal(canEditProjectConfig(memberCtx, { id: 'proj-view' }), false);
+
+  const projectManagerCtx: AclEvalContext = {
+    isLocal: false,
+    acl: makeMemberAcl({
+      projectModes: { 'proj-manage': 'manage', 'proj-collab': 'collaborate' },
+      capabilities: { ...makeMemberAcl().capabilities, canManageProjects: true },
+    }),
+    capabilities: ALL_CAPS,
+  };
+  const projectManageNoCapCtx: AclEvalContext = {
+    isLocal: false,
+    acl: makeMemberAcl({
+      projectModes: { 'proj-manage': 'manage' },
+      capabilities: { ...makeMemberAcl().capabilities, canManageProjects: false },
+    }),
+    capabilities: ALL_CAPS,
+  };
+  assert.equal(canCollaborateProject(projectManagerCtx, { id: 'proj-manage' }), true);
+  assert.equal(canEditProjectConfig(projectManagerCtx, { id: 'proj-manage' }), true);
+  assert.equal(canEditProjectConfig(projectManagerCtx, { id: 'proj-collab' }), false);
+  assert.equal(canEditProjectConfig(projectManageNoCapCtx, { id: 'proj-manage' }), false);
+
+  // PoC 1: Live ACL revocation bypass prevention — when projectModes / groupModes maps are present
+  // and empty (revoked), NEVER fall back to stale cached DTO `remoteGrantMode`.
+  const revokedProjectCtx: AclEvalContext = {
+    isLocal: false,
+    acl: makeMemberAcl({
+      projectModes: {},
+      capabilities: { ...makeMemberAcl().capabilities, canManageProjects: true },
+    }),
+    capabilities: ALL_CAPS,
+  };
+  assert.equal(canCollaborateProject(revokedProjectCtx, { id: 'proj-collab', remoteGrantMode: 'collaborate' }), false);
+  assert.equal(canCollaborateProject(revokedProjectCtx, { id: 'proj-manage', remoteGrantMode: 'manage' }), false);
+  assert.equal(canEditProjectConfig(revokedProjectCtx, { id: 'proj-manage', remoteGrantMode: 'manage' }), false);
+
+  const revokedGroupCtx: AclEvalContext = {
+    isLocal: false,
+    acl: makeMemberAcl({ groupModes: {} }),
+    capabilities: ALL_CAPS,
+  };
+  assert.equal(canChatInGroup(revokedGroupCtx, { id: 'grp-shared', remoteGrantMode: 'chat_shared' }), false);
+  assert.equal(canCreateGroupSession(revokedGroupCtx, { id: 'grp-shared', remoteGrantMode: 'chat_shared' }), false);
 
   // Signature changes when principalId or elevation changes.
   assert.notEqual(

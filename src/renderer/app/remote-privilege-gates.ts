@@ -81,7 +81,7 @@ export function canEditBotConfigForHost(
 export function canSwitchBotModelForHost(
   host: RemoteHostPublicEntry | undefined,
   bot?: { id: string; archived?: boolean },
-  session?: { ownerPrincipalId?: string },
+  session?: { ownerPrincipalId?: string; archived?: boolean },
 ): boolean {
   return canSwitchBotModel(toHostAclContext(host), bot, session);
 }

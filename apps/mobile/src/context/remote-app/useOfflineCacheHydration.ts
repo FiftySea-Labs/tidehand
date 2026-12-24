@@ -212,6 +212,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
                   id: c.id,
                   botId: c.botId,
                   title: c.title,
+                  ...(c.ownerPrincipalId ? { ownerPrincipalId: c.ownerPrincipalId } : {}),
                   updatedAt: c.updatedAt,
                   pinned: c.pinned,
                   archived: c.archived,

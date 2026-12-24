@@ -705,11 +705,28 @@ export function createBotChatController(
     raw: Record<string, unknown>,
   ): MobileActiveRunStream {
     const next = cloneStream(current);
-    if (typeof raw.status === 'string' && raw.status.trim()) {
-      next.status = raw.status.trim();
-    }
     const incomingLastSeq = typeof raw.lastSeq === 'number' ? raw.lastSeq : undefined;
+    const meta = extractRunTriggerMetadata(raw);
+
+    // Match mergeHydratedActiveRunStream: never let a stale lower-seq snapshot overwrite
+    // newer text, reasoning, status, steps, stepNotes, or uiBlocks; only backfill missing metadata.
+    if (incomingLastSeq !== undefined && next.lastSeq !== undefined && incomingLastSeq < next.lastSeq) {
+      if (!next.trigger && meta.trigger) next.trigger = meta.trigger;
+      if (next.startedAt === undefined && meta.startedAt !== undefined) next.startedAt = meta.startedAt;
+      return next;
+    }
+
     const isNewerSnapshot = incomingLastSeq !== undefined && incomingLastSeq > next.lastSeq;
+    const isSettledCurrent = next.endedAt !== undefined || isTerminalStatus(next.status);
+    const textProtectedByReplacement =
+      next.textReplacedSeq !== undefined && (incomingLastSeq === undefined || incomingLastSeq <= next.textReplacedSeq);
+
+    if (typeof raw.status === 'string' && raw.status.trim()) {
+      const candidateStatus = raw.status.trim();
+      if (!isTerminalStatus(next.status) || isTerminalStatus(candidateStatus)) {
+        next.status = candidateStatus;
+      }
+    }
     if (isNewerSnapshot) {
       next.lastSeq = incomingLastSeq;
     }
@@ -735,10 +752,20 @@ export function createBotChatController(
     if (normalizedNotes && (notesAdvanced || normalizedNotes.length >= (next.stepNotes?.length ?? 0))) {
       next.stepNotes = mergeMobileStepNotes(next.stepNotes, normalizedNotes);
     }
-    if (typeof raw.text === 'string' && (isNewerSnapshot || raw.text.length >= next.text.length || notesAdvanced)) {
+    if (
+      typeof raw.text === 'string' &&
+      !textProtectedByReplacement &&
+      !(isSettledCurrent && !isNewerSnapshot) &&
+      (isNewerSnapshot || raw.text.length >= next.text.length)
+    ) {
       next.text = raw.text;
     }
-    if (typeof raw.reasoning === 'string' && (isNewerSnapshot || raw.reasoning.length >= next.reasoningText.length)) {
+    if (
+      typeof raw.reasoning === 'string' &&
+      !textProtectedByReplacement &&
+      !(isSettledCurrent && !isNewerSnapshot) &&
+      (isNewerSnapshot || raw.reasoning.length >= next.reasoningText.length)
+    ) {
       next.reasoningText = raw.reasoning;
     }
     if (typeof raw.error === 'string' && raw.error.trim()) {
@@ -776,7 +803,6 @@ export function createBotChatController(
     } else if (isTerminalStatus(next.status) && next.endedAt === undefined) {
       next.endedAt = Date.now();
     }
-    const meta = extractRunTriggerMetadata(raw);
     if (!next.trigger && meta.trigger) next.trigger = meta.trigger;
     if (next.startedAt === undefined && meta.startedAt !== undefined) next.startedAt = meta.startedAt;
     return next;

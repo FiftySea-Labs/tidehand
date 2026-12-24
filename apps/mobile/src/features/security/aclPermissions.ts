@@ -110,7 +110,7 @@ export function canUploadBotAttachment(acl: EffectiveAclView | null | undefined,
 export function canSwitchBotModel(
   acl: EffectiveAclView | null | undefined,
   botId?: string,
-  session?: { ownerPrincipalId?: string },
+  session?: { ownerPrincipalId?: string; archived?: boolean },
 ): boolean {
   return canSwitchBotModelShared(toMobileAclContext(acl), botId ?? '', session);
 }

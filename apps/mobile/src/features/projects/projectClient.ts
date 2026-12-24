@@ -1,6 +1,6 @@
 import type { ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import {
-  canEditProjectConfig,
+  canCollaborateProject,
   RemoteProtocolError,
   type EffectiveAclView,
   type ProjectGrantMode,
@@ -313,8 +313,9 @@ export function hostSupportsProjectsV2(hostCapabilities: MobileCapabilitiesColle
 export function canEditProjectRemotely(
   acl: EffectiveAclView | null | undefined,
   grantMode?: ProjectGrantMode,
+  projectId?: string,
 ): boolean {
-  return canEditProjectConfig({ isLocal: false, acl }, { remoteGrantMode: grantMode });
+  return canCollaborateProject({ isLocal: false, acl }, { id: projectId, remoteGrantMode: grantMode });
 }
 
 export function assertProjectsSupported(

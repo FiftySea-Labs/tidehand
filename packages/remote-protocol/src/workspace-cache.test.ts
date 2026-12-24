@@ -201,7 +201,7 @@ test('WorkspaceFrameCache v3 persists groups, pins, group chats, schedules, ACL,
     });
   }
   await cache.saveBotConversations('host-a', {
-    'bot-1': [{ id: 'sess-0', botId: 'bot-1', title: 'Session 0', updatedAt: 1000 }],
+    'bot-1': [{ id: 'sess-0', botId: 'bot-1', title: 'Session 0', ownerPrincipalId: 'member:alice', updatedAt: 1000 }],
   });
   assert.equal(metaStore.reads, 0);
   assert.equal(metaStore.writes, 0);
@@ -211,6 +211,7 @@ test('WorkspaceFrameCache v3 persists groups, pins, group chats, schedules, ACL,
   assert.equal(pages.recentSessions.length, MAX_CACHED_SESSIONS);
   assert.equal(pages.recentGroupSessions.length, MAX_CACHED_GROUP_SESSIONS);
   assert.equal(pages.conversationsByBot['bot-1']?.length, 1);
+  assert.equal(pages.conversationsByBot['bot-1']?.[0]?.ownerPrincipalId, 'member:alice');
 });
 
 test('WorkspaceFrameCache fences in-flight writes across wipeHost and garbage-collects orphan hosts', async () => {
