@@ -73,6 +73,29 @@ export function hasMobilePendingAskUser(
 }
 
 /**
+ * Returns true when the current composer session state (excluding draft emptiness)
+ * is eligible to answer a pending `ask_user` card directly. Used for empty-draft
+ * placeholder selection as well as non-empty direct-reply detection.
+ */
+export function isMobileDirectAskUserContextEligible(params: {
+  pendingAskUser: boolean;
+  attachmentCount: number;
+  contextRefCount: number;
+  hasLocation: boolean;
+  hasQuote: boolean;
+  isEditing: boolean;
+}): boolean {
+  return (
+    params.pendingAskUser &&
+    params.attachmentCount === 0 &&
+    params.contextRefCount === 0 &&
+    !params.hasLocation &&
+    !params.hasQuote &&
+    !params.isEditing
+  );
+}
+
+/**
  * Returns true when the current Mobile composer draft can directly answer a pending
  * `ask_user` card (plain text without attachments, location, `@` context refs, reply quote, or edit mode).
  */
@@ -86,32 +109,24 @@ export function isMobileDirectAskUserReplyReady(params: {
   hasQuote: boolean;
   isEditing: boolean;
 }): boolean {
-  return (
-    params.pendingAskUser &&
-    params.canSend &&
-    params.hasDraftText &&
-    params.attachmentCount === 0 &&
-    params.contextRefCount === 0 &&
-    !params.hasLocation &&
-    !params.hasQuote &&
-    !params.isEditing
-  );
+  return params.canSend && params.hasDraftText && isMobileDirectAskUserContextEligible(params);
 }
 
 /**
  * Resolves the Mobile 1:1 BOT composer primary button mode (`stop` | `queue` | `send`),
  * matching Desktop's default-queue semantics while streaming and keeping direct `ask_user`
- * replies and message edits in `send` mode.
+ * replies, executable slash commands, and message edits in `send` mode.
  */
 export function resolveMobileComposerPrimaryMode(params: {
   isStreaming: boolean;
   canSend: boolean;
   directAskUserReplyReady: boolean;
   isEditing: boolean;
+  isSlashCommandDraft?: boolean;
 }): MobileComposerPrimaryMode {
   if (params.isEditing) return 'send';
   if (params.isStreaming && !params.canSend) return 'stop';
-  if (params.directAskUserReplyReady) return 'send';
+  if (params.directAskUserReplyReady || params.isSlashCommandDraft) return 'send';
   return params.isStreaming ? 'queue' : 'send';
 }
 
@@ -128,12 +143,14 @@ export function shouldShowMobileSteerButton(params: {
   attachmentCount: number;
   contextRefCount: number;
   hasLocation: boolean;
+  isSlashCommandDraft?: boolean;
 }): boolean {
   return (
     params.isStreaming &&
     params.canSend &&
     !params.directAskUserReplyReady &&
     !params.isEditing &&
+    !params.isSlashCommandDraft &&
     params.hasDraftText &&
     params.attachmentCount === 0 &&
     params.contextRefCount === 0 &&

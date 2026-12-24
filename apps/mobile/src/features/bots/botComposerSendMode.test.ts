@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { MobileAttentionItem } from '../attention/attentionStore';
 import {
   hasMobilePendingAskUser,
+  isMobileDirectAskUserContextEligible,
   isMobileDirectAskUserReplyReady,
   resolveMobileComposerPrimaryMode,
   resolveMobileSendDispatchTarget,
@@ -352,5 +353,71 @@ test('resolveMobileSendDispatchTarget defaults to send_or_queue while streaming 
       hasTrimmedText: true,
     }),
     'noop',
+  );
+});
+
+test('CR regressions: empty-draft ask_user placeholder eligibility, extraContextRefs consistency, and slash commands while streaming', () => {
+  // 1. Empty draft with pending eligible ask_user card stays eligible for direct-reply placeholder (not queue placeholder).
+  assert.equal(
+    isMobileDirectAskUserContextEligible({
+      pendingAskUser: true,
+      attachmentCount: 0,
+      contextRefCount: 0,
+      hasLocation: false,
+      hasQuote: false,
+      isEditing: false,
+    }),
+    true,
+  );
+  // Adding a project focus file (extraContextRefCount=1 -> contextRefCount=1) disables direct ask_user reply & steer consistently.
+  assert.equal(
+    isMobileDirectAskUserContextEligible({
+      pendingAskUser: true,
+      attachmentCount: 0,
+      contextRefCount: 1,
+      hasLocation: false,
+      hasQuote: false,
+      isEditing: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowMobileSteerButton({
+      isStreaming: true,
+      canSend: true,
+      directAskUserReplyReady: false,
+      isEditing: false,
+      hasDraftText: true,
+      attachmentCount: 0,
+      contextRefCount: 1,
+      hasLocation: false,
+    }),
+    false,
+  );
+
+  // 2. Executable slash commands while streaming keep primary button in send mode and hide Steer.
+  assert.equal(
+    resolveMobileComposerPrimaryMode({
+      isStreaming: true,
+      canSend: true,
+      directAskUserReplyReady: false,
+      isEditing: false,
+      isSlashCommandDraft: true,
+    }),
+    'send',
+  );
+  assert.equal(
+    shouldShowMobileSteerButton({
+      isStreaming: true,
+      canSend: true,
+      directAskUserReplyReady: false,
+      isEditing: false,
+      hasDraftText: true,
+      attachmentCount: 0,
+      contextRefCount: 0,
+      hasLocation: false,
+      isSlashCommandDraft: true,
+    }),
+    false,
   );
 });

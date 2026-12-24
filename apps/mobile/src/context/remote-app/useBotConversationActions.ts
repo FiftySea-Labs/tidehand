@@ -938,6 +938,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     ): Promise<{
       delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
       runId?: string;
+      queued?: boolean;
       outboxEntryId?: string;
       resolvedAttentionId?: string;
     }> => {

@@ -326,10 +326,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     [activeStreamMeta.status, inlineAttentions],
   );
   const isStreaming = activeStreamState.isStreaming;
-  const pendingAskUser = useMemo(
-    () => hasMobilePendingAskUser(inlineAttentions, ownerAccess),
-    [inlineAttentions, ownerAccess],
-  );
+  const pendingAskUser = hasMobilePendingAskUser(inlineAttentions, ownerAccess);
 
   const defaultTitle = tMobile(language, 'common.session.defaultTitle');
   const fallbackMentionItems = useMemo<MentionCandidate[]>(
@@ -1011,6 +1008,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
           canSwitchModel={canSwitchModel}
           isStreaming={isStreaming}
           pendingAskUser={pendingAskUser}
+          extraContextRefCount={extraContextRefs?.length ?? 0}
           draft={draft}
           postSendGuard={postSendGuard}
           inputRef={inputRef}

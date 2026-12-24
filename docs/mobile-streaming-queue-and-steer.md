@@ -14,16 +14,17 @@ When a 1:1 BOT conversation is actively streaming a response on Mobile (`apps/mo
      - **Streaming + non-empty payload** (and not editing, not direct `ask_user` reply):
        - Primary button becomes **Queue** (`clock` icon, accent fill, accessibility label `Queue message` / `排队发送`) and invokes `sendBotMessage` (`conversations.send`), projecting optimistically into the session's queued strip and flashing a calm toast (`Queued for next turn` / `已排入下一轮队列`) when queued (or the offline outbox notice if queued offline).
        - Hardware keyboard `send` (`Cmd+Enter` on iPad) uses the same default-queue handler, matching Desktop `Enter`.
-       - When the draft is eligible for live steer (plain text present, no attachments, no location, no `@` context refs, not editing, not direct `ask_user` reply), a compact secondary **Steer** (`插话`) pill button (`34pt` height, hairline border, matching Editorial L2 surface tokens) appears immediately to the left of the primary Queue button. Tapping it explicitly invokes `steerOrQueueBotMessage` (`runs.steerActive`) and flashes `Steered active run` (or `Queued for next turn` if the engine is `queue-only` or the active run settled mid-RTT).
+       - When the draft is eligible for live steer (plain text present, not a slash command, no attachments, no location, no `@` or project focus `extraContextRefs`, not editing, not direct `ask_user` reply), a compact secondary **Steer** (`插话`) pill button (`34pt` height, hairline border, `theme.colors.surface` fill + `theme.colors.border` matching `composerStatusPill` above the capsule) appears immediately to the left of the primary Queue button. Tapping it explicitly invokes `steerOrQueueBotMessage` (`runs.steerActive`) and flashes `Steered active run` (or `Queued for next turn` only when the fallback was actually queued with `queued !== false`).
      - **Queued strip promotion**: Messages already queued remain promotable to Steer in one tap inside `BotChatStreamView` (`onPromoteQueuedToSteer`), alongside edit, pause/resume, merge, split-to-new-conversation, reorder, and cancel.
 
 2. **Responsive Single-Line / Stacked Composer Layout Integrity**:
-   - Extend `composerMultilineLayout.ts` and `useMobileComposerLayout.ts` with `extraTrailingWidth` so single-line capsule horizontal insets and single-line text width measurement reserve space for the `Steer` pill whenever it is visible.
+   - Extend `composerMultilineLayout.ts` and `useMobileComposerLayout.ts` with `extraTrailingWidth` fed from the `Steer` pill's measured `onLayout` width (`(measuredSteerWidth || 64) + 8` gap) so single-line capsule horizontal insets and single-line text width measurement reserve exact space across locales and dynamic `fontScale` (`<= 1.15x`) whenever the pill is visible.
    - Text never overlaps the `Steer` pill in single-line mode and smoothly transitions to the full-width two-row stacked card with hysteresis once the draft exceeds the single-line width.
    - Keep `<TextInput>` mounted permanently so keyboard focus and CJK IME composition never drop when `isStreaming` or `showSteerButton` changes.
 
 3. **EAS OTA Compatibility**:
    - All changes stay strictly within JS/TS (`apps/mobile/src`, `packages/i18n`, docs/catalog/system-skills) with zero native Swift/Kotlin changes, preserving the EAS OTA native fingerprint.
+   - To keep the native fingerprint unchanged for OTA updates, an independent iPad hardware keyboard `Tab` shortcut for Steer is intentionally deferred to the next native binary release (`tidehand-key-commands`); existing `Cmd+Enter` (`send`) aligns with Desktop's default Queue behavior while streaming.
 
 ## Contracts & Failure Handling
 

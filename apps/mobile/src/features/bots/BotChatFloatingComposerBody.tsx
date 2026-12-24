@@ -1,9 +1,9 @@
 import type React from 'react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
-import type { SlashCommandSpec } from '@tidehand/composer-kit';
+import { parseSlashInvocation, type SlashCommandSpec } from '@tidehand/composer-kit';
 import {
   ComposerPasteView,
   type PastedNativeError,
@@ -22,10 +22,12 @@ import { useReliableWindowDimensions } from '../../components/ResponsiveLayout';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { resolveComposerMentionSegmentColors } from '../composer/composerInputMetrics';
+import { COMPOSER_CONTROL_GAP } from '../composer/composerMultilineLayout';
 import { useMobileComposerLayout } from '../composer/useMobileComposerLayout';
 import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
 import { BotDelegationsBanner } from './BotDelegationsBanner';
 import {
+  isMobileDirectAskUserContextEligible,
   isMobileDirectAskUserReplyReady,
   resolveMobileComposerPrimaryMode,
   shouldShowMobileSteerButton,
@@ -45,6 +47,7 @@ export interface BotChatFloatingComposerBodyProps {
   canSwitchModel: boolean;
   isStreaming: boolean;
   pendingAskUser?: boolean;
+  extraContextRefCount?: number;
   draft: string;
   /** Optional synchronously-armed post-send clear guard shared with `handleSend`. */
   postSendGuard?: PostSendClearGuard;
@@ -93,7 +96,7 @@ export interface BotChatFloatingComposerBodyProps {
   composerCollarSlot?: React.ReactNode;
 }
 
-const COMPOSER_STEER_PILL_EXTRA_WIDTH = 66;
+const COMPOSER_STEER_PILL_FALLBACK_WIDTH = 64;
 
 export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyProps) {
   const { theme } = useMobileTheme();
@@ -108,6 +111,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     canSwitchModel,
     isStreaming,
     pendingAskUser = false,
+    extraContextRefCount = 0,
     draft,
     postSendGuard,
     sendCommitSeq = 0,
@@ -131,13 +135,27 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     composerCtxPct,
   } = props;
 
-  const hasDraftText = draft.trim().length > 0;
+  const [measuredSteerWidth, setMeasuredSteerWidth] = useState(0);
+  const trimmedDraft = draft.trim();
+  const hasDraftText = trimmedDraft.length > 0;
   const attachmentCount = attachments.length;
-  const contextRefCount = composerKit.trackedMentions.length + composerKit.trayContextRefs.length;
+  const contextRefCount =
+    composerKit.trackedMentions.length + composerKit.trayContextRefs.length + Math.max(0, extraContextRefCount);
   const hasLocation = Boolean(attachedLocation);
   const hasQuote = Boolean(quotedMessage);
   const isEditing = Boolean(editingMessageId);
+  const isSlashCommandDraft =
+    composerKit.trigger?.mode === 'slash' ||
+    (attachmentCount === 0 && Boolean(parseSlashInvocation(trimmedDraft, { isGroupChat: false })));
 
+  const directAskUserContextEligible = isMobileDirectAskUserContextEligible({
+    pendingAskUser,
+    attachmentCount,
+    contextRefCount,
+    hasLocation,
+    hasQuote,
+    isEditing,
+  });
   const directAskUserReplyReady = isMobileDirectAskUserReplyReady({
     pendingAskUser,
     canSend,
@@ -153,10 +171,10 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     canSend,
     directAskUserReplyReady,
     isEditing,
+    isSlashCommandDraft,
   });
   const showSteerButton =
     Boolean(props.onSteer) &&
-    composerKit.trigger?.mode !== 'slash' &&
     shouldShowMobileSteerButton({
       isStreaming,
       canSend,
@@ -166,6 +184,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
       attachmentCount,
       contextRefCount,
       hasLocation,
+      isSlashCommandDraft,
     });
 
   const composerLayout = useMobileComposerLayout({
@@ -173,7 +192,9 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     baseFontSize: theme.typography.base,
     hasLeadingButton: canUploadAttach,
     hasVoiceButton: true,
-    extraTrailingWidth: showSteerButton ? COMPOSER_STEER_PILL_EXTRA_WIDTH : 0,
+    extraTrailingWidth: showSteerButton
+      ? (measuredSteerWidth || COMPOSER_STEER_PILL_FALLBACK_WIDTH) + COMPOSER_CONTROL_GAP
+      : 0,
     maxWidth,
     composerFocused,
     onCardHeightChange: props.onComposerCardHeightChange,
@@ -556,7 +577,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                   placeholder={
                     voiceListening
                       ? translateMobile(language, 'chatVoiceListening')
-                      : isStreaming && !directAskUserReplyReady && !isEditing
+                      : isStreaming && !directAskUserContextEligible && !isEditing
                         ? translateMobile(language, 'chatQueuePlaceholder')
                         : tMobile(language, 'common.composer.placeholder.mobile')
                   }
@@ -641,6 +662,12 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                     testID="bot.steerButton"
                     accessibilityRole="button"
                     accessibilityLabel={translateMobile(language, 'chatSteer')}
+                    onLayout={(event) => {
+                      const nextWidth = Math.ceil(event.nativeEvent.layout.width);
+                      if (nextWidth > 0) {
+                        setMeasuredSteerWidth((prev) => (Math.abs(prev - nextWidth) >= 1 ? nextWidth : prev));
+                      }
+                    }}
                     onPress={props.onSteer}
                     style={({ pressed }) => [
                       styles.steerPill,

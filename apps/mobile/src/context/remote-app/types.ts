@@ -323,6 +323,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   ) => Promise<{
     delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
     runId?: string;
+    queued?: boolean;
     outboxEntryId?: string;
     resolvedAttentionId?: string;
   }>;

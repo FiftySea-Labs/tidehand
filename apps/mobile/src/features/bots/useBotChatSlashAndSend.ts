@@ -324,12 +324,6 @@ export function useBotChatSlashAndSend(params: {
         return;
       }
 
-      if (intent === 'default' && isStreaming && !canSend && activeStreamRunId) {
-        releaseCommit();
-        await cancelRun(activeStreamRunId);
-        return;
-      }
-
       const rawText = wireText;
       const quoteLabel = buildQuotedMessagePrefix(
         quotedMessage,
@@ -415,6 +409,15 @@ export function useBotChatSlashAndSend(params: {
       releaseCommit();
 
       try {
+        const mergedContextRefs: StructuredContextRef[] = [];
+        const seenContextKeys = new Set<string>();
+        for (const ref of [...contextRefs, ...(extraContextRefs ?? [])]) {
+          const key = `${ref.kind}:${ref.id}`;
+          if (seenContextKeys.has(key)) continue;
+          seenContextKeys.add(key);
+          mergedContextRefs.push(ref);
+        }
+
         const dispatchTarget = resolveMobileSendDispatchTarget({
           intent,
           isStreaming,
@@ -423,7 +426,7 @@ export function useBotChatSlashAndSend(params: {
           isEditing: Boolean(editTargetId),
           hasAttachments: attachmentIds.length > 0,
           hasLocation: Boolean(locationToSend),
-          hasContextRefs: contextRefs.length > 0,
+          hasContextRefs: mergedContextRefs.length > 0,
           hasTrimmedText: Boolean(text.trim()),
         });
 
@@ -448,22 +451,15 @@ export function useBotChatSlashAndSend(params: {
             flashNotice(
               tMobile(language, online ? 'mobile.bots.outboxWaitingToRetry' : 'mobile.bots.outboxWaitingForConnection'),
             );
-          } else if (res.delivery !== 'answered_input') {
-            flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
+          } else if (res.delivery === 'steered') {
+            flashNotice(translateMobile(language, 'chatSteeredHint'));
+          } else if (res.delivery === 'queued' && res.queued !== false) {
+            flashNotice(translateMobile(language, 'chatQueuedHint'));
           }
           return;
         }
 
         if (dispatchTarget === 'noop') return;
-
-        const mergedContextRefs: StructuredContextRef[] = [];
-        const seenContextKeys = new Set<string>();
-        for (const ref of [...contextRefs, ...(extraContextRefs ?? [])]) {
-          const key = `${ref.kind}:${ref.id}`;
-          if (seenContextKeys.has(key)) continue;
-          seenContextKeys.add(key);
-          mergedContextRefs.push(ref);
-        }
 
         const directAskUserReply = Boolean(
           pendingAskUser &&
