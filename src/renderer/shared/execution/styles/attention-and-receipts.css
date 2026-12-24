@@ -110,6 +110,81 @@
   gap: 12px;
   padding: 16px 18px;
 }
+
+/* Unsent form / question draft preservation (L1 left-rail read-only display) */
+.inline-attention-closed-drafts {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+.unsent-draft-panel {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 0 8px 12px;
+  border-left: 1.5px solid var(--border);
+  font-size: 12.5px;
+}
+.unsent-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.unsent-draft-title {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.unsent-draft-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.unsent-draft-copy-btn,
+.unsent-draft-row-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.unsent-draft-copy-btn:hover,
+.unsent-draft-row-copy:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.unsent-draft-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.unsent-draft-row {
+  display: grid;
+  gap: 2px;
+}
+.unsent-draft-label {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.unsent-draft-value-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+}
+.unsent-draft-value {
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
 .sem-attention-card.is-inbox {
   box-shadow: none;
 }

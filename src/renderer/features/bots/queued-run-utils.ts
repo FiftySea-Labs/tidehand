@@ -44,6 +44,7 @@ export function selectActiveSessionRun(runs: readonly Run[], activeStatuses: Rea
         !isInternalProactiveReflectionRun(r) &&
         activeStatuses.has(r.status) &&
         r.restorePaused !== true &&
+        r.userPaused !== true &&
         !isOptimisticRunId(r.id),
     )
   );

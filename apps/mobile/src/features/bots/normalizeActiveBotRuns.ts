@@ -103,6 +103,7 @@ export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedAc
     const toolPreparing = status === 'running' ? parseMobileToolPreparing(obj.toolPreparing) : undefined;
     const detail = asErrorDetail(obj.errorDetail);
     const restorePaused = obj.restorePaused === true;
+    const userPaused = obj.userPaused === true;
     const reqInput =
       req?.input && typeof req.input === 'object' && !Array.isArray(req.input)
         ? (req.input as Record<string, unknown>)
@@ -123,6 +124,7 @@ export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedAc
       ...(stepNotes.length > 0 ? { stepNotes } : {}),
       ...(toolPreparing ? { toolPreparing } : {}),
       ...(restorePaused ? { restorePaused: true } : {}),
+      ...(userPaused ? { userPaused: true } : {}),
       ...(queuedText ? { queuedText } : {}),
       ...(uiBlocks && uiBlocks.length > 0 ? { uiBlocks } : {}),
       ...extractRunTriggerMetadata(obj),

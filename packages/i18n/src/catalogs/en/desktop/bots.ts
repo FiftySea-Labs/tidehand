@@ -470,4 +470,14 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.memoryPrivateToast': 'Memory set to private',
   'desktop.bots.groupRoundCappedSteps': 'Sequential handoff stopped after reaching the {maxHops}-step limit.',
   'desktop.bots.groupRoundCappedQuota': 'Sequential handoff stopped because the usage quota limit was reached.',
+  'desktop.bots.backgroundPreCompactionReady': 'Pre-compaction summary ready',
+  'desktop.bots.pauseQueuedMessage': 'Pause queued message',
+  'desktop.bots.pausedQueuedMessage': 'Queued message paused',
+  'desktop.bots.pausedQueuedShort': 'Paused',
+  'desktop.bots.pausedQueuedHint': 'Paused — stays in queue until resumed',
+  'desktop.bots.mergeQueued': 'Merge',
+  'desktop.bots.mergeQueuedCount': 'Merge ({count})',
+  'desktop.bots.mergedQueuedMessages': 'Merged {count} queued messages',
+  'desktop.bots.rewindCrossEngineNote':
+    'This rewind crosses a model switch boundary. The active model will start a clean session from a summary of earlier turns.',
 });

@@ -365,10 +365,13 @@ export function persistOpenedBotSnapshots(params: {
 }
 
 export function mergeHydratedPausedQueuedRuns(
-  prev: Record<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>,
-  incomingBySession: ReadonlyMap<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>,
+  prev: Record<string, Array<{ runId: string; text: string; restorePaused?: boolean; userPaused?: boolean }>>,
+  incomingBySession: ReadonlyMap<
+    string,
+    Array<{ runId: string; text: string; restorePaused?: boolean; userPaused?: boolean }>
+  >,
   reconciledSessionIds?: Iterable<string>,
-): Record<string, Array<{ runId: string; text: string; restorePaused?: boolean }>> {
+): Record<string, Array<{ runId: string; text: string; restorePaused?: boolean; userPaused?: boolean }>> {
   const sessionsToReconcile = new Set<string>(incomingBySession.keys());
   if (reconciledSessionIds) {
     for (const sid of reconciledSessionIds) {
@@ -386,10 +389,10 @@ export function mergeHydratedPausedQueuedRuns(
     const prevById = new Map(existing.map((entry) => [entry.runId, entry]));
 
     let sessionChanged = false;
-    const reconciled: Array<{ runId: string; text: string; restorePaused?: boolean }> = [];
+    const reconciled: Array<{ runId: string; text: string; restorePaused?: boolean; userPaused?: boolean }> = [];
     const seenIds = new Set<string>();
     for (const entry of existing) {
-      if (entry.restorePaused && !incomingIds.has(entry.runId)) {
+      if ((entry.restorePaused || entry.userPaused) && !incomingIds.has(entry.runId)) {
         sessionChanged = true;
         continue;
       }
@@ -402,11 +405,17 @@ export function mergeHydratedPausedQueuedRuns(
       const mergedEntry = {
         runId: entry.runId,
         text: entry.text || prevEntry?.text || '',
-        restorePaused: true,
+        ...(entry.restorePaused ? { restorePaused: true } : {}),
+        ...(entry.userPaused ? { userPaused: true } : {}),
       };
       if (seenIds.has(entry.runId)) {
         const idx = reconciled.findIndex((item) => item.runId === entry.runId);
-        if (idx >= 0 && (reconciled[idx]!.text !== mergedEntry.text || reconciled[idx]!.restorePaused !== true)) {
+        if (
+          idx >= 0 &&
+          (reconciled[idx]!.text !== mergedEntry.text ||
+            reconciled[idx]!.restorePaused !== mergedEntry.restorePaused ||
+            reconciled[idx]!.userPaused !== mergedEntry.userPaused)
+        ) {
           reconciled[idx] = mergedEntry;
           sessionChanged = true;
         }

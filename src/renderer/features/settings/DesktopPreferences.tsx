@@ -22,6 +22,8 @@ export interface DesktopSettingsData {
     sshEnabled?: boolean;
     statusIslandEnabled?: boolean;
     statusIslandQuietOnFocusedRoute?: boolean;
+    backgroundPreCompaction?: boolean;
+    idleSessionAutoArchive?: boolean;
   };
   sidebarPins?: Array<{ kind: 'bot' | 'flow'; id: string }>;
   shortcuts?: ShortcutOverrides;

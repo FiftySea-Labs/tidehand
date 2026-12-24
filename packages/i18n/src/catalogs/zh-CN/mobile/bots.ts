@@ -605,4 +605,10 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.quickSummarizePrompt': '请总结这段内容的核心要点。',
   'mobile.bots.quickTranslatePrompt': '请将这段内容自然地翻译成中文（如本身是中文则译为英文）。',
   'mobile.bots.sideQuestionExcerptPrefix': '针对以下选中片段：',
+  'mobile.bots.pauseQueuedMessage': '暂停此排队消息',
+  'mobile.bots.pausedQueuedMessage': '已暂停排队消息',
+  'mobile.bots.pausedQueuedShort': '已暂停',
+  'mobile.bots.mergeQueued': '合并',
+  'mobile.bots.mergedQueuedMessages': '已合并 {count} 条排队消息',
+  'mobile.bots.rewindCrossEngineNote': '本次回退跨越了模型切换边界，当前模型将基于此前对话摘要继续执行。',
 });

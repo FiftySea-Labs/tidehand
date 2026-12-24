@@ -397,4 +397,10 @@ export const zhCNDesktopSettingsGeneral: ExactTranslation<typeof enDesktopSettin
   'desktop.settingsGeneral.trustedLanScheme': '协议',
   'desktop.settingsGeneral.trustedLanHost': '主机地址',
   'desktop.settingsGeneral.trustedLanPort': '端口',
+  'desktop.settingsGeneral.backgroundPreCompaction': '后台静默预压缩',
+  'desktop.settingsGeneral.backgroundPreCompactionDesc':
+    '会话上下文达到 65% 且空闲 20 秒后在后台预先生成摘要，触发压缩时可瞬时完成。',
+  'desktop.settingsGeneral.idleSessionAutoArchive': '闲置会话自动归档',
+  'desktop.settingsGeneral.idleSessionAutoArchiveDesc':
+    '自动归档闲置超过 14 天或单 BOT 超过 50 个活跃会话中最旧的已结束会话。置顶、当前查看、运行中及待确认会话永不自动归档。',
 };

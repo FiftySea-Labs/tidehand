@@ -76,6 +76,7 @@ export function AttentionCardView(props: {
   executorKind?: 'bot' | 'flow';
   bot?: Bot;
   flow?: Flow;
+  sessionId?: string;
   delegatedFromLabel?: string;
   pending: boolean;
   actionPending?: boolean;
@@ -681,7 +682,7 @@ export function AttentionCardView(props: {
               <Field label={t('desktop.execution.yourAnswer')} multiline value={answer()} onInput={setAnswer} />
             }
           >
-            <AttentionStructuredInput item={props.item} onChange={setStructuredState} />
+            <AttentionStructuredInput item={props.item} sessionId={props.sessionId} onChange={setStructuredState} />
           </Show>
         </Show>
 

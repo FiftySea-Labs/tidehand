@@ -20,21 +20,32 @@ export function partitionHydratedBotRuns(
   isActive: (status: string) => boolean,
 ): {
   seeded: MobileActiveRunStream[];
-  pausedQueuedBySession: Map<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>;
+  pausedQueuedBySession: Map<
+    string,
+    Array<{ runId: string; text: string; restorePaused?: boolean; userPaused?: boolean }>
+  >;
   topicsToSubscribe: RemoteTopic[];
   topicsToUnsubscribe: RemoteTopic[];
 } {
   const seeded: MobileActiveRunStream[] = [];
-  const pausedQueuedBySession = new Map<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>();
+  const pausedQueuedBySession = new Map<
+    string,
+    Array<{ runId: string; text: string; restorePaused?: boolean; userPaused?: boolean }>
+  >();
   const topicsToSubscribe: RemoteTopic[] = [];
   const topicsToUnsubscribe: RemoteTopic[] = [];
   for (const item of runs) {
     const sid = item.sessionId ?? fallbackSessionId;
     if (!item.runId || !sid) continue;
-    if (item.status === 'queued' && item.restorePaused === true) {
+    if (item.status === 'queued' && (item.restorePaused === true || item.userPaused === true)) {
       registerRunTarget(item.runId, { kind: 'bot', botId, sessionId: sid });
       const list = pausedQueuedBySession.get(sid) ?? [];
-      list.push({ runId: item.runId, text: item.queuedText ?? '', restorePaused: true });
+      list.push({
+        runId: item.runId,
+        text: item.queuedText ?? '',
+        ...(item.restorePaused ? { restorePaused: true } : {}),
+        ...(item.userPaused ? { userPaused: true } : {}),
+      });
       pausedQueuedBySession.set(sid, list);
       topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
       continue;
@@ -42,6 +53,7 @@ export function partitionHydratedBotRuns(
     const {
       sessionId: _omitSessionId,
       restorePaused: _omitRestorePaused,
+      userPaused: _omitUserPaused,
       queuedText: _omitQueuedText,
       ...snapshot
     } = item;

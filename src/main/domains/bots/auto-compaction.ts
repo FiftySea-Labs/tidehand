@@ -47,6 +47,7 @@ import {
   type LiveWarmPrefixMessage,
   type LiveWarmPrefixSnapshot,
 } from './auto-compaction-helpers';
+import { BackgroundPreCompactionManager, computePreCompactionModelScope } from './background-pre-compaction';
 import { isInteractiveSessionOverrideRun } from './session-model-override';
 import { computeBotContextFingerprint, type Bot, type Message, type Session } from './types';
 
@@ -106,6 +107,14 @@ function resolveAutoCompactSelection(params: {
 export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   const inFlightCompactions = new Map<string, Promise<void>>();
   const warmPrefixStore = createLiveWarmPrefixStore(deps.store);
+  const backgroundPreCompaction = new BackgroundPreCompactionManager({
+    store: deps.store,
+    memory: deps.memory,
+    sessionMessages: deps.sessionMessages,
+    latestSessionReportedTokens: deps.latestSessionReportedTokens,
+    isSessionCompacting: (sessionId) => inFlightCompactions.has(sessionId),
+    getCompactionSummarizer: deps.getCompactionSummarizer,
+  });
 
   function recordWarmPrefixSnapshot(sessionId: string, snapshot: LiveWarmPrefixSnapshot): void {
     warmPrefixStore.record(sessionId, snapshot);
@@ -119,11 +128,13 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   function invalidateBotWarmPrefixes(botId: string): void {
     warmPrefixStore.invalidateBot(botId);
     cacheExpiryCompaction.forgetBot(botId);
+    backgroundPreCompaction.invalidateBot(botId);
   }
 
   function invalidateSessionWarmPrefix(sessionId: string): void {
     warmPrefixStore.invalidateSession(sessionId);
     cacheExpiryCompaction.cancel(sessionId);
+    backgroundPreCompaction.invalidateSession(sessionId);
   }
 
   const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
@@ -239,6 +250,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     }
     deps.onSessionCompacted?.(bot.id, session.id);
     cacheExpiryCompaction.cancel(session.id);
+    backgroundPreCompaction.invalidateSession(session.id);
     warmPrefixStore.clearSession(session.id);
     return compaction;
   }
@@ -493,7 +505,19 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         let summaryOverride: string | undefined;
         let nativeCompacted = false;
         let nativeAfterTokens: number | undefined;
-        const summarizer = deps.getCompactionSummarizer?.();
+        const prePrepared = !plan.nativeTarget
+          ? backgroundPreCompaction.consumePrepared({
+              bot,
+              session,
+              latestCompactionId: latest?.id,
+              selectionUsed,
+              eligible,
+            })
+          : undefined;
+        if (prePrepared) {
+          summaryOverride = prePrepared.summary;
+        }
+        const summarizer = !summaryOverride ? deps.getCompactionSummarizer?.() : undefined;
         if (summarizer) {
           try {
             summaryOverride = await summarizer({
@@ -915,7 +939,20 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       let summaryOverride: string | undefined;
       let nativeCompacted = false;
       let nativeAfterTokens: number | undefined;
-      const summarizer = deps.getCompactionSummarizer?.();
+      const prePrepared = !plan.nativeTarget
+        ? backgroundPreCompaction.consumePrepared({
+            bot: botSnapshot,
+            session: sessionSnapshot,
+            latestCompactionId: latestBefore?.id,
+            selectionUsed: manualSelectionSnapshot,
+            eligible: eligibleBefore,
+            instructions,
+          })
+        : undefined;
+      if (prePrepared) {
+        summaryOverride = prePrepared.summary;
+      }
+      const summarizer = !summaryOverride ? deps.getCompactionSummarizer?.() : undefined;
       if (summarizer) {
         try {
           summaryOverride = await summarizer({
@@ -1005,6 +1042,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         }
         resetCompactionGuard(deps.store, sessionId);
         cacheExpiryCompaction.cancel(sessionId);
+        backgroundPreCompaction.invalidateSession(sessionId);
         warmPrefixStore.clearSession(sessionId);
         if (!isNativeCliCompaction) {
           deps.onCompacted?.(sessionId);
@@ -1022,6 +1060,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     resetSessionFailures: (sessionId: string, opts?: { removeWorkspaceDocSnapshots?: boolean }) => {
       resetCompactionGuard(deps.store, sessionId);
       cacheExpiryCompaction.cancel(sessionId);
+      backgroundPreCompaction.invalidateSession(sessionId);
       warmPrefixStore.resetSession(sessionId);
       if (opts?.removeWorkspaceDocSnapshots) {
         removeSessionWorkspaceDocSnapshots(deps.store, sessionId);
@@ -1030,12 +1069,42 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     recordWarmPrefixSnapshot,
     invalidateBotWarmPrefixes,
     invalidateSessionWarmPrefix,
-    beginTurn: (sessionId: string) => cacheExpiryCompaction.beginTurn(sessionId),
+    hasPreparedPreCompaction: (bot: Bot, session: Session) => {
+      const latest = latestCompaction(deps.store, bot.id, session.id);
+      const modelScope = computePreCompactionModelScope(session.modelOverride ?? bot.selection);
+      return backgroundPreCompaction.hasPrepared(session.id, {
+        botId: bot.id,
+        compactionId: latest?.id,
+        historyEpoch: bot.historyEpoch,
+        sessionHistoryEpoch: session.historyEpoch ?? 0,
+        modelScope,
+      });
+    },
+    prepareBackgroundPreCompactionNow: (botId: string, sessionId: string) =>
+      backgroundPreCompaction.prepareNow(botId, sessionId),
+    beginTurn: (sessionId: string) => {
+      cacheExpiryCompaction.beginTurn(sessionId);
+      backgroundPreCompaction.beginTurn(sessionId);
+    },
     observeUsage: (sessionId: string, usage?: Data, botId?: string, selectionKey?: string) =>
       cacheExpiryCompaction.observeUsage(sessionId, usage, botId, selectionKey),
-    sessionIdle: (botId: string, sessionId: string) => cacheExpiryCompaction.sessionIdle(botId, sessionId),
-    forgetBot: (botId: string) => cacheExpiryCompaction.forgetBot(botId),
-    dispose: () => cacheExpiryCompaction.dispose(),
+    sessionIdle: (botId: string, sessionId: string) => {
+      cacheExpiryCompaction.sessionIdle(botId, sessionId);
+      backgroundPreCompaction.sessionIdle(botId, sessionId);
+    },
+    forgetBot: (botId: string) => {
+      cacheExpiryCompaction.forgetBot(botId);
+      backgroundPreCompaction.invalidateBot(botId);
+    },
+    onBackgroundPreCompactionSettingChanged: (enabled: boolean) => {
+      if (!enabled) {
+        backgroundPreCompaction.dispose();
+      }
+    },
+    dispose: () => {
+      cacheExpiryCompaction.dispose();
+      backgroundPreCompaction.dispose();
+    },
     recordMidTurnNativeCompactions,
     reconcileObservedUsage,
     runAutoCompactAsync,

@@ -203,6 +203,8 @@ export function GeneralSettings(props: { desktop?: boolean }) {
       remoteChatContentEnabled: boolean;
       statusIslandEnabled: boolean;
       statusIslandQuietOnFocusedRoute: boolean;
+      backgroundPreCompaction: boolean;
+      idleSessionAutoArchive: boolean;
     }>,
   ) {
     const current = data.data();
@@ -218,6 +220,8 @@ export function GeneralSettings(props: { desktop?: boolean }) {
             sshEnabled: current.behavior?.sshEnabled ?? true,
             statusIslandEnabled: current.behavior?.statusIslandEnabled ?? true,
             statusIslandQuietOnFocusedRoute: current.behavior?.statusIslandQuietOnFocusedRoute ?? true,
+            backgroundPreCompaction: current.behavior?.backgroundPreCompaction ?? false,
+            idleSessionAutoArchive: current.behavior?.idleSessionAutoArchive ?? true,
             ...patch,
           },
         }),
@@ -436,6 +440,24 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                         () => autoTitleQuery.refresh(),
                       );
                     }}
+                  />
+                </div>
+                <div class="setting-row" data-setting-target="general.backgroundPreCompaction">
+                  <SwitchField
+                    label={t('desktop.settingsGeneral.backgroundPreCompaction')}
+                    description={t('desktop.settingsGeneral.backgroundPreCompactionDesc')}
+                    checked={settings().behavior?.backgroundPreCompaction === true}
+                    disabled={action.pending()}
+                    onChange={(checked) => updateBehavior({ backgroundPreCompaction: checked })}
+                  />
+                </div>
+                <div class="setting-row" data-setting-target="general.idleSessionAutoArchive">
+                  <SwitchField
+                    label={t('desktop.settingsGeneral.idleSessionAutoArchive')}
+                    description={t('desktop.settingsGeneral.idleSessionAutoArchiveDesc')}
+                    checked={settings().behavior?.idleSessionAutoArchive !== false}
+                    disabled={action.pending()}
+                    onChange={(checked) => updateBehavior({ idleSessionAutoArchive: checked })}
                   />
                 </div>
               </Show>

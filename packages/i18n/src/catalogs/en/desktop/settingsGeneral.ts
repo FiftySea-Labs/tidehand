@@ -416,4 +416,10 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.trustedLanScheme': 'Scheme',
   'desktop.settingsGeneral.trustedLanHost': 'Host',
   'desktop.settingsGeneral.trustedLanPort': 'Port',
+  'desktop.settingsGeneral.backgroundPreCompaction': 'Background pre-compaction',
+  'desktop.settingsGeneral.backgroundPreCompactionDesc':
+    'Silently prepare a compaction summary after 20s idle at 65% context usage so compaction completes immediately.',
+  'desktop.settingsGeneral.idleSessionAutoArchive': 'Auto-archive idle conversations',
+  'desktop.settingsGeneral.idleSessionAutoArchiveDesc':
+    'Automatically archive settled conversations after 14 idle days or above 50 active conversations per BOT. Pinned, active, and running chats are never archived.',
 });

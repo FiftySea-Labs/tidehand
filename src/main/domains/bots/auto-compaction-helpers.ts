@@ -5,8 +5,34 @@ import { HARNESS_DESCRIPTORS, type HarnessCompactionOwnership } from '../../mode
 import { modelRoutes } from '../../models/provider-pools';
 import { defaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
+import { OWNER_PRINCIPAL_ID } from '../../remote/acl/types';
 import { estimateTokens, type ContextBreakdown, type ContextMessage } from '../context';
 import type { Session } from './types';
+
+export function isOwnerPrivateBotSession(session: Pick<Session, 'visibility' | 'ownerPrincipalId'>): boolean {
+  return (
+    session.visibility !== 'shared' && (!session.ownerPrincipalId || session.ownerPrincipalId === OWNER_PRINCIPAL_ID)
+  );
+}
+
+/**
+ * Returns true when compaction for `(botId, session, selection)` is owned by a native runtime
+ * (`claude`/`codex` native CLI, or a warm `pi` handle with an owned fingerprint) so
+ * `auto-compaction.ts` will take the `plan.nativeTarget` path rather than consuming a
+ * background host-summarized handoff.
+ */
+export function isNativeOwnedCompactionSession(
+  store: Store,
+  botId: string,
+  session: Pick<Session, 'id' | 'visibility' | 'ownerPrincipalId'>,
+  selection?: ModelSelection,
+): boolean {
+  if (!isOwnerPrivateBotSession(session)) return false;
+  const resolved = resolveSessionCompactionOwnership(store, botId, session.id, selection);
+  if (resolved.ownership === 'native_cli') return true;
+  if (resolved.kind === 'pi' && Boolean(resolved.ownedFingerprint)) return true;
+  return false;
+}
 
 export interface ResolvedCompactionOwnership {
   kind?: Kind;

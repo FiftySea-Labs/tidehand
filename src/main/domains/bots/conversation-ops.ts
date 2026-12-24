@@ -32,6 +32,11 @@ import { deleteVectorEmbeddingsForEntity } from '../../storage/vector-store';
 import type { SemanticIndexer } from '../semantic-indexer';
 import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
 import { resolveLegacyMessageTrigger } from './session-history';
+import {
+  buildCrossEngineRewindHandoffSummary,
+  inspectCrossEngineRewindBoundary,
+  type PendingRewindHandoff,
+} from './rewind-handoff';
 import { sanitizeContextRefsInput, type Bot, type ConversationRequest, type Message, type Session } from './types';
 
 export interface ConversationOpsDeps {
@@ -50,7 +55,12 @@ export interface ConversationOpsDeps {
   getUserProfile?: () => { version: number; displayName?: string; text: string };
   onSessionReset?: (sessionId: string, botId?: string) => void;
   onSessionChanged?: (botId: string, sessionId: string) => void;
+  onEnforceSoftCap?: (
+    botId: string,
+    opts?: { projectId?: string; ownerPrincipalId?: string; excludeSessionIds?: ReadonlySet<string> },
+  ) => void;
   semanticIndexer?: SemanticIndexer;
+  maskText?: (text: string) => string;
   now?: () => number;
 }
 
@@ -139,7 +149,7 @@ export function hasBlockingRunForBotSession(store: Store, botId: string, session
       run.request.executor.kind === 'bot' &&
       run.request.executor.id === botId &&
       run.request.target.sessionId === sessionId &&
-      !(run.status === 'queued' && run.restorePaused === true),
+      !(run.status === 'queued' && (run.restorePaused === true || run.userPaused === true)),
   );
 }
 
@@ -258,7 +268,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       return prj.id;
     })();
 
-    return store.put<Session>(STORE_TABLES.bot_sessions, {
+    const created = store.put<Session>(STORE_TABLES.bot_sessions, {
       id: forkedId,
       version: 1,
       botId,
@@ -276,6 +286,12 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       nextSeq,
       completedSeq,
     });
+    deps.onEnforceSoftCap?.(botId, {
+      projectId: inheritedProjectId,
+      ownerPrincipalId: forkOwner,
+      excludeSessionIds: new Set([sourceSessionId, created.id]),
+    });
+    return created;
   });
 }
 
@@ -360,13 +376,21 @@ export function exportBotConversationMarkdown(deps: ConversationOpsDeps, input: 
 }
 
 export function previewBotConversationRewind(deps: ConversationOpsDeps, input: Data): RewindPreview {
-  const { getActiveBot, getSession, ensureNoActiveRunForSession, sessionMessages, turnChanges, previewMemoryRemoval } =
-    deps;
+  const {
+    store,
+    runs,
+    getActiveBot,
+    getSession,
+    ensureNoActiveRunForSession,
+    sessionMessages,
+    turnChanges,
+    previewMemoryRemoval,
+  } = deps;
   const botId = text(input.botId, 'botId', 200);
   const sessionId = text(input.sessionId, 'sessionId', 200);
   const targetMessageId = text(input.targetMessageId ?? input.messageId, 'targetMessageId', 200);
-  getActiveBot(botId);
-  getSession(botId, sessionId, true);
+  const bot = getActiveBot(botId);
+  const session = getSession(botId, sessionId, true);
   ensureNoActiveRunForSession(sessionId);
   const messages = sessionMessages(botId, sessionId);
   const target = messages.find((msg) => msg.id === targetMessageId);
@@ -385,6 +409,14 @@ export function previewBotConversationRewind(deps: ConversationOpsDeps, input: D
     canMutateMemory && previewMemoryRemoval
       ? previewMemoryRemoval(botId, removedIds)
       : { memoryIds: [], candidateIds: [] };
+  const crossEngineRewind = inspectCrossEngineRewindBoundary({
+    store,
+    runs,
+    bot,
+    session,
+    messages,
+    targetSeq: target.seq,
+  });
 
   return {
     botId,
@@ -399,6 +431,7 @@ export function previewBotConversationRewind(deps: ConversationOpsDeps, input: D
     hasConflicts: filePreview.hasConflicts,
     affectedMemoryIds: memoryPreview.memoryIds,
     affectedCandidateIds: memoryPreview.candidateIds,
+    ...(crossEngineRewind.crossed ? { crossEngineRewind } : {}),
   } satisfies RewindPreview;
 }
 
@@ -437,11 +470,20 @@ export async function commitBotConversationRewind(deps: ConversationOpsDeps, inp
 
   const committed = store.transaction(() => {
     ensureNoActiveRunForSession(sessionId);
+    const bot = getActiveBot(botId);
     const session = getSession(botId, sessionId, true);
     const currentMessages = sessionMessages(botId, sessionId);
     const currentRemove = currentMessages.filter((msg) => msg.seq >= target.seq);
     const currentIds = currentRemove.map((msg) => msg.id);
     const currentSet = new Set(currentIds);
+    const crossEngineRewind = inspectCrossEngineRewindBoundary({
+      store,
+      runs: deps.runs,
+      bot,
+      session,
+      messages: currentMessages,
+      targetSeq: target.seq,
+    });
     const { policy: rewindPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
     const canMutateMemory = canCallerMutateBotMemory(rewindPolicy, botId);
     const memPreview =
@@ -463,14 +505,38 @@ export async function commitBotConversationRewind(deps: ConversationOpsDeps, inp
     const maxSeq = remaining.at(-1)?.seq ?? 0;
     const maxCompleted = remaining.reduce((max, msg) => Math.max(max, msg.completedSeq ?? 0), 0);
     const resetAt = deps.now?.() ?? Date.now();
+    const nextHistoryEpoch = (session.historyEpoch ?? 0) + 1;
+    const survivingCompaction = latestCompaction(store, botId, sessionId);
+    const handoffSummary =
+      crossEngineRewind.crossed && remaining.length > 0
+        ? buildCrossEngineRewindHandoffSummary({
+            remainingMessages: remaining,
+            priorCompaction: survivingCompaction,
+            previousHarness: crossEngineRewind.previousHarness,
+            activeHarness: crossEngineRewind.activeHarness,
+            maskText: deps.maskText,
+          })
+        : undefined;
+    const pendingRewindHandoff: PendingRewindHandoff | undefined = handoffSummary
+      ? {
+          historyEpoch: nextHistoryEpoch,
+          summary: handoffSummary,
+          ...(crossEngineRewind.previousHarness ? { previousHarness: crossEngineRewind.previousHarness } : {}),
+          ...(crossEngineRewind.activeHarness ? { activeHarness: crossEngineRewind.activeHarness } : {}),
+          priorTurnCount: crossEngineRewind.priorTurnCount,
+          createdAt: resetAt,
+        }
+      : undefined;
     const nextSession: Session = {
       ...session,
       nextSeq: maxSeq + 1,
       completedSeq: maxCompleted,
-      historyEpoch: (session.historyEpoch ?? 0) + 1,
+      historyEpoch: nextHistoryEpoch,
       historyResetAt: resetAt,
       updatedAt: resetAt,
+      ...(pendingRewindHandoff ? { pendingRewindHandoff } : {}),
     };
+    if (!pendingRewindHandoff) delete nextSession.pendingRewindHandoff;
     delete nextSession.syncWatermark;
     store.put<Session>(STORE_TABLES.bot_sessions, nextSession);
     deps.onSessionReset?.(sessionId, botId);
@@ -484,6 +550,7 @@ export async function commitBotConversationRewind(deps: ConversationOpsDeps, inp
       revertedFileCount: fileOutcome.revertedFileCount,
       invalidatedMemoryCount: memPreview.memoryIds.length,
       ...(fileOutcome.preRollbackSnapshotId ? { preRollbackSnapshotId: fileOutcome.preRollbackSnapshotId } : {}),
+      ...(crossEngineRewind.crossed ? { crossEngineRewind } : {}),
     } satisfies RewindCommitResult;
   });
   deps.onSessionChanged?.(botId, sessionId);
@@ -586,12 +653,20 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       };
     }
 
-    getActiveBot(botId);
+    const bot = getActiveBot(botId);
     const session = getSession(botId, sessionId, true);
     ensureNoActiveRunForSession(sessionId);
     const messages = sessionMessages(botId, sessionId);
     const targetUser = messages.find((msg) => msg.id === messageId && msg.role === 'user');
     if (!targetUser) throw new HostError('MESSAGE_NOT_FOUND');
+    const crossEngineRewind = inspectCrossEngineRewindBoundary({
+      store,
+      runs,
+      bot,
+      session,
+      messages,
+      targetSeq: targetUser.seq,
+    });
 
     const previousRun = targetUser.runId ? runs.get(targetUser.runId) : undefined;
     const preserveOnboardingTextOnly =
@@ -714,10 +789,45 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
             };
           })()
         : session;
+    const nextHistoryEpoch = (sessionForEpoch.historyEpoch ?? 0) + 1;
+    const remainingPrior = messages.filter((msg) => msg.seq < targetUser.seq);
+    const survivingCompaction = latestCompaction(store, botId, sessionId);
+    const resetAt = deps.now?.() ?? Date.now();
+    const editHandoffSummary =
+      crossEngineRewind.crossed && remainingPrior.length > 0
+        ? buildCrossEngineRewindHandoffSummary({
+            remainingMessages: remainingPrior,
+            priorCompaction: survivingCompaction,
+            previousHarness: crossEngineRewind.previousHarness,
+            activeHarness: crossEngineRewind.activeHarness,
+            maskText: deps.maskText,
+          })
+        : undefined;
+    const pendingRewindHandoff: PendingRewindHandoff | undefined = editHandoffSummary
+      ? {
+          historyEpoch: nextHistoryEpoch,
+          summary: editHandoffSummary,
+          ...(crossEngineRewind.previousHarness ? { previousHarness: crossEngineRewind.previousHarness } : {}),
+          ...(crossEngineRewind.activeHarness ? { activeHarness: crossEngineRewind.activeHarness } : {}),
+          priorTurnCount: crossEngineRewind.priorTurnCount,
+          createdAt: resetAt,
+        }
+      : undefined;
+    const sessionWithHandoff: Session = {
+      ...sessionForEpoch,
+      ...(pendingRewindHandoff ? { pendingRewindHandoff } : {}),
+    };
+    if (!pendingRewindHandoff) delete sessionWithHandoff.pendingRewindHandoff;
     deps.semanticIndexer?.enqueueMessage(botId, nextTargetUser.id);
-    bumpSessionHistoryEpoch(store, sessionForEpoch, deps.now?.() ?? Date.now());
+    bumpSessionHistoryEpoch(store, sessionWithHandoff, resetAt);
     deps.onSessionReset?.(sessionId, botId);
-    const output = { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };
+    const output = {
+      sessionId,
+      messageId,
+      runId: run.id,
+      truncatedCount: toRemove.length,
+      ...(crossEngineRewind.crossed ? { crossEngineRewind } : {}),
+    };
     store.put<ConversationRequest & { truncatedCount: number }>(STORE_TABLES.conversation_requests, {
       id: receiptId,
       fingerprint,

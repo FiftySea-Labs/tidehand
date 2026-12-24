@@ -22,16 +22,19 @@ import {
   type MobileConversationItem,
   type MobileModelCatalog,
 } from './botChatStore';
+import { materializeMobileBotDraftSession } from './botFallbackMentions';
 import { deriveMobileBotScrollTailState } from './initialScrollBottom';
 import { isMobileActiveStreamingStatus } from './streamSettleProjection';
 import type { SessionSwitchGuard } from './sessionSwitchGuard';
 import { useMobileChatNavigation } from './useMobileChatNavigation';
 
 export function useEmbeddedBotChatNavigation(params: {
+  activeHostId?: string;
   botId: string;
   initialSessionParam: string | undefined;
   sessionId: string | undefined;
   resolvedSessionId: string | undefined;
+  draftModelOverride?: Record<string, unknown>;
   hasDraft?: boolean;
   activeConversation?: MobileConversationItem;
   embedded: boolean;
@@ -530,6 +533,34 @@ export function useEmbeddedBotChatNavigation(params: {
     setModelCatalog(catalog);
   }, [listModels, setModelCatalog, setShowModels]);
 
+  const ensureActiveSessionId = useCallback(
+    () =>
+      materializeMobileBotDraftSession({
+        activeHostId: params.activeHostId,
+        botId,
+        resolvedSessionId,
+        draftModelOverride: params.draftModelOverride,
+        projectId,
+        guard: sessionGuardRef.current!,
+        createBotConversation,
+        clearDraftModelOverride: () => setDraftModelOverride(undefined),
+        setSessionId,
+        onSessionResolved,
+      }),
+    [
+      botId,
+      createBotConversation,
+      onSessionResolved,
+      params.activeHostId,
+      params.draftModelOverride,
+      projectId,
+      resolvedSessionId,
+      sessionGuardRef,
+      setDraftModelOverride,
+      setSessionId,
+    ],
+  );
+
   return {
     listInstanceKey: initialBottom.listInstanceKey,
     initialScrollIndex,
@@ -545,6 +576,7 @@ export function useEmbeddedBotChatNavigation(params: {
     handleLoadOlder,
     handleSelectSession,
     handleCreateSession,
+    ensureActiveSessionId,
     handleOpenModelPicker,
     openSearchModal,
   };

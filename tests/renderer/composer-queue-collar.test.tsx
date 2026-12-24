@@ -96,6 +96,59 @@ describe('restorePaused queued runs in BotPage/SecondarySessionPane, ComposerQue
     expect(cancelledIds).toEqual(['run-paused-1']);
   });
 
+  it('supports per-item Pause/Resume and multi-item Merge in ComposerQueueCollar', async () => {
+    const q1 = makeQueuedRun({ id: 'run-q-1', restorePaused: undefined });
+    const q2 = makeQueuedRun({
+      id: 'run-q-2',
+      restorePaused: undefined,
+      request: {
+        ...q1.request,
+        requestId: 'req-q-2',
+        input: { text: 'Second queued turn' },
+      },
+    });
+    const pausedIds: string[] = [];
+    const mergedPayloads: Array<{ botId?: string; sessionId?: string; runIds?: string[] }> = [];
+
+    view = renderWithProviders(
+      () => (
+        <ComposerQueueCollar
+          botId="bot-1"
+          sessionId="sess-1"
+          queuedRuns={[q1, q2]}
+          inProgress={true}
+          nativeSteer={false}
+          onStartEdit={() => {}}
+        />
+      ),
+      {
+        handlers: {
+          'runs.queue.pause': (input) => {
+            pausedIds.push(String(input?.runId ?? ''));
+            return { ...q1, userPaused: true };
+          },
+          'runs.queue.merge': (input) => {
+            mergedPayloads.push(input as { botId?: string; sessionId?: string; runIds?: string[] });
+            return { run: q1, mergedRunIds: ['run-q-2'] };
+          },
+        },
+      },
+    );
+    await flushUi(3);
+
+    const pauseBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Pause queued message"]');
+    expect(pauseBtn).toBeTruthy();
+    pauseBtn!.click();
+    await flushUi(3);
+    expect(pausedIds).toEqual(['run-q-1']);
+
+    const mergeBtn = view.container.querySelector<HTMLButtonElement>('button.queue-merge-trigger');
+    expect(mergeBtn).toBeTruthy();
+    mergeBtn!.click();
+    await flushUi(3);
+    expect(mergedPayloads).toEqual([{ botId: 'bot-1', sessionId: 'sess-1', runIds: ['run-q-1', 'run-q-2'] }]);
+  });
+
   it('renders Resume and Cancel buttons for restorePaused queued runs in FlowRunList', async () => {
     const pausedFlowRun = makeQueuedRun({
       id: 'flow-run-paused-1',

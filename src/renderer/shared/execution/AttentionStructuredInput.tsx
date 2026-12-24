@@ -5,10 +5,11 @@ import {
   type AskUserOption,
   type AskUserQuestion,
 } from '@tidehand/remote-protocol';
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show, untrack } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
+import { isSecretFormField, unsentFormDraftStore } from './unsent-form-draft-store';
 
 export type { AskUserOption, AskUserQuestion };
 
@@ -100,10 +101,18 @@ export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): s
  */
 export function AttentionStructuredInput(props: {
   item: AttentionItem;
+  sessionId?: string;
   onChange: (payload: { answer: string; canSubmit: boolean }) => void;
 }) {
   const { t } = usePreferences();
   const type = () => props.item.details.type;
+  const resolvedSessionId = () =>
+    props.sessionId?.trim() ||
+    (typeof props.item.details.sessionId === 'string' && props.item.details.sessionId.trim()
+      ? props.item.details.sessionId.trim()
+      : props.item.runId);
+  const isCardPrivateOrSecret = () =>
+    type() !== 'ask_user' || props.item.details.secretHandoff === true || props.item.details.ephemeralPrivacy === true;
 
   // ask_user state
   const questions = () => parseAskUserQuestions(props.item.details.questions);
@@ -112,21 +121,88 @@ export function AttentionStructuredInput(props: {
   const [otherText, setOtherText] = createSignal<Record<string, string>>({});
   const [textValues, setTextValues] = createSignal<Record<string, string>>({});
 
-  // secret_handoff / mcp_setup password state (never persisted in DOM history)
+  // secret_handoff / mcp_setup password state (never persisted in DOM history or draft store)
   const [secretValue, setSecretValue] = createSignal('');
   const [locationText, setLocationText] = createSignal('');
+
+  function persistAskUserTextDraft(nextTextValues: Record<string, string>, nextOtherText: Record<string, string>) {
+    if (isCardPrivateOrSecret()) return;
+    const sid = resolvedSessionId();
+    const qs = questions();
+    const entries: Array<{
+      fieldId: string;
+      label: string;
+      value: string;
+      inputKind: 'text' | 'other';
+      isSecret?: boolean;
+    }> = [];
+    for (const q of qs) {
+      if (q.isSecret === true) continue;
+      if (isSecretFormField({ isSecret: q.isSecret, fieldId: q.id, label: q.question })) continue;
+      if (q.type === 'text') {
+        const val = nextTextValues[q.id] ?? '';
+        if (val.trim() && !isSecretFormField({ fieldId: q.id, label: q.question, value: val })) {
+          entries.push({ fieldId: q.id, label: q.question, value: val, inputKind: 'text', isSecret: false });
+        }
+      } else if (q.allowOther) {
+        const val = nextOtherText[q.id] ?? '';
+        if (val.trim() && !isSecretFormField({ fieldId: q.id, label: q.question, value: val })) {
+          entries.push({ fieldId: q.id, label: q.question, value: val, inputKind: 'other', isSecret: false });
+        }
+      }
+    }
+    unsentFormDraftStore.save({
+      kind: 'ask_user',
+      sessionId: sid,
+      turnId: props.item.runId,
+      requestId: props.item.id,
+      cardSecret: isCardPrivateOrSecret(),
+      entries,
+    });
+  }
 
   createKeyedEffect(
     () => props.item.id,
     () => {
-      // Reset local state whenever the attention item changes.
-      setSingleValues({});
-      setMultiValues({});
-      setOtherText({});
-      setTextValues({});
+      // Reset local state whenever the attention item mounts or changes, hydrating any preserved
+      // non-secret draft (including restoring '__other__' selection for `allowOther` text drafts).
+      const hydratedSingle: Record<string, string> = {};
+      const hydratedMulti: Record<string, string[]> = {};
+      const hydratedText: Record<string, string> = {};
+      const hydratedOther: Record<string, string> = {};
+      untrack(() => {
+        if (!isCardPrivateOrSecret()) {
+          const saved = unsentFormDraftStore.peek({
+            sessionId: resolvedSessionId(),
+            turnId: props.item.runId,
+            requestId: props.item.id,
+          });
+          if (saved) {
+            const qById = new Map(questions().map((q) => [q.id, q]));
+            for (const entry of saved.entries) {
+              if (entry.inputKind === 'other') {
+                hydratedOther[entry.fieldId] = entry.value;
+                const q = qById.get(entry.fieldId);
+                if (q?.type === 'single_select' && q.allowOther) {
+                  hydratedSingle[entry.fieldId] = '__other__';
+                } else if (q?.type === 'multi_select' && q.allowOther) {
+                  hydratedMulti[entry.fieldId] = ['__other__'];
+                }
+              } else {
+                hydratedText[entry.fieldId] = entry.value;
+              }
+            }
+          }
+        }
+      });
+      setSingleValues(hydratedSingle);
+      setMultiValues(hydratedMulti);
+      setOtherText(hydratedOther);
+      setTextValues(hydratedText);
       setSecretValue('');
       setLocationText('');
     },
+    { skipInitial: false },
   );
 
   createEffect(
@@ -241,7 +317,11 @@ export function AttentionStructuredInput(props: {
                       type="text"
                       placeholder={t('desktop.execution.enterYourPreference')}
                       value={otherText()[q.id] ?? ''}
-                      onInput={(e) => setOtherText((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
+                      onInput={(e) => {
+                        const nextOther = { ...otherText(), [q.id]: e.currentTarget.value };
+                        setOtherText(nextOther);
+                        persistAskUserTextDraft(textValues(), nextOther);
+                      }}
                     />
                   </Show>
                 </Show>
@@ -285,7 +365,11 @@ export function AttentionStructuredInput(props: {
                       type="text"
                       placeholder={t('desktop.execution.enterAdditionalOption')}
                       value={otherText()[q.id] ?? ''}
-                      onInput={(e) => setOtherText((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
+                      onInput={(e) => {
+                        const nextOther = { ...otherText(), [q.id]: e.currentTarget.value };
+                        setOtherText(nextOther);
+                        persistAskUserTextDraft(textValues(), nextOther);
+                      }}
                     />
                   </Show>
                 </Show>
@@ -297,7 +381,11 @@ export function AttentionStructuredInput(props: {
                     spellcheck={q.isSecret ? false : undefined}
                     placeholder={t('desktop.execution.typeYourAnswer')}
                     value={textValues()[q.id] ?? ''}
-                    onInput={(e) => setTextValues((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
+                    onInput={(e) => {
+                      const nextText = { ...textValues(), [q.id]: e.currentTarget.value };
+                      setTextValues(nextText);
+                      persistAskUserTextDraft(nextText, otherText());
+                    }}
                   />
                   <Show when={q.isSecret}>
                     <p class="attention-privacy-note">{t('desktop.execution.ephemeralSecretInputNote')}</p>

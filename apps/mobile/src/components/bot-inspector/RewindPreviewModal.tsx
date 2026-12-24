@@ -115,6 +115,21 @@ export function RewindPreviewModal(props: {
             })}
           </Text>
 
+          {preview.crossEngineRewind?.crossed ? (
+            <View
+              style={{
+                borderLeftWidth: 2,
+                borderLeftColor: theme.colors.border,
+                paddingLeft: 10,
+                paddingVertical: 2,
+              }}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 18 }}>
+                {tMobile(props.language, 'mobile.bots.rewindCrossEngineNote')}
+              </Text>
+            </View>
+          ) : null}
+
           {/* Workspace file-revert switch & file preview */}
           {hasFiles ? (
             <View

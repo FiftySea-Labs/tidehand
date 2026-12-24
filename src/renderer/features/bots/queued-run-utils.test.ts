@@ -106,3 +106,23 @@ test('selectActiveSessionRun and isUserQueuedMessageRun exclude internal proacti
   assert.equal(isUserQueuedMessageRun(loopQueued), false);
   assert.equal(isUserQueuedMessageRun(interactiveQueued), true);
 });
+
+test('selectActiveSessionRun excludes userPaused and restorePaused queued turns so they remain in ComposerQueueCollar', () => {
+  const userPaused = makeRun({
+    id: 'run-user-paused',
+    status: 'queued',
+    userPaused: true,
+  });
+  const restorePaused = makeRun({
+    id: 'run-restore-paused',
+    status: 'queued',
+    restorePaused: true,
+  });
+  const activeQueued = makeRun({
+    id: 'run-active-q',
+    status: 'queued',
+  });
+
+  assert.equal(selectActiveSessionRun([userPaused, restorePaused], ACTIVE_STATUSES), undefined);
+  assert.equal(selectActiveSessionRun([userPaused, restorePaused, activeQueued], ACTIVE_STATUSES)?.id, 'run-active-q');
+});

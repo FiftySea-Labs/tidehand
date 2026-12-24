@@ -619,4 +619,11 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.quickTranslatePrompt':
     'Translate this excerpt naturally into English (or Chinese if it is already English).',
   'mobile.bots.sideQuestionExcerptPrefix': 'Regarding this selected excerpt:',
+  'mobile.bots.pauseQueuedMessage': 'Pause queued message',
+  'mobile.bots.pausedQueuedMessage': 'Queued message paused',
+  'mobile.bots.pausedQueuedShort': 'Paused',
+  'mobile.bots.mergeQueued': 'Merge',
+  'mobile.bots.mergedQueuedMessages': 'Merged {count} queued messages',
+  'mobile.bots.rewindCrossEngineNote':
+    'This rewind crosses a model switch boundary. The active model will continue cleanly from a summary of earlier turns.',
 });

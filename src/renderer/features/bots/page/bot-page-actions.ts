@@ -1,5 +1,10 @@
+import { resolveEntityAvatarState } from '@tidehand/avatar-kit';
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
-import type { ModelSelection } from '../../../../shared/host';
+import type { ModelSelection, Run } from '../../../../shared/host';
+import { runToAvatarSnapshot } from '../../../shared/avatar/live-state';
+import type { AttentionItem } from '../../operations/live-types';
+import { isInternalProactiveReflectionRun } from '../queued-run-utils';
+import { hasScopedPendingAttention } from './session-attention-state';
 import {
   collectA2uiBlocksFromMessages,
   ensureCardActionMeta,
@@ -227,4 +232,28 @@ export function findBotTranscriptMatches(
       return display.toLowerCase().includes(q);
     })
     .map((msg) => msg.id);
+}
+
+export function reportFocusedBotConversation(invoke: HostInvoker, botId: string, sessionId: string | undefined): void {
+  void invoke('conversations.setFocused', {
+    botId,
+    sessionId: sessionId ?? null,
+    clientId: 'desktop-main',
+  }).catch(() => {});
+}
+
+export function resolveBotLiveAvatarState(params: {
+  botId: string;
+  archived?: boolean;
+  runs?: readonly Run[];
+  attentions?: readonly AttentionItem[];
+}) {
+  const list = (params.runs ?? []).filter((run) => !isInternalProactiveReflectionRun(run));
+  if (!params.archived && hasScopedPendingAttention(params.attentions, list, { botId: params.botId })) {
+    return 'waiting' as const;
+  }
+  return resolveEntityAvatarState({
+    runs: list.map((run) => runToAvatarSnapshot(run, { selected: true })),
+    archived: params.archived,
+  });
 }

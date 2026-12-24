@@ -195,6 +195,8 @@ export function createDomains(
     owner?: ObjectRef,
   ): { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
   startComputerUseIfEnabled(): Promise<void>;
+  startIdleSessionSweep?(): void;
+  onBackgroundPreCompactionSettingChanged?(enabled: boolean): void;
   setBrowserDockHostWindow?(win: Electron.BrowserWindow | null): void;
   closeBrowserDock?(): void;
   resolveWorkspacePath?: ReturnType<typeof createWorkspaceFiles>['resolveApprovedPath'];
@@ -345,6 +347,7 @@ export function createDomains(
         projectsRef?.getRecentExternalEditsSince(projectId, sinceMs) ?? [],
       getSessionTitleService: () => sessionTitle,
       semanticIndexer: semantic.indexer,
+      maskText: options.redactionRegistry?.maskText,
       ...(options.now ? { now: options.now } : {}),
     },
   );
@@ -906,6 +909,9 @@ export function createDomains(
     },
     startFlowWithOrigin: flows.start,
     startComputerUseIfEnabled: computer.startIfEnabled,
+    startIdleSessionSweep: () => bots.startIdleSessionSweep?.(),
+    onBackgroundPreCompactionSettingChanged: (enabled: boolean) =>
+      bots.onBackgroundPreCompactionSettingChanged?.(enabled),
     setBrowserDockHostWindow: (win: Electron.BrowserWindow | null) => browser.setDockHostWindow?.(win),
     closeBrowserDock: () => browser.closeDock?.({ includeDetached: true }),
     async close() {

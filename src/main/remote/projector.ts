@@ -512,6 +512,8 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
   if (run.editLockedAt !== undefined) out.editLockedAt = run.editLockedAt;
   if (run.restorePaused === true) out.restorePaused = true;
   if (typeof run.restorePauseReason === 'string') out.restorePauseReason = run.restorePauseReason;
+  if (run.userPaused === true) out.userPaused = true;
+  if (typeof run.userPausedAt === 'number' && Number.isFinite(run.userPausedAt)) out.userPausedAt = run.userPausedAt;
   if (run.startedAt !== undefined) out.startedAt = run.startedAt;
   if (run.endedAt !== undefined) out.endedAt = run.endedAt;
   if (run.updatedAt !== undefined) out.updatedAt = run.updatedAt;

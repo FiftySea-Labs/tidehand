@@ -91,6 +91,8 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
   onSplitQueuedToNewSession?: (runId: string) => Promise<void>;
   onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
+  onPauseQueuedRun?: (sessionId: string, runId: string) => Promise<void>;
+  onMergeQueuedRuns?: (sessionId: string, runIds: string[]) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
   retryingFailedRunId?: string | null;
@@ -105,6 +107,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onNotice: (text: string) => void;
 }) {
   const { theme } = useMobileTheme();
+  const adaptive = useAdaptiveLayout();
   const rosterBots = useRosterStore((s) => s.bots);
   const allAttentions = useAttentionStore((s) => s.attentions);
   const failedRun = useSessionFailedRun(props.sessionId);
@@ -327,84 +330,94 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
 
       {queuedItems.length > 0 ? (
         <View style={[styles.queueBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
-          <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-            {translateMobile(props.language, 'chatQueuedMessages')} ({queuedItems.length})
-          </Text>
-          {queuedItems.map((q, qIdx) => (
-            <View key={q.runId} style={{ gap: 6 }}>
-              {editingQueuedRunId === q.runId && props.sessionId ? (
-                <View style={styles.queueRow}>
-                  <TextInput
-                    value={editingQueuedDraft}
-                    onChangeText={setEditingQueuedDraft}
-                    autoFocus
-                    style={{
-                      flex: 1,
-                      color: theme.colors.text,
-                      backgroundColor: theme.colors.surface,
-                      borderColor: theme.colors.border,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderRadius: 10,
-                      paddingHorizontal: 10,
-                      paddingVertical: 6,
-                      fontSize: 13,
-                    }}
-                  />
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+              {translateMobile(props.language, 'chatQueuedMessages')} ({queuedItems.length})
+            </Text>
+            {(() => {
+              const mergeableIds = queuedItems
+                .filter((item) => !item.runId.startsWith('optimistic:'))
+                .map((item) => item.runId);
+              if (!props.sessionId || !props.onMergeQueuedRuns || mergeableIds.length < 2) return null;
+              return (
+                <Pressable
+                  onPress={() =>
+                    void props.onMergeQueuedRuns!(props.sessionId!, mergeableIds)
+                      .then(() =>
+                        props.onNotice(
+                          tMobile(props.language, 'mobile.bots.mergedQueuedMessages', { count: mergeableIds.length }),
+                        ),
+                      )
+                      .catch((err) => props.onNotice(formatRemoteErrorMessage(err, props.language)))
+                  }
+                  hitSlop={6}
+                >
+                  <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.bots.mergeQueued')}
+                  </Text>
+                </Pressable>
+              );
+            })()}
+          </View>
+          {queuedItems.map((q, qIdx) => {
+            const isPaused = Boolean(q.restorePaused || q.userPaused);
+            const isOptimistic = q.runId.startsWith('optimistic:');
+            const pausedBadge = isPaused ? (
+              <View
+                style={[
+                  styles.queuePausedBadge,
+                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                ]}
+              >
+                <View style={[styles.queuePausedDot, { backgroundColor: theme.colors.warning }]} />
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 11, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.bots.pausedQueuedShort')}
+                </Text>
+              </View>
+            ) : null;
+            const actionsNode = (
+              <>
+                {props.sessionId && !isOptimistic ? (
                   <Pressable
                     onPress={() => {
-                      const nextText = editingQueuedDraft.trim();
-                      setEditingQueuedRunId(null);
-                      if (!nextText || !props.sessionId) return;
-                      void props
-                        .onUpdateQueuedMessage(props.sessionId, q.runId, nextText)
-                        .then(() => props.onNotice(tMobile(props.language, 'mobile.bots.queuedMessageUpdated')))
-                        .catch((err) => props.onNotice(formatRemoteErrorMessage(err, props.language)));
+                      setEditingQueuedRunId(q.runId);
+                      setEditingQueuedDraft(q.text);
                     }}
                     hitSlop={6}
                   >
-                    <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                      {tMobile(props.language, 'common.action.save')}
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                      {tMobile(props.language, 'common.action.edit')}
                     </Text>
                   </Pressable>
-                  <Pressable onPress={() => setEditingQueuedRunId(null)} hitSlop={6}>
-                    <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
+                ) : null}
+                {props.sessionId && !isOptimistic && isPaused && props.onResumePausedQueue ? (
+                  <Pressable
+                    onPress={() =>
+                      void props.onResumePausedQueue!(props.sessionId!, q.runId).catch((err) =>
+                        props.onNotice(formatRemoteErrorMessage(err, props.language)),
+                      )
+                    }
+                    hitSlop={6}
+                  >
+                    <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                      {tMobile(props.language, 'common.action.resume')}
+                    </Text>
                   </Pressable>
-                </View>
-              ) : (
-                <View style={styles.queueRow}>
-                  <Text style={{ color: theme.colors.text, fontSize: 13, flex: 1 }} numberOfLines={1}>
-                    {q.text}
-                  </Text>
-                  {props.sessionId && !q.runId.startsWith('optimistic:') ? (
-                    <Pressable
-                      onPress={() => {
-                        setEditingQueuedRunId(q.runId);
-                        setEditingQueuedDraft(q.text);
-                      }}
-                      hitSlop={6}
-                    >
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-                        {tMobile(props.language, 'common.action.edit')}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                  {props.sessionId &&
-                  !q.runId.startsWith('optimistic:') &&
-                  q.restorePaused &&
-                  props.onResumePausedQueue ? (
-                    <Pressable
-                      onPress={() =>
-                        void props.onResumePausedQueue!(props.sessionId!, q.runId).catch((err) =>
-                          props.onNotice(formatRemoteErrorMessage(err, props.language)),
-                        )
-                      }
-                      hitSlop={6}
-                    >
-                      <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                        {tMobile(props.language, 'common.action.resume')}
-                      </Text>
-                    </Pressable>
-                  ) : props.sessionId && !q.runId.startsWith('optimistic:') ? (
+                ) : props.sessionId && !isOptimistic ? (
+                  <>
+                    {props.onPauseQueuedRun ? (
+                      <Pressable
+                        onPress={() =>
+                          void props.onPauseQueuedRun!(props.sessionId!, q.runId)
+                            .then(() => props.onNotice(tMobile(props.language, 'mobile.bots.pausedQueuedMessage')))
+                            .catch((err) => props.onNotice(formatRemoteErrorMessage(err, props.language)))
+                        }
+                        hitSlop={6}
+                        accessibilityLabel={tMobile(props.language, 'mobile.bots.pauseQueuedMessage')}
+                      >
+                        <Reicon name="pause" color={theme.colors.textSecondary} size={13} boxSize={16} />
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       onPress={() =>
                         void props
@@ -418,46 +431,129 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                         {tMobile(props.language, 'mobile.bots.steer')}
                       </Text>
                     </Pressable>
-                  ) : null}
-                  {props.onSplitQueuedToNewSession && !q.runId.startsWith('optimistic:') ? (
-                    <Pressable
-                      onPress={() =>
-                        void props.onSplitQueuedToNewSession!(q.runId).catch((err) =>
-                          props.onNotice(formatRemoteErrorMessage(err, props.language)),
-                        )
-                      }
-                      hitSlop={6}
-                      accessibilityLabel={tMobile(props.language, 'common.session.splitQueuedToNew')}
-                    >
-                      <Reicon name="squarePen" color={theme.colors.textSecondary} size={13} boxSize={16} />
-                    </Pressable>
-                  ) : null}
-                  {qIdx > 0 && props.sessionId && !q.runId.startsWith('optimistic:') ? (
+                  </>
+                ) : null}
+                {props.onSplitQueuedToNewSession && !isOptimistic ? (
+                  <Pressable
+                    onPress={() =>
+                      void props.onSplitQueuedToNewSession!(q.runId).catch((err) =>
+                        props.onNotice(formatRemoteErrorMessage(err, props.language)),
+                      )
+                    }
+                    hitSlop={6}
+                    accessibilityLabel={tMobile(props.language, 'common.session.splitQueuedToNew')}
+                  >
+                    <Reicon name="squarePen" color={theme.colors.textSecondary} size={13} boxSize={16} />
+                  </Pressable>
+                ) : null}
+                {qIdx > 0 && props.sessionId && !isOptimistic ? (
+                  <Pressable
+                    onPress={() => {
+                      const nextOrder = queuedItems
+                        .filter((item) => !item.runId.startsWith('optimistic:'))
+                        .map((item) => item.runId);
+                      const idxInAuth = nextOrder.indexOf(q.runId);
+                      if (idxInAuth <= 0) return;
+                      const [moved] = nextOrder.splice(idxInAuth, 1);
+                      nextOrder.splice(idxInAuth - 1, 0, moved!);
+                      void props.onReorderQueuedMessages(props.sessionId!, nextOrder).catch(() => {});
+                    }}
+                    hitSlop={6}
+                  >
+                    <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>↑</Text>
+                  </Pressable>
+                ) : null}
+                {!isOptimistic ? (
+                  <Pressable onPress={() => void props.onCancelRun(q.runId)} hitSlop={8}>
+                    <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
+                  </Pressable>
+                ) : null}
+              </>
+            );
+            return (
+              <View
+                key={q.runId}
+                style={[
+                  { gap: 6 },
+                  qIdx > 0 && !adaptive.isWide
+                    ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border, paddingTop: 8 }
+                    : undefined,
+                ]}
+              >
+                {editingQueuedRunId === q.runId && props.sessionId ? (
+                  <View style={styles.queueRow}>
+                    <TextInput
+                      value={editingQueuedDraft}
+                      onChangeText={setEditingQueuedDraft}
+                      autoFocus
+                      style={{
+                        flex: 1,
+                        color: theme.colors.text,
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderRadius: 10,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        fontSize: 13,
+                      }}
+                    />
                     <Pressable
                       onPress={() => {
-                        const nextOrder = queuedItems
-                          .filter((item) => !item.runId.startsWith('optimistic:'))
-                          .map((item) => item.runId);
-                        const idxInAuth = nextOrder.indexOf(q.runId);
-                        if (idxInAuth <= 0) return;
-                        const [moved] = nextOrder.splice(idxInAuth, 1);
-                        nextOrder.splice(idxInAuth - 1, 0, moved!);
-                        void props.onReorderQueuedMessages(props.sessionId!, nextOrder).catch(() => {});
+                        const nextText = editingQueuedDraft.trim();
+                        setEditingQueuedRunId(null);
+                        if (!nextText || !props.sessionId) return;
+                        void props
+                          .onUpdateQueuedMessage(props.sessionId, q.runId, nextText)
+                          .then(() => props.onNotice(tMobile(props.language, 'mobile.bots.queuedMessageUpdated')))
+                          .catch((err) => props.onNotice(formatRemoteErrorMessage(err, props.language)));
                       }}
                       hitSlop={6}
                     >
-                      <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>↑</Text>
+                      <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                        {tMobile(props.language, 'common.action.save')}
+                      </Text>
                     </Pressable>
-                  ) : null}
-                  {!q.runId.startsWith('optimistic:') ? (
-                    <Pressable onPress={() => void props.onCancelRun(q.runId)} hitSlop={8}>
+                    <Pressable onPress={() => setEditingQueuedRunId(null)} hitSlop={6}>
                       <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
                     </Pressable>
-                  ) : null}
-                </View>
-              )}
-            </View>
-          ))}
+                  </View>
+                ) : adaptive.isWide ? (
+                  <View style={styles.queueRow}>
+                    {pausedBadge}
+                    <Text
+                      style={{
+                        color: isPaused ? theme.colors.textSecondary : theme.colors.text,
+                        fontSize: 13,
+                        flex: 1,
+                      }}
+                      numberOfLines={1}
+                    >
+                      {q.text}
+                    </Text>
+                    {actionsNode}
+                  </View>
+                ) : (
+                  <View style={styles.queueItemCompact}>
+                    <Text
+                      style={{
+                        color: isPaused ? theme.colors.textSecondary : theme.colors.text,
+                        fontSize: 13.5,
+                        lineHeight: 19,
+                      }}
+                      numberOfLines={2}
+                    >
+                      {q.text}
+                    </Text>
+                    <View style={styles.queueCompactMetaRow}>
+                      {pausedBadge}
+                      <View style={styles.queueCompactActions}>{actionsNode}</View>
+                    </View>
+                  </View>
+                )}
+              </View>
+            );
+          })}
         </View>
       ) : null}
     </View>
@@ -748,6 +844,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
           onSplitQueuedToNewSession={props.onSplitQueuedToNewSession}
           onResumePausedQueue={props.onResumePausedQueue}
+          onPauseQueuedRun={props.onPauseQueuedRun}
+          onMergeQueuedRuns={props.onMergeQueuedRuns}
           onReorderQueuedMessages={props.onReorderQueuedMessages}
           onCancelRun={props.onCancelRun}
           retryingFailedRunId={props.retryingFailedRunId}
@@ -786,6 +884,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onPromoteQueuedToSteer,
       props.onSplitQueuedToNewSession,
       props.onResumePausedQueue,
+      props.onPauseQueuedRun,
+      props.onMergeQueuedRuns,
       props.onReorderQueuedMessages,
       props.onRespondAttention,
       props.onRespondSwitchOffer,
@@ -865,5 +965,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  queueItemCompact: {
+    gap: 6,
+  },
+  queueCompactMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  queueCompactActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginLeft: 'auto',
+  },
+  queuePausedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  queuePausedDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
 });

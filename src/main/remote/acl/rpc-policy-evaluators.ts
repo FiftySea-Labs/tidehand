@@ -937,3 +937,45 @@ export const PROJECT_RPC_ACL_RULES: Readonly<Record<string, RpcAclRule>> = {
   'projects.files.aiInlineEdit': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
   'projects.files.compileExport': { kind: 'custom', evaluate: evalProjectCompileExportPolicy },
 };
+
+export const evalConversationSetFocusedPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  if (!sessionId) return { allowed: true };
+  const session = ctx.store.get<Item & { botId?: string }>(STORE_TABLES.bot_sessions, sessionId);
+  if (!session || typeof session.botId !== 'string') {
+    return { allowed: false, code: 'ACL_DENIED', reason: 'Session not accessible' };
+  }
+  return ctx.checkSessionAccess(policy, session.botId, sessionId, false);
+};
+
+export const evalRunsQueueMergePolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const botId = ctx.readBotId(input);
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  if (!botId || !sessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
+  const session = ctx.store.get<
+    Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+  >(STORE_TABLES.bot_sessions, sessionId);
+  if (!session || session.botId !== botId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
+  const sessionAccess = ctx.checkSessionAccess(policy, botId, sessionId, true);
+  if (!sessionAccess.allowed) return sessionAccess;
+  const rawIds = Array.isArray(input.runIds) ? input.runIds : [];
+  if (rawIds.length < 2) return { allowed: false, code: 'INVALID_INPUT' };
+  for (const rawId of rawIds) {
+    if (typeof rawId !== 'string' || !rawId.trim()) return { allowed: false, code: 'INVALID_INPUT' };
+    const queuedRun = ctx.store.get<Run>(STORE_TABLES.runs, rawId.trim());
+    if (
+      queuedRun?.request.executor.kind !== 'bot' ||
+      queuedRun.request.executor.id !== botId ||
+      queuedRun.request.target.sessionId !== sessionId
+    ) {
+      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    }
+    const runAccess = resolveRunAccess(ctx.store, policy, queuedRun);
+    if (!runAccess.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
+    if (!runAccess.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+    if (resolveRunPrincipalId(queuedRun) !== policy.id) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_QUEUED_RUN' } };
+    }
+  }
+  return { allowed: true };
+};

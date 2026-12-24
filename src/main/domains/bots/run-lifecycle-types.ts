@@ -30,4 +30,5 @@ export interface BotRunLifecycleDeps {
   getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   getProjectRecentExternalEditsSince?: (projectId: string, sinceMs: number) => string[];
   turnContextSessions?: TurnContextSessionStore;
+  maskText?: (text: string) => string;
 }

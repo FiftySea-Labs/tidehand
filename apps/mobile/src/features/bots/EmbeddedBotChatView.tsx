@@ -47,11 +47,7 @@ import {
   useSessionHasMore,
   useSessionMessages,
 } from '../../stores/remoteStores';
-import {
-  buildBotFallbackMentionItems,
-  materializeMobileBotDraftSession,
-  resolveDefaultBotChatSessionId,
-} from './botFallbackMentions';
+import { buildBotFallbackMentionItems, resolveDefaultBotChatSessionId } from './botFallbackMentions';
 import {
   isDraftNewSessionId,
   type MobileAsyncBotTask,
@@ -177,6 +173,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     promoteQueuedToSteer,
     splitQueuedRunToNewSession,
     resumePausedQueue,
+    pauseQueuedRun,
+    mergeQueuedRuns,
     cancelRun,
     listModels,
     listControlActions,
@@ -663,13 +661,16 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     handleLoadOlder,
     handleSelectSession,
     handleCreateSession,
+    ensureActiveSessionId,
     handleOpenModelPicker,
     openSearchModal,
   } = useEmbeddedBotChatNavigation({
+    activeHostId,
     botId: botId ?? '',
     initialSessionParam,
     sessionId,
     resolvedSessionId,
+    draftModelOverride,
     hasDraft,
     activeConversation,
     embedded,
@@ -746,19 +747,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     inputRef,
     stopVoiceDictation,
     voiceDictatedRef,
-    ensureActiveSessionId: () =>
-      materializeMobileBotDraftSession({
-        activeHostId,
-        botId,
-        resolvedSessionId,
-        draftModelOverride,
-        projectId,
-        guard: sessionGuardRef.current!,
-        createBotConversation,
-        clearDraftModelOverride: () => setDraftModelOverride(undefined),
-        setSessionId,
-        onSessionResolved,
-      }),
+    ensureActiveSessionId,
     handleCreateSession,
     handleOpenModelPicker,
     handleInspectRun,
@@ -794,8 +783,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     });
   }, [composerKit, onRegisterDraftSetter, setDraft]);
 
-  const handleOpenSessions = useCallback(() => setShowSessions(true), []);
-  const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), []);
   const {
     handlePickStarterPrompt,
     handleOpenMessageAttachmentCb,
@@ -809,6 +796,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     handleOpenMemoryReadsCb,
     handleInspectMemoryCb,
     handleProactiveFeedbackActionCb,
+    handleMergeQueuedRunsCb,
     handleReorderQueuedMessagesCb,
     handleResetModelAndRetryFailedRunCb,
     handleSelectSessionCb,
@@ -818,6 +806,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     handlePickAttachmentCb,
     handleAttachLocationCb,
     handleOpenComposerShortcutCb,
+    handleOpenSessions,
+    handleOpenHeaderMenu,
   } = useBotChatStableCallbacks({
     botId,
     resolvedSessionId,
@@ -827,6 +817,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     composerKitRef,
     setDraft,
     setSessionId,
+    setShowSessions,
+    setShowHeaderMenu,
     setMemoryReceiptRequest,
     setEditingSchedule,
     setShowAddSchedule,
@@ -841,6 +833,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     splitQueuedRunToNewSession,
     sendProactiveFeedbackAction,
     sendBotMessage,
+    mergeQueuedRuns,
     reorderQueuedMessages,
     setConversationModelOverride,
     handleRetryFailedRun,
@@ -933,6 +926,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onPromoteQueuedToSteer={promoteQueuedToSteer}
             onSplitQueuedToNewSession={canCreateSession ? handleSplitQueuedCb : undefined}
             onResumePausedQueue={resumePausedQueue}
+            onPauseQueuedRun={pauseQueuedRun}
+            onMergeQueuedRuns={handleMergeQueuedRunsCb}
             onReorderQueuedMessages={handleReorderQueuedMessagesCb}
             onCancelRun={cancelRun}
             retryingFailedRunId={retryingFailedRunId}

@@ -46,7 +46,7 @@ import { clearEphemeralRunClientContext, getEphemeralRunClientContext } from '..
 import { buildTurnInputContextSections, resolveRunTurnInstruction } from './message-location';
 import { formatCheckScriptPromptBlock, recordGuardBaseline } from '../flow-guard';
 import { buildScheduleReportedFailurePatch, consumeScheduleFailureStage } from '../tools/flow-runtime-tools';
-import { localDateString, type Memory } from '../memory-model';
+import { localDateString } from '../memory-model';
 import {
   computeMemoryTurnDelta,
   fitMemoriesToWindow,
@@ -60,10 +60,11 @@ import { resolveSettledGuardrailNotices } from '../../policy/run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
 import { isQuietTrailingToolLoop } from '../proactive/settlement';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
-import { consumeRunMemoryReads, formatMemoryReadPreview, mergeMemoryReadReceipts } from './memory-read-collector';
+import { buildPromptMemoryReadReceipts, consumeRunMemoryReads, mergeMemoryReadReceipts } from './memory-read-collector';
 import { resolveEffectiveBotSessionSelection, shouldMarkExplicitModelSwitch } from './session-model-override';
 import { isEphemeralSubagentRun, prepareEphemeralSubagentRun, settleEphemeralSubagentRun } from '../subagents';
 import { materializeDeferredUserMessageIfNeeded } from './deferred-user-message';
+import { resolveActiveRewindHandoff } from './rewind-handoff';
 import {
   buildSessionRecoveryHintSection,
   collectCompanionImageAttachmentIds,
@@ -662,9 +663,16 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
     const fixedTokens = estimateTokens(renderSystemSegments(systemSegments)) + estimateTokens(current);
     const selectedHistory = selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages);
-    if (selectedHistory.summary && !preserveNativeWarmPrefix) {
+    const activeRewindHandoff = resolveActiveRewindHandoff(session, historyScope);
+    if (selectedHistory.summary && !preserveNativeWarmPrefix && !activeRewindHandoff) {
       systemSegments = appendSystemBlocks(systemSegments, 'context', [
         promptBlock('bot:compaction_summary', 'compaction_summary', selectedHistory.summary),
+      ]);
+    }
+    if (activeRewindHandoff) {
+      const maskedHandoff = deps.maskText ? deps.maskText(activeRewindHandoff.summary) : activeRewindHandoff.summary;
+      systemSegments = appendSystemBlocks(systemSegments, 'context', [
+        promptBlock('bot:rewind_handoff', 'compaction_summary', maskedHandoff),
       ]);
     }
 
@@ -676,7 +684,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       hasTrailingUnansweredTurns,
     } = buildCoalescedBotHistory({
       botId: bot.id,
-      selectedMessages: selectedHistory.history,
+      // Avoid double-injecting prior turns when `<rewind_handoff>` already encapsulates surviving pre-rewind context.
+      selectedMessages: activeRewindHandoff ? [] : selectedHistory.history,
       attachments,
       answeredMessageIds,
       answeredRunIds,
@@ -695,33 +704,20 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const hasImages = currentTurnHasImages || historyHasImages;
 
     const memoryReadsAllowed = memoryAllowed && !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
-    const promptMemoryReads: MemoryReadReceipt[] = (() => {
-      if (!memoryReadsAllowed) return [];
-      const shouldCaptureBasePromptMemories =
-        sessionMode === 'new_ephemeral' ||
-        !watermark ||
-        frozenResult?.freshlyFrozen === true ||
-        !isMidSessionSameCompaction;
-      const targetIds = shouldCaptureBasePromptMemories ? selectedMemoryIds : deltaMemoryIds;
-      if (targetIds.length === 0) return [];
-      const essentialById = new Map(essentialPool.map((item) => [item.id, item]));
-      const receipts: MemoryReadReceipt[] = [];
-      for (const memId of targetIds) {
-        const row = essentialById.get(memId) ?? store.get<Memory>(STORE_TABLES.memories, memId);
-        if (!row || row.botId !== bot.id || typeof row.text !== 'string') continue;
-        const preview = formatMemoryReadPreview(row.text);
-        if (!preview) continue;
-        receipts.push({
-          memoryId: row.id,
-          preview,
-          tier: row.tier === 'searchable' ? 'searchable' : 'essential',
-          source: 'prompt',
-          ...(row.pinned ? { pinned: true } : {}),
-          ...(row.until ? { until: row.until } : {}),
-        });
-      }
-      return receipts;
-    })();
+    const promptMemoryReads: MemoryReadReceipt[] = memoryReadsAllowed
+      ? buildPromptMemoryReadReceipts({
+          store,
+          botId: bot.id,
+          targetIds:
+            sessionMode === 'new_ephemeral' ||
+            !watermark ||
+            frozenResult?.freshlyFrozen === true ||
+            !isMidSessionSameCompaction
+              ? selectedMemoryIds
+              : deltaMemoryIds,
+          essentialPool,
+        })
+      : [];
 
     const syncSnapshot: SessionSyncWatermark = {
       memoryEpoch: memoryAllowed ? remembered.epoch : watermark?.memoryEpoch,
@@ -828,6 +824,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           ? { explicitRouteSwitchEligible: true }
           : {}),
         ...(hasTrailingUnansweredTurns ? { hasTrailingUnansweredTurns: true } : {}),
+        ...(activeRewindHandoff ? { rewindCrossEngineHandoff: true } : {}),
         ...(hasImages || currentTurnHasImages ? { hasImages: true, currentTurnHasImages } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
       },
@@ -1035,7 +1032,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     if (completed || shouldMarkSessionUnread) {
       const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
       const syncSnap = completed ? (prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined) : undefined;
-      const { syncWatermark: _legacySyncWatermark, ...cleanSession } = freshSession;
+      const {
+        syncWatermark: _legacySyncWatermark,
+        pendingRewindHandoff: _consumedRewindHandoff,
+        ...cleanSession
+      } = freshSession;
       store.put<Session>('bot_sessions', {
         ...(completed ? cleanSession : freshSession),
         lastAssistantMessageAt: Date.now(),

@@ -67,6 +67,12 @@ export function RewindPreviewModal(props: {
                 })}
               </p>
 
+              <Show when={data().crossEngineRewind?.crossed}>
+                <p class="muted rewind-cross-engine-note" data-testid="rewind-cross-engine-note">
+                  {t('desktop.bots.rewindCrossEngineNote')}
+                </p>
+              </Show>
+
               <Show when={data().filesToRevert.length > 0}>
                 <div class="rewind-section">
                   <strong>{t('desktop.bots.workspaceFiles3', { count: data().filesToRevert.length })}</strong>

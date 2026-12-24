@@ -267,6 +267,9 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.rollbackElevateConfirmTitle': 'Restore higher-permission version?',
   'desktop.execution.rollbackElevateConfirmBody':
     'Restoring v{version} raises this Flow’s permissions on the host computer. Confirm to continue.',
+  'desktop.execution.unsentDraftPreserved': 'Unsent answers preserved',
+  'desktop.execution.questionsCancelledDraft': 'Questions cancelled · unsent answers preserved',
+  'desktop.execution.copied': 'Copied',
   'desktop.execution.selectMark': 'Select',
   'desktop.execution.ellipse': 'Ellipse',
   'desktop.execution.line': 'Line',

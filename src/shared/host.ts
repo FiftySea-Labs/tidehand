@@ -276,6 +276,13 @@ export type TurnChangeActionResult = {
   summary: TurnChangeSetSummary;
 };
 
+export type CrossEngineRewindInfo = {
+  crossed: boolean;
+  previousHarness?: string;
+  activeHarness?: string;
+  priorTurnCount: number;
+};
+
 export type RewindPreview = {
   botId: string;
   sessionId: string;
@@ -294,6 +301,7 @@ export type RewindPreview = {
   hasConflicts: boolean;
   affectedMemoryIds: string[];
   affectedCandidateIds: string[];
+  crossEngineRewind?: CrossEngineRewindInfo;
 };
 
 export type RewindCommitResult = {
@@ -305,6 +313,7 @@ export type RewindCommitResult = {
   revertedFileCount: number;
   invalidatedMemoryCount: number;
   preRollbackSnapshotId?: string;
+  crossEngineRewind?: CrossEngineRewindInfo;
 };
 
 export type AttachmentKind = 'image' | 'pdf' | 'text' | 'file';
@@ -599,6 +608,9 @@ export type Run = Item & {
   editLockedAt?: number;
   restorePaused?: boolean;
   restorePauseReason?: 'stale' | 'interrupted_predecessor';
+  /** User-toggled single-item queue pause; skipped by pump() until explicitly resumed. */
+  userPaused?: boolean;
+  userPausedAt?: number;
   startedAt?: number;
   endedAt?: number;
   text: string;

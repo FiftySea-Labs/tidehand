@@ -1,4 +1,4 @@
-import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { resolveBotAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, lazy, Loading as SolidLoading, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
@@ -35,7 +35,6 @@ import { DesktopShareSelectionBar } from '../../shared/execution/ConversationSha
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
-import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
@@ -73,6 +72,8 @@ import {
   dispatchBotA2uiAction,
   exportBotSessionMarkdown,
   extractBotUserHistory,
+  reportFocusedBotConversation,
+  resolveBotLiveAvatarState,
   findBotTranscriptMatches,
   isStepCommittedSelection,
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
@@ -248,9 +249,10 @@ export function BotPage(props: BotPageProps) {
 
   createEffect(
     () => [props.bot.id, selected()] as const,
-    () => {
+    ([botId, sid]) => {
       compactAction.clearError();
       optimisticSend.clearSendError();
+      reportFocusedBotConversation(invoke, botId, sid);
     },
   );
 
@@ -288,16 +290,14 @@ export function BotPage(props: BotPageProps) {
   );
 
   const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
-  const botLiveState = createMemo(() => {
-    const list = (runs.data() ?? []).filter((run) => !isInternalProactiveReflectionRun(run));
-    if (!props.bot.archived && hasScopedPendingAttention(liveAttentions.data(), list, { botId: props.bot.id })) {
-      return 'waiting' as const;
-    }
-    return resolveEntityAvatarState({
-      runs: list.map((run) => runToAvatarSnapshot(run, { selected: true })),
+  const botLiveState = createMemo(() =>
+    resolveBotLiveAvatarState({
+      botId: props.bot.id,
       archived: props.bot.archived,
-    });
-  });
+      runs: runs.data(),
+      attentions: liveAttentions.data(),
+    }),
+  );
 
   const cursor = () => (olderCursor() === undefined ? messages.data()?.nextBeforeSeq : (olderCursor() ?? undefined));
   const persistedTranscript = createMemo(() => {

@@ -102,6 +102,8 @@ export interface BotChatMessageListProps {
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
   onSplitQueuedToNewSession?: (runId: string) => Promise<void>;
   onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
+  onPauseQueuedRun?: (sessionId: string, runId: string) => Promise<void>;
+  onMergeQueuedRuns?: (sessionId: string, runIds: string[]) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;

@@ -30,6 +30,7 @@ import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWor
 import { mirrorChannelScheduledPushRecord, type MirrorChannelScheduledPushParams } from './bot-channel-mirror';
 import { setEphemeralRunClientContext } from './device-location-tool';
 import { inspectBotConversationContext } from './bots/context-inspect';
+import { createIdleSessionAutoArchiver } from './bots/session-auto-archive';
 import * as messageLocation from './bots/message-location';
 import { countUnreadForBotPrincipal, enrichBotsList, resolveCallerPrincipalId } from './entity-list-enrichment';
 import {
@@ -163,6 +164,7 @@ export function createBots(
     getProjectRecentExternalEditsSince?: (projectId: string, sinceMs: number) => string[];
     getSessionTitleService?: () => SessionTitleService | undefined;
     semanticIndexer?: SemanticIndexer;
+    maskText?: (text: string) => string;
     now?: () => number;
   },
 ) {
@@ -240,7 +242,7 @@ export function createBots(
         : OWNER_PRINCIPAL_ID;
     const visibility: 'private' | 'shared' = ownership?.visibility === 'shared' ? 'shared' : 'private';
     const normalizedOverride = normalizeSessionModelOverride(store, bot, ownership?.modelOverride);
-    return store.put<Session>('bot_sessions', {
+    const created = store.put<Session>('bot_sessions', {
       id: id(),
       version: 1,
       botId,
@@ -261,6 +263,14 @@ export function createBots(
       nextSeq: 1,
       completedSeq: 0,
     });
+    if (purpose === 'chat') {
+      idleSessionArchiver.enforceSoftCap(botId, {
+        projectId: ownership?.projectId,
+        ownerPrincipalId,
+        excludeSessionIds: new Set([created.id]),
+      });
+    }
+    return created;
   }
 
   const LEGACY_SYSTEM_SESSION_TITLES = new Set(['Scheduled conversation', 'Flow conversation']);
@@ -761,8 +771,19 @@ export function createBots(
     turnContextSessions.reset(sessionId);
     autoCompactor.resetSessionFailures(sessionId, { removeWorkspaceDocSnapshots: true });
     removeSessionMemorySnapshots(store, sessionId);
-    store.remove(STORE_TABLES.harness_sessions, computeHarnessSessionKey(botId, sessionId));
+    const canonicalKey = computeHarnessSessionKey(botId, sessionId);
+    store.remove(STORE_TABLES.harness_sessions, canonicalKey);
+    store.remove(STORE_TABLES.harness_sessions, sessionId);
+    clearSessionHandoffApprovals(canonicalKey);
   };
+  const idleSessionArchiver = createIdleSessionAutoArchiver({
+    store,
+    now: nowMs,
+    onArchived: (session) => {
+      autoCompactor.resetSessionFailures(session.id);
+      extras?.onSessionChanged?.(session.botId, session.id);
+    },
+  });
   const conversationOpsDeps = {
     store,
     runs,
@@ -788,7 +809,9 @@ export function createBots(
       }
     },
     onSessionChanged: extras?.onSessionChanged,
+    onEnforceSoftCap: idleSessionArchiver.enforceSoftCap,
     semanticIndexer: extras?.semanticIndexer,
+    maskText: extras?.maskText,
     now: nowMs,
   };
 
@@ -1042,11 +1065,21 @@ export function createBots(
       autoCompactor.resetSessionFailures(updated.id);
       return updated;
     },
-    'conversations.restore': (input) =>
-      changeSession(input, (row) => {
+    'conversations.restore': (input) => {
+      const restored = changeSession(input, (row) => {
         active(row.botId);
-        return { archived: false };
-      }),
+        return { archived: false, autoArchivedAt: undefined, autoArchiveReason: undefined };
+      });
+      if (restored.purpose === 'chat') {
+        idleSessionArchiver.enforceSoftCap(restored.botId, {
+          projectId: restored.projectId,
+          ownerPrincipalId: restored.ownerPrincipalId,
+          excludeSessionIds: new Set([restored.id]),
+        });
+      }
+      return restored;
+    },
+    'conversations.setFocused': (input) => idleSessionArchiver.handleSetFocusedInput(input),
     'conversations.search': (input) => {
       const botId = text(input.botId, 'botId', 200);
       const query = text(input.query, 'query', 200);
@@ -1118,6 +1151,7 @@ export function createBots(
         sessionMessages,
         memory,
         latestSessionReportedContext,
+        hasPreparedPreCompaction: (b, s) => autoCompactor.hasPreparedPreCompaction(b, s),
       }),
     'conversations.compact': async (input) => {
       const botId = text(input.botId, 'botId', 200);
@@ -1277,7 +1311,14 @@ export function createBots(
     appendHandoffMessage,
     listUnreadScheduleDigests,
     recordWarmPrefixSnapshot: autoCompactor.recordWarmPrefixSnapshot,
-    close: autoCompactor.dispose,
+    startIdleSessionSweep: () => idleSessionArchiver.start(),
+    sweepIdleSessionsNow: () => idleSessionArchiver.sweepNow(),
+    onBackgroundPreCompactionSettingChanged: (enabled: boolean) =>
+      autoCompactor.onBackgroundPreCompactionSettingChanged(enabled),
+    close: () => {
+      idleSessionArchiver.stop();
+      autoCompactor.dispose();
+    },
   };
 }
 

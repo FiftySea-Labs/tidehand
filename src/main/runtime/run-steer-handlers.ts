@@ -219,13 +219,255 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
         assertQueuedRunOwnership(current, input);
         if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
-        if (!current.restorePaused) return current;
-        const updated = update(id, 'restore_resumed', {
+        if (!current.restorePaused && !current.userPaused) return current;
+        const updated = update(id, current.userPaused ? 'queue_resumed' : 'restore_resumed', {
+          restorePaused: undefined,
+          restorePauseReason: undefined,
+          userPaused: undefined,
+          userPausedAt: undefined,
+        });
+        publish();
+        return updated;
+      });
+    },
+
+    'runs.queue.pause': (input) => {
+      const id = runId(input);
+      return store.transaction(() => {
+        const current = get(id);
+        if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        assertQueuedRunOwnership(current, input);
+        if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+        if (current.userPaused === true) return current;
+        const updated = update(id, 'queue_paused', {
+          userPaused: true,
+          userPausedAt: now(),
+          editLockedAt: undefined,
+        });
+        publish();
+        return updated;
+      });
+    },
+
+    'runs.queue.resume': (input) => {
+      const id = runId(input);
+      return store.transaction(() => {
+        const current = get(id);
+        if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        assertQueuedRunOwnership(current, input);
+        if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+        if (!current.userPaused && !current.restorePaused) return current;
+        const updated = update(id, 'queue_resumed', {
+          userPaused: undefined,
+          userPausedAt: undefined,
           restorePaused: undefined,
           restorePauseReason: undefined,
         });
         publish();
         return updated;
+      });
+    },
+
+    'runs.queue.merge': (input) => {
+      const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+      const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+      const rawIds = Array.isArray(input.runIds)
+        ? [
+            ...new Set(
+              input.runIds
+                .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+                .map((value) => value.trim()),
+            ),
+          ]
+        : [];
+      if (!botId || !sessionId || rawIds.length < 2) throw new HostError('INVALID_INPUT');
+      const scopeKey = `bot:${botId}:${sessionId}`;
+      return store.transaction(() => {
+        const selected: Run[] = [];
+        for (const id of rawIds) {
+          const row = get(id);
+          if (!row || row.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED', { runId: id });
+          assertQueuedRunOwnership(row, input);
+          if (
+            row.request.trigger !== 'bot_message' ||
+            row.request.executor.kind !== 'bot' ||
+            targetKey(row.request) !== scopeKey
+          ) {
+            throw new HostError('INVALID_INPUT', { runId: id });
+          }
+          if (isEditLocked(row) || promotingRuns.has(row.id)) {
+            throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+          }
+          selected.push(row);
+        }
+        selected.sort(
+          (a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+        );
+
+        const survivor = selected[0]!;
+        const absorbed = selected.slice(1);
+        const mergedText = selected
+          .map((row) => (typeof row.request.input?.text === 'string' ? row.request.input.text.trim() : ''))
+          .filter(Boolean)
+          .join('\n\n');
+        if (mergedText.length > MAX_CONVERSATION_MESSAGE_CHARS) {
+          throw new HostError('INVALID_INPUT', { reason: 'MERGED_TEXT_TOO_LONG' });
+        }
+
+        const mergedInputRefs: string[] = [];
+        const seenInputRefs = new Set<string>();
+        const mergedContextRefs: Array<{ kind: string; id: string; label: string }> = [];
+        const seenContextRefKeys = new Set<string>();
+        let replyToMessageId: string | undefined;
+        let replyPreview: string | undefined;
+        let voiceDictation = false;
+
+        for (const row of selected) {
+          if (Array.isArray(row.request.inputRefs)) {
+            for (const ref of row.request.inputRefs) {
+              if (typeof ref === 'string' && ref.trim() && !seenInputRefs.has(ref.trim())) {
+                seenInputRefs.add(ref.trim());
+                mergedInputRefs.push(ref.trim());
+              }
+            }
+          }
+          const rawRefs = row.request.input?.contextRefs;
+          if (Array.isArray(rawRefs)) {
+            for (const entry of rawRefs) {
+              if (!entry || typeof entry !== 'object') continue;
+              const rec = entry as Record<string, unknown>;
+              if (typeof rec.kind !== 'string' || typeof rec.id !== 'string') continue;
+              const key = `${rec.kind}:${rec.id}`;
+              if (seenContextRefKeys.has(key)) continue;
+              seenContextRefKeys.add(key);
+              mergedContextRefs.push({
+                kind: rec.kind,
+                id: rec.id,
+                label: typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : rec.id,
+              });
+            }
+          }
+          if (!replyToMessageId && typeof row.request.input?.replyToMessageId === 'string') {
+            replyToMessageId = row.request.input.replyToMessageId;
+            if (typeof row.request.input?.replyPreview === 'string') replyPreview = row.request.input.replyPreview;
+          }
+          if (row.request.input?.voiceDictation === true) {
+            voiceDictation = true;
+          }
+        }
+
+        const allPaused = selected.every((row) => row.userPaused === true || row.restorePaused === true);
+        const nextInput: Data = {
+          ...(survivor.request.input ?? {}),
+          text: mergedText,
+          ...(mergedContextRefs.length > 0 ? { contextRefs: mergedContextRefs } : {}),
+          ...(replyToMessageId ? { replyToMessageId, ...(replyPreview ? { replyPreview } : {}) } : {}),
+          ...(voiceDictation ? { voiceDictation: true } : {}),
+        };
+        const nextRequest: RunRequest = {
+          ...survivor.request,
+          input: nextInput,
+          ...(mergedInputRefs.length > 0 ? { inputRefs: mergedInputRefs } : {}),
+        };
+        const updatedSurvivor = update(
+          survivor.id,
+          'queue_merged',
+          {
+            request: nextRequest,
+            editLockedAt: undefined,
+            ...(allPaused
+              ? {
+                  userPaused: true,
+                  userPausedAt: survivor.userPausedAt ?? now(),
+                  restorePaused: undefined,
+                  restorePauseReason: undefined,
+                }
+              : {
+                  userPaused: undefined,
+                  userPausedAt: undefined,
+                  restorePaused: undefined,
+                  restorePauseReason: undefined,
+                }),
+          },
+          { mergedRunIds: absorbed.map((r) => r.id) },
+        );
+
+        // Collect materialized user-message attachments before removing absorbed messages so
+        // merged attachments, reply metadata, and voiceDictation stay synced on the surviving message.
+        const mergedAttachments: Array<Record<string, unknown>> = [];
+        const seenAttachmentIds = new Set<string>();
+        const collectMessageAttachments = (rawList: unknown) => {
+          if (!Array.isArray(rawList)) return;
+          for (const entry of rawList) {
+            if (!entry || typeof entry !== 'object') continue;
+            const rec = entry as Record<string, unknown>;
+            const attId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : undefined;
+            if (attId) {
+              if (seenAttachmentIds.has(attId)) continue;
+              seenAttachmentIds.add(attId);
+            }
+            mergedAttachments.push(rec);
+          }
+        };
+        for (const row of selected) {
+          const msgId = row.request.input?.messageId;
+          if (typeof msgId === 'string') {
+            const msg = store.get(STORE_TABLES.messages, msgId);
+            if (msg && msg.role === 'user') {
+              collectMessageAttachments(msg.attachments);
+              if (!replyToMessageId && typeof msg.replyToMessageId === 'string' && msg.replyToMessageId.trim()) {
+                replyToMessageId = msg.replyToMessageId;
+                if (typeof msg.replyPreview === 'string') replyPreview = msg.replyPreview;
+              }
+              if (msg.voiceDictation === true) voiceDictation = true;
+            }
+          }
+        }
+        // Also hydrate any attachment metadata referenced via mergedInputRefs if not already on a materialized message.
+        for (const attId of mergedInputRefs) {
+          if (seenAttachmentIds.has(attId)) continue;
+          const meta = store.get(STORE_TABLES.attachments, attId);
+          if (meta && meta.botId === botId && meta.sessionId === sessionId) {
+            seenAttachmentIds.add(attId);
+            mergedAttachments.push(meta);
+          }
+        }
+
+        const survivorMessageId = survivor.request.input?.messageId;
+        if (typeof survivorMessageId === 'string') {
+          const msg = store.get(STORE_TABLES.messages, survivorMessageId);
+          if (msg && msg.role === 'user') {
+            store.put(STORE_TABLES.messages, {
+              ...msg,
+              text: mergedText,
+              ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
+              ...(replyToMessageId ? { replyToMessageId, ...(replyPreview ? { replyPreview } : {}) } : {}),
+              ...(voiceDictation ? { voiceDictation: true } : {}),
+            });
+          }
+        }
+
+        const mergedRunIds: string[] = [];
+        const ts = now();
+        for (const row of absorbed) {
+          mergedRunIds.push(row.id);
+          update(
+            row.id,
+            'queue_merged',
+            { status: 'cancelled', endedAt: ts, userPaused: undefined, restorePaused: undefined },
+            { mergedIntoRunId: survivor.id },
+          );
+          const absorbedMessageId = row.request.input?.messageId;
+          if (typeof absorbedMessageId === 'string' && absorbedMessageId !== survivorMessageId) {
+            const msg = store.get(STORE_TABLES.messages, absorbedMessageId);
+            if (msg && msg.role === 'user' && msg.runId === row.id) {
+              store.remove(STORE_TABLES.messages, absorbedMessageId);
+            }
+          }
+        }
+
+        publish();
+        return { run: updatedSurvivor, mergedRunIds };
       });
     },
 
@@ -626,6 +868,9 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
             throw new HostError('RUN_NOT_QUEUED');
           }
           assertQueuedRunOwnership(queuedRun, input);
+          if (queuedRun.userPaused === true) {
+            throw new HostError('QUEUED_RUN_PAUSED', { runId: id });
+          }
           if (isEditLocked(queuedRun) || promotingRuns.has(id)) {
             throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
           }
