@@ -22,7 +22,11 @@ import {
   isProjectVideoExt,
   MAX_MOBILE_MEDIA_STREAM_BYTES,
   type MobileProjectRichPreviewResult,
+  type MobileProjectSpreadsheetCellReadResult,
+  type MobileProjectSpreadsheetEditCellResult,
+  type MobileProjectSpreadsheetSheetResult,
 } from './projectMediaClient';
+import { MobileProjectSpreadsheetView } from './MobileProjectSpreadsheetView';
 
 /**
  * Wraps project HTML through the canonical zero-egress artifact sandbox
@@ -187,16 +191,50 @@ export function MobileProjectRichPreview(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   file: MobileProjectFileReadResult;
+  canEdit?: boolean;
   supportsV2: boolean;
+  supportsV9?: boolean;
   isOnline: boolean;
   onLoadPreview?: (relPath: string, sheet?: string, chapter?: number) => Promise<MobileProjectRichPreviewResult>;
+  onReadSpreadsheetSheet?: (relPath: string, sheetIndex?: number) => Promise<MobileProjectSpreadsheetSheetResult>;
+  onReadSpreadsheetCell?: (
+    relPath: string,
+    sheetIndex: number,
+    row: number,
+    col: number,
+  ) => Promise<MobileProjectSpreadsheetCellReadResult>;
+  onEditSpreadsheetCell?: (params: {
+    relPath: string;
+    sheetIndex: number;
+    row: number;
+    col: number;
+    input: string;
+    expectedSha256: string;
+  }) => Promise<MobileProjectSpreadsheetEditCellResult>;
   onDownloadMedia?: (relPath: string, onProgress: (pct: number) => void) => Promise<{ localUri: string }>;
 }) {
-  const { theme, language, file, supportsV2, isOnline, onLoadPreview, onDownloadMedia } = props;
+  const {
+    theme,
+    language,
+    file,
+    canEdit,
+    supportsV2,
+    supportsV9,
+    isOnline,
+    onLoadPreview,
+    onReadSpreadsheetSheet,
+    onReadSpreadsheetCell,
+    onEditSpreadsheetCell,
+    onDownloadMedia,
+  } = props;
   const c = theme.colors;
   const isVideo = isProjectVideoExt(file.ext);
-  const isRich = isProjectOfficeOrHtmlExt(file.ext);
-  const isEpub = file.ext.toLowerCase() === '.epub';
+  const extLower = file.ext.toLowerCase();
+  const isV9Spreadsheet =
+    Boolean(supportsV9 && isOnline && onReadSpreadsheetSheet && onReadSpreadsheetCell && onEditSpreadsheetCell) &&
+    (extLower === '.xlsx' || extLower === '.xls');
+  const isRich = isProjectOfficeOrHtmlExt(file.ext) && !isV9Spreadsheet;
+  const isEpub = extLower === '.epub';
   const oversized = file.size > MAX_MOBILE_MEDIA_STREAM_BYTES;
 
   const [videoUri, setVideoUri] = useState<string | null>(null);
@@ -273,6 +311,20 @@ export function MobileProjectRichPreview(props: {
       setSharing(false);
     }
   };
+
+  if (isV9Spreadsheet && onReadSpreadsheetSheet && onReadSpreadsheetCell && onEditSpreadsheetCell) {
+    return (
+      <MobileProjectSpreadsheetView
+        theme={theme}
+        language={language}
+        file={file}
+        canEdit={Boolean(canEdit)}
+        onReadSheet={onReadSpreadsheetSheet}
+        onReadCell={onReadSpreadsheetCell}
+        onEditCell={onEditSpreadsheetCell}
+      />
+    );
+  }
 
   if (isVideo) {
     if (oversized) {

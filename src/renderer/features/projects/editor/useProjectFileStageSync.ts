@@ -26,6 +26,7 @@ export function useProjectFileStageFsSync(params: {
   companionNotesEditing: () => boolean;
   refreshDir: () => void;
   refreshFile: () => void;
+  refreshSpreadsheet?: () => void;
   refreshCompanionNotes: () => void;
   shouldRefreshHtmlForDelta: (relPaths: readonly string[]) => boolean;
   refreshHtml: () => void;
@@ -61,6 +62,7 @@ export function useProjectFileStageFsSync(params: {
       }
       if (!params.dirty() && !params.csvDirty()) {
         params.refreshFile();
+        params.refreshSpreadsheet?.();
         params.refreshHtml();
         return;
       }

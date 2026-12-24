@@ -633,3 +633,82 @@ export interface ProjectMemoryProposalRecord extends Item {
   createdAt: string;
   resolvedAt?: string;
 }
+
+export type ProjectSpreadsheetReadOnlyReason =
+  | 'legacy_xls'
+  | 'too_large'
+  | 'immutable_dir'
+  | 'no_write_permission'
+  | 'encrypted_or_unsupported'
+  | 'corrupt_workbook';
+
+export interface ProjectSpreadsheetCellView {
+  /** Formatted display string for rendering in table cells. */
+  v: string;
+  /** True when the cell stores a formula (`=...`). */
+  f?: boolean;
+}
+
+export interface ProjectSpreadsheetSheetResult {
+  relPath: string;
+  name: string;
+  ext: string;
+  bytes: number;
+  sha256: string;
+  sheetNames: string[];
+  activeSheetIndex: number;
+  activeSheetName: string;
+  rowCount: number;
+  colCount: number;
+  /** 0-based starting row index of the returned `rows` window (defaults to 0). */
+  rowOffset?: number;
+  /** 0-based starting column index of the returned `rows` window (defaults to 0). */
+  colOffset?: number;
+  truncatedRows: boolean;
+  truncatedCols: boolean;
+  rows: ProjectSpreadsheetCellView[][];
+  editable: boolean;
+  readOnlyReason?: ProjectSpreadsheetReadOnlyReason;
+}
+
+export interface ProjectSpreadsheetCellReadResult {
+  relPath: string;
+  sheetIndex: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  a1: string;
+  input: string;
+  displayText: string;
+  isFormula: boolean;
+  sha256: string;
+  editable: boolean;
+  readOnlyReason?: ProjectSpreadsheetReadOnlyReason;
+}
+
+export interface ProjectSpreadsheetRecalculatedCell {
+  sheetIndex: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  a1: string;
+  displayText: string;
+  isFormula: boolean;
+}
+
+export interface ProjectSpreadsheetEditCellResult {
+  relPath: string;
+  sheetIndex: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  a1: string;
+  applied: boolean;
+  input: string;
+  displayText: string;
+  isFormula: boolean;
+  recalculated: ProjectSpreadsheetRecalculatedCell[];
+  sha256: string;
+  bytes: number;
+  snapshotId?: string;
+}

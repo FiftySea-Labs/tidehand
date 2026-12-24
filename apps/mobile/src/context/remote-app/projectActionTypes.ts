@@ -29,6 +29,9 @@ import type {
   MobileProjectPdfHighlightRect,
   MobileProjectPdfInfoResult,
   MobileProjectRichPreviewResult,
+  MobileProjectSpreadsheetCellReadResult,
+  MobileProjectSpreadsheetEditCellResult,
+  MobileProjectSpreadsheetSheetResult,
   MobileProjectThumbResult,
   MobileProjectTranscribeAudioResult,
 } from '../../features/projects/projectMediaClient';
@@ -191,6 +194,29 @@ export interface ProjectRemoteAppActions {
     relPath: string;
     annotationId: string;
   }) => Promise<{ relPath: string; sha256: string; deleted: boolean; annotations: MobileProjectPdfAnnotation[] }>;
+  readProjectSpreadsheetSheet: (params: {
+    projectId: string;
+    relPath: string;
+    sheetIndex?: number;
+    maxRows?: number;
+    maxCols?: number;
+  }) => Promise<MobileProjectSpreadsheetSheetResult>;
+  readProjectSpreadsheetCell: (params: {
+    projectId: string;
+    relPath: string;
+    sheetIndex: number;
+    row: number;
+    col: number;
+  }) => Promise<MobileProjectSpreadsheetCellReadResult>;
+  editProjectSpreadsheetCell: (params: {
+    projectId: string;
+    relPath: string;
+    sheetIndex: number;
+    row: number;
+    col: number;
+    input: string;
+    expectedSha256: string;
+  }) => Promise<MobileProjectSpreadsheetEditCellResult>;
   renderProjectHtml: (params: {
     projectId: string;
     relPath: string;

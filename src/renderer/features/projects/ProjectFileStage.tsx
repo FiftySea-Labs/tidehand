@@ -59,12 +59,14 @@ import {
 } from './project-file-utils';
 import { useProjectCompanionNotes, useProjectPdfViewState } from './useProjectCompanionNotes';
 import { useProjectHtmlPreview } from './useProjectHtmlPreview';
+import { useProjectSpreadsheetStage } from './useProjectSpreadsheetStage';
 import { ProjectCsvEditor } from './ProjectCsvEditor';
 import { ProjectExternalConflictBanner, ProjectHtmlStageView, ProjectOutlineRail } from './ProjectFileStagePanels';
 import { ProjectFileToolbar } from './ProjectFileToolbar';
 import { ProjectNonEditableStage } from './ProjectNonEditableStage';
 import { ProjectPluginViewerStage } from './ProjectPluginViewerStage';
 import type { ProjectRichPreviewPayload } from './ProjectRichPreview';
+import { ProjectSpreadsheetEditor } from './ProjectSpreadsheetEditor';
 import { ProjectFolderStageBody, ProjectStageDialogs } from './ProjectStageDialogs';
 
 export function ProjectFileStage(props: ProjectFileStageProps) {
@@ -134,9 +136,27 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     true,
   );
 
+  const canEditCurrentFile = createMemo(() => {
+    const f = fileQuery.data();
+    return Boolean(
+      f?.capability.editable &&
+        f.capability.tier === 'editable' &&
+        props.canWrite &&
+        (props.canManage !== false || !f.capability.aiReadOnly),
+    );
+  });
+
+  const spreadsheet = useProjectSpreadsheetStage({
+    file: () => fileQuery.data(),
+    isRemote: () => remote.isRemote(),
+    activeHostCapabilities: () => remote.activeHost()?.capabilities,
+    canWrite: () => props.canWrite,
+    canEditCurrentFile,
+  });
+
   const isRichPreviewExt = createMemo(() => {
     const f = fileQuery.data();
-    if (!f || isAudioFile(f)) return false;
+    if (!f || isAudioFile(f) || spreadsheet.isSpreadsheetFile()) return false;
     return RICH_PREVIEW_EXTS.has(f.ext.toLowerCase());
   });
 
@@ -218,6 +238,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       setVideoStreamUrl(undefined);
       setSelectedSheet(undefined);
       setSelectedChapter(1);
+      spreadsheet.resetForSelection();
       setExternalConflict(undefined);
       setKeptDraftBaseSha256(undefined);
       setConflictState(undefined);
@@ -273,6 +294,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     companionNotesEditing: companionNotes.editing,
     refreshDir: () => dirQuery.refresh(),
     refreshFile: () => fileQuery.refresh(),
+    refreshSpreadsheet: spreadsheet.refreshIfActive,
     refreshCompanionNotes: () => companionNotes.refresh(),
     shouldRefreshHtmlForDelta: htmlPreview.shouldRefreshForDelta,
     refreshHtml: () => htmlPreview.refresh(),
@@ -337,16 +359,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   const isMarkdownFile = createMemo(() => {
     const ext = fileQuery.data()?.ext.toLowerCase() ?? '';
     return ext === '.md' || ext === '.markdown';
-  });
-
-  const canEditCurrentFile = createMemo(() => {
-    const f = fileQuery.data();
-    return Boolean(
-      f?.capability.editable &&
-        f.capability.tier === 'editable' &&
-        props.canWrite &&
-        (props.canManage !== false || !f.capability.aiReadOnly),
-    );
   });
 
   const outlineHeadings = createMemo(() => {
@@ -818,6 +830,9 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           setDocMode('source');
         }}
         canEditCurrentFile={canEditCurrentFile()}
+        effectiveEditable={spreadsheet.effectiveEditable()}
+        canRestoreHistory={spreadsheet.canRestoreHistory()}
+        historySha256={spreadsheet.historySha256()}
         outlineOpen={outlineOpen()}
         hasOutline={outlineHeadings().length > 0}
         onToggleOutline={() => setOutlineOpen((v) => !v)}
@@ -851,6 +866,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           if (docMode() !== 'read') {
             exitEditToRead({ clearDraft: true });
           }
+          spreadsheet.bumpReload();
           fileQuery.refresh();
           props.onFileMutated();
         }}
@@ -892,7 +908,8 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           <Show when={fileQuery.data()}>
             {(f) => {
               const wideCsv = () => Boolean(f().csvPreview && !rawCsvMode());
-              const wideStage = () => wideCsv() || htmlPreview.isHtmlFile() || isPdfFile();
+              const wideStage = () =>
+                wideCsv() || spreadsheet.isSpreadsheetFile() || htmlPreview.isHtmlFile() || isPdfFile();
               return (
                 <div class={['project-doc-layout', { 'is-pdf-stage': isPdfFile() }]}>
                   <div
@@ -902,6 +919,17 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
                     ]}
                   >
                     <Switch>
+                      <Match when={spreadsheet.isSpreadsheetFile()}>
+                        <ProjectSpreadsheetEditor
+                          projectId={props.project.id}
+                          relPath={f().relPath}
+                          canWrite={props.canWrite}
+                          reloadSeq={spreadsheet.reloadSeq()}
+                          onStateChange={spreadsheet.setMeta}
+                          onMutated={() => props.onFileMutated()}
+                        />
+                      </Match>
+
                       <Match when={wideCsv()}>
                         <ProjectCsvEditor
                           headers={csvHeaders()}

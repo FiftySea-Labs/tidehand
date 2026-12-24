@@ -140,6 +140,7 @@ export default function ProjectDetailScreen() {
   const supportsV6 = hostSupportsProjectsV6(hostCapabilities);
   const supportsV3 = hostSupportsProjectsV3(hostCapabilities);
   const supportsV7 = hostCapabilities.has('projects-v7');
+  const supportsV9 = hostCapabilities.has('projects-v9');
   const cacheFence = useMemo(
     () => resolveProjectCacheFence(activeHost?.hostId, effectiveAcl),
     [activeHost?.hostId, effectiveAcl],
@@ -882,6 +883,7 @@ export default function ProjectDetailScreen() {
         canChatInProject={canChatInProject}
         supportsV2={supportsV2}
         supportsV7={supportsV7}
+        supportsV9={supportsV9}
         isOnline={isOnline}
         uploadingImage={fileEditing.uploadingEditorImage}
         isOwner={Boolean(effectiveAcl?.isOwner)}

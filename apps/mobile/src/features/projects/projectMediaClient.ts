@@ -185,6 +185,86 @@ export function hasProjectsV8Capability(hostCapabilities: MobileCapabilitiesColl
     : Array.isArray(hostCapabilities) && hostCapabilities.includes('projects-v8');
 }
 
+export function hasProjectsV9Capability(hostCapabilities: MobileCapabilitiesCollection): boolean {
+  if (!hostCapabilities) return false;
+  return hostCapabilities instanceof Set
+    ? hostCapabilities.has('projects-v9')
+    : Array.isArray(hostCapabilities) && hostCapabilities.includes('projects-v9');
+}
+
+export type MobileProjectSpreadsheetReadOnlyReason =
+  | 'legacy_xls'
+  | 'too_large'
+  | 'immutable_dir'
+  | 'no_write_permission'
+  | 'encrypted_or_unsupported'
+  | 'corrupt_workbook';
+
+export interface MobileProjectSpreadsheetCellView {
+  v: string;
+  f?: boolean;
+}
+
+export interface MobileProjectSpreadsheetSheetResult {
+  relPath: string;
+  name: string;
+  ext: string;
+  bytes: number;
+  sha256: string;
+  sheetNames: string[];
+  activeSheetIndex: number;
+  activeSheetName: string;
+  rowCount: number;
+  colCount: number;
+  truncatedRows: boolean;
+  truncatedCols: boolean;
+  rows: MobileProjectSpreadsheetCellView[][];
+  editable: boolean;
+  readOnlyReason?: MobileProjectSpreadsheetReadOnlyReason;
+}
+
+export interface MobileProjectSpreadsheetCellReadResult {
+  relPath: string;
+  sheetIndex: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  a1: string;
+  input: string;
+  displayText: string;
+  isFormula: boolean;
+  sha256: string;
+  editable: boolean;
+  readOnlyReason?: MobileProjectSpreadsheetReadOnlyReason;
+}
+
+export interface MobileProjectSpreadsheetRecalculatedCell {
+  sheetIndex: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  a1: string;
+  displayText: string;
+  isFormula: boolean;
+}
+
+export interface MobileProjectSpreadsheetEditCellResult {
+  relPath: string;
+  sheetIndex: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  a1: string;
+  applied: boolean;
+  input: string;
+  displayText: string;
+  isFormula: boolean;
+  recalculated: MobileProjectSpreadsheetRecalculatedCell[];
+  sha256: string;
+  bytes: number;
+  snapshotId?: string;
+}
+
 export type MobileProjectPdfHighlightColor = 'amber' | 'coral' | 'sage' | 'sky' | 'lavender';
 
 export interface MobileProjectPdfHighlightRect {
@@ -608,6 +688,50 @@ export async function deleteRemoteProjectPdfAnnotation(
     throw new Error('HOST_UPGRADE_REQUIRED');
   }
   return active.invoke('projects.files.pdfAnnotations.delete', params);
+}
+
+export async function readRemoteProjectSpreadsheetSheet(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string; sheetIndex?: number; maxRows?: number; maxCols?: number },
+): Promise<MobileProjectSpreadsheetSheetResult> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hasProjectsV9Capability(hostCapabilities)) {
+    throw new Error('HOST_UPGRADE_REQUIRED');
+  }
+  return active.invoke('projects.spreadsheet.readSheet', params);
+}
+
+export async function readRemoteProjectSpreadsheetCell(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string; sheetIndex: number; row: number; col: number },
+): Promise<MobileProjectSpreadsheetCellReadResult> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hasProjectsV9Capability(hostCapabilities)) {
+    throw new Error('HOST_UPGRADE_REQUIRED');
+  }
+  return active.invoke('projects.spreadsheet.readCell', params);
+}
+
+export async function editRemoteProjectSpreadsheetCell(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    relPath: string;
+    sheetIndex: number;
+    row: number;
+    col: number;
+    input: string;
+    expectedSha256: string;
+  },
+): Promise<MobileProjectSpreadsheetEditCellResult> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hasProjectsV9Capability(hostCapabilities)) {
+    throw new Error('HOST_UPGRADE_REQUIRED');
+  }
+  return active.invoke('projects.spreadsheet.editCell', params);
 }
 
 export async function renderRemoteProjectHtml(

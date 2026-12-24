@@ -50,6 +50,7 @@
     "test:all": "pnpm test && pnpm test:ui && pnpm test:mobile && pnpm test:workers"
   },
   "dependencies": {
+    "@betteroffice/xlsx": "^0.7.1",
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-markdown": "^6.5.3",

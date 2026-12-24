@@ -64,6 +64,9 @@ import {
   type MobileProjectPdfHighlightRect,
   type MobileProjectPdfInfoResult,
   type MobileProjectRichPreviewResult,
+  type MobileProjectSpreadsheetCellReadResult,
+  type MobileProjectSpreadsheetEditCellResult,
+  type MobileProjectSpreadsheetSheetResult,
 } from './projectMediaClient';
 import { projectMobileViewStyles as styles } from './projectMobileViewStyles';
 
@@ -119,6 +122,7 @@ export function MobileProjectFileViewer(props: {
   canEdit: boolean;
   canInsertImage?: boolean;
   supportsV2?: boolean;
+  supportsV9?: boolean;
   isOnline?: boolean;
   uploadingImage?: boolean;
   isOwner?: boolean;
@@ -163,6 +167,21 @@ export function MobileProjectFileViewer(props: {
   onAnalyzeImage?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
   onTranscribeAudio?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
   onLoadRichPreview?: (relPath: string, sheet?: string, chapter?: number) => Promise<MobileProjectRichPreviewResult>;
+  onReadSpreadsheetSheet?: (relPath: string, sheetIndex?: number) => Promise<MobileProjectSpreadsheetSheetResult>;
+  onReadSpreadsheetCell?: (
+    relPath: string,
+    sheetIndex: number,
+    row: number,
+    col: number,
+  ) => Promise<MobileProjectSpreadsheetCellReadResult>;
+  onEditSpreadsheetCell?: (params: {
+    relPath: string;
+    sheetIndex: number;
+    row: number;
+    col: number;
+    input: string;
+    expectedSha256: string;
+  }) => Promise<MobileProjectSpreadsheetEditCellResult>;
   onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
   onSearchWikiTargets?: (query: string) => Promise<Array<{ relPath: string; title: string }>>;
   onRunAiInlineEdit?: (params: {
@@ -859,9 +878,14 @@ export function MobileProjectFileViewer(props: {
               theme={theme}
               language={language}
               file={file}
+              canEdit={props.canEdit}
               supportsV2={Boolean(props.supportsV2)}
+              supportsV9={Boolean(props.supportsV9)}
               isOnline={isOnline}
               onLoadPreview={props.onLoadRichPreview}
+              onReadSpreadsheetSheet={props.onReadSpreadsheetSheet}
+              onReadSpreadsheetCell={props.onReadSpreadsheetCell}
+              onEditSpreadsheetCell={props.onEditSpreadsheetCell}
               onDownloadMedia={props.onDownloadProjectMedia}
             />
           )}

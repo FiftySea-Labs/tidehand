@@ -41,6 +41,9 @@ export function ProjectFileToolbar(props: {
   onExpandHtml?: () => void;
   onViewHtmlSourceReadOnly?: () => void;
   canEditCurrentFile: boolean;
+  effectiveEditable?: boolean;
+  canRestoreHistory?: boolean;
+  historySha256?: string;
   outlineOpen?: boolean;
   hasOutline?: boolean;
   onToggleOutline?: () => void;
@@ -85,7 +88,7 @@ export function ProjectFileToolbar(props: {
             <span class="project-tier-meta">
               {'· '}
               {t(
-                f().capability.tier === 'editable'
+                f().capability.tier === 'editable' || props.effectiveEditable
                   ? 'desktop.projects.tierEditable'
                   : f().capability.tier === 'view_only'
                     ? 'desktop.projects.tierViewOnly'
@@ -309,7 +312,7 @@ export function ProjectFileToolbar(props: {
             </button>
           </Show>
 
-          <Show when={props.file?.capability.tier === 'editable'}>
+          <Show when={props.file?.capability.tier === 'editable' || props.file?.ext.toLowerCase() === '.xlsx'}>
             <button
               type="button"
               class={['icon-button', { 'is-active': historyOpen() }]}
@@ -498,8 +501,8 @@ export function ProjectFileToolbar(props: {
         <ProjectFileHistoryModal
           projectId={props.projectId}
           relPath={props.selection.relPath}
-          currentSha256={props.file?.sha256}
-          canWrite={props.canEditCurrentFile}
+          currentSha256={props.historySha256 ?? props.file?.sha256}
+          canWrite={props.canRestoreHistory ?? props.canEditCurrentFile}
           onRestored={props.onFileRestored}
           onClose={() => setHistoryOpen(false)}
         />

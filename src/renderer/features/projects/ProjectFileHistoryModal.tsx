@@ -3,6 +3,7 @@ import type { TurnChangeFileDiff } from '../../../shared/host';
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Modal } from '../../ui/components';
+import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
 import { toast } from '../../ui/toast';
 
@@ -14,6 +15,7 @@ interface FileHistoryEntry {
   savedAt: number;
   source: 'desktop' | 'mobile' | 'restore' | 'link_rewrite';
   summary: string;
+  kind?: 'text' | 'binary';
 }
 
 interface FileHistoryDiffResponse {
@@ -21,6 +23,12 @@ interface FileHistoryDiffResponse {
   relPath: string;
   diff: TurnChangeFileDiff;
   truncated?: boolean;
+  binary?: boolean;
+  currentBytes?: number;
+}
+
+function isBinarySnapshotDiff(res: FileHistoryDiffResponse): boolean {
+  return Boolean(res.binary || res.snapshot.kind === 'binary');
 }
 
 function formatSnapshotBytes(bytes: number): string {
@@ -210,10 +218,15 @@ export function ProjectFileHistoryModal(props: {
               <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '8px' }}>
                 <Show when={diffQuery.data()}>
                   {(res) => (
-                    <span class="turn-changes-stats" style={{ 'font-variant-numeric': 'tabular-nums' }}>
-                      <span class="diff-stat-add">+{res().diff.additions}</span>
-                      <span class="diff-stat-del">-{res().diff.deletions}</span>
-                    </span>
+                    <Show
+                      when={!isBinarySnapshotDiff(res())}
+                      fallback={<span class="project-conv-meta">{t('desktop.projects.fileHistoryBinaryBadge')}</span>}
+                    >
+                      <span class="turn-changes-stats" style={{ 'font-variant-numeric': 'tabular-nums' }}>
+                        <span class="diff-stat-add">+{res().diff.additions}</span>
+                        <span class="diff-stat-del">-{res().diff.deletions}</span>
+                      </span>
+                    </Show>
                   )}
                 </Show>
                 <Show when={props.canWrite && selectedId()}>
@@ -238,40 +251,67 @@ export function ProjectFileHistoryModal(props: {
               </Show>
               <Show when={diffQuery.data()}>
                 {(res) => (
-                  <div class="turn-diff-viewer" style={{ 'max-height': '410px', 'overflow-y': 'auto' }}>
-                    <Show
-                      when={res().diff.hunks.length > 0}
-                      fallback={
-                        <pre class="turn-diff-raw">
-                          <code>{res().diff.unifiedDiff || t('desktop.execution.noTextDiffAvailable')}</code>
-                        </pre>
-                      }
-                    >
-                      <div class="turn-diff-hunks">
-                        <For each={res().diff.hunks}>
-                          {(hunk) => (
-                            <>
-                              <div class="turn-diff-hunk-header">
-                                <span>{hunk.header}</span>
-                              </div>
-                              <For each={hunk.lines}>
-                                {(line) => (
-                                  <div class={`turn-diff-line is-${line.type}`}>
-                                    <span class="turn-diff-ln">{line.oldLine ?? ''}</span>
-                                    <span class="turn-diff-ln">{line.newLine ?? ''}</span>
-                                    <span class="turn-diff-sign">
-                                      {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
-                                    </span>
-                                    <span class="turn-diff-code">{line.text}</span>
-                                  </div>
-                                )}
-                              </For>
-                            </>
-                          )}
-                        </For>
+                  <Show
+                    when={!isBinarySnapshotDiff(res())}
+                    fallback={
+                      <div class="project-history-binary-card">
+                        <div class="project-history-binary-head">
+                          <Icon name="fileSheet" size="sm" />
+                          <span>{t('desktop.projects.fileHistoryBinaryTitle')}</span>
+                        </div>
+                        <p class="project-history-binary-desc">{t('desktop.projects.fileHistoryBinaryDesc')}</p>
+                        <dl class="project-history-binary-meta">
+                          <dt>{t('desktop.projects.fileHistoryMetaSavedAt')}</dt>
+                          <dd>{formatTime(res().snapshot.savedAt)}</dd>
+                          <dt>{t('desktop.projects.fileHistoryMetaSource')}</dt>
+                          <dd>{sourceLabel(res().snapshot.source)}</dd>
+                          <dt>{t('desktop.projects.fileHistoryMetaSize')}</dt>
+                          <dd>{formatSnapshotBytes(res().snapshot.bytes)}</dd>
+                          <Show when={typeof res().currentBytes === 'number'}>
+                            <dt>{t('desktop.projects.fileHistoryMetaCurrentSize')}</dt>
+                            <dd>{formatSnapshotBytes(res().currentBytes!)}</dd>
+                          </Show>
+                          <dt>{t('desktop.projects.fileHistoryMetaSummary')}</dt>
+                          <dd>{res().snapshot.summary}</dd>
+                        </dl>
                       </div>
-                    </Show>
-                  </div>
+                    }
+                  >
+                    <div class="turn-diff-viewer" style={{ 'max-height': '410px', 'overflow-y': 'auto' }}>
+                      <Show
+                        when={res().diff.hunks.length > 0}
+                        fallback={
+                          <pre class="turn-diff-raw">
+                            <code>{res().diff.unifiedDiff || t('desktop.execution.noTextDiffAvailable')}</code>
+                          </pre>
+                        }
+                      >
+                        <div class="turn-diff-hunks">
+                          <For each={res().diff.hunks}>
+                            {(hunk) => (
+                              <>
+                                <div class="turn-diff-hunk-header">
+                                  <span>{hunk.header}</span>
+                                </div>
+                                <For each={hunk.lines}>
+                                  {(line) => (
+                                    <div class={`turn-diff-line is-${line.type}`}>
+                                      <span class="turn-diff-ln">{line.oldLine ?? ''}</span>
+                                      <span class="turn-diff-ln">{line.newLine ?? ''}</span>
+                                      <span class="turn-diff-sign">
+                                        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+                                      </span>
+                                      <span class="turn-diff-code">{line.text}</span>
+                                    </div>
+                                  )}
+                                </For>
+                              </>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
                 )}
               </Show>
             </div>

@@ -319,6 +319,11 @@ const REMOTE_ACTION_SPECS = {
   'projects.files.pdfAnnotations.upsert': capWrite('projects-v8', { timeoutMs: 12_000 }),
   'projects.files.pdfAnnotations.delete': capWrite('projects-v8', { timeoutMs: 12_000 }),
 
+  // Projects In-Place .xlsx Cell & Formula Editing (projects-v9)
+  'projects.spreadsheet.readSheet': capRead('projects-v9', { timeoutMs: 20_000 }),
+  'projects.spreadsheet.readCell': capRead('projects-v9', { timeoutMs: 15_000 }),
+  'projects.spreadsheet.editCell': capWrite('projects-v9', { timeoutMs: 25_000 }),
+
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),
   'remote.botUpdate': capWrite('mobile-manage-v1'),
