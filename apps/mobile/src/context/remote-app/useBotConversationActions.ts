@@ -63,6 +63,7 @@ import { useBotModelActions } from './useBotModelActions';
 export interface BotConversationActionDeps {
   getActiveRpc: () => RemoteRpcClient | null;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
+  chatCtrlHostIdRef?: React.MutableRefObject<string | null>;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   languageRef: React.MutableRefObject<MobileLanguage>;
   flushHostOutboxRef?: React.MutableRefObject<((hostId: string) => Promise<unknown>) | null>;
@@ -102,6 +103,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   const {
     getActiveRpc,
     chatCtrlRef,
+    chatCtrlHostIdRef,
     activeHostRef,
     languageRef,
     flushHostOutboxRef,
@@ -676,13 +678,20 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
 
   const flushHostOutbox = useCallback(
     async (hostId: string) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl || !getActiveRpc() || !hostId || activeHostRef.current?.hostId !== hostId) return undefined;
+      const hasBoundHostCtrl = () =>
+        Boolean(
+          chatCtrlRef.current &&
+            getActiveRpc() &&
+            hostId &&
+            activeHostRef.current?.hostId === hostId &&
+            (!chatCtrlHostIdRef || chatCtrlHostIdRef.current === hostId),
+        );
+      if (!hasBoundHostCtrl()) return undefined;
       const result = await durableOutbox.flushHost(
         hostId,
         async (entry) => {
           const activeCtrl = chatCtrlRef.current;
-          if (!activeCtrl || !getActiveRpc() || activeHostRef.current?.hostId !== hostId) {
+          if (!activeCtrl || !hasBoundHostCtrl()) {
             throw Object.assign(new Error('Host disconnected'), { code: 'NOT_CONNECTED' });
           }
           const clientContext = buildCurrentMobileClientContext(entry.location);
@@ -724,6 +733,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     },
     [
       activeHostRef,
+      chatCtrlHostIdRef,
       chatCtrlRef,
       durableOutbox,
       getActiveRpc,

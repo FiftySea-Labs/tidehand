@@ -22,7 +22,8 @@ import { clearPinnedProjectFileCache } from '../../features/projects/offlineCach
 import { getSharedProjectOfflineQueue } from '../../features/projects/projectOfflineQueueRuntime';
 import { mobileToast } from '../../components/toast';
 import { createAttentionController, type MobileAttentionItem } from '../../features/attention/attentionStore';
-import type { MobileModelCatalog } from '../../features/bots/botChatStore';
+import type { createBotChatController, MobileModelCatalog } from '../../features/bots/botChatStore';
+import type { createFlowController } from '../../features/flows/flowStore';
 import { sharedModelSwitchWriteFence } from '../../features/bots/modelSelection';
 import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
 import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
@@ -44,12 +45,13 @@ import { loadMobileTestRelayEnv, resolveMobileEffectiveRelayUrl } from '../../fe
 import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import { canManageHostUpdatesOnHost } from '../../features/security/aclPermissions';
 import { currentMobileI18n } from '../../i18n';
-import { useAttentionStore } from '../../stores/remoteStores';
+import { useAttentionStore, useHostSessionStore } from '../../stores/remoteStores';
 import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../../transport/connectHost';
 import type { LanDiscoveryCoordinator } from '../../transport/lanDiscovery';
 import { isPinnedTransportAvailable } from '../../transport/pinnedTransport';
 import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import type { ClearWorkspaceViewOptions } from './clearWorkspaceView';
 import { handleHostUpdateTopicEvent } from './hostTopicHandlers';
 import {
   credToProfile,
@@ -76,6 +78,9 @@ export interface MultiHostPoolDeps {
   poolRef: React.MutableRefObject<ReturnType<typeof createMultiHostPool> | null>;
   connectionsByHostRef: React.MutableRefObject<Map<string, ConnectedHostSession>>;
   attentionCtrlsByHostRef: React.MutableRefObject<Map<string, ReturnType<typeof createAttentionController>>>;
+  chatCtrlRef?: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
+  chatCtrlHostIdRef?: React.MutableRefObject<string | null>;
+  flowCtrlRef?: React.MutableRefObject<ReturnType<typeof createFlowController> | null>;
   credsByHostRef: React.MutableRefObject<Map<string, PairedHostCredential>>;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   hostSwitchEpochRef: React.MutableRefObject<number>;
@@ -98,7 +103,7 @@ export interface MultiHostPoolDeps {
   setAttentions: React.Dispatch<React.SetStateAction<MobileAttentionItem[]>>;
   setEffectiveAcl: React.Dispatch<React.SetStateAction<EffectiveAclView | null>>;
   setHostCapabilities: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
-  clearActiveWorkspaceView: () => void;
+  clearActiveWorkspaceView: (options?: ClearWorkspaceViewOptions) => void;
   syncPoolView: () => void;
   hydrateOfflineSkeleton: (hostId: string, epoch: number) => Promise<void>;
   hydrateOfflinePagesLazy: (hostId: string, epoch: number) => Promise<void>;
@@ -125,6 +130,9 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     poolRef,
     connectionsByHostRef,
     attentionCtrlsByHostRef,
+    chatCtrlRef,
+    chatCtrlHostIdRef,
+    flowCtrlRef,
     credsByHostRef,
     activeHostRef,
     hostSwitchEpochRef,
@@ -167,6 +175,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     async (preferredHostId?: string) => {
       const buildEpoch = ++poolBuildEpochRef.current;
       poolRef.current?.stopAll();
+      chatCtrlRef?.current?.dispose();
+      if (chatCtrlRef) chatCtrlRef.current = null;
+      if (chatCtrlHostIdRef) chatCtrlHostIdRef.current = null;
+      if (flowCtrlRef) flowCtrlRef.current = null;
       const prevConnections = [...connectionsByHostRef.current.entries()];
       connectionsByHostRef.current.clear();
       for (const [prevHostId, conn] of prevConnections) {
@@ -229,9 +241,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
 
       if (hosts.length === 0) {
         poolRef.current = null;
-        activeHostRef.current = null;
-        setActiveHost(null);
-        clearActiveWorkspaceView();
+        clearActiveWorkspaceView({
+          nextActiveHost: null,
+          nextConnectionState: { kind: 'unpaired' },
+        });
         syncPoolView();
         setBootReady(true);
         return;
@@ -246,8 +259,18 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       if (poolBuildEpochRef.current !== buildEpoch) return;
       hostSwitchEpochRef.current += 1;
       const bootEpoch = hostSwitchEpochRef.current;
-      setActiveHost(targetCred);
-      activeHostRef.current = targetCred;
+      const isHostChange = activeHostRef.current?.hostId !== targetCred.hostId;
+      if (isHostChange) {
+        clearActiveWorkspaceView({
+          nextActiveHost: targetCred,
+          nextConnectionState: { kind: 'connecting', attempt: 1 },
+        });
+      } else {
+        useHostSessionStore.getState().patch({
+          activeHost: targetCred,
+          connectionState: { kind: 'connecting', attempt: 1 },
+        });
+      }
       // Hydrate fast workspace metadata (groups, BOTs, Flows, pins, ACL, Inbox) before flipping `bootReady`.
       await Promise.all([hydrateOfflineSkeleton(targetCred.hostId, bootEpoch), networkReadyPromise]);
       if (poolBuildEpochRef.current !== buildEpoch) return;
@@ -865,10 +888,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             const nextCred = await hostManager.getActiveHost().catch(() => null);
             hostSwitchEpochRef.current += 1;
             const nextEpoch = hostSwitchEpochRef.current;
-            setActiveHost(nextCred);
-            activeHostRef.current = nextCred;
-            clearActiveWorkspaceView();
-            useAttentionStore.getState().setActiveHostUnifiedInbox(nextCred?.hostId ?? null);
+            clearActiveWorkspaceView({
+              nextActiveHost: nextCred,
+              nextConnectionState: nextCred ? { kind: 'connecting', attempt: 1 } : { kind: 'unpaired' },
+            });
             if (nextCred) {
               void hydrateOfflineSkeleton(nextCred.hostId, nextEpoch).then(() => {
                 void hydrateOfflinePagesLazy(nextCred.hostId, nextEpoch);
@@ -1072,6 +1095,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       appendSecurityEvent,
       attentionCtrlsByHostRef,
       cacheStorage,
+      chatCtrlHostIdRef,
+      chatCtrlRef,
       clearActiveWorkspaceView,
       connectionsByHostRef,
       credsByHostRef,
@@ -1079,6 +1104,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       draftStore,
       durableOutbox,
       durableReadQueue,
+      flowCtrlRef,
       hostAccessRevisions,
       modelCatalogCache,
       hostManager,

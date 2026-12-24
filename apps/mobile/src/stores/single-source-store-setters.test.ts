@@ -13,7 +13,7 @@ import {
   useHostSessionStore,
   useRosterStore,
 } from './remoteStores';
-import { createRemoteStoreRefs, createRemoteStoreSetters } from './remoteStoreSetters';
+import { createRemoteStoreRefs, createRemoteStoreSetters, syncHostSessionBootDefaults } from './remoteStoreSetters';
 
 describe('single-source Zustand store setters and refs', () => {
   beforeEach(() => {
@@ -151,6 +151,54 @@ describe('single-source Zustand store setters and refs', () => {
       setters.setBootReady(true);
       const afterSubscribed = selectNavSlice(useHostSessionStore.getState());
       assert.equal(shallow(before, afterSubscribed), false);
+    } finally {
+      unsubHost();
+    }
+  });
+
+  it('restores language, testEntryEnabled, and gmsAvailable cleanly after Strict Mode unmount/remount resetAllRemoteStores()', () => {
+    let hostCommits = 0;
+    const unsubHost = useHostSessionStore.subscribe(() => {
+      hostCommits += 1;
+    });
+
+    try {
+      // Initial synchronous render initialization.
+      syncHostSessionBootDefaults({
+        initialLanguage: 'zh-CN',
+        testEntryEnabled: true,
+        gmsAvailable: false,
+      });
+      assert.equal(hostCommits, 1);
+      assert.equal(useHostSessionStore.getState().language, 'zh-CN');
+      assert.equal(useHostSessionStore.getState().testEntryEnabled, true);
+      assert.equal(useHostSessionStore.getState().gmsAvailable, false);
+      assert.equal(currentMobileLanguage(), 'zh-CN');
+
+      // Initial mount effect running immediately afterward is a zero-commit no-op.
+      syncHostSessionBootDefaults({
+        initialLanguage: 'zh-CN',
+        testEntryEnabled: true,
+        gmsAvailable: false,
+      });
+      assert.equal(hostCommits, 1);
+
+      // Simulate React Strict Mode unmount cleanup wiping all Zustand remote stores.
+      resetAllRemoteStores();
+      assert.equal(useHostSessionStore.getState().language, 'en');
+      assert.equal(useHostSessionStore.getState().testEntryEnabled, false);
+      assert.equal(useHostSessionStore.getState().gmsAvailable, true);
+
+      // Simulate Strict Mode remount running the mount effect (even though render-time initializedRef stayed true).
+      syncHostSessionBootDefaults({
+        initialLanguage: 'zh-CN',
+        testEntryEnabled: true,
+        gmsAvailable: false,
+      });
+      assert.equal(useHostSessionStore.getState().language, 'zh-CN');
+      assert.equal(useHostSessionStore.getState().testEntryEnabled, true);
+      assert.equal(useHostSessionStore.getState().gmsAvailable, false);
+      assert.equal(currentMobileLanguage(), 'zh-CN');
     } finally {
       unsubHost();
     }

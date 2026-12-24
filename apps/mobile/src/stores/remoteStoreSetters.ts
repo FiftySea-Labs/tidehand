@@ -22,6 +22,7 @@ import {
   useFlowStore,
   useHostSessionStore,
   useRosterStore,
+  type HostSessionStoreState,
   type RemoteConnectionSecurityEvent,
   type RemoteCrossHostAttentionItem,
   type RemoteHostSummarySnapshot,
@@ -29,6 +30,28 @@ import {
   type RemoteQueuedSessionRun,
   type WorkspaceHydrationState,
 } from './remoteStores';
+
+/**
+ * Applies initial language and runtime environment flags to `useHostSessionStore`
+ * idempotently. Safe to run synchronously on first render and re-run inside a mount
+ * effect after Strict Mode / remount `resetAllRemoteStores()` cleanup.
+ */
+export function syncHostSessionBootDefaults(params: {
+  initialLanguage: MobileLanguage;
+  testEntryEnabled: boolean;
+  gmsAvailable: boolean;
+}): void {
+  const { initialLanguage, testEntryEnabled, gmsAvailable } = params;
+  setCurrentMobileLanguage(initialLanguage);
+  const state = useHostSessionStore.getState();
+  const nextPatch: Partial<Omit<HostSessionStoreState, 'patch'>> = {};
+  if (state.language !== initialLanguage) nextPatch.language = initialLanguage;
+  if (state.testEntryEnabled !== testEntryEnabled) nextPatch.testEntryEnabled = testEntryEnabled;
+  if (state.gmsAvailable !== gmsAvailable) nextPatch.gmsAvailable = gmsAvailable;
+  if (Object.keys(nextPatch).length > 0) {
+    state.patch(nextPatch);
+  }
+}
 
 export type StoreStateSetter<T> = React.Dispatch<React.SetStateAction<T>>;
 

@@ -33,6 +33,7 @@ import {
   type WorkspaceHydrationState,
 } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import type { ClearWorkspaceViewOptions } from './clearWorkspaceView';
 import type { CrossHostAttentionItem, HostSummarySnapshot, QueuedSessionRun, RunTarget } from './types';
 
 export interface DemoModeControllerDeps {
@@ -42,11 +43,12 @@ export interface DemoModeControllerDeps {
   setDemoMode: React.Dispatch<React.SetStateAction<boolean>>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
+  chatCtrlHostIdRef?: React.MutableRefObject<string | null>;
   flowCtrlRef: React.MutableRefObject<ReturnType<typeof createFlowController> | null>;
   attentionCtrlsByHostRef: React.MutableRefObject<Map<string, ReturnType<typeof createAttentionController>>>;
   runTargetRef: React.MutableRefObject<Map<string, RunTarget>>;
   streamBatcherRef: React.MutableRefObject<ReturnType<typeof createStreamBatcher<MobileActiveRunStream>> | null>;
-  clearActiveWorkspaceView: () => void;
+  clearActiveWorkspaceView: (options?: ClearWorkspaceViewOptions) => void;
   clearRunTarget: (runId: string) => void;
   removeQueuedRun: (runId: string) => void;
   setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
@@ -95,6 +97,7 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
     setDemoMode,
     hydrationStateRef,
     chatCtrlRef,
+    chatCtrlHostIdRef,
     flowCtrlRef,
     attentionCtrlsByHostRef,
     runTargetRef,
@@ -203,19 +206,17 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
     if (!demoModeRef.current) return;
     demoModeRef.current = false;
     setDemoMode(false);
-    clearActiveWorkspaceView();
+    clearActiveWorkspaceView({
+      nextConnectionState: activeHostRef.current ? undefined : { kind: 'unpaired' },
+    });
     useAttentionStore.getState().syncUnifiedInbox(DEMO_HOST_ID, null, activeHostRef.current?.hostId);
     setAllPendingAttentions([]);
-    if (!activeHostRef.current) {
-      setConnectionState({ kind: 'unpaired' });
-    }
   }, [
     activeHostRef,
     attentionCtrlsByHostRef,
     clearActiveWorkspaceView,
     demoModeRef,
     setAllPendingAttentions,
-    setConnectionState,
     setDemoMode,
   ]);
 
@@ -236,6 +237,7 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
 
     chatCtrlRef.current?.dispose();
     chatCtrlRef.current = chatCtrl;
+    if (chatCtrlHostIdRef) chatCtrlHostIdRef.current = DEMO_HOST_ID;
     flowCtrlRef.current = flowCtrl;
     attentionCtrlsByHostRef.current.set(DEMO_HOST_ID, attCtrl);
 
@@ -317,6 +319,7 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
   }, [
     applyDemoFixturesToView,
     attentionCtrlsByHostRef,
+    chatCtrlHostIdRef,
     chatCtrlRef,
     clearRunTarget,
     demoModeRef,

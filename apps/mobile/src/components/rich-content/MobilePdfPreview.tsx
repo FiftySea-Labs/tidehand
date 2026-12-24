@@ -180,6 +180,11 @@ export function MobilePdfPreview(props: {
         setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
         return;
       }
+      if (typeof info.size === 'number' && info.size <= 0) {
+        deleteCachedPdfBase64(localUri);
+        setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
+        return;
+      }
       if (typeof info.size === 'number' && info.size > MAX_MOBILE_PDF_PREVIEW_BYTES) {
         deleteCachedPdfBase64(localUri);
         setOversized(true);
@@ -204,6 +209,11 @@ export function MobilePdfPreview(props: {
         FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 }),
       ]);
       if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
+      if (!base64 || base64.length === 0) {
+        deleteCachedPdfBase64(localUri);
+        setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
+        return;
+      }
       writeCachedPdfBase64(localUri, base64, fileMeta);
       setRuntime(loadedRuntime);
       pdfBase64Ref.current = base64;
@@ -283,13 +293,18 @@ export function MobilePdfPreview(props: {
   }, [readyTick, theme.colors.accent, theme.colors.background, theme.colors.muted, theme.colors.text]);
 
   useEffect(() => {
-    if (readyTick <= 0) return;
+    if (readyTick <= 0 || oversized || errorMessage) return;
     const base64 = pdfBase64Ref.current;
-    if (!base64) {
+    if (base64 === null) {
       // If the WebView recovered from process termination after the ref was freed, reload from cache/disk.
       if (lastLoadedPayloadRef.current === null && !loadingRef.current && !oversized && !errorMessage) {
         void loadSource();
       }
+      return;
+    }
+    if (base64.length === 0) {
+      pdfBase64Ref.current = null;
+      setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
       return;
     }
     const payloadKey = `${webViewInstanceKey}:${readyTick}:${localUri}:${pdfPayloadVersion}:${pdfPayloadLengthRef.current}`;
@@ -302,7 +317,7 @@ export function MobilePdfPreview(props: {
       transferId,
       chunks,
       sendCommand,
-      isCancelled: () => !mountedRef.current || pdfTransferIdRef.current !== transferId,
+      isCancelled: () => !mountedRef.current || !webViewRef.current || pdfTransferIdRef.current !== transferId,
       onComplete: () => {
         if (pdfTransferIdRef.current === transferId) {
           activeTransferRef.current = null;

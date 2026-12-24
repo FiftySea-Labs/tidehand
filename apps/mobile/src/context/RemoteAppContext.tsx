@@ -10,7 +10,7 @@ import {
   type RemoteRpcClient,
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
-import { setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
+import { type MobileLanguage } from '../i18n';
 import { setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
 import { wipeHostMediaDir } from '../features/media/hostMediaCache';
 import {
@@ -37,10 +37,13 @@ import {
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
   useChatStore,
-  useHostSessionStore,
   useRunStreamStore,
 } from '../stores/remoteStores';
-import { createRemoteStoreRefs, createRemoteStoreSetters } from '../stores/remoteStoreSetters';
+import {
+  createRemoteStoreRefs,
+  createRemoteStoreSetters,
+  syncHostSessionBootDefaults,
+} from '../stores/remoteStoreSetters';
 import type { createMultiHostPool } from '../features/hosts/hostPool';
 import { createMobileProjectOfflineCache } from '../features/projects/useProjectPdfCitations';
 import { flushProjectOfflineQueueOnConnect } from '../features/projects/projectOfflineQueueRuntime';
@@ -77,7 +80,7 @@ import type { RemoteAppActionsValue, RunTarget } from './remote-app/types';
 import { useBotMemoryAndFollowUpActions } from './remote-app/useBotMemoryAndFollowUpActions';
 import { useCapabilitiesAndOnboardingActions } from './remote-app/useCapabilitiesAndOnboardingActions';
 import { useProjectActions } from './remote-app/useProjectActions';
-import { resetActiveWorkspaceView } from './remote-app/clearWorkspaceView';
+import { resetActiveWorkspaceView, type ClearWorkspaceViewOptions } from './remote-app/clearWorkspaceView';
 import { useBotConversationActions } from './remote-app/useBotConversationActions';
 import { useDemoModeController } from './remote-app/useDemoModeController';
 import { useFilesAndBotLifecycleActions } from './remote-app/useFilesAndBotLifecycleActions';
@@ -180,16 +183,18 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     });
   }, []);
 
+  const gmsAvailable = useMemo(() => (Platform.OS === 'android' ? isAndroidGmsAvailable() : true), []);
+  const readSyncInitialLanguage = useCallback((): MobileLanguage => {
+    // Default to English per TideHand AGENTS.md, reading synchronously from MMKV when available.
+    const syncLang = cacheStorage.getItemSync(LANGUAGE_STORAGE_KEY);
+    return syncLang === 'en' || syncLang === 'zh-CN' ? syncLang : 'en';
+  }, []);
+
   const initializedRef = useRef(false);
   if (!initializedRef.current) {
     initializedRef.current = true;
-    // Default to English per TideHand AGENTS.md, reading synchronously from MMKV when available.
-    const syncLang = cacheStorage.getItemSync(LANGUAGE_STORAGE_KEY);
-    const initialLanguage: MobileLanguage = syncLang === 'en' || syncLang === 'zh-CN' ? syncLang : 'en';
-    const gmsAvailable = Platform.OS === 'android' ? isAndroidGmsAvailable() : true;
-    setCurrentMobileLanguage(initialLanguage);
-    useHostSessionStore.getState().patch({
-      language: initialLanguage,
+    syncHostSessionBootDefaults({
+      initialLanguage: readSyncInitialLanguage(),
       testEntryEnabled,
       gmsAvailable,
     });
@@ -226,6 +231,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const connectionsByHostRef = useRef<Map<string, ConnectedHostSession>>(new Map());
   const attentionCtrlsByHostRef = useRef<Map<string, ReturnType<typeof createAttentionController>>>(new Map());
   const chatCtrlRef = useRef<ReturnType<typeof createBotChatController> | null>(null);
+  const chatCtrlHostIdRef = useRef<string | null>(null);
   const flowCtrlRef = useRef<ReturnType<typeof createFlowController> | null>(null);
   const runTargetRef = useRef<Map<string, RunTarget>>(new Map());
   const activeBotSessionRef = useRef<Map<string, string>>(new Map());
@@ -278,11 +284,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   }
 
   useEffect(() => {
+    // Restore boot defaults on mount and React Strict Mode effect replay after `resetAllRemoteStores()`.
+    syncHostSessionBootDefaults({
+      initialLanguage: readSyncInitialLanguage(),
+      testEntryEnabled,
+      gmsAvailable,
+    });
     return () => {
       streamBatcherRef.current?.clear();
       resetAllRemoteStores();
     };
-  }, []);
+  }, [gmsAvailable, readSyncInitialLanguage, testEntryEnabled]);
 
   useEffect(() => {
     let mounted = true;
@@ -378,20 +390,26 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [reconcileCaughtTerminalRun],
   );
 
-  const clearActiveWorkspaceView = useCallback(() => {
-    resetActiveWorkspaceView({
-      streamBatcherRef,
-      chatCtrlRef,
-      flowCtrlRef,
-      runTargetRef,
-      activeBotSessionRef,
-      activeGroupSessionRef,
-      nextBeforeSeqRef,
-      pageEtagBySessionRef,
-      hydrationStateRef,
-      ...storeSetters,
-    });
-  }, [hydrationStateRef, storeSetters]);
+  const clearActiveWorkspaceView = useCallback(
+    (options?: ClearWorkspaceViewOptions) => {
+      resetActiveWorkspaceView(
+        {
+          streamBatcherRef,
+          chatCtrlRef,
+          chatCtrlHostIdRef,
+          flowCtrlRef,
+          runTargetRef,
+          activeBotSessionRef,
+          activeGroupSessionRef,
+          nextBeforeSeqRef,
+          pageEtagBySessionRef,
+          hydrationStateRef,
+        },
+        options,
+      );
+    },
+    [hydrationStateRef],
+  );
 
   const { runPageCacheWrite, hydrateOfflinePagesLazy, hydrateOfflineSkeleton } = useOfflineCacheHydration({
     workspaceCache,
@@ -410,6 +428,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const { demoHandleRef, enterDemoMode, exitDemoMode, syncDemoLanguage } = useDemoModeController({
     ...storeRefs,
     chatCtrlRef,
+    chatCtrlHostIdRef,
     flowCtrlRef,
     attentionCtrlsByHostRef,
     runTargetRef,
@@ -487,6 +506,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
       chatCtrlRef.current?.dispose();
       chatCtrlRef.current = chatCtrl;
+      chatCtrlHostIdRef.current = hostId;
       flowCtrlRef.current = flowCtrl;
 
       chatCtrl.subscribe((caughtUpRunId) => {
@@ -664,6 +684,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     poolRef,
     connectionsByHostRef,
     attentionCtrlsByHostRef,
+    chatCtrlRef,
+    chatCtrlHostIdRef,
+    flowCtrlRef,
     credsByHostRef,
     hostSwitchEpochRef,
     relayEnvHydratedRef,
@@ -874,6 +897,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const { flushHostOutbox, ...botConversationActions } = useBotConversationActions({
     getActiveRpc,
     chatCtrlRef,
+    chatCtrlHostIdRef,
     ...storeRefs,
     flushHostOutboxRef,
     ...resilienceDeps,
@@ -891,6 +915,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     durableOutbox,
     activeHostRef,
     chatCtrlRef,
+    chatCtrlHostIdRef,
     getActiveRpc,
     flushHostOutbox,
     flushHostOutboxRef,

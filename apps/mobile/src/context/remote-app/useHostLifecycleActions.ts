@@ -77,6 +77,7 @@ import {
   seedOptimisticActiveRun,
   trackTriggeredBotRun,
 } from './activeRunSyncHelpers';
+import type { ClearWorkspaceViewOptions } from './clearWorkspaceView';
 import type { HostSummarySnapshot, PairingProgressState, RunTarget } from './types';
 
 export interface HostLifecycleActionDeps {
@@ -122,7 +123,7 @@ export interface HostLifecycleActionDeps {
   flushHostOutboxRef?: React.MutableRefObject<((hostId: string) => Promise<unknown>) | null>;
   onBeforeRealHostActivated?: () => void;
   rebuildMultiHostPool: (preferredHostId?: string) => Promise<void>;
-  clearActiveWorkspaceView: () => void;
+  clearActiveWorkspaceView: (options?: ClearWorkspaceViewOptions) => void;
   syncPoolView: () => void;
   hydrateOfflineSkeleton: (hostId: string, epoch: number) => Promise<void>;
   hydrateOfflinePagesLazy: (hostId: string, epoch: number) => Promise<void>;
@@ -264,10 +265,10 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       const switchEpoch = hostSwitchEpochRef.current;
       await hostManager.switchActiveHost(hostId).catch(() => {});
       if (hostSwitchEpochRef.current !== switchEpoch) return;
-      setActiveHost(cred);
-      activeHostRef.current = cred;
-      useAttentionStore.getState().setActiveHostUnifiedInbox(cred.hostId);
-      clearActiveWorkspaceView();
+      clearActiveWorkspaceView({
+        nextActiveHost: cred,
+        nextConnectionState: { kind: 'connecting', attempt: 1 },
+      });
       void hydrateOfflineSkeleton(hostId, switchEpoch).then(() => {
         void hydrateOfflinePagesLazy(hostId, switchEpoch);
       });
@@ -287,7 +288,6 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       metaPersister,
       modelCatalogCache,
       poolRef,
-      setActiveHost,
       syncPoolView,
     ],
   );
@@ -530,9 +530,10 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         useAttentionStore.getState().clearAllUnifiedInbox();
         poolRef.current?.stopAll();
         poolRef.current = null;
-        setActiveHost(null);
-        activeHostRef.current = null;
-        clearActiveWorkspaceView();
+        clearActiveWorkspaceView({
+          nextActiveHost: null,
+          nextConnectionState: { kind: 'unpaired' },
+        });
         syncPoolView();
         setPairingState({ phase: 'idle' });
         return true;
@@ -561,7 +562,6 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       projectOfflineCache,
       rebuildMultiHostPool,
       secretStorage,
-      setActiveHost,
       setPairingState,
       syncCursorByHostRef,
       syncPoolView,

@@ -1,6 +1,6 @@
 import '../src/transport/polyfills';
 import type React from 'react';
-import { useEffect, useMemo } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { Stack, usePathname } from 'expo-router';
@@ -65,19 +65,41 @@ const APP_FONTS = {
 };
 
 /**
- * Isolates `usePathname()` and `demoMode` safe-area top-inset suppression so route
- * transitions never re-render `RootNavigator` or the `<Stack>` shell.
+ * Leaf pathname observer mounted ONLY while `demoMode === true`, so non-demo users
+ * hold zero `usePathname()` subscriptions at the root layout.
+ */
+const DemoPathnameObserver = memo(function DemoPathnameObserver(props: {
+  onPairRouteChange: (onPairRoute: boolean) => void;
+}) {
+  const { onPairRouteChange } = props;
+  const pathname = usePathname();
+  const isPairRoute = pathname.startsWith('/pair');
+  useLayoutEffect(() => {
+    onPairRouteChange(isPairRoute);
+  }, [isPairRoute, onPairRouteChange]);
+  return null;
+});
+
+/**
+ * Isolates `demoMode` safe-area top-inset suppression so route transitions never
+ * re-render `RootNavigator` or the `<Stack>` shell, and keeps `<Stack>` mounted
+ * across `demoMode` toggles.
  */
 function DemoSafeAreaInsetsProvider(props: { children: React.ReactNode }) {
   const demoMode = useHostSessionStore((s) => s.demoMode);
-  const pathname = usePathname();
+  const [onPairRoute, setOnPairRoute] = useState(false);
   const safeInsets = useSafeAreaInsets();
-  const demoBannerVisible = demoMode && !pathname.startsWith('/pair');
+  const demoBannerVisible = demoMode && !onPairRoute;
   const childSafeInsets = useMemo(
     () => (demoBannerVisible ? { ...safeInsets, top: 0 } : safeInsets),
     [demoBannerVisible, safeInsets],
   );
-  return <SafeAreaInsetsContext.Provider value={childSafeInsets}>{props.children}</SafeAreaInsetsContext.Provider>;
+  return (
+    <>
+      {demoMode ? <DemoPathnameObserver onPairRouteChange={setOnPairRoute} /> : null}
+      <SafeAreaInsetsContext.Provider value={childSafeInsets}>{props.children}</SafeAreaInsetsContext.Provider>
+    </>
+  );
 }
 
 function RootNavigator() {

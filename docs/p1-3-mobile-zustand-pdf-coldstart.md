@@ -26,11 +26,13 @@ This document specifies four targeted performance and memory improvements in the
    - Delete `apps/mobile/src/context/remote-app/useRemoteStoreSync.ts`.
    - Move the Android non-GMS foreground keepalive hydration and sync into `useOsAndPushLifecycle.ts` driven by `useHostSessionStore.subscribe(...)`, avoiding any React re-renders on `RemoteAppProvider`.
    - Migrate `useLiveMetaPersistence.ts` and `useOutboxAutoFlush.ts` to subscribe directly to Zustand stores via `.subscribe(...)` instead of taking reactive state props from `RemoteAppProvider`.
+   - Ensure all host-switch and revocation-failover transitions (`switchHost`, `removeHost`, `rebuildMultiHostPool`, `onHostRevoked`) dispose/null outgoing controllers (`chatCtrlRef`, `chatCtrlHostIdRef`, `flowCtrlRef`) first and commit a single atomic `useHostSessionStore.patch(...)` updating `activeHost`, `effectiveAcl: null`, `hostSummary: null`, `hydrationState: 'empty'`, and `connectionState` together so synchronous subscribers never observe a torn `(hostB, hostA.effectiveAcl, hostA.online)` snapshot; add defense-in-depth guards in `useLiveMetaPersistence.ts` (`shouldReconcileHostAcl`) and `useOutboxAutoFlush.ts` (controller host ownership + stale-online carryover suppression).
+   - Re-apply `language`, `testEntryEnabled`, and `gmsAvailable` boot defaults idempotently in `RemoteAppProvider`'s mount effect (in addition to first-render sync initialization) so React Strict Mode / remount `resetAllRemoteStores()` cleanups restore runtime flags cleanly.
    - Migrate notification category language sync in `useOsAndPushLifecycle.ts` to `useHostSessionStore.subscribe(...)`.
    - `RemoteAppProvider` holds zero `useState` hooks and zero Zustand React subscriptions; `useRemoteActions()` remains referentially stable.
 3. **Isolate `usePathname()` into leaf/boundary components**:
    - In `RemoteAppProvider`, replace direct `usePathname()` with a zero-UI memoized leaf `<RemotePathnameTracker pathnameRef={pathnameRef} />` rendered alongside children.
-   - In `apps/mobile/app/_layout.tsx`, extract `<DemoSafeAreaInsetsProvider>` around `<AdaptiveTabletShell>` so `RootNavigator` never calls `usePathname()`, `useSafeAreaInsets()`, or subscribes to `demoMode`. When `demoMode === false`, `SafeAreaInsetsContext.Provider` receives the exact same `safeInsets` object reference and React bails out of the `<AdaptiveTabletShell>` / `<Stack>` subtree.
+   - In `apps/mobile/app/_layout.tsx`, extract `<DemoSafeAreaInsetsProvider>` around `<AdaptiveTabletShell>` and mount `<DemoPathnameObserver>` (which calls `usePathname()`) ONLY while `demoMode === true`, so non-demo users hold zero `usePathname()` subscriptions at the root layout and `<Stack>` never unmounts across `demoMode` toggles.
 
 ### Acceptance Criteria
 
@@ -53,11 +55,11 @@ This document specifies four targeted performance and memory improvements in the
 
 1. **Ref-backed PDF Base64 storage with immediate post-transfer release**:
    - Hold the Base64 string in `pdfBase64Ref = useRef<string | null>(null)` and track readiness via a lightweight monotonic `pdfPayloadVersion` counter.
-   - Clear `pdfBase64Ref.current = null` immediately after `loadPdfCommit` is dispatched (as well as on error, oversize, reload, or unmount).
+   - Clear `pdfBase64Ref.current = null` immediately after `loadPdfCommit` is dispatched (as well as on error, oversize, 0-byte/empty payloads, reload, or unmount), rejecting 0-byte/empty PDFs directly into the error state and gating WebView recovery reloads on `base64 === null` with `!errorMessage` so empty files can never trigger a reload loop.
    - If the WebView process terminates or releases its slot after `pdfBase64Ref` was freed, re-invoke `loadSource()` automatically on the next `{ type: 'ready' }` handshake (hitting `pdfBase64MemoryCache` for small PDFs or re-reading local disk for large PDFs).
 2. **Cancellable frame-paced chunk pump (`apps/mobile/src/features/media/pdfChunkPump.ts`)**:
    - Export `schedulePdfChunkTransfer(...)` sending `loadPdfStart`, pumping 3 chunks (`1.5 MiB`) per animation frame (`requestAnimationFrame` with `setTimeout(..., 0)` fallback), and concluding with `loadPdfCommit` + `onComplete()`.
-   - Guard every tick with a monotonic `transferId` check and explicit `cancel()` handle so rapid document switches, unmounts, or process terminations abort immediately without overlapping transfers or stale commits.
+   - Guard every tick with a monotonic `transferId` check, mounted check, live `webViewRef.current` check, and explicit `cancel()` handle so rapid document switches, unmounts, or process terminations abort immediately without overlapping transfers or stale commits.
 3. **In-place theme updates without WebView teardown**:
    - Expose `window.__thSetTheme(vars)` inside `buildPdfWebViewHtml` (`apps/mobile/src/features/media/pdfWebViewHtml.ts`) to update `:root` CSS custom properties (`--bg`, `--fg`, `--muted`, `--accent`) in place.
    - Export `buildPdfThemeUpdateScript(themeVars)` (sanitizing all CSS values via `sanitizeCssTokenValue`) and remove `themeKey` from `webViewInstanceKey` and `html` memo dependencies in `MobilePdfPreview.tsx`.
