@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../message';
-import { enDomain } from '../en/domain';
+import type { ExactTranslation } from '../../message';
+import type { enDomain } from '../en/domain';
 
-export const zhCNDomain = defineTranslation(enDomain, {
+export const zhCNDomain: ExactTranslation<typeof enDomain> = {
   'domain.nav.home': '首页',
   'domain.nav.bots': '助手',
   'domain.nav.bot': '助手',
@@ -134,4 +134,4 @@ export const zhCNDomain = defineTranslation(enDomain, {
   'domain.flowRetro.disabledMcp.evidence': 'MCP 服务「{server}」已停用',
   'domain.flowRetro.disabledMcp.recTitle': '重新启用 MCP 应用「{server}」',
   'domain.flowRetro.disabledMcp.recDetail': '前往「设置 → 应用与技能」检查并开启该 MCP 服务及其授权状态。',
-});
+};

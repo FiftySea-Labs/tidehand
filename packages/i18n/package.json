@@ -15,6 +15,7 @@
     "./main": "./src/main.ts",
     "./mobile": "./src/mobile.ts",
     "./errors": "./src/error-mapper.ts",
+    "./status": "./src/status-format.ts",
     "./control-actions": "./src/control-action-format.ts",
     "./schedule": "./src/schedule-format.ts",
     "./format": "./src/format.ts"

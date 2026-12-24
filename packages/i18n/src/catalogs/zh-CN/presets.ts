@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../message';
-import { enPresets } from '../en/presets';
+import type { ExactTranslation } from '../../message';
+import type { enPresets } from '../en/presets';
 
-export const zhCNPresets = defineTranslation(enPresets, {
+export const zhCNPresets: ExactTranslation<typeof enPresets> = {
   'presets.appIcon.default': '经典暖炭',
   'presets.appIcon.porcelain': '瓷白暖石',
   'presets.appIcon.abyssal': '深海潮蓝',
@@ -251,4 +251,4 @@ export const zhCNPresets = defineTranslation(enPresets, {
   'presets.scenarioPack.flow.monthlyReflectionThemeDigest.name': '月度日记主题复盘',
   'presets.scenarioPack.flow.monthlyReflectionThemeDigest.description':
     '汇总整月日记，提炼高频主题、精力波动与基于日期出处的亮点复盘。',
-});
+};

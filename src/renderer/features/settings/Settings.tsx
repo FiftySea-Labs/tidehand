@@ -516,11 +516,11 @@ function SetupSettings(props: { kind: SetupKind }) {
         </div>
       </Show>
       <Show when={opened()}>
-        <Modal title={t(data().title)} onClose={() => setOpened(false)}>
-          <SolidLoading>
+        <SolidLoading>
+          <Modal title={t(data().title)} onClose={() => setOpened(false)}>
             <SetupForm kind={props.kind} />
-          </SolidLoading>
-        </Modal>
+          </Modal>
+        </SolidLoading>
       </Show>
     </>
   );

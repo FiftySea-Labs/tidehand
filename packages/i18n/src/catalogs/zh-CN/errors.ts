@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../message';
-import { enErrors } from '../en/errors';
+import type { ExactTranslation } from '../../message';
+import type { enErrors } from '../en/errors';
 
-export const zhCNErrors = defineTranslation(enErrors, {
+export const zhCNErrors: ExactTranslation<typeof enErrors> = {
   'errors.fallback.generic': '操作未能完成。',
   'errors.fallback.invalidInput': '请检查输入后重试。',
   'errors.fallback.notFound': '该项目已不可用。',
@@ -411,4 +411,4 @@ export const zhCNErrors = defineTranslation(enErrors, {
     '该项目当前已共享给其他成员，请确认回收已有权限后再开启隐私隔离。',
   'errors.turn.openSystemSettings': '打开系统设置',
   'errors.turn.macPermissionHint': '请在 Mac 的「系统设置」中为搭把手开启「{target}」权限，再点击重试。',
-});
+};

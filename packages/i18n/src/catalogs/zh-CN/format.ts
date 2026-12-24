@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../message';
-import { enFormat } from '../en/format';
+import type { ExactTranslation } from '../../message';
+import type { enFormat } from '../en/format';
 
-export const zhCNFormat = defineTranslation(enFormat, {
+export const zhCNFormat: ExactTranslation<typeof enFormat> = {
   'format.fileSize.bytes': '{size} B',
   'format.fileSize.kilobytes': '{size} KB',
   'format.fileSize.megabytes': '{size} MB',
@@ -20,4 +20,4 @@ export const zhCNFormat = defineTranslation(enFormat, {
   'format.list.separator': '、',
   'format.list.pair': '{first}和{second}',
   'format.list.last': '{items}和{last}',
-});
+};

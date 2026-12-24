@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../message';
-import { enCommon } from '../en/common';
+import type { ExactTranslation } from '../../message';
+import type { enCommon } from '../en/common';
 
-export const zhCNCommon = defineTranslation(enCommon, {
+export const zhCNCommon: ExactTranslation<typeof enCommon> = {
   'common.appName': '搭把手',
   'common.action.cancel': '取消',
   'common.action.save': '保存',
@@ -627,4 +627,4 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.cardAction.toggleOn': '已开启',
   'common.cardAction.toggleOff': '未开启',
   'common.cardAction.genericTitle': '交互卡片',
-});
+};

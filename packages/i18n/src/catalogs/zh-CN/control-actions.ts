@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../message';
-import { enControlActions } from '../en/control-actions';
+import type { ExactTranslation } from '../../message';
+import type { enControlActions } from '../en/control-actions';
 
-export const zhCNControlActions = defineTranslation(enControlActions, {
+export const zhCNControlActions: ExactTranslation<typeof enControlActions> = {
   'controlActions.sheetTitle': '已执行变更',
   'controlActions.collapse': '收起',
   'controlActions.expand': '展开变更明细',
@@ -130,4 +130,4 @@ export const zhCNControlActions = defineTranslation(enControlActions, {
   'controlActions.field.triggers': '触发方式',
   'controlActions.field.avatar': '头像',
   'controlActions.field.autoCompactThreshold': '上下文压缩',
-});
+};

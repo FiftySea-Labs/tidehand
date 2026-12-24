@@ -27,6 +27,11 @@ import { buildDesktopApplicationMenu } from './desktop/app-menu';
 import { ARTIFACT_SCHEME, handleArtifactRequest } from './desktop/artifact-sandbox';
 import { handlePreviewRequest, PREVIEW_SCHEME } from './desktop/preview-protocol';
 import { parseTideHandDeepLink } from './desktop/deep-link';
+import {
+  createManagedDesktopTray,
+  type DeferredStartupHandle,
+  scheduleDeferredStartup,
+} from './desktop/deferred-startup';
 import { createElectronUpdaterBackend } from './desktop/electron-updater-adapter';
 import { installMainProcessFaultGuards } from './desktop/bootstrap-fatal';
 import { disposeElectronMediaCodecs, registerElectronMediaCodecs } from './desktop/media-codecs';
@@ -53,7 +58,7 @@ import { readSystemReducedMotion } from './desktop/reduced-motion';
 import { installMainWindowSecurity } from './desktop/security';
 import { beginStartAttempts, type StartAttemptsTracker } from './desktop/start-attempts';
 import { trustSystemCertificates } from './desktop/system-certificates';
-import { createDesktopTray, type DesktopTray } from './desktop/tray';
+import type { DesktopTray } from './desktop/tray';
 import {
   isMacAppBundleProperlySigned,
   isShipItInstallInProgress,
@@ -175,6 +180,7 @@ let startAttempts: StartAttemptsTracker | undefined;
 let currentLanguage: 'en' | 'zh-CN' = 'en';
 let quitting = false;
 let quittingForUpdate = false;
+let deferredStartup: DeferredStartupHandle | undefined;
 let idleUpdateTimer: ReturnType<typeof setInterval> | undefined;
 let pendingNavigation: string | undefined;
 let pendingPairUri: string | undefined;
@@ -823,6 +829,8 @@ async function startDesktopApp() {
               // Perform bounded shutdown BEFORE calling quitAndInstall so before-quit never cancels ShipIt.
               startAttempts?.markQuitting();
               wakeCoordinator?.dispose();
+              deferredStartup?.cancel();
+              deferredStartup = undefined;
               if (idleUpdateTimer) {
                 clearInterval(idleUpdateTimer);
                 idleUpdateTimer = undefined;
@@ -1056,59 +1064,52 @@ async function startDesktopApp() {
   );
 
   // Defer non-window-blocking subsystems until after the main window has been created and begins loading.
-  setImmediate(() => {
-    if (quitting) return;
-    host?.startWatchers();
-    remoteClients?.start();
-    const trayIconPaths =
-      process.platform === 'darwin'
-        ? [
-            join(process.resourcesPath, 'tray', 'trayTemplate.png'),
-            join(__dirname, '..', '..', 'build', 'icons', 'tray', 'trayTemplate.png'),
-            join(process.cwd(), 'build', 'icons', 'tray', 'trayTemplate.png'),
-            join(process.resourcesPath, 'tidehand.png'),
-            join(__dirname, '..', '..', 'public', 'tidehand.png'),
-          ]
-        : [
-            join(process.resourcesPath, 'tray', 'tray.png'),
-            join(__dirname, '..', '..', 'build', 'icons', 'tray', 'tray.png'),
-            join(process.cwd(), 'build', 'icons', 'tray', 'tray.png'),
-            join(process.resourcesPath, 'tidehand.png'),
-            join(__dirname, '..', '..', 'public', 'tidehand.png'),
-          ];
-    tray = createDesktopTray({
-      iconPaths: trayIconPaths,
-      onOpen: () => openPath('home'),
-      onToggleSchedules: () => {
-        if (workbench.isAppLocked()) {
-          ensureAndFocusMainWindow();
-          return;
-        }
-        if (!host) return;
-        if (host.isAwake()) host.pause();
-        else host.resume();
-        syncTrayState();
+  deferredStartup = scheduleDeferredStartup(
+    [
+      { label: 'workspace watchers', run: () => host?.startWatchers() },
+      { label: 'remote clients', run: () => remoteClients?.start() },
+      {
+        label: 'desktop tray',
+        run: () => {
+          tray = createManagedDesktopTray({
+            platform: process.platform,
+            resourcesPath: process.resourcesPath,
+            mainDir: __dirname,
+            cwd: process.cwd(),
+            isAppLocked: () => workbench.isAppLocked(),
+            ensureAndFocusMainWindow,
+            openPath,
+            toggleSchedules: () => {
+              if (!host) return;
+              if (host.isAwake()) host.pause();
+              else host.resume();
+              syncTrayState();
+            },
+            checkForUpdates: () => void host?.updates.checkForUpdates(),
+            quit: () => app.quit(),
+          });
+          syncTrayState();
+        },
       },
-      onCheckUpdates: () => {
-        if (workbench.isAppLocked()) {
-          ensureAndFocusMainWindow();
-          return;
-        }
-        openPath('settings/updates');
-        void host?.updates.checkForUpdates();
+      { label: 'desktop overlays', run: () => workbench.startOverlays() },
+      { label: 'background update polling', run: () => host?.updates.startBackgroundPolling() },
+      {
+        label: 'idle update timer',
+        run: () => {
+          idleUpdateTimer = setInterval(() => {
+            void host?.updates.maybeInstallOnIdle().catch(() => {
+              // Ignore idle update check failures; next interval retries.
+            });
+          }, 60_000);
+          idleUpdateTimer.unref?.();
+        },
       },
-      onQuit: () => app.quit(),
-    });
-    syncTrayState();
-    workbench.startOverlays();
-    host?.updates.startBackgroundPolling();
-    idleUpdateTimer = setInterval(() => {
-      void host?.updates.maybeInstallOnIdle().catch(() => {
-        // Ignore idle update check failures; next interval retries.
-      });
-    }, 60_000);
-    idleUpdateTimer.unref?.();
-  });
+    ],
+    {
+      isQuitting: () => quitting,
+      onError: (label, error) => mainLog.error(`Failed to start ${label} after window creation`, { error }),
+    },
+  );
 
   nativeTheme.on('updated', () => {
     syncNativeThemeAndWindow();
@@ -1142,6 +1143,8 @@ else {
 
 app.on('before-quit', (event) => {
   if (quittingForUpdate) return;
+  deferredStartup?.cancel();
+  deferredStartup = undefined;
   if (idleUpdateTimer) {
     clearInterval(idleUpdateTimer);
     idleUpdateTimer = undefined;

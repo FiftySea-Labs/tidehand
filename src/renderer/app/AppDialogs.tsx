@@ -112,56 +112,56 @@ export function AppDialogs(props: AppDialogsProps) {
 
       <Show when={props.renamingGroup}>
         {(grp) => (
-          <Modal title={t('desktop.nav.renameGroup')} onClose={props.onCloseRenamingGroup}>
-            <SolidLoading>
+          <SolidLoading>
+            <Modal title={t('desktop.nav.renameGroup')} onClose={props.onCloseRenamingGroup}>
               <GroupManageForm
                 existing={grp()}
                 onCancel={props.onCloseRenamingGroup}
                 onDone={props.onCloseRenamingGroup}
               />
-            </SolidLoading>
-          </Modal>
+            </Modal>
+          </SolidLoading>
         )}
       </Show>
 
       <Show when={props.creatingFlowGroup}>
-        <Modal title={t('desktop.nav.newFlowGroup')} onClose={props.onCloseCreatingFlowGroup}>
-          <SolidLoading>
+        <SolidLoading>
+          <Modal title={t('desktop.nav.newFlowGroup')} onClose={props.onCloseCreatingFlowGroup}>
             <GroupManageForm
               entityKind="flow"
               flows={props.liveFlows}
               onCancel={props.onCloseCreatingFlowGroup}
               onDone={props.onCloseCreatingFlowGroup}
             />
-          </SolidLoading>
-        </Modal>
+          </Modal>
+        </SolidLoading>
       </Show>
 
       <Show when={props.renamingFlowGroup}>
         {(grp) => (
-          <Modal title={t('desktop.nav.renameFlowGroup')} onClose={props.onCloseRenamingFlowGroup}>
-            <SolidLoading>
+          <SolidLoading>
+            <Modal title={t('desktop.nav.renameFlowGroup')} onClose={props.onCloseRenamingFlowGroup}>
               <GroupManageForm
                 entityKind="flow"
                 existing={grp()}
                 onCancel={props.onCloseRenamingFlowGroup}
                 onDone={props.onCloseRenamingFlowGroup}
               />
-            </SolidLoading>
-          </Modal>
+            </Modal>
+          </SolidLoading>
         )}
       </Show>
 
       <Show when={newItem()}>
         {(item) => (
-          <Modal title={t(`desktop.base.${item()}`)} onClose={props.onCloseDialog}>
-            <Show when={props.fromPicker && props.dialog !== 'new'}>
-              <button type="button" class="breadcrumb" onClick={() => props.onSetDialog('new')}>
-                <Icon name="back" />
-                {t('desktop.base.back')}
-              </button>
-            </Show>
-            <SolidLoading>
+          <SolidLoading>
+            <Modal title={t(`desktop.base.${item()}`)} onClose={props.onCloseDialog}>
+              <Show when={props.fromPicker && props.dialog !== 'new'}>
+                <button type="button" class="breadcrumb" onClick={() => props.onSetDialog('new')}>
+                  <Icon name="back" />
+                  {t('desktop.base.back')}
+                </button>
+              </Show>
               <Switch>
                 <Match when={props.dialog === 'new'}>
                   <div class="entry-list dialog-list">
@@ -248,8 +248,8 @@ export function AppDialogs(props: AppDialogsProps) {
                   </Show>
                 </Match>
               </Switch>
-            </SolidLoading>
-          </Modal>
+            </Modal>
+          </SolidLoading>
         )}
       </Show>
     </>

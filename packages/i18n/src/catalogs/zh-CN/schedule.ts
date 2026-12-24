@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../message';
-import { enSchedule } from '../en/schedule';
+import type { ExactTranslation } from '../../message';
+import type { enSchedule } from '../en/schedule';
 
-export const zhCNSchedule = defineTranslation(enSchedule, {
+export const zhCNSchedule: ExactTranslation<typeof enSchedule> = {
   'schedule.weekday.short.0': '周日',
   'schedule.weekday.short.1': '周一',
   'schedule.weekday.short.2': '周二',
@@ -22,4 +22,4 @@ export const zhCNSchedule = defineTranslation(enSchedule, {
   'schedule.human.cronWeekdays': '工作日 {time}',
   'schedule.human.cronRaw': 'Cron · {expr}',
   'schedule.human.fallback': '定时任务',
-});
+};

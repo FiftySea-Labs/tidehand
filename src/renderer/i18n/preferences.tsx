@@ -1,13 +1,8 @@
-import {
-  type AppFormat,
-  createFormat,
-  type FormatHostErrorOptions,
-  formatHostError,
-  formatStatusLabel,
-  type HostErrorDetails,
-  type SupportedLocale,
-} from '@tidehand/i18n';
+import type { SupportedLocale } from '@tidehand/i18n';
 import { type DesktopTranslate, getLoadedDesktopTranslator, loadDesktopLocale } from '@tidehand/i18n/desktop-lazy';
+import { type FormatHostErrorOptions, formatHostError, type HostErrorDetails } from '@tidehand/i18n/errors';
+import { type AppFormat, createFormat } from '@tidehand/i18n/format';
+import { formatStatusLabel } from '@tidehand/i18n/status';
 import {
   createContext,
   createEffect,

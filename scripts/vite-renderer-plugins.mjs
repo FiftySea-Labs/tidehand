@@ -11,7 +11,7 @@ export function stripLegacyKatexFontsPlugin() {
     enforce: 'pre',
     transform(code, id) {
       if (!/(?:^|[\\/])katex(?:\.min)?\.css(?:$|\?)/.test(id)) return null;
-      const transformed = code.replace(/,url\([^)]+\.(?:woff|ttf)\)\s*format\(["'][^"']+["']\)/g, '');
+      const transformed = code.replace(/,\s*url\(["']?[^)"']+\.(?:woff|ttf)["']?\)\s*format\(["'][^"']+["']\)/g, '');
       if (transformed === code) return null;
       return { code: transformed, map: null };
     },

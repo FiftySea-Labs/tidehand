@@ -34,9 +34,13 @@ if (overlayRoute && typeof document !== 'undefined') {
 // overlay windows never pull the full desktop workspace and first paint has zero raw i18n keys.
 const initialLocale = readStoredLanguage();
 if (overlayRoute) {
-  void OverlayRoot.preload();
+  void OverlayRoot.preload().catch(() => {
+    // Chunk-load failures are surfaced by <AppErrorBoundary> when rendering the lazy component.
+  });
 } else {
-  void App.preload();
+  void App.preload().catch(() => {
+    // Chunk-load failures are surfaced by <AppErrorBoundary> when rendering the lazy component.
+  });
 }
 
 void loadDesktopLocale(initialLocale)
