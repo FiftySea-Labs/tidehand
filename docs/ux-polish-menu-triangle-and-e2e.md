@@ -26,9 +26,10 @@ This document specifies five targeted quality and interaction improvements ident
 
 - `EntityActionMenu` (shared across left sidebar right-click context menus, left sidebar hover `···` buttons, and right inspector header `···` buttons for BOTs, Group Chats, and Flows) wires `createSubmenuSafetyController` from `src/renderer/ui/menu-safety-triangle.ts` for its multi-level `Move to group` submenu.
 - `createSubmenuSafetyController` exposes an explicit `activateNow(itemId: string | null)` method so click/keyboard open (`ArrowRight`, `Enter`, `Space`) and keyboard/target-change dismissal (`Escape`, `ArrowLeft`, target ID change) keep controller state synchronized with the rendered submenu.
-- Leaving a parent trigger before `openDelayMs` elapses cancels the pending open timer cleanly so fleeting hovers never pop open stale submenus.
+- Leaving a parent trigger before `openDelayMs` elapses (or whenever no submenu rect is active) unconditionally cancels the pending open timer and clears `pendingId`/`pendingDeferred` so fleeting hovers never pop open stale submenus.
 - While the `Move to group` submenu is open, moving the pointer diagonally from the trigger across sibling menu items inside the triangle formed by the departure point and the facing edge of the submenu defers sibling switching (keeping the submenu open for `closeDelayMs` until the pointer reaches the submenu).
-- Moving outside the safety triangle onto a sibling menu item promotes the sibling switch after `openDelayMs` and dismisses the submenu.
+- Moving outside the safety triangle onto a sibling menu item promotes a deferred sibling switch at most once (tracking `pendingDeferred`) so continuous 60Hz `pointermove` events outside the triangle never repeatedly reset the `openDelayMs` timer; when a non-submenu sibling activates, `EntityActionMenu` resets the controller via `activateNow(null)`.
+- Entering the submenu (`onPointerEnterSubmenu`) clears all timers and resets `departure = null` so moving back out of the submenu onto a parent sibling never matches a stale departure triangle.
 - `EntityActionMenu` registers `onCleanup(() => submenuController.dispose())` so all timers are cleared on unmount without leaks.
 - `src/renderer/app/submenu-safety-triangle.ts` delegates directly to `pointInSafetyTriangle` in `src/renderer/ui/menu-safety-triangle.ts` so there is a single source of truth for triangle geometry while preserving existing imports.
 
@@ -73,8 +74,8 @@ This document specifies five targeted quality and interaction improvements ident
 - In iPad split-view Settings (`apps/mobile/app/(tabs)/settings.tsx`), `splitMaster` was fixed at `308pt` regardless of viewport width.
 - Inside `SettingsNavRow` (`SettingsPrimitives.tsx`), `rowTitle` used `flex: 1` (`flexBasis: 0`) while `rowTrailing` used `flexBasis: auto` with `maxWidth: '52%'`. Yoga allocated up to 52% of row width to the muted summary value before granting remaining space to the primary row title, truncating labels such as `Usage & Quotas`, `Appearance`, `Device Capabilities`, and `Diagnostics & Advanced` to 6–8 characters.
 - Fix:
-  1. Introduce `resolveSettingsSplitMasterWidth(containerWidth: number): number` in `settingsSummaries.ts` (`352pt` on large iPad `>= 1024pt`, `328pt` on `>= 900pt`, `308pt` otherwise) and apply it dynamically to `splitMaster` in `apps/mobile/app/(tabs)/settings.tsx`.
-  2. Update `SettingsNavRow` flex layout so `rowTitle` uses `flexGrow: 1, flexShrink: 1, minWidth: 0` (preserving natural intrinsic `flexBasis` so titles are never crushed first) while `rowTrailing` uses `flexShrink: 4, maxWidth: '42%'`, prioritizing primary label readability and allowing secondary muted summaries to truncate cleanly when space is tight.
+  1. Introduce `resolveSettingsSplitMasterWidth(containerWidth: number): number` in `settingsSummaries.ts` (`352pt` on large iPad `>= 1024pt`, `328pt` on `>= 900pt`, `308pt` otherwise — where `containerWidth` is the available pane width after deducting the 68pt tablet navigation rail) and apply it dynamically to `splitMaster` in `apps/mobile/app/(tabs)/settings.tsx`.
+  2. Update `SettingsNavRow` flex layout so `rowTitle` uses `flexGrow: 1, flexShrink: 1, minWidth: 0` (preserving natural intrinsic `flexBasis` so titles are never crushed first) while `rowTrailing` keeps `maxWidth: '52%'` with `flexShrink: 4`, prioritizing primary label readability on iPad without prematurely clipping trailing summaries on short-label 375pt iPhone rows.
 
 ### Acceptance Criteria
 
@@ -124,6 +125,7 @@ This document specifies five targeted quality and interaction improvements ident
 - `buildDemoFixtures` provides 2 realistic bilingual read-only sample Projects (`demo-proj-launch` and `demo-proj-notes`), each containing sample Markdown documents (`roadmap.md` and `notes.md`) marked `tier: 'view_only'`, `editable: false`, `aiReadOnly: true`, along with linked conversations and project schedules.
 - `useDemoModeController` populates `setProjects?.(fixtures.projects)` on entering Demo Mode and on language switching.
 - `demoEngine.ts` handles read-only `projects-v1` RPC actions (`projects.list`, `projects.get`, `projects.files.listDir`, `projects.files.read`, `projects.conversations.list`, `projects.conversations.forFile`, `projects.schedules.list`, `projects.changes.list`, `projects.memory.get`) in memory; mutating project RPCs (`projects.files.write`, `projects.create`, `projects.update`, etc.) continue to fail cleanly with `DEMO_REQUIRES_MAC`.
+- Project permission resolution (`resolveMobileProjectPermissions`), project detail screens (`apps/mobile/app/projects/[projectId]/index.tsx`), and incoming share (`apps/mobile/app/incoming-share.tsx`) explicitly enforce `!demoMode` (setting `canEdit = false` and `isOwner = false` for Projects even while `effectiveAcl.isOwner === true` for Demo BOTs and Flows) so Files `+`/`⋯` write actions, Pin/Delete, Settings edits/archive/delete, and incoming-share project drops stay strictly read-only in Demo Mode, with calm error toasts catching any fallback RPC failures.
 - Tapping the `Projects` tab in Demo Mode shows the sample Projects list cleanly instead of `"Update TideHand Desktop on your Mac to access Projects remotely."`, and tapping any sample project lets users inspect its `roadmap.md` and `notes.md` Markdown files smoothly.
 
 ### Acceptance Criteria

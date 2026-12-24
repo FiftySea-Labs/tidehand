@@ -638,7 +638,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     flexShrink: 4,
-    maxWidth: '42%',
+    maxWidth: '52%',
   },
   rowValue: {
     fontSize: 13.5,

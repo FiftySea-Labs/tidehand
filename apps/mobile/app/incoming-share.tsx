@@ -20,7 +20,7 @@ import {
   rollbackStagedOfflineEntryDir,
   stageOfflineShareFilesToDocumentDir,
 } from '../src/features/projects/projectOfflineQueueRuntime';
-import { canChatWithBot } from '../src/features/security/aclPermissions';
+import { canChatWithBot, formatRemoteErrorMessage } from '../src/features/security/aclPermissions';
 import {
   clearIncomingShareBatch,
   formatIncomingShareText,
@@ -87,13 +87,14 @@ export default function IncomingShareScreen() {
   const { theme } = useMobileTheme();
   const { createProjectEntry, appendProjectFile, uploadProjectFile, createBotConversation, sendBotMessage } =
     useRemoteActions();
-  const { language, activeHost, effectiveAcl, hostCapabilities, connectionState } = useHostSessionStore(
+  const { language, activeHost, effectiveAcl, hostCapabilities, connectionState, demoMode } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
       activeHost: s.activeHost,
       effectiveAcl: s.effectiveAcl,
       hostCapabilities: s.hostCapabilities,
       connectionState: s.connectionState,
+      demoMode: s.demoMode,
     })),
   );
   const { bots, projects } = useRosterStore(useShallow((s) => ({ bots: s.bots, projects: s.projects })));
@@ -114,9 +115,9 @@ export default function IncomingShareScreen() {
   const projectsEnabled = hostSupportsProjects(hostCapabilities);
 
   const writableProjects = useMemo(() => {
-    if (!projectsEnabled) return [] as MobileProjectSummary[];
+    if (demoMode || !projectsEnabled) return [] as MobileProjectSummary[];
     return projects.filter((p) => !p.archived && canEditProjectRemotely(effectiveAcl, p.remoteGrantMode, p.id));
-  }, [effectiveAcl, projects, projectsEnabled]);
+  }, [demoMode, effectiveAcl, projects, projectsEnabled]);
 
   const filteredProjects = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -338,7 +339,7 @@ export default function IncomingShareScreen() {
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code !== 'TRANSFER_CANCELLED') {
-        mobileToast.error(err instanceof Error ? err.message : String(err));
+        mobileToast.error(formatRemoteErrorMessage(err, language));
       }
     } finally {
       abortControllerRef.current = null;

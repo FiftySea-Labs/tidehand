@@ -357,5 +357,6 @@ test('Mobile Settings Hierarchy (CR Regressions): host switch reload, root SafeM
   assert.equal(resolveSettingsSplitMasterWidth(820), 308);
   assert.ok(settingsTabSrc.includes('resolveSettingsSplitMasterWidth(adaptive.width)'));
   assert.ok(primitivesSrc.includes('flexGrow: 1'));
-  assert.ok(primitivesSrc.includes("maxWidth: '42%'"));
+  assert.ok(primitivesSrc.includes('flexShrink: 4'));
+  assert.ok(primitivesSrc.includes("maxWidth: '52%'"));
 });

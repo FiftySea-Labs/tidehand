@@ -48,6 +48,9 @@ export function resolveDefaultSettingsSection(hasActiveHost: boolean): MobileSet
  * Computes the left master pane width for iPad split-view Settings so primary
  * row labels (`Usage & Quotas`, `Appearance`, `Device Capabilities`, etc.)
  * stay legible beside right-aligned live summaries on medium and large iPads.
+ *
+ * Note: `containerWidth` represents the available pane width after deducting
+ * the 68pt tablet navigation rail (e.g., `useAdaptiveLayout().width`).
  */
 export function resolveSettingsSplitMasterWidth(containerWidth: number): number {
   if (containerWidth >= 1024) return 352;

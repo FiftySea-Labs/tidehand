@@ -87,6 +87,10 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
         setSubmenuOpen(true);
       } else {
         setSubmenuOpen(false);
+        if (itemId !== null) {
+          // Non-submenu siblings do not keep a submenu open; reset controller activeId to null.
+          submenuController.activateNow(null);
+        }
       }
     },
   });
@@ -118,7 +122,10 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
   }
 
   function handleSiblingPointerEnter(event: PointerEvent) {
-    if (!submenuOpen()) return;
+    if (!submenuOpen()) {
+      submenuController.activateNow(null);
+      return;
+    }
     submenuController.onPointerEnterParent(
       SUBMENU_SIBLING_ID,
       { x: event.clientX, y: event.clientY },
