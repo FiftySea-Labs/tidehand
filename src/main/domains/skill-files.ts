@@ -359,23 +359,6 @@ export function clearWorkspaceSkillCache(): void {
   workspaceSkillCache.clear();
 }
 
-/**
- * Invalidates cached workspace skill discovery for a specific workspace path
- * (resolving symlinks when possible) or clears the entire cache when omitted.
- */
-export function invalidateWorkspaceSkillCache(workspacePath?: string): void {
-  if (!workspacePath) {
-    workspaceSkillCache.clear();
-    return;
-  }
-  workspaceSkillCache.delete(workspacePath);
-  try {
-    workspaceSkillCache.delete(realpathSync(workspacePath));
-  } catch {
-    // Path may no longer exist; raw key already evicted.
-  }
-}
-
 const SKILL_MANIFEST_FILENAMES = ['SKILL.md', 'skill.md'] as const;
 
 export function isSkillManifestFilename(filename: string): boolean {

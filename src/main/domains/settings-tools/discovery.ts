@@ -21,6 +21,7 @@ import {
 import { buildMcpDiscovery, buildSkillsDiscovery, type CapabilityControlDeps } from '../capability-settings-tools';
 import { stripAppearanceVersion } from './guards';
 import type { DiscoverSection, SettingsBridge, StoredBotForSettings } from './specs';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 export function buildSectionDiscovery(
   store: Store,
@@ -124,10 +125,10 @@ export function buildSectionDiscovery(
   if (section === 'bot') {
     const bot =
       run.request.executor.kind === 'bot'
-        ? store.get<StoredBotForSettings>('bots', run.request.executor.id)
+        ? store.get<StoredBotForSettings>(STORE_TABLES.bots, run.request.executor.id)
         : undefined;
     const reviewSettings = bot
-      ? store.get<Item & { enabled?: boolean; cadence?: string }>('memory_review_settings', bot.id)
+      ? store.get<Item & { enabled?: boolean; cadence?: string }>(STORE_TABLES.memory_review_settings, bot.id)
       : undefined;
     return {
       section: 'bot',
@@ -162,7 +163,7 @@ export function buildSectionDiscovery(
   }
   if (section === 'user_profile') {
     const profile = store.get<Item & { version?: number; displayName?: string; text?: string; updatedAt?: number }>(
-      'global_user_profile',
+      STORE_TABLES.global_user_profile,
       'owner',
     );
     const displayName = typeof profile?.displayName === 'string' ? profile.displayName : '';
@@ -189,7 +190,7 @@ export function buildSectionDiscovery(
   if (section === 'diagnostics') {
     const now = Date.now();
     const dayAgo = now - 86_400_000;
-    const allRuns = store.list<Run>('runs');
+    const allRuns = store.list<Run>(STORE_TABLES.runs);
     const activeRuns = allRuns.filter(
       (r) =>
         r.status === 'queued' ||
@@ -208,7 +209,7 @@ export function buildSectionDiscovery(
       errorCounts[code] = (errorCounts[code] ?? 0) + 1;
     }
     const activeAsyncTasks = store
-      .list<Item & { status?: string }>('async_bot_tasks')
+      .list<Item & { status?: string }>(STORE_TABLES.async_bot_tasks)
       .filter(
         (t) =>
           t.status !== 'succeeded' &&
@@ -237,7 +238,7 @@ export function buildSectionDiscovery(
   if (section === 'usage') {
     const now = Date.now();
     const sevenDaysAgo = now - 7 * 86_400_000;
-    const recentRuns = store.list<Run>('runs').filter((r) => r.createdAt >= sevenDaysAgo && r.usage);
+    const recentRuns = store.list<Run>(STORE_TABLES.runs).filter((r) => r.createdAt >= sevenDaysAgo && r.usage);
     let inputTokens = 0;
     let outputTokens = 0;
     let reasoningTokens = 0;
@@ -263,7 +264,9 @@ export function buildSectionDiscovery(
   }
   if (section === 'quota') {
     const connections = new Map(
-      store.list<Item & { name?: string; kind?: string; enabled?: boolean }>('model_connections').map((c) => [c.id, c]),
+      store
+        .list<Item & { name?: string; kind?: string; enabled?: boolean }>(STORE_TABLES.model_connections)
+        .map((c) => [c.id, c]),
     );
     const entries = store
       .list<
@@ -320,7 +323,7 @@ export function buildSectionDiscovery(
     const view = bridge?.getBrowserSettings?.();
     const bot =
       run.request.executor.kind === 'bot'
-        ? store.get<StoredBotForSettings & { browserProfile?: unknown }>('bots', run.request.executor.id)
+        ? store.get<StoredBotForSettings & { browserProfile?: unknown }>(STORE_TABLES.bots, run.request.executor.id)
         : undefined;
     return {
       section: 'browser',

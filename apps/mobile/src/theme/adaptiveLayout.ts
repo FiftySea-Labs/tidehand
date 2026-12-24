@@ -6,7 +6,6 @@
 
 export type WindowSizeClass = 'compact' | 'medium' | 'expanded';
 
-export const COMPACT_MAX_WIDTH = 699;
 export const MEDIUM_MIN_WIDTH = 700;
 export const EXPANDED_MIN_WIDTH = 960;
 export const CENTERED_MODAL_MIN_WIDTH = 600;

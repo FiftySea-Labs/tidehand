@@ -264,13 +264,3 @@ export function Icon(props: { name: IconName; filled?: boolean; size?: IconSize;
     />
   );
 }
-
-export function TideMark() {
-  return (
-    <span class="tide-mark" aria-hidden="true">
-      <i />
-      <i />
-      <i />
-    </span>
-  );
-}

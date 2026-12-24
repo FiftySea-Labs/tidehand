@@ -53,6 +53,7 @@ import {
   PROJECT_RPC_ACL_RULES,
 } from './rpc-policy-evaluators';
 import { OWNER_PRINCIPAL_ID, type AclDecision, type PrincipalAclPolicy } from './types';
+import { STORE_TABLES as T } from '../../../shared/store-tables';
 
 export interface RpcAclContext {
   store: Store;
@@ -146,10 +147,10 @@ function checkAttentionRequesterOnly(ctx: RpcAclContext, policy: PrincipalAclPol
         ? input.id.trim()
         : '';
   const record = attentionId
-    ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
+    ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>(T.attention_requests, attentionId)
     : undefined;
   if (record?.runId) {
-    const run = ctx.store.get<Run>('runs', record.runId);
+    const run = ctx.store.get<Run>(T.runs, record.runId);
     if (run) {
       if (isMemoryAttentionRecord(record) && !canPolicyAccessRunMemory(policy, run)) {
         return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
@@ -173,10 +174,10 @@ const evalAttentionRespond: RpcAclEvaluator = (ctx, policy, input) => {
         ? input.id.trim()
         : '';
   const record = attentionId
-    ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
+    ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>(T.attention_requests, attentionId)
     : undefined;
   if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
-  const run = ctx.store.get<Run>('runs', record.runId);
+  const run = ctx.store.get<Run>(T.runs, record.runId);
   if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
   const access = evaluateAttentionAccess(ctx.store, policy, record as unknown as Record<string, unknown>, run);
   if (!access.visible) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
@@ -218,10 +219,10 @@ const evalAttentionCancelRequest: RpcAclEvaluator = (ctx, policy, input) => {
         ? input.id.trim()
         : '';
   const record = attentionId
-    ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
+    ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>(T.attention_requests, attentionId)
     : undefined;
   if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
-  const run = ctx.store.get<Run>('runs', record.runId);
+  const run = ctx.store.get<Run>(T.runs, record.runId);
   if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
   const check = canPrincipalCancelAttentionRequest(
     ctx.store,
@@ -246,7 +247,7 @@ const evalDedicatedBotMutation: RpcAclEvaluator = (ctx, policy, input, action) =
   const botId = ctx.readBotId(input);
   const mode = getBotGrantMode(policy, botId);
   if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
-  const bot = ctx.store.get<Item & { dedicatedPrincipalId?: string }>('bots', botId);
+  const bot = ctx.store.get<Item & { dedicatedPrincipalId?: string }>(T.bots, botId);
   if (!bot || bot.dedicatedPrincipalId !== policy.id) {
     return { allowed: false, code: 'ACL_FORBIDDEN' };
   }
@@ -267,7 +268,7 @@ const evalBotTasksCancel: RpcAclEvaluator = (ctx, policy, input) => {
   const task = taskId
     ? ctx.store.get<
         Item & { parentBotId?: string; parentSessionId?: string; parentRunId?: string; childRunId?: string }
-      >('async_bot_tasks', taskId)
+      >(T.async_bot_tasks, taskId)
     : undefined;
   if (!task || typeof task.parentBotId !== 'string') {
     return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -281,7 +282,7 @@ const evalBotTasksCancel: RpcAclEvaluator = (ctx, policy, input) => {
     if (!sessCheck.allowed) return sessCheck;
     verifiedOwnership = true;
   } else if (typeof task.parentRunId === 'string' && task.parentRunId.trim()) {
-    const parentRun = ctx.store.get<Run>('runs', task.parentRunId.trim());
+    const parentRun = ctx.store.get<Run>(T.runs, task.parentRunId.trim());
     if (!parentRun) return { allowed: false, code: 'RUN_NOT_FOUND' };
     const parentAccess = resolveRunAccess(ctx.store, policy, parentRun);
     if (!parentAccess.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -289,7 +290,7 @@ const evalBotTasksCancel: RpcAclEvaluator = (ctx, policy, input) => {
     verifiedOwnership = true;
   }
   if (typeof task.childRunId === 'string' && task.childRunId) {
-    const childRun = ctx.store.get<Run>('runs', task.childRunId);
+    const childRun = ctx.store.get<Run>(T.runs, task.childRunId);
     if (childRun) {
       const runAccess = resolveRunAccess(ctx.store, policy, childRun);
       if (!runAccess.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -305,7 +306,7 @@ const evalBotTasksCancel: RpcAclEvaluator = (ctx, policy, input) => {
 
 const evalFlowHandoffToBot: RpcAclEvaluator = (ctx, policy, input) => {
   const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
-  const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
+  const run = runId ? ctx.store.get<Run>(T.runs, runId) : undefined;
   const flowId = run?.request.executor.kind === 'flow' ? run.request.executor.id : ctx.readFlowId(input);
   if (!flowId || getFlowGrantMode(policy, flowId) === 'none') {
     return { allowed: false, code: 'FLOW_NOT_FOUND' };
@@ -315,7 +316,7 @@ const evalFlowHandoffToBot: RpcAclEvaluator = (ctx, policy, input) => {
     const groupMode = getGroupGrantMode(policy, groupChatId);
     if (!groupChatId || !isGroupReadable(groupMode)) return { allowed: false, code: 'GROUP_CHAT_NOT_FOUND' };
     if (!isGroupWritable(groupMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-    const gc = ctx.store.get<Item & { memberBotIds?: string[] }>('group_chats', groupChatId);
+    const gc = ctx.store.get<Item & { memberBotIds?: string[] }>(T.group_chats, groupChatId);
     if (!gc) return { allowed: false, code: 'GROUP_CHAT_NOT_FOUND' };
     if (filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], true).length === 0) {
       return { allowed: false, code: 'ACL_FORBIDDEN' };
@@ -328,7 +329,7 @@ const evalFlowHandoffToBot: RpcAclEvaluator = (ctx, policy, input) => {
           ownerPrincipalId?: string;
           visibility?: 'private' | 'shared';
         }
-      >('group_sessions', input.sessionId.trim());
+      >(T.group_sessions, input.sessionId.trim());
       if (
         !sess ||
         sess.groupChatId !== groupChatId ||
@@ -366,7 +367,7 @@ const evalRecordA2uiAction: RpcAclEvaluator = (ctx, policy, input) => {
 
   // Validate every non-empty target selector in the request (never early-return on the first match).
   if (runId) {
-    const run = ctx.store.get<Run>('runs', runId);
+    const run = ctx.store.get<Run>(T.runs, runId);
     if (!run) return { allowed: false, code: 'RUN_NOT_FOUND' };
     const access = resolveRunAccess(ctx.store, policy, run);
     if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -392,7 +393,7 @@ const evalRecordA2uiAction: RpcAclEvaluator = (ctx, policy, input) => {
     if (messageId && messageId !== `run:${run.id}`) {
       if (run.request.trigger === 'group_message') {
         const gm = ctx.store.get<Item & { groupChatId?: string; groupSessionId?: string; runId?: string }>(
-          'group_messages',
+          T.group_messages,
           messageId,
         );
         if (
@@ -404,7 +405,7 @@ const evalRecordA2uiAction: RpcAclEvaluator = (ctx, policy, input) => {
           return { allowed: false, code: 'ACL_FORBIDDEN' };
         }
       } else if (run.request.executor.kind === 'bot') {
-        const msg = ctx.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>('messages', messageId);
+        const msg = ctx.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>(T.messages, messageId);
         if (
           !msg ||
           msg.runId !== run.id ||
@@ -428,7 +429,7 @@ const evalRecordA2uiAction: RpcAclEvaluator = (ctx, policy, input) => {
       if (!sessionCheck.allowed) return sessionCheck;
     }
     if (messageId) {
-      const msg = ctx.store.get<Item & { botId?: string; sessionId?: string }>('messages', messageId);
+      const msg = ctx.store.get<Item & { botId?: string; sessionId?: string }>(T.messages, messageId);
       if (msg) {
         if (msg.botId !== botId || (sessionId && msg.sessionId !== sessionId)) {
           return { allowed: false, code: 'ACL_FORBIDDEN' };
@@ -466,7 +467,7 @@ const evalFollowUpWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
         ? input.followUpId.trim()
         : '';
   const row = followUpId
-    ? ctx.store.get<Item & { botId?: string; sessionId?: string }>('follow_ups', followUpId)
+    ? ctx.store.get<Item & { botId?: string; sessionId?: string }>(T.follow_ups, followUpId)
     : undefined;
   const sessionId = typeof row?.sessionId === 'string' ? row.sessionId.trim() : '';
   if (!row?.botId || !sessionId) return { allowed: false, code: 'FOLLOW_UP_NOT_FOUND' };
@@ -482,7 +483,7 @@ const evalScheduleWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
       : typeof input.id === 'string'
         ? input.id.trim()
         : '';
-  const rule = scheduleId ? ctx.store.get<Item & Data>('schedules', scheduleId) : undefined;
+  const rule = scheduleId ? ctx.store.get<Item & Data>(T.schedules, scheduleId) : undefined;
   if (!rule || rule.deleted || !ctx.isScheduleReadable(policy, rule)) {
     return { allowed: false, code: 'SCHEDULE_NOT_FOUND' };
   }
@@ -502,7 +503,7 @@ const evalScheduleWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
 
 const evalGroupMemberRunWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
   const runId = readRunId(input);
-  const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
+  const run = runId ? ctx.store.get<Run>(T.runs, runId) : undefined;
   if (run?.request.trigger !== 'group_message') return { allowed: false, code: 'RUN_NOT_FOUND' };
   const access = resolveRunAccess(ctx.store, policy, run);
   if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -833,7 +834,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       evaluate: (ctx, policy) => {
         if (policy.bots.canCreateDedicatedBot) return { allowed: true };
         const hasDedicatedBot = ctx.store
-          .list<Item & { dedicatedPrincipalId?: string; archived?: boolean }>('bots')
+          .list<Item & { dedicatedPrincipalId?: string; archived?: boolean }>(T.bots)
           .some((b) => !b.archived && b.dedicatedPrincipalId === policy.id);
         return hasDedicatedBot ? { allowed: true } : { allowed: false, code: 'ACL_FORBIDDEN' };
       },
@@ -846,7 +847,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         }
         const limit = policy.bots.maxDedicatedBots ?? 3;
         const activeDedicated = ctx.store
-          .list<Item & { dedicatedPrincipalId?: string; archived?: boolean }>('bots')
+          .list<Item & { dedicatedPrincipalId?: string; archived?: boolean }>(T.bots)
           .filter((b) => !b.archived && b.dedicatedPrincipalId === policy.id).length;
         if (activeDedicated >= limit) {
           return {
@@ -867,7 +868,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         const botId = ctx.readBotId(input);
         const mode = getBotGrantMode(policy, botId);
         if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
-        const bot = ctx.store.get<Item & { dedicatedPrincipalId?: string }>('bots', botId);
+        const bot = ctx.store.get<Item & { dedicatedPrincipalId?: string }>(T.bots, botId);
         if (!bot || bot.dedicatedPrincipalId !== policy.id) {
           return { allowed: false, code: 'ACL_FORBIDDEN' };
         }
@@ -890,7 +891,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       kind: 'custom',
       evaluate: (ctx, policy, input) => {
         const scheduleId = typeof input.scheduleId === 'string' ? input.scheduleId.trim() : '';
-        const rule = scheduleId ? ctx.store.get<Item & Data>('schedules', scheduleId) : undefined;
+        const rule = scheduleId ? ctx.store.get<Item & Data>(T.schedules, scheduleId) : undefined;
         if (!rule || rule.deleted || !ctx.isScheduleReadable(policy, rule)) {
           return { allowed: false, code: 'SCHEDULE_NOT_FOUND' };
         }
@@ -932,7 +933,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
         }
         const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
-        const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
+        const run = runId ? ctx.store.get<Run>(T.runs, runId) : undefined;
         if (!run || run.request.executor.id !== botId) return { allowed: false, code: 'RUN_NOT_FOUND' };
         const access = resolveRunAccess(ctx.store, policy, run);
         if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -993,7 +994,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
               ? input.id.trim()
               : '';
         const round = roundId
-          ? ctx.store.get<Item & { groupChatId?: string; groupSessionId?: string }>('group_rounds', roundId)
+          ? ctx.store.get<Item & { groupChatId?: string; groupSessionId?: string }>(T.group_rounds, roundId)
           : undefined;
         if (!round?.groupChatId || !round.groupSessionId) return { allowed: false, code: 'ROUND_NOT_FOUND' };
         return ctx.checkGroupSessionAccess(policy, round.groupChatId, round.groupSessionId, false);
@@ -1012,7 +1013,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
               : '';
         const round = roundId
           ? ctx.store.get<Item & { groupChatId?: string; groupSessionId?: string; originPrincipalId?: string }>(
-              'group_rounds',
+              T.group_rounds,
               roundId,
             )
           : undefined;
@@ -1045,7 +1046,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
         }
         const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
-        const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
+        const run = runId ? ctx.store.get<Run>(T.runs, runId) : undefined;
         const flowId = run?.request.executor.kind === 'flow' ? run.request.executor.id : ctx.readFlowId(input);
         const mode = getFlowGrantMode(policy, flowId);
         if (!flowId || mode === 'none') return { allowed: false, code: 'FLOW_NOT_FOUND' };
@@ -1062,7 +1063,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         if (!botId || !sessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
         const session = ctx.store.get<
           Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-        >('bot_sessions', sessionId);
+        >(T.bot_sessions, sessionId);
         if (!session || session.botId !== botId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
         const sessionAccess = ctx.checkSessionAccess(policy, botId, sessionId, true);
         if (!sessionAccess.allowed) return sessionAccess;
@@ -1070,7 +1071,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         if (rawIds.length === 0) return { allowed: false, code: 'INVALID_INPUT' };
         for (const rawId of rawIds) {
           if (typeof rawId !== 'string' || !rawId.trim()) return { allowed: false, code: 'INVALID_INPUT' };
-          const queuedRun = ctx.store.get<Run>('runs', rawId.trim());
+          const queuedRun = ctx.store.get<Run>(T.runs, rawId.trim());
           if (
             queuedRun?.request.executor.kind !== 'bot' ||
             queuedRun.request.executor.id !== botId ||
@@ -1097,10 +1098,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         const attentionId =
           typeof input.attentionId === 'string' && input.attentionId.trim() ? input.attentionId.trim() : '';
         const record = attentionId
-          ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
+          ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>(T.attention_requests, attentionId)
           : undefined;
         if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
-        const run = ctx.store.get<Run>('runs', record.runId);
+        const run = ctx.store.get<Run>(T.runs, record.runId);
         if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
         const access = evaluateAttentionAccess(ctx.store, policy, record as unknown as Record<string, unknown>, run);
         if (!access.visible) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
@@ -1258,7 +1259,7 @@ export function evaluateRpcAclPolicy(
 
     case 'run_read': {
       const runId = readRunId(input);
-      const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
+      const run = runId ? ctx.store.get<Run>(T.runs, runId) : undefined;
       if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
         return { allowed: false, code: 'RUN_NOT_FOUND' };
       }
@@ -1267,7 +1268,7 @@ export function evaluateRpcAclPolicy(
 
     case 'run_write': {
       const runId = readRunId(input);
-      const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
+      const run = runId ? ctx.store.get<Run>(T.runs, runId) : undefined;
       if (!run) return { allowed: false, code: 'RUN_NOT_FOUND' };
       const access = resolveRunAccess(ctx.store, policy, run);
       if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -1330,12 +1331,9 @@ export function evaluateRpcAclPolicy(
 
     case 'project_read':
     case 'project_collaborate': {
-      const projectId =
-        typeof input.projectId === 'string'
-          ? input.projectId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
+      const rawPid =
+        typeof input.projectId === 'string' ? input.projectId : typeof input.id === 'string' ? input.id : '';
+      const projectId = rawPid.trim();
       const mode = projectId ? getProjectGrantMode(policy, projectId) : 'none';
       if (!projectId || !isProjectReadable(mode)) return { allowed: false, code: 'PROJECT_NOT_FOUND' };
       if (rule.kind === 'project_collaborate' && !isProjectCollaborator(mode)) {

@@ -1,9 +1,4 @@
-import {
-  autocompletion,
-  type Completion,
-  type CompletionContext,
-  type CompletionResult,
-} from '@codemirror/autocomplete';
+import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
 import { type EditorState, type Extension, RangeSetBuilder, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
@@ -677,15 +672,4 @@ export function createWikiLinkCompletionSource(
       validFor: /^\[\[[^\]#\n]*$/,
     };
   };
-}
-
-export function createWikiLinkCompletionExtension(
-  queryFiles: (query: string) => Promise<Array<{ relPath: string; title: string; name: string }>>,
-  queryHeadings?: (fileTarget: string) => Promise<Array<{ text: string; slug: string }>>,
-): Extension {
-  return autocompletion({
-    override: [createWikiLinkCompletionSource(queryFiles, queryHeadings)],
-    activateOnTyping: true,
-    maxRenderedOptions: 15,
-  });
 }

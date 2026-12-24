@@ -316,7 +316,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
   }
 
   function getScoped(owner: ObjectRef, attachmentId: string): AttachmentMeta {
-    const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+    const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
     if (!meta || !matchesOwner(meta, owner)) throw new HostError('ATTACHMENT_NOT_FOUND');
     return meta;
   }
@@ -380,14 +380,14 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       sha256: sha256(bytes),
       createdAt: Date.now(),
     };
-    return store.put<AttachmentMeta>('attachments', meta);
+    return store.put<AttachmentMeta>(STORE_TABLES.attachments, meta);
   }
 
   function updateMetadata(
     attachmentId: string,
     patch: Partial<Pick<AttachmentMeta, 'sessionId' | 'groupChatId' | 'messageId' | 'runId' | 'origin' | 'caption'>>,
   ): AttachmentMeta | undefined {
-    const existing = store.get<AttachmentMeta>('attachments', attachmentId);
+    const existing = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
     if (!existing) return undefined;
     const next: AttachmentMeta = {
       ...existing,
@@ -398,7 +398,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       ...(patch.origin !== undefined ? { origin: patch.origin } : {}),
       ...(patch.caption !== undefined ? { caption: patch.caption } : {}),
     };
-    return store.put<AttachmentMeta>('attachments', next);
+    return store.put<AttachmentMeta>(STORE_TABLES.attachments, next);
   }
 
   function blobExists(attachmentId: string): boolean {
@@ -421,7 +421,9 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       const meta = getScoped(owner, attachmentId);
       if (meta.sessionId && meta.sessionId !== sessionId) throw new HostError('ATTACHMENT_NOT_FOUND');
       const bound =
-        meta.sessionId === sessionId ? meta : store.put<AttachmentMeta>('attachments', { ...meta, sessionId });
+        meta.sessionId === sessionId
+          ? meta
+          : store.put<AttachmentMeta>(STORE_TABLES.attachments, { ...meta, sessionId });
       results.push(bound);
     }
     return results;
@@ -540,7 +542,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     const owner = normalizeOwner(ownerOrBotId);
     const matched: AttachmentMeta[] = [];
     for (const attachmentId of attachmentIds) {
-      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
       if (!meta || !matchesOwner(meta, owner)) continue;
       matched.push(meta);
     }
@@ -628,7 +630,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     }> = [];
     for (const attachmentId of attachmentIds) {
       if (typeof attachmentId !== 'string' || !attachmentId.trim() || seen.has(attachmentId)) continue;
-      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
       if (!meta || !matchesOwner(meta, owner)) continue;
       const viewPath = materializeReadablePath(meta) ?? blobPath(meta.id);
       if (!viewPath) continue;
@@ -672,7 +674,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     const matched: AttachmentMeta[] = [];
     for (const attachmentId of attachmentIds) {
       if (typeof attachmentId !== 'string' || !attachmentId.trim()) continue;
-      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
       if (!meta || !matchesOwner(meta, owner)) continue;
       matched.push(meta);
     }
@@ -776,7 +778,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       const ids = Array.isArray(input.attachmentIds) ? input.attachmentIds : [];
       return ids.flatMap((entry) => {
         if (typeof entry !== 'string') return [];
-        const meta = store.get<AttachmentMeta>('attachments', entry);
+        const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, entry);
         return meta && matchesOwner(meta, owner) ? [meta] : [];
       });
     },

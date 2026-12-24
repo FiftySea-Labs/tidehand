@@ -1,4 +1,5 @@
 import type { Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export type ToolReceiptStatus = 'waiting' | 'intent' | 'confirmed' | 'failed' | 'unknown';
 
@@ -25,7 +26,7 @@ export interface ToolReceiptWriter {
  */
 export function createToolReceiptWriter(store: Store, base: ToolReceiptBase): ToolReceiptWriter {
   const write = (status: ToolReceiptStatus, error?: string) => {
-    store.put('tool_receipts', {
+    store.put(STORE_TABLES.tool_receipts, {
       ...base,
       status,
       ...(error ? { error } : {}),

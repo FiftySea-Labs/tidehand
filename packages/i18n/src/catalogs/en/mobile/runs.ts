@@ -3,7 +3,6 @@ import { defineMessages } from '../../../message';
 export const enMobileRuns = defineMessages('mobile.runs', {
   'mobile.runs.title': 'Runs',
   'mobile.runs.detailTitle': 'Run details',
-  'mobile.runs.count': '{count} runs',
   'mobile.runs.activeSummary': '{count} running',
   'mobile.runs.searchPlaceholder': 'Search executor, trigger, output or error…',
   'mobile.runs.filterBackground': 'Automation',

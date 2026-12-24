@@ -246,7 +246,7 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
   }
 
   function mcpServerSecurityStamp(run: Run, serverId: string, trackedToolNames: string[]) {
-    const raw = store.get<McpServerRecord>('mcp_servers', serverId);
+    const raw = store.get<McpServerRecord>(STORE_TABLES.mcp_servers, serverId);
     const active = Boolean(raw && raw.status !== 'removed' && raw.enabled && raw.status === 'ready');
     const disabledTools = active ? [...(raw!.disabledTools ?? [])].sort() : [];
     const trackedSet = new Set(trackedToolNames);

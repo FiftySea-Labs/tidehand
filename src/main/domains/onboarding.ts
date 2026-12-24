@@ -28,6 +28,7 @@ import { BUILTIN_FLOW_TEMPLATES } from './flow-templates';
 import { assertNoSecretFields } from './settings-tools';
 import { parseCron } from '../schedules/calendar';
 import { firstTaskModels, firstTaskSelection, startFirstTask } from './onboarding-first-task';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const PLAN_TIMEOUT_MS = 12_000;
 const MAX_PROMPT_CHARS = 2_000;
@@ -346,7 +347,7 @@ function parseCronToScheduleTiming(cron: string): {
 function resolveDefaultTimeZone(): string {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (tz && tz.trim()) return tz.trim();
+    if (tz?.trim()) return tz.trim();
   } catch {
     // Fall back to UTC if host runtime lacks ICU timezone info.
   }
@@ -381,9 +382,11 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
     const language = normalizeLanguage(input.language ?? ports.getLanguage?.());
     const refresh = input.refresh === true;
 
-    const activeBots = ports.store.list<Item & { archived?: boolean }>('bots').filter((b) => !b.archived);
-    const activeFlows = ports.store.list<Item & { archived?: boolean }>('flows').filter((f) => !f.archived);
-    const activeGroupChats = ports.store.list<Item & { archived?: boolean }>('group_chats').filter((g) => !g.archived);
+    const activeBots = ports.store.list<Item & { archived?: boolean }>(STORE_TABLES.bots).filter((b) => !b.archived);
+    const activeFlows = ports.store.list<Item & { archived?: boolean }>(STORE_TABLES.flows).filter((f) => !f.archived);
+    const activeGroupChats = ports.store
+      .list<Item & { archived?: boolean }>(STORE_TABLES.group_chats)
+      .filter((g) => !g.archived);
 
     const probeResult = await ports.probeColdStart({ language, refresh });
     const modelReadiness = buildModelReadinessSummary(ports.store, probeResult.detectedLocalReadyCount);

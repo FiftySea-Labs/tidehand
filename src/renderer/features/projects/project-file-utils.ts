@@ -184,7 +184,3 @@ export function serializeCsv(headers: string[], rows: string[][]): string {
   const escapeCell = (cell: string) => (/[",\n\r]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell);
   return `${[headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n')}\n`;
 }
-
-export function draftStorageKey(projectId: string, relPath: string): string {
-  return `tidehand:proj-draft:${projectId}:${relPath}`;
-}

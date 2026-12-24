@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { HostError, type Item, type ObjectRef, type Run, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export type ArtifactRecord = Item & {
   runId: string;
@@ -30,7 +31,10 @@ export function createArtifacts(root: string, store: Store) {
   const directory = join(root, 'artifacts');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   for (const name of readdirSync(directory)) {
-    if (/^\.[0-9a-f-]{36}\.tmp$/.test(name) || (/^[0-9a-f-]{36}$/.test(name) && !store.get('artifacts', name))) {
+    if (
+      /^\.[0-9a-f-]{36}\.tmp$/.test(name) ||
+      (/^[0-9a-f-]{36}$/.test(name) && !store.get(STORE_TABLES.artifacts, name))
+    ) {
       rmSync(join(directory, name), { force: true });
     }
   }
@@ -53,9 +57,9 @@ export function createArtifacts(root: string, store: Store) {
       } finally {
         closeSync(folder);
       }
-      const run = store.get<Run>('runs', runId);
+      const run = store.get<Run>(STORE_TABLES.runs, runId);
       const owner = meta?.owner ?? run?.request.executor;
-      return store.put<ArtifactRecord>('artifacts', {
+      return store.put<ArtifactRecord>(STORE_TABLES.artifacts, {
         id,
         runId,
         name,
@@ -71,7 +75,7 @@ export function createArtifacts(root: string, store: Store) {
       return join(directory, id);
     },
     read(id: string, runId: string) {
-      const artifact = store.get<ArtifactRecord>('artifacts', id);
+      const artifact = store.get<ArtifactRecord>(STORE_TABLES.artifacts, id);
       if (!artifact || artifact.runId !== runId || !/^[0-9a-f-]{36}$/.test(id)) throw new HostError('NOT_FOUND');
       let file: number | undefined;
       try {

@@ -53,7 +53,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
         starterPrompts?: string[];
         version: number;
       }
-    >('bots', botId);
+    >(STORE_TABLES.bots, botId);
     if (!existing) return { ok: false, error: { code: 'BOT_NOT_FOUND' } };
     // Only update model selection; preserve existing permissionPolicy and workspacePath.
     return ctx.invokeHostAction('bots.save', {
@@ -143,7 +143,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
         if (!granted) {
           // Compensate by removing the newly created BOT so failed ACL writes never leave an orphan BOT.
           try {
-            ctx.store.remove('bots', created.id);
+            ctx.store.remove(STORE_TABLES.bots, created.id);
           } catch {
             // Best-effort compensation rollback.
           }
@@ -186,7 +186,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
         dedicatedPrincipalId?: string;
         version: number;
       }
-    >('bots', botId);
+    >(STORE_TABLES.bots, botId);
     if (!existing) return { ok: false, error: { code: 'BOT_NOT_FOUND' } };
 
     let nextPermissionPolicy = normalizeExecutorPermissionPolicy('bot', existing.permissionPolicy);
@@ -298,7 +298,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
             inputFields?: Array<Record<string, unknown>>;
             version: number;
           }
-        >('flows', existingId)
+        >(STORE_TABLES.flows, existingId)
       : undefined;
 
     let nextPermissionPolicy = existing
@@ -563,7 +563,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
           ? input.serverId.trim()
           : '';
     const beforeRow = serverId
-      ? ctx.store.get<Item & { enabled?: boolean; environmentIdentity?: string }>('mcp_servers', serverId)
+      ? ctx.store.get<Item & { enabled?: boolean; environmentIdentity?: string }>(STORE_TABLES.mcp_servers, serverId)
       : undefined;
     const wasEnabled = beforeRow?.enabled === true;
     const beforeIdentity = beforeRow?.environmentIdentity;
@@ -581,7 +581,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       let rolledBack = false;
       if (!wasEnabled && probeRes.error.code !== 'MCP_SERVER_CHANGED') {
         const latestRow = ctx.store.get<Item & { enabled?: boolean; version?: number; environmentIdentity?: string }>(
-          'mcp_servers',
+          STORE_TABLES.mcp_servers,
           resolvedId,
         );
         if (

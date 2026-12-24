@@ -218,10 +218,6 @@ export function setSpeechTtsSpeed(nextSpeed: number): void {
   }
 }
 
-export function getSpeechTtsSpeed(): number {
-  return cachedSpeed;
-}
-
 function clearTimers(): void {
   if (speakDelayTimer !== null) {
     runtime.clearTimeout(speakDelayTimer);

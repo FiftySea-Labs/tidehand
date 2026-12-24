@@ -18,7 +18,7 @@ import {
   type Runs,
   type Store,
 } from '../../shared/host';
-import { STORE_TABLES } from '../../shared/store-tables';
+import { STORE_TABLES as T } from '../../shared/store-tables';
 import type { Attachments } from './attachments';
 import { enrichFlowsList } from './entity-list-enrichment';
 import {
@@ -127,7 +127,7 @@ export function createFlows(
     hasChannelBridge?: () => boolean;
   },
 ) {
-  const get = (flowId: string) => read<Flow>(store, STORE_TABLES.flows, flowId, 'FLOW_NOT_FOUND');
+  const get = (flowId: string) => read<Flow>(store, T.flows, flowId, 'FLOW_NOT_FOUND');
   migrateEntityAvatars(store, 'flow');
   flowPersist.backfillLegacyFlowApprovedTargetRanks(store);
   function active(flowId: string) {
@@ -162,12 +162,12 @@ export function createFlows(
   function saveSkillRefs(flowId: string, skillRefs: FlowSkill[]) {
     const flow = active(flowId);
     const next = { ...flow, skillRefs, version: flow.version + 1, updatedAt: Date.now() };
-    store.put<FlowVersion>('flow_definition_versions', {
+    store.put<FlowVersion>(T.flow_definition_versions, {
       id: next.id + ':' + next.version,
       flowId: next.id,
       definition: next,
     });
-    const saved = store.put<Flow>('flows', next);
+    const saved = store.put<Flow>(T.flows, next);
     extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
     return saved.version;
   }
@@ -252,12 +252,12 @@ export function createFlows(
       const flow = get(text(input.id ?? input.flowId, 'flowId', 200));
       version(flow, input.expectedVersion);
       const next = { ...flow, archived, version: flow.version + 1, updatedAt: Date.now() };
-      store.put<FlowVersion>('flow_definition_versions', {
+      store.put<FlowVersion>(T.flow_definition_versions, {
         id: next.id + ':' + next.version,
         flowId: next.id,
         definition: next,
       });
-      const saved = store.put<Flow>('flows', next);
+      const saved = store.put<Flow>(T.flows, next);
       extras?.onVersionChanged?.(saved.id, saved.version, { archived });
       return saved;
     });
@@ -269,7 +269,7 @@ export function createFlows(
       enrichFlowsList(
         store,
         store
-          .list<Flow>('flows')
+          .list<Flow>(T.flows)
           .filter((item) => input.includeArchived === true || !item.archived)
           .sort((a, b) => b.updatedAt - a.updatedAt),
       ),
@@ -309,23 +309,23 @@ export function createFlows(
         const flow = get(flowId);
         if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
         const busy = store
-          .list<Run>('runs')
+          .list<Run>(T.runs)
           .some(
             (r) => r.request.executor.kind === 'flow' && r.request.executor.id === flowId && !terminal.has(r.status),
           );
         if (busy) throw new HostError('FLOW_BUSY', { id: flowId });
 
-        for (const ver of store.list<FlowVersion>('flow_definition_versions')) {
-          if (ver.flowId === flowId) store.remove('flow_definition_versions', ver.id);
+        for (const ver of store.list<FlowVersion>(T.flow_definition_versions)) {
+          if (ver.flowId === flowId) store.remove(T.flow_definition_versions, ver.id);
         }
         for (const sched of store.list<
           Item & { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string }
-        >('schedules')) {
+        >(T.schedules)) {
           if (
             (sched.owner?.kind === 'flow' && sched.owner?.id === flowId) ||
             (sched.mode === 'flow' && sched.targetId === flowId)
           ) {
-            store.remove('schedules', sched.id);
+            store.remove(T.schedules, sched.id);
           }
         }
         for (const tableName of [
@@ -354,7 +354,7 @@ export function createFlows(
             itemOrder?: Array<{ kind?: string; id?: string }>;
             version?: number;
           }
-        >('sidebar_prefs')) {
+        >(T.sidebar_prefs)) {
           const nextPins = Array.isArray(pref.pins)
             ? pref.pins.filter((p) => !(p.kind === 'flow' && p.id === flowId))
             : pref.pins;
@@ -362,7 +362,7 @@ export function createFlows(
             ? pref.itemOrder.filter((p) => !(p.kind === 'flow' && p.id === flowId))
             : pref.itemOrder;
           if (nextPins?.length !== pref.pins?.length || nextOrder?.length !== pref.itemOrder?.length) {
-            store.put('sidebar_prefs', {
+            store.put(T.sidebar_prefs, {
               ...pref,
               ...(nextPins ? { pins: nextPins } : {}),
               ...(nextOrder ? { itemOrder: nextOrder } : {}),
@@ -371,13 +371,13 @@ export function createFlows(
             });
           }
         }
-        store.remove('flow_retrospective_state', flowId);
-        for (const msg of store.list<Item & { flowId?: string }>('flow_builder_messages'))
-          if (msg.flowId === flowId) store.remove('flow_builder_messages', msg.id);
-        for (const sug of store.list<Item & { flowId?: string }>('flow_optimization_suggestions')) {
-          if (sug.flowId === flowId) store.remove('flow_optimization_suggestions', sug.id);
+        store.remove(T.flow_retrospective_state, flowId);
+        for (const msg of store.list<Item & { flowId?: string }>(T.flow_builder_messages))
+          if (msg.flowId === flowId) store.remove(T.flow_builder_messages, msg.id);
+        for (const sug of store.list<Item & { flowId?: string }>(T.flow_optimization_suggestions)) {
+          if (sug.flowId === flowId) store.remove(T.flow_optimization_suggestions, sug.id);
         }
-        store.remove('flows', flowId);
+        store.remove(T.flows, flowId);
         return { deleted: true, id: flowId };
       }),
     'flows.setPaused': (input) =>
@@ -388,12 +388,12 @@ export function createFlows(
         const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
         if (paused) next.paused = true;
         else delete next.paused;
-        store.put<FlowVersion>('flow_definition_versions', {
+        store.put<FlowVersion>(T.flow_definition_versions, {
           id: next.id + ':' + next.version,
           flowId: next.id,
           definition: next,
         });
-        const saved = store.put<Flow>('flows', next);
+        const saved = store.put<Flow>(T.flows, next);
         extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
         return saved;
       }),
@@ -458,7 +458,7 @@ export function createFlows(
           ...(nextLayout ? { layout: nextLayout } : {}),
           updatedAt: Date.now(),
         };
-        return store.put<Flow>('flows', next);
+        return store.put<Flow>(T.flows, next);
       }),
     'flows.applyOps': (input) =>
       store.transaction(() => {
@@ -584,12 +584,12 @@ export function createFlows(
           version: flow.version + 1,
           updatedAt: Date.now(),
         };
-        store.put<FlowVersion>('flow_definition_versions', {
+        store.put<FlowVersion>(T.flow_definition_versions, {
           id: next.id + ':' + next.version,
           flowId: next.id,
           definition: next,
         });
-        const saved = store.put<Flow>('flows', next);
+        const saved = store.put<Flow>(T.flows, next);
         extras?.onVersionChanged?.(saved.id, saved.version);
         return saved;
       }),
@@ -678,14 +678,14 @@ export function createFlows(
         delete s.approvedTargetPolicyRank;
         const stepLabel = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : 'step';
         if (s.kind === 'object_call' && typeof s.targetBotId === 'string' && s.targetBotId.trim()) {
-          const bot = store.get<Item & { archived?: boolean }>('bots', s.targetBotId.trim());
+          const bot = store.get<Item & { archived?: boolean }>(T.bots, s.targetBotId.trim());
           if (!bot || bot.archived) {
             warnings.push(`Cleared unlinked targetBotId "${s.targetBotId}" on step "${stepLabel}".`);
             delete s.targetBotId;
           }
         }
         if (s.kind === 'flow_call' && typeof s.targetFlowId === 'string' && s.targetFlowId.trim()) {
-          const targetFlow = store.get<Item & { archived?: boolean }>('flows', s.targetFlowId.trim());
+          const targetFlow = store.get<Item & { archived?: boolean }>(T.flows, s.targetFlowId.trim());
           if (!targetFlow || targetFlow.archived) {
             warnings.push(`Cleared unlinked targetFlowId "${s.targetFlowId}" on step "${stepLabel}".`);
             delete s.targetFlowId;
@@ -767,7 +767,7 @@ export function createFlows(
       if (!run || run.request.executor.kind !== 'flow') throw new HostError('RUN_NOT_FOUND');
       const flow = get(run.request.executor.id);
       const defVer = typeof run.result?.definitionVersion === 'number' ? run.result.definitionVersion : flow.version;
-      const versioned = store.get<FlowVersion>('flow_definition_versions', `${flow.id}:${defVer}`)?.definition ?? flow;
+      const versioned = store.get<FlowVersion>(T.flow_definition_versions, `${flow.id}:${defVer}`)?.definition ?? flow;
       const includeSteps = input.includeSteps !== false;
       const modelInfo = ['modelId', 'connectionName', 'harness']
         .map((key) => run.actualModel?.[key])
@@ -852,7 +852,7 @@ export function createFlows(
       if (!run || run.request.executor.kind !== 'flow') throw new HostError('RUN_NOT_FOUND');
       const flow = get(run.request.executor.id);
       const defVer = typeof run.result?.definitionVersion === 'number' ? run.result.definitionVersion : flow.version;
-      const versioned = store.get<FlowVersion>('flow_definition_versions', `${flow.id}:${defVer}`)?.definition ?? flow;
+      const versioned = store.get<FlowVersion>(T.flow_definition_versions, `${flow.id}:${defVer}`)?.definition ?? flow;
       const redactedInput = redactFlowInput(run.request.input);
       const visibleResult = stripInternalRunResult(run.result);
       const rawOutput =
@@ -887,7 +887,7 @@ export function createFlows(
       };
 
       const recordHandoffBacklink = (entry: FlowRunHandoffLink) => {
-        const latestRun = store.get<Run>('runs', run.id) ?? run;
+        const latestRun = store.get<Run>(T.runs, run.id) ?? run;
         const prevResult = (latestRun.result ?? {}) as Data;
         const existing = Array.isArray(prevResult.handoffs) ? (prevResult.handoffs as FlowRunHandoffLink[]) : [];
         if (
@@ -900,7 +900,7 @@ export function createFlows(
         ) {
           return;
         }
-        store.put<Run>('runs', {
+        store.put<Run>(T.runs, {
           ...latestRun,
           result: {
             ...prevResult,
@@ -911,7 +911,7 @@ export function createFlows(
 
       if (targetKind === 'group') {
         const groupChatId = text(input.groupChatId, 'groupChatId', 200);
-        const gc = store.get<Item & { name?: string; archived?: boolean }>('group_chats', groupChatId);
+        const gc = store.get<Item & { name?: string; archived?: boolean }>(T.group_chats, groupChatId);
         if (!gc || gc.archived === true) throw new HostError('GROUP_CHAT_NOT_FOUND');
         const callerPrincipalId =
           typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
@@ -933,7 +933,7 @@ export function createFlows(
                 ownerPrincipalId?: string;
                 visibility?: 'private' | 'shared';
               }
-            >('group_sessions')
+            >(T.group_sessions)
             .filter((sess) => {
               if (sess.groupChatId !== groupChatId || sess.archived === true) return false;
               if (!callerPrincipalId || callerPrincipalId === OWNER_PRINCIPAL_ID) return true;
@@ -978,7 +978,7 @@ export function createFlows(
       }
 
       const botId = text(input.botId, 'botId', 200);
-      const botRecord = store.get<Item & { name?: string }>('bots', botId);
+      const botRecord = store.get<Item & { name?: string }>(T.bots, botId);
       const callerPrincipalId =
         typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
           ? callerOrigin.principalId.trim()
@@ -1000,7 +1000,7 @@ export function createFlows(
               ownerPrincipalId?: string;
               visibility?: 'private' | 'shared';
             }
-          >('bot_sessions')
+          >(T.bot_sessions)
           .filter((sess) => {
             if (sess.botId !== botId || sess.archived === true) return false;
             if (sess.purpose && sess.purpose !== 'chat') return false;
@@ -1273,9 +1273,9 @@ export function createFlows(
     const changeSet = turnChanges?.finalizeTurn(run, {
       onAsyncChangeSet: (asyncChangeSet) => {
         if (typeof definitionVersion !== 'number') return;
-        const settledRun = store.get<Run>(STORE_TABLES.runs, run.id);
+        const settledRun = store.get<Run>(T.runs, run.id);
         if (settledRun && settledRun.result?.changeSetId !== asyncChangeSet.id) {
-          store.put<Run>(STORE_TABLES.runs, {
+          store.put<Run>(T.runs, {
             ...settledRun,
             result: {
               ...(settledRun.result ?? {}),
@@ -1289,7 +1289,7 @@ export function createFlows(
           typeof prepared?.metadata?.flowId === 'string'
         ) {
           const flowId = prepared.metadata.flowId;
-          const flowRecord = store.get<Flow>('flows', flowId);
+          const flowRecord = store.get<Flow>(T.flows, flowId);
           if (flowRecord?.workspacePath) {
             const refreshed = evaluatePreRunGuard(
               store,
@@ -1321,7 +1321,7 @@ export function createFlows(
 
     const stepResults = prepared?.metadata?.stepResults;
     const inputDigest = computeFlowInputDigest(run.request.input ?? {});
-    const noUpdateStage = store.get<Item & { reason?: string }>(STORE_TABLES.flow_no_update_stage, run.id);
+    const noUpdateStage = store.get<Item & { reason?: string }>(T.flow_no_update_stage, run.id);
     const quietMarker =
       prepared?.metadata?.silentWhenNoUpdate === true &&
       (isBareNoUpdateText(run.text) || prepared?.metadata?.dagNoUpdate === true);
@@ -1339,7 +1339,7 @@ export function createFlows(
     ) {
       // Recompute fingerprint after run completion when workspace writes occurred so our own edits do not falsely re-trigger the next cycle.
       const flowId = prepared.metadata.flowId;
-      const flowRecord = store.get<Flow>('flows', flowId);
+      const flowRecord = store.get<Flow>(T.flows, flowId);
       let nextFingerprint = prepared.metadata.guardFingerprint;
       if (changeSet && flowRecord?.workspacePath) {
         const refreshed = evaluatePreRunGuard(

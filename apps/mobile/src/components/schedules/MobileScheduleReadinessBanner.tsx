@@ -1,3 +1,4 @@
+import { dedupeUntrustedSkillExecutors } from '@tidehand/remote-protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
@@ -78,17 +79,7 @@ export function MobileScheduleReadinessBanner(props: {
   }, [refresh]);
 
   const upgradeTargets = useMemo(() => dedupeScheduleUpgradeTargets(report), [report]);
-  const untrustedSkillExecutors = useMemo(() => {
-    if (!report) return [];
-    const seen = new Set<string>();
-    return report.blockers.filter((b) => {
-      if (b.code !== 'WORKSPACE_SKILLS_UNTRUSTED') return false;
-      const key = `${b.executor.kind}:${b.executor.id}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [report]);
+  const untrustedSkillExecutors = useMemo(() => dedupeUntrustedSkillExecutors(report), [report]);
 
   const handleUpgrade = useCallback(
     (target: ScheduleUpgradeTarget) => {

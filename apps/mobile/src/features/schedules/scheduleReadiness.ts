@@ -1,10 +1,13 @@
-import type { ScheduleChannelDeliveryReceipt } from '@tidehand/remote-protocol';
+import {
+  dedupeScheduleUpgradeTargets,
+  type ScheduleChannelDeliveryReceipt,
+  type ScheduleUpgradeTarget,
+} from '@tidehand/remote-protocol';
 import {
   prepareFlowInputPayload,
   type MobileFlowInputField,
   type MobileScheduleOccurrence,
   type MobileScheduleReadinessBlocker,
-  type MobileScheduleReadinessReport,
 } from '../flows/flowStore';
 import type { MobileRunSummary } from '../runs/runHistoryStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -63,33 +66,7 @@ export function formatScheduleReadinessBlockerMessage(
   }
 }
 
-export interface ScheduleUpgradeTarget {
-  kind: 'bot' | 'flow';
-  id: string;
-  name: string;
-}
-
-/**
- * Deduplicates `canUpgradeToTrusted` blockers by executor identity so the banner
- * presents at most one one-tap upgrade button per BOT or Flow.
- */
-export function dedupeScheduleUpgradeTargets(report: MobileScheduleReadinessReport | null): ScheduleUpgradeTarget[] {
-  if (!report) return [];
-  const seen = new Set<string>();
-  const out: ScheduleUpgradeTarget[] = [];
-  for (const blocker of report.blockers) {
-    if (!blocker.canUpgradeToTrusted) continue;
-    const key = `${blocker.executor.kind}:${blocker.executor.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({
-      kind: blocker.executor.kind,
-      id: blocker.executor.id,
-      name: blocker.executorName || blocker.executor.id,
-    });
-  }
-  return out;
-}
+export { dedupeScheduleUpgradeTargets, type ScheduleUpgradeTarget };
 
 /**
  * Merges scheduled occurrence logs with `schedule_trial` runs belonging to the

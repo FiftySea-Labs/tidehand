@@ -583,10 +583,6 @@ export function isMcpToolDefinitionReviewRequired(reasons: readonly McpToolDrift
   );
 }
 
-export function isMcpToolRiskEscalation(previous: ReconcilableMcpTool, next: ReconcilableMcpTool): boolean {
-  return isMcpToolDefinitionReviewRequired(classifyMcpToolDrift(previous, next));
-}
-
 /**
  * Compile-time exhaustive classification of every `McpToolDriftReason` into either
  * `'escalation'` (expands capability/risk surface or carries unknown escalation
@@ -612,18 +608,6 @@ const MCP_DRIFT_REASON_CLASSIFICATION: Readonly<Record<McpToolDriftReason, 'esca
 export const MCP_BENIGN_READONLY_DRIFT_REASONS: ReadonlySet<McpToolDriftReason> = new Set(
   (Object.entries(MCP_DRIFT_REASON_CLASSIFICATION) as Array<[McpToolDriftReason, 'escalation' | 'benign']>)
     .filter(([, kind]) => kind === 'benign')
-    .map(([reason]) => reason),
-);
-
-/**
- * Drift reasons that expand an MCP tool's effective capability or risk surface
- * (gaining destructive semantics, losing read-only guarantees, widening network
- * reach via open-world hints, mutating embedded UI resource surfaces, or carrying
- * an unrecorded historical escalation).
- */
-export const MCP_CAPABILITY_ESCALATION_DRIFT_REASONS: ReadonlySet<McpToolDriftReason> = new Set(
-  (Object.entries(MCP_DRIFT_REASON_CLASSIFICATION) as Array<[McpToolDriftReason, 'escalation' | 'benign']>)
-    .filter(([, kind]) => kind === 'escalation')
     .map(([reason]) => reason),
 );
 

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 export type WireNameDialect = 'canonical' | 'claude_mcp' | 'acp_hashed';
 
-const SAFE_WIRE_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/u;
+const _SAFE_WIRE_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/u;
 
 /**
  * Encodes a canonical TideHand tool name into the wire name expected by a given harness dialect.
@@ -33,11 +33,4 @@ export function decodeToolWireName(wireName: string, reverseMap?: ReadonlyMap<st
   if (wireName.startsWith('mcp__tidehand__')) return wireName.slice('mcp__tidehand__'.length);
   if (wireName.startsWith('tidehand__')) return wireName.slice('tidehand__'.length);
   return wireName;
-}
-
-/**
- * Returns true when a tool name already satisfies strict cross-provider wire identifier rules.
- */
-export function isValidCanonicalWireName(name: string): boolean {
-  return SAFE_WIRE_NAME_RE.test(name);
 }

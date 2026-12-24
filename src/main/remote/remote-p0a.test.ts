@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import WebSocket from 'ws';
 import {
+  ConnectionRecoveryController,
   encodeBase64Url,
   formatPairUri,
   parsePairUri,
@@ -12,6 +13,7 @@ import {
   WorkspaceFrameCache,
   type KeyValueStorage,
 } from '@tidehand/remote-protocol';
+import type { WebSocketFactory, WebSocketLike } from '@tidehand/remote-client';
 import { startRelayServer } from '@tidehand/remote-relay';
 import { openWorkspace } from '../storage/sqlite';
 import { createHostIdentityService } from './identity';
@@ -20,9 +22,7 @@ import { createRemoteService } from './service';
 import { createBotChatController } from '../../../apps/mobile/src/features/bots/botChatStore';
 import { createMobileHostManager } from '../../../apps/mobile/src/features/security/hostManager';
 import { connectPairedHost } from '../../../apps/mobile/src/transport/connectHost';
-import { createMobileSessionController } from '../../../apps/mobile/src/transport/mobileSession';
 import { executePairingSubmission } from '../../../apps/mobile/src/transport/pairingClient';
-import type { WebSocketFactory, WebSocketLike } from '../../../apps/mobile/src/transport/relayLink';
 
 function createMemoryVault() {
   const map = new Map<string, string>();
@@ -249,44 +249,43 @@ test('P0-A E2E: host persisted default relay token, LAN-paired phone roaming ont
 
     let activeConn: Awaited<ReturnType<typeof connectPairedHost>> | null = null;
     let sawRevoked = false;
-    const sessionCtrl = createMobileSessionController({
-      hostId: paired.credential.hostId,
-      cacheStorage: kv,
-      connectTransport: async () => {
+    const recovery = new ConnectionRecoveryController({
+      connect: async () => {
         const c = await connectPairedHost({
           cred: paired.credential,
           networkKind: 'cellular',
           createSocket: wsFactory,
-          onClosed: (code, reason) => sessionCtrl.onTransportClosed(code, reason),
+          onClosed: (code, reason) => recovery.onTransportClosed(code, reason),
         });
         activeConn = c;
         return { route: c.route };
       },
-      disconnectTransport: () => {
+      disconnect: () => {
         activeConn?.close();
         activeConn = null;
       },
-      onRevokedCleanup: async () => {
+      onRevoked: async () => {
+        await cache.wipeHost(paired.credential.hostId);
         await hostMgr.wipeRevokedHost(paired.credential.hostId);
         sawRevoked = true;
       },
     });
-    sessionCtrl.start();
+    recovery.start();
 
-    for (let i = 0; i < 40 && sessionCtrl.state.kind !== 'online'; i++) {
+    for (let i = 0; i < 40 && recovery.currentState.kind !== 'online'; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
-    assert.equal(sessionCtrl.state.kind, 'online');
+    assert.equal(recovery.currentState.kind, 'online');
 
     await svc2.handlers['remote.revokeDevice']({ deviceId: paired.credential.deviceId });
     for (let i = 0; i < 40 && !sawRevoked; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     assert.equal(sawRevoked, true);
-    assert.equal(sessionCtrl.state.kind, 'revoked');
+    assert.equal(recovery.currentState.kind, 'revoked');
     assert.equal(await cache.read(paired.credential.hostId), null, 'revoked host cache must be wiped');
     assert.equal(await hostMgr.getActiveHost(), null, 'revoked host credential must be wiped');
-    sessionCtrl.stop();
+    recovery.stop();
   } finally {
     await svc2.close();
     gw2.close();

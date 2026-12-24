@@ -25,6 +25,7 @@ import { defineBuiltinTool, normalizeDomainPrefixedToolName, parseToolArguments 
 import { isDestructiveMcpTool } from '../../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 import { isAllowedFlowToolStepName, isReadOnlyFlowToolStepTarget } from './tool-allowlists';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 const RETRYABLE_PRE_INTENT_VALIDATION_ERRORS = new Set([
   'INVALID_TOOL_ARGUMENTS',
@@ -259,8 +260,8 @@ export async function executeInvokeFlowTool(params: ExecuteInvokeFlowToolParams)
     (targetMcp?.tool.annotations?.readOnlyHint === true && !targetMcpDestructive);
   const allowRepeat = isDagExecution || step.repeatable === true || isReadOnlyTarget;
   const stepKey = allowRepeat ? digest([execution.run.id, stepId, key]) : digest([execution.run.id, stepId]);
-  if (store.get('flow_tool_steps', stepKey)) throw new HostError('FLOW_STEP_ALREADY_STARTED', { stepId });
-  store.put('flow_tool_steps', { id: stepKey, runId: execution.run.id, stepId, toolReceiptId: key });
+  if (store.get(STORE_TABLES.flow_tool_steps, stepKey)) throw new HostError('FLOW_STEP_ALREADY_STARTED', { stepId });
+  store.put(STORE_TABLES.flow_tool_steps, { id: stepKey, runId: execution.run.id, stepId, toolReceiptId: key });
   let intentRecorded = false;
   const trackedIntent = () => {
     intentRecorded = true;
@@ -300,9 +301,9 @@ export async function executeInvokeFlowTool(params: ExecuteInvokeFlowToolParams)
   } catch (cause) {
     const error = cause instanceof HostError ? cause.code : 'TOOL_EXECUTION_FAILED';
     if (!intentRecorded && RETRYABLE_PRE_INTENT_VALIDATION_ERRORS.has(error)) {
-      store.remove('flow_tool_steps', stepKey);
+      store.remove(STORE_TABLES.flow_tool_steps, stepKey);
     } else if (isRetryableRemoteValidationError(cause)) {
-      store.remove('flow_tool_steps', stepKey);
+      store.remove(STORE_TABLES.flow_tool_steps, stepKey);
       if (!isDagExecution) {
         recordFlowStep(execution.prepared, stepId, step.required, 'failed', error);
       }
@@ -413,12 +414,12 @@ export async function executeDeleteFlow(params: {
       version: latest.version + 1,
       updatedAt: Date.now(),
     };
-    store.put('flow_definition_versions', {
+    store.put(STORE_TABLES.flow_definition_versions, {
       id: `${nextFlow.id}:${nextFlow.version}`,
       flowId: nextFlow.id,
       definition: nextFlow,
     });
-    store.put('flows', nextFlow);
+    store.put(STORE_TABLES.flows, nextFlow);
     for (const rule of store.list<
       Item & {
         version: number;
@@ -427,9 +428,9 @@ export async function executeDeleteFlow(params: {
         enabled?: boolean;
         deleted?: boolean;
       }
-    >('schedules')) {
+    >(STORE_TABLES.schedules)) {
       if (rule.mode === 'flow' && rule.targetId === nextFlow.id && rule.enabled === true && !rule.deleted) {
-        store.put('schedules', {
+        store.put(STORE_TABLES.schedules, {
           ...rule,
           enabled: false,
           version: rule.version + 1,
@@ -483,7 +484,7 @@ export function executeFlowOrScheduleNoUpdate(
     }
   }
   intent();
-  store.put('flow_no_update_stage', { id: execution.run.id, ...(reason ? { reason } : {}) });
+  store.put(STORE_TABLES.flow_no_update_stage, { id: execution.run.id, ...(reason ? { reason } : {}) });
   return { recorded: true, quiet: true };
 }
 
@@ -497,7 +498,12 @@ export function executeScheduleOpenItem(store: Store, execution: Execution, inpu
   const scheduleId = text(execution.run.request.origin?.scheduleId, 'scheduleId', 200);
   const sessionId = text(execution.run.request.target.sessionId, 'sessionId', 200);
   intent();
-  store.put('schedule_open_item_stage', { id: execution.run.id, scheduleId, sessionId, text: parsed.text.trim() });
+  store.put(STORE_TABLES.schedule_open_item_stage, {
+    id: execution.run.id,
+    scheduleId,
+    sessionId,
+    text: parsed.text.trim(),
+  });
   return { recorded: true };
 }
 

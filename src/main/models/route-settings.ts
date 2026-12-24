@@ -6,6 +6,7 @@ import { candidateSummary, parseSelection, resolve, TABLE } from './routes';
 import { readCrossProviderHandoffPolicy } from './handoff-policy';
 import { parseWindows } from './time-rules';
 import { asText, checkVersion, record, str, validModelId, type Connection, type Model, type Route } from './types';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export function routeSettings(
   store: Store,
@@ -184,12 +185,12 @@ export function routeSettings(
       const route = modelRoutes(store).find((item) => item.id === id);
       if (!route || route.removed) throw new HostError('MODEL_ROUTE_UNAVAILABLE');
       const recent = store
-        .list('run_attempts')
+        .list(STORE_TABLES.run_attempts)
         .filter((attempt) => record(attempt.source).routeId === id && attempt.accepted === true)
         .sort(
           (a, b) =>
-            Number(store.get('runs', String(b.runId))?.startedAt ?? 0) -
-            Number(store.get('runs', String(a.runId))?.startedAt ?? 0),
+            Number(store.get(STORE_TABLES.runs, String(b.runId))?.startedAt ?? 0) -
+            Number(store.get(STORE_TABLES.runs, String(a.runId))?.startedAt ?? 0),
         )
         .slice(0, 5)
         .map((attempt) => {

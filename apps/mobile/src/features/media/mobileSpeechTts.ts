@@ -405,10 +405,6 @@ export function canReadMobileMessageAloud(rawText: string | null | undefined): b
   return stripMarkdownForSpeech(rawText).length > 0;
 }
 
-export function getMobileSpeechTtsRate(): MobileSpeechRate {
-  return useMobileSpeechTtsStore.getState().rate;
-}
-
 export function setMobileSpeechTtsRate(nextRate: number): MobileSpeechRate {
   const normalized = normalizeMobileSpeechRate(nextRate);
   persistRate(normalized);
@@ -640,11 +636,6 @@ export function speakMobileProjectFile(
 
   startSerializedPlayback(seq, startIdx, true);
   return true;
-}
-
-export function isSpeakingMobileProjectFile(projectId: string, relPath: string): boolean {
-  const s = useMobileSpeechTtsStore.getState();
-  return s.status !== 'idle' && s.targetKind === 'project_file' && s.projectId === projectId && s.relPath === relPath;
 }
 
 /**

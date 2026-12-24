@@ -20,7 +20,6 @@ import type { PairedHostCredential } from './secureStore';
 export const LAN_DISCOVERY_MAX_HINTS_PER_HOST = 4;
 export const LAN_DISCOVERY_PROBE_COOLDOWN_MS = 10_000;
 export const LAN_DISCOVERY_FAILURE_BACKOFF_MS = 60_000;
-export const LAN_DISCOVERY_HOST_BACKOFF_BASE_MS = 10_000;
 export const LAN_DISCOVERY_HOST_BACKOFF_MAX_MS = 300_000;
 
 const IPV4_STRICT_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;

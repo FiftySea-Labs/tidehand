@@ -9,7 +9,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { evaluateCheckScriptGuard } from '../domains/flow-guard';
 import { openWorkspace } from '../storage/sqlite';
 import { createChannels } from './index';
-import { DiscordChannelDriver } from './extended-drivers';
+import { DiscordChannelDriver } from './discord';
 import { FeishuChannelDriver } from './feishu';
 import { parseChannelDmPurposeRef, resolveScheduledPushTargetsWithDiagnostics } from './schedule-delivery-helpers';
 import { TelegramChannelDriver } from './telegram';

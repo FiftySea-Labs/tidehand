@@ -16,7 +16,6 @@ export const zhCNDesktopSettingsOverview: ExactTranslation<typeof enDesktopSetti
     '当前正在查看 {host}。下方主机状态反映该远端电脑，工作区写操作遵循远端主机权限。',
   'desktop.settingsOverview.legacyHostUnsupported':
     '该远程电脑运行的 TideHand 版本较旧，暂不支持同步设置概览。请在该电脑上升级 TideHand 后再查看。',
-  'desktop.settingsOverview.localBadge': '本机',
   'desktop.settingsOverview.remoteBadge': '远端主机',
 
   // Attention item copy

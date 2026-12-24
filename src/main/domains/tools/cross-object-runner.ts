@@ -195,7 +195,7 @@ export async function executeCrossObjectTool(params: {
       ...(attachments ? { attachments } : {}),
     });
     if (name === DELEGATE_TO_BOT_SPEC.name) {
-      const botRow = store.get<Item & { name?: string }>('bots', child.id);
+      const botRow = store.get<Item & { name?: string }>(STORE_TABLES.bots, child.id);
       return {
         ...invoked,
         botId: child.id,
@@ -218,7 +218,7 @@ export async function executeCrossObjectTool(params: {
       boundSkillIds.push(rawSkillId);
     }
   }
-  const createdFlow = store.get<Item & { name?: string; version?: number }>('flows', created.flowId);
+  const createdFlow = store.get<Item & { name?: string; version?: number }>(STORE_TABLES.flows, created.flowId);
   const flowName = typeof createdFlow?.name === 'string' ? createdFlow.name : created.flowId;
   const finalVersion = typeof createdFlow?.version === 'number' ? createdFlow.version : created.version;
   const controlAction = controlActions?.record({

@@ -1,13 +1,12 @@
-import { normalizeMessageTriggerMeta } from '@tidehand/remote-protocol';
+import {
+  isInteractiveAssistantMessageRetryable,
+  isScheduleTriggerKind,
+  resolveFailedTurnEditableUserMessage,
+  type FailedTurnTranscriptMessageLike,
+} from '@tidehand/remote-protocol';
 import type { Run } from '../../../shared/host';
 
-export interface TranscriptMessageLike {
-  id: string;
-  role: string;
-  text: string;
-  runId?: string;
-  trigger?: unknown;
-}
+export type TranscriptMessageLike = FailedTurnTranscriptMessageLike;
 
 /**
  * Returns true when an assistant transcript message originated from an interactive
@@ -19,12 +18,7 @@ export function isDesktopBotMessageRetryable(
   message: Pick<TranscriptMessageLike, 'runId' | 'trigger'>,
   run?: Pick<Run, 'request'>,
 ): boolean {
-  if (!message.runId?.trim()) return false;
-  if (normalizeMessageTriggerMeta(message.trigger) !== undefined) return false;
-  if (run) {
-    return run.request.trigger === 'bot_message' && run.request.origin?.delegationWakeup !== true;
-  }
-  return true;
+  return isInteractiveAssistantMessageRetryable(message, run?.request);
 }
 
 /**
@@ -32,7 +26,7 @@ export function isDesktopBotMessageRetryable(
  * schedule (or manual schedule trial).
  */
 export function resolveDesktopFailedTurnScheduleId(run: Run): string | undefined {
-  if (run.request.trigger !== 'schedule' && run.request.trigger !== 'schedule_trial') {
+  if (!isScheduleTriggerKind(run.request.trigger)) {
     return undefined;
   }
   const raw = run.request.origin?.scheduleId;
@@ -50,27 +44,17 @@ export function resolveDesktopFailedTurnEditableUserMessage<T extends Transcript
   run: Run,
   transcript: readonly T[],
 ): T | null {
-  if (run.request.trigger !== 'bot_message') return null;
-
-  const rawMessageId = run.request.input?.messageId;
-  const userMessageId = typeof rawMessageId === 'string' && rawMessageId.trim() ? rawMessageId.trim() : undefined;
-  if (userMessageId) {
-    return (
-      transcript.find((item) => item.id === userMessageId && item.role === 'user' && item.text.trim().length > 0) ??
-      null
-    );
-  }
-
-  for (let i = transcript.length - 1; i >= 0; i -= 1) {
-    const item = transcript[i];
-    if (!item) continue;
-    if (item.role === 'assistant' && item.runId === run.id) {
-      continue;
-    }
-    if (item.role === 'user' && item.text.trim().length > 0 && (!item.runId || item.runId === run.id)) {
-      return item;
-    }
+  if (run.request.trigger !== 'bot_message') {
     return null;
   }
-  return null;
+  const rawMessageId = run.request.input?.messageId;
+  const userMessageId = typeof rawMessageId === 'string' && rawMessageId.trim() ? rawMessageId.trim() : undefined;
+  return resolveFailedTurnEditableUserMessage(
+    {
+      runId: run.id,
+      triggerKind: run.request.trigger,
+      userMessageId,
+    },
+    transcript,
+  );
 }

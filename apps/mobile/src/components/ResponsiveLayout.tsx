@@ -1,14 +1,6 @@
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import {
-  Platform,
-  useWindowDimensions,
-  View,
-  type LayoutChangeEvent,
-  type ScaledSize,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import { Platform, useWindowDimensions, View, type LayoutChangeEvent, type ScaledSize } from 'react-native';
 import { computeAdaptiveLayout, type AdaptiveLayoutMetrics } from '../theme/adaptiveLayout';
 import {
   hasMeaningfulViewportDelta,
@@ -143,31 +135,4 @@ export function useAdaptiveLayout(): AdaptiveLayoutMetrics {
   const paneWidth = useContext(PaneWidthContext);
   const effectiveWidth = paneWidth !== null && Number.isFinite(paneWidth) && paneWidth > 0 ? paneWidth : windowWidth;
   return useMemo(() => computeAdaptiveLayout(effectiveWidth, windowHeight), [effectiveWidth, windowHeight]);
-}
-
-/**
- * Centers page content within a comfortable maximum reading width on tablets
- * while staying full-bleed on compact screens.
- */
-export function AdaptiveContainer(props: {
-  children: React.ReactNode;
-  maxWidth?: number;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const layout = useAdaptiveLayout();
-  const resolvedMaxWidth = props.maxWidth ?? (layout.isWide ? layout.maxContentWidth : undefined);
-  return (
-    <View
-      style={[
-        {
-          width: '100%',
-          maxWidth: resolvedMaxWidth,
-          alignSelf: 'center',
-        },
-        props.style,
-      ]}
-    >
-      {props.children}
-    </View>
-  );
 }

@@ -83,7 +83,7 @@ const MAX_GLOB_PATTERN_LENGTH = 256;
 // Uses iterative 2-row DP (zero regex construction, immune to ReDoS and placeholder injection)
 // and fails closed (`false`) on invalid or oversized patterns.
 export function matchesSimpleGlob(relPath: string, glob: string | undefined): boolean {
-  if (!glob || !glob.trim()) return true;
+  if (!glob?.trim()) return true;
   const trimmed = glob.trim();
   if (trimmed.length > MAX_GLOB_PATTERN_LENGTH || /[\0\r\n]/.test(trimmed)) return false;
 
@@ -269,7 +269,7 @@ export function createWatchersDomain(
     relInput: string,
     projectId?: string,
   ): { absDir: string; normalizedRel: string } {
-    const bot = store.get<Bot>('bots', botId);
+    const bot = store.get<Bot>(STORE_TABLES.bots, botId);
     if (!bot || bot.archived) {
       throw new HostError('WORKSPACE_REQUIRED', {
         reason: 'Assign a workspace folder to this BOT before adding a file watcher.',
@@ -341,8 +341,8 @@ export function createWatchersDomain(
     if (files.length === 0) return { dispatched: false, reason: 'EMPTY_BATCH' };
 
     const watcher = store.get<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE, watcherId);
-    if (!watcher || !watcher.enabled) return { dispatched: false, reason: 'DISABLED' };
-    const bot = store.get<Bot>('bots', watcher.botId);
+    if (!watcher?.enabled) return { dispatched: false, reason: 'DISABLED' };
+    const bot = store.get<Bot>(STORE_TABLES.bots, watcher.botId);
     if (!bot || bot.archived) {
       stopLiveWatcher(watcherId);
       return { dispatched: false, reason: 'BOT_UNAVAILABLE' };
@@ -501,10 +501,10 @@ export function createWatchersDomain(
       }
     } else {
       const sessionId =
-        watcher.sessionId && store.get<Session>('bot_sessions', watcher.sessionId)
+        watcher.sessionId && store.get<Session>(STORE_TABLES.bot_sessions, watcher.sessionId)
           ? watcher.sessionId
           : (store
-              .list<Session>('bot_sessions')
+              .list<Session>(STORE_TABLES.bot_sessions)
               .filter(
                 (s) =>
                   s.botId === watcher.botId &&
@@ -575,7 +575,7 @@ export function createWatchersDomain(
     if (effectiveKind ? isIgnoredPath(rel, effectiveKind) : isAlwaysIgnoredWatchPath(rel)) return false;
 
     const watcher = store.get<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE, watcherId);
-    if (!watcher || !watcher.enabled) return false;
+    if (!watcher?.enabled) return false;
     if (isIgnoredPath(rel, watcher.kind)) return false;
     if (watcher.kind !== 'git_change' && !matchesSimpleGlob(rel, watcher.glob)) return false;
 

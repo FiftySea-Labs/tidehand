@@ -1,3 +1,8 @@
+import {
+  dedupeScheduleReadinessBlockers,
+  type ScheduleReadinessBlocker,
+  type ScheduleReadinessReport,
+} from '@tidehand/remote-protocol';
 import { createSignal, For, Show } from 'solid-js';
 import type { ExecutorPermissionPolicy, ObjectRef } from '../../../shared/host';
 import { createHostAction, createHostQuery, refreshHostViews } from '../../app/host';
@@ -10,40 +15,8 @@ import { ErrorNotice } from '../../ui/live';
 import { upgradeExecutorToTrusted } from './upgrade-executor-trusted';
 import '../../shared/execution/run-detail/run-detail.css';
 
-export interface ScheduleReadinessBlockerView {
-  code:
-    | 'EXECUTOR_ASK_POLICY'
-    | 'BOT_NOT_TRUSTED_FOR_SCHEDULE'
-    | 'FLOW_NOT_TRUSTED_FOR_SCHEDULE'
-    | 'FLOW_UNPINNED_DELEGATION_STEP'
-    | 'FLOW_CHILD_BOT_NOT_TRUSTED'
-    | 'FLOW_CHILD_FLOW_NOT_TRUSTED'
-    | 'FLOW_APPROVAL_STEP_BLOCKED'
-    | 'FLOW_MCP_GRANT_MISSING'
-    | 'FLOW_MCP_SERVER_UNHEALTHY'
-    | 'FLOW_MCP_DRIFT_DETECTED'
-    | 'FLOW_MCP_IRREVERSIBLE_TOOL'
-    | 'WORKSPACE_SKILLS_UNTRUSTED'
-    | 'FLOW_NESTING_DEPTH_EXCEEDED'
-    | 'FLOW_CHILD_PRIVILEGE_DRIFT';
-  severity: 'blocking' | 'warning';
-  executor: ObjectRef;
-  executorName: string;
-  currentPolicy: ExecutorPermissionPolicy;
-  canUpgradeToTrusted: boolean;
-  stepId?: string;
-  stepTitle?: string;
-  toolName?: string;
-  serverId?: string;
-  serverName?: string;
-}
-
-export interface ScheduleReadinessReportView {
-  ready: boolean;
-  target: ObjectRef;
-  targetName: string;
-  blockers: ScheduleReadinessBlockerView[];
-}
+export type ScheduleReadinessBlockerView = ScheduleReadinessBlocker;
+export type ScheduleReadinessReportView = ScheduleReadinessReport;
 
 /**
  * Calm inline schedule permission readiness strip with a confirmed Trusted-upgrade action.
@@ -68,22 +41,7 @@ export function ScheduleReadinessBanner(props: {
     true,
   );
 
-  const blockers = () => {
-    const report = readiness.data();
-    if (!report || report.ready || !Array.isArray(report.blockers)) return [];
-    // Deduplicate upgradeable policy blockers per executor while keeping distinct non-upgradeable blockers visible.
-    const byKey = new Map<string, ScheduleReadinessBlockerView>();
-    for (const item of report.blockers) {
-      const key = item.canUpgradeToTrusted
-        ? `${item.executor.kind}:${item.executor.id}`
-        : `${item.executor.kind}:${item.executor.id}:${item.code}:${item.stepId ?? ''}:${item.toolName ?? ''}`;
-      const existing = byKey.get(key);
-      if (!existing || (existing.severity !== 'blocking' && item.severity === 'blocking')) {
-        byKey.set(key, item);
-      }
-    }
-    return [...byKey.values()];
-  };
+  const blockers = () => dedupeScheduleReadinessBlockers(readiness.data());
 
   function policyLabel(policy: ExecutorPermissionPolicy): string {
     if (policy === 'ask') return t('desktop.operations.policyLabelAsk');

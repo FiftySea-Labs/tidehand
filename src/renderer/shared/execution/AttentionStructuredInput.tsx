@@ -1,4 +1,3 @@
-import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import {
   DEVICE_LOCATION_REQUEST_TYPE,
   parseAskUserQuestions,
@@ -18,80 +17,6 @@ export function isStructuredInputAttention(item: AttentionItem): boolean {
   return (
     kind === 'ask_user' || kind === 'secret_handoff' || kind === 'mcp_setup' || kind === DEVICE_LOCATION_REQUEST_TYPE
   );
-}
-
-export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): string | undefined {
-  if (typeof value !== 'string' || !value) return undefined;
-  switch (value) {
-    case 'create_flow':
-      return t('desktop.execution.createAFlowDefinition');
-    case 'update_flow':
-      return t('desktop.execution.updateAFlowDefinition');
-    case 'delete_flow':
-      return t('desktop.execution.deleteAFlowDefinition');
-    case 'invoke_flow':
-      return t('desktop.execution.runAnotherFlow');
-    case 'flow_request_approval':
-      return t('desktop.execution.flowApprovalCheckpoint');
-    case 'invoke_bot':
-      return t('desktop.execution.callAnotherBot');
-    case 'delegate_to_bot':
-      return t('desktop.execution.delegateTaskToBot');
-    case 'start_bot_task':
-      return t('desktop.execution.startBackgroundBotTask');
-    case 'manage_group_chat':
-      return t('desktop.execution.manageBotGroupChat');
-    case 'create_bot':
-      return t('desktop.execution.createABot');
-    case 'update_bot':
-      return t('desktop.execution.updateABot');
-    case 'archive_bot':
-      return t('desktop.execution.archiveABot');
-    case 'manage_bot_group':
-      return t('desktop.execution.manageBotGroup');
-    case 'create_skill':
-      return t('desktop.execution.createALocalSkill');
-    case 'update_skill':
-      return t('desktop.execution.updateALocalSkill');
-    case 'bind_skill':
-      return t('desktop.execution.bindOrUnbindSkill');
-    case 'channel_send_message':
-    case 'channel_send_file':
-      return t('desktop.execution.sendExternalImMessage');
-    case 'ask_user':
-      return t('desktop.execution.clarificationQuestions');
-    case 'request_user_location':
-      return t('desktop.execution.locationRequested');
-    case 'request_secret_handoff':
-      return t('desktop.execution.saveCredentialToVault');
-    case 'http_request':
-      return t('attention.intent.httpRequest');
-    case 'request_mcp_setup':
-      return t('desktop.execution.connectMcpServer');
-    case 'ssh_manage_host':
-      return t('desktop.execution.manageSshHost');
-    case 'ssh_exec':
-      return t('desktop.execution.runSshCommand');
-    case 'android_act':
-      return t('desktop.execution.controlAndroidDevice');
-    case 'run_shell':
-      return t('desktop.execution.controlledShellCommand');
-    case 'write_file':
-    case 'edit_file':
-      return t('desktop.execution.editWorkspaceFile');
-    case 'browser_upload':
-      return t('desktop.execution.uploadLocalFileInBrowser');
-    case 'browser_fill_secret':
-      return t('desktop.execution.fillVaultCredentialInBrowser');
-    case 'browser_run_script':
-      return t('desktop.execution.runSandboxedBrowserScript');
-    case 'browser_export_pdf':
-      return t('desktop.execution.exportBrowserPageToPdf');
-    case 'browser_handoff':
-      return t('desktop.execution.continueAfterBrowserAction');
-    default:
-      return value;
-  }
 }
 
 /**

@@ -944,13 +944,6 @@ export function queryRecentScheduleOccurrencesByStatus<T extends Item & { status
     );
 }
 
-export function queryRecentBadScheduleOccurrences<T extends Item & { status?: string; scheduledForUtc?: number }>(
-  store: Store,
-  sinceUtc: number,
-): T[] {
-  return queryRecentScheduleOccurrencesByStatus<T>(store, ['missed', 'blocked'], sinceUtc);
-}
-
 /**
  * Checks whether a schedule currently has any non-terminal scheduled Run using
  * `idx_records_runs_status_created` rather than scanning the entire `runs` table.

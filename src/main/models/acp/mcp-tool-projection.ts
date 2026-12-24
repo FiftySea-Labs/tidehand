@@ -36,11 +36,6 @@ export function parseArgumentsRecordStrict(value: unknown): ParsedArgumentsRecor
   return { ok: true, value: value as Data };
 }
 
-export function parseArgumentsRecord(value: unknown): Data {
-  const parsed = parseArgumentsRecordStrict(value);
-  return parsed.ok ? parsed.value : {};
-}
-
 export function formatBridgeErrorText(payload: Data): string {
   const hasDetails = Boolean(payload.message || payload.hint || payload.field || payload.reason || payload.stepId);
   return hasDetails ? JSON.stringify(payload) : String(payload.error ?? 'Tool call denied by TideHand');

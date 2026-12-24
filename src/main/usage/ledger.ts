@@ -4,6 +4,7 @@ import type { Connection } from '../models/types';
 import { TABLE } from '../models/routes';
 import { computeCodexTurnDelta, normalizeGenericUsage, type TokenCounterSnapshot } from './normalize';
 import { classifyBillingKind, estimateRunCost, resolveModelTariff, type ResolvedPrice } from './pricing';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export function localDayKey(ts: number = Date.now()): string {
   const date = new Date(ts);
@@ -299,17 +300,17 @@ const TERMINAL_STATUSES = new Set(['succeeded', 'partial', 'failed', 'cancelled'
  * Idempotently backfills historical terminal `runs` records into `usage_ledger` once on upgrade.
  */
 export function backfillLegacyRuns(db: DatabaseSync, store: Store, cachedCatalog?: Map<string, ResolvedPrice>): number {
-  const alreadyDone = store.get('settings', 'usage_backfill_v1');
+  const alreadyDone = store.get(STORE_TABLES.settings, 'usage_backfill_v1');
   if (alreadyDone) return 0;
 
-  const runs = store.list<Run>('runs').filter((r) => TERMINAL_STATUSES.has(r.status));
+  const runs = store.list<Run>(STORE_TABLES.runs).filter((r) => TERMINAL_STATUSES.has(r.status));
   let inserted = 0;
   store.transaction(() => {
     for (const run of runs) {
       recordRunToLedger(db, store, run, { backfilled: true, cachedCatalog });
       inserted++;
     }
-    store.put('settings', {
+    store.put(STORE_TABLES.settings, {
       id: 'usage_backfill_v1',
       completedAt: new Date().toISOString(),
       collectionStartedAt: new Date().toISOString(),

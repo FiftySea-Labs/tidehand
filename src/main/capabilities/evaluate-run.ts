@@ -17,6 +17,7 @@ import {
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const COMPUTER_USE_OPTOUTS_TABLE = 'computer_use_optouts';
 const GRANTS_TABLE = 'grants';
@@ -69,7 +70,7 @@ function probeComputerUse(store: Store, run: Run, computer: RunCapabilityProbes[
   const hasExplicitFlowGrant = executor.kind === 'flow' ? hasExplicitComputerGrant(store, executor) : false;
 
   if (!computer) {
-    const stored = store.get<Item & { enabled?: boolean }>('computer_use_settings', 'computer-use');
+    const stored = store.get<Item & { enabled?: boolean }>(STORE_TABLES.computer_use_settings, 'computer-use');
     return {
       enabled: stored?.enabled === true,
       installed: false,

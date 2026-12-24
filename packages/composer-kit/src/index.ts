@@ -14,6 +14,7 @@ export * from './long-message';
 export * from './markdown-commands';
 export * from './markdown-fences';
 export * from './markdown-outline';
+export * from './markdown-table-layout';
 export * from './mermaid-autofix';
 export * from './pdf-citations';
 export * from './project-rel-path';

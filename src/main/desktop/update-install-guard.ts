@@ -79,16 +79,6 @@ export function writeUpdateInstallRecord(
   writeFileSync(join(userDataDir, UPDATE_INSTALL_RECORD_FILE), JSON.stringify(payload), { mode: 0o600 });
 }
 
-export function clearUpdateInstallRecords(userDataDir: string): void {
-  for (const name of [UPDATE_HANDOVER_FILE, UPDATE_INSTALL_RECORD_FILE]) {
-    try {
-      rmSync(join(userDataDir, name), { force: true });
-    } catch {
-      // Best-effort cleanup.
-    }
-  }
-}
-
 function shipItLogShowsActiveInstall(logPath: string, handoverAt: number): boolean {
   try {
     const { mtimeMs, size } = statSync(logPath);

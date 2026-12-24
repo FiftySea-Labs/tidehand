@@ -83,19 +83,6 @@ export function useRemoteContext(): RemoteContextValue {
 }
 
 /**
- * Intercepts click/submit interactions on controls that are unavailable over
- * remote/relay connections, preventing the underlying handler and surfacing
- * a calm hint toast instead of triggering a raw host error.
- */
-export function guardRemoteClick(event: Event, remote: RemoteContextValue, reason?: string): boolean {
-  if (!remote.isRemote()) return false;
-  event.preventDefault();
-  event.stopPropagation();
-  remote.notifyRemoteReadOnly(reason);
-  return true;
-}
-
-/**
  * Wraps any settings section, toolbar, or row that cannot be modified over a
  * remote/relay session. Visually dims its contents and captures pointer/keyboard
  * activation in native capture phase so inner controls never trigger host errors,

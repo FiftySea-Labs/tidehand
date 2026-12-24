@@ -1,6 +1,7 @@
 import type { AppearancePreference } from '../../../shared/appearance';
 import { HostError, type Data, type Run, type Store } from '../../../shared/host';
 import type { MemoryCandidateRecord, StoredBotForSettings } from './specs';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 const SECRET_KEY_PATTERN = /token|password|secret|api.?key|authorization|credential|cookie|private.?key/i;
 
@@ -35,9 +36,9 @@ export function assertNoSecretFields(value: unknown, path = ''): void {
  * prompt injection from escalating into global product settings writes.
  */
 export function isBotMemoryTainted(store: Store, botId: string): boolean {
-  const bot = store.get<StoredBotForSettings>('bots', botId);
+  const bot = store.get<StoredBotForSettings>(STORE_TABLES.bots, botId);
   if (bot?.settingsWriteTaintedBy) return true;
-  const candidates = store.list<MemoryCandidateRecord>('memory_candidates');
+  const candidates = store.list<MemoryCandidateRecord>(STORE_TABLES.memory_candidates);
   return candidates.some((row) => row.botId === botId && row.status === 'pending' && row.nonOwnerOrigin === true);
 }
 

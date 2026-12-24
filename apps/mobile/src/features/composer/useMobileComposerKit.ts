@@ -44,11 +44,6 @@ export function recordMobileMentionUsage(kind: string, id: string): Record<strin
   return { ...mobileRecencyMap };
 }
 
-/** Clears cached mention catalogs (used when switching hosts or in unit tests). */
-export function clearMobileMentionCatalogCache(): void {
-  mobileCatalogCache.clear();
-}
-
 export interface MobileStagedAttachmentRef {
   id: string;
   name: string;

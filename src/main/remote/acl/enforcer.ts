@@ -160,7 +160,7 @@ export function createRemoteAclEnforcer(params: {
     if (requireWrite && !isBotWritable(botMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
     const session = params.store.get<
       Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-    >('bot_sessions', sessionId);
+    >(STORE_TABLES.bot_sessions, sessionId);
     if (!session || session.botId !== botId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
     const ok = requireWrite
       ? canWriteSession(policy, botMode, session, { store: params.store, botId })
@@ -181,14 +181,14 @@ export function createRemoteAclEnforcer(params: {
           owner?: { kind?: string; id?: string };
           uploadedByPrincipalId?: string;
         }
-      >('attachments', rawId.trim());
+      >(STORE_TABLES.attachments, rawId.trim());
       if (!meta) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
       const ownerMatches = meta.botId === botId || (meta.owner?.kind === 'bot' && meta.owner?.id === botId);
       if (!ownerMatches) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
       if (meta.sessionId) {
         const session = params.store.get<
           Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-        >('bot_sessions', meta.sessionId);
+        >(STORE_TABLES.bot_sessions, meta.sessionId);
         if (!session || !canAccessSession(policy, botMode, session, { store: params.store, botId })) {
           return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
         }
@@ -265,7 +265,7 @@ export function createRemoteAclEnforcer(params: {
     const mode = getGroupGrantMode(policy, groupChatId);
     if (!isGroupReadable(mode)) return { allowed: false, code: 'GROUP_NOT_FOUND' };
     const groupChat = params.store.get<Item & { archived?: boolean; memberBotIds?: string[] }>(
-      'group_chats',
+      STORE_TABLES.group_chats,
       groupChatId,
     );
     if (!groupChat || groupChat.archived) return { allowed: false, code: 'GROUP_NOT_FOUND' };
@@ -286,7 +286,7 @@ export function createRemoteAclEnforcer(params: {
     if (requireWrite && !isGroupWritable(groupMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
     const session = params.store.get<
       Item & { groupChatId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-    >('group_sessions', groupSessionId);
+    >(STORE_TABLES.group_sessions, groupSessionId);
     if (!session || session.groupChatId !== groupChatId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
     const ok = requireWrite
       ? canWriteGroupSession(policy, groupMode, session, { store: params.store, groupChatId })
@@ -314,7 +314,7 @@ export function createRemoteAclEnforcer(params: {
     }
     const runMatch = /^run:(.+)$/.exec(topic);
     if (runMatch) {
-      const run = params.store.get<Run>('runs', runMatch[1]!);
+      const run = params.store.get<Run>(STORE_TABLES.runs, runMatch[1]!);
       if (!run) return false;
       return resolveRunAccess(params.store, policy, run).readable;
     }
@@ -379,16 +379,16 @@ export function createRemoteAclEnforcer(params: {
 
   function buildScopedHostSummary(policy: PrincipalAclPolicy): Record<string, unknown> {
     const bots = params.store
-      .list<Item & { archived?: boolean }>('bots')
+      .list<Item & { archived?: boolean }>(STORE_TABLES.bots)
       .filter((b) => !b.archived && isBotReadable(getBotGrantMode(policy, b.id)));
     const flows = params.store
-      .list<Item & { archived?: boolean }>('flows')
+      .list<Item & { archived?: boolean }>(STORE_TABLES.flows)
       .filter((t) => !t.archived && getFlowGrantMode(policy, t.id) !== 'none');
     const runs = params.store
-      .list<Run>('runs')
+      .list<Run>(STORE_TABLES.runs)
       .filter((r) => ACTIVE_RUN_STATUSES.has(r.status) && resolveRunAccess(params.store, policy, r).readable);
     const pendingAttentions = params.store
-      .list<Item & { status?: string; runId?: string; kind?: string; details?: Data }>('attention_requests')
+      .list<Item & { status?: string; runId?: string; kind?: string; details?: Data }>(STORE_TABLES.attention_requests)
       .filter((a) => {
         if (a.status !== 'pending') return false;
         const access = evaluateAttentionAccess(params.store, policy, a as unknown as Record<string, unknown>);

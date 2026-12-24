@@ -484,7 +484,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     const flow = flows().active(parsed.flowId);
     const limit = parsed.limit ?? 10;
     const rows = store
-      .list<Run>('runs')
+      .list<Run>(STORE_TABLES.runs)
       .filter(
         (r) =>
           r.request.executor.kind === 'flow' &&
@@ -526,8 +526,8 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
       throw new HostError('FLOW_NOT_FOUND');
     }
     const flow = flows().active(parsed.flowId);
-    const targetRun = store.get<Run>('runs', parsed.runId);
-    if (!targetRun || targetRun.request.executor.kind !== 'flow' || targetRun.request.executor.id !== flow.id) {
+    const targetRun = store.get<Run>(STORE_TABLES.runs, parsed.runId);
+    if (targetRun?.request.executor.kind !== 'flow' || targetRun.request.executor.id !== flow.id) {
       throw new HostError('RUN_NOT_FOUND', { runId: parsed.runId });
     }
     intent();
@@ -558,7 +558,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
       originKind === 'webhook' ||
       originKind === 'schedule' ||
       run.request.origin?.isGroupChat === true ||
-      Boolean(run.request.target.groupChatId)
+      run.request.target.groupChatId
     ) {
       throw new HostError('PERMISSION_DENIED', {
         toolName: name,
@@ -622,7 +622,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   const uniqueSkillIds = parsed.skillIds !== undefined ? [...new Set(parsed.skillIds)] : undefined;
   if (uniqueSkillIds) {
     for (const skillId of uniqueSkillIds) {
-      const row = store.get<SkillRecord>('skills', skillId);
+      const row = store.get<SkillRecord>(STORE_TABLES.skills, skillId);
       if (!row || row.status === 'removed') throw new HostError('SKILL_NOT_FOUND', { skillId });
       if (!row.enabled) throw new HostError('SKILL_DISABLED', { skillId });
     }
@@ -746,7 +746,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   }
 
   const priorSkillIds = store
-    .list<SkillBindingRecord>('capability_refs')
+    .list<SkillBindingRecord>(STORE_TABLES.capability_refs)
     .filter((ref) => ref.executor.kind === 'flow' && ref.executor.id === latest.id)
     .map((ref) => ref.skillId);
   const beforeSnapshot: Data = {
@@ -826,7 +826,7 @@ export function restoreFlowUpdateControlAction(deps: {
   afterVersion: number;
 }): void {
   const { store, flows, skills, targetId, beforeSnapshot, afterVersion } = deps;
-  const current = store.get<Flow>('flows', targetId);
+  const current = store.get<Flow>(STORE_TABLES.flows, targetId);
   if (!current || current.archived || current.version !== afterVersion || !beforeSnapshot?.definition) {
     throw new HostError('CONTROL_ACTION_STALE', {
       reason: 'This Flow was modified again and cannot be undone here.',
@@ -842,7 +842,7 @@ export function restoreFlowUpdateControlAction(deps: {
       (beforeSnapshot.previousSkillIds as unknown[]).filter((v): v is string => typeof v === 'string'),
     );
     const existingRefs = store
-      .list<SkillBindingRecord>('capability_refs')
+      .list<SkillBindingRecord>(STORE_TABLES.capability_refs)
       .filter((ref) => ref.executor.kind === 'flow' && ref.executor.id === current.id)
       .map((ref) => ref.skillId);
     for (const id of existingRefs) {

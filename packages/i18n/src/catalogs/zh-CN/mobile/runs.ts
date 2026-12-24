@@ -4,7 +4,6 @@ import { enMobileRuns } from '../../en/mobile/runs';
 export const zhCNMobileRuns = defineTranslation(enMobileRuns, {
   'mobile.runs.title': '运行记录',
   'mobile.runs.detailTitle': '运行详情',
-  'mobile.runs.count': '{count} 条记录',
   'mobile.runs.activeSummary': '{count} 个进行中',
   'mobile.runs.searchPlaceholder': '搜索执行体、触发源、摘要或报错…',
   'mobile.runs.filterBackground': '自动化',

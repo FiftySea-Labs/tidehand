@@ -11,7 +11,6 @@ import { dirname, join } from 'node:path';
 import { HostError } from '../../../shared/host';
 import {
   MAX_PROJECT_REMOTE_EDIT_BYTES,
-  type ProjectDailyNoteConfig,
   type ProjectDocumentTemplate,
   type ProjectFrontmatterValue,
   type ProjectRecord,
@@ -110,11 +109,6 @@ function sanitizeFileSlug(raw: string): string {
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 80);
-}
-
-export function resolveDailyNoteRelPath(config: ProjectDailyNoteConfig, now = new Date()): string {
-  const vars = buildTemplateDateVars(now);
-  return normalizeProjectRelPath(interpolateTemplateString(config.pathTemplate, vars));
 }
 
 function sanitizeExtraTemplateVars(extra?: Record<string, string>): Record<string, string> {

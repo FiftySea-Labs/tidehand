@@ -15,6 +15,7 @@ import {
   type MemorySessionSnapshot,
 } from './memory-model';
 import { formatUserProfilePromptText } from './user-profile';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const WINDOW_MEMORY_SHARE = 0.02;
 const MIN_WINDOW_MEMORY_TOKENS = 512;
@@ -268,7 +269,7 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
           newlyExpiredMap.set(item.id, item.until);
         }
       }
-      for (const row of params.store.list<Memory>('memories')) {
+      for (const row of params.store.list<Memory>(STORE_TABLES.memories)) {
         if (
           row.botId === params.botId &&
           effectiveStatus(row) === 'active' &&
@@ -328,7 +329,7 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
               addedOrUpdated.set(memoryId, live);
               continue;
             }
-            const currentRow = params.store.get<Memory>('memories', memoryId);
+            const currentRow = params.store.get<Memory>(STORE_TABLES.memories, memoryId);
             if (currentRow && effectiveStatus(currentRow) === 'active' && effectiveTier(currentRow) === 'searchable') {
               movedToSearchable.add(memoryId);
             } else if (currentRow && isMemoryExpired(currentRow, params.localToday)) {
@@ -349,7 +350,7 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
           }
           for (const [id] of frozenById) {
             if (!liveById.has(id)) {
-              const currentRow = params.store.get<Memory>('memories', id);
+              const currentRow = params.store.get<Memory>(STORE_TABLES.memories, id);
               if (
                 currentRow &&
                 effectiveStatus(currentRow) === 'active' &&

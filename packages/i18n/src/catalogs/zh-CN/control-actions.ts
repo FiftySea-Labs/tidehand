@@ -4,7 +4,6 @@ import type { enControlActions } from '../en/control-actions';
 export const zhCNControlActions: ExactTranslation<typeof enControlActions> = {
   'controlActions.sheetTitle': '已执行变更',
   'controlActions.collapse': '收起',
-  'controlActions.expand': '展开变更明细',
   'controlActions.undoBlockedByNewer': '请先撤销后续变更',
   'controlActions.undoBlockedByNewerDetail': '请先撤销同一对象的后续变更',
 

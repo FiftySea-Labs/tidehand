@@ -35,6 +35,7 @@ import { createLocalDictationAssets, type FetchDictationBytes, type LocalDictati
 import { joinDecodedPieces, planDecodeSegments } from './local-segments';
 import { detectWhisperRepeatLoop } from './whisper-repeat-filter';
 import { createLocalDictationWorker, type LocalRunner } from './local-worker';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 const CONFIG_TABLE = 'dictation_settings';
 const CONFIG_ID = 'default';
@@ -291,7 +292,7 @@ export function createDictation(
 
   function listReusableConnections(): DictationReusableConnection[] {
     return store
-      .list<Connection>('connections')
+      .list<Connection>(STORE_TABLES.connections)
       .filter(isOpenAiCompatibleConnection)
       .map((c) => ({
         id: c.id,
@@ -304,7 +305,7 @@ export function createDictation(
   async function hasCustomKey(): Promise<boolean> {
     try {
       const val = await secrets.get(CUSTOM_API_KEY_SECRET_ID);
-      return Boolean(val && val.trim());
+      return Boolean(val?.trim());
     } catch {
       return false;
     }
@@ -457,7 +458,7 @@ export function createDictation(
         } else {
           const reusable = listReusableConnections();
           const connId = cfg.cloudConnectionId ?? reusable[0]?.id;
-          const conn = connId ? store.get<Connection>('connections', connId) : undefined;
+          const conn = connId ? store.get<Connection>(STORE_TABLES.connections, connId) : undefined;
           if (conn && isOpenAiCompatibleConnection(conn)) {
             baseUrl = conn.baseUrl!;
             const creds = await credentialsFor(secrets, conn).catch(() => ({ apiKey: undefined }));

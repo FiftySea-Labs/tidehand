@@ -724,7 +724,7 @@ export async function executeSkillUpdateOrLearning(deps: {
       reason: 'Built-in system Skills are read-only and managed by TideHand.',
     });
   }
-  const skill = store.get<StoredSkill>('skills', parsed.skillId);
+  const skill = store.get<StoredSkill>(STORE_TABLES.skills, parsed.skillId);
   if (!skill || skill.status === 'removed') {
     throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
   }
@@ -796,7 +796,7 @@ export async function executeSkillUpdateOrLearning(deps: {
     );
   }
 
-  const latest = store.get<StoredSkill>('skills', parsed.skillId);
+  const latest = store.get<StoredSkill>(STORE_TABLES.skills, parsed.skillId);
   if (!latest || latest.status === 'removed' || latest.version !== skill.version) {
     throw new HostError('TOOL_TARGET_CHANGED', { skillId: parsed.skillId });
   }
@@ -827,7 +827,7 @@ export async function executeSkillUpdateOrLearning(deps: {
     throw error;
   }
   if (parsed.name && parsed.name !== refreshed.name) {
-    refreshed = store.put<StoredSkill>('skills', {
+    refreshed = store.put<StoredSkill>(STORE_TABLES.skills, {
       ...refreshed,
       name: parsed.name,
       version: refreshed.version + 1,

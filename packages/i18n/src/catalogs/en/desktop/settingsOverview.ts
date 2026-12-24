@@ -15,7 +15,6 @@ export const enDesktopSettingsOverview = defineMessages('desktop', {
     'Viewing {host}. Host settings below reflect this remote computer; workspace writes follow remote permissions.',
   'desktop.settingsOverview.legacyHostUnsupported':
     'This remote computer is running an older version of TideHand that does not support Settings Overview yet. Update TideHand on that computer to view its status here.',
-  'desktop.settingsOverview.localBadge': 'This Mac',
   'desktop.settingsOverview.remoteBadge': 'Remote host',
 
   // Attention item copy

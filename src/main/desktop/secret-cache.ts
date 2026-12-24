@@ -1,4 +1,5 @@
 import { HostError, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export interface SecretBackend {
   isAvailable(): Promise<boolean>;
@@ -36,7 +37,7 @@ export function createCachedSecrets(store: Store, backend: SecretBackend, hooks?
     },
 
     async get(id: string): Promise<string | undefined> {
-      const record = store.get('secret_material', id);
+      const record = store.get(STORE_TABLES.secret_material, id);
       if (!record || typeof record.value !== 'string') {
         cache.delete(id);
         return undefined;
@@ -59,13 +60,13 @@ export function createCachedSecrets(store: Store, backend: SecretBackend, hooks?
           let activeCiphertext = ciphertext;
           if (shouldReEncrypt) {
             const replacement = (await backend.encrypt(result)).toString('base64');
-            if (store.get('secret_material', id)?.value === ciphertext) {
-              store.put('secret_material', { id, value: replacement });
+            if (store.get(STORE_TABLES.secret_material, id)?.value === ciphertext) {
+              store.put(STORE_TABLES.secret_material, { id, value: replacement });
               activeCiphertext = replacement;
             }
           }
           // Only cache if the underlying record was not concurrently replaced or removed.
-          if (store.get('secret_material', id)?.value === activeCiphertext) {
+          if (store.get(STORE_TABLES.secret_material, id)?.value === activeCiphertext) {
             cache.set(id, { ciphertext: activeCiphertext, plaintext: result });
           }
           return result;
@@ -87,7 +88,7 @@ export function createCachedSecrets(store: Store, backend: SecretBackend, hooks?
       await ensureAvailable();
       try {
         const encoded = (await backend.encrypt(value)).toString('base64');
-        store.put('secret_material', { id, value: encoded });
+        store.put(STORE_TABLES.secret_material, { id, value: encoded });
         cache.set(id, { ciphertext: encoded, plaintext: value });
         hooks?.onSecret?.(id, value);
       } catch (error) {
@@ -98,7 +99,7 @@ export function createCachedSecrets(store: Store, backend: SecretBackend, hooks?
 
     async remove(id: string): Promise<void> {
       cache.delete(id);
-      store.remove('secret_material', id);
+      store.remove(STORE_TABLES.secret_material, id);
       hooks?.onRemove?.(id);
     },
 

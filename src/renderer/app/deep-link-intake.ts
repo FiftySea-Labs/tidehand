@@ -56,12 +56,6 @@ export function setPendingMcpInstall(result: McpInstallLinkResult | undefined): 
   setPendingMcpInstallSignal(result);
 }
 
-export function consumePendingMcpInstall(): McpInstallLinkResult | undefined {
-  const current = pendingMcpInstall();
-  if (current) setPendingMcpInstallSignal(undefined);
-  return current;
-}
-
 /**
  * Processes deep-link sidecar fields (`askPrefill`, `mcpInstall`) received over `tidehand:changed`.
  */

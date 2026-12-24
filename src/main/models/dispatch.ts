@@ -103,6 +103,7 @@ import {
   type Runtime,
   type Secrets,
 } from './types';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export {
   applyCliWorkspaceInstructionDedupe,
@@ -403,7 +404,7 @@ export async function dispatch(
     }
     const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
     const executionProfile = resolveDispatchExecutionProfile({ store, run, prepared, nonOwnerOrigin });
-    const webSearchConfig = store.get<Item & { provider?: string }>('web_search_settings', 'default');
+    const webSearchConfig = store.get<Item & { provider?: string }>(STORE_TABLES.web_search_settings, 'default');
     const customSearchProvider = typeof webSearchConfig?.provider === 'string' && webSearchConfig.provider !== 'auto';
     const effectiveHarness: Kind =
       connection.kind === 'pi' && (connection.executionHarness === 'claude' || connection.executionHarness === 'codex')
@@ -766,7 +767,7 @@ export async function dispatch(
           ) === 'external_mutation',
         isWaitingOnInteraction: () =>
           ['waiting_approval', 'waiting_input'].includes(
-            store.get<{ id: string; status?: string }>('runs', run.id)?.status ?? '',
+            store.get<{ id: string; status?: string }>(STORE_TABLES.runs, run.id)?.status ?? '',
           ),
         onSteerReady: (handler) => {
           const guardedHandler: typeof handler = handler

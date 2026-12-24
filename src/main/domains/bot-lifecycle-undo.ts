@@ -8,6 +8,7 @@ import type { Bot, Bots } from './bots';
 import { terminal } from './common';
 import { isShellAllowed } from './shell-tool';
 import { within } from './skills';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export const MAX_AGENTS_MD_BYTES = 64_000;
 
@@ -55,7 +56,7 @@ export function writeWorkspaceAgentsMd(workspacePath: string, content: string | 
 
 export function isBotBusy(store: Store, botId: string): boolean {
   return store
-    .list<Run>('runs')
+    .list<Run>(STORE_TABLES.runs)
     .some(
       (row) => row.request.executor.kind === 'bot' && row.request.executor.id === botId && !terminal.has(row.status),
     );
@@ -77,7 +78,7 @@ export function restoreBotLifecycleControlAction(deps: {
   const { store, bots, botGroups, kind, targetId, beforeSnapshot, afterVersion, onScheduleChanged } = deps;
 
   if (kind === 'bot_create') {
-    const current = store.get<Bot>('bots', targetId);
+    const current = store.get<Bot>(STORE_TABLES.bots, targetId);
     if (!current || current.archived || current.version !== afterVersion) {
       throw new HostError('CONTROL_ACTION_STALE', {
         reason: 'This BOT was modified after creation and cannot be undone here.',
@@ -88,7 +89,7 @@ export function restoreBotLifecycleControlAction(deps: {
         reason: 'This BOT currently has an active run and cannot be undone here.',
       });
     }
-    store.put<Bot>('bots', {
+    store.put<Bot>(STORE_TABLES.bots, {
       ...current,
       archived: true,
       version: current.version + 1,
@@ -98,7 +99,7 @@ export function restoreBotLifecycleControlAction(deps: {
   }
 
   if (kind === 'bot_update') {
-    const current = store.get<Bot>('bots', targetId);
+    const current = store.get<Bot>(STORE_TABLES.bots, targetId);
     if (!current || current.archived || current.version !== afterVersion || !beforeSnapshot) {
       throw new HostError('CONTROL_ACTION_STALE', {
         reason: 'This BOT was modified again and cannot be undone here.',
@@ -130,7 +131,7 @@ export function restoreBotLifecycleControlAction(deps: {
       Object.hasOwn(beforeSnapshot, 'memoryReviewEnabled') || Object.hasOwn(beforeSnapshot, 'memoryReviewCadence');
     const currentReview = hasReviewUndo
       ? store.get<Item & { version?: number; enabled?: boolean; cadence?: string }>(
-          'memory_review_settings',
+          STORE_TABLES.memory_review_settings,
           current.id,
         )
       : undefined;
@@ -145,7 +146,7 @@ export function restoreBotLifecycleControlAction(deps: {
     }
     bots.handlers['bots.save'](savePayload);
     if (hasReviewUndo && currentReview) {
-      store.put('memory_review_settings', {
+      store.put(STORE_TABLES.memory_review_settings, {
         ...currentReview,
         version: (currentReview.version ?? 0) + 1,
         ...(typeof beforeSnapshot.memoryReviewEnabled === 'boolean'
@@ -164,13 +165,13 @@ export function restoreBotLifecycleControlAction(deps: {
   }
 
   if (kind === 'bot_archive') {
-    const current = store.get<Bot>('bots', targetId);
+    const current = store.get<Bot>(STORE_TABLES.bots, targetId);
     if (!current?.archived || current.version !== afterVersion) {
       throw new HostError('CONTROL_ACTION_STALE', {
         reason: 'This BOT was modified after archiving and cannot be restored here.',
       });
     }
-    store.put<Bot>('bots', {
+    store.put<Bot>(STORE_TABLES.bots, {
       ...current,
       archived: false,
       version: current.version + 1,
@@ -180,13 +181,13 @@ export function restoreBotLifecycleControlAction(deps: {
       ? (beforeSnapshot.disabledScheduleIds as unknown[]).filter((v): v is string => typeof v === 'string')
       : [];
     for (const sid of disabledIds) {
-      const rule = store.get<ScheduleRuleLike & Partial<Timing>>('schedules', sid);
+      const rule = store.get<ScheduleRuleLike & Partial<Timing>>(STORE_TABLES.schedules, sid);
       if (!rule || rule.deleted || rule.enabled) continue;
       const point =
         typeof rule.kind === 'string' && typeof rule.timezone === 'string'
           ? nextPoint(rule as ScheduleRuleLike & Timing, Date.now())
           : undefined;
-      store.put<ScheduleRuleLike>('schedules', {
+      store.put<ScheduleRuleLike>(STORE_TABLES.schedules, {
         ...rule,
         enabled: true,
         version: rule.version + 1,
@@ -254,13 +255,13 @@ export function restoreBotLifecycleControlAction(deps: {
       ? (beforeSnapshot.memberGroupChatIds as string[])
       : [];
     for (const id of memberBotIds) {
-      const bot = store.get<Bot>('bots', id);
+      const bot = store.get<Bot>(STORE_TABLES.bots, id);
       if (bot && !bot.groupId) {
         void botGroups.handlers['botGroups.assign']({ ref: { kind: 'bot', id }, groupId: savedGroup.id });
       }
     }
     for (const id of memberChatIds) {
-      const chat = store.get<Item & { groupId?: string }>('group_chats', id);
+      const chat = store.get<Item & { groupId?: string }>(STORE_TABLES.group_chats, id);
       if (chat && !chat.groupId) {
         void botGroups.handlers['botGroups.assign']({ ref: { kind: 'group', id }, groupId: savedGroup.id });
       }

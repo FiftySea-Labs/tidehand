@@ -338,7 +338,7 @@ export function createGrantAndOptOutHandlers(deps: {
         }
         if ((found || isBrowser || isComputer) && resourcePath) throw new HostError('MCP_PATH_CONSTRAINT_UNSUPPORTED');
         const ruleId = optionalText(input.ruleId, 'ruleId', 200);
-        if (ruleId && !store.get('schedules', ruleId)) throw new HostError('SCHEDULE_NOT_FOUND');
+        if (ruleId && !store.get(STORE_TABLES.schedules, ruleId)) throw new HostError('SCHEDULE_NOT_FOUND');
         return store.put<Grant>(GRANTS_TABLE, {
           id: previous?.id ?? id(),
           version: (previous?.version ?? 0) + 1,

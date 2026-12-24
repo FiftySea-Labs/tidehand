@@ -1,4 +1,3 @@
-import type { SettingsPlaceId } from '../../shared/settings-places';
 import type { CapabilityLinkTarget } from './registry';
 
 export type ControlAvailability = 'available' | 'owner_ui_only' | 'not_exposed';
@@ -455,10 +454,4 @@ export function searchControlCatalog(query?: string, limit = 6): ControlCatalogE
     .filter(([, score]) => score >= best * 0.2)
     .slice(0, limit)
     .map(([entry]) => entry);
-}
-
-export function isSettingsPlaceControl(
-  link: CapabilityLinkTarget | undefined,
-): link is { scope: 'settings'; page: SettingsPlaceId; target?: string } {
-  return link?.scope === 'settings';
 }

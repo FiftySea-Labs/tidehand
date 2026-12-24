@@ -25,6 +25,7 @@ import {
   type SettingsEffectiveTiming,
   type WritableSettingsSection,
 } from './specs';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 const WRITABLE_SETTINGS_SECTIONS: ReadonlySet<string> = new Set<WritableSettingsSection>([
   'appearance',
@@ -255,7 +256,7 @@ export async function executeAppSettingsUpdate(deps: ExecuteSettingsToolDeps): P
     }
 
     const existing = store.get<Item & { version?: number; displayName?: string; text?: string }>(
-      'global_user_profile',
+      STORE_TABLES.global_user_profile,
       'owner',
     );
     const prevVersion = existing?.version ?? 0;
@@ -312,7 +313,7 @@ export async function executeAppSettingsUpdate(deps: ExecuteSettingsToolDeps): P
           const ts = Date.now();
           const put = store.put<
             Item & { id: 'owner'; version: number; displayName: string; text: string; updatedAt: number }
-          >('global_user_profile', {
+          >(STORE_TABLES.global_user_profile, {
             id: 'owner',
             version: prevVersion + 1,
             displayName: nextDisplayName,

@@ -37,6 +37,7 @@ import {
 } from './profiles';
 import { isOAuthNavigationUrl, parseBrowserElementRef, validateBrowserUrl } from './safety';
 import type { BrowserRunContext, BrowserSettingsRecord, BrowserWindowController } from './types';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const SETTINGS_TABLE = 'browser_settings';
 const SETTINGS_ID = 'controlled-browser';
@@ -122,12 +123,15 @@ export function createBuiltInBrowser(
     onActivity: (profileKey) => {
       const rec =
         profileKey === DEFAULT_BROWSER_PROFILE_ID
-          ? store.get<Item & { lastUsedAt?: number }>('browser_profiles', DEFAULT_BROWSER_PROFILE_ID)
+          ? store.get<Item & { lastUsedAt?: number }>(STORE_TABLES.browser_profiles, DEFAULT_BROWSER_PROFILE_ID)
           : profileKey.startsWith('named:')
-            ? store.get<Item & { lastUsedAt?: number }>('browser_profiles', profileKey.slice('named:'.length))
+            ? store.get<Item & { lastUsedAt?: number }>(
+                STORE_TABLES.browser_profiles,
+                profileKey.slice('named:'.length),
+              )
             : undefined;
       if (rec) {
-        store.put('browser_profiles', { ...rec, lastUsedAt: Date.now() });
+        store.put(STORE_TABLES.browser_profiles, { ...rec, lastUsedAt: Date.now() });
       }
     },
   });
@@ -217,7 +221,7 @@ export function createBuiltInBrowser(
   }
 
   function requireDockController(): BrowserWindowController {
-    if (!controller || !controller.attachDock) {
+    if (!controller?.attachDock) {
       throw new HostError('BROWSER_WINDOW_UNAVAILABLE', {
         reason: 'Embedded browser dock requires the TideHand desktop app.',
       });
@@ -437,7 +441,7 @@ export function createBuiltInBrowser(
         nextBinding = { mode: rawBinding.mode };
       } else if (rawBinding.mode === 'named') {
         const profileId = text(rawBinding.profileId, 'binding.profileId', 120);
-        if (profileId !== DEFAULT_BROWSER_PROFILE_ID && !store.get('browser_profiles', profileId)) {
+        if (profileId !== DEFAULT_BROWSER_PROFILE_ID && !store.get(STORE_TABLES.browser_profiles, profileId)) {
           throw new HostError('BROWSER_PROFILE_NOT_FOUND', { profileId });
         }
         nextBinding = profileId === DEFAULT_BROWSER_PROFILE_ID ? { mode: 'default' } : { mode: 'named', profileId };

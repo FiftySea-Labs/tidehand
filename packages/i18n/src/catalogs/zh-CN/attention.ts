@@ -4,7 +4,6 @@
  */
 export const zhCNAttention = {
   // Risk levels
-  'attention.risk.low': '低风险',
   'attention.risk.medium': '需确认',
   'attention.risk.high': '高风险',
 
@@ -185,7 +184,6 @@ export const zhCNAttention = {
     '定时自动执行不会弹审批，本次允许仅对当前手动运行生效；如需后续定时自动通过，请切换到完全访问模式。',
   'attention.ui.delegatedFrom': '来自子流程 · {chain}',
   'attention.ui.secretPrivacyNote': '仅加密写入宿主本机密钥库，绝不进入对话上下文。',
-  'attention.ui.secretMasked': '已掩码',
   'attention.ui.mcpTokenOptional': '可选 Token（公开无需鉴权的服务请留空）',
   'attention.ui.queueSummary': '待处理 {current}/{total}',
   'attention.ui.collapseQueue': '收起查看对话',
@@ -193,7 +191,6 @@ export const zhCNAttention = {
   'attention.ui.expiresInHours': '{hours} 小时内有效',
   'attention.ui.expiresInMinutes': '{minutes} 分钟内有效',
   'attention.ui.expiresSoon': '即将过期',
-  'attention.ui.waitingOwner': '等待宿主本人确认',
   'attention.ui.waitingAdminPrompt': '该操作需要管理员审批，请等待或联系管理员处理',
   'attention.ui.waitingAdminCategory': '受限操作 · {category}',
   'attention.ui.waitingAdminApproved': '管理员已批准，继续执行…',
@@ -221,12 +218,7 @@ export const zhCNAttention = {
   'attention.ui.accessScope': '访问范围',
   'attention.ui.currentBotOnly': '仅当前助手',
   'attention.ui.kvDetails': '详情',
-  'attention.ui.kvContext': '上下文',
   'attention.ui.kvSection': '设置项',
-  'attention.ui.kvChanges': '变更内容',
-  'attention.ui.kvSchedule': '定时规则',
-  'attention.ui.kvPath': '路径',
-  'attention.ui.kvCommand': '命令',
   'attention.ui.otherOption': '其他',
   'attention.ui.otherPlaceholder': '请输入你的回复…',
 

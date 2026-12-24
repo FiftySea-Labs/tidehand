@@ -40,6 +40,7 @@ import { readPricingCatalogMeta } from './catalog-sync';
 import { localDayKey } from './ledger';
 import { CNY_PER_USD, countUserPriceOverrides, loadCachedPricingCatalog, resolveModelTariff } from './pricing';
 import { computeQuotaPaceRemaining, queryUsageQuotas } from './quotas';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 export { computeQuotaPaceRemaining, DEFAULT_USAGE_PREFERENCES, queryUsageQuotas, readUsagePreferences };
 
@@ -140,7 +141,7 @@ export function queryUsageDashboard(
   const earliestDay: string | null = dailyRows.length > 0 ? dailyRows[0]!.local_day : null;
   let todayTokens = 0;
   let todayApiCostUsd = 0;
-  let monthApiCostUsd = 0;
+  let _monthApiCostUsd = 0;
   const monthPrefix = todayKey.slice(0, 7);
 
   for (const row of dailyRows) {
@@ -154,7 +155,7 @@ export function queryUsageDashboard(
       todayApiCostUsd = apiCost;
     }
     if (row.local_day.startsWith(monthPrefix)) {
-      monthApiCostUsd += apiCost;
+      _monthApiCostUsd += apiCost;
     }
   }
 
@@ -1036,7 +1037,7 @@ export function queryUsageDashboard(
     };
   });
 
-  const backfillMeta = store.get<Item & { collectionStartedAt?: string }>('settings', 'usage_backfill_v1');
+  const backfillMeta = store.get<Item & { collectionStartedAt?: string }>(STORE_TABLES.settings, 'usage_backfill_v1');
   const collectionStartedAt =
     typeof backfillMeta?.collectionStartedAt === 'string'
       ? backfillMeta.collectionStartedAt

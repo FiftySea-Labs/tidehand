@@ -1,4 +1,4 @@
-import type { Data, Item, Store } from '../../../shared/host';
+import type { Data, Item } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   canAccessBotMemory,
@@ -375,7 +375,7 @@ export const evalDelegatedGroupManagePolicy: RpcAclEvaluator = (ctx, policy, inp
   return { allowed: true };
 };
 
-export const evalDelegatedProjectManagePolicy: RpcAclEvaluator = (ctx, policy, input, action) => {
+export const evalDelegatedProjectManagePolicy: RpcAclEvaluator = (_ctx, policy, input, action) => {
   if (policy.capabilities.entityManagement?.projects !== true) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'entityManagement.projects' } };
   }
@@ -514,14 +514,6 @@ export const DELEGATED_MANAGEMENT_RPC_RULES: Readonly<Record<string, RpcAclRule>
   'remote.scheduleDelete': { kind: 'custom', evaluate: evalScheduleDeletePolicy },
   'skills.listForExecutor': { kind: 'custom', evaluate: evalSkillListForExecutorPolicy },
 };
-
-export function isScheduleOwnedOrReadableByPolicy(store: Store, policy: PrincipalAclPolicy, rule: Data): boolean {
-  if (isScheduleOwnedByPrincipal(policy, rule)) return true;
-  const ownerId = readScheduleOwner(rule);
-  if (ownerId !== OWNER_PRINCIPAL_ID && ownerId !== policy.id) return false;
-  void store;
-  return true;
-}
 
 /**
  * Automatically grants the creating non-owner principal access to a newly created

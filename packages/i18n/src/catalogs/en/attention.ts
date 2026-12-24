@@ -4,7 +4,6 @@
  */
 export const enAttention = {
   // Risk levels
-  'attention.risk.low': 'Low risk',
   'attention.risk.medium': 'Review needed',
   'attention.risk.high': 'High risk',
 
@@ -194,7 +193,6 @@ export const enAttention = {
     'Scheduled runs do not pause for approval. Allowing once only covers this manual run; switch to Full access for unattended runs.',
   'attention.ui.delegatedFrom': 'From sub-run · {chain}',
   'attention.ui.secretPrivacyNote': 'Encrypted directly in the host vault. Never enters chat context.',
-  'attention.ui.secretMasked': 'Masked',
   'attention.ui.mcpTokenOptional': 'Optional token (leave blank if no auth needed)',
   'attention.ui.queueSummary': 'Pending {current}/{total}',
   'attention.ui.collapseQueue': 'Hide to read chat',
@@ -202,7 +200,6 @@ export const enAttention = {
   'attention.ui.expiresInHours': '{hours}h left',
   'attention.ui.expiresInMinutes': '{minutes}m left',
   'attention.ui.expiresSoon': 'Expiring soon',
-  'attention.ui.waitingOwner': 'Waiting for host owner confirmation',
   'attention.ui.waitingAdminPrompt': 'This action requires host admin approval. Please wait or contact the admin.',
   'attention.ui.waitingAdminCategory': 'Restricted action · {category}',
   'attention.ui.waitingAdminApproved': 'Approved by admin, resuming…',
@@ -230,12 +227,7 @@ export const enAttention = {
   'attention.ui.accessScope': 'Access',
   'attention.ui.currentBotOnly': 'Current BOT only',
   'attention.ui.kvDetails': 'Details',
-  'attention.ui.kvContext': 'Context',
   'attention.ui.kvSection': 'Section',
-  'attention.ui.kvChanges': 'Changes',
-  'attention.ui.kvSchedule': 'Schedule',
-  'attention.ui.kvPath': 'Path',
-  'attention.ui.kvCommand': 'Command',
   'attention.ui.otherOption': 'Other',
   'attention.ui.otherPlaceholder': 'Type your answer…',
 

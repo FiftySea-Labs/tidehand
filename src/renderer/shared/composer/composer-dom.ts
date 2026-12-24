@@ -15,8 +15,6 @@ import {
 } from '@tidehand/composer-kit';
 import { mentionKindSvg } from '../icons/web-brand-icons';
 
-export const COMPOSER_CHIP_SELECTOR = '[data-composer-chip="1"]';
-
 export interface ComposerDomSnapshot {
   text: string;
   tracked: TrackedDraftMention[];

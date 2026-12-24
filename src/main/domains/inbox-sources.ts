@@ -173,7 +173,7 @@ export const attentionSourceProvider: InboxSourceProvider = {
     const items: UnifiedInboxItem[] = [];
     for (const att of rows) {
       if (att.expiresAt !== undefined && ctx.nowMs >= att.expiresAt) continue;
-      const run = ctx.store.get<Run>('runs', att.runId);
+      const run = ctx.store.get<Run>(STORE_TABLES.runs, att.runId);
       const entity = resolveRunEntity(run, att.details, ctx);
       const isBrowserHandoff = att.details?.type === 'browser_handoff';
       if (isBrowserHandoff && typeof att.details.profileKey === 'string' && att.details.profileKey) {
@@ -316,7 +316,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
   kinds: ['switch_offer', 'failed_bot_turn', 'failed_flow_run'],
   collect(ctx) {
     const items: UnifiedInboxItem[] = [];
-    const sessions = ctx.store.list<BotSessionRow>('bot_sessions');
+    const sessions = ctx.store.list<BotSessionRow>(STORE_TABLES.bot_sessions);
     const activeSessionsById = new Map<string, BotSessionRow>();
     for (const sess of sessions) {
       if (sess.archived || sess.purpose !== 'chat' || !ctx.activeBotIds.has(sess.botId)) continue;
@@ -532,7 +532,7 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
     const items: UnifiedInboxItem[] = [];
 
     // Model connections with persistent auth/config errors
-    const connections = ctx.store.list<ModelConnectionRow>('model_connections');
+    const connections = ctx.store.list<ModelConnectionRow>(STORE_TABLES.model_connections);
     for (const conn of connections) {
       if (conn.removed || conn.enabled === false) continue;
       const authStatusStr = typeof conn.authStatus === 'string' ? conn.authStatus : conn.authStatus?.status;
@@ -587,7 +587,7 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
     }
 
     // Enabled IM channels with sustained error / conflict / offline (> 30s hysteresis)
-    const channels = ctx.store.list<ChannelRow>('channels');
+    const channels = ctx.store.list<ChannelRow>(STORE_TABLES.channels);
     for (const ch of channels) {
       if (!ch.enabled) continue;
       if (!ch.status || !['error', 'conflict', 'offline'].includes(ch.status)) continue;
@@ -622,7 +622,7 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
     }
 
     // Auto-paused folder watchers
-    for (const watcher of ctx.store.list<WatcherRow>('workspace_watchers')) {
+    for (const watcher of ctx.store.list<WatcherRow>(STORE_TABLES.workspace_watchers)) {
       if (!watcher.pausedReason || !ctx.activeBotIds.has(watcher.botId)) continue;
       const botName = ctx.botNames.get(watcher.botId) ?? watcher.botId;
       const at = watcher.updatedAt ?? ctx.nowMs;
@@ -651,7 +651,7 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
 
     // Proactive budget-paused BOTs (today only)
     const todayIso = new Date(ctx.nowMs).toISOString().slice(0, 10);
-    for (const cfg of ctx.store.list<ProactiveConfigRow>('proactive_configs')) {
+    for (const cfg of ctx.store.list<ProactiveConfigRow>(STORE_TABLES.proactive_configs)) {
       if (!cfg.enabled || cfg.budgetPausedDate !== todayIso || !ctx.activeBotIds.has(cfg.botId)) continue;
       const botName = ctx.botNames.get(cfg.botId) ?? cfg.botId;
       const at = cfg.updatedAt ?? ctx.nowMs;
@@ -674,7 +674,7 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
     }
 
     // Auto-paused schedules (paused after consecutive unattended blocks) and recent missed/blocked occurrences
-    const scheduleMap = new Map(ctx.store.list<ScheduleRow>('schedules').map((s) => [s.id, s]));
+    const scheduleMap = new Map(ctx.store.list<ScheduleRow>(STORE_TABLES.schedules).map((s) => [s.id, s]));
     items.push(...collectAutoPausedScheduleItems(ctx, scheduleMap.values()));
 
     const cutoff = ctx.nowMs - 24 * 60 * 60_000;
@@ -727,7 +727,7 @@ export const memoryCandidatesSourceProvider: InboxSourceProvider = {
       if (!ctx.activeBotIds.has(cand.botId) || isCandidateExpired(cand, ctx.nowMs)) continue;
       const botName = ctx.botNames.get(cand.botId) ?? cand.botId;
       const targetMemory = cand.targetMemoryId
-        ? ctx.store.get<Item & { text?: string; tier?: string }>('memories', cand.targetMemoryId)
+        ? ctx.store.get<Item & { text?: string; tier?: string }>(STORE_TABLES.memories, cand.targetMemoryId)
         : undefined;
       const summary = clip(cand.text, 280);
       items.push({
@@ -793,7 +793,7 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
     }
 
     // Undelivered quiet-hours deferred briefings
-    for (const briefing of ctx.store.list<Item & PendingBriefingPublic>('pending_briefings')) {
+    for (const briefing of ctx.store.list<Item & PendingBriefingPublic>(STORE_TABLES.pending_briefings)) {
       if (briefing.deliveredAt || !ctx.activeBotIds.has(briefing.botId)) continue;
       const botName = ctx.botNames.get(briefing.botId) ?? briefing.botId;
       items.push({
@@ -853,7 +853,7 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
         const normReason = typeof block.reason === 'string' ? block.reason.replace(/\s+/g, ' ').trim() : '';
         const normMsg = rawFullMessageText.replace(/\s+/g, ' ').trim();
         let attachedMessageText: string | undefined;
-        if (rawFullMessageText && !(normReason && normReason.includes(normMsg))) {
+        if (rawFullMessageText && !normReason?.includes(normMsg)) {
           const msgBytes = Buffer.byteLength(rawFullMessageText, 'utf8');
           if (feedbackDetailBytesUsed + msgBytes <= MAX_INBOX_FEEDBACK_DETAIL_TOTAL_BYTES) {
             attachedMessageText = rawFullMessageText;
@@ -1103,7 +1103,7 @@ export function collectResolvedHistory(
 
   for (const att of queryAttentionRecords<AttentionRow>(ctx.store, 120)) {
     if (att.status === 'pending' || att.status === 'waiting') continue;
-    const run = ctx.store.get<Run>('runs', att.runId);
+    const run = ctx.store.get<Run>(STORE_TABLES.runs, att.runId);
     const entity = resolveRunEntity(run, att.details, ctx);
     const kind: UnifiedInboxItemKind =
       att.details?.type === 'browser_handoff'
@@ -1127,7 +1127,7 @@ export function collectResolvedHistory(
     });
   }
 
-  for (const cand of ctx.store.list<MemoryCandidateRow>('memory_candidates')) {
+  for (const cand of ctx.store.list<MemoryCandidateRow>(STORE_TABLES.memory_candidates)) {
     if ((cand.status !== 'accepted' && cand.status !== 'rejected') || cand.createdAt < cutoff) continue;
     if (!ctx.activeBotIds.has(cand.botId)) continue;
     const botName = ctx.botNames.get(cand.botId) ?? cand.botId;

@@ -1,9 +1,7 @@
 import { translateForMain } from '@tidehand/i18n/main';
 import { Notification, shell } from 'electron';
-import type { Store } from '../../shared/host';
 import {
   ALLOWED_SHORTCUT_IDS,
-  createCoreSettings,
   DEFAULT_DESKTOP_BEHAVIOR,
   DEFAULT_DESKTOP_NOTIFICATIONS,
   type CoreSettingsHooks,
@@ -82,17 +80,4 @@ export function createElectronSettingsPlatformHooks(
     },
     notify,
   };
-}
-
-export function createSettings(
-  root: string,
-  store: Store,
-  isRunning: () => boolean,
-  navigate: (path: string) => void,
-  hooks: DesktopSettingsHooks = {},
-) {
-  return createCoreSettings(root, store, isRunning, navigate, {
-    ...hooks,
-    ...createElectronSettingsPlatformHooks(),
-  });
 }

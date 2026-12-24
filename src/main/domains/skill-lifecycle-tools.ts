@@ -441,7 +441,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       };
     }
 
-    const skill = store.get<StoredSkill>('skills', parsed.skillId);
+    const skill = store.get<StoredSkill>(STORE_TABLES.skills, parsed.skillId);
     if (!skill || skill.status === 'removed') {
       throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
     }
@@ -457,11 +457,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     const topologyMeta = isInteractiveOwnerBot
       ? {
           bindings: store
-            .list<StoredBinding>('capability_refs')
+            .list<StoredBinding>(STORE_TABLES.capability_refs)
             .filter((row) => row.skillId === skill.id)
             .map((row) => ({ kind: row.executor.kind, id: row.executor.id, required: row.required === true })),
           optOuts: store
-            .list<Item & { skillId: string; executor: ObjectRef }>('skill_optouts')
+            .list<Item & { skillId: string; executor: ObjectRef }>(STORE_TABLES.skill_optouts)
             .filter((row) => row.skillId === skill.id)
             .map((row) => row.executor),
         }
@@ -822,7 +822,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       if (hasExistingManifest) {
         const realManifest = await realpath(manifestPath);
         const existingSkill = store
-          .list<StoredSkill>('skills')
+          .list<StoredSkill>(STORE_TABLES.skills)
           .find((row) => row.path === realManifest && row.status !== 'removed');
         if (existingSkill) {
           throw new HostError('SKILL_ALREADY_EXISTS', {
@@ -960,7 +960,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     if (existsSync(manifestPath)) {
       const realManifest = realpathSync(manifestPath);
       const existingSkill = store
-        .list<StoredSkill>('skills')
+        .list<StoredSkill>(STORE_TABLES.skills)
         .find((row) => row.path === realManifest && row.status !== 'removed');
       if (existingSkill) {
         throw new HostError('SKILL_ALREADY_EXISTS', {
@@ -1060,7 +1060,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   const isVirtualSkill = skill.origin === 'system' || skill.origin === 'workspace';
 
   const bindingKey = `${skill.id}:${targetRef.kind}:${targetRef.id}`;
-  const existingBinding = store.get<StoredBinding>('capability_refs', bindingKey);
+  const existingBinding = store.get<StoredBinding>(STORE_TABLES.capability_refs, bindingKey);
 
   if (parsed.bound) {
     if (!skill.enabled) {

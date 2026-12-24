@@ -186,7 +186,7 @@ export function createAttention(
       if (typeof input.attentionId !== 'string' || !input.attentionId.trim()) {
         throw new HostError('INVALID_INPUT');
       }
-      const record = store.get<AttentionRecord>('attention_requests', input.attentionId);
+      const record = store.get<AttentionRecord>(STORE_TABLES.attention_requests, input.attentionId);
       if (!record) throw new HostError('NOT_FOUND');
       const cached = fullPayloads.get(record.id);
       if (cached !== undefined) {
@@ -224,7 +224,7 @@ export function createAttention(
       if (typeof input.attentionId !== 'string' || typeof input.requestId !== 'string')
         throw new HostError('INVALID_INPUT');
       const requestId = input.requestId;
-      const previous = store.get('attention_responses', requestId);
+      const previous = store.get(STORE_TABLES.attention_responses, requestId);
       if (previous) {
         const answerMismatch = previous.redacted === true ? false : previous.answer !== input.answer;
         if (previous.attentionId !== input.attentionId || previous.intent !== input.decision || answerMismatch) {
@@ -232,7 +232,7 @@ export function createAttention(
         }
         return { id: previous.attentionId, version: previous.responseVersion };
       }
-      const record = store.get<AttentionRecord>('attention_requests', input.attentionId);
+      const record = store.get<AttentionRecord>(STORE_TABLES.attention_requests, input.attentionId);
       if (!record) throw new HostError('NOT_FOUND');
       const run = getRun(record.runId);
       const isNonBlockingInput = record.kind === 'input' && record.details?.nonBlocking === true;
@@ -245,7 +245,7 @@ export function createAttention(
       }
       if (record.version !== input.expectedVersion) throw new HostError('VERSION_CONFLICT');
       const ruleId = run.request.origin?.scheduleId;
-      const rule = typeof ruleId === 'string' ? store.get('schedules', ruleId) : undefined;
+      const rule = typeof ruleId === 'string' ? store.get(STORE_TABLES.schedules, ruleId) : undefined;
       if (
         typeof ruleId === 'string' &&
         (!rule ||
@@ -333,7 +333,7 @@ export function createAttention(
         settledRecord = updated;
         const result = { id: record.id, version: updated.version };
         // Zero-touch secret handoff & ephemeral privacy invariant: NEVER persist plaintext credentials or location payloads to attention_responses.
-        store.put('attention_responses', {
+        store.put(STORE_TABLES.attention_responses, {
           id: requestId,
           attentionId: record.id,
           intent: input.decision,
@@ -418,7 +418,7 @@ export function createAttention(
       if (record.status !== 'pending' || record.kind !== 'approval') continue;
       if (!answers.has(record.id)) continue;
       const run = getRun(record.runId);
-      if (!run || run.status !== 'waiting_approval') continue;
+      if (run?.status !== 'waiting_approval') continue;
       if (run.request.executor.kind !== kind || run.request.executor.id !== executorId) continue;
       if (kind === 'bot') {
         if (run.request.trigger !== 'bot_message' && run.request.trigger !== 'object_call') continue;

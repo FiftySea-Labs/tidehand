@@ -161,6 +161,7 @@ import {
   type PreparedToolIndex,
   type ToolsExtras,
 } from './types';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 export interface AssembleRunToolsDeps {
   store: Store;
@@ -393,7 +394,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           registerSpec(WITHDRAW_ASK_USER_SPEC);
           const targetSessionId = typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : '';
           const targetSession = targetSessionId
-            ? store.get<Item & { visibility?: 'private' | 'shared' }>('bot_sessions', targetSessionId)
+            ? store.get<Item & { visibility?: 'private' | 'shared' }>(STORE_TABLES.bot_sessions, targetSessionId)
             : undefined;
           if (!isExternalChannel && targetSession?.visibility !== 'shared') {
             registerSpec(REQUEST_USER_LOCATION_SPEC);
@@ -752,7 +753,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         details.toolName = missing.toolName;
         if (missing.toolName.startsWith('mcp_')) {
           const ownerServer = store
-            .list<McpServerRecord>('mcp_servers')
+            .list<McpServerRecord>(STORE_TABLES.mcp_servers)
             .find(
               (srv) => srv.status !== 'removed' && srv.tools.some((tool) => tool.qualifiedName === missing.toolName),
             );
@@ -797,7 +798,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
             };
           } else {
             const unreadyServers = store
-              .list<McpServerRecord>('mcp_servers')
+              .list<McpServerRecord>(STORE_TABLES.mcp_servers)
               .filter(
                 (srv) =>
                   srv.status !== 'removed' &&

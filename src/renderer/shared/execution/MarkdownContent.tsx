@@ -44,7 +44,6 @@ import {
   reconcileSegments,
   renderInlineCellHtml,
   renderProseHtml,
-  resetMarkdownParserCacheStats,
   safeHref,
   splitMarkdownSegments,
 } from './markdown-parser';
@@ -147,11 +146,6 @@ const LANG_ALIASES: Record<string, string> = {
 
 const HIGHLIGHT_CACHE_LIMIT = 512;
 const codeHighlightCache = new Map<string, string>();
-
-export function resetMarkdownCacheStats(): void {
-  resetMarkdownParserCacheStats();
-  codeHighlightCache.clear();
-}
 
 function lookupCachedHighlight(lang: string, code: string): string | undefined {
   const mapped = LANG_ALIASES[lang] ?? lang;
@@ -860,7 +854,7 @@ export function MarkdownContent(props: {
     }),
     ({ owner, customResolver, streaming, isRemote }) => {
       if (streaming || !rootRef) return;
-      if (!customResolver && (!owner || owner.kind !== 'bot')) return;
+      if (!customResolver && owner?.kind !== 'bot') return;
       const slots = Array.from(rootRef.querySelectorAll<HTMLElement>('.local-img-slot[data-local-img-path]'));
       if (slots.length === 0) return;
       let cancelled = false;

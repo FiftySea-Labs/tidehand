@@ -1,4 +1,3 @@
-import { createTwoFilesPatch } from 'diff';
 import type { ProjectFsDeltaEvent, ProjectManifestV1 } from '../../../../shared/projects';
 import type { ProjectActiveSelection, ProjectConversationSummary, ProjectRecord } from '../live-types';
 import { isSpeechTtsSupported, isSpeakingProjectFile, speakProjectFile } from '../../bots/useSpeechTts';
@@ -27,12 +26,6 @@ export interface ProjectFileStageProps {
   onFileMutated: () => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onAskPdfPrompt?: (params: { prompt: string; sendImmediately?: boolean }) => void;
-}
-
-export function buildExternalConflictUnifiedDiff(relPath: string, diskContent: string, myDraft: string): string {
-  return createTwoFilesPatch(`${relPath} (disk)`, `${relPath} (my draft)`, diskContent, myDraft, '', '', {
-    context: 3,
-  });
 }
 
 const SPEECH_READABLE_EXTS = new Set(['.md', '.markdown', '.txt', '.rst', '.org', '.adoc']);

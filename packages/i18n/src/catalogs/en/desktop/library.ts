@@ -21,7 +21,6 @@ export const enDesktopLibrary = defineMessages('desktop.library', {
   'desktop.library.allOrigins': 'All origins',
   'desktop.library.origin.deliverable': 'Deliverables',
   'desktop.library.origin.upload': 'Uploads',
-  'desktop.library.origin.generated': 'Generated',
   'desktop.library.origin.annotation': 'Annotated',
   'desktop.library.origin.artifact': 'Run artifacts',
   'desktop.library.origin.workspace_doc': 'BOT workspace',

@@ -1296,7 +1296,7 @@ export function createLibrary(options: LibraryDomainOptions) {
         }
       }
 
-      const targetBot = store.get<BotRecord>('bots', targetId);
+      const targetBot = store.get<BotRecord>(STORE_TABLES.bots, targetId);
       if (!targetBot || targetBot.archived === true) {
         throw new HostError('BOT_NOT_FOUND');
       }

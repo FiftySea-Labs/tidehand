@@ -42,14 +42,6 @@ export const MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES = 450 * 1024;
 export const MAX_OFFICE_PREVIEW_BYTES = 16 * 1024 * 1024;
 export const MAX_EPUB_PREVIEW_BYTES = MAX_EPUB_READ_BYTES;
 
-export const CODE_LANG_BY_EXT: Readonly<Record<string, string>> = Object.freeze(
-  Object.fromEntries(
-    DEFAULT_FILE_FORMAT_REGISTRY.list()
-      .filter((desc): desc is typeof desc & { highlightLang: string } => Boolean(desc.highlightLang))
-      .map((desc) => [desc.ext, desc.highlightLang]),
-  ),
-);
-
 export type UnifiedFilePreviewKind =
   | 'image'
   | 'video'

@@ -12,6 +12,7 @@ import { restoreSessionControlAction } from '../session-tools';
 import type { SettingsBridge } from '../settings-tools';
 import { restoreSkillLifecycleControlAction } from '../skill-lifecycle-tools';
 import type { createSkills } from '../skills';
+import { STORE_TABLES } from '../../../shared/store-tables';
 
 export interface ControlRestorerDeps {
   store: Store;
@@ -141,11 +142,11 @@ export function createControlActionRestorerHooks(deps: ControlRestorerDeps): Con
         Object.hasOwn(beforeSnapshot, 'memoryReviewCadence')
       ) {
         const currentReview = store.get<Item & { version?: number; enabled?: boolean; cadence?: string }>(
-          'memory_review_settings',
+          STORE_TABLES.memory_review_settings,
           botId,
         );
         if (currentReview) {
-          store.put('memory_review_settings', {
+          store.put(STORE_TABLES.memory_review_settings, {
             ...currentReview,
             version: (currentReview.version ?? 0) + 1,
             ...(typeof beforeSnapshot.memoryReviewEnabled === 'boolean'

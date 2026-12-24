@@ -30,8 +30,6 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.autoAllowReadOnlyTools': 'Auto-allow read-only tools',
   'desktop.settingsCapabilities.availableTools': 'Available tools ({p0}/{count})',
   'desktop.settingsCapabilities.bearer': 'Bearer ...',
-  'desktop.settingsCapabilities.bindSkill': 'Bind skill',
-  'desktop.settingsCapabilities.bindToAnObject': 'Bind to an object',
   'desktop.settingsCapabilities.bound': '{boundExecutorCount} bound',
   'desktop.settingsCapabilities.browserOauth': 'Browser OAuth',
   'desktop.settingsCapabilities.browserProfile': 'Browser profile',
@@ -152,7 +150,6 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
     'Powered by open-source trycua/cua (MIT): Accessibility tree & background GUI tools, gated by F10 approval.',
   'desktop.settingsCapabilities.productivity': 'Productivity',
   'desktop.settingsCapabilities.profileName': 'Profile name',
-  'desktop.settingsCapabilities.progressive': 'Progressive',
   'desktop.settingsCapabilities.proxyUrlOptional': 'Proxy URL (optional)',
   'desktop.settingsCapabilities.readOnlyScanOfAgents':
     'Read-only scan of ~/.agents/skills, ~/.claude/skills, ~/.codex/skills, ~/.cursor/skills, ~/.config/opencode/skills, ~/.gemini/skills, and ~/.dsh/skills.',
@@ -163,7 +160,6 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.remoteHttp': 'Remote HTTP',
   'desktop.settingsCapabilities.removeThisAppConnection': 'Remove this app connection?',
   'desktop.settingsCapabilities.removeThisSkillFromThe': 'Remove this skill from the workspace?',
-  'desktop.settingsCapabilities.requireSkillForThisObject': 'Require skill for this object',
   'desktop.settingsCapabilities.requiredForAccessibilityTreeReads':
     'Required for Accessibility tree reads and approved GUI actions.',
   'desktop.settingsCapabilities.requiredForDesktopCaptureTools': 'Required for desktop capture tools.',
@@ -183,7 +179,6 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.signInNeeded': 'Sign-in needed',
   'desktop.settingsCapabilities.signOut': 'Sign out',
   'desktop.settingsCapabilities.signedIn': 'Signed in',
-  'desktop.settingsCapabilities.signingIn': 'Signing in…',
   'desktop.settingsCapabilities.siteDomain': 'Site domain',
   'desktop.settingsCapabilities.skillMdPreview': 'SKILL.md Preview',
   'desktop.settingsCapabilities.skillOnlineRegistry': 'Skill Online Registry',
@@ -195,7 +190,6 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.toolDiscoveryMode': 'Tool discovery mode',
   'desktop.settingsCapabilities.tools': '{p0}/{count} tools',
   'desktop.settingsCapabilities.tools2': '{count} tools',
-  'desktop.settingsCapabilities.unbind': 'Unbind',
   'desktop.settingsCapabilities.value': 'Value',
   'desktop.settingsCapabilities.verified': 'Verified',
   'desktop.settingsCapabilities.waitingSignIn': 'Waiting sign-in…',
@@ -203,7 +197,6 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.whenOffLocalDevelopmentUrls':
     'When off, local development URLs require single-call approval.',
   'desktop.settingsCapabilities.workXResearchPersonal': 'Work / X Research / Personal',
-  'desktop.settingsCapabilities.activeByDefaultForAll': 'Active by default for all BOTs',
   'desktop.settingsCapabilities.optedOutCount': 'Turned off on {count} objects',
   'desktop.settingsCapabilities.reEnableForObject': 'Re-enable',
   'desktop.settingsCapabilities.working': 'Working…',

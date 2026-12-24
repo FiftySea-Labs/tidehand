@@ -15,7 +15,6 @@ import { clipInboxText, type InboxSourceContext, type InboxSourceProvider } from
 import { normalizeMemoryFileName, readProjectMemoryFile, writeProjectMemoryFile } from './memory';
 
 export const MAX_PENDING_PROPOSALS_PER_PROJECT = 30;
-export const MAX_PROPOSAL_CONTENT_BYTES = 64 * 1024;
 export const MAX_PROPOSAL_RATIONALE_CHARS = 600;
 const MAX_TOPIC_MEMORY_BYTES = 64 * 1024;
 const PROPOSAL_UNDO_TTL_MS = 5 * 60_000;
@@ -274,7 +273,7 @@ export function rejectProjectMemoryProposal(
 
 export function restoreRejectedProjectMemoryProposal(store: Store, proposalId: string): boolean {
   const proposal = store.get<ProjectMemoryProposalRecord>(STORE_TABLES.project_memory_proposals, proposalId);
-  if (!proposal || proposal.status !== 'rejected') return false;
+  if (proposal?.status !== 'rejected') return false;
   store.put<ProjectMemoryProposalRecord>(STORE_TABLES.project_memory_proposals, {
     ...proposal,
     version: proposal.version + 1,

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Store } from '../../shared/host';
 import { isSubscriptionConnection as isSharedSubscriptionConnection } from '../../shared/runtime-descriptors';
 import type { Connection, Model, Route } from './types';
+import { STORE_TABLES } from '../../shared/store-tables';
 
 const officialEndpoints: Record<string, { key: string; name: string }> = {
   'https://api.openai.com/v1': { key: 'openai', name: 'OpenAI' },
@@ -120,8 +121,8 @@ function automaticRoute(
 }
 
 export function modelRoutes(store: Store): Route[] {
-  const saved = store.list<Route>('model_routes');
-  const generated = automaticPools(store.list<Connection>('model_connections'), saved);
+  const saved = store.list<Route>(STORE_TABLES.model_routes);
+  const generated = automaticPools(store.list<Connection>(STORE_TABLES.model_connections), saved);
   return [
     ...saved.filter((route) => !route.automatic),
     ...generated,
