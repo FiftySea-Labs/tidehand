@@ -84,6 +84,8 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   showTailDot?: boolean;
   /** Defers remote favicon fetches while a streaming tail block is still actively mutating. */
   deferFavicons?: boolean;
+  /** Disables global LRU writes for actively mutating streaming tail text so settled spans stay cached. */
+  cacheInlineSpans?: boolean;
   blockKey?: string;
   copiedKey?: string | null;
   onCopyPath?: (key: string, path: string) => void;
@@ -93,7 +95,11 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   onToggleTaskCheckbox?: (taskIndex: number) => void;
 }) {
   const { theme } = useMobileTheme();
-  const spans = useMemo(() => props.spans ?? parseInlineSpansCached(props.text), [props.spans, props.text]);
+  const cacheInlineSpans = props.cacheInlineSpans !== false;
+  const spans = useMemo(
+    () => props.spans ?? parseInlineSpansCached(props.text, { cache: cacheInlineSpans }),
+    [cacheInlineSpans, props.spans, props.text],
+  );
   const textLayout = resolveInlineMarkdownTextLayout({
     platform: Platform.OS,
     fontSize: props.fontSize,
@@ -510,7 +516,8 @@ interface RichBlockItemProps {
   bIdx: number;
   language: MobileLanguage;
   selectable: boolean;
-  copiedKey: string | null;
+  isCopied: boolean;
+  copiedLinkKey: string | null;
   remoteImagesEnabled?: boolean;
   streaming: boolean;
   isTailBlock: boolean;
@@ -534,7 +541,8 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
     block,
     bIdx,
     selectable,
-    copiedKey,
+    isCopied,
+    copiedLinkKey,
     onCopyText,
     onHeadingLayout,
     streaming,
@@ -544,6 +552,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
     animateEnter,
   } = props;
   const showDot = isTailBlock ? streaming : undefined;
+  const cacheInlineSpans = !(streaming && isTailBlock);
 
   const renderInner = (): React.ReactNode => {
     if (block.kind === 'hr') {
@@ -574,7 +583,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           blockKey={key}
           code={block.code}
           language={props.language}
-          isCopied={copiedKey === key}
+          isCopied={isCopied}
           onCopy={onCopyText}
           renderCodeFallback={(code) => (
             <CollapsibleCodeBlock
@@ -583,7 +592,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
               language="mermaid"
               uiLanguage={props.language}
               selectable={selectable}
-              isCopied={copiedKey === key}
+              isCopied={isCopied}
               isStreamingTail={showDot}
               onCopy={onCopyText}
             />
@@ -599,7 +608,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           blockKey={key}
           raw={block.code}
           language={props.language}
-          isCopied={copiedKey === key}
+          isCopied={isCopied}
           onCopy={onCopyText}
           renderCodeFallback={(code) => (
             <CollapsibleCodeBlock
@@ -608,7 +617,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
               language="json"
               uiLanguage={props.language}
               selectable={selectable}
-              isCopied={copiedKey === key}
+              isCopied={isCopied}
               isStreamingTail={showDot}
               onCopy={onCopyText}
             />
@@ -625,7 +634,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           code={block.code}
           defaultView={block.defaultView}
           language={props.language}
-          isCopied={copiedKey === key}
+          isCopied={isCopied}
           onCopy={onCopyText}
           renderCodeFallback={(code) => (
             <CollapsibleCodeBlock
@@ -634,7 +643,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
               language="xml"
               uiLanguage={props.language}
               selectable={selectable}
-              isCopied={copiedKey === key}
+              isCopied={isCopied}
               isStreamingTail={showDot}
               onCopy={onCopyText}
             />
@@ -651,7 +660,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           code={block.code}
           defaultView={block.defaultView}
           language={props.language}
-          isCopied={copiedKey === key}
+          isCopied={isCopied}
           onCopy={onCopyText}
           renderCodeFallback={(code) => (
             <CollapsibleCodeBlock
@@ -660,7 +669,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
               language="html"
               uiLanguage={props.language}
               selectable={selectable}
-              isCopied={copiedKey === key}
+              isCopied={isCopied}
               isStreamingTail={showDot}
               onCopy={onCopyText}
             />
@@ -693,7 +702,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           language="json"
           uiLanguage={props.language}
           selectable={selectable}
-          isCopied={copiedKey === key}
+          isCopied={isCopied}
           isStreamingTail={showDot}
           onCopy={onCopyText}
         />
@@ -732,8 +741,9 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             initialTailSettled={initialTailSettled}
             showTailDot={showDot}
             deferFavicons={showDot}
+            cacheInlineSpans={cacheInlineSpans}
             blockKey={`heading-${bIdx}`}
-            copiedKey={copiedKey}
+            copiedKey={copiedLinkKey}
             onCopyPath={onCopyText}
             onOpenInternalRoute={props.onOpenInternalRoute}
             onOpenPdfCitation={props.onOpenPdfCitation}
@@ -752,7 +762,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           language={block.language}
           uiLanguage={props.language}
           selectable={selectable}
-          isCopied={copiedKey === key}
+          isCopied={isCopied}
           isStreamingTail={showDot}
           onCopy={onCopyText}
         />
@@ -768,7 +778,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           rows={block.rows}
           language={props.language}
           selectable={selectable}
-          isCopied={copiedKey === key}
+          isCopied={isCopied}
           isStreamingTail={showDot}
           onCopy={onCopyText}
         />
@@ -798,8 +808,9 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             initialTailSettled={initialTailSettled}
             showTailDot={showDot}
             deferFavicons={showDot}
+            cacheInlineSpans={cacheInlineSpans}
             blockKey={`quote-${bIdx}`}
-            copiedKey={copiedKey}
+            copiedKey={copiedLinkKey}
             onCopyPath={onCopyText}
             onOpenInternalRoute={props.onOpenInternalRoute}
             onOpenPdfCitation={props.onOpenPdfCitation}
@@ -877,8 +888,9 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                     initialTailSettled={initialTailSettled}
                     showTailDot={isLastItem ? showDot : undefined}
                     deferFavicons={isLastItem ? showDot : undefined}
+                    cacheInlineSpans={cacheInlineSpans || !isLastItem}
                     blockKey={`list-${bIdx}-${idx}`}
-                    copiedKey={copiedKey}
+                    copiedKey={copiedLinkKey}
                     onCopyPath={onCopyText}
                     onOpenInternalRoute={props.onOpenInternalRoute}
                     onOpenPdfCitation={props.onOpenPdfCitation}
@@ -893,7 +905,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
     }
 
     const bodyTypography = resolveBodyTextTypography(theme.typography.base);
-    const paraSpans = parseInlineSpansCached(block.text);
+    const paraSpans = parseInlineSpansCached(block.text, { cache: cacheInlineSpans });
     const hasInlineImage = paraSpans.some((s) => s.kind === 'image');
     if (hasInlineImage) {
       const chunks: Array<
@@ -942,8 +954,9 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                 initialTailSettled={initialTailSettled}
                 showTailDot={isLastChunk ? showDot : undefined}
                 deferFavicons={isLastChunk ? showDot : undefined}
+                cacheInlineSpans={cacheInlineSpans}
                 blockKey={`para-${bIdx}-${cIdx}`}
-                copiedKey={copiedKey}
+                copiedKey={copiedLinkKey}
                 onCopyPath={onCopyText}
                 onOpenInternalRoute={props.onOpenInternalRoute}
                 onOpenPdfCitation={props.onOpenPdfCitation}
@@ -967,8 +980,9 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
         initialTailSettled={initialTailSettled}
         showTailDot={showDot}
         deferFavicons={showDot}
+        cacheInlineSpans={cacheInlineSpans}
         blockKey={`para-${bIdx}`}
-        copiedKey={copiedKey}
+        copiedKey={copiedLinkKey}
         onCopyPath={onCopyText}
         onOpenInternalRoute={props.onOpenInternalRoute}
         onOpenPdfCitation={props.onOpenPdfCitation}
@@ -1025,11 +1039,11 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
     [isStreaming, props.text],
   );
   const blocks = useMemo(() => {
-    const parsed = parseRichBlocksCached(effectiveMarkdown);
+    const parsed = parseRichBlocksCached(effectiveMarkdown, { cache: !isStreaming });
     const reconciled = reconcileRichBlocks(prevBlocksRef.current, parsed);
     prevBlocksRef.current = reconciled;
     return reconciled;
-  }, [effectiveMarkdown]);
+  }, [effectiveMarkdown, isStreaming]);
 
   // Historical messages mount with all initial blocks already settled (zero enter animation).
   const initialBlockCountRef = useRef<number | null>(null);
@@ -1130,6 +1144,18 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
           const isTailBlock = bIdx === blocks.length - 1;
           const initialCount = initialBlockCountRef.current ?? 0;
           const animateEnter = isStreaming && bIdx >= initialCount;
+          const blockKey = `${block.kind}-${bIdx}`;
+          const linkPrefix =
+            block.kind === 'heading'
+              ? `heading-${bIdx}-`
+              : block.kind === 'blockquote'
+                ? `quote-${bIdx}-`
+                : block.kind === 'list'
+                  ? `list-${bIdx}-`
+                  : block.kind === 'paragraph'
+                    ? `para-${bIdx}-`
+                    : '';
+          const blockCopiedLinkKey = copiedKey && linkPrefix && copiedKey.startsWith(linkPrefix) ? copiedKey : null;
           return (
             <RichBlockItem
               key={bIdx}
@@ -1137,7 +1163,8 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               bIdx={bIdx}
               language={props.language}
               selectable={selectable}
-              copiedKey={copiedKey}
+              isCopied={copiedKey === blockKey}
+              copiedLinkKey={blockCopiedLinkKey}
               remoteImagesEnabled={props.remoteImagesEnabled}
               streaming={isStreaming}
               isTailBlock={isTailBlock}

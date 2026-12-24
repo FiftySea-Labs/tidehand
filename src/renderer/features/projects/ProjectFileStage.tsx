@@ -49,9 +49,10 @@ import {
   extractOutlineHeadings,
   IMAGE_EXTS,
   isAudioFile,
+  isRichPreviewSelection,
   preprocessProjectReadingMarkdown,
+  resolveProjectSelectionExt,
   resolveSchemaForRelPath,
-  RICH_PREVIEW_EXTS,
   serializeCsv,
   VIDEO_EXTS,
   type DocStageMode,
@@ -146,19 +147,25 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     );
   });
 
+  const selectionExt = createMemo(() => resolveProjectSelectionExt(props.selection, fileQuery.data()));
+
   const spreadsheet = useProjectSpreadsheetStage({
     file: () => fileQuery.data(),
+    selectionExt,
     isRemote: () => remote.isRemote(),
     activeHostCapabilities: () => remote.activeHost()?.capabilities,
     canWrite: () => props.canWrite,
     canEditCurrentFile,
   });
 
-  const isRichPreviewExt = createMemo(() => {
-    const f = fileQuery.data();
-    if (!f || isAudioFile(f) || spreadsheet.isSpreadsheetFile()) return false;
-    return RICH_PREVIEW_EXTS.has(f.ext.toLowerCase());
-  });
+  const isRichPreviewExt = createMemo(() =>
+    isRichPreviewSelection({
+      ext: selectionExt(),
+      isSpreadsheet: spreadsheet.isSpreadsheetFile(),
+      relPath: props.selection.relPath,
+      file: fileQuery.data(),
+    }),
+  );
 
   const htmlPreview = useProjectHtmlPreview({
     projectId: () => props.project.id,
@@ -177,7 +184,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
             projectId: props.project.id,
             relPath: props.selection.relPath,
             ...(selectedSheet() ? { sheet: selectedSheet() } : {}),
-            ...(fileQuery.data()?.ext.toLowerCase() === '.epub' ? { chapter: selectedChapter() } : {}),
+            ...(selectionExt() === '.epub' ? { chapter: selectedChapter() } : {}),
           }
         : undefined,
     false,
@@ -192,7 +199,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   const backlinksQuery = createHostQuery<{ backlinks: ProjectBacklinkEntry[] }>(
     'projects.files.backlinks',
     () =>
-      props.selection.kind === 'file' && (fileQuery.data()?.ext === '.md' || fileQuery.data()?.ext === '.markdown')
+      props.selection.kind === 'file' && (selectionExt() === '.md' || selectionExt() === '.markdown')
         ? { projectId: props.project.id, relPath: props.selection.relPath }
         : undefined,
     false,

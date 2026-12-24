@@ -11,6 +11,7 @@ export type ComposerSubmitResult = void | boolean | Promise<boolean | void>;
 
 export interface BotComposerProps {
   bot: Bot;
+  botsById?: ReadonlyMap<string, Bot>;
   session?: Conversation;
   projectId?: string;
   models?: ModelDirectory;

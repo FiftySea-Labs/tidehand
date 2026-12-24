@@ -20,6 +20,47 @@ const MAX_PUBLISH_MS = 120;
 const COST_SMOOTHING = 0.3;
 const FRAME_BUDGET_MS = 20;
 const FIRST_TOKEN_PACE_MAX_CHARS = 240;
+const EMPTY_TRAIL: StreamingRevealChunk[] = [];
+
+type HiddenListener = () => void;
+const hiddenListeners = new Set<HiddenListener>();
+let sharedHiddenObserver: MutationObserver | undefined;
+let sharedVisibilityAttached = false;
+
+function notifyDocumentHidden(): void {
+  if (!isDocumentHiddenNow()) return;
+  for (const listener of [...hiddenListeners]) {
+    listener();
+  }
+}
+
+function subscribeDocumentHidden(listener: HiddenListener): () => void {
+  if (typeof document === 'undefined') return () => {};
+  hiddenListeners.add(listener);
+  if (!sharedVisibilityAttached) {
+    sharedVisibilityAttached = true;
+    document.addEventListener('visibilitychange', notifyDocumentHidden);
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      sharedHiddenObserver = new MutationObserver(notifyDocumentHidden);
+      sharedHiddenObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-app-hidden'],
+      });
+    }
+  }
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    hiddenListeners.delete(listener);
+    if (hiddenListeners.size === 0 && sharedVisibilityAttached) {
+      sharedVisibilityAttached = false;
+      document.removeEventListener('visibilitychange', notifyDocumentHidden);
+      sharedHiddenObserver?.disconnect();
+      sharedHiddenObserver = undefined;
+    }
+  };
+}
 
 function isReducedMotionActive(): boolean {
   if (typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduce') {
@@ -50,25 +91,30 @@ export function createStreamingReveal(params: {
   text: Accessor<string>;
   streaming: Accessor<boolean>;
   fadeMs?: number;
+  /** Opt-in raw-text reveal chunk trail tracking (disabled by default to avoid per-frame allocations & timers). */
+  trackTrail?: boolean;
 }): DesktopStreamingRevealResult {
   const fadeMs = params.fadeMs ?? FADE_DURATION_MS;
+  const trackTrail = params.trackTrail === true;
   const initialText = untrack(() => params.text());
   const initialStreaming = untrack(() => params.streaming());
 
   const buffer = new StreamingRevealBuffer(initialText);
-  let currentTrail: StreamingRevealChunk[] = [];
+  let currentTrail: StreamingRevealChunk[] = EMPTY_TRAIL;
   let nextChunkId = 1;
   let currentPublishedText = initialText;
   let rafId: number | undefined;
   let pruneTimer: ReturnType<typeof setTimeout> | undefined;
+  let hiddenUnsub: (() => void) | undefined;
   let drainUntil: number | null = null;
   let lastPublishAt = 0;
   let frameRequestedAt = 0;
   let frameDelayMs = 0;
   let wasStreaming = initialStreaming;
 
-  // Fresh first-token mount: seed a leading reveal trail so initial words fade in cleanly.
+  // Fresh first-token mount: seed a leading reveal trail only when trail tracking is opted in.
   if (
+    trackTrail &&
     initialStreaming &&
     initialText.length > 0 &&
     initialText.length <= FIRST_TOKEN_PACE_MAX_CHARS &&
@@ -81,7 +127,8 @@ export function createStreamingReveal(params: {
   }
 
   const [revealedText, setRevealedText] = createSignal(currentPublishedText);
-  const [trail, setTrail] = createSignal<StreamingRevealChunk[]>(currentTrail);
+  const trailSignal = trackTrail ? createSignal<StreamingRevealChunk[]>(currentTrail) : undefined;
+  const trail: Accessor<StreamingRevealChunk[]> = trailSignal ? trailSignal[0] : () => EMPTY_TRAIL;
   const [draining, setDraining] = createSignal(false);
 
   const commitText = (next: string) => {
@@ -91,8 +138,9 @@ export function createStreamingReveal(params: {
   };
 
   const commitTrail = (next: StreamingRevealChunk[]) => {
+    if (!trailSignal) return;
     currentTrail = next;
-    setTrail(next);
+    trailSignal[1](next);
   };
 
   const cancelFrame = () => {
@@ -109,7 +157,27 @@ export function createStreamingReveal(params: {
     }
   };
 
+  const releaseHiddenSubscription = () => {
+    if (hiddenUnsub) {
+      hiddenUnsub();
+      hiddenUnsub = undefined;
+    }
+  };
+
+  const onHiddenCheck = () => {
+    if (isDocumentHiddenNow() && buffer.pending) {
+      flushImmediately(untrack(params.text));
+    }
+  };
+
+  const ensureHiddenSubscription = () => {
+    if (!hiddenUnsub && typeof document !== 'undefined') {
+      hiddenUnsub = subscribeDocumentHidden(onHiddenCheck);
+    }
+  };
+
   const scheduleTrailPrune = () => {
+    if (!trackTrail) return;
     clearPruneTimer();
     if (currentTrail.length === 0) return;
     const now = performance.now();
@@ -124,29 +192,30 @@ export function createStreamingReveal(params: {
     }, remaining);
   };
 
-  if (currentTrail.length > 0) {
+  if (trackTrail && currentTrail.length > 0) {
     scheduleTrailPrune();
   }
 
   const flushImmediately = (source: string) => {
     cancelFrame();
     clearPruneTimer();
+    releaseHiddenSubscription();
     drainUntil = null;
     buffer.reset(source);
     setDraining(false);
-    if (currentTrail.length > 0) commitTrail([]);
+    if (trackTrail && currentTrail.length > 0) commitTrail(EMPTY_TRAIL);
     commitText(source);
   };
 
   const recordRevealDelta = (deltaLen: number, totalLen: number, now: number) => {
-    if (deltaLen <= 0) return;
+    if (!trackTrail || deltaLen <= 0) return;
     const allowWordTrail = totalLen <= STREAM_REVEAL_DEFAULTS.wordFadeDisableLength;
     if (allowWordTrail) {
       const pruned = pruneStreamingTrail(currentTrail, now, fadeMs);
       commitTrail([...pruned, { id: nextChunkId++, length: deltaLen, revealedAt: now }]);
       scheduleTrailPrune();
     } else if (currentTrail.length > 0) {
-      commitTrail([]);
+      commitTrail(EMPTY_TRAIL);
     }
   };
 
@@ -156,6 +225,7 @@ export function createStreamingReveal(params: {
       flushImmediately(untrack(params.text));
       return;
     }
+    ensureHiddenSubscription();
     frameRequestedAt = performance.now();
     rafId = requestAnimationFrame(stepFrame);
   };
@@ -206,6 +276,8 @@ export function createStreamingReveal(params: {
 
     if (buffer.pending) {
       scheduleFrame();
+    } else {
+      releaseHiddenSubscription();
     }
   };
 
@@ -253,8 +325,11 @@ export function createStreamingReveal(params: {
           }
           if (buffer.pending) {
             scheduleFrame();
+          } else {
+            releaseHiddenSubscription();
           }
         } else {
+          releaseHiddenSubscription();
           commitText(source);
         }
         return;
@@ -287,32 +362,10 @@ export function createStreamingReveal(params: {
     },
   );
 
-  // Immediately flush any pending reveal backlog if the window becomes hidden
-  // (covering both standard Page Visibility and Electron `:root[data-app-hidden="true"]`).
-  if (typeof document !== 'undefined') {
-    const onHiddenCheck = () => {
-      if (isDocumentHiddenNow() && buffer.pending) {
-        flushImmediately(untrack(params.text));
-      }
-    };
-    document.addEventListener('visibilitychange', onHiddenCheck);
-    let hiddenObserver: MutationObserver | undefined;
-    if (typeof MutationObserver === 'function' && document.documentElement) {
-      hiddenObserver = new MutationObserver(onHiddenCheck);
-      hiddenObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['data-app-hidden'],
-      });
-    }
-    onCleanup(() => {
-      document.removeEventListener('visibilitychange', onHiddenCheck);
-      hiddenObserver?.disconnect();
-    });
-  }
-
   onCleanup(() => {
     cancelFrame();
     clearPruneTimer();
+    releaseHiddenSubscription();
   });
 
   const revealing = () => params.streaming() || draining();

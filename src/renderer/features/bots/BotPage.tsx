@@ -9,7 +9,6 @@ import {
   HostFailure,
   invoke,
   refreshHostScopes,
-  refreshHostViews,
   requestId,
 } from '../../app/host';
 import { go } from '../../app/navigation';
@@ -55,7 +54,7 @@ import {
   hasScopedPendingAttention,
   resolveSessionDisplayActiveRun,
 } from './page/session-attention-state';
-import { isInternalProactiveReflectionRun, isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
+import { isInternalProactiveReflectionRun, selectActiveSessionRun, selectQueuedSessionRuns } from './queued-run-utils';
 import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
 import { BotFindBar } from './page/BotFindBar';
@@ -69,9 +68,12 @@ import { BotWorkspaceHeaderActions } from './page/BotWorkspaceHeaderActions';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
 import {
   beginSplitPaneResize,
+  BOT_REFRESH_SCOPES,
+  consumeJumpSessionIf,
   dispatchBotA2uiAction,
   exportBotSessionMarkdown,
   extractBotUserHistory,
+  formatBotCompactNotice,
   reportFocusedBotConversation,
   resolveBotLiveAvatarState,
   findBotTranscriptMatches,
@@ -160,7 +162,7 @@ export function BotPage(props: BotPageProps) {
     setReplyTo,
     focusInput: () => input?.focus(),
     showNotice,
-    runAction: (fn, onSuccess) => action.execute(fn, onSuccess),
+    runAction: (fn, onSuccess) => action.execute(fn, onSuccess, { refreshScopes: false }),
     t,
   });
   const [previewTarget, setPreviewTarget] = createSignal<{ attachment: AttachmentMeta; annotate?: boolean }>();
@@ -189,9 +191,19 @@ export function BotPage(props: BotPageProps) {
     setRightRailMode,
     setInspectorSubpage,
   });
-  const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
-  const botsById = createMemo(() => new Map((allBots.data() ?? []).map((item) => [item.id, item])));
-  const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
+  const fallbackBots = createHostQuery<Bot[]>('bots.list', () =>
+    props.allBots === undefined ? { includeArchived: false } : undefined,
+  );
+  const activeBots = createMemo<Bot[]>(() =>
+    props.allBots ? props.allBots.filter((b) => !b.archived) : (fallbackBots.data() ?? []),
+  );
+  const botsById = createMemo(
+    () => new Map((props.allBots ?? fallbackBots.data() ?? []).map((item) => [item.id, item])),
+  );
+  const fallbackBotGroups = createHostQuery<BotGroup[]>('botGroups.list', () =>
+    props.botGroups === undefined ? {} : undefined,
+  );
+  const resolvedBotGroups = () => (props.botGroups ? [...props.botGroups] : (fallbackBotGroups.data() ?? []));
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
   const [archiveError, setArchiveError] = createSignal<unknown>();
   const [deleteConfirm, setDeleteConfirm] = createSignal(false);
@@ -392,7 +404,7 @@ export function BotPage(props: BotPageProps) {
   const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
   const changeSetsByRunId = createMemo(() => new Map((turnChanges.data() ?? []).map((cs) => [cs.runId, cs])));
   const controlActionsByRunId = createMemo(() => groupControlActionsByRunId(controlActions.data()));
-  const activeRun = () => selectActiveSessionRun(sessionRuns(), activeRunStatuses);
+  const activeRun = createMemo(() => selectActiveSessionRun(sessionRuns(), activeRunStatuses));
   const displayActiveRun = createMemo(() => {
     const scope = { botId: props.bot.id, sessionId: selected() };
     return resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), scope);
@@ -400,12 +412,8 @@ export function BotPage(props: BotPageProps) {
   const hasPendingAskUser = createMemo(() =>
     hasScopedPendingAskUser(liveAttentions.data(), sessionRuns(), { botId: props.bot.id, sessionId: selected() }),
   );
-  const queuedRuns = () => {
-    const current = activeRun();
-    return sessionRuns()
-      .filter((r) => isUserQueuedMessageRun(r) && r.id !== current?.id)
-      .sort((a, b) => (a.queueOrder ?? a.createdAt) - (b.queueOrder ?? b.createdAt) || a.createdAt - b.createdAt);
-  };
+  const queuedRuns = createMemo<Run[]>((prev) => selectQueuedSessionRuns(sessionRuns(), activeRun()?.id, prev));
+  const composerSurfaceBlocks = createMemo(() => collectA2uiBlocksFromMessages(transcript()));
   const latestRun = () => sessionRuns()[0];
   const inProgress = () => !!activeRun();
   const interim = () => {
@@ -466,21 +474,8 @@ export function BotPage(props: BotPageProps) {
   createEffect(
     () => sessions.data(),
     (list) => {
-      if (!list?.length) return;
-      let jumpId: string | null = null;
-      try {
-        jumpId = sessionStorage.getItem('tidehand:jump-session');
-      } catch {
-        /* ignore */
-      }
-      if (jumpId && list.some((s) => s.id === jumpId)) {
-        try {
-          sessionStorage.removeItem('tidehand:jump-session');
-        } catch {
-          /* ignore */
-        }
-        if (selected() !== jumpId) go(`bots/${props.bot.id}/${jumpId}`);
-      }
+      const jumpId = consumeJumpSessionIf(list);
+      if (jumpId && selected() !== jumpId) go(`bots/${props.bot.id}/${jumpId}`);
     },
   );
 
@@ -700,10 +695,8 @@ export function BotPage(props: BotPageProps) {
     const nextEnabled = !session()?.planMode;
     void action.execute(
       () => invoke('conversations.setPlanMode', { botId: props.bot.id, sessionId: sid, enabled: nextEnabled }),
-      () => {
-        refreshHostViews();
-        showNotice(nextEnabled ? t('common.session.planModeOn') : t('common.session.planModeOff'));
-      },
+      () => showNotice(nextEnabled ? t('common.session.planModeOn') : t('common.session.planModeOff')),
+      { refreshScopes: BOT_REFRESH_SCOPES.planMode },
     );
   }
 
@@ -776,7 +769,8 @@ export function BotPage(props: BotPageProps) {
     setDismissedFailedRunId(null);
     void action.execute(
       () => invoke('conversations.retry', { botId: props.bot.id, runId, requestId: requestId() }),
-      refreshHostViews,
+      undefined,
+      { refreshScopes: BOT_REFRESH_SCOPES.send },
     );
   }
 
@@ -794,8 +788,8 @@ export function BotPage(props: BotPageProps) {
         }),
       () => {
         if (useSpeechTtsState()().sessionId === sid) stopSpeechTts();
-        refreshHostViews();
       },
+      { refreshScopes: BOT_REFRESH_SCOPES.editMessage },
     );
   }
 
@@ -812,8 +806,8 @@ export function BotPage(props: BotPageProps) {
         }),
       () => {
         if (useSpeechTtsState()().messageId === message.id) stopSpeechTts();
-        refreshHostViews();
       },
+      { refreshScopes: BOT_REFRESH_SCOPES.editMessage },
     );
   }
 
@@ -822,13 +816,8 @@ export function BotPage(props: BotPageProps) {
     if (!sid || props.bot.archived) return;
     void action.execute(
       () =>
-        invoke<Conversation>('conversations.fork', {
-          botId: props.bot.id,
-          sessionId: sid,
-          fromMessageId: message.id,
-        }),
+        invoke<Conversation>('conversations.fork', { botId: props.bot.id, sessionId: sid, fromMessageId: message.id }),
       (forked) => {
-        refreshHostViews();
         selectSession(forked.id);
         showNotice(
           t('desktop.bots.forkedInto', { title: forked.title }),
@@ -836,6 +825,7 @@ export function BotPage(props: BotPageProps) {
           'success',
         );
       },
+      { refreshScopes: BOT_REFRESH_SCOPES.fork },
     );
   }
 
@@ -852,21 +842,18 @@ export function BotPage(props: BotPageProps) {
             sessionId: sid,
             ...(focus ? { instructions: focus } : {}),
           }),
-        (result) => {
-          refreshHostViews();
-          if (typeof result?.beforeTokens === 'number' && typeof result?.afterTokens === 'number') {
-            showNotice(
-              t('desktop.bots.contextCompactedDelta', {
-                before: formatCompactTokens(result.beforeTokens),
-                after: formatCompactTokens(result.afterTokens),
-              }),
-              undefined,
-              'success',
-            );
-          } else {
-            showNotice(t('desktop.bots.contextCompacted'), undefined, 'success');
-          }
-        },
+        (result) =>
+          showNotice(
+            formatBotCompactNotice(
+              result,
+              formatCompactTokens,
+              (before, after) => t('desktop.bots.contextCompactedDelta', { before, after }),
+              t('desktop.bots.contextCompacted'),
+            ),
+            undefined,
+            'success',
+          ),
+        { refreshScopes: BOT_REFRESH_SCOPES.compact },
       )
       .finally(() => {
         if (compactingSessionId() === sid) setCompactingSessionId(undefined);
@@ -876,19 +863,23 @@ export function BotPage(props: BotPageProps) {
   function exportSession(targetSessionId?: string) {
     const sid = targetSessionId ?? selected();
     if (!sid) return;
-    void action.execute(async () => {
-      const outcome = await exportBotSessionMarkdown({
-        botId: props.bot.id,
-        sessionId: sid,
-        invoke,
-        writeClipboard: (text) => navigator.clipboard?.writeText(text) ?? Promise.resolve(),
-      });
-      if (outcome.destination === 'file') {
-        showNotice(t('desktop.bots.exported', { fileName: outcome.fileName }), undefined, 'success');
-      } else {
-        showNotice(t('desktop.bots.copiedMarkdownTranscriptToClipboard'), undefined, 'success');
-      }
-    });
+    void action.execute(
+      async () => {
+        const outcome = await exportBotSessionMarkdown({
+          botId: props.bot.id,
+          sessionId: sid,
+          invoke,
+          writeClipboard: (text) => navigator.clipboard?.writeText(text) ?? Promise.resolve(),
+        });
+        if (outcome.destination === 'file') {
+          showNotice(t('desktop.bots.exported', { fileName: outcome.fileName }), undefined, 'success');
+        } else {
+          showNotice(t('desktop.bots.copiedMarkdownTranscriptToClipboard'), undefined, 'success');
+        }
+      },
+      undefined,
+      { refreshScopes: false },
+    );
   }
 
   async function handleA2uiAction(
@@ -917,7 +908,7 @@ export function BotPage(props: BotPageProps) {
     if (result.sessionId !== selected() || !props.sessionId) {
       go(`bots/${props.bot.id}/${result.sessionId}`);
     }
-    refreshHostViews();
+    refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
   }
 
   function showOlder() {
@@ -942,6 +933,7 @@ export function BotPage(props: BotPageProps) {
           );
         });
       },
+      { refreshScopes: false },
     );
   }
 
@@ -978,15 +970,16 @@ export function BotPage(props: BotPageProps) {
         onCancelTask={(taskId) =>
           void action.execute(
             () => invoke('botTasks.cancel', { taskId }),
-            () => {
-              activeDelegations.refresh();
-              refreshHostViews();
+            () => activeDelegations.refresh(),
+            {
+              refreshScopes: BOT_REFRESH_SCOPES.cancelTask,
             },
           )
         }
       />
       <BotComposer
         bot={props.bot}
+        botsById={botsById()}
         session={session()}
         projectId={session()?.projectId}
         models={models.data()}
@@ -1002,7 +995,7 @@ export function BotPage(props: BotPageProps) {
         onAnnotateAttachment={(att) => setPreviewTarget({ attachment: att, annotate: true })}
         onRemoveAttachment={removeStagedAttachment}
         replyTo={replyTo()}
-        surfaceBlocks={collectA2uiBlocksFromMessages(transcript())}
+        surfaceBlocks={composerSurfaceBlocks()}
         onClearReply={() => setReplyTo(undefined)}
         onSend={send}
         onSteer={steer}
@@ -1011,7 +1004,9 @@ export function BotPage(props: BotPageProps) {
         onStop={() => {
           const current = activeRun();
           if (current && current.status !== 'cancelling') {
-            void stopAction.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
+            void stopAction.execute(() => invoke('runs.cancel', { runId: current.id }), undefined, {
+              refreshScopes: BOT_REFRESH_SCOPES.cancelRun,
+            });
           }
         }}
         onNewConversation={() => quickNew.startQuickNew()}
@@ -1198,9 +1193,8 @@ export function BotPage(props: BotPageProps) {
                       ...(remote.isRemote() ? {} : { name: props.bot.name, role: props.bot.role }),
                       avatar: next,
                     }),
-                  () => {
-                    refreshHostViews();
-                  },
+                  undefined,
+                  { refreshScopes: BOT_REFRESH_SCOPES.avatar },
                 );
               }}
             >
@@ -1226,8 +1220,11 @@ export function BotPage(props: BotPageProps) {
               onOpenSplit={openSplitSession}
               onStopSession={(sid) => {
                 const targetRun = findStoppableSessionRun(runs.data() ?? [], props.bot.id, sid);
-                if (targetRun)
-                  void action.execute(() => invoke('runs.cancel', { runId: targetRun.id }), refreshHostViews);
+                if (targetRun) {
+                  void action.execute(() => invoke('runs.cancel', { runId: targetRun.id }), undefined, {
+                    refreshScopes: BOT_REFRESH_SCOPES.cancelRun,
+                  });
+                }
               }}
               onCompactSession={(sid) => compactSession(undefined, sid)}
               onExport={(sid) => exportSession(sid)}
@@ -1410,8 +1407,8 @@ export function BotPage(props: BotPageProps) {
         bot={props.bot}
         sessionId={selected()}
         resolvedSessionId={session()?.id}
-        allBots={allBots.data() ?? []}
-        botGroups={botGroups.data() ?? []}
+        allBots={activeBots()}
+        botGroups={resolvedBotGroups()}
         stagedAttachments={stagedAttachments()}
         stagedAnnotations={stagedAnnotations()}
         previewTarget={previewTarget()}

@@ -115,8 +115,10 @@ export function BotComposer(props: BotComposerProps) {
     botId: props.bot.id,
     ...(props.session?.id ? { sessionId: props.session.id } : {}),
   }));
-  const allBotsQuery = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
-  const botsById = createMemo(() => new Map((allBotsQuery.data() ?? []).map((b) => [b.id, b])));
+  const allBotsQuery = createHostQuery<Bot[]>('bots.list', () =>
+    props.botsById === undefined ? { includeArchived: false } : undefined,
+  );
+  const botsById = createMemo(() => props.botsById ?? new Map((allBotsQuery.data() ?? []).map((b) => [b.id, b])));
   const nativeSteer = () => steerCapability.data()?.mode === 'native';
 
   // Reset inline tracked mentions when draft text is cleared, while preserving Context Tray refs

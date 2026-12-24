@@ -15,15 +15,59 @@ import {
 } from '../../../shared/execution/a2ui';
 import { resolveAttachmentsWithBurnIn, type HostInvoker } from '../../../shared/execution/attachment-burn-in';
 import type { WorkspacePanel } from '../../../app/workspace/WorkspaceLayout';
+import type { BotGroup } from '../../groups/live-types';
 import type { ModelDirectory } from '../../settings/model-types';
 import type { Bot } from '../live-types';
 import type { SessionProjectRef } from '../SessionPopover';
 
 export { resolveAttachmentsWithBurnIn, type HostInvoker };
 
+export const BOT_REFRESH_SCOPES = {
+  planMode: ['bot_sessions'],
+  send: ['messages', 'bot_sessions', 'runs'],
+  editMessage: ['messages', 'bot_sessions', 'runs', 'turn_change_sets', 'control_actions'],
+  fork: ['messages', 'bot_sessions'],
+  compact: ['messages', 'bot_sessions', 'session_compactions'],
+  cancelRun: ['runs', 'bot_sessions', 'attention_requests'],
+  cancelTask: ['async_bot_tasks', 'messages', 'bot_sessions', 'runs'],
+  avatar: ['bots'],
+} as const;
+
+export function formatBotCompactNotice(
+  result: { beforeTokens?: number; afterTokens?: number } | undefined,
+  formatTokens: (n: number) => string,
+  deltaNotice: (before: string, after: string) => string,
+  plainNotice: string,
+): string {
+  if (typeof result?.beforeTokens === 'number' && typeof result?.afterTokens === 'number') {
+    return deltaNotice(formatTokens(result.beforeTokens), formatTokens(result.afterTokens));
+  }
+  return plainNotice;
+}
+
+/** Consumes a pending Cmd+K session jump ID from sessionStorage if it exists in `sessions`. */
+export function consumeJumpSessionIf(sessions: ReadonlyArray<{ id: string }> | undefined): string | undefined {
+  if (!sessions?.length) return undefined;
+  let jumpId: string | null = null;
+  try {
+    jumpId = sessionStorage.getItem('tidehand:jump-session');
+  } catch {
+    // Ignore storage restrictions.
+  }
+  if (!jumpId || !sessions.some((s) => s.id === jumpId)) return undefined;
+  try {
+    sessionStorage.removeItem('tidehand:jump-session');
+  } catch {
+    // Ignore storage restrictions.
+  }
+  return jumpId;
+}
+
 export interface BotPageProps {
   bot: Bot;
   sessionId?: string;
+  allBots?: readonly Bot[];
+  botGroups?: readonly BotGroup[];
   projects?: readonly SessionProjectRef[];
   panel: WorkspacePanel;
 }

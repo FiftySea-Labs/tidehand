@@ -15,7 +15,7 @@ import {
   type UnreadConversationItem,
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { createHostAction, createHostQuery, invoke, refreshHostViews, requestId } from '../../../app/host';
+import { createHostAction, createHostQuery, invoke, refreshHostScopes, requestId } from '../../../app/host';
 import { go } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, ChoiceGroup, Empty } from '../../../ui/components';
@@ -30,8 +30,10 @@ import {
   buildInboxSourceOptions,
   buildSectionDisplayEntries,
   collectSectionNavigationState,
+  INBOX_REFRESH_SCOPES,
   isEditableEventTarget,
   partitionMixedDismissTargets,
+  resolveInboxBatchRefreshScopes,
 } from './inbox-helpers';
 import type { InboxItemHandlers } from './InboxItemBody';
 import { InboxMemoryGroupCard } from './InboxMemoryGroupCard';
@@ -57,7 +59,11 @@ const UNDO_TOAST_MS = 5_000;
  * - Conflict-free keyboard triage (`↑↓`/`J`/`K`, `X`, `Shift+↑↓`, `E`, `R`, `O`, `⌘Z`, `Esc`)
  * - Strict D2-A batch safety (never batch-approves `decide` items; allows mixed non-high-risk & unread selection)
  */
-export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void }) {
+export function InboxPage(props: {
+  bots?: ReadonlyArray<{ id: string; name: string; archived?: boolean }>;
+  remoteActive?: boolean;
+  onClose?: () => void;
+}) {
   const { t } = usePreferences();
   const translate = (key: string, params?: Record<string, string | number>) =>
     (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
@@ -79,9 +85,11 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     () => ({ includeResolved: true }),
     true,
   );
-  const botsQuery = createHostQuery<Array<{ id: string; name: string; archived?: boolean }>>('bots.list', () => ({}));
+  const botsQuery = createHostQuery<Array<{ id: string; name: string; archived?: boolean }>>('bots.list', () =>
+    props.bots === undefined ? {} : undefined,
+  );
   const activeBotOptions = createMemo<FlowOptimizationBotOption[]>(() =>
-    (botsQuery.data() ?? []).filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name })),
+    (props.bots ?? botsQuery.data() ?? []).filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name })),
   );
   const action = createHostAction();
 
@@ -291,27 +299,24 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   };
   const handleGroupMemoryBatch = (batchAction: 'apply_memory' | 'reject_memory', groupItems: UnifiedInboxItem[]) => {
     if (groupItems.length === 0) return;
-    void action.execute(
-      async () => {
-        const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
-          action: batchAction,
-          targets: groupItems.map((item) => ({ itemId: item.id, expectedVersion: item.version })),
-        });
-        if (res.failedCount > 0) {
-          showUndoToast(
-            translate('inbox.batch.partialSummary', {
-              applied: res.appliedCount,
-              total: groupItems.length,
-              failed: res.failedCount,
-            }),
-            res.undoToken,
-          );
-        } else if (res.appliedCount > 0) {
-          showUndoToast(translate('inbox.batch.doneSummary', { count: res.appliedCount }), res.undoToken);
-        }
-      },
-      () => void runRefresh(),
-    );
+    runScopedAction(async () => {
+      const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
+        action: batchAction,
+        targets: groupItems.map((item) => ({ itemId: item.id, expectedVersion: item.version })),
+      });
+      if (res.failedCount > 0) {
+        showUndoToast(
+          translate('inbox.batch.partialSummary', {
+            applied: res.appliedCount,
+            total: groupItems.length,
+            failed: res.failedCount,
+          }),
+          res.undoToken,
+        );
+      } else if (res.appliedCount > 0) {
+        showUndoToast(translate('inbox.batch.doneSummary', { count: res.appliedCount }), res.undoToken);
+      }
+    }, INBOX_REFRESH_SCOPES.memory);
   };
   function clearSelection() {
     setSelectedIds(new Set<string>());
@@ -330,16 +335,19 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
       .map((u) => u.id);
   });
 
-  async function runRefresh() {
+  function runRefresh(scopes: readonly string[] = INBOX_REFRESH_SCOPES.triage) {
     setHoverFrozen(undefined);
-    refreshHostViews();
-    await snapshotQuery.refresh();
+    refreshHostScopes(scopes);
+  }
+
+  function runScopedAction<T>(work: () => Promise<T>, scopes: readonly string[]) {
+    void action.execute(work, () => runRefresh(scopes), { refreshScopes: false });
   }
 
   const itemHandlers: InboxItemHandlers = {
     onRespondAttention(att, decision, options) {
       const isApproval = att.kind === 'approval';
-      void action.execute(
+      runScopedAction(
         () =>
           invoke('attention.respond', {
             attentionId: att.id,
@@ -352,47 +360,41 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
             ...(options?.rememberRule && isApproval && decision === 'allow' ? { rememberRule: true } : {}),
             answer: decision === 'allow' && !isApproval ? options?.answer : undefined,
           }),
-        () => void runRefresh(),
+        INBOX_REFRESH_SCOPES.attention,
       );
     },
     onDismiss(item) {
-      void action.execute(
-        async () => {
-          const res = await invoke<InboxDismissResponse>('inbox.dismiss', { itemIds: [item.id] });
-          if (res.dismissedIds.length > 0) {
-            showUndoToast(translate('inbox.batch.doneSummary', { count: res.dismissedIds.length }), res.undoToken);
-          }
-        },
-        () => void runRefresh(),
-      );
+      runScopedAction(async () => {
+        const res = await invoke<InboxDismissResponse>('inbox.dismiss', { itemIds: [item.id] });
+        if (res.dismissedIds.length > 0) {
+          showUndoToast(translate('inbox.batch.doneSummary', { count: res.dismissedIds.length }), res.undoToken);
+        }
+      }, INBOX_REFRESH_SCOPES.triage);
     },
     onRetryRun(item) {
-      void action.execute(
-        async () => {
-          await invoke<InboxBatchActionResponse>('inbox.batchAction', {
-            action: 'retry_run',
-            targets: [{ itemId: item.id }],
-          });
-        },
-        () => void runRefresh(),
-      );
+      runScopedAction(async () => {
+        await invoke<InboxBatchActionResponse>('inbox.batchAction', {
+          action: 'retry_run',
+          targets: [{ itemId: item.id }],
+        });
+      }, INBOX_REFRESH_SCOPES.retryRun);
     },
     onSwitchOfferRespond(runId, accept) {
-      void action.execute(
+      runScopedAction(
         () => invoke('remote.switchOfferRespond', { runId, accept, requestId: requestId() }),
-        () => void runRefresh(),
+        INBOX_REFRESH_SCOPES.switchOffer,
       );
     },
     onDecidePairing(reqId, approve) {
-      void action.execute(
+      runScopedAction(
         () => invoke('remote.decidePairing', { requestId: reqId, approve }),
-        () => void runRefresh(),
+        INBOX_REFRESH_SCOPES.pairing,
       );
     },
     onReleaseBrowserLock(profileKey) {
-      void action.execute(
+      runScopedAction(
         () => invoke('browser.setHumanTakeover', { active: false, profileKey }),
-        () => void runRefresh(),
+        INBOX_REFRESH_SCOPES.browserLock,
       );
     },
     onOpenBrowserProfile(profileKey) {
@@ -403,138 +405,110 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     },
     onApplyMemory(item, editedText, tier) {
       const rpc = buildApplyInboxMemoryRpc(item, editedText, tier);
-      void action.execute(
-        () => invoke(rpc.action, rpc.input),
-        () => void runRefresh(),
-      );
+      runScopedAction(() => invoke(rpc.action, rpc.input), INBOX_REFRESH_SCOPES.memory);
     },
     onRejectMemory(item) {
-      void action.execute(
-        async () => {
-          const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
-            action: 'reject_memory',
-            targets: [{ itemId: item.id, expectedVersion: item.version }],
-          });
-          if (res.appliedCount > 0) {
-            showUndoToast(translate('inbox.batch.doneSummary', { count: res.appliedCount }), res.undoToken);
-          }
-        },
-        () => void runRefresh(),
-      );
+      runScopedAction(async () => {
+        const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
+          action: 'reject_memory',
+          targets: [{ itemId: item.id, expectedVersion: item.version }],
+        });
+        if (res.appliedCount > 0) {
+          showUndoToast(translate('inbox.batch.doneSummary', { count: res.appliedCount }), res.undoToken);
+        }
+      }, INBOX_REFRESH_SCOPES.memory);
     },
     activeBots: () => activeBotOptions(),
     onApplyFlowOptimization(view: FlowOptimizationPayloadView) {
-      void action.execute(
-        async () => {
-          const res = await invoke<{ flow: { id: string; name: string; version: number }; undoToken?: string }>(
-            'flows.retrospective.apply',
-            {
-              suggestionId: view.suggestionId,
-              expectedFlowVersion: view.baseFlowVersion,
-            },
-          );
-          showUndoToast(
-            translate('inbox.flowOpt.appliedToast', {
-              name: res.flow.name || view.flowName || view.flowId,
-              version: res.flow.version,
-            }),
-            res.undoToken,
-            {
-              undoKind: 'flow_retro',
-              secondaryAction: {
-                label: translate('inbox.flowOpt.runNow'),
-                onClick: () => {
-                  const lastRunId = view.analyzedRunIds[0];
-                  void (async () => {
-                    try {
-                      const started = lastRunId
-                        ? await invoke<{ id?: string; runId?: string }>('flows.rerun', {
-                            flowId: res.flow.id,
-                            runId: lastRunId,
-                            reuseInput: true,
-                            requestId: requestId(),
-                          })
-                        : await invoke<{ id?: string; runId?: string }>('flows.start', {
-                            flowId: res.flow.id,
-                            requestId: requestId(),
-                          });
-                      const nextRunId = started.runId ?? started.id;
-                      if (nextRunId) {
-                        go(`flows/${res.flow.id}/runs/${nextRunId}`);
-                      } else {
-                        go(`flows/${res.flow.id}`);
-                      }
-                    } catch {
-                      // Fall back to Flow page (e.g. when required inputs need manual entry).
-                      go(`flows/${res.flow.id}`);
-                    }
-                  })();
-                },
+      runScopedAction(async () => {
+        const res = await invoke<{ flow: { id: string; name: string; version: number }; undoToken?: string }>(
+          'flows.retrospective.apply',
+          {
+            suggestionId: view.suggestionId,
+            expectedFlowVersion: view.baseFlowVersion,
+          },
+        );
+        showUndoToast(
+          translate('inbox.flowOpt.appliedToast', {
+            name: res.flow.name || view.flowName || view.flowId,
+            version: res.flow.version,
+          }),
+          res.undoToken,
+          {
+            undoKind: 'flow_retro',
+            secondaryAction: {
+              label: translate('inbox.flowOpt.runNow'),
+              onClick: () => {
+                const lastRunId = view.analyzedRunIds[0];
+                void (async () => {
+                  try {
+                    const started = lastRunId
+                      ? await invoke<{ id?: string; runId?: string }>('flows.rerun', {
+                          flowId: res.flow.id,
+                          runId: lastRunId,
+                          reuseInput: true,
+                          requestId: requestId(),
+                        })
+                      : await invoke<{ id?: string; runId?: string }>('flows.start', {
+                          flowId: res.flow.id,
+                          requestId: requestId(),
+                        });
+                    const nextRunId = started.runId ?? started.id;
+                    go(nextRunId ? `flows/${res.flow.id}/runs/${nextRunId}` : `flows/${res.flow.id}`);
+                  } catch {
+                    // Fall back to Flow page (e.g. when required inputs need manual entry).
+                    go(`flows/${res.flow.id}`);
+                  }
+                })();
               },
             },
-          );
-        },
-        () => void runRefresh(),
-      );
+          },
+        );
+      }, INBOX_REFRESH_SCOPES.flowRetro);
     },
     onDismissFlowOptimization(view: FlowOptimizationPayloadView) {
-      void action.execute(
-        async () => {
-          const res = await invoke<{ undoToken?: string }>('flows.retrospective.dismiss', {
-            suggestionId: view.suggestionId,
-          });
-          showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }), res.undoToken, {
-            undoKind: 'flow_retro',
-          });
-        },
-        () => void runRefresh(),
-      );
+      runScopedAction(async () => {
+        const res = await invoke<{ undoToken?: string }>('flows.retrospective.dismiss', {
+          suggestionId: view.suggestionId,
+        });
+        showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }), res.undoToken, {
+          undoKind: 'flow_retro',
+        });
+      }, INBOX_REFRESH_SCOPES.flowRetro);
     },
     onHandoffFlowOptimization(view: FlowOptimizationPayloadView, botId?: string) {
-      void action.execute(
-        async () => {
-          const res = await invoke<{ botId: string; sessionId: string }>('flows.retrospective.handoffToBot', {
-            suggestionId: view.suggestionId,
-            ...(botId ? { botId } : {}),
-            requestId: requestId(),
-          });
-          refreshHostViews();
-          go(`bots/${res.botId}/${res.sessionId}`);
-        },
-        () => void runRefresh(),
-      );
+      runScopedAction(async () => {
+        const res = await invoke<{ botId: string; sessionId: string }>('flows.retrospective.handoffToBot', {
+          suggestionId: view.suggestionId,
+          ...(botId ? { botId } : {}),
+          requestId: requestId(),
+        });
+        go(`bots/${res.botId}/${res.sessionId}`);
+      }, INBOX_REFRESH_SCOPES.flowHandoff);
     },
     onApplySkillSuggestion(item) {
       const suggestionId = typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
       const expectedRevision =
         typeof item.payload.expectedRevision === 'number' ? item.payload.expectedRevision : undefined;
-      void action.execute(
-        async () => {
-          const res = await invoke<{ skillName?: string; controlActionId?: string }>('skills.suggestions.apply', {
-            id: suggestionId,
-            ...(expectedRevision !== undefined ? { expectedRevision } : {}),
-          });
-          showUndoToast(
-            translate('inbox.skillLearning.appliedToast', {
-              name: res?.skillName || String(item.payload.targetSkillName ?? item.title),
-            }),
-            res?.controlActionId,
-            res?.controlActionId ? { undoKind: 'control_action' } : undefined,
-          );
-          refreshHostViews();
-        },
-        () => void runRefresh(),
-      );
+      runScopedAction(async () => {
+        const res = await invoke<{ skillName?: string; controlActionId?: string }>('skills.suggestions.apply', {
+          id: suggestionId,
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        });
+        showUndoToast(
+          translate('inbox.skillLearning.appliedToast', {
+            name: res?.skillName || String(item.payload.targetSkillName ?? item.title),
+          }),
+          res?.controlActionId,
+          res?.controlActionId ? { undoKind: 'control_action' } : undefined,
+        );
+      }, INBOX_REFRESH_SCOPES.skillSuggestion);
     },
     onDismissSkillSuggestion(item) {
-      void action.execute(
-        async () => {
-          const res = await invoke<InboxDismissResponse>('inbox.dismiss', { itemIds: [item.id] });
-          showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }), res.undoToken);
-          refreshHostViews();
-        },
-        () => void runRefresh(),
-      );
+      runScopedAction(async () => {
+        const res = await invoke<InboxDismissResponse>('inbox.dismiss', { itemIds: [item.id] });
+        showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }), res.undoToken);
+      }, INBOX_REFRESH_SCOPES.skillSuggestion);
     },
     onFocusSuggestion(suggestionId: string) {
       const targetId = `flow_optimization:${suggestionId}`;
@@ -550,7 +524,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     onFollowUpReply(item, replyText) {
       const fu = item.payload.followUp as { id?: string; botId?: string; version?: number } | undefined;
       if (!fu?.id || !fu?.botId) return;
-      void action.execute(
+      runScopedAction(
         () =>
           invoke('followUps.respond', {
             botId: fu.botId,
@@ -559,24 +533,24 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
             text: replyText,
             requestId: requestId(),
           }),
-        () => void runRefresh(),
+        INBOX_REFRESH_SCOPES.followUp,
       );
     },
     onFollowUpClose(item, mode) {
       const fu = item.payload.followUp as { id?: string; botId?: string; version?: number } | undefined;
       if (!fu?.id || !fu?.botId) return;
-      void action.execute(
+      runScopedAction(
         () =>
           invoke(mode === 'ignore' ? 'followUps.ignore' : 'followUps.close', {
             botId: fu.botId,
             id: fu.id,
             expectedVersion: fu.version,
           }),
-        () => void runRefresh(),
+        INBOX_REFRESH_SCOPES.followUp,
       );
     },
     onProactiveAction(item, act) {
-      void action.execute(
+      runScopedAction(
         () =>
           invoke('proactive.feedbackAction', {
             botId: item.payload.botId,
@@ -585,32 +559,29 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
             blockId: item.payload.blockId,
             action: act,
           }),
-        () => void runRefresh(),
+        INBOX_REFRESH_SCOPES.proactive,
       );
     },
     onResumeAutomation(item) {
       if (item.payload.kind === 'watcher' && item.payload.watcherId) {
-        void action.execute(
+        runScopedAction(
           () => invoke('watchers.setEnabled', { botId: item.payload.botId, id: item.payload.watcherId, enabled: true }),
-          () => void runRefresh(),
+          INBOX_REFRESH_SCOPES.watcher,
         );
       }
     },
   };
 
   function handleMarkOneRead(entry: UnreadConversationItem) {
-    void action.execute(
-      async () => {
-        const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
-          action: 'mark_read',
-          targets: [{ itemId: entry.id }],
-        });
-        if (res.appliedCount > 0) {
-          showUndoToast(translate('inbox.batch.markedAllRead', { count: 1 }), res.undoToken);
-        }
-      },
-      () => void runRefresh(),
-    );
+    runScopedAction(async () => {
+      const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
+        action: 'mark_read',
+        targets: [{ itemId: entry.id }],
+      });
+      if (res.appliedCount > 0) {
+        showUndoToast(translate('inbox.batch.markedAllRead', { count: 1 }), res.undoToken);
+      }
+    }, INBOX_REFRESH_SCOPES.unread);
   }
 
   function handleMarkVisibleUnreadRead() {
@@ -618,108 +589,98 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     if (visible.length === 0) return;
     // When filtered by source or frozen on hover (hiding deferred new unread rows), only mark visible rows read.
     const markVisibleSubset = sourceFilter() !== 'all' || Boolean(hoverFrozen());
-    void action.execute(
-      async () => {
-        if (!markVisibleSubset) {
-          const res = await invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope: 'all' });
-          if (res.markedCount > 0) {
-            showUndoToast(translate('inbox.batch.markedAllRead', { count: res.markedCount }), res.undoToken);
-          }
-          return;
+    runScopedAction(async () => {
+      if (!markVisibleSubset) {
+        const res = await invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope: 'all' });
+        if (res.markedCount > 0) {
+          showUndoToast(translate('inbox.batch.markedAllRead', { count: res.markedCount }), res.undoToken);
         }
-        const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
-          action: 'mark_read',
-          targets: visible.map((u) => ({ itemId: u.id })),
-        });
-        if (res.appliedCount > 0) {
-          showUndoToast(translate('inbox.batch.markedAllRead', { count: res.appliedCount }), res.undoToken);
-        }
-      },
-      () => void runRefresh(),
-    );
+        return;
+      }
+      const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
+        action: 'mark_read',
+        targets: visible.map((u) => ({ itemId: u.id })),
+      });
+      if (res.appliedCount > 0) {
+        showUndoToast(translate('inbox.batch.markedAllRead', { count: res.appliedCount }), res.undoToken);
+      }
+    }, INBOX_REFRESH_SCOPES.unread);
   }
 
   function handleRestoreHandled(entry: ResolvedInboxItem) {
-    void action.execute(
-      () => invoke('inbox.undismiss', { itemIds: [entry.id] }),
-      () => void runRefresh(),
-    );
+    runScopedAction(() => invoke('inbox.undismiss', { itemIds: [entry.id] }), INBOX_REFRESH_SCOPES.triage);
   }
 
   function handleRollbackFlowOptimization(entry: ResolvedInboxItem) {
-    void action.execute(
-      async () => {
-        let res: { flow: { name: string; version: number } };
-        try {
+    runScopedAction(async () => {
+      let res: { flow: { name: string; version: number } };
+      try {
+        res = await invoke<{ flow: { name: string; version: number } }>('flows.retrospective.rollback', {
+          suggestionId: entry.ref,
+        });
+      } catch (err) {
+        const code = (err as { code?: string } | undefined)?.code;
+        if (code === 'FLOW_MODIFIED_SINCE_APPLY') {
+          if (!window.confirm(translate('inbox.flowOpt.forceRollbackConfirm'))) return;
           res = await invoke<{ flow: { name: string; version: number } }>('flows.retrospective.rollback', {
             suggestionId: entry.ref,
+            force: true,
           });
-        } catch (err) {
-          const code = (err as { code?: string } | undefined)?.code;
-          if (code === 'FLOW_MODIFIED_SINCE_APPLY') {
-            if (!window.confirm(translate('inbox.flowOpt.forceRollbackConfirm'))) return;
-            res = await invoke<{ flow: { name: string; version: number } }>('flows.retrospective.rollback', {
-              suggestionId: entry.ref,
-              force: true,
-            });
-          } else {
-            throw err;
-          }
+        } else {
+          throw err;
         }
-        showUndoToast(
-          translate('inbox.flowOpt.rolledBackToast', {
-            name: res.flow.name || entry.entity.name,
-            version: res.flow.version,
-          }),
-        );
-      },
-      () => void runRefresh(),
-    );
+      }
+      showUndoToast(
+        translate('inbox.flowOpt.rolledBackToast', {
+          name: res.flow.name || entry.entity.name,
+          version: res.flow.version,
+        }),
+      );
+    }, INBOX_REFRESH_SCOPES.flowRetro);
   }
 
   function handleRollbackSkillSuggestion(entry: ResolvedInboxItem) {
     if (!entry.rollbackActionId) return;
     const actionId = entry.rollbackActionId;
-    void action.execute(
-      async () => {
-        await invoke('controlActions.undo', { actionId });
-        showUndoToast(
-          translate('inbox.skillLearning.rolledBackToast', {
-            name: entry.summary || entry.title,
-          }),
-        );
-        refreshHostViews();
-      },
-      () => void runRefresh(),
-    );
+    runScopedAction(async () => {
+      await invoke('controlActions.undo', { actionId });
+      showUndoToast(
+        translate('inbox.skillLearning.rolledBackToast', {
+          name: entry.summary || entry.title,
+        }),
+      );
+    }, INBOX_REFRESH_SCOPES.skillSuggestion);
   }
 
   function handleUndo(token: string) {
     const kind = undoToast()?.undoKind ?? 'inbox';
-    void action.execute(
-      async () => {
-        if (kind === 'flow_retro') {
-          await invoke('flows.retrospective.undo', { undoToken: token });
-          setUndoToast(undefined);
-          showUndoToast(translate('inbox.batch.undone', { count: 1 }));
-          return;
-        }
-        if (kind === 'control_action') {
-          await invoke('controlActions.undo', { actionId: token });
-          setUndoToast(undefined);
-          showUndoToast(translate('inbox.batch.undone', { count: 1 }));
-          return;
-        }
-        const res = await invoke<InboxUndoResponse>('inbox.undo', { undoToken: token });
+    const undoScopes =
+      kind === 'flow_retro'
+        ? INBOX_REFRESH_SCOPES.flowRetro
+        : kind === 'control_action'
+          ? INBOX_REFRESH_SCOPES.skillSuggestion
+          : INBOX_REFRESH_SCOPES.undoInbox;
+    runScopedAction(async () => {
+      if (kind === 'flow_retro') {
+        await invoke('flows.retrospective.undo', { undoToken: token });
         setUndoToast(undefined);
-        if (res.restoredCount > 0) {
-          showUndoToast(translate('inbox.batch.undone', { count: res.restoredCount }));
-        } else {
-          toast.dismiss('inbox-undo');
-        }
-      },
-      () => void runRefresh(),
-    );
+        showUndoToast(translate('inbox.batch.undone', { count: 1 }));
+        return;
+      }
+      if (kind === 'control_action') {
+        await invoke('controlActions.undo', { actionId: token });
+        setUndoToast(undefined);
+        showUndoToast(translate('inbox.batch.undone', { count: 1 }));
+        return;
+      }
+      const res = await invoke<InboxUndoResponse>('inbox.undo', { undoToken: token });
+      setUndoToast(undefined);
+      if (res.restoredCount > 0) {
+        showUndoToast(translate('inbox.batch.undone', { count: res.restoredCount }));
+      } else {
+        toast.dismiss('inbox-undo');
+      }
+    }, undoScopes);
   }
 
   function handleBatchAction(batchAction: InboxBatchActionType) {
@@ -740,61 +701,58 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
               .map((item) => ({ itemId: item.id, expectedVersion: item.version }));
     if (targets.length === 0) return;
 
-    void action.execute(
-      async () => {
-        let res: InboxBatchActionResponse;
-        if (batchAction === 'dismiss') {
-          // Fan out mixed dismissible kinds cleanly across dismiss / close_follow_up / dismiss_proactive.
-          const byKind = partitionMixedDismissTargets(selectedPendingItems());
-          let totalApplied = 0;
-          let totalFailed = 0;
-          let undoToken: string | undefined;
-          for (const [act, list] of Object.entries(byKind) as Array<
-            ['dismiss' | 'close_follow_up' | 'dismiss_proactive', typeof byKind.dismiss]
-          >) {
-            if (list.length === 0) continue;
-            const part = await invoke<InboxBatchActionResponse>('inbox.batchAction', { action: act, targets: list });
-            totalApplied += part.appliedCount;
-            totalFailed += part.failedCount;
-            if (part.undoToken) undoToken = part.undoToken;
-          }
-          res = { action: 'dismiss', results: [], appliedCount: totalApplied, failedCount: totalFailed, undoToken };
-        } else {
-          res = await invoke<InboxBatchActionResponse>('inbox.batchAction', { action: batchAction, targets });
+    runScopedAction(async () => {
+      let res: InboxBatchActionResponse;
+      if (batchAction === 'dismiss') {
+        // Fan out mixed dismissible kinds cleanly across dismiss / close_follow_up / dismiss_proactive.
+        const byKind = partitionMixedDismissTargets(selectedPendingItems());
+        let totalApplied = 0;
+        let totalFailed = 0;
+        let undoToken: string | undefined;
+        for (const [act, list] of Object.entries(byKind) as Array<
+          ['dismiss' | 'close_follow_up' | 'dismiss_proactive', typeof byKind.dismiss]
+        >) {
+          if (list.length === 0) continue;
+          const part = await invoke<InboxBatchActionResponse>('inbox.batchAction', { action: act, targets: list });
+          totalApplied += part.appliedCount;
+          totalFailed += part.failedCount;
+          if (part.undoToken) undoToken = part.undoToken;
         }
+        res = { action: 'dismiss', results: [], appliedCount: totalApplied, failedCount: totalFailed, undoToken };
+      } else {
+        res = await invoke<InboxBatchActionResponse>('inbox.batchAction', { action: batchAction, targets });
+      }
 
-        const actedIds = new Set(targets.map((t) => t.itemId));
-        setSelectedIds((prev) => {
-          const next = new Set<string>();
-          for (const id of prev) {
-            if (!actedIds.has(id)) next.add(id);
-          }
-          if (next.size === 0) lastToggledId = undefined;
-          return next;
-        });
-        const hasCapped = res.results.some((r) => r.errorCode === 'BATCH_CONCURRENCY_CAPPED');
-        if (hasCapped) {
-          showUndoToast(translate('inbox.batch.retryCapped', { applied: res.appliedCount }));
-        } else if (res.failedCount > 0) {
-          showUndoToast(
-            translate('inbox.batch.partialSummary', {
-              applied: res.appliedCount,
-              total: targets.length,
-              failed: res.failedCount,
-            }),
-            res.undoToken,
-          );
-        } else if (res.appliedCount > 0) {
-          showUndoToast(
-            batchAction === 'mark_read'
-              ? translate('inbox.batch.markedAllRead', { count: res.appliedCount })
-              : translate('inbox.batch.doneSummary', { count: res.appliedCount }),
-            res.undoToken,
-          );
+      const actedIds = new Set(targets.map((t) => t.itemId));
+      setSelectedIds((prev) => {
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (!actedIds.has(id)) next.add(id);
         }
-      },
-      () => void runRefresh(),
-    );
+        if (next.size === 0) lastToggledId = undefined;
+        return next;
+      });
+      const hasCapped = res.results.some((r) => r.errorCode === 'BATCH_CONCURRENCY_CAPPED');
+      if (hasCapped) {
+        showUndoToast(translate('inbox.batch.retryCapped', { applied: res.appliedCount }));
+      } else if (res.failedCount > 0) {
+        showUndoToast(
+          translate('inbox.batch.partialSummary', {
+            applied: res.appliedCount,
+            total: targets.length,
+            failed: res.failedCount,
+          }),
+          res.undoToken,
+        );
+      } else if (res.appliedCount > 0) {
+        showUndoToast(
+          batchAction === 'mark_read'
+            ? translate('inbox.batch.markedAllRead', { count: res.appliedCount })
+            : translate('inbox.batch.doneSummary', { count: res.appliedCount }),
+          res.undoToken,
+        );
+      }
+    }, resolveInboxBatchRefreshScopes(batchAction));
   }
 
   // Conflict-free keyboard triage: ↑↓/J/K navigate, X select, E dismiss/read, R retry, O open, ⌘Z undo, Esc clear/close
@@ -1028,7 +986,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
       </header>
 
       <Loading active={snapshotQuery.loading()} />
-      <ErrorNotice error={snapshotQuery.error() ?? action.error()} onRetry={() => void runRefresh()} />
+      <ErrorNotice error={snapshotQuery.error() ?? action.error()} onRetry={() => runRefresh()} />
 
       <Show when={tab() === 'pending'}>
         <Show

@@ -16,6 +16,37 @@ export function isHtmlFileExt(ext?: string): boolean {
   return lower === '.html' || lower === '.htm';
 }
 
+/**
+ * Extracts a lowercase file extension (including leading dot) from a project-relative path
+ * so parallel queries (`backlinks`, `preview`) can start immediately before `projects.files.read` resolves.
+ */
+export function extractRelPathExt(relPath: string): string {
+  const base = relPath.slice(relPath.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot).toLowerCase() : '';
+}
+
+export function resolveProjectSelectionExt(
+  selection: { kind: 'dir' | 'file'; relPath: string },
+  file?: ProjectFileReadResult,
+): string {
+  if (file && file.relPath === selection.relPath) return file.ext.toLowerCase();
+  return selection.kind === 'file' ? extractRelPathExt(selection.relPath) : '';
+}
+
+export function isRichPreviewSelection(params: {
+  ext: string;
+  isSpreadsheet: boolean;
+  relPath: string;
+  file?: ProjectFileReadResult;
+}): boolean {
+  if (!params.ext || AUDIO_EXTS.has(params.ext) || params.isSpreadsheet) return false;
+  if (params.ext === '.webm') {
+    return Boolean(params.file && params.file.relPath === params.relPath && !isAudioFile(params.file));
+  }
+  return RICH_PREVIEW_EXTS.has(params.ext);
+}
+
 export type DocStageMode = 'read' | 'live_preview' | 'split' | 'source';
 
 export type OutlineHeading = DocumentOutlineHeading;

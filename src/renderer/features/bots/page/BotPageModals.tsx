@@ -1,7 +1,7 @@
 import { lazy, Loading as SolidLoading, Show } from 'solid-js';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
 import { go } from '../../../app/navigation';
-import { refreshHostViews } from '../../../app/host';
+import { refreshHostScopes } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import { AttachmentPreviewModal } from '../../../shared/execution/AttachmentPreviewModal';
 import {
@@ -122,7 +122,7 @@ export function BotPageModals(props: BotPageModalsProps) {
             bot={props.bot}
             onSave={() => {
               props.onCloseEditing();
-              refreshHostViews();
+              refreshHostScopes(['bots', 'bot_sessions', 'grants', 'mcp_server_optouts', 'skill_optouts']);
             }}
           />
         </Modal>

@@ -1,4 +1,58 @@
-import { inboxEntityKey, type UnifiedInboxItem, type UnreadConversationItem } from '@tidehand/remote-protocol';
+import {
+  inboxEntityKey,
+  type InboxBatchActionType,
+  type UnifiedInboxItem,
+  type UnreadConversationItem,
+} from '@tidehand/remote-protocol';
+
+export const INBOX_REFRESH_SCOPES = {
+  triage: ['inbox_triage'],
+  attention: ['inbox_triage', 'attention_requests', 'attention_responses', 'runs', 'bot_sessions', 'messages'],
+  retryRun: ['inbox_triage', 'runs', 'messages', 'bot_sessions', 'group_messages', 'group_sessions'],
+  switchOffer: ['inbox_triage', 'runs', 'attention_requests', 'attention_responses'],
+  pairing: ['inbox_triage', 'remote_devices', 'remote_grants'],
+  browserLock: ['inbox_triage', 'browser_profiles', 'browser'],
+  memory: ['inbox_triage', 'memories', 'memory_candidates', 'project_memory_proposals'],
+  flowRetro: [
+    'inbox_triage',
+    'flows',
+    'flow_definition_versions',
+    'flow_optimization_suggestions',
+    'flow_retrospective_state',
+  ],
+  flowHandoff: ['inbox_triage', 'flows', 'flow_optimization_suggestions', 'bot_sessions', 'messages', 'runs'],
+  skillSuggestion: ['inbox_triage', 'skills', 'skill_learning_suggestions', 'control_actions'],
+  followUp: ['inbox_triage', 'follow_ups', 'runs', 'bot_sessions', 'messages'],
+  proactive: ['inbox_triage', 'proactive_configs', 'pending_briefings', 'messages', 'bot_sessions'],
+  watcher: ['inbox_triage', 'workspace_watchers'],
+  unread: ['inbox_triage', 'bot_sessions', 'group_sessions'],
+  undoInbox: [
+    'inbox_triage',
+    'bot_sessions',
+    'group_sessions',
+    'follow_ups',
+    'memories',
+    'memory_candidates',
+    'project_memory_proposals',
+    'pending_briefings',
+  ],
+} as const;
+
+export function resolveInboxBatchRefreshScopes(batchAction: InboxBatchActionType): readonly string[] {
+  switch (batchAction) {
+    case 'mark_read':
+      return INBOX_REFRESH_SCOPES.unread;
+    case 'dismiss':
+      return ['inbox_triage', 'follow_ups', 'pending_briefings', 'proactive_configs'];
+    case 'retry_run':
+      return INBOX_REFRESH_SCOPES.retryRun;
+    case 'apply_memory':
+    case 'reject_memory':
+      return INBOX_REFRESH_SCOPES.memory;
+    default:
+      return INBOX_REFRESH_SCOPES.undoInbox;
+  }
+}
 
 export type InboxSectionDisplayEntry =
   | { kind: 'single'; key: string; item: UnifiedInboxItem }
