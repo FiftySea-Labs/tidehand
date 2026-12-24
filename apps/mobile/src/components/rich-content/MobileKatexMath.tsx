@@ -1,6 +1,7 @@
-import React, { useSyncExternalStore, type ReactNode } from 'react';
+import React, { useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { ScrollView, Text, View, type ColorValue, type ViewStyle } from 'react-native';
 import {
+  ensureKatexFontsLoaded,
   getKatexFontsLoaded,
   KATEX_FONT_METRICS,
   subscribeKatexFontsLoaded,
@@ -755,6 +756,11 @@ export const MobileKatexMath = React.memo(function MobileKatexMath(props: {
   color: ColorValue;
 }) {
   const fontsLoaded = useSyncExternalStore(subscribeKatexFontsLoaded, getKatexFontsLoaded, getKatexFontsLoaded);
+  useEffect(() => {
+    if (!fontsLoaded) {
+      void ensureKatexFontsLoaded();
+    }
+  }, [fontsLoaded]);
   const fontEpochKey = fontsLoaded ? 'katex-loaded' : 'katex-pending';
   const scale = props.displayMode ? DISPLAY_MATH_SCALE : INLINE_MATH_SCALE;
   const context: MathContext = {

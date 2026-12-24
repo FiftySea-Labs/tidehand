@@ -4,16 +4,15 @@ import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import type { createBotChatController } from '../../features/bots/botChatStore';
 import type { DurableOutboxFlushResult, DurableOutboxStore } from '../../features/bots/durableOutbox';
 import { createOutboxFlushScheduler, type OutboxFlushScheduler } from '../../features/bots/outboxFlushScheduler';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 
 /**
- * Binds `createOutboxFlushScheduler` to the active host's online connection state
+ * Binds `createOutboxFlushScheduler` directly to `useHostSessionStore` connection state
  * and durable outbox mutations so `queued_offline` entries automatically retry with
  * bounded exponential backoff whenever the host is online and send-ready.
  */
 export function useOutboxAutoFlush(params: {
-  activeHostId: string | undefined;
-  isOnline: boolean;
   durableOutbox: DurableOutboxStore;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
@@ -21,22 +20,11 @@ export function useOutboxAutoFlush(params: {
   flushHostOutbox: (hostId: string) => Promise<DurableOutboxFlushResult | undefined>;
   flushHostOutboxRef: React.MutableRefObject<((hostId: string) => Promise<unknown>) | null>;
 }): void {
-  const {
-    activeHostId,
-    isOnline,
-    durableOutbox,
-    activeHostRef,
-    chatCtrlRef,
-    getActiveRpc,
-    flushHostOutbox,
-    flushHostOutboxRef,
-  } = params;
+  const { durableOutbox, activeHostRef, chatCtrlRef, getActiveRpc, flushHostOutbox, flushHostOutboxRef } = params;
   const flushFnRef = useRef(flushHostOutbox);
   flushFnRef.current = flushHostOutbox;
   const getActiveRpcRef = useRef(getActiveRpc);
   getActiveRpcRef.current = getActiveRpc;
-  const latestConnRef = useRef({ activeHostId, isOnline });
-  latestConnRef.current = { activeHostId, isOnline };
   const schedulerRef = useRef<OutboxFlushScheduler | null>(null);
 
   flushHostOutboxRef.current = (hostId: string) =>
@@ -55,20 +43,34 @@ export function useOutboxAutoFlush(params: {
       flushHost: (hostId) => flushFnRef.current(hostId),
     });
     schedulerRef.current = scheduler;
-    scheduler.notifyConnectionState(latestConnRef.current.activeHostId, latestConnRef.current.isOnline);
-    const unsubscribe = durableOutbox.subscribe((changedHostId) => {
+
+    const initialHostState = useHostSessionStore.getState();
+    scheduler.notifyConnectionState(
+      initialHostState.activeHost?.hostId,
+      initialHostState.connectionState.kind === 'online',
+    );
+
+    const unsubscribeHost = useHostSessionStore.subscribe((state, prev) => {
+      const nextHostId = state.activeHost?.hostId;
+      const nextOnline = state.connectionState.kind === 'online';
+      const prevHostId = prev.activeHost?.hostId;
+      const prevOnline = prev.connectionState.kind === 'online';
+      if (nextHostId !== prevHostId || nextOnline !== prevOnline) {
+        scheduler.notifyConnectionState(nextHostId, nextOnline);
+      }
+    });
+
+    const unsubscribeOutbox = durableOutbox.subscribe((changedHostId) => {
       scheduler.notifyOutboxChanged(changedHostId);
     });
+
     return () => {
-      unsubscribe();
+      unsubscribeHost();
+      unsubscribeOutbox();
       scheduler.dispose();
       if (schedulerRef.current === scheduler) {
         schedulerRef.current = null;
       }
     };
   }, [activeHostRef, chatCtrlRef, durableOutbox]);
-
-  useEffect(() => {
-    schedulerRef.current?.notifyConnectionState(activeHostId, isOnline);
-  }, [activeHostId, isOnline]);
 }

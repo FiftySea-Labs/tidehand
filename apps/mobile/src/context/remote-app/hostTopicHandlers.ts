@@ -864,9 +864,91 @@ export function reconcileCaughtTerminalRunTarget(params: {
           setProjectedGroupMessages(target.groupSessionId, page.items);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        // Best-effort group message reconciliation.
+      })
       .finally(() => {
         if (deferClear) clearRunTarget(runId);
       });
   }
+}
+
+/**
+ * Attaches the active host's topic-event router to an RPC session, dispatching
+ * inbox, host status, BOT/group session, flow overview, and live run streaming events.
+ */
+export function bindActiveHostTopicEvents(params: {
+  topicCtx: HostTopicEventContext;
+  runTargetRef: React.MutableRefObject<Map<string, RunTarget>>;
+  streamBatcherRef: React.MutableRefObject<{
+    enqueue: (key: string, value: MobileActiveRunStream, immediate?: boolean) => void;
+  } | null>;
+  removeQueuedRun: (runId: string) => void;
+  clearRunTarget: (runId: string) => void;
+}): void {
+  const { topicCtx, runTargetRef, streamBatcherRef, removeQueuedRun, clearRunTarget } = params;
+  const { hostId, rpc, chatCtrl, flowCtrl, activeHostRef, setFlows, setSchedules, setHostSummary } = topicCtx;
+
+  rpc.onTopicEvent((ev) => {
+    if (handleInboxChangedTopicEvent(topicCtx, ev)) return;
+    if (activeHostRef.current?.hostId !== hostId) return;
+    if (handleHostStatusTopicEvent(topicCtx, ev)) return;
+    if (ev.topic.startsWith('bot:') && ev.type === 'sessions.changed') {
+      handleBotSessionsChangedTopicEvent(topicCtx, ev);
+      return;
+    }
+    if (ev.topic.startsWith('group:') && ev.type === 'group.sessions.changed') {
+      handleGroupSessionsChangedTopicEvent(topicCtx, ev);
+      return;
+    }
+    if (ev.topic === 'flows:overview') {
+      void flowCtrl
+        .listOverview()
+        .then((overview) => {
+          setFlows(overview.flows);
+          setSchedules(overview.schedules);
+          useRunStreamStore.getState().reconcileActiveFlowRuns(overview.flows);
+        })
+        .catch(() => {
+          // Best-effort flows overview refresh.
+        });
+      return;
+    }
+    if (!ev.topic.startsWith('run:')) return;
+    const runId = ev.topic.slice(4);
+    if (ev.type === 'run.usage') {
+      handleRunUsageTopicEvent({
+        hostId,
+        runId,
+        target: runTargetRef.current.get(runId),
+        payload: ev.payload,
+      });
+      return;
+    }
+    const snap = chatCtrl.getActiveRun(runId);
+    const isSettledEvent = ev.type === 'settled' || ev.type === 'run.settled';
+    if (snap) {
+      streamBatcherRef.current?.enqueue(runId, snap, isSettledEvent);
+      if (snap.status !== 'queued') {
+        removeQueuedRun(runId);
+      }
+    }
+    if (isSettledEvent) {
+      useRunStreamStore.getState().removeActiveEntityRunByRunId(runId);
+      removeQueuedRun(runId);
+      void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {
+        // Best-effort unsubscribe on settled run topic.
+      });
+      const target = runTargetRef.current.get(runId);
+      if (target) {
+        handleSettledRunTargetRefresh({ ctx: topicCtx, runId, target, payload: ev.payload, snap, clearRunTarget });
+      }
+      void rpc
+        .invoke<HostSummarySnapshot>('remote.hostSummary', {})
+        .then((sum) => setHostSummary(sum))
+        .catch(() => {
+          // Best-effort host summary refresh after settled run.
+        });
+    }
+  });
 }

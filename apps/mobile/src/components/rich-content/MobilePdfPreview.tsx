@@ -4,6 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { loadPdfCMapBase64, loadPdfWebViewRuntime, type PdfWebViewRuntime } from '../../features/media/pdfRuntimeAsset';
 import {
+  buildPdfThemeUpdateScript,
+  schedulePdfChunkTransfer,
+  type PdfChunkTransferHandle,
+} from '../../features/media/pdfChunkPump';
+import {
   buildPdfWebViewHtml,
   isPdfWebViewNavigationAllowed,
   MAX_MOBILE_PDF_PREVIEW_BYTES,
@@ -99,7 +104,13 @@ export function MobilePdfPreview(props: {
   );
 
   const [runtime, setRuntime] = useState<PdfWebViewRuntime | null>(null);
-  const [pdfBase64, setPdfBase64] = useState<string | null>(null);
+  // Hold the up-to-40 MiB Base64 payload in a ref (never React state) and clear it immediately
+  // once chunked delivery commits to the WebView.
+  const pdfBase64Ref = useRef<string | null>(null);
+  const pdfPayloadLengthRef = useRef(0);
+  const [pdfPayloadVersion, setPdfPayloadVersion] = useState(0);
+  const loadingRef = useRef(true);
+  const activeTransferRef = useRef<PdfChunkTransferHandle | null>(null);
   const [loading, setLoading] = useState(true);
   const [oversized, setOversized] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -127,12 +138,21 @@ export function MobilePdfPreview(props: {
 
   const [sharing, setSharing] = useState(false);
 
+  const cancelActiveTransfer = useCallback(() => {
+    pdfTransferIdRef.current += 1;
+    activeTransferRef.current?.cancel();
+    activeTransferRef.current = null;
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      cancelActiveTransfer();
+      pdfBase64Ref.current = null;
+      pdfPayloadLengthRef.current = 0;
     };
-  }, []);
+  }, [cancelActiveTransfer]);
 
   const sendCommand = useCallback((cmd: Record<string, unknown>) => {
     const serialized = JSON.stringify(cmd);
@@ -141,11 +161,14 @@ export function MobilePdfPreview(props: {
 
   const loadSource = useCallback(async () => {
     const requestId = ++loadRequestIdRef.current;
+    cancelActiveTransfer();
+    loadingRef.current = true;
     setLoading(true);
     setOversized(false);
     setErrorMessage(null);
     setPasswordReason(null);
-    setPdfBase64(null);
+    pdfBase64Ref.current = null;
+    pdfPayloadLengthRef.current = 0;
     setTotalPages(0);
     setHasStatus(false);
     setPage(1);
@@ -171,7 +194,9 @@ export function MobilePdfPreview(props: {
         const loadedRuntime = await loadPdfWebViewRuntime();
         if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
         setRuntime(loadedRuntime);
-        setPdfBase64(cachedB64);
+        pdfBase64Ref.current = cachedB64;
+        pdfPayloadLengthRef.current = cachedB64.length;
+        setPdfPayloadVersion((v) => v + 1);
         return;
       }
       const [loadedRuntime, base64] = await Promise.all([
@@ -181,16 +206,19 @@ export function MobilePdfPreview(props: {
       if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
       writeCachedPdfBase64(localUri, base64, fileMeta);
       setRuntime(loadedRuntime);
-      setPdfBase64(base64);
+      pdfBase64Ref.current = base64;
+      pdfPayloadLengthRef.current = base64.length;
+      setPdfPayloadVersion((v) => v + 1);
     } catch {
       if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
       setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
     } finally {
       if (mountedRef.current && requestId === loadRequestIdRef.current) {
+        loadingRef.current = false;
         setLoading(false);
       }
     }
-  }, [localUri]);
+  }, [cancelActiveTransfer, localUri]);
 
   useEffect(() => {
     lastHandledJumpSeqRef.current = 0;
@@ -205,24 +233,26 @@ export function MobilePdfPreview(props: {
     void loadSource();
   }, [loadSource]);
 
-  const themeKey = `${theme.scheme}:${theme.colors.background}:${theme.colors.text}:${theme.colors.muted}:${theme.colors.accent}`;
-  const webViewInstanceKey = `${webViewKey}-${themeKey}`;
+  // Keep the WebView instance key independent of theme mode/colors so switching Light/Dark
+  // updates CSS variables via `window.__thSetTheme` instead of tearing down PDF.js.
+  const webViewInstanceKey = String(webViewKey);
+  const initialThemeVarsRef = useRef({
+    background: theme.colors.background,
+    text: theme.colors.text,
+    muted: theme.colors.muted,
+    accent: theme.colors.accent,
+  });
 
-  // Keep the HTML shell independent of `name` so switching `localUri` reuses the already-booted
-  // PDF.js runtime in place instead of reloading the WebView.
+  // Keep the HTML shell independent of `name` and live theme changes so switching `localUri`
+  // or theme reuses the already-booted PDF.js runtime in place instead of reloading the WebView.
   const html = useMemo(() => {
     if (!runtime) return null;
     return buildPdfWebViewHtml({
       runtime,
       title: 'PDF',
-      themeVars: {
-        background: theme.colors.background,
-        text: theme.colors.text,
-        muted: theme.colors.muted,
-        accent: theme.colors.accent,
-      },
+      themeVars: initialThemeVarsRef.current,
     });
-  }, [runtime, theme.colors.accent, theme.colors.background, theme.colors.muted, theme.colors.text]);
+  }, [runtime]);
 
   const showWebView = Boolean(html && !oversized && !errorMessage);
 
@@ -235,28 +265,74 @@ export function MobilePdfPreview(props: {
     if (!showWebView || prevWebViewKeyRef.current !== webViewInstanceKey) {
       prevWebViewKeyRef.current = webViewInstanceKey;
       lastLoadedPayloadRef.current = null;
+      cancelActiveTransfer();
       setReadyTick(0);
     }
-  }, [webViewInstanceKey, showWebView]);
+  }, [cancelActiveTransfer, webViewInstanceKey, showWebView]);
+
+  // Push theme updates into the live WebView without reloading PDF.js or re-transferring bytes.
+  useEffect(() => {
+    if (readyTick <= 0) return;
+    const script = buildPdfThemeUpdateScript({
+      background: theme.colors.background,
+      text: theme.colors.text,
+      muted: theme.colors.muted,
+      accent: theme.colors.accent,
+    });
+    webViewRef.current?.injectJavaScript(script);
+  }, [readyTick, theme.colors.accent, theme.colors.background, theme.colors.muted, theme.colors.text]);
 
   useEffect(() => {
-    if (readyTick <= 0 || !pdfBase64) return;
-    const payloadKey = `${webViewInstanceKey}:${readyTick}:${localUri}:${pdfBase64.length}`;
+    if (readyTick <= 0) return;
+    const base64 = pdfBase64Ref.current;
+    if (!base64) {
+      // If the WebView recovered from process termination after the ref was freed, reload from cache/disk.
+      if (lastLoadedPayloadRef.current === null && !loadingRef.current && !oversized && !errorMessage) {
+        void loadSource();
+      }
+      return;
+    }
+    const payloadKey = `${webViewInstanceKey}:${readyTick}:${localUri}:${pdfPayloadVersion}:${pdfPayloadLengthRef.current}`;
     if (lastLoadedPayloadRef.current === payloadKey) return;
     lastLoadedPayloadRef.current = payloadKey;
+    cancelActiveTransfer();
     const transferId = ++pdfTransferIdRef.current;
-    const chunks = splitPdfBase64Chunks(pdfBase64);
-    sendCommand({ type: 'loadPdfStart', transferId, totalChunks: chunks.length });
-    for (let index = 0; index < chunks.length; index += 1) {
-      sendCommand({ type: 'loadPdfChunk', transferId, index, chunk: chunks[index] });
-    }
-    sendCommand({ type: 'loadPdfCommit', transferId });
-  }, [localUri, pdfBase64, readyTick, sendCommand, webViewInstanceKey]);
+    const chunks = splitPdfBase64Chunks(base64);
+    const handle = schedulePdfChunkTransfer({
+      transferId,
+      chunks,
+      sendCommand,
+      isCancelled: () => !mountedRef.current || pdfTransferIdRef.current !== transferId,
+      onComplete: () => {
+        if (pdfTransferIdRef.current === transferId) {
+          activeTransferRef.current = null;
+          pdfBase64Ref.current = null;
+        }
+      },
+    });
+    activeTransferRef.current = handle;
+    return () => {
+      if (activeTransferRef.current === handle) {
+        activeTransferRef.current = null;
+      }
+      handle.cancel();
+    };
+  }, [
+    cancelActiveTransfer,
+    errorMessage,
+    loadSource,
+    localUri,
+    oversized,
+    pdfPayloadVersion,
+    readyTick,
+    sendCommand,
+    webViewInstanceKey,
+  ]);
 
   useEffect(() => {
     if (readyTick <= 0) return;
     sendCommand({ type: 'setHighlights', highlights: highlights ?? [] });
-  }, [highlights, localUri, pdfBase64, readyTick, sendCommand, totalPages]);
+  }, [highlights, localUri, pdfPayloadVersion, readyTick, sendCommand, totalPages]);
 
   // Sync visibility to WebView (pausing hidden ResizeObserver reflows) and clear active selection/search on hide.
   useEffect(() => {
@@ -364,11 +440,12 @@ export function MobilePdfPreview(props: {
   );
 
   const handleProcessTerminated = useCallback(() => {
+    cancelActiveTransfer();
     lastLoadedPayloadRef.current = null;
     setTotalPages(0);
     setHasStatus(false);
     setReadyTick(0);
-  }, []);
+  }, [cancelActiveTransfer]);
 
   const handleCrashFallback = useCallback(() => {
     setErrorMessage(tMobile(language, 'mobile.media.pdfLoadFailed'));

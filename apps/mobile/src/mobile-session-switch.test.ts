@@ -48,21 +48,59 @@ function scanCallbackStateViolations(fileLabel: string, src: string, stateNames:
   return violations;
 }
 
-test('RemoteAppContext and extracted remote-app hooks: zero useCallback actions depend on React state', () => {
+test('RemoteAppContext and extracted remote-app hooks: zero local useState and zero useCallback actions depend on React state', () => {
   const src = readMobileFile(join(mobileRoot, 'src/context/RemoteAppContext.tsx'));
 
-  const stateNames = new Set<string>();
+  const localStateNames = new Set<string>();
   for (const match of src.matchAll(/const \[(\w+),\s*set\w+\]\s*=\s*useState/g)) {
-    stateNames.add(match[1]!);
+    localStateNames.add(match[1]!);
   }
-  assert.ok(stateNames.has('conversationsByBot'), 'expected conversationsByBot state');
-  assert.ok(stateNames.has('groupSessionsByChat'), 'expected groupSessionsByChat state');
+  assert.equal(
+    localStateNames.size,
+    0,
+    `RemoteAppContext must use single-source Zustand stores with zero local useState (found: ${[...localStateNames].join(', ')})`,
+  );
 
-  const violations = scanCallbackStateViolations('RemoteAppContext.tsx', src, stateNames);
+  const guardedStoreStateNames = new Set([
+    'bootReady',
+    'hydrationState',
+    'quietStartUntil',
+    'language',
+    'relayEnv',
+    'connectionState',
+    'pairingState',
+    'activeHost',
+    'demoMode',
+    'hostPoolEntries',
+    'allPendingAttentions',
+    'pushStatus',
+    'nonGmsKeepaliveMode',
+    'hostSummary',
+    'effectiveAcl',
+    'hostCapabilities',
+    'securityEvents',
+    'bots',
+    'botGroups',
+    'flowGroups',
+    'sidebarPrefs',
+    'groupChats',
+    'projects',
+    'groupSessionsByChat',
+    'groupMessagesBySession',
+    'conversationsByBot',
+    'messagesBySession',
+    'hasMoreBySession',
+    'queuedBySession',
+    'flows',
+    'schedules',
+    'attentions',
+  ]);
+
+  const violations = scanCallbackStateViolations('RemoteAppContext.tsx', src, guardedStoreStateNames);
 
   // Also verify every extracted action/pool/hydration hook in src/context/remote-app/use*.ts.
   const remoteAppDir = join(mobileRoot, 'src/context/remote-app');
-  const excludedEffectHooks = new Set(['useRemoteStoreSync.ts', 'useLiveMetaPersistence.ts']);
+  const excludedEffectHooks = new Set(['useLiveMetaPersistence.ts']);
   const hookFiles = readdirSync(remoteAppDir)
     .filter((name) => name.startsWith('use') && name.endsWith('.ts') && !name.endsWith('.test.ts'))
     .filter((name) => !excludedEffectHooks.has(name))
@@ -74,7 +112,7 @@ test('RemoteAppContext and extracted remote-app hooks: zero useCallback actions 
     if (/\buseState\s*[<(]/.test(hookSrc)) {
       violations.push(`${fileName} declares useState inside an action/pool hook`);
     }
-    violations.push(...scanCallbackStateViolations(fileName, hookSrc, stateNames));
+    violations.push(...scanCallbackStateViolations(fileName, hookSrc, guardedStoreStateNames));
   }
 
   assert.deepEqual(violations, [], `useCallback actions must read mutable state via refs: ${violations.join('; ')}`);

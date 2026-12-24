@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as Network from 'expo-network';
 import type { MobileNetworkKind, RelayEnvironment } from '@tidehand/remote-protocol';
 import type { MobileChatMessage } from '../../features/bots/botChatStore';
@@ -13,7 +13,16 @@ import { clearKatexRuntimeCache } from '../../features/media/katexRuntimeAsset';
 import { clearMermaidRuntimeCache } from '../../features/media/mermaidRuntimeAsset';
 import { clearPdfRuntimeCaches } from '../../features/media/pdfRuntimeAsset';
 import { createMobileMemoryPressureController, pruneIdleSessionMessages } from '../../features/memory/memoryPressure';
-import { useChatStore, useRunStreamStore } from '../../stores/remoteStores';
+import { useChatStore, useHostSessionStore, useRunStreamStore } from '../../stores/remoteStores';
+import {
+  formatKeepaliveNotificationCopy,
+  NON_GMS_KEEPALIVE_STORAGE_KEY,
+  normalizeKeepaliveMode,
+  shouldRunNonGmsKeepalive,
+  type NonGmsKeepaliveMode,
+} from '../../features/notifications/nonGmsKeepalive';
+import { syncNativeKeepaliveService } from '../../features/updates/androidInstallerBridge';
+import type { getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import {
   createHostPushRegistrationDeduplicator,
   type createNativePushSealBridge,
@@ -42,8 +51,9 @@ import { mapAppState, mapNetworkState } from './helpers';
 import { getSubscribedBotSessionsSnapshot } from './hydrateHostSnapshot';
 
 export function useOsAndPushLifecycle(params: {
-  language: MobileLanguage;
   testEntryEnabled: boolean;
+  cacheStorage: ReturnType<typeof getSharedMobilePrefsStorage>;
+  setNonGmsKeepaliveModeState: (next: NonGmsKeepaliveMode) => void;
   secretStorage: ReturnType<typeof createMobileSecretStorage>;
   nativePushSealBridge: ReturnType<typeof createNativePushSealBridge>;
   metaPersister: ReturnType<typeof createDebouncedMetaPersister>;
@@ -68,8 +78,9 @@ export function useOsAndPushLifecycle(params: {
   onOpenDeepLink: (deepLink: string) => void;
 }): void {
   const {
-    language,
     testEntryEnabled,
+    cacheStorage,
+    setNonGmsKeepaliveModeState,
     secretStorage,
     nativePushSealBridge,
     metaPersister,
@@ -187,7 +198,6 @@ export function useOsAndPushLifecycle(params: {
                 delete nextBeforeSeqRef.current[sessionId];
               }
             }
-            useChatStore.getState().patch({ messagesBySession: next });
           }
           return next;
         });
@@ -248,10 +258,62 @@ export function useOsAndPushLifecycle(params: {
     };
   }, []);
 
-  // Register interactive L2 approval categories, push token rotation, and OS notification tap/actions (M14).
+  // Register interactive L2 approval categories whenever active language changes (M14).
   useEffect(() => {
-    void registerNotificationCategories(language);
-  }, [language]);
+    void registerNotificationCategories(useHostSessionStore.getState().language);
+    return useHostSessionStore.subscribe((state, prev) => {
+      if (state.language !== prev.language) {
+        void registerNotificationCategories(state.language);
+      }
+    });
+  }, []);
+
+  // Hydrate and sync domestic non-GMS Android foreground keepalive service directly from Zustand.
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    let active = true;
+    void Promise.resolve(cacheStorage.getItem(NON_GMS_KEEPALIVE_STORAGE_KEY))
+      .then((raw) => {
+        if (active && raw) setNonGmsKeepaliveModeState(normalizeKeepaliveMode(raw));
+      })
+      .catch(() => {
+        // Best-effort keepalive preference hydration.
+      });
+
+    const syncKeepalive = () => {
+      const state = useHostSessionStore.getState();
+      const onlineCount = state.hostPoolEntries.filter((e) => e.connectionState.kind === 'online').length;
+      const shouldRun = shouldRunNonGmsKeepalive({
+        platform: 'android',
+        gmsAvailable: state.gmsAvailable,
+        mode: state.nonGmsKeepaliveMode,
+        hasPairedHosts: state.hostPoolEntries.length > 0,
+      });
+      const copy = formatKeepaliveNotificationCopy(state.language, state.activeHost?.hostName, onlineCount);
+      void syncNativeKeepaliveService({
+        shouldRun,
+        title: copy.title,
+        body: copy.body,
+      });
+    };
+
+    syncKeepalive();
+    const unsubKeepalive = useHostSessionStore.subscribe((state, prev) => {
+      if (
+        state.activeHost?.hostName !== prev.activeHost?.hostName ||
+        state.gmsAvailable !== prev.gmsAvailable ||
+        state.hostPoolEntries !== prev.hostPoolEntries ||
+        state.language !== prev.language ||
+        state.nonGmsKeepaliveMode !== prev.nonGmsKeepaliveMode
+      ) {
+        syncKeepalive();
+      }
+    });
+    return () => {
+      active = false;
+      unsubKeepalive();
+    };
+  }, [cacheStorage, setNonGmsKeepaliveModeState]);
 
   useEffect(() => {
     const { platform } = resolveMobileDeviceIdentity();

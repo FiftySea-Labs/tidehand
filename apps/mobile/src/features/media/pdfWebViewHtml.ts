@@ -1026,8 +1026,18 @@ export function buildPdfWebViewHtml(params: {
     });
   }
 
+  function applyThemeVars(vars){
+    var s = vars && typeof vars === "object" && document.documentElement && document.documentElement.style;
+    if (!s || typeof s.setProperty !== "function") return;
+    if (typeof vars.background === "string" && vars.background) s.setProperty("--bg", vars.background);
+    if (typeof vars.text === "string" && vars.text) s.setProperty("--fg", vars.text);
+    if (typeof vars.muted === "string" && vars.muted) s.setProperty("--muted", vars.muted);
+    if (typeof vars.accent === "string" && vars.accent) s.setProperty("--accent", vars.accent);
+  }
+  window.__thSetTheme = applyThemeVars;
   window.__pdfViewerCmd = function(cmd){
     if (!cmd || typeof cmd !== "object") return;
+    if (cmd.type === "setTheme") { applyThemeVars(cmd.themeVars); return; }
     if (cmd.type === "ping") {
       if (!pdfDoc && !loadingTask && incomingTransferId === null) {
         post({ type: "ready" });
