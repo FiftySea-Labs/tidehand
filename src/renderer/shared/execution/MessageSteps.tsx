@@ -130,6 +130,7 @@ export function MessageSteps(props: {
   let reasoningScrollEl: HTMLDivElement | undefined;
   let rafId: number | undefined;
   let hydratingReasoningForRunId: string | undefined;
+  let attemptedHydrationRunId: string | undefined;
 
   const reasoning = () => {
     const id = props.run?.id;
@@ -187,6 +188,7 @@ export function MessageSteps(props: {
     prevRunId = id;
     if (!shouldReset) return;
     hydratingReasoningForRunId = undefined;
+    attemptedHydrationRunId = undefined;
     setHydratedReasoning(undefined);
     setUserOverride(props.defaultOpen ? 'expanded' : 'auto');
     setPinnedToBottom(true);
@@ -194,32 +196,43 @@ export function MessageSteps(props: {
   });
 
   // Lazily hydrate full settled reasoning via `runs.get` only when the reader expands a
-  // truncated `projection: 'chat'` run, keeping collapsed list payloads lightweight.
-  createEffect(
-    () => ({
-      id: props.run?.id,
-      truncated: Boolean(props.run?.reasoningTruncated),
-      isOpen: open(),
-      active: Boolean(props.active),
-    }),
-    ({ id, truncated, isOpen, active }) => {
-      if (!id || !truncated || !isOpen || active) return;
-      if (untrack(hydratedReasoning)?.runId === id || hydratingReasoningForRunId === id) return;
-      hydratingReasoningForRunId = id;
-      void invoke<Run>('runs.get', { runId: id })
-        .then((full) => {
-          if (hydratingReasoningForRunId !== id) return;
-          const text = full?.reasoning?.trim();
-          if (text) setHydratedReasoning({ runId: id, text });
-        })
-        .catch(() => {
-          // Keep showing the 2,000-char prefix if full hydration fails.
-        })
-        .finally(() => {
-          if (hydratingReasoningForRunId === id) hydratingReasoningForRunId = undefined;
-        });
-    },
-  );
+  // truncated `projection: 'chat'` run, keeping collapsed list payloads lightweight and
+  // avoiding retry loops on failure or empty responses across subsequent `runs.list` refreshes.
+  const hydrationTrigger = createMemo(() => {
+    const id = props.run?.id;
+    const isOpen = open();
+    if (!isOpen) return '';
+    if (!id || !props.run?.reasoningTruncated || props.active) return '';
+    return id;
+  });
+
+  createEffect(hydrationTrigger, (id) => {
+    if (!id) {
+      if (!untrack(open)) attemptedHydrationRunId = undefined;
+      return;
+    }
+    if (
+      untrack(hydratedReasoning)?.runId === id ||
+      hydratingReasoningForRunId === id ||
+      attemptedHydrationRunId === id
+    ) {
+      return;
+    }
+    hydratingReasoningForRunId = id;
+    attemptedHydrationRunId = id;
+    void invoke<Run>('runs.get', { runId: id })
+      .then((full) => {
+        if (hydratingReasoningForRunId !== id) return;
+        const text = full?.reasoning?.trim();
+        if (text) setHydratedReasoning({ runId: id, text });
+      })
+      .catch(() => {
+        // Keep showing the 2,000-char prefix if full hydration fails; collapsing & reopening retries once.
+      })
+      .finally(() => {
+        if (hydratingReasoningForRunId === id) hydratingReasoningForRunId = undefined;
+      });
+  });
 
   createEffect(
     () => ({ len: reasoning().length, isOpen: open(), live: isLiveThinking() }),
@@ -285,6 +298,7 @@ export function MessageSteps(props: {
   });
 
   onCleanup(() => {
+    hydratingReasoningForRunId = undefined;
     if (rafId !== undefined) cancelAnimationFrame(rafId);
     if (collapseRafId !== undefined) cancelAnimationFrame(collapseRafId);
     if (tickerTimer) clearTimeout(tickerTimer);

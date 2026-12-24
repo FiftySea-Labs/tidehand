@@ -20,6 +20,7 @@ import { canRegenerateSessionTitleForHost } from '../../app/remote-privilege-gat
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Field, Modal } from '../../ui/components';
 import { AnchoredMenuPortal, computeAnchoredMenuPosition, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, LiveForm, Loading } from '../../ui/live';
 import type { Bot, Conversation, ConversationMessage } from './live-types';
@@ -77,6 +78,21 @@ export function SessionPopover(props: {
     width: string;
     'max-height': string;
   }>();
+
+  createKeyedEffect(
+    () => props.bot.id,
+    () => {
+      setOpen(false);
+      setQuery('');
+      setFilterTab('all');
+      setShowSystem(false);
+      setRenaming(undefined);
+      setTitleDraft('');
+      setDeleting(undefined);
+      setMenuSessionId(undefined);
+      setKbIdx(-1);
+    },
+  );
 
   function updatePopoverPosition() {
     if (!triggerBtnRef) return;

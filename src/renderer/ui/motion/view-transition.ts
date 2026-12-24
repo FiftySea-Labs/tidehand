@@ -86,12 +86,16 @@ export function runMainStageTransition(update: () => void | Promise<void>): void
     const transition = doc.startViewTransition(update);
     activeTransition = transition;
     if (transition.finished) {
-      void transition.finished.finally(() => {
-        if (activeTransition === transition) {
-          activeTransition = undefined;
-          clearTransitionFlag();
-        }
-      });
+      void transition.finished
+        .catch(() => {
+          // `skipTransition()` rejects `finished` with AbortError; swallow cleanly to prevent unhandled rejections.
+        })
+        .finally(() => {
+          if (activeTransition === transition) {
+            activeTransition = undefined;
+            clearTransitionFlag();
+          }
+        });
     } else {
       activeTransition = undefined;
       clearTransitionFlag();

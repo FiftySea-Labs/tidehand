@@ -123,6 +123,7 @@ export function ContextGauge(props: {
   createKeyedEffect(
     () => `${props.botId}:${props.sessionId ?? ''}`,
     () => {
+      setOpen(false);
       setCompactedNote(undefined);
       compactAction.clearError();
       extendedAction.clearError();

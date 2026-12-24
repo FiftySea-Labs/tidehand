@@ -176,7 +176,7 @@ function buildFallbackItems(
 
 /**
  * SolidJS 2 wrapper around `@tanstack/virtual-core` tailored for long desktop chat transcripts:
- * - Hysteresis threshold (`> 100` enables, `< 90` disables) prevents flicker near the boundary;
+ * - Hysteresis threshold (`> 36` enables, `< 28` disables) prevents flicker near the boundary;
  * - Keyed `createStore` per `message.id` keeps `<MessageItem>` instances mounted across offset updates;
  * - Microtask-batched `ResizeObserver` row measurement avoids layout thrash;
  * - Preserves `keptIndexes` (turn-top-anchor, search match, nav reading target, active L3 card)

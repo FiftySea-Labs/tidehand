@@ -109,4 +109,18 @@ describe('projectRunForList lightweight runs.list projections', () => {
     assert.equal(summaryRunning.steps?.[0]?.outputPreview, undefined);
     assert.equal(summaryRunning.steps?.[1]?.label, 'Read file');
   });
+
+  it('never splits UTF-16 surrogate pairs when truncating active text or settled reasoning', () => {
+    const base = makeHeavyRun('succeeded');
+    // Put a 4-byte emoji (2 UTF-16 code units) right across the 2,000-char boundary.
+    const emojiRun: Run = {
+      ...base,
+      reasoning: `${'a'.repeat(1_999)}🚀tail`,
+    };
+    const projected = projectRunForList(emojiRun, 'chat', isTerminal);
+    assert.equal(projected.reasoningTruncated, true);
+    assert.equal(projected.reasoning?.length, 1_999);
+    const lastCode = projected.reasoning!.charCodeAt(projected.reasoning!.length - 1);
+    assert.equal(lastCode >= 0xd800 && lastCode <= 0xdbff, false, 'must not end on an orphan high surrogate');
+  });
 });

@@ -282,6 +282,11 @@
   z-index: 3;
   background: var(--code-bg);
 }
+/* Virtualized rows position via `top: 0; transform: translateY(...)`; Chromium evaluates `position: sticky`
+ * against the untransformed layout box (`y = 0`), slamming sticky headers to the bottom of tall code blocks. */
+:root .transcript-virtual-row .md-code-head {
+  position: static;
+}
 .md-code-actions {
   display: inline-flex;
   align-items: center;

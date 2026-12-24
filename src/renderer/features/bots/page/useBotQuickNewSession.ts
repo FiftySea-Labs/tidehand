@@ -47,6 +47,7 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
   const sessionDrafts = new Map<string, BotSessionDraftSnapshot>();
   const draftKeyFor = (sid: string | undefined) => `${opts.hostKey()}:${opts.botId()}:${sid ?? 'new'}`;
   let activeDraftKey: string | undefined;
+  let suspendedForResolve = false;
 
   function saveDraftByKey(key: string) {
     const hasContent = Boolean(opts.draft().trim() || opts.stagedAttachments().length > 0 || opts.replyTo());
@@ -86,6 +87,25 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
   }
 
   /**
+   * Saves the outgoing BOT's draft and clears transient composer inputs while an uncached
+   * target BOT is still resolving its default `sessionId`, preventing transient `botId:new`
+   * keys from swallowing incoming staged drafts or handoffs.
+   */
+  function suspendForBotSwitch(): boolean {
+    if (suspendedForResolve) return false;
+    if (activeDraftKey !== undefined) {
+      saveDraftByKey(activeDraftKey);
+    }
+    activeDraftKey = undefined;
+    suspendedForResolve = true;
+    opts.setDraft('');
+    opts.setStagedAttachments([]);
+    opts.setStagedAnnotations({});
+    opts.setReplyTo(undefined);
+    return true;
+  }
+
+  /**
    * Single authoritative draft save/restore transition point invoked when the active
    * `(hostKey, botId, resolvedSessionId)` scope changes. Prevents double-write races
    * where navigating via `startQuickNew()` or `selectSession()` would otherwise clear
@@ -93,6 +113,12 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
    */
   function syncActiveSession(nextSid: string | undefined): boolean {
     const nextKey = draftKeyFor(nextSid);
+    if (suspendedForResolve) {
+      suspendedForResolve = false;
+      restoreDraftByKey(nextKey);
+      activeDraftKey = nextKey;
+      return true;
+    }
     if (activeDraftKey === undefined) {
       activeDraftKey = nextKey;
       return false;
@@ -194,6 +220,7 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
   return {
     saveDraft,
     restoreDraft,
+    suspendForBotSwitch,
     syncActiveSession,
     selectSession,
     startQuickNew,

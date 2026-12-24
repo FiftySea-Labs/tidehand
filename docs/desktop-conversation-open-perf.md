@@ -52,15 +52,15 @@ Following the Desktop Kinetic Stone motion rollout (#527, #529, #531) and conver
   - `CREATE INDEX IF NOT EXISTS idx_records_runs_created ON records(scope, json_extract(body, '$.createdAt') DESC) WHERE scope = 'runs' AND json_extract(body, '$.createdAt') IS NOT NULL;`
   - Strictly additive DDL → skips pre-migration `VACUUM INTO` backup automatically.
   - Eliminates full-table scan and `TEMP B-TREE` sort for `runs.list({ limit: N })`.
-- **List Projections (`src/main/runtime/run-helpers.ts`, `src/main/runtime/runs.ts`, `src/shared/host.ts`)**:
+- **List Projections (`src/main/runtime/run-helpers.ts`, `src/main/runtime/runs.ts`, `src/shared/host-run.ts`)**:
   - Add optional `projection?: 'summary' | 'chat'` input on `runs.list` (omitted keeps 100% backward-compatible full payload for existing callers/tests).
-  - Add optional `reasoningTruncated?: boolean` on `Run` (`src/shared/host.ts`).
+  - Add optional `reasoningTruncated?: boolean` on `Run` (`src/shared/host-run.ts`).
   - **`projection: 'summary'`** (used by `App.tsx` `liveRuns`):
-    - Retains run status, timestamps, queue/pause flags, errors, `request` metadata, `totalStepCount`, `toolPreparing`, compact `result`, truncated active `text`, and for active runs only lightweight step metadata (omitting `inputPreview`, `outputPreview`, `reasoning`, `stepNotes`, `uiBlocks`, and settled `steps`).
+    - Retains run status, timestamps, queue/pause flags, errors, `request` metadata, `totalStepCount`, `toolPreparing`, compact `result`, surrogate-safe truncated active `text`, and for active runs only lightweight step metadata (omitting `inputPreview`, `outputPreview`, `reasoning`, `stepNotes`, `uiBlocks`, and settled `steps`).
   - **`projection: 'chat'`** (used by `BotPage.tsx` `runs` and `EmbeddedBotChatPane.tsx` / `GroupChatPage.tsx`):
     - Strips `inputPreview` and `outputPreview` from every `RunStep` (never rendered in `MessageSteps`; full previews remain in `runs.get` / `runs.listAllSteps`).
     - For active runs, keeps full `text`, `reasoning`, `stepNotes`, `uiBlocks`, `toolPreparing`.
-    - For terminal/settled runs, omits redundant `text` (already persisted in `conversations.page`), preserves `steps` (without `inputPreview`/`outputPreview`), `stepNotes`, `uiBlocks`, `switchOffer`, `error`, `usage`, `timing`, and caps `reasoning` at `2,000` chars with `reasoningTruncated: true` when longer.
+    - For terminal/settled runs, retains `text` (preserving seamless `streamHold` handoff before `conversations.page` arrives), `steps` (without `inputPreview`/`outputPreview`), `stepNotes`, `uiBlocks`, `switchOffer`, `error`, `usage`, `timing`, and caps `reasoning` at `2,000` chars (UTF-16 surrogate-safe) with `reasoningTruncated: true` when longer.
   - **On-Demand Full Thinking Hydration (`src/renderer/shared/execution/MessageSteps.tsx`)**:
     - When the user expands a settled `MessageSteps` rail whose `run.reasoningTruncated === true`, fetch full `reasoning` once via `invoke('runs.get', { runId })` and display it seamlessly without losing collapsed summary parity.
 
@@ -105,7 +105,7 @@ Following the Desktop Kinetic Stone motion rollout (#527, #529, #531) and conver
 2. `data-main-stage-transition="true"` is present on `<html>` only during an active cross-section View Transition, with `:root { view-transition-name: none; }` preventing double full-window snapshots.
 3. `.entity-empty-tail` no longer animates `flex-grow`; sending the first message from centered empty stage animates `.entity-footer` via compositor `transform` without remounting `<BotComposer>`.
 4. SQLite Migration 25 creates `idx_records_runs_created`; `EXPLAIN QUERY PLAN` for `runs.list({ limit: 60 })` uses `idx_records_runs_created` with zero `TEMP B-TREE` sort.
-5. `runs.list` with `projection: 'summary'` and `projection: 'chat'` reduces real-DB payload size by >90% while preserving all UI fields and lazy-loading full truncated reasoning on expand in `MessageSteps`.
+5. `runs.list` with `projection: 'summary'` and `projection: 'chat'` reduces real-DB payload size by >85–95% while preserving all UI fields (`streamHold` `text`, step metadata, subagent fields) and lazy-loading full truncated reasoning on expand in `MessageSteps` without retry loops on failure.
 6. Switching between two BOTs in `DesktopContent` reuses the mounted `<BotPage>` and `<BotComposer>` DOM nodes while cleanly resetting per-BOT transient UI state.
 7. `createChatVirtualizer` enforces the `36 / 28` hysteresis threshold and passes all virtualization, jump, selection, and reclaim tests.
 8. All repo static gates, unit/UI tests, desktop build, and bundle-budget checks pass.

@@ -48,4 +48,59 @@ describe('ui/motion pure helpers', () => {
     });
     assert.equal(ran, true);
   });
+
+  it('swallows AbortError from skipTransition() on rapid back-to-back cross-section transitions', async () => {
+    const prevDoc = globalThis.document;
+    let unhandled: unknown;
+    const onUnhandled = (reason: unknown) => {
+      unhandled = reason;
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const dataset: Record<string, string | undefined> = {};
+      const rejects: Array<(err: Error) => void> = [];
+      let resolveSecond: (() => void) | undefined;
+      let calls = 0;
+      (globalThis as unknown as { document: unknown }).document = {
+        visibilityState: 'visible',
+        documentElement: { dataset },
+        startViewTransition(update: () => void) {
+          calls += 1;
+          update();
+          if (calls === 1) {
+            let rejectFirst!: (err: Error) => void;
+            const finished = new Promise<void>((_, reject) => {
+              rejectFirst = reject;
+              rejects.push(reject);
+            });
+            return {
+              finished,
+              skipTransition() {
+                rejectFirst(Object.assign(new Error('Transition was skipped'), { name: 'AbortError' }));
+              },
+            };
+          }
+          const finished = new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          });
+          return { finished, skipTransition() {} };
+        },
+      };
+
+      runMainStageTransition(() => {});
+      assert.equal(dataset.mainStageTransition, 'true');
+      // Rapid second call skips the first transition, rejecting first `finished` with AbortError.
+      runMainStageTransition(() => {});
+      assert.equal(dataset.mainStageTransition, 'true');
+      resolveSecond?.();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+      assert.equal(dataset.mainStageTransition, undefined);
+      assert.equal(unhandled, undefined, 'skipTransition() rejection must not leak as unhandledRejection');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      (globalThis as unknown as { document: unknown }).document = prevDoc;
+    }
+  });
 });

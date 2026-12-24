@@ -124,6 +124,16 @@ export type RunListProjection = 'summary' | 'chat';
 const SUMMARY_LIST_ACTIVE_TEXT_MAX_CHARS = 500;
 const CHAT_LIST_SETTLED_REASONING_MAX_CHARS = 2_000;
 
+/** Slices a UTF-16 string up to `maxChars` without splitting a trailing surrogate pair. */
+function sliceSurrogateSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const end =
+    maxChars > 0 && text.charCodeAt(maxChars - 1) >= 0xd800 && text.charCodeAt(maxChars - 1) <= 0xdbff
+      ? maxChars - 1
+      : maxChars;
+  return text.slice(0, end);
+}
+
 function stripStepPreviews(step: Run['steps'] extends Array<infer S> | undefined ? S : never) {
   if (step.inputPreview === undefined && step.outputPreview === undefined) return step;
   const { inputPreview: _in, outputPreview: _out, ...rest } = step;
@@ -152,7 +162,7 @@ export function projectRunForList(
       status: run.status,
       lastSeq: run.lastSeq,
       createdAt: run.createdAt,
-      text: active ? run.text.slice(0, SUMMARY_LIST_ACTIVE_TEXT_MAX_CHARS) : '',
+      text: active ? sliceSurrogateSafe(run.text, SUMMARY_LIST_ACTIVE_TEXT_MAX_CHARS) : '',
       ...(run.updatedAt !== undefined ? { updatedAt: run.updatedAt } : {}),
       ...(run.queueOrder !== undefined ? { queueOrder: run.queueOrder } : {}),
       ...(run.editLockedAt !== undefined ? { editLockedAt: run.editLockedAt } : {}),
@@ -187,7 +197,7 @@ export function projectRunForList(
     ...(strippedSteps !== undefined ? { steps: strippedSteps } : {}),
     ...(truncateSettledReasoning
       ? {
-          reasoning: run.reasoning!.slice(0, CHAT_LIST_SETTLED_REASONING_MAX_CHARS),
+          reasoning: sliceSurrogateSafe(run.reasoning!, CHAT_LIST_SETTLED_REASONING_MAX_CHARS),
           reasoningTruncated: true,
         }
       : {}),

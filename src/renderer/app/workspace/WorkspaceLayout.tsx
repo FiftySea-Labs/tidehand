@@ -50,6 +50,8 @@ export function WorkspaceLayout(
     inspector: JSX.Element;
     footer?: JSX.Element;
     centeredEmptyStage?: boolean;
+    /** Scope key (`botId:sessionId`) so empty-stage FLIP glide plays only on in-place send, never on cross-session switches. */
+    emptyStageScopeKey?: string;
     emptyTail?: JSX.Element;
   }>,
 ) {
@@ -65,37 +67,61 @@ export function WorkspaceLayout(
 
   let titleButton!: HTMLButtonElement;
   let closeButton!: HTMLButtonElement;
+  let mainEl: HTMLElement | undefined;
   let footerEl: HTMLDivElement | undefined;
   let wasCenteredEmpty = untrack(() => Boolean(props.centeredEmptyStage));
+  let lastCenteredScopeKey = untrack(() => (props.centeredEmptyStage ? props.emptyStageScopeKey : undefined));
   let lastCenteredFooterTop: number | undefined;
   let footerGlideAnim: Animation | undefined;
+  let centeredResizeObserver: ResizeObserver | undefined;
+
+  function stopCenteredMeasure() {
+    centeredResizeObserver?.disconnect();
+    centeredResizeObserver = undefined;
+  }
+
+  function sampleCenteredFooterTop() {
+    if (!wasCenteredEmpty || !footerEl) return;
+    const top = footerEl.getBoundingClientRect().top;
+    if (Number.isFinite(top) && top > 0) lastCenteredFooterTop = top;
+  }
 
   onCleanup(() => {
+    stopCenteredMeasure();
     footerGlideAnim?.cancel();
     footerGlideAnim = undefined;
   });
 
-  // Compositor-only FLIP glide when leaving the centered empty launchpad stage (e.g. first send):
-  // layout snaps in a single frame without animating `flex-grow`, eliminating 320ms Flexbox reflows
-  // and ResizeObserver storms while keeping the composer smoothly gliding down to the bottom dock.
+  // Compositor-only FLIP glide when leaving the centered empty launchpad stage in place
+  // (e.g. first message send): layout snaps in a single frame without animating `flex-grow`,
+  // eliminating 320ms Flexbox reflows and ResizeObserver storms while keeping the composer
+  // smoothly gliding down to the bottom dock. Skips when switching across sessions/BOTs.
   createEffect(
-    () => Boolean(props.centeredEmptyStage),
-    (centered) => {
+    () => ({ centered: Boolean(props.centeredEmptyStage), scopeKey: props.emptyStageScopeKey }),
+    ({ centered, scopeKey }) => {
       const prevCentered = wasCenteredEmpty;
+      const prevScopeKey = lastCenteredScopeKey;
       wasCenteredEmpty = centered;
       if (!footerEl) return;
       if (centered) {
-        queueMicrotask(() => {
-          if (wasCenteredEmpty && footerEl) {
-            const top = footerEl.getBoundingClientRect().top;
-            if (Number.isFinite(top) && top > 0) lastCenteredFooterTop = top;
-          }
-        });
+        footerGlideAnim?.cancel();
+        footerGlideAnim = undefined;
+        lastCenteredScopeKey = scopeKey;
+        stopCenteredMeasure();
+        queueMicrotask(sampleCenteredFooterTop);
+        if (typeof ResizeObserver === 'function') {
+          centeredResizeObserver = new ResizeObserver(sampleCenteredFooterTop);
+          centeredResizeObserver.observe(footerEl);
+          if (mainEl) centeredResizeObserver.observe(mainEl);
+        }
         return;
       }
-      if (!prevCentered) return;
+      stopCenteredMeasure();
       const fromTop = lastCenteredFooterTop;
       lastCenteredFooterTop = undefined;
+      lastCenteredScopeKey = undefined;
+      if (!prevCentered) return;
+      if (scopeKey !== undefined && prevScopeKey !== undefined && scopeKey !== prevScopeKey) return;
       if (
         fromTop === undefined ||
         isReducedMotion() ||
@@ -180,7 +206,10 @@ export function WorkspaceLayout(
       style={{ '--inspector-width': `${inspectorWidth()}px` }}
     >
       <main
-        ref={props.mainRef}
+        ref={(el) => {
+          mainEl = el;
+          props.mainRef?.(el);
+        }}
         class={[
           'entity-main',
           {
