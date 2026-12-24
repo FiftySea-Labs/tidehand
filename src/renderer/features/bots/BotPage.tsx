@@ -567,19 +567,26 @@ export function BotPage(props: BotPageProps) {
     </Show>
   );
 
-  const isCenteredEmptyStage = createMemo(
-    () =>
+  const isCenteredEmptyStage = createMemo(() => {
+    const failedRun = derived.latestRun();
+    const hasVisibleFailedRun = failedRun?.status === 'failed' && failedRun.id !== commands.dismissedFailedRunId();
+    return (
       !split.splitActive() &&
       !props.bot.archived &&
       !session()?.archived &&
       !messages.loading() &&
       !sessions.loading() &&
+      !messages.error() &&
+      !sessions.error() &&
+      !runs.error() &&
+      !hasVisibleFailedRun &&
       transcript().length === 0 &&
       !derived.interim() &&
       !derived.inProgress() &&
       !shortcuts.terminalOpen() &&
-      !shortcuts.findOpen(),
-  );
+      !shortcuts.findOpen()
+    );
+  });
 
   const renderPrimaryTranscript = () => (
     <>
