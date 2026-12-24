@@ -124,6 +124,14 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     detail:
       'Configure Semantic Search locally under Settings -> Models -> Semantic search (open_settings_link({ scope: "settings", page: "models", target: "models.semanticSearch" })) by reusing an existing OpenAI-compatible or Google Gemini connection, connecting a local loopback embedding server (Ollama, LM Studio, Magpie, llama.cpp, vLLM), or providing a custom endpoint with a keychain-stored API key. Embeddings are stored exclusively inside host workspace.sqlite as Int8-quantized vectors (never inside user project folders), indexed asynchronously after commit with secret scrubbing and sensitive-path skipping, and combined with FTS5 lexical rankings via RRF across project_search, memory_search, and session_history_search with a 1500ms query timeout and silent FTS5 fallback. Privacy-isolated projects never send chunks or queries to non-loopback cloud embedding endpoints by default (Fence 8).',
   },
+  {
+    key: 'shared-approval-readonly-waiting',
+    title: 'Shared Approval Read-Only Waiting & Server-Side Redaction',
+    oneLiner:
+      'Non-approving shared members see a calm L1 read-only waiting bar with category-level server-side redaction, zero approval Push/Live Activity/Inbox badge noise, and requester-only stop-loss cancellation.',
+    detail:
+      'Under Host ACL family and collaborator sharing, a single main-process authority evaluator (`evaluateAttentionAccess`) governs approval visibility, response rights, Inbox inclusion, push delivery, and session badges. Whenever a viewing principal lacks authority to approve a paused tool call (including `delegate_to_owner`, `none`, read-only grants, or another principal’s run under self-scoped approval policies), the host rebuilds the attention payload from a strict allowlist containing only a coarse action category (stripping commands, paths, diffs, URLs, destinations, and raw arguments), blocks `attention.getFullPayload` with `ACL_FORBIDDEN`, redacts waiting tool-step inputs, excludes the item from Unified Inbox, badge counts, Push notifications, and Mobile Live Activity `attention` alerts (keeping the requester’s own active run in a calm `running` state), and renders a frameless L1 waiting bar on Desktop and Mobile with live settled transitions (`approved`, `denied`, `cancelled`, `expired`). If the waiting request was initiated by that writable member, the bar offers a requester-only `Cancel request` stop-loss action (`attention.cancelRequest`) that aborts the pending run (or root run for bubbled child runs), retracts the admin approval card, and unblocks queued turns without exposing any approval semantics.',
+  },
 ];
 
 /**

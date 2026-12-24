@@ -53,6 +53,10 @@ export interface RemoteAttentionSummary {
   createdAt: number;
   expiresAt?: number;
   delegatedToOwner?: boolean;
+  approvalViewMode?: 'actionable' | 'readonly_waiting';
+  canCancelRequest?: boolean;
+  cancelTargetRunId?: string;
+  redactedCategory?: string;
   requestedByPrincipalId?: string;
   requestedByDisplayName?: string;
 }

@@ -2,10 +2,13 @@ import {
   attentionMatchesScopedRuns,
   formatDelegationChainLabel,
   isDelegatedAttention,
+  isReadonlyDelegatedApproval,
+  normalizeReadonlyApprovalOutcome,
   resolveAttentionExecutor,
   type AttentionLineageScope,
+  type ReadonlyApprovalOutcome,
 } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
@@ -15,7 +18,9 @@ import { isPending } from '../../features/operations/DesktopAttention';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { toast } from '../../ui/toast';
 import { AttentionCardView, resolveDesktopPresentation } from './AttentionCardView';
+import { ReadonlyApprovalWaitingBar } from './ReadonlyApprovalWaitingBar';
 
 /**
  * Inline F10 approval and input prompt stack shared by BOT conversations and Flow workspaces.
@@ -37,18 +42,92 @@ export function InlineAttentionCard(props: {
 
   const scopedRuns = () => props.runs ?? props.sessionRuns ?? [];
   const scopedRunIds = createMemo(() => new Set(scopedRuns().map((run) => run.id)));
-  const pendingItems = createMemo(() =>
-    (items.data() ?? []).filter(
-      (item) => isPending(item) && attentionMatchesScopedRuns(item, scopedRunIds(), props.lineageScope),
-    ),
+  const scopedAllItems = createMemo(() =>
+    (items.data() ?? []).filter((item) => attentionMatchesScopedRuns(item, scopedRunIds(), props.lineageScope)),
   );
+  const pendingItems = createMemo(() => scopedAllItems().filter((item) => isPending(item)));
+  const actionablePendingItems = createMemo(() => pendingItems().filter((item) => !isReadonlyDelegatedApproval(item)));
+  const readonlyPendingItems = createMemo(() => pendingItems().filter((item) => isReadonlyDelegatedApproval(item)));
+
+  const [cancellingId, setCancellingId] = createSignal<string | null>(null);
+  const [settledReadonly, setSettledReadonly] = createSignal<
+    Array<{ item: AttentionItem; outcome: ReadonlyApprovalOutcome }>
+  >([]);
+  const seenReadonlyById = new Map<string, AttentionItem>();
+  const settledTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const scopeResetKey = createMemo(() => {
+    const scope = props.lineageScope;
+    if (!scope) return '';
+    return [
+      scope.botId ?? '',
+      scope.sessionId ?? '',
+      scope.groupChatId ?? '',
+      scope.groupSessionId ?? '',
+      scope.flowId ?? '',
+    ].join('|');
+  });
+
+  createEffect(scopeResetKey, () => {
+    seenReadonlyById.clear();
+    for (const timer of settledTimers.values()) clearTimeout(timer);
+    settledTimers.clear();
+    setSettledReadonly([]);
+  });
+
+  onCleanup(() => {
+    for (const timer of settledTimers.values()) clearTimeout(timer);
+    settledTimers.clear();
+  });
+
+  createEffect(
+    () => ({ all: scopedAllItems(), readonlyPending: readonlyPendingItems() }),
+    ({ all, readonlyPending }) => {
+      const activeIds = new Set(readonlyPending.map((item) => item.id));
+      for (const item of readonlyPending) {
+        seenReadonlyById.set(item.id, item);
+      }
+
+      const byId = new Map(all.map((item) => [item.id, item]));
+      const newlySettled: Array<{ item: AttentionItem; outcome: ReadonlyApprovalOutcome }> = [];
+      for (const [id, prevItem] of [...seenReadonlyById.entries()]) {
+        if (activeIds.has(id)) continue;
+        seenReadonlyById.delete(id);
+        const latest = byId.get(id);
+        const outcome = normalizeReadonlyApprovalOutcome(latest?.status);
+        if (!outcome) continue;
+        newlySettled.push({ item: latest ?? prevItem, outcome });
+      }
+
+      if (newlySettled.length === 0) {
+        if (readonlyPending.length > 0 && settledTimers.size > 0) {
+          for (const timer of settledTimers.values()) clearTimeout(timer);
+          settledTimers.clear();
+          setSettledReadonly([]);
+        }
+        return;
+      }
+      // Keep only the most recent settled L1 status bar so rapid consecutive settlements never stack vertically.
+      const latestEntry = newlySettled[newlySettled.length - 1]!;
+      for (const timer of settledTimers.values()) clearTimeout(timer);
+      settledTimers.clear();
+      const holdMs = latestEntry.outcome === 'approved' ? 1_800 : latestEntry.outcome === 'cancelled' ? 2_500 : 4_000;
+      const timer = setTimeout(() => {
+        settledTimers.delete(latestEntry.item.id);
+        setSettledReadonly((curr) => curr.filter((row) => row.item.id !== latestEntry.item.id));
+      }, holdMs);
+      settledTimers.set(latestEntry.item.id, timer);
+      setSettledReadonly([latestEntry]);
+    },
+  );
+
   const [selectedIndex, setSelectedIndex] = createSignal(0);
   const activeIndex = createMemo(() => {
-    const total = pendingItems().length;
+    const total = actionablePendingItems().length;
     if (total === 0) return 0;
     return Math.min(Math.max(0, selectedIndex()), total - 1);
   });
-  const activeItem = createMemo(() => pendingItems()[activeIndex()]);
+  const activeItem = createMemo(() => actionablePendingItems()[activeIndex()]);
   const delegatedChildBotId = createMemo(() => {
     const current = activeItem();
     if (!current) return undefined;
@@ -77,12 +156,37 @@ export function InlineAttentionCard(props: {
   let stackRef: HTMLDivElement | undefined;
 
   createEffect(
-    () => pendingItems().length,
+    () => actionablePendingItems().length,
     (len) => {
       if (len === 0) setSelectedIndex(0);
       else if (selectedIndex() >= len) setSelectedIndex(len - 1);
     },
   );
+
+  function cancelOwnRequest(item: AttentionItem) {
+    if (cancellingId() === item.id || action.pending()) return;
+    setCancellingId(item.id);
+    void invoke('attention.cancelRequest', {
+      attentionId: item.id,
+      expectedVersion: item.version,
+      requestId: requestId(),
+    })
+      .then(() => {
+        toast.info((t as (k: string) => string)('attention.ui.cancelOwnRequestDone'));
+        refreshHostViews();
+      })
+      .catch((err) => {
+        const code = (err as { code?: string } | null)?.code;
+        if (code !== 'ATTENTION_INACTIVE' && code !== 'VERSION_CONFLICT') {
+          const fallbackMsg = err instanceof Error && err.message ? err.message : t('desktop.base.failed');
+          toast.error(fallbackMsg);
+        }
+        refreshHostViews();
+      })
+      .finally(() => {
+        setCancellingId((curr) => (curr === item.id ? null : curr));
+      });
+  }
 
   function respond(
     item: AttentionItem,
@@ -344,63 +448,79 @@ export function InlineAttentionCard(props: {
   });
 
   return (
-    <Show when={activeItem()}>
-      {(current) => (
-        <div
-          ref={stackRef}
-          class="inline-attention-stack"
-          role="region"
-          data-inline-attention-active="true"
-          aria-label={t('desktop.base.request')}
-        >
-          <Show when={pendingItems().length > 1}>
-            <div class="inline-attention-queue-bar">
-              <span class="inline-attention-queue-count">
-                {t('desktop.base.request')} · {activeIndex() + 1} / {pendingItems().length}
-              </span>
-              <div class="inline-attention-queue-nav">
-                <button
-                  type="button"
-                  class="mini-icon-btn"
-                  disabled={activeIndex() <= 0}
-                  aria-label={t('desktop.base.back')}
-                  onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
-                >
-                  <Icon name="back" size="xs" />
-                </button>
-                <button
-                  type="button"
-                  class="mini-icon-btn"
-                  disabled={activeIndex() >= pendingItems().length - 1}
-                  aria-label={t('desktop.bots.next')}
-                  onClick={() => setSelectedIndex((idx) => Math.min(pendingItems().length - 1, idx + 1))}
-                >
-                  <Icon name="next" size="xs" />
-                </button>
-              </div>
-            </div>
-          </Show>
-          <AttentionCardView
-            item={current()}
-            surface="inline"
-            shortcutsActive={true}
-            executorKind={props.executorKind}
-            bot={effectiveBot()}
-            flow={props.flow}
-            delegatedFromLabel={
-              isDelegatedAttention(current(), scopedRunIds())
-                ? formatDelegationChainLabel(current(), { omitThroughRunIds: scopedRunIds() })
-                : undefined
-            }
-            pending={true}
-            actionPending={action.pending()}
-            error={action.error()}
-            onRespond={respond}
-            onUpgradeWorkspaceAuto={remote.canElevatePrivilege() ? upgradeToWorkspaceAutoAndAllow : undefined}
-            onUpgradeTrusted={remote.canElevatePrivilege() ? upgradeToTrustedAndAllow : undefined}
-          />
-        </div>
-      )}
+    <Show when={activeItem() || readonlyPendingItems().length > 0 || settledReadonly().length > 0}>
+      <div
+        ref={stackRef}
+        class="inline-attention-stack"
+        role="region"
+        data-inline-attention-active={activeItem() ? 'true' : 'false'}
+        aria-label={t('desktop.base.request')}
+      >
+        <For each={readonlyPendingItems()}>
+          {(readonlyItem) => (
+            <ReadonlyApprovalWaitingBar
+              item={readonlyItem}
+              cancelling={cancellingId() === readonlyItem.id}
+              onCancelRequest={readonlyItem.canCancelRequest ? cancelOwnRequest : undefined}
+            />
+          )}
+        </For>
+        <For each={settledReadonly()}>
+          {(entry) => <ReadonlyApprovalWaitingBar item={entry.item} outcome={entry.outcome} />}
+        </For>
+        <Show when={activeItem()}>
+          {(current) => (
+            <>
+              <Show when={actionablePendingItems().length > 1}>
+                <div class="inline-attention-queue-bar">
+                  <span class="inline-attention-queue-count">
+                    {t('desktop.base.request')} · {activeIndex() + 1} / {actionablePendingItems().length}
+                  </span>
+                  <div class="inline-attention-queue-nav">
+                    <button
+                      type="button"
+                      class="mini-icon-btn"
+                      disabled={activeIndex() <= 0}
+                      aria-label={t('desktop.base.back')}
+                      onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
+                    >
+                      <Icon name="back" size="xs" />
+                    </button>
+                    <button
+                      type="button"
+                      class="mini-icon-btn"
+                      disabled={activeIndex() >= actionablePendingItems().length - 1}
+                      aria-label={t('desktop.bots.next')}
+                      onClick={() => setSelectedIndex((idx) => Math.min(actionablePendingItems().length - 1, idx + 1))}
+                    >
+                      <Icon name="next" size="xs" />
+                    </button>
+                  </div>
+                </div>
+              </Show>
+              <AttentionCardView
+                item={current()}
+                surface="inline"
+                shortcutsActive={true}
+                executorKind={props.executorKind}
+                bot={effectiveBot()}
+                flow={props.flow}
+                delegatedFromLabel={
+                  isDelegatedAttention(current(), scopedRunIds())
+                    ? formatDelegationChainLabel(current(), { omitThroughRunIds: scopedRunIds() })
+                    : undefined
+                }
+                pending={true}
+                actionPending={action.pending()}
+                error={action.error()}
+                onRespond={respond}
+                onUpgradeWorkspaceAuto={remote.canElevatePrivilege() ? upgradeToWorkspaceAutoAndAllow : undefined}
+                onUpgradeTrusted={remote.canElevatePrivilege() ? upgradeToTrustedAndAllow : undefined}
+              />
+            </>
+          )}
+        </Show>
+      </div>
     </Show>
   );
 }

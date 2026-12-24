@@ -1,5 +1,7 @@
 export * from './acl/types';
 export * from './acl/grants';
+export * from './acl/attention-policy';
+export * from './acl/attention-redaction';
 export * from './acl/memory-step-redaction';
 export * from './acl/store';
 export * from './acl/rpc-policies';

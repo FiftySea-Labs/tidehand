@@ -26,14 +26,18 @@ import {
   getGroupGrantMode,
   getProjectExcludedSubdirs,
   getProjectGrantMode,
+  collectDelegatedApprovalStepScope,
   isBotReadable,
   isGroupReadable,
   isMemoryStepLike,
   isOwnerPolicy,
   isProjectReadable,
+  matchesDelegatedApprovalStep,
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
+  redactDelegatedApprovalStepRecord,
   redactMemoryStepRecord,
+  shouldPreRedactToolStartForPolicy,
   type RemoteAclStore,
   resolveRunAccess,
   resolveRunPrincipalId,
@@ -478,6 +482,15 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         if (isMemoryStepEvent && !canPolicyAccessRunMemory(policy, rec)) {
           redactedMemoryOutboundPayload ??= redactMemoryStepRecord(outboundPayload);
           payloadToSend = redactedMemoryOutboundPayload;
+        }
+        if (mappedType === 'run.step' && options?.store) {
+          const delegatedScope = collectDelegatedApprovalStepScope(options.store, policy, rec);
+          if (
+            (delegatedScope.hasDelegated && matchesDelegatedApprovalStep(delegatedScope, payloadToSend)) ||
+            (rawType === 'tool_start' && shouldPreRedactToolStartForPolicy(policy, rec, payloadToSend))
+          ) {
+            payloadToSend = redactDelegatedApprovalStepRecord(payloadToSend);
+          }
         }
       }
       if (isTextDelta && typeof sanitizedPayload.text === 'string') {

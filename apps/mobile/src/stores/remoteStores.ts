@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   isActiveRunStatus,
+  isReadonlyDelegatedApproval,
   isSameMessageTriggerMeta,
   type ActiveEntityRunSummary,
   type ConnectionState,
@@ -829,6 +830,9 @@ function computeMobileBadgeCount(
   allPendingAttentions: readonly RemoteCrossHostAttentionItem[],
   unifiedInboxByHost: Record<string, UnifiedInboxSnapshot>,
 ): number {
+  const actionableAllPending = allPendingAttentions.filter(
+    (item) => item.status === 'pending' && !isReadonlyDelegatedApproval(item),
+  );
   const hostEntries = Object.entries(unifiedInboxByHost);
   if (hostEntries.length > 0) {
     let total = 0;
@@ -837,14 +841,14 @@ function computeMobileBadgeCount(
       coveredHosts.add(hid);
       total += snap.counts.actionable;
     }
-    for (const item of allPendingAttentions) {
+    for (const item of actionableAllPending) {
       if (!coveredHosts.has(item.hostId)) total += 1;
     }
     return total;
   }
-  return allPendingAttentions.length > 0
-    ? allPendingAttentions.length
-    : attentions.filter((a) => a.status === 'pending').length;
+  return actionableAllPending.length > 0
+    ? actionableAllPending.length
+    : attentions.filter((a) => a.status === 'pending' && !isReadonlyDelegatedApproval(a)).length;
 }
 
 export const useAttentionStore = create<AttentionStoreState>((set) => ({

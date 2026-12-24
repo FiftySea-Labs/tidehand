@@ -42,6 +42,62 @@ export type AttentionIconName =
 
 export type AttentionRiskLevel = 'low' | 'medium' | 'high';
 
+export type ApprovalViewMode = 'actionable' | 'readonly_waiting';
+
+export type AttentionRedactedCategory =
+  | 'shell'
+  | 'file'
+  | 'mcp'
+  | 'browser'
+  | 'computer_use'
+  | 'outbound_message'
+  | 'remote_exec'
+  | 'model_handoff'
+  | 'lifecycle'
+  | 'restricted_action';
+
+export type ReadonlyApprovalOutcome = 'approved' | 'denied' | 'cancelled' | 'expired';
+
+/**
+ * Returns true when an attention record is a delegated approval that the current
+ * principal cannot approve or deny (must render as a read-only waiting bar and
+ * stay excluded from inbox/notification badges).
+ */
+export function isReadonlyDelegatedApproval(
+  item:
+    | {
+        kind?: string;
+        delegatedToOwner?: boolean;
+        approvalViewMode?: string;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!item) return false;
+  if (item.approvalViewMode === 'readonly_waiting') return true;
+  return item.kind !== 'input' && item.delegatedToOwner === true;
+}
+
+/**
+ * Maps a terminal attention status into a normalized read-only transition outcome.
+ */
+export function normalizeReadonlyApprovalOutcome(status: string | undefined): ReadonlyApprovalOutcome | null {
+  switch (status) {
+    case 'approved':
+    case 'resolved':
+      return 'approved';
+    case 'denied':
+      return 'denied';
+    case 'cancelled':
+    case 'revoked':
+      return 'cancelled';
+    case 'expired':
+      return 'expired';
+    default:
+      return null;
+  }
+}
+
 export interface LocalizedText {
   key: string;
   params?: Record<string, string | number>;

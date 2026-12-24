@@ -5,9 +5,9 @@ import {
   DELEGATED_MANAGEMENT_RPC_RULES,
   evalMemoryRecordReadPolicy,
 } from './delegated-management-policies';
+import { canPrincipalCancelAttentionRequest, evaluateAttentionAccess } from './attention-policy';
 import {
   canAccessBotMemory,
-  canApproveAttention,
   canWriteGroupSession,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
@@ -176,11 +176,8 @@ const evalAttentionRespond: RpcAclEvaluator = (ctx, policy, input) => {
   if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
   const run = ctx.store.get<Run>('runs', record.runId);
   if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
-  const access = resolveRunAccess(ctx.store, policy, run);
-  if (!access.readable) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
-  if (isMemoryAttentionRecord(record) && !canPolicyAccessRunMemory(policy, run)) {
-    return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
-  }
+  const access = evaluateAttentionAccess(ctx.store, policy, record as unknown as Record<string, unknown>, run);
+  if (!access.visible) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
 
   // Strict shared-dispatch discipline: non-owners may NEVER mutate tool inputs or grant rules.
   if (
@@ -192,29 +189,52 @@ const evalAttentionRespond: RpcAclEvaluator = (ctx, policy, input) => {
     return { allowed: false, code: 'APPROVAL_OWNER_REQUIRED', details: { reason: 'MUTATION_NOT_ALLOWED' } };
   }
 
-  const nonOwner = !isOwnerPolicy(policy);
-  const isOwnRun = resolveRunPrincipalId(run) === policy.id;
-
   if (record.kind === 'input') {
-    if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
-    if (nonOwner && !isOwnRun) {
-      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_INPUT' } };
+    if (!access.canRespond) {
+      return !access.isRequester && !isOwnerPolicy(policy)
+        ? { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_INPUT' } }
+        : { allowed: false, code: 'ACL_FORBIDDEN' };
     }
     return { allowed: true };
   }
 
-  if (
-    !access.writable ||
-    !canApproveAttention(policy, record) ||
-    (nonOwner &&
-      (policy.capabilities.approvalAuthority === 'low_risk_self_only' ||
-        policy.capabilities.approvalAuthority === 'self_including_high_risk') &&
-      !isOwnRun)
-  ) {
+  if (!access.canRespond) {
     return {
       allowed: false,
       code: 'APPROVAL_OWNER_REQUIRED',
       details: { attentionId, delegatedToOwner: true },
+    };
+  }
+  return { allowed: true };
+};
+
+const evalAttentionCancelRequest: RpcAclEvaluator = (ctx, policy, input) => {
+  const attentionId =
+    typeof input.attentionId === 'string'
+      ? input.attentionId.trim()
+      : typeof input.id === 'string'
+        ? input.id.trim()
+        : '';
+  const record = attentionId
+    ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
+    : undefined;
+  if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+  const run = ctx.store.get<Run>('runs', record.runId);
+  if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+  const check = canPrincipalCancelAttentionRequest(
+    ctx.store,
+    policy,
+    record as unknown as Record<string, unknown>,
+    run,
+  );
+  if (!check.allowed) {
+    if (check.reason === 'ATTENTION_NOT_FOUND') {
+      return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+    }
+    return {
+      allowed: false,
+      code: 'ACL_FORBIDDEN',
+      details: { attentionId, reason: check.reason ?? 'REQUESTER_ONLY' },
     };
   }
   return { allowed: true };
@@ -1071,15 +1091,19 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         const attentionId =
           typeof input.attentionId === 'string' && input.attentionId.trim() ? input.attentionId.trim() : '';
         const record = attentionId
-          ? ctx.store.get<Item & { runId?: string; details?: Data }>('attention_requests', attentionId)
+          ? ctx.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
           : undefined;
         if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
         const run = ctx.store.get<Run>('runs', record.runId);
         if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
-        const access = resolveRunAccess(ctx.store, policy, run);
-        if (!access.readable) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
-        if (isMemoryAttentionRecord(record) && !canPolicyAccessRunMemory(policy, run)) {
-          return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+        const access = evaluateAttentionAccess(ctx.store, policy, record as unknown as Record<string, unknown>, run);
+        if (!access.visible) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+        if (record.kind === 'approval' && !access.canRespond) {
+          return {
+            allowed: false,
+            code: 'ACL_FORBIDDEN',
+            details: { attentionId, reason: 'APPROVAL_OWNER_REQUIRED' },
+          };
         }
         return { allowed: true };
       },
@@ -1088,6 +1112,11 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       kind: 'custom',
       preOwner: checkAttentionRequesterOnly,
       evaluate: evalAttentionRespond,
+    },
+    'attention.cancelRequest': {
+      kind: 'custom',
+      preOwner: checkAttentionRequesterOnly,
+      evaluate: evalAttentionCancelRequest,
     },
     'followUps.respond': { kind: 'custom', evaluate: evalFollowUpWrite },
     'followUps.ignore': { kind: 'custom', evaluate: evalFollowUpWrite },

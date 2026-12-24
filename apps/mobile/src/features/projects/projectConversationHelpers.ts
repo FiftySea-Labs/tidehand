@@ -81,10 +81,6 @@ interface LocalActiveGroupRunLike {
   stream?: LocalActiveRunLike;
 }
 
-function isAwaitingStatus(status: string | undefined): boolean {
-  return status === 'waiting_approval' || status === 'waiting_input';
-}
-
 /**
  * Merges locally cached BOT/Group session metadata, active streaming/awaiting state, and
  * queued messages into project conversation summaries so older Hosts (which omit
@@ -113,14 +109,27 @@ export function enrichProjectConversationsFromLocalStores(
     const botActiveRun = conv.kind === 'bot' ? local.activeRunsBySession?.[conv.sessionId] : undefined;
     const groupActiveRuns = conv.kind === 'group' ? (local.activeRunsByGroupSession?.[conv.sessionId] ?? []) : [];
     const isLiveRunning = conv.kind === 'bot' ? Boolean(botActiveRun) : groupActiveRuns.length > 0;
-    const isLiveAwaiting =
-      conv.kind === 'bot'
-        ? isAwaitingStatus(botActiveRun?.status)
-        : groupActiveRuns.some((entry) => isAwaitingStatus(entry.stream?.status));
-    const localQueuedCount = conv.kind === 'bot' ? (local.queuedBySession?.[conv.sessionId]?.length ?? 0) : 0;
-
     const baseRuntime: ConversationRuntimeSummary | undefined =
       conv.runtimeSummary ?? botMatch?.runtimeSummary ?? groupMatch?.runtimeSummary;
+
+    const isLiveWaitingInput =
+      conv.kind === 'bot'
+        ? botActiveRun?.status === 'waiting_input'
+        : groupActiveRuns.some((entry) => entry.stream?.status === 'waiting_input');
+    const isLiveWaitingApproval =
+      conv.kind === 'bot'
+        ? botActiveRun?.status === 'waiting_approval'
+        : groupActiveRuns.some((entry) => entry.stream?.status === 'waiting_approval');
+    // Only promote live `waiting_approval` to `awaiting` when the host-scoped `baseRuntime`
+    // confirms actionable attention (or when `baseRuntime` is absent on offline/legacy hosts),
+    // so delegated read-only approvals never overwrite the server's zeroed badge count.
+    const isLiveAwaiting =
+      isLiveWaitingInput ||
+      (isLiveWaitingApproval &&
+        (baseRuntime === undefined ||
+          baseRuntime.state === 'awaiting' ||
+          (baseRuntime.pendingAttentionCount ?? 0) > 0));
+    const localQueuedCount = conv.kind === 'bot' ? (local.queuedBySession?.[conv.sessionId]?.length ?? 0) : 0;
 
     const mergedQueuedCount = Math.max(baseRuntime?.queuedCount ?? 0, localQueuedCount);
     const mergedPendingAttention = Math.max(baseRuntime?.pendingAttentionCount ?? 0, isLiveAwaiting ? 1 : 0);

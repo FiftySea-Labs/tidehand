@@ -278,6 +278,8 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.liveActivityPhaseTool': 'Running',
   'mobile.settings.liveActivityPhaseReplying': 'Replying',
   'mobile.settings.liveActivityPhaseApproval': 'Approval',
+  'mobile.settings.liveActivityPhaseWaitingAdmin': 'Waiting',
+  'mobile.settings.liveActivityWaitingAdmin': 'Waiting for admin approval',
   'mobile.settings.liveActivityPhaseQuestion': 'Question',
   'mobile.settings.liveActivityPhaseTakeover': 'Takeover',
   'mobile.settings.liveActivityPhaseAttention': 'Review',

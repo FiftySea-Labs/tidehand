@@ -46,7 +46,7 @@ import { tMobile } from '../i18n';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
-import { AttentionCard } from './AttentionCard';
+import { MobileInlineAttentionList } from './MobileReadonlyApprovalBar';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
@@ -104,6 +104,7 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
     downloadArtifact,
     respondAttention,
     getAttentionFullPayload,
+    cancelAttentionRequest,
   } = useRemoteActions();
 
   const [detail, setDetail] = useState<MobileRunDetail | null>(null);
@@ -671,18 +672,22 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
         </View>
 
         {/* Inline Pending Approvals for this Run */}
-        {pendingAttentionsForRun.map((att) => (
-          <AttentionCard
-            key={att.id}
-            item={att}
-            language={language}
-            onRespond={async (id, decision, opts) => {
-              await respondAttention(id, decision, opts);
-              await loadAll('silent');
-            }}
-            onLoadFullPayload={getAttentionFullPayload}
-          />
-        ))}
+        <MobileInlineAttentionList
+          allAttentions={attentions}
+          pendingItems={pendingAttentionsForRun}
+          resetKey={runId}
+          language={language}
+          onRespond={async (id, decision, opts) => {
+            await respondAttention(id, decision, opts);
+            await loadAll('silent');
+          }}
+          onLoadFullPayload={getAttentionFullPayload}
+          onCancelRequest={async (id) => {
+            const res = await cancelAttentionRequest(id);
+            await loadAll('silent');
+            return res;
+          }}
+        />
 
         {/* L2 Failure Card */}
         {isFailedRunStatus(detail.status) && displayError ? (

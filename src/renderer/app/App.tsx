@@ -3,7 +3,7 @@ import type { UnifiedInboxSnapshot, WorkspaceFrameDocument } from '@tidehand/rem
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import type { DiagnosticsState } from '../../shared/diagnostics';
 import type { Run } from '../../shared/host';
-import { computeEntityAvatarStates } from '../shared/avatar/live-state';
+import { collectReadonlyDelegatedRunIds, computeEntityAvatarStates } from '../shared/avatar/live-state';
 import type { Bot } from '../features/bots/live-types';
 import type { BotGroup, GroupChat, SidebarPreferences } from '../features/groups/live-types';
 import { isPending } from '../features/operations/DesktopAttention';
@@ -630,6 +630,7 @@ export function App() {
       runs: liveRuns.data() ?? [],
       waitingKeys: waitingKeys(),
       attentionMap: attentionMap(),
+      readonlyDelegatedRunIds: collectReadonlyDelegatedRunIds(liveAttention.data() ?? [], isPending),
       bots: liveBots.data() ?? [],
       flows: liveFlows.data() ?? [],
       groupChats: activeGroupChats(),

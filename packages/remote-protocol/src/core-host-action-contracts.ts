@@ -52,6 +52,13 @@ export interface AttentionItemDto {
   runId?: string;
   kind?: string;
   status?: string;
+  delegatedToOwner?: boolean;
+  approvalViewMode?: 'actionable' | 'readonly_waiting';
+  canCancelRequest?: boolean;
+  cancelTargetRunId?: string;
+  redactedCategory?: string;
+  requestedByPrincipalId?: string;
+  requestedByDisplayName?: string;
   [key: string]: unknown;
 }
 
@@ -790,6 +797,20 @@ export interface CoreHostActionSchemaMap {
       rememberRule?: boolean;
     };
     output: { id: string; version: number; [key: string]: unknown };
+  };
+  'attention.cancelRequest': {
+    input: {
+      attentionId: string;
+      expectedVersion?: number;
+      requestId?: string;
+    };
+    output: {
+      attentionId: string;
+      runId: string;
+      cancelled: boolean;
+      status: string;
+      version?: number;
+    };
   };
   'inbox.snapshot': { input: { includeHandled?: boolean; origin?: Record<string, unknown> }; output: InboxSnapshotDto };
   'inbox.dismiss': {

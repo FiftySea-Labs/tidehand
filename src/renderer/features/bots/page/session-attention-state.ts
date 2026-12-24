@@ -1,5 +1,9 @@
 import { deriveTurnNavEntries } from '@tidehand/composer-kit';
-import { attentionMatchesScopedRuns, type AttentionLineageScope } from '@tidehand/remote-protocol';
+import {
+  attentionMatchesScopedRuns,
+  isReadonlyDelegatedApproval,
+  type AttentionLineageScope,
+} from '@tidehand/remote-protocol';
 import type { ControlActionRecord, Run } from '../../../../shared/host';
 import type { AttentionItem } from '../../operations/live-types';
 import type { ConversationMessage } from '../live-types';
@@ -53,7 +57,12 @@ export function hasScopedPendingAttention(
 ): boolean {
   if (!attentions || attentions.length === 0) return false;
   const ids = new Set(runs.map((run) => run.id));
-  return attentions.some((item) => isPendingAttention(item) && attentionMatchesScopedRuns(item, ids, lineageScope));
+  return attentions.some(
+    (item) =>
+      isPendingAttention(item) &&
+      !isReadonlyDelegatedApproval(item) &&
+      attentionMatchesScopedRuns(item, ids, lineageScope),
+  );
 }
 
 function isOwnerInteractiveRun(run: Run | undefined): boolean {
@@ -137,6 +146,7 @@ export function resolveSessionDisplayActiveRun(
   const pending = attentions.filter(
     (item) =>
       isPendingAttention(item) &&
+      !isReadonlyDelegatedApproval(item) &&
       !(item.kind === 'input' && item.details?.nonBlocking === true) &&
       attentionMatchesScopedRuns(item, ids, lineageScope),
   );

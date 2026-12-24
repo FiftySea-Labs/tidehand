@@ -1,4 +1,8 @@
-import { attentionMatchesScopedRuns, formatDelegationChainLabel } from '@tidehand/remote-protocol';
+import {
+  attentionMatchesScopedRuns,
+  formatDelegationChainLabel,
+  isReadonlyDelegatedApproval,
+} from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from './attentionStore';
 
 export function filterInlineBotAttentions(params: {
@@ -71,8 +75,10 @@ export function resolveMobileAttentionActorSubtitle(
 export interface MobileBotActiveStreamState {
   /** True while the run is actively executing, queued, preparing, or paused on waiting_approval/waiting_input (keeps Stop visible). */
   isStreaming: boolean;
-  /** True when either the session run itself or any bubbled inline child attention is awaiting user decision/input. */
+  /** True when either the session run itself or any bubbled inline child attention is paused waiting for approval/input. */
   isWaiting: boolean;
+  /** True only when the current viewer has an actionable decision/input (excludes read-only delegated approvals). */
+  hasActionableWaiting: boolean;
   /** Projected run status incorporating bubbled child waiting_approval / waiting_input states. */
   effectiveStatus: string | undefined;
 }
@@ -99,6 +105,9 @@ export function resolveMobileBotActiveStreamState(params: {
 }): MobileBotActiveStreamState {
   const directWaiting = params.streamStatus === 'waiting_approval' || params.streamStatus === 'waiting_input';
   const hasPendingApproval = params.inlineAttentions.some((a) => a.status === 'pending' && a.kind === 'approval');
+  const hasPendingActionableApproval = params.inlineAttentions.some(
+    (a) => a.status === 'pending' && a.kind === 'approval' && !isReadonlyDelegatedApproval(a),
+  );
   const hasPendingInput = params.inlineAttentions.some(
     (a) => a.status === 'pending' && a.kind === 'input' && a.details?.nonBlocking !== true,
   );
@@ -110,12 +119,14 @@ export function resolveMobileBotActiveStreamState(params: {
         ? 'waiting_input'
         : params.streamStatus;
   const isWaiting = effectiveStatus === 'waiting_approval' || effectiveStatus === 'waiting_input';
+  const hasActionableWaiting =
+    hasPendingActionableApproval || hasPendingInput || params.streamStatus === 'waiting_input';
   const isStreaming =
     params.streamStatus === 'running' ||
     params.streamStatus === 'queued' ||
     params.streamStatus === 'preparing' ||
     directWaiting;
-  return { isStreaming, isWaiting, effectiveStatus };
+  return { isStreaming, isWaiting, hasActionableWaiting, effectiveStatus };
 }
 
 export function resolveMobileAttentionHeaderTitle(params: {

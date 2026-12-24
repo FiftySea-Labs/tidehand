@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MobileAttentionItem } from './attentionStore';
-import { filterInlineBotAttentions } from './lineageHelpers';
+import { filterInlineBotAttentions, resolveMobileBotActiveStreamState } from './lineageHelpers';
 
 function makeAttention(
   id: string,
@@ -110,4 +110,26 @@ test('filterInlineBotAttentions isolates Session 1 vs Session 2 on the same BOT 
     }).map((a) => a.id),
     ['att-s2-ws-parent'],
   );
+});
+
+test('resolveMobileBotActiveStreamState keeps hasActionableWaiting false for read-only delegated approvals', () => {
+  const readonlyAtt: MobileAttentionItem = {
+    ...makeAttention('att-ro-1', 'run-ro-1', { botId: 'bot-a', sessionId: 'sess-1' }),
+    delegatedToOwner: true,
+    approvalViewMode: 'readonly_waiting',
+  };
+  const stateReadonly = resolveMobileBotActiveStreamState({
+    streamStatus: 'waiting_approval',
+    inlineAttentions: [readonlyAtt],
+  });
+  assert.equal(stateReadonly.isStreaming, true);
+  assert.equal(stateReadonly.isWaiting, true);
+  assert.equal(stateReadonly.hasActionableWaiting, false);
+
+  const actionableAtt = makeAttention('att-act-1', 'run-act-1', { botId: 'bot-a', sessionId: 'sess-1' });
+  const stateActionable = resolveMobileBotActiveStreamState({
+    streamStatus: 'waiting_approval',
+    inlineAttentions: [actionableAtt],
+  });
+  assert.equal(stateActionable.hasActionableWaiting, true);
 });

@@ -18,8 +18,8 @@ import { HostError, type Data, type Item, type Run, type Store } from '../../sha
 import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
 import {
-  canApproveAttention,
   createRemoteAclStore,
+  evaluateAttentionAccess,
   getFlowGrantMode,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
@@ -280,22 +280,21 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       pendingAttentionTimers.delete(record.id);
       await sendSealedToEligible(
         (_reg, policy) => {
+          const access = evaluateAttentionAccess(options.store, policy, record, run);
+          if (!access.visible || !access.canRespond) {
+            return false;
+          }
           if (record.kind === 'input') {
             return policy.id === requesterPrincipalId;
           }
           // Tool approval routing (DEC-03):
-          if (!isFromNonOwner) {
-            return isOwnerPolicy(policy);
+          if (isOwnerPolicy(policy)) {
+            return true;
           }
-          const requesterCanSelfApprove =
-            requesterPolicy !== undefined &&
-            canApproveAttention(requesterPolicy, record) &&
-            requesterPolicy.notifications.receiveApprovals;
-          if (requesterCanSelfApprove) {
-            return isOwnerPolicy(policy) || policy.id === requesterPrincipalId;
-          }
-          // Delegated or high-risk L1 approval: notify ONLY owner devices.
-          return isOwnerPolicy(policy);
+          // Non-owner approvers (self-approving requesters or `owner_full` delegated admins)
+          // receive pushes when approval notifications are enabled on their policy.
+          // Self-scoped `isRequester` constraints are already enforced by `evaluateAttentionAccess`.
+          return policy.notifications.receiveApprovals;
         },
         {
           kind: record.kind === 'approval' ? 'attention.approval' : 'attention.input',

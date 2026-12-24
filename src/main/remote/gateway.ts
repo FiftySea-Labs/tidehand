@@ -37,7 +37,7 @@ import {
   type RemoteAclStore,
 } from './acl';
 import { autoGrantCreatedDelegatedEntity } from './acl/delegated-management-policies';
-import type { RemoteAuditStore } from './audit';
+import { recordAttentionGatewayAudit, type RemoteAuditStore } from './audit';
 import { createAttachmentPreviewService } from './attachment-preview';
 import { createVideoPreviewService } from './video-preview';
 import { REMOTE_DEVICES_TABLE, type RemoteDeviceRecord } from './devices';
@@ -492,23 +492,16 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             notifyAclChanged,
           });
         }
-        if (action === 'attention.respond') {
-          const decision = sanitizedInput.decision === 'deny' ? 'deny' : 'allow';
-          const highRisk = sanitizedInput.confirmedHighRisk === true;
-          const attentionId = typeof sanitizedInput.attentionId === 'string' ? sanitizedInput.attentionId.trim() : '';
-          const attentionRecord = attentionId
-            ? deps.store.get<Item & { details?: Data }>('attention_requests', attentionId)
-            : undefined;
-          const isLocationRequest = attentionRecord?.details?.type === DEVICE_LOCATION_REQUEST_TYPE;
-          deps.audit?.record({
+        if (action === 'attention.respond' || action === 'attention.cancelRequest') {
+          recordAttentionGatewayAudit({
+            audit: deps.audit,
+            store: deps.store,
             deviceId: device.deviceId,
             deviceName: device.deviceName,
-            event: highRisk ? 'high_risk.confirmed' : 'attention.responded',
             action,
-            summary: isLocationRequest
-              ? `Location ${decision === 'allow' ? 'shared' : 'declined'}`
-              : `Attention ${decision}${highRisk ? ' (high-risk confirmed)' : ''}`,
-            outcome: response.ok ? 'ok' : 'error',
+            input: sanitizedInput,
+            ok: response.ok,
+            locationRequestType: DEVICE_LOCATION_REQUEST_TYPE,
           });
         } else if (
           action === 'conversations.send' ||

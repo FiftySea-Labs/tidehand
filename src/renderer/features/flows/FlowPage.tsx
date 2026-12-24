@@ -21,9 +21,10 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
 import { toast } from '../../ui/toast';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
-import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
+import { collectReadonlyDelegatedRunIds, runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import { hasScopedPendingAttention } from '../bots/page/session-attention-state';
+import { isPending } from '../operations/DesktopAttention';
 import type { AttentionItem } from '../operations/live-types';
 import {
   FlowOptimizationBody,
@@ -232,8 +233,9 @@ export function FlowPage(props: {
     ) {
       return 'waiting' as const;
     }
+    const readonlyDelegatedRunIds = collectReadonlyDelegatedRunIds(liveAttentions.data() ?? [], isPending);
     return resolveEntityAvatarState({
-      runs: liveHistory().map((run) => runToAvatarSnapshot(run, { selected: true })),
+      runs: liveHistory().map((run) => runToAvatarSnapshot(run, { selected: true, readonlyDelegatedRunIds })),
       archived: props.flow.archived,
       paused: props.flow.paused,
     });
