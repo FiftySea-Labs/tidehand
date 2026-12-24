@@ -547,6 +547,11 @@ function createWindow(options: { initialRoute?: string } = {}) {
     });
   };
 
+  const windowWebContentsId = window.webContents.id;
+  const releaseWindowWatchers = () => host?.releaseWatcherOwner?.(`renderer:${windowWebContentsId}`);
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) releaseWindowWatchers();
+  });
   window.webContents.on('did-finish-load', () => notifyRenderer());
   attachRendererCrashRecovery({
     window,
@@ -556,7 +561,7 @@ function createWindow(options: { initialRoute?: string } = {}) {
     isQuitting: () => quitting,
     getLanguage: () => currentLanguage,
     onFatal: ({ reason, exitCode, errRef }) => {
-      host?.releaseWatcherOwner?.(`renderer:${window.webContents.id}`);
+      releaseWindowWatchers();
       processLog.fatal('Renderer process gone', { reason, exitCode }, { errRef: `renderer/${reason}` });
       if (reason !== 'clean-exit') {
         void host?.telemetry.captureException(new Error(`Renderer process gone: ${reason} (exitCode=${exitCode})`), {
@@ -574,8 +579,6 @@ function createWindow(options: { initialRoute?: string } = {}) {
   window.webContents.on('unresponsive', () => {
     processLog.warn('Window became unresponsive', undefined, { errRef: 'renderer/UNRESPONSIVE' });
   });
-  const windowWebContentsId = window.webContents.id;
-  const releaseWindowWatchers = () => host?.releaseWatcherOwner?.(`renderer:${windowWebContentsId}`);
   window.webContents.once('destroyed', releaseWindowWatchers);
   const syncOverlayUrgent = () => workbench.syncOverlayStatus({ urgent: true });
   window.on('focus', () => {

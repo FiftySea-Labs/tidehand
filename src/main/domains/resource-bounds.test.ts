@@ -205,21 +205,67 @@ test('terminal manager enforces per-run and global exited retention caps without
     }
     assert.equal(manager.listForUi({ botId: 'bot-1' }).length, 3);
 
-    // stopForUi removes a stopped non-persistent terminal cleanly.
+    // stopForUi during an active run preserves terminal_read output instead of deleting immediately.
+    const execC = makeExec('run-C');
     const longNonPersistent = await manager.start({
       store,
-      execution: makeExec('run-C'),
-      input: { command: `${process.execPath} -e "setInterval(() => {}, 1000)"`, waitMs: 50 },
+      execution: execC,
+      input: {
+        command: `${process.execPath} -e "process.stdout.write('before-ui-stop\\n'); setInterval(() => {}, 1000)"`,
+        waitMs: 150,
+      },
       intent: () => {},
       approveShell: async () => {},
     });
     const longId = String(longNonPersistent.terminalId);
     assert.equal(longNonPersistent.running, true);
     await manager.stopForUi(longId);
+    const readAfterUiStop = await manager.read({
+      store,
+      execution: execC,
+      input: { terminalId: longId, cursor: 0, waitMs: 0 },
+    });
+    assert.equal(readAfterUiStop.running, false);
+    assert.match(String(readAfterUiStop.output), /before-ui-stop/);
+    assert.equal(
+      manager.listForUi({ botId: 'bot-1' }).some((t) => t.terminalId === longId && t.running === false),
+      true,
+      'active run should retain exited summary until run completes or cap evicts it',
+    );
+
+    // Once the owning run completes, disposeForRun removes the non-persistent terminal immediately.
+    manager.disposeForRun('run-C');
     assert.equal(
       manager.listForUi({ botId: 'bot-1' }).some((t) => t.terminalId === longId),
       false,
-      'stopped non-persistent terminal should be removed from sessions on stopForUi',
+      'completed run disposal should remove stopped non-persistent terminal',
+    );
+
+    // stopForUi racing with / completing after run disposal deletes the non-persistent terminal immediately.
+    const execD = makeExec('run-D');
+    const delayedExit = await manager.start({
+      store,
+      execution: execD,
+      input: {
+        command: `${process.execPath} -e "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 60)); setInterval(() => {}, 1000)"`,
+        waitMs: 50,
+      },
+      intent: () => {},
+      approveShell: async () => {},
+    });
+    const delayedId = String(delayedExit.terminalId);
+    assert.equal(delayedExit.running, true);
+    const stopInFlight = manager.stopForUi(delayedId);
+    manager.disposeForRun('run-D');
+    await stopInFlight;
+    assert.equal(
+      manager.listForUi({ botId: 'bot-1' }).some((t) => t.terminalId === delayedId),
+      false,
+      'non-persistent terminal whose owning run is no longer active must be deleted immediately on stopForUi',
+    );
+    await assert.rejects(
+      () => manager.read({ store, execution: execD, input: { terminalId: delayedId, cursor: 0, waitMs: 0 } }),
+      /NOT_FOUND/,
     );
   } finally {
     manager.closeAll();

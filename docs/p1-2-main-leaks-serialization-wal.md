@@ -21,8 +21,8 @@ This design closes four concrete classes of main-process overhead without changi
 - **Contract**:
   - `createProjectWatcher().start(projectId, rootPath, ownerKey?)` and `createWorkspaceWatcher().start(targetDir, ownerKey?)` accept an optional `ownerKey?: string` while remaining 100% backwards-compatible with existing two-argument / one-argument callers.
   - Both watchers expose `releaseOwner(ownerKey: string): number`, stopping every `watchId` registered under `ownerKey`, decrementing root ref-counts, tearing down unreferenced OS `FSWatcher`s, and returning the count of released tokens.
-  - `projects/file-handlers.ts` records `ownerKey` alongside `watchOwners` entries and exposes `releaseWatchOwner(ownerKey)` so crashed/disconnected owners release both OS handles and their `MAX_WATCHES_PER_PRINCIPAL` quota.
-  - Desktop IPC (`src/main/index.ts`) stamps `_watchOwnerKey: "renderer:<webContentsId>"` on `workspace.watchStart` and `projects.watchStart` and invokes `host?.releaseWatcherOwner("renderer:<webContentsId>")` on `webContents.once('destroyed')` and renderer `render-process-gone` / window `closed`.
+  - `projects/file-handlers.ts` passes the derived `ownerKey` to `projectWatcher.start(project.id, project.rootPath, ownerKey)` and prunes stale `watchOwners` entries via `!projectWatcher.hasWatchId(wid)` on `projects.watchStart`, freeing `MAX_WATCHES_PER_PRINCIPAL` quota automatically when an owner is released. `projects/index.ts`, `src/main/domains/index.ts`, and `src/main/core/host.ts` expose `releaseWatcherOwner(ownerKey)` across both project and workspace watchers.
+  - Desktop IPC (`src/main/index.ts`) stamps `_watchOwnerKey: "renderer:<webContentsId>"` on `workspace.watchStart` and `projects.watchStart`, caches `windowWebContentsId` and an idempotent `releaseWindowWatchers` helper before `attachRendererCrashRecovery(...)`, and invokes `releaseWindowWatchers()` on `did-start-navigation` (`isMainFrame && !isInPlace`, covering `Cmd+R` / full page reloads), `onFatal` (`render-process-gone`), `webContents.once('destroyed')`, and `window.on('closed')`.
   - Remote Gateway (`src/main/remote/gateway.ts`) strips any client-supplied `_watchOwnerKey` (preventing spoofing), derives `remote:<deviceId>` from the authoritative `origin.deviceId`, and invokes `onDeviceDisconnected(deviceId)` inside `disconnectDevice(...)` so `core/host.ts` releases `remote:<deviceId>` across both workspace and project watchers.
   - `projects/watcher.ts` caps `internalWriteMarks` at `MAX_INTERNAL_WRITE_MARKS_PER_PROJECT = 512` per project, pruning expired entries (`nowMs - markedAt > INTERNAL_WRITE_GRACE_MS`) on insert and evicting oldest keys when the cap is reached. Empty per-project maps are removed on prune/lookup.
   - `workspace-watcher.ts` calls `.unref?.()` on its debounce timer so background watcher timers never pin process exit.
@@ -32,9 +32,9 @@ This design closes four concrete classes of main-process overhead without changi
 - **Problem**: `MAX_RETAINED_EXITED_PER_RUN = 32` is enforced inside `flushAndFinalizeSession`, but there is no global cap across runs (`sessions` Map can accumulate unbounded exited `keepAliveAfterRun` or undisposed run terminals) and `stopForUi` does not prune exited sessions or release stopped non-persistent terminals.
 - **Contract**:
   - Introduce `MAX_RETAINED_EXITED_TOTAL = 128` alongside `MAX_RETAINED_EXITED_PER_RUN = 32` (both optionally overridable in `TerminalManagerOptions` for deterministic unit testing).
-  - Unify pruning in `pruneExitedTerminals(runId?)`: first evict oldest exited terminals for `runId` exceeding `maxRetainedExitedPerRun`, then evict oldest exited terminals globally across `sessions` exceeding `maxRetainedExitedTotal`.
-  - Invoke `pruneExitedTerminals(session.runId)` on process exit (`flushAndFinalizeSession`), `stop`, and `stopForUi`.
-  - In `stopForUi`: non-persistent (`!session.keepAliveAfterRun`) terminals are removed from `sessions` once stopped (emitting `'stopped'`), while `keepAliveAfterRun` terminals remain visible to `listForUi` (`running: false`) subject to the global and per-run exited retention caps.
+  - Unify pruning in `pruneExitedForRun(runId?)` (backed by `selectExitedTerminalIdsToEvict`): first evict oldest exited terminals for `runId` exceeding `maxRetainedExitedPerRun`, then evict oldest exited terminals globally across `sessions` exceeding `maxRetainedExitedTotal`.
+  - Invoke `pruneExitedForRun(session.runId)` on process exit (`flushAndFinalizeSession`), `stop`, and `stopForUi`.
+  - In `stopForUi`: delete a stopped non-persistent (`!session.keepAliveAfterRun`) terminal immediately from `sessions` only when its owning run is no longer active (`!runAbortHooks.has(session.runId)`). If the owning run is still active, retain the exited summary in `sessions` (subject to `pruneExitedForRun(session.runId)`) so an active BOT calling `terminal_read` receives the final exit output instead of `NOT_FOUND`, and let `disposeForRun` tear it down when the run completes. `keepAliveAfterRun` terminals remain visible to `listForUi` (`running: false`) subject to `pruneExitedForRun(session.runId)`.
 
 ### 2.3 Dormant Browser Tab Bounds & Partition Hygiene (`electron-views.ts`)
 
@@ -42,7 +42,7 @@ This design closes four concrete classes of main-process overhead without changi
 - **Contract**:
   - Track `evictedAt: number` on each `DormantTabEntry`.
   - Enforce `MAX_DORMANT_TABS = 32` (LRU eviction of oldest entries) and `DORMANT_TAB_TTL_MS = 60 * 60 * 1000` (1 hour idle TTL) via `pruneDormantTabs(nowMs)` on every dormant insertion, during `runIdleSweep()`, and in `listTabs()`.
-  - In `destroyProfile(profileKey)`: also delete `profile.partition` from `configuredPartitions` for destroyed persistent profiles (clearing `webRequest` listeners if the session is accessible) so recreated profiles re-register cleanly and the Set stays bounded.
+  - In `destroyProfile(profileKey)`: for ephemeral leases, delete `ephemeralLease.partition` from `configuredPartitions` and clear `webRequest` listeners before releasing the lease; for destroyed persistent profiles (`else if (profile?.partition)`), delete `profile.partition` from `configuredPartitions` (without clearing `webRequest` listeners on the persistent Electron session) so recreated profiles re-register cleanly and `configuredPartitions` stays bounded.
 
 ### 2.4 Domain Cache Caps & Watcher Timer/Store Hygiene
 
@@ -56,7 +56,7 @@ This design closes four concrete classes of main-process overhead without changi
   - Cap `formatters` at `MAX_FORMATTER_CACHE = 128` using LRU refresh on hit and single-entry oldest eviction instead of clearing the entire Map at 80.
 - **`src/main/domains/watchers.ts`**:
   - Call `.unref?.()` on both debounce (`recordFileEvent`) and cooldown-deferral (`dispatchBatch`) `setTimeout` timers.
-  - Filter ignored watch paths (`isAlwaysIgnoredWatchPath` and cached `watcherKinds` + `isIgnoredPath`) **before** calling `store.get(WORKSPACE_WATCHERS_TABLE, watcherId)` in `recordFileEvent`, eliminating SQLite reads on noisy build/VCS/temp file bursts while re-checking authoritative `watcher.kind` after lookup.
+  - Filter ignored watch paths (`isAlwaysIgnoredWatchPath` and `liveWatcherKinds` + `isIgnoredPath`, recording `liveWatcherKinds` only after `watch(...)` succeeds and clearing it in `close()`) **before** calling `store.get(WORKSPACE_WATCHERS_TABLE, watcherId)` in `recordFileEvent`, eliminating SQLite reads on noisy build/VCS/temp file bursts while re-checking authoritative `watcher.kind` after lookup.
 
 ---
 
@@ -68,7 +68,7 @@ This design closes four concrete classes of main-process overhead without changi
 
 ### 3.2 Single-Pass Base64 in `artifacts.read` (`src/main/core/host/local-handlers.ts`)
 
-- Reuse the Base64 payload already embedded in `unified.dataUrl` (when `buildUnifiedFilePreview` encoded an image) or compute `const b64 = bytes.toString('base64')` once and share it across both `base64` and `dataUrl`. Preserves 100% response shape while eliminating ~20 MiB duplicate string allocations on 15 MiB PDFs/images.
+- Reuse the Base64 payload already embedded in `unified.dataUrl` only after verifying `;base64` appears before the first comma (`header.startsWith('data:') && header.endsWith(';base64')`), or compute `const b64 = bytes.toString('base64')` once and share it across both `base64` and `dataUrl`. Preserves 100% response shape while eliminating ~20 MiB duplicate string allocations on 15 MiB PDFs/images.
 
 ### 3.3 Eliminating Redundant 32ms `runs:delta` Scope Broadcasts (`src/main/runtime/runs.ts`)
 
@@ -89,13 +89,16 @@ This design closes four concrete classes of main-process overhead without changi
 - Dedicated `node:worker_threads` worker running `PRAGMA wal_checkpoint(PASSIVE)` off the main thread, coordinated through three tiny `SharedArrayBuffer`s (`control`, `ack`, `stats`) and `Atomics`:
   - `COMMITS_PER_CHECKPOINT = 64`: main thread increments a lightweight commit counter on every top-level write commit (`transaction` commit and standalone autocommit `put`/`putWithScope`/`remove`/`append`/`redactRunEvents`).
   - `WAL_AUTOCHECKPOINT_BACKSTOP = 8_000`: configured on the main SQLite connection in `openWorkspace` so the main thread rarely stalls on SQLite's default 1000-page synchronous autocheckpoint while still bounding WAL size if the worker is busy or unavailable.
-  - **Lazy spawn**: worker thread spawns on the first checkpoint threshold (zero startup overhead for cold boot or short-lived test databases; optional `eager: true` for tests), calls `worker.unref()`, and sleeps in `Atomics.wait` between passive checkpoints.
+  - **Lazy spawn & `execArgv` isolation**: worker thread spawns with `execArgv: []` on the first checkpoint threshold (zero startup overhead for cold boot or short-lived test databases, and never inheriting parent `--import tsx` or `--input-type=module` flags; optional `eager: true` for tests), calls `worker.unref()`, and sleeps in `Atomics.wait` between passive checkpoints.
   - **Graceful fallback**: no-ops cleanly when `dbPath` is `:memory:` (or `file::memory:...`) or when `Worker` / `SharedArrayBuffer` / `Atomics` are unavailable.
 
 ### 4.2 Failure & Recovery Invariants
 
-- Worker catches `SQLITE_BUSY` / transient checkpoint errors and backs off without crashing the host; the main connection's `wal_autocheckpoint = 8000` backstop guarantees bounded WAL growth even if the worker terminates unexpectedly.
-- `store.close()` invokes `ftsIndexer.stopSync()`, then `walCheckpointer.stopSync()` (which signals `STATE_STOP`, wakes the worker via `Atomics.notify`, waits up to 2.5s via `Atomics.wait(ack, 0, 0, ...)` for the worker's `finally { db.close(); }`, and calls `worker.terminate()`), and only then runs `PRAGMA wal_checkpoint(TRUNCATE)` and `db.close()`. This guarantees zero leaked worker handles and clean WAL/SHM release for Node's test runner and temporary directory cleanup.
+- Inside `WORKER_SCRIPT`, `require('node:sqlite')` and `new DatabaseSync(dbPath)` run inside `try { ... } catch { process.exitCode = 1; } finally { ... Atomics.store(ack, 0, 1); Atomics.notify(ack, 0, 1); }` so any startup or runtime failure wakes `stopSync()` immediately instead of stalling for 2.5s.
+- Parent `error` / `exit` listeners guard all state mutations and `ack` writes with `if (worker !== created) return;` so a stale exiting worker can never clobber a newly spawned worker's `ack`.
+- A consecutive failure circuit breaker (`MAX_CONSECUTIVE_WORKER_FAILURES = 3`) permanently disables spawning new workers for the checkpointer instance after 3 consecutive non-zero exits or errors without a healthy checkpoint, falling back cleanly to the main connection's `PRAGMA wal_autocheckpoint = 8000` backstop.
+- Worker catches `SQLITE_BUSY` / transient checkpoint errors and backs off without crashing the host.
+- `store.close()` invokes `ftsIndexer.stopSync()`, then `walCheckpointer.stopSync()` (which signals `STATE_STOP`, wakes the worker via `Atomics.notify`, waits up to 2.5s via `Atomics.wait(ack, 0, 0, ...)` for the worker's `finally { db.close(); }`, and calls `worker.terminate()`), and only then runs `PRAGMA wal_checkpoint(TRUNCATE)` and `db.close()`. `stop()` clears its fallback `setTimeout` timer and `exit` listener in `.finally(...)`. This guarantees zero leaked worker handles or timers and clean WAL/SHM release for Node's test runner and temporary directory cleanup.
 
 ---
 

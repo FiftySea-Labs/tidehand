@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { openWorkspace } from './sqlite';
-import { COMMITS_PER_CHECKPOINT, startWalCheckpointer, WAL_AUTOCHECKPOINT_BACKSTOP } from './wal-checkpointer';
+import {
+  COMMITS_PER_CHECKPOINT,
+  MAX_CONSECUTIVE_WORKER_FAILURES,
+  startWalCheckpointer,
+  WAL_AUTOCHECKPOINT_BACKSTOP,
+} from './wal-checkpointer';
 
 async function waitForCondition(predicate: () => boolean, timeoutMs = 4_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -106,6 +113,111 @@ test('openWorkspace configures wal_autocheckpoint backstop and closes checkpoint
     assert.equal(readBack?.value, COMMITS_PER_CHECKPOINT);
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startWalCheckpointer trips circuit breaker after consecutive worker failures and stops respawning', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-wal-cb-'));
+  const unopenablePath = join(dir, 'missing-parent-dir', 'broken.sqlite');
+  const checkpointer = startWalCheckpointer(unopenablePath, {
+    commitsPerCheckpoint: 1,
+    idleWaitMs: 500,
+  });
+
+  try {
+    for (let attempt = 1; attempt <= MAX_CONSECUTIVE_WORKER_FAILURES; attempt += 1) {
+      assert.equal(checkpointer.enabled, true, `should stay enabled before failure #${attempt} settles`);
+      checkpointer.requestCheckpointNow();
+      const exited = await waitForCondition(() => !checkpointer.workerActive, 4_000);
+      assert.equal(exited, true, `failing worker attempt #${attempt} should exit promptly`);
+      assert.equal(checkpointer.getStats().checkpointsRequested, attempt);
+    }
+
+    // Circuit breaker is now permanently open for this checkpointer instance.
+    assert.equal(checkpointer.enabled, false);
+    assert.equal(checkpointer.workerActive, false);
+    assert.equal(checkpointer.getStats().checkpointsCompleted, 0);
+
+    // Subsequent commits and manual checkpoint wakes must never spawn another worker.
+    for (let i = 0; i < 5; i += 1) {
+      checkpointer.notifyCommit();
+      checkpointer.requestCheckpointNow();
+    }
+    assert.equal(checkpointer.enabled, false);
+    assert.equal(checkpointer.workerActive, false);
+    assert.equal(checkpointer.getStats().checkpointsRequested, MAX_CONSECUTIVE_WORKER_FAILURES);
+  } finally {
+    checkpointer.stopSync();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startWalCheckpointer failing worker sets ack immediately without stalling stopSync for 2.5s', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-wal-ack-'));
+  const unopenablePath = join(dir, 'missing-parent-dir', 'broken.sqlite');
+  const checkpointer = startWalCheckpointer(unopenablePath, {
+    commitsPerCheckpoint: 1,
+    idleWaitMs: 500,
+    stopTimeoutMs: 2_500,
+  });
+
+  try {
+    checkpointer.requestCheckpointNow();
+    const startedAt = Date.now();
+    checkpointer.stopSync(2_500);
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < 1_500, `stopSync should wake immediately via worker finally ack, took ${elapsedMs}ms`);
+    assert.equal(checkpointer.workerActive, false);
+    assert.equal(checkpointer.enabled, false);
+  } finally {
+    await checkpointer.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startWalCheckpointer execArgv isolation works cleanly under node --import tsx and async stop resolves promptly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-wal-tsx-'));
+  const dbPath = join(dir, 'tsx-worker.sqlite');
+  const moduleUrl = pathToFileURL(resolve(process.cwd(), 'src/main/storage/wal-checkpointer.ts')).href;
+  const script = `
+    import { DatabaseSync } from 'node:sqlite';
+    import { startWalCheckpointer, WAL_AUTOCHECKPOINT_BACKSTOP } from ${JSON.stringify(moduleUrl)};
+
+    const dbPath = ${JSON.stringify(dbPath)};
+    const db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=' + WAL_AUTOCHECKPOINT_BACKSTOP + ';');
+    db.exec('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);');
+    const cp = startWalCheckpointer(dbPath, { commitsPerCheckpoint: 1, idleWaitMs: 500 });
+    db.prepare('INSERT INTO kv (k, v) VALUES (?, ?)').run('a', 'b');
+    cp.notifyCommit();
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && cp.getStats().checkpointsCompleted < 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const stats = cp.getStats();
+    const stopStart = Date.now();
+    await cp.stop(2500);
+    const stopMs = Date.now() - stopStart;
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    db.close();
+    console.log(JSON.stringify({ stats, stopMs }));
+  `;
+
+  try {
+    const raw = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 15_000,
+    }).trim();
+    const lines = raw.split(/\r?\n/).filter(Boolean);
+    const parsed = JSON.parse(lines[lines.length - 1]!) as {
+      stats: { checkpointsCompleted: number };
+      stopMs: number;
+    };
+    assert.ok(parsed.stats.checkpointsCompleted >= 1, 'worker should run passive checkpoint under node --import tsx');
+    assert.ok(parsed.stopMs < 1_500, `async stop should resolve promptly and clear timer, took ${parsed.stopMs}ms`);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

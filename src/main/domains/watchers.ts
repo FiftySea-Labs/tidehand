@@ -605,7 +605,6 @@ export function createWatchersDomain(
     if (!enableFsWatch || !watcher.enabled) return;
     try {
       const { absDir } = resolveAuthorizedWatchDir(watcher.botId, watcher.relativePath, watcher.projectId);
-      liveWatcherKinds.set(watcher.id, watcher.kind);
       const fsWatcher = watch(absDir, { recursive: true }, (eventType, filename) => {
         const name = typeof filename === 'string' ? filename : filename ? String(filename) : undefined;
         if (watcher.kind === 'file_added') {
@@ -618,6 +617,7 @@ export function createWatchersDomain(
         stopLiveWatcher(watcher.id);
       });
       liveWatchers.set(watcher.id, fsWatcher);
+      liveWatcherKinds.set(watcher.id, watcher.kind);
     } catch {
       // Directory unavailable; keep record persisted without crashing host.
     }
@@ -642,6 +642,7 @@ export function createWatchersDomain(
     for (const watcherId of [...liveWatchers.keys(), ...pendingBatches.keys()]) {
       stopLiveWatcher(watcherId);
     }
+    liveWatcherKinds.clear();
   }
 
   function saveWatcher(input: Data): WorkspaceWatcherRecord {

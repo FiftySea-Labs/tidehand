@@ -1071,7 +1071,8 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     scrubBufferedChunks(session);
     session.secrets.length = 0;
     session.secretNeedles = [];
-    if (!session.keepAliveAfterRun) sessions.delete(terminalId);
+    const runActive = runAbortHooks.has(session.runId);
+    if (!session.keepAliveAfterRun && !runActive) sessions.delete(terminalId);
     else pruneExitedForRun(session.runId);
     emitChange(session, 'stopped');
     return {

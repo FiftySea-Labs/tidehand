@@ -10,6 +10,12 @@ export const COMMITS_PER_CHECKPOINT = 64;
  */
 export const WAL_AUTOCHECKPOINT_BACKSTOP = 8_000;
 
+/**
+ * Consecutive non-zero exits or errors without a healthy checkpoint before
+ * permanently disabling background worker spawns for this checkpointer instance.
+ */
+export const MAX_CONSECUTIVE_WORKER_FAILURES = 3;
+
 export interface WalCheckpointerStats {
   commitsObserved: number;
   checkpointsRequested: number;
@@ -50,7 +56,6 @@ const DEFAULT_STOP_TIMEOUT_MS = 2_500;
 const WORKER_SCRIPT = `
 'use strict';
 const { workerData } = require('node:worker_threads');
-const { DatabaseSync } = require('node:sqlite');
 
 const { dbPath, controlBuffer, ackBuffer, statsBuffer, idleWaitMs } = workerData;
 const control = new Int32Array(controlBuffer);
@@ -62,29 +67,33 @@ const STATE_STOP = 2;
 
 let db;
 try {
-  db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA busy_timeout = 2000;');
-  const checkpointStmt = db.prepare('PRAGMA wal_checkpoint(PASSIVE)');
+  const { DatabaseSync } = require('node:sqlite');
+  if (Atomics.load(control, 0) !== STATE_STOP) {
+    db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA busy_timeout = 2000;');
+    const checkpointStmt = db.prepare('PRAGMA wal_checkpoint(PASSIVE)');
 
-  while (Atomics.load(control, 0) !== STATE_STOP) {
-    if (Atomics.compareExchange(control, 0, STATE_WAKE, STATE_IDLE) === STATE_WAKE) {
-      try {
-        const row = checkpointStmt.get();
-        Atomics.add(stats, 0, 1);
-        if (row && typeof row === 'object') {
-          Atomics.store(stats, 1, Number(row.busy ?? 0) | 0);
-          Atomics.store(stats, 2, Number(row.checkpointed ?? 0) | 0);
+    while (Atomics.load(control, 0) !== STATE_STOP) {
+      if (Atomics.compareExchange(control, 0, STATE_WAKE, STATE_IDLE) === STATE_WAKE) {
+        try {
+          const row = checkpointStmt.get();
+          Atomics.add(stats, 0, 1);
+          if (row && typeof row === 'object') {
+            Atomics.store(stats, 1, Number(row.busy ?? 0) | 0);
+            Atomics.store(stats, 2, Number(row.checkpointed ?? 0) | 0);
+          }
+        } catch {
+          // Ignore transient SQLITE_BUSY / shutdown errors; main connection backstop bounds WAL.
         }
-      } catch {
-        // Ignore transient SQLITE_BUSY / shutdown errors; main connection backstop bounds WAL.
+        if (Atomics.load(control, 0) === STATE_STOP) break;
+        continue;
       }
-      if (Atomics.load(control, 0) === STATE_STOP) break;
-      continue;
+      Atomics.wait(control, 0, STATE_IDLE, idleWaitMs);
     }
-    Atomics.wait(control, 0, STATE_IDLE, idleWaitMs);
   }
 } catch {
-  // Worker initialization failed (e.g. read-only or removed DB); exit cleanly.
+  // Mark non-zero exit so the parent circuit breaker counts startup/runtime failures.
+  process.exitCode = 1;
 } finally {
   if (db) {
     try {
@@ -160,17 +169,34 @@ export function startWalCheckpointer(dbPath: string, options: StartWalCheckpoint
 
   let worker: Worker | null = null;
   let stopped = false;
+  let workerDisabled = false;
+  let consecutiveWorkerFailures = 0;
   let commitsObserved = 0;
   let commitsSinceWake = 0;
   let checkpointsRequested = 0;
 
   function ensureWorker(): Worker | null {
-    if (stopped) return null;
+    if (stopped || workerDisabled) return null;
     if (worker) return worker;
+    const checkpointsAtSpawn = Atomics.load(stats, 0);
+    let failureRecorded = false;
+    const recordWorkerFailure = (): void => {
+      if (failureRecorded) return;
+      failureRecorded = true;
+      if (Atomics.load(stats, 0) > checkpointsAtSpawn) {
+        consecutiveWorkerFailures = 1;
+      } else {
+        consecutiveWorkerFailures += 1;
+      }
+      if (consecutiveWorkerFailures >= MAX_CONSECUTIVE_WORKER_FAILURES) {
+        workerDisabled = true;
+      }
+    };
     try {
       Atomics.store(ack, 0, 0);
       const created = new Worker(WORKER_SCRIPT, {
         eval: true,
+        execArgv: [],
         workerData: {
           dbPath,
           controlBuffer,
@@ -181,26 +207,38 @@ export function startWalCheckpointer(dbPath: string, options: StartWalCheckpoint
       });
       created.unref();
       created.on('error', () => {
+        if (worker !== created) return;
+        worker = null;
         Atomics.store(ack, 0, 1);
         Atomics.notify(ack, 0, 1);
-        if (worker === created) worker = null;
+        if (!stopped) recordWorkerFailure();
       });
-      created.on('exit', () => {
+      created.on('exit', (code) => {
+        if (worker !== created) return;
+        worker = null;
         Atomics.store(ack, 0, 1);
         Atomics.notify(ack, 0, 1);
-        if (worker === created) worker = null;
+        if (!stopped) {
+          if (code !== 0) {
+            recordWorkerFailure();
+          } else if (Atomics.load(stats, 0) > checkpointsAtSpawn) {
+            consecutiveWorkerFailures = 0;
+          }
+        }
       });
       worker = created;
       return created;
     } catch {
       Atomics.store(ack, 0, 1);
+      Atomics.notify(ack, 0, 1);
       worker = null;
+      recordWorkerFailure();
       return null;
     }
   }
 
   function wakeWorker(): void {
-    if (stopped) return;
+    if (stopped || workerDisabled) return;
     checkpointsRequested += 1;
     Atomics.compareExchange(control, 0, 0, 1);
     const activeWorker = ensureWorker();
@@ -215,10 +253,10 @@ export function startWalCheckpointer(dbPath: string, options: StartWalCheckpoint
 
   return {
     get enabled() {
-      return !stopped;
+      return !stopped && !workerDisabled;
     },
     get workerActive() {
-      return worker !== null && !stopped;
+      return worker !== null && !stopped && !workerDisabled;
     },
     notifyCommit() {
       if (stopped) return;
@@ -267,24 +305,33 @@ export function startWalCheckpointer(dbPath: string, options: StartWalCheckpoint
       const activeWorker = worker;
       worker = null;
       if (!activeWorker) return;
+      if (Atomics.load(ack, 0) === 1) return;
+      activeWorker.ref();
+      let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+      let onExit: (() => void) | undefined;
       await Promise.race([
         new Promise<void>((resolve) => {
           if (Atomics.load(ack, 0) === 1) {
             resolve();
             return;
           }
-          activeWorker.once('exit', () => resolve());
+          onExit = () => resolve();
+          activeWorker.once('exit', onExit);
         }),
         new Promise<void>((resolve) => {
-          const timer = setTimeout(
+          fallbackTimer = setTimeout(
             () => {
               void activeWorker.terminate().finally(resolve);
             },
             Math.max(50, timeoutMs),
           );
-          timer.unref?.();
+          fallbackTimer.unref?.();
         }),
-      ]);
+      ]).finally(() => {
+        if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+        if (onExit) activeWorker.off('exit', onExit);
+        activeWorker.unref();
+      });
     },
   };
 }
