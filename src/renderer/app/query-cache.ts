@@ -23,7 +23,6 @@ export const SWR_CACHEABLE_ACTIONS: ReadonlySet<string> = new Set([
   'projects.list',
   'projects.get',
   'projects.files.listDir',
-  'projects.files.read',
   'projects.conversations.list',
   'inbox.snapshot',
   'settings.get',

@@ -30,7 +30,11 @@ let sharedVisibilityAttached = false;
 function notifyDocumentHidden(): void {
   if (!isDocumentHiddenNow()) return;
   for (const listener of [...hiddenListeners]) {
-    listener();
+    try {
+      listener();
+    } catch {
+      // Isolate subscriber failure
+    }
   }
 }
 

@@ -364,7 +364,16 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     for (const [id, run] of runs) {
       if (run.uiBlocks?.length) {
         count += 1;
-        if (same && prev!.get(id) !== run.uiBlocks) same = false;
+        if (same) {
+          const prevBlocks = prev!.get(id);
+          if (
+            !prevBlocks ||
+            prevBlocks.length !== run.uiBlocks.length ||
+            !prevBlocks.every((item, idx) => item === run.uiBlocks![idx])
+          ) {
+            same = false;
+          }
+        }
       }
     }
     if (same && prev && prev.size === count) return prev;

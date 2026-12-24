@@ -6,8 +6,18 @@ import {
 } from '@tidehand/remote-protocol';
 
 export const INBOX_REFRESH_SCOPES = {
-  triage: ['inbox_triage'],
-  attention: ['inbox_triage', 'attention_requests', 'attention_responses', 'runs', 'bot_sessions', 'messages'],
+  triage: ['inbox_triage', 'runs'],
+  attention: [
+    'inbox_triage',
+    'attention_requests',
+    'attention_responses',
+    'runs',
+    'bot_sessions',
+    'messages',
+    'group_sessions',
+    'group_rounds',
+    'group_messages',
+  ],
   retryRun: ['inbox_triage', 'runs', 'messages', 'bot_sessions', 'group_messages', 'group_sessions'],
   switchOffer: ['inbox_triage', 'runs', 'attention_requests', 'attention_responses'],
   pairing: ['inbox_triage', 'remote_devices', 'remote_grants'],
@@ -28,6 +38,7 @@ export const INBOX_REFRESH_SCOPES = {
   unread: ['inbox_triage', 'bot_sessions', 'group_sessions'],
   undoInbox: [
     'inbox_triage',
+    'runs',
     'bot_sessions',
     'group_sessions',
     'follow_ups',
@@ -35,6 +46,10 @@ export const INBOX_REFRESH_SCOPES = {
     'memory_candidates',
     'project_memory_proposals',
     'pending_briefings',
+    'proactive_configs',
+    'flow_optimization_suggestions',
+    'flow_retrospective_state',
+    'skill_learning_suggestions',
   ],
 } as const;
 
@@ -43,7 +58,16 @@ export function resolveInboxBatchRefreshScopes(batchAction: InboxBatchActionType
     case 'mark_read':
       return INBOX_REFRESH_SCOPES.unread;
     case 'dismiss':
-      return ['inbox_triage', 'follow_ups', 'pending_briefings', 'proactive_configs'];
+      return [
+        'inbox_triage',
+        'runs',
+        'follow_ups',
+        'pending_briefings',
+        'proactive_configs',
+        'flow_optimization_suggestions',
+        'flow_retrospective_state',
+        'skill_learning_suggestions',
+      ];
     case 'retry_run':
       return INBOX_REFRESH_SCOPES.retryRun;
     case 'apply_memory':

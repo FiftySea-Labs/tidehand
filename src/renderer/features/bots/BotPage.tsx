@@ -968,13 +968,9 @@ export function BotPage(props: BotPageProps) {
         pending={action.pending()}
         onToggle={() => setDelegationsOpen((open) => !open)}
         onCancelTask={(taskId) =>
-          void action.execute(
-            () => invoke('botTasks.cancel', { taskId }),
-            () => activeDelegations.refresh(),
-            {
-              refreshScopes: BOT_REFRESH_SCOPES.cancelTask,
-            },
-          )
+          void action.execute(() => invoke('botTasks.cancel', { taskId }), undefined, {
+            refreshScopes: BOT_REFRESH_SCOPES.cancelTask,
+          })
         }
       />
       <BotComposer

@@ -384,6 +384,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
   selectable: boolean;
   isCopied: boolean;
   isStreamingTail?: boolean;
+  cacheInlineSpans?: boolean;
   onCopy: (key: string, text: string) => void;
 }) {
   const { theme } = useMobileTheme();
@@ -469,6 +470,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                   fontWeight="600"
                   selectable={props.selectable}
                   deferFavicons={props.isStreamingTail}
+                  cacheInlineSpans={props.cacheInlineSpans}
                 />
               </View>
             ))}
@@ -500,6 +502,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                     tabularNums
                     selectable={props.selectable}
                     deferFavicons={props.isStreamingTail}
+                    cacheInlineSpans={props.cacheInlineSpans}
                   />
                 </View>
               ))}
@@ -780,6 +783,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           selectable={selectable}
           isCopied={isCopied}
           isStreamingTail={showDot}
+          cacheInlineSpans={cacheInlineSpans}
           onCopy={onCopyText}
         />
       );

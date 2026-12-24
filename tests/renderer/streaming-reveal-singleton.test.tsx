@@ -1,9 +1,24 @@
 import { createSignal, For } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createHostQuery } from '../../src/renderer/app/host';
-import { clearAllQueryCache, isSwrCacheableAction, SWR_CACHEABLE_ACTIONS } from '../../src/renderer/app/query-cache';
+import {
+  CACHE_PURGE_ERROR_CODES,
+  createHostQuery,
+  HostFailure,
+  reconcileHostQueryError,
+} from '../../src/renderer/app/host';
+import {
+  clearAllQueryCache,
+  getQueryCacheEntry,
+  isSwrCacheableAction,
+  stableQueryKey,
+  SWR_CACHEABLE_ACTIONS,
+} from '../../src/renderer/app/query-cache';
 import { BotPage } from '../../src/renderer/features/bots/BotPage';
 import type { Bot } from '../../src/renderer/features/bots/live-types';
+import {
+  INBOX_REFRESH_SCOPES,
+  resolveInboxBatchRefreshScopes,
+} from '../../src/renderer/features/operations/inbox/inbox-helpers';
 import { InboxPage } from '../../src/renderer/features/operations/inbox/InboxPage';
 import { ProjectFileStage } from '../../src/renderer/features/projects/ProjectFileStage';
 import type { ProjectRecord } from '../../src/shared/projects';
@@ -154,12 +169,11 @@ describe('Desktop streaming reveal singleton observer, Project SWR & parallel fi
     expect(setTimeoutSpy.mock.calls.length).toBe(baselineTimeouts);
   });
 
-  it('includes Project, Inbox, Settings, and Executor Skills actions in SWR_CACHEABLE_ACTIONS', () => {
+  it('includes Project, Inbox, Settings, and Executor Skills actions in SWR_CACHEABLE_ACTIONS while excluding projects.files.read', () => {
     const required = [
       'projects.list',
       'projects.get',
       'projects.files.listDir',
-      'projects.files.read',
       'projects.conversations.list',
       'inbox.snapshot',
       'settings.get',
@@ -169,6 +183,119 @@ describe('Desktop streaming reveal singleton observer, Project SWR & parallel fi
       expect(SWR_CACHEABLE_ACTIONS.has(action)).toBe(true);
       expect(isSwrCacheableAction(action, {})).toBe(true);
     }
+    expect(SWR_CACHEABLE_ACTIONS.has('projects.files.read')).toBe(false);
+    expect(isSwrCacheableAction('projects.files.read', {})).toBe(false);
+  });
+
+  it('purges cached SWR entries and state on FILE_NOT_FOUND, PROJECT_NOT_FOUND, and FORBIDDEN', async () => {
+    const scopedKey = 'local\u0000{"projectId":"prj-1"}';
+    const prev = { key: scopedKey, data: { id: 'prj-1', name: 'Docs' }, loading: false };
+
+    for (const code of ['FILE_NOT_FOUND', 'PROJECT_NOT_FOUND', 'FORBIDDEN'] as const) {
+      expect(CACHE_PURGE_ERROR_CODES.has(code)).toBe(true);
+      const next = reconcileHostQueryError({
+        scopedKey,
+        error: new HostFailure(code),
+        prev,
+      });
+      expect(next.data).toBeUndefined();
+      expect(next.error).toBeInstanceOf(HostFailure);
+      expect(next.loading).toBe(false);
+    }
+
+    // Transient failures must retain previously loaded state.
+    const transient = reconcileHostQueryError({
+      scopedKey,
+      error: new HostFailure('RPC_TIMEOUT'),
+      prev,
+    });
+    expect(transient.data).toEqual(prev.data);
+
+    // End-to-end SWR cache eviction via createHostQuery on deleted/forbidden project directory.
+    for (const code of ['FILE_NOT_FOUND', 'PROJECT_NOT_FOUND', 'FORBIDDEN'] as const) {
+      clearAllQueryCache();
+      let failNext = false;
+      const params = { projectId: 'prj-1', relPath: 'secret' };
+      let queryHandle: ReturnType<typeof createHostQuery<{ entries: string[] }>> | undefined;
+
+      view = renderWithProviders(
+        () => {
+          queryHandle = createHostQuery<{ entries: string[] }>('projects.files.listDir', () => params, false);
+          return <div>{queryHandle.data()?.entries.length ?? 0}</div>;
+        },
+        {
+          language: 'en',
+          handlers: {
+            'projects.files.listDir': () => {
+              if (failNext) {
+                throw new HostFailure(code);
+              }
+              return { entries: ['readme.md'] };
+            },
+          },
+        },
+      );
+
+      await flushUi(4);
+      expect(queryHandle?.data()).toEqual({ entries: ['readme.md'] });
+      expect(getQueryCacheEntry('projects.files.listDir', stableQueryKey(params), 'local')).toBeDefined();
+
+      failNext = true;
+      queryHandle?.refresh();
+      await flushUi(4);
+
+      expect(queryHandle?.data()).toBeUndefined();
+      expect(getQueryCacheEntry('projects.files.listDir', stableQueryKey(params), 'local')).toBeUndefined();
+
+      view.unmount();
+      view = undefined;
+    }
+  });
+
+  it('includes all required domain refresh scopes in inbox-helpers', () => {
+    expect(INBOX_REFRESH_SCOPES.triage).toEqual(expect.arrayContaining(['inbox_triage', 'runs']));
+    expect(INBOX_REFRESH_SCOPES.attention).toEqual(
+      expect.arrayContaining([
+        'inbox_triage',
+        'attention_requests',
+        'attention_responses',
+        'runs',
+        'bot_sessions',
+        'messages',
+        'group_sessions',
+        'group_rounds',
+        'group_messages',
+      ]),
+    );
+    expect(resolveInboxBatchRefreshScopes('dismiss')).toEqual(
+      expect.arrayContaining([
+        'inbox_triage',
+        'runs',
+        'follow_ups',
+        'pending_briefings',
+        'proactive_configs',
+        'flow_optimization_suggestions',
+        'flow_retrospective_state',
+        'skill_learning_suggestions',
+      ]),
+    );
+    expect(INBOX_REFRESH_SCOPES.undoInbox).toEqual(
+      expect.arrayContaining([
+        'inbox_triage',
+        'runs',
+        'bot_sessions',
+        'group_sessions',
+        'follow_ups',
+        'memories',
+        'memory_candidates',
+        'project_memory_proposals',
+        'pending_briefings',
+        'proactive_configs',
+        'flow_optimization_suggestions',
+        'flow_retrospective_state',
+        'skill_learning_suggestions',
+      ]),
+    );
   });
 
   it('ProjectFileStage starts backlinks and preview in parallel with projects.files.read before read resolves', async () => {
