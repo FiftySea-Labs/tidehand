@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopFlows } from '../../en/desktop/flows';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopFlows } from '../../en/desktop/flows';
 
-export const zhCNDesktopFlows = defineTranslation(enDesktopFlows, {
+export const zhCNDesktopFlows: ExactTranslation<typeof enDesktopFlows> = {
   'desktop.flows.0TokenCheck': '零成本判定',
   'desktop.flows.0TokenSkip': '零消耗跳过',
   'desktop.flows.addInput': '添加输入',
@@ -283,4 +283,4 @@ export const zhCNDesktopFlows = defineTranslation(enDesktopFlows, {
   'desktop.flows.mapValidationBaseDir': '起始子目录必须为相对路径，不可含前导斜杠或 ".."。',
   'desktop.flows.mapValidationMaxItems': '请输入 1 到 {max} 之间的整数。',
   'desktop.flows.mapValidationOutputKey': '仅支持字母、数字和下划线，且不能以 "__" 开头。',
-});
+};

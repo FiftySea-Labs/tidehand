@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopSettingsGeneral } from '../../en/desktop/settingsGeneral';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopSettingsGeneral } from '../../en/desktop/settingsGeneral';
 
-export const zhCNDesktopSettingsGeneral = defineTranslation(enDesktopSettingsGeneral, {
+export const zhCNDesktopSettingsGeneral: ExactTranslation<typeof enDesktopSettingsGeneral> = {
   'desktop.settingsGeneral.0MbAppBundleOverhead':
     '主安装包 0 MB 膨胀；运行环境（约 {p0}）与模型均按需下载至本地数据目录，推理隔离子进程空闲 60 秒自动释放内存。',
   'desktop.settingsGeneral.accentColor': '强调色',
@@ -397,4 +397,4 @@ export const zhCNDesktopSettingsGeneral = defineTranslation(enDesktopSettingsGen
   'desktop.settingsGeneral.trustedLanScheme': '协议',
   'desktop.settingsGeneral.trustedLanHost': '主机地址',
   'desktop.settingsGeneral.trustedLanPort': '端口',
-});
+};

@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopExecution } from '../../en/desktop/execution';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopExecution } from '../../en/desktop/execution';
 
-export const zhCNDesktopExecution = defineTranslation(enDesktopExecution, {
+export const zhCNDesktopExecution: ExactTranslation<typeof enDesktopExecution> = {
   'desktop.execution.addShortNote': '输入简短说明…',
   'desktop.execution.allowForSession': '本对话允许「{p0}」',
   'desktop.execution.alwaysAllowForThisBot': '为此助手长期记住',
@@ -257,4 +257,4 @@ export const zhCNDesktopExecution = defineTranslation(enDesktopExecution, {
   'desktop.execution.enableWorkspaceWriteConfirmBody': '开启后流程可在主机工作区内新建和修改文件。',
   'desktop.execution.rollbackElevateConfirmTitle': '还原更高权限的版本？',
   'desktop.execution.rollbackElevateConfirmBody': '还原至 v{version} 将提高该流程在主机上的权限，请确认后继续。',
-});
+};

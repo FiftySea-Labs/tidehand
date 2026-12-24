@@ -119,7 +119,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   const [rewindTarget, setRewindTarget] = createSignal<ConversationMessage>();
   const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
   const [navKeepMessageId, setNavKeepMessageId] = createSignal<string | null>(null);
-  const [virtualHandle, setVirtualHandle] = createSignal<BotTranscriptVirtualHandle | undefined>(undefined);
+  let virtualHandle: BotTranscriptVirtualHandle | undefined;
   const [olderMessages, setOlderMessages] = createSignal<ConversationMessage[]>([]);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
   const [loadOlderError, setLoadOlderError] = createSignal<unknown>();
@@ -145,7 +145,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     true,
   );
   const ownModelsQuery = createHostQuery<ModelDirectory>(
-    'models.directory',
+    'models.list',
     () => (props.models === undefined ? {} : undefined),
     false,
   );
@@ -349,13 +349,13 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     scrollController,
     adapter: createVirtualConversationNavAdapter({
       resolveIndex: (msgId, fallback) => {
-        const vh = virtualHandle();
+        const vh = virtualHandle;
         if (!vh?.isVirtualized()) return fallback;
         const idx = vh.resolveIndex(msgId);
         return idx >= 0 ? idx : fallback;
       },
-      getItemStart: (index) => virtualHandle()?.getItemStart(index) ?? null,
-      scrollToIndex: (index, opts) => virtualHandle()?.scrollToIndex(index, opts),
+      getItemStart: (index) => virtualHandle?.getItemStart(index) ?? null,
+      scrollToIndex: (index, opts) => virtualHandle?.scrollToIndex(index, opts),
       onKeepMessageChange: setNavKeepMessageId,
     }),
     refreshKey: () => {
@@ -412,7 +412,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     ({ enabled, sid }) => {
       if (!enabled || !sid) return;
       return registerActiveChatJumpHandler((messageId, opts) => {
-        const vh = virtualHandle();
+        const vh = virtualHandle;
         if (vh?.jumpToMessage(messageId, opts)) return true;
         return false;
       });
@@ -836,7 +836,9 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
             navKeepMessageId={navKeepMessageId()}
             hasActiveDecision={hasPendingAskUser()}
             isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
-            onVirtualizerReady={setVirtualHandle}
+            onVirtualizerReady={(handle) => {
+              virtualHandle = handle;
+            }}
           />
         </div>
         <ConversationNavOverlay guide={navGuide} />

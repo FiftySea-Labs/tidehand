@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopSettingsRemote } from '../../en/desktop/settingsRemote';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopSettingsRemote } from '../../en/desktop/settingsRemote';
 
-export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemote, {
+export const zhCNDesktopSettingsRemote: ExactTranslation<typeof enDesktopSettingsRemote> = {
   'desktop.settingsRemote.accessRole': '访问角色',
   'desktop.settingsRemote.active': '当前',
   'desktop.settingsRemote.all': '全部',
@@ -416,4 +416,4 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.highRiskEntityMgmtBody':
     '允许该成员创建、编辑或归档已授权范围内的{scope}（宿主机目录绑定与成员权限设置仍仅限管理员）。',
   'desktop.settingsRemote.auditHighRiskGranted': '授予高危权限',
-});
+};

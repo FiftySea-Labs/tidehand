@@ -68,3 +68,7 @@ export interface AttentionItem {
   requestedByPrincipalId?: string;
   requestedByDisplayName?: string;
 }
+
+export function isPending(item: AttentionItem): boolean {
+  return item.status === 'pending' || item.status === 'waiting';
+}

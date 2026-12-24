@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopOperations } from '../../en/desktop/operations';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopOperations } from '../../en/desktop/operations';
 
-export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
+export const zhCNDesktopOperations: ExactTranslation<typeof enDesktopOperations> = {
   'desktop.operations.allLogs': '全部',
   'desktop.operations.allowForSession': '本对话均允许',
   'desktop.operations.approveTransferToAnotherModel': '授权传给另一模型',
@@ -395,4 +395,4 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.calendarTimeEveryHours': '每{count}时',
   'desktop.operations.calendarTimeEveryMinutes': '每{count}分',
   'desktop.operations.calendarTimeMulti': '多时段',
-});
+};

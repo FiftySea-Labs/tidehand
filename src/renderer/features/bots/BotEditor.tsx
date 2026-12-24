@@ -16,6 +16,8 @@ import { GroupAvatar } from '../groups/GroupAvatar';
 import type { GroupChat } from '../groups/live-types';
 import { Avatar } from './Avatar';
 import type { Bot, BotPermissionPolicy } from './live-types';
+import '../onboarding/onboarding.css';
+import './bots.css';
 
 export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
   const { t, language } = usePreferences();

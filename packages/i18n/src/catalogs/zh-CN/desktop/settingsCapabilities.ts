@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopSettingsCapabilities } from '../../en/desktop/settingsCapabilities';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopSettingsCapabilities } from '../../en/desktop/settingsCapabilities';
 
-export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettingsCapabilities, {
+export const zhCNDesktopSettingsCapabilities: ExactTranslation<typeof enDesktopSettingsCapabilities> = {
   'desktop.settingsCapabilities.absoluteFolderOrSkillMd': '目录或 SKILL.md 的绝对路径',
   'desktop.settingsCapabilities.accessibilityPermission': '辅助功能权限',
   'desktop.settingsCapabilities.account': '账号 {p0}',
@@ -313,4 +313,4 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.noToolPacksAvailable': '暂无可用的工具包。',
   'desktop.settingsCapabilities.scenarioPackLibraryTitle': '自定义场景包库',
   'desktop.settingsCapabilities.noCustomScenarioPacks': '暂未导入自定义场景包。',
-});
+};

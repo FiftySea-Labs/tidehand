@@ -1,13 +1,8 @@
-import {
-  type AppFormat,
-  createFormat,
-  type FormatHostErrorOptions,
-  formatHostError,
-  formatStatusLabel,
-  type HostErrorDetails,
-  type SupportedLocale,
-} from '@tidehand/i18n';
-import { type DesktopTranslate, translateForDesktop } from '@tidehand/i18n/desktop';
+import type { SupportedLocale } from '@tidehand/i18n';
+import { type DesktopTranslate, getLoadedDesktopTranslator, loadDesktopLocale } from '@tidehand/i18n/desktop-lazy';
+import { type FormatHostErrorOptions, formatHostError, type HostErrorDetails } from '@tidehand/i18n/errors';
+import { type AppFormat, createFormat } from '@tidehand/i18n/format';
+import { formatStatusLabel } from '@tidehand/i18n/status';
 import {
   createContext,
   createEffect,
@@ -32,7 +27,9 @@ declare global {
 
 const preferenceKey = 'tidehand.preferences';
 
-function readLanguage(): Language {
+const identityFallbackTranslator = ((key: string) => key) as DesktopTranslate;
+
+export function readStoredLanguage(): Language {
   try {
     const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? 'null');
     return saved?.language === 'zh-CN' ? 'zh-CN' : 'en';
@@ -75,7 +72,9 @@ export function applyPreferenceBridgeEvent(
 
 function createPreferences() {
   const appearance = useAppearance();
-  const [language, setLanguageSignal] = createSignal<Language>(readLanguage());
+  const initialLanguage = readStoredLanguage();
+  const [language, setLanguageSignal] = createSignal<Language>(initialLanguage);
+  const [localeLoadVersion, setLocaleLoadVersion] = createSignal(0);
   const [remoteChatContentEnabled, setRemoteChatContentSignal] = createSignal<boolean>(false);
   const theme = () => appearance.preference().mode;
   const setTheme = (mode: Theme) => appearance.update({ mode });
@@ -135,7 +134,41 @@ function createPreferences() {
       .catch(() => {});
   }
 
-  const desktopTranslator = createMemo(() => translateForDesktop(language()));
+  let lastLoadedTranslator: DesktopTranslate | undefined =
+    getLoadedDesktopTranslator(initialLanguage) ??
+    getLoadedDesktopTranslator('en') ??
+    getLoadedDesktopTranslator('zh-CN');
+
+  // Ensure the active locale chunk is loaded lazily; while switching locales, keep the previous
+  // loaded translator active for the brief chunk-load window so raw i18n keys never flash.
+  createEffect(
+    () => language(),
+    (lang) => {
+      if (getLoadedDesktopTranslator(lang)) return;
+      let cancelled = false;
+      void loadDesktopLocale(lang)
+        .then(() => {
+          if (!cancelled) setLocaleLoadVersion((v) => v + 1);
+        })
+        .catch(() => {
+          // Keep previously loaded locale fallback if dynamic locale chunk fails.
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
+  const desktopTranslator = createMemo<DesktopTranslate>(() => {
+    void localeLoadVersion();
+    const target = language();
+    const loaded = getLoadedDesktopTranslator(target);
+    if (loaded) {
+      lastLoadedTranslator = loaded;
+      return loaded;
+    }
+    return lastLoadedTranslator ?? identityFallbackTranslator;
+  });
   const t: DesktopTranslate = (key, ...params) => desktopTranslator()(key, ...params);
   const format = createMemo<AppFormat>(() => createFormat(language()));
   const formatError = (error: unknown, details?: HostErrorDetails, options?: FormatHostErrorOptions) =>
@@ -143,10 +176,10 @@ function createPreferences() {
   const formatStatus = (value: string) => formatStatusLabel(value, language());
 
   createEffect(
-    () => language(),
-    (value) => {
+    () => ({ value: language(), translator: desktopTranslator() }),
+    ({ value, translator }) => {
       document.documentElement.lang = value;
-      document.title = translateForDesktop(value)('common.appName');
+      document.title = translator('common.appName');
     },
   );
   createEffect(
@@ -191,7 +224,7 @@ export function usePreferences() {
 export function useI18n() {
   const prefs = useContext(PreferencesContext);
   if (!prefs) {
-    const fallbackT = translateForDesktop('en');
+    const fallbackT = getLoadedDesktopTranslator('en') ?? identityFallbackTranslator;
     const fallbackFmt = createFormat('en');
     return {
       language: () => 'en' as Language,

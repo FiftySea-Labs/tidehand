@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopProjects } from '../../en/desktop/projects';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopProjects } from '../../en/desktop/projects';
 
-export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
+export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
   'desktop.projects.tabHome': '主页',
   'desktop.projects.tabFlows': '流程',
   'desktop.projects.tabSchedules': '定时任务',
@@ -673,4 +673,4 @@ export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
   'desktop.projects.settingsArchiveHint': '从活跃侧栏收起该项目，不会改动硬盘上的任何文件。',
   'desktop.projects.settingsDeleteHint': '仅从搭把手移除该项目记录，硬盘上的原始文件夹不会被删除。',
   'desktop.projects.removeMetadataDirToggle': '同时移除项目目录内的 .tidehand/ 元数据文件夹',
-});
+};

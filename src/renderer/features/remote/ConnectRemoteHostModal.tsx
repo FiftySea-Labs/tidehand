@@ -5,6 +5,8 @@ import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import type { DiscoveredLanHostView, PendingDesktopPairingView } from './remote-clients-types';
+import '../settings/styles/remote-and-accounts.css';
+import '../settings/styles/shell-and-providers.css';
 
 export function ConnectRemoteHostModal(props: {
   desktop: boolean;

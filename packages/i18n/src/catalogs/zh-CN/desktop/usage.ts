@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopUsage } from '../../en/desktop/usage';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopUsage } from '../../en/desktop/usage';
 
-export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
+export const zhCNDesktopUsage: ExactTranslation<typeof enDesktopUsage> = {
   'desktop.usage.14Days': '14 天',
   'desktop.usage.1y': '1 年',
   'desktop.usage.30Days': '30 天',
@@ -309,4 +309,4 @@ export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
   'desktop.usage.throughput': '输出速率',
   'desktop.usage.pickDate': '按日期查看',
   'desktop.usage.usageHistory': '历史用量',
-});
+};

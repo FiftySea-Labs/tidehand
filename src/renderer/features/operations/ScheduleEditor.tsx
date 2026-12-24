@@ -18,6 +18,7 @@ import { FlowInputFields, encodeInput, gatherInputs } from '../flows/FlowEditor'
 import type { Flow } from '../flows/live-types';
 import type { Schedule } from './live-types';
 import { ScheduleReadinessBanner } from './ScheduleReadinessBanner';
+import '../flows/flows.css';
 
 const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const;
 

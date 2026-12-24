@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../message';
-import { enInbox } from '../en/inbox';
+import type { ExactTranslation } from '../../message';
+import type { enInbox } from '../en/inbox';
 
-export const zhCNInbox = defineTranslation(enInbox, {
+export const zhCNInbox: ExactTranslation<typeof enInbox> = {
   'inbox.tab.pending': '待处理',
   'inbox.tab.unread': '未读回复',
   'inbox.tab.handled': '已处理',
@@ -143,4 +143,4 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.memoryGroup.collapse': '收起',
   'inbox.memoryGroup.applyAll': '全部采纳',
   'inbox.memoryGroup.rejectAll': '全部拒绝',
-});
+};

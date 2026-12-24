@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopBase } from '../../en/desktop/base';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopBase } from '../../en/desktop/base';
 
-export const zhCNDesktopBase = defineTranslation(enDesktopBase, {
+export const zhCNDesktopBase: ExactTranslation<typeof enDesktopBase> = {
   'desktop.base.active': '使用中',
   'desktop.base.activity': '活动',
   'desktop.base.addChannel': '接入渠道',
@@ -269,4 +269,4 @@ export const zhCNDesktopBase = defineTranslation(enDesktopBase, {
   'desktop.base.workspaceMenu': '工具',
   'desktop.base.writingPrompt': '开头有哪些地方值得修改？',
   'desktop.base.writingReply': '先写读者需要做的决定，再补充支撑决定的背景。',
-});
+};

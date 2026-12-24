@@ -1,13 +1,12 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import type { UnifiedInboxSnapshot, WorkspaceFrameDocument } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, lazy, Loading as SolidLoading, onCleanup, Show } from 'solid-js';
 import type { DiagnosticsState } from '../../shared/diagnostics';
 import type { Run } from '../../shared/host';
 import { collectReadonlyDelegatedRunIds, computeEntityAvatarStates } from '../shared/avatar/live-state';
 import type { Bot } from '../features/bots/live-types';
 import type { BotGroup, GroupChat, SidebarPreferences } from '../features/groups/live-types';
-import { isPending } from '../features/operations/DesktopAttention';
-import type { AttentionItem } from '../features/operations/live-types';
+import { isPending, type AttentionItem } from '../features/operations/live-types';
 import type { Flow, FlowGroup } from '../features/flows/live-types';
 import type { ProjectListResponse } from '../features/projects/live-types';
 import { clearProjectAssetUrlCache } from '../features/projects/editor/projectAssetUrlCache';
@@ -41,7 +40,6 @@ import {
   type EntityKind,
 } from './navigation';
 import { AppDialogs, type AppDialogKind } from './AppDialogs';
-import { AppPreviewContent } from './AppPreviewContent';
 import { DesktopContent } from './DesktopContent';
 import { DesktopWindowControls } from './DesktopWindowControls';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from './host';
@@ -68,6 +66,8 @@ import { createSidebarMutations } from './sidebar-mutations';
 import { computeEntityAttentionMap } from './waiting-keys';
 import { useWorkspacePanels } from './workspace/useWorkspacePanels';
 import './app.css';
+
+const AppPreviewContent = lazy(() => import('./AppPreviewContent'), { export: 'AppPreviewContent' });
 
 export function App() {
   const { t, language } = usePreferences();
@@ -1095,26 +1095,28 @@ export function App() {
                   </div>
                 }
               >
-                <AppPreviewContent
-                  page={page()}
-                  parts={parts()}
-                  recognized={recognized()}
-                  examples={examples()}
-                  setting={setting()}
-                  bots={bots()}
-                  flows={flows()}
-                  schedules={schedules()}
-                  runs={runs()}
-                  bot={bot()}
-                  flow={flow()}
-                  schedule={schedule()}
-                  run={run()}
-                  panel={panel}
-                  onNewBot={() => setDialog('newBot')}
-                  onNewFlow={() => setDialog('newFlow')}
-                  onNewSchedule={() => setDialog('newSchedule')}
-                  onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
-                />
+                <SolidLoading>
+                  <AppPreviewContent
+                    page={page()}
+                    parts={parts()}
+                    recognized={recognized()}
+                    examples={examples()}
+                    setting={setting()}
+                    bots={bots()}
+                    flows={flows()}
+                    schedules={schedules()}
+                    runs={runs()}
+                    bot={bot()}
+                    flow={flow()}
+                    schedule={schedule()}
+                    run={run()}
+                    panel={panel}
+                    onNewBot={() => setDialog('newBot')}
+                    onNewFlow={() => setDialog('newFlow')}
+                    onNewSchedule={() => setDialog('newSchedule')}
+                    onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+                  />
+                </SolidLoading>
               </Show>
             </div>
             {/* Placed after workspace-content in DOM pre-order so no drag header can override its no-drag hit region */}
