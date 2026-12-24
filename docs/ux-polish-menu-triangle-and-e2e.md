@@ -145,3 +145,13 @@ This document specifies five targeted quality and interaction improvements ident
 
 - Run `node scripts/check-code-health.mjs --update-baseline` to tighten the ratchet across the ~66 already-improved monolith and raw-store-table entries so code-health debt cannot regress.
 - Verify `pnpm check:code-health` reports zero regressions and zero remaining loose entries.
+
+---
+
+## 7. Post-Wave 2 Tri-Platform E2E Polish (Desktop, iPhone & iPad)
+
+- **Desktop Project Settings Left Rail & Input Accessibility (`src/renderer/features/projects/settings/project-settings.css`, `ProjectGeneralSection.tsx`)**:
+  - Widen `.ps-modal` left navigation rail from `204px` to `224px` (`636px` remaining content stage > `600px` max column width) so English `"Workflow & templates"` never truncates to `"Workflow & templat..."` at full desktop widths.
+  - Set `aria-label={t('desktop.projects.createNameLabel')}` on the Project Name input instead of `"General"`.
+- **Mobile English Singular/Plural Grammar (`packages/i18n`, `apps/mobile`)**:
+  - Fix singular count phrasing on primary Mobile & iPad screens: `1 step` vs `{count} steps`, `1 schedule` vs `{count} schedules`, `1 file` / `1 word` vs `{count} files` / `{count} words`, and `1 needs attention` / `1 needs attention on Mac` vs `{count} need attention` / `{count} need attention on Mac` (preserving natural `zh-CN` wording).

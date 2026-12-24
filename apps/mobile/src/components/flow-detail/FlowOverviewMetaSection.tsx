@@ -113,7 +113,11 @@ export function FlowOverviewMetaSection({
             }}
           >
             {scheduleCount > 0
-              ? tMobile(language, 'mobile.flows.schedulesCount', { count: scheduleCount })
+              ? tMobile(
+                  language,
+                  scheduleCount === 1 ? 'mobile.flows.schedulesCountOne' : 'mobile.flows.schedulesCount',
+                  { count: scheduleCount },
+                )
               : tMobile(language, 'mobile.flows.noSchedulesYet')}
           </Text>
         </Pressable>

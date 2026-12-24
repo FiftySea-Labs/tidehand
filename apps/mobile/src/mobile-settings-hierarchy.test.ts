@@ -162,7 +162,7 @@ test('Mobile Settings Hierarchy: host row summary prioritizes attention gaps ove
     }),
   });
   assert.equal(withError.tone, 'danger');
-  assert.equal(withError.text, '1 need attention');
+  assert.equal(withError.text, '1 needs attention');
 
   const withWeixinAlert = formatHostRowSummary({
     language: 'zh-CN',

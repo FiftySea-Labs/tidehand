@@ -149,7 +149,7 @@ export function ProjectGeneralSection(props: {
         <input
           type="text"
           class="ps-identity-name-input"
-          aria-label={t('desktop.projects.settingsNavGeneral')}
+          aria-label={t('desktop.projects.createNameLabel')}
           value={nameDraft()}
           disabled={!props.access.canEditGeneral}
           onInput={(e) => setNameDraft(e.currentTarget.value)}

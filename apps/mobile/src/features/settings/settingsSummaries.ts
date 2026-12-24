@@ -164,7 +164,11 @@ export function formatHostRowSummary(input: {
   if (attentionCount > 0) {
     const topSeverity = overview?.attention[0]?.severity;
     return {
-      text: tMobile(language, 'mobile.settings.hostNeedsAttentionBadge', { count: attentionCount }),
+      text: tMobile(
+        language,
+        attentionCount === 1 ? 'mobile.settings.hostNeedsAttentionBadgeOne' : 'mobile.settings.hostNeedsAttentionBadge',
+        { count: attentionCount },
+      ),
       tone: topSeverity === 'error' ? 'danger' : 'warning',
     };
   }

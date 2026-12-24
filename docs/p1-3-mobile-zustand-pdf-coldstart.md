@@ -85,7 +85,8 @@ This document specifies four targeted performance and memory improvements in the
 1. **Remove eager i18n dictionary clones**:
    - Delete `extractBaseDictionary`, `en`, and `zhCN` exports from `apps/mobile/src/i18n/index.ts`.
    - Update `apps/mobile/src/mobile-wave3.test.ts` to derive `mobile.base.*` keys directly from `enMobileCatalog` and `zhCNMobileCatalog`.
-2. **Lazy KaTeX font loading (`apps/mobile/src/features/media/katexFonts.ts`)**:
+2. **Lazy KaTeX font loading (`apps/mobile/src/features/media/katexFonts.ts`) & Immediate Safe-Area Metrics (`apps/mobile/app/_layout.tsx`)**:
+   - Pass `initialMetrics={initialWindowMetrics}` to the root `<SafeAreaProvider>` in `apps/mobile/app/_layout.tsx` so cold-start frames immediately honor iOS status-bar safe-area insets instead of briefly rendering headers at `top: 0`.
    - Remove `KATEX_FONT_ASSETS` and `markKatexFontsLoaded` from `apps/mobile/app/_layout.tsx` so `APP_FONTS` loads only the 4 Geist weights at cold start.
    - Move the 12 static `require('../../../assets/fonts/katex/*.ttf')` asset references into a lazy helper inside `katexFonts.ts` (preserving Metro static bundling while keeping the module safely importable in pure Node unit tests).
    - Export idempotent `ensureKatexFontsLoaded()` calling `Font.loadAsync(...)` once, deduplicating concurrent callers, notifying `subscribeKatexFontsLoaded` listeners upon success, and resetting in-flight state on transient failure so subsequent math renders retry cleanly.

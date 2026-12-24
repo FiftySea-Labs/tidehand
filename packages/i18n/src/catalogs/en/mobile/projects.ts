@@ -355,8 +355,12 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.scheduleInspectTitle': 'Automation details',
   'mobile.projects.viewCalendar': 'Calendar',
   'mobile.projects.wordCountSummary': '{files} files · {words} words',
+  'mobile.projects.wordCountSummaryOneFile': '{files} file · {words} words',
+  'mobile.projects.wordCountSummaryOneFileOneWord': '{files} file · {words} word',
+  'mobile.projects.wordCountSummaryOneWord': '{files} files · {words} word',
   'mobile.projects.wordCountTarget': '{words} / {target} · {percent}%',
   'mobile.projects.wordCountCompact': '{words} words',
+  'mobile.projects.wordCountCompactOne': '{words} word',
   'mobile.projects.compileAndShare': 'Compile & Share',
   'mobile.projects.compileFormatTitle': 'Choose compile format',
   'mobile.projects.compileFormatMd': 'Markdown (.md)',
@@ -504,4 +508,5 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.xlsxConflictToast': 'Workbook changed on host. Reloaded latest values.',
   'mobile.projects.xlsxRecalculatedToast': 'Saved {cell} · {count} formula(s) updated',
   'mobile.projects.xlsxSavedToast': 'Saved {cell}',
+  'mobile.projects.xlsxCellLoadFailed': 'Could not load the cell formula. Retry to edit.',
 });

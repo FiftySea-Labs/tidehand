@@ -289,7 +289,10 @@ export function MobileProjectCalendarView(props: {
                 </View>
                 {typeof item.wordCount === 'number' ? (
                   <Text style={[styles.wordNum, { color: c.muted }]}>
-                    {t('mobile.projects.wordCountCompact', { words: item.wordCount.toLocaleString() })}
+                    {t(
+                      item.wordCount === 1 ? 'mobile.projects.wordCountCompactOne' : 'mobile.projects.wordCountCompact',
+                      { words: item.wordCount.toLocaleString() },
+                    )}
                   </Text>
                 ) : null}
               </Pressable>

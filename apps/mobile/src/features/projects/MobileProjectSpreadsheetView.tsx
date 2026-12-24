@@ -111,6 +111,7 @@ export function MobileProjectSpreadsheetView(props: {
     colCount,
     handleSelectSheet,
     handleTapCell,
+    handleRetryReadCell,
     handleSaveCell,
   } = useMobileProjectSpreadsheet({
     relPath: file.relPath,
@@ -285,6 +286,19 @@ export function MobileProjectSpreadsheetView(props: {
                 ]}
               />
 
+              {editingCell.rawLoadFailed ? (
+                <View style={styles.rawErrorRow}>
+                  <Text style={[styles.meta, { color: c.danger, flex: 1 }]}>
+                    {tMobile(language, 'mobile.projects.xlsxCellLoadFailed')}
+                  </Text>
+                  <Pressable onPress={handleRetryReadCell} hitSlop={8}>
+                    <Text style={[styles.retryLink, { color: c.accent }]}>
+                      {tMobile(language, 'common.action.retry')}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
               <View style={styles.actionsRow}>
                 <Pressable
                   disabled={saving}
@@ -408,10 +422,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   sheetCard: {
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center',
     borderWidth: 1,
     borderRadius: 20,
     padding: 16,
     gap: 12,
+  },
+  rawErrorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  retryLink: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   sheetHeader: {
     flexDirection: 'row',

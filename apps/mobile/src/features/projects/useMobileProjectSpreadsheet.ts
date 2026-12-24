@@ -265,6 +265,37 @@ export function useMobileProjectSpreadsheet(params: UseMobileProjectSpreadsheetP
     }
   }, [colCount, editingCell, flashHighlights, loadSheet, relPath, saving, sheet]);
 
+  const handleRetryReadCell = useCallback(() => {
+    if (!editingCell || saving || editingCell.loadingRaw) return;
+    const { sheetIndex: targetSheet, row, col } = editingCell;
+    const seq = ++cellReadSeqRef.current;
+    setEditingCell((cur) => (cur ? { ...cur, loadingRaw: true, rawLoadFailed: false } : null));
+    void onReadCellRef
+      .current(relPath, targetSheet, row, col)
+      .then((res) => {
+        if (seq !== cellReadSeqRef.current) return;
+        setEditingCell((cur) => {
+          if (!cur || cur.row !== row || cur.col !== col) return cur;
+          const userTyped = cur.draftInput !== cur.initialInput;
+          return {
+            ...cur,
+            a1: res.a1,
+            initialInput: res.input,
+            draftInput: userTyped ? cur.draftInput : res.input,
+            displayText: res.displayText,
+            isFormula: res.isFormula,
+            loadingRaw: false,
+            rawLoadFailed: false,
+          };
+        });
+      })
+      .catch((err) => {
+        if (seq !== cellReadSeqRef.current) return;
+        notificationsRef.current.onError(err instanceof Error ? err.message : String(err));
+        setEditingCell((cur) => (cur ? { ...cur, loadingRaw: false, rawLoadFailed: true } : null));
+      });
+  }, [editingCell, relPath, saving]);
+
   return {
     sheetIndex,
     sheet,
@@ -278,6 +309,7 @@ export function useMobileProjectSpreadsheet(params: UseMobileProjectSpreadsheetP
     colCount,
     handleSelectSheet,
     handleTapCell,
+    handleRetryReadCell,
     handleSaveCell,
   };
 }

@@ -22,8 +22,7 @@
     "src/renderer/app/workspace/workspace.css": 1227,
     "src/renderer/features/bots/styles/mentions-and-proactive.css": 1292,
     "src/renderer/features/usage/usage.css": 1556,
-    "src/renderer/shared/execution/run-detail/run-detail.css": 1412,
-    "src/renderer/shared/execution/styles/rich-blocks-and-artifacts.css": 1390
+    "src/renderer/shared/execution/run-detail/run-detail.css": 1412
   },
   "emptyCatches": {},
   "rawStoreTableCalls": {

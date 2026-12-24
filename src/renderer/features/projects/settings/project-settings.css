@@ -24,7 +24,7 @@
   background: var(--surface);
   box-shadow: var(--shadow-l3);
   display: grid;
-  grid-template-columns: 204px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   overflow: hidden;
   -webkit-app-region: no-drag;
   animation: psModalEnter var(--motion-enter, 220ms) var(--ease-out) backwards;
