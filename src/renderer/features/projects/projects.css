@@ -335,6 +335,10 @@
   overflow: hidden;
 }
 
+.project-pdf-notes-editor-main .project-cm-shell.is-compact {
+  min-height: 150px;
+}
+
 .project-pdf-notes-editor-main .project-cm-host {
   flex: 1;
   min-height: 0;

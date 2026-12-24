@@ -44,6 +44,9 @@ export function resolveDesktopFailedTurnEditableUserMessage<T extends Transcript
   run: Run,
   transcript: readonly T[],
 ): T | null {
+  if (run.request.trigger !== 'bot_message') {
+    return null;
+  }
   const rawMessageId = run.request.input?.messageId;
   const userMessageId = typeof rawMessageId === 'string' && rawMessageId.trim() ? rawMessageId.trim() : undefined;
   return resolveFailedTurnEditableUserMessage(

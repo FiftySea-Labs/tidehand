@@ -292,6 +292,7 @@ pre.project-l2-card {
 }
 
 .project-gallery-thumb {
+  position: relative;
   height: 92px;
   border-radius: 10px;
   background: var(--quiet);
@@ -299,4 +300,5 @@ pre.project-l2-card {
   align-items: center;
   justify-content: center;
   color: var(--muted);
+  overflow: hidden;
 }

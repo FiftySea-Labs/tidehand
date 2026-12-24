@@ -60,6 +60,28 @@ test('resolveDesktopFailedTurnEditableUserMessage returns null for non-bot_messa
   assert.equal(resolveDesktopFailedTurnEditableUserMessage(proactiveRun, transcript), null);
 });
 
+test('resolveDesktopFailedTurnEditableUserMessage fails closed when run trigger is missing, undefined, or empty', () => {
+  const transcript = [{ id: 'u-1', role: 'user', text: 'Latest user message', runId: 'run-missing-trigger' }];
+
+  const undefinedTriggerRun = makeRun({
+    id: 'run-missing-trigger',
+    request: { trigger: undefined as unknown as Run['request']['trigger'] },
+  });
+  const emptyTriggerRun = makeRun({
+    id: 'run-missing-trigger',
+    request: { trigger: '' as unknown as Run['request']['trigger'], input: { messageId: 'u-1' } },
+  });
+  const missingTriggerRun = makeRun({
+    id: 'run-missing-trigger',
+    request: { input: { messageId: 'u-1' } },
+  });
+  delete (missingTriggerRun.request as { trigger?: unknown }).trigger;
+
+  assert.equal(resolveDesktopFailedTurnEditableUserMessage(undefinedTriggerRun, transcript), null);
+  assert.equal(resolveDesktopFailedTurnEditableUserMessage(emptyTriggerRun, transcript), null);
+  assert.equal(resolveDesktopFailedTurnEditableUserMessage(missingTriggerRun, transcript), null);
+});
+
 test('resolveDesktopFailedTurnEditableUserMessage matches exact userMessageId and refuses unrelated fallback', () => {
   const transcript = [
     { id: 'u-1', role: 'user', text: 'First prompt', runId: 'run-0' },

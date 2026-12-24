@@ -183,26 +183,6 @@ export function resolveNonOwnerSkillCandidates<
   return { hideSkills: false, requiredPins, catalogCandidates, workspaceCandidates };
 }
 
-export function checkNonOwnerReadSkillAccess(params: {
-  skillAccess: SkillAccessMode;
-  skillId: string;
-  skillRoot: string;
-  isSystem: boolean;
-  isWorkspace: boolean;
-  isWorkspaceTrusted: boolean;
-  hasExplicitBinding: boolean;
-}): boolean {
-  return isNonOwnerSkillPermitted({
-    skillAccess: params.skillAccess,
-    skillId: params.skillId,
-    skillRoot: params.skillRoot,
-    isSystem: params.isSystem,
-    isWorkspace: params.isWorkspace,
-    isWorkspaceTrusted: params.isWorkspaceTrusted,
-    isExplicitlyBound: params.hasExplicitBinding,
-  });
-}
-
 export function guardNonOwnerSkillToolRead(params: {
   nonOwnerRun: boolean;
   isGroupChannel: boolean;
