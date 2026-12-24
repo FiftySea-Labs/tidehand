@@ -538,16 +538,16 @@
   }
 }
 
-:root[data-reduce-motion="true"] .flow-builder-drawer,
-:root[data-reduce-motion="true"] .flow-builder-thinking-dot {
+:root[data-motion="reduce"] .flow-builder-drawer,
+:root[data-motion="reduce"] .flow-builder-thinking-dot {
   animation: none;
 }
 
-:root[data-reduce-motion="true"] .flow-builder-trigger,
-:root[data-reduce-motion="true"] .flow-builder-icon-btn,
-:root[data-reduce-motion="true"] .flow-builder-undo-btn,
-:root[data-reduce-motion="true"] .flow-builder-diff-item,
-:root[data-reduce-motion="true"] .flow-builder-input,
-:root[data-reduce-motion="true"] .flow-builder-send-btn {
+:root[data-motion="reduce"] .flow-builder-trigger,
+:root[data-motion="reduce"] .flow-builder-icon-btn,
+:root[data-motion="reduce"] .flow-builder-undo-btn,
+:root[data-motion="reduce"] .flow-builder-diff-item,
+:root[data-motion="reduce"] .flow-builder-input,
+:root[data-motion="reduce"] .flow-builder-send-btn {
   transition: none;
 }

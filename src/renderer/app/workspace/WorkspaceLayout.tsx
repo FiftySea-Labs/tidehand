@@ -2,6 +2,7 @@ import { createEffect, createSignal, createUniqueId, Show, type ParentProps } fr
 import type { JSX } from '@solidjs/web';
 import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
+import { createPresence } from '../../ui/motion/createPresence';
 import {
   clampInspectorWidth,
   INSPECTOR_DEFAULT_WIDTH,
@@ -55,6 +56,7 @@ export function WorkspaceLayout(
   const effectiveOverlay = () => Boolean(props.forceInspectorOverlay || props.panel.overlay);
   const dockedOpen = () => props.panel.open && !effectiveOverlay();
   const overlayOpen = () => effectiveOverlay() && props.panel.open;
+  const scrimPresence = createPresence(overlayOpen, { exitMs: 140 });
   const inspectorWidth = () => clampInspectorWidth(props.panel.width ?? INSPECTOR_DEFAULT_WIDTH);
   const canResize = () => dockedOpen() && typeof props.panel.setWidth === 'function';
 
@@ -175,12 +177,15 @@ export function WorkspaceLayout(
         </Show>
       </main>
 
-      <Show when={overlayOpen()}>
+      <Show when={scrimPresence.mounted()}>
         <button
           type="button"
           class="inspector-scrim"
+          data-state={scrimPresence.state()}
           tabindex={-1}
           aria-label={t('desktop.base.hideDetails')}
+          onAnimationEnd={scrimPresence.onAnimationEnd}
+          onTransitionEnd={scrimPresence.onTransitionEnd}
           onClick={closeInspector}
         />
       </Show>

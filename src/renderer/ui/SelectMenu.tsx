@@ -1,6 +1,7 @@
 import { Portal } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { Icon } from './icons';
+import { createPresence } from './motion/createPresence';
 import {
   computeSelectMenuPosition,
   SELECT_MENU_DEFAULT_MAX_HEIGHT,
@@ -47,6 +48,7 @@ export function SelectMenu(props: {
 
   let triggerRef: HTMLButtonElement | undefined;
   let menuRef: HTMLDivElement | undefined;
+  const presence = createPresence(open, { exitMs: 140, element: () => menuRef });
 
   const selectedOption = createMemo(() => props.options.find((item) => item.value === props.value));
   const displayLabel = () => selectedOption()?.label ?? props.placeholder ?? props.value;
@@ -244,13 +246,14 @@ export function SelectMenu(props: {
         </span>
       </button>
 
-      <Show when={open()}>
+      <Show when={presence.mounted()}>
         <Portal mount={portalMount()}>
           <div
             ref={menuRef}
             id={listboxId}
             role="listbox"
             aria-label={props.ariaLabel}
+            data-state={presence.state()}
             class={coords().openUpward ? 'select-menu-popover is-upward' : 'select-menu-popover'}
             style={{
               top: `${coords().top}px`,
@@ -258,6 +261,8 @@ export function SelectMenu(props: {
               'min-width': `${coords().minWidth}px`,
               'max-height': `${coords().maxHeight}px`,
             }}
+            onAnimationEnd={presence.onAnimationEnd}
+            onTransitionEnd={presence.onTransitionEnd}
             onPointerDown={(event) => event.stopPropagation()}
             onPointerLeave={() => setHighlightIndex(-1)}
           >

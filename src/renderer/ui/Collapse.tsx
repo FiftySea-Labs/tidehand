@@ -1,17 +1,8 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
+import { isReducedMotion } from './motion/reduced-motion';
 
 const UNMOUNT_FALLBACK_MS = 280;
-
-function isReducedMotion(): boolean {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduce') {
-    return true;
-  }
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  }
-  return false;
-}
 
 /**
  * Smooth height disclosure container using `grid-template-rows: 0fr <-> 1fr`.

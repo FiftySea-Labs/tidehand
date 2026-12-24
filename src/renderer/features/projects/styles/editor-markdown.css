@@ -21,6 +21,7 @@
   border-radius: 999px;
   background: var(--accent);
   flex-shrink: 0;
+  animation: projectDirtyPulse 2.2s var(--ease-move) infinite;
 }
 
 /* CodeMirror 6 + Obsidian-style Live Preview */

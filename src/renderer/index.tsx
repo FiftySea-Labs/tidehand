@@ -9,10 +9,12 @@ import { AppErrorBoundary } from './app/AppErrorBoundary';
 import { PreferencesProvider, readStoredLanguage } from './i18n/preferences';
 import { installRendererDiagnostics } from './lib/logger';
 import { AppearanceProvider, primeInitialAppearance } from './theme/context';
+import { installAmbientMotionGate } from './ui/motion';
 
 // Synchronously paint the resolved theme tokens before mounting SolidJS for zero-flicker launch.
 primeInitialAppearance();
 installRendererDiagnostics();
+installAmbientMotionGate();
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   const reportNetworkState = () => {

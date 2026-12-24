@@ -1,0 +1,423 @@
+/* Kinetic Stone Shared Motion Primitives & Tactile Polish
+ * Strictly semantic CSS tokens only (zero raw color literals).
+ * Collapses cleanly to 0ms under prefers-reduced-motion or data-motion="reduce". */
+
+/* 1. Tactile press feedback on core buttons & triggers */
+@keyframes uiSidebarActiveBarIn {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scaleY(1);
+  }
+}
+.sidebar-row[aria-current="page"]::before {
+  animation: uiSidebarActiveBarIn var(--motion-base) var(--ease-spring-calm) both;
+}
+.sidebar {
+  transition:
+    opacity var(--motion-base) var(--ease-out),
+    visibility 0s linear 0s;
+}
+.app-shell.sidebar-collapsed .sidebar {
+  transition:
+    opacity var(--motion-exit) var(--ease-in),
+    visibility 0s linear var(--motion-enter);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .action,
+  .icon-button,
+  .entity-title,
+  .sidebar-menu-trigger,
+  .host-switcher-trigger,
+  .collapsed-host-chip,
+  .project-ghost-btn,
+  .project-neutral-cta {
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      border-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out),
+      box-shadow var(--motion-fast) var(--ease-out),
+      opacity var(--motion-fast) var(--ease-out),
+      transform var(--motion-instant) var(--ease-out);
+  }
+}
+
+.action:active:not(:disabled),
+.entity-title:active:not(:disabled),
+.project-ghost-btn:active:not(:disabled),
+.project-neutral-cta:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.icon-button:not(.workspace-sidebar-toggle):active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+/* Width-locked pending action button (prevents label-swap width jitter) */
+.action.is-pending {
+  position: relative;
+}
+.action-label-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.action.is-pending > .action-label-slot {
+  opacity: 0;
+}
+.action-pending-dots {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  pointer-events: none;
+}
+.action-pending-dots i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: streamingDotWave 1.1s ease-in-out infinite;
+}
+.action-pending-dots i:nth-child(2) {
+  animation-delay: 0.14s;
+}
+.action-pending-dots i:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+/* 2. Global Sliding Segmented Control (ChoiceGroup pill glide) */
+.choices.has-sliding-pill {
+  position: relative;
+  isolation: isolate;
+}
+.choices-sliding-pill {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  box-shadow: var(--rim-l3), var(--shadow-soft);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform var(--motion-base) var(--ease-spring-calm),
+    width var(--motion-base) var(--ease-spring-calm);
+}
+.setting-row .choices.has-sliding-pill > .choices-sliding-pill {
+  top: 4px;
+  bottom: 4px;
+}
+.choices.has-sliding-pill > button {
+  position: relative;
+  z-index: 1;
+}
+.choices.has-sliding-pill > button[aria-pressed="true"] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 3. Copy <-> Check spring cross-morph icon */
+.ui-copy-morph {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  min-width: 16px;
+  min-height: 16px;
+  flex: none;
+}
+.ui-copy-morph-slot {
+  position: absolute;
+  inset: 0;
+  display: inline-grid;
+  place-items: center;
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-base) var(--ease-spring-snappy);
+}
+.ui-copy-morph-slot.is-copy {
+  opacity: 1;
+  transform: scale(1);
+}
+.ui-copy-morph-slot.is-check {
+  opacity: 0;
+  transform: scale(0.45) rotate(-14deg);
+  color: var(--status-success);
+}
+.ui-copy-morph.is-copied > .ui-copy-morph-slot.is-copy {
+  opacity: 0;
+  transform: scale(0.5);
+}
+.ui-copy-morph.is-copied > .ui-copy-morph-slot.is-check {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+/* 4. Delayed Warm-Stone Shimmer Skeletons & Loading Upgrade */
+@keyframes uiSkeletonSweep {
+  0% {
+    background-position: 160% 0;
+  }
+  100% {
+    background-position: -80% 0;
+  }
+}
+
+@keyframes uiDelayedFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ui-skeleton {
+  display: block;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--quiet) 25%, var(--hover) 50%, var(--quiet) 75%);
+  background-size: 240% 100%;
+  animation:
+    uiDelayedFadeIn var(--motion-fast) var(--ease-out) var(--delay-loading-show) both,
+    uiSkeletonSweep 1.6s ease-in-out infinite;
+}
+.ui-skeleton.is-immediate {
+  animation: uiSkeletonSweep 1.6s ease-in-out infinite;
+}
+.ui-skeleton-stack {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  animation: uiDelayedFadeIn var(--motion-fast) var(--ease-out) var(--delay-loading-show) both;
+}
+.ui-skeleton-stack.is-immediate {
+  animation: none;
+}
+.ui-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.ui-skeleton-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  flex: none;
+}
+.ui-skeleton-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+
+/* Upgrade image attachment loading skeleton with warm stone shimmer */
+.msg-img-skeleton {
+  background: linear-gradient(90deg, var(--quiet) 25%, var(--hover) 50%, var(--quiet) 75%);
+  background-size: 240% 100%;
+  animation: uiSkeletonSweep 1.6s ease-in-out infinite;
+}
+
+/* Delayed calm loading strip (eliminates fast-IPC bare text flashes) */
+.live-loading-shell {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-block: 16px;
+  color: var(--muted);
+  font-size: 13.5px;
+  animation: uiDelayedFadeIn var(--motion-fast) var(--ease-out) var(--delay-loading-show) both;
+}
+
+/* 5. Subtle 1px top inner rim highlight on elevated L3 floating surfaces */
+.dialog,
+.th-toast-pill,
+.inline-attention-card,
+.ps-modal,
+.ps-dirty-bar,
+.select-menu-popover,
+.anchored-menu-portal {
+  box-shadow: var(--rim-l3), var(--shadow-l3);
+}
+.composer {
+  box-shadow: var(--rim-l3), var(--shadow-dock);
+}
+.composer:focus-within {
+  box-shadow: var(--rim-l3), var(--shadow-dock-focus);
+}
+
+/* 6. Symmetric Presence exit choreography for overlays, menus, scrims & modals */
+@keyframes uiPopoverExitDown {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.975);
+  }
+}
+
+@keyframes uiPopoverExitUp {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.975);
+  }
+}
+
+@keyframes uiFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes uiModalExit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+@keyframes uiDirtyBarExit {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.anchored-menu-portal {
+  transform-origin: top center;
+}
+.anchored-menu-portal.is-upward {
+  transform-origin: bottom center;
+  animation-name: select-menu-in-up;
+}
+.anchored-menu-portal[data-state="exiting"],
+.select-menu-popover[data-state="exiting"] {
+  pointer-events: none;
+  animation: uiPopoverExitDown var(--motion-exit) var(--ease-in) both;
+}
+.anchored-menu-portal.is-upward[data-state="exiting"],
+.select-menu-popover.is-upward[data-state="exiting"] {
+  animation-name: uiPopoverExitUp;
+}
+
+.inspector-scrim[data-state="entering"],
+.inspector-scrim[data-state="open"] {
+  animation: projectDrawerScrimIn var(--motion-enter) var(--ease-out) both;
+}
+.inspector-scrim[data-state="exiting"] {
+  pointer-events: none;
+  animation: uiFadeOut var(--motion-exit) var(--ease-in) both;
+}
+
+.ps-backdrop[data-state="exiting"] {
+  pointer-events: none;
+  animation: uiFadeOut var(--motion-exit) var(--ease-in) both;
+}
+.ps-backdrop[data-state="exiting"] .ps-modal {
+  animation: uiModalExit var(--motion-exit) var(--ease-in) both;
+}
+
+.ps-dirty-bar-wrap[data-state="exiting"] {
+  pointer-events: none;
+}
+.ps-dirty-bar-wrap[data-state="exiting"] .ps-dirty-bar {
+  animation: uiDirtyBarExit var(--motion-exit) var(--ease-in) both;
+}
+
+/* Native <dialog> synchronized exit before unmount */
+.dialog[data-closing="true"] {
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+  pointer-events: none;
+  transition:
+    opacity var(--motion-exit) var(--ease-in),
+    transform var(--motion-exit) var(--ease-in);
+}
+.dialog[data-closing="true"]::backdrop {
+  opacity: 0;
+  transition: opacity var(--motion-exit) var(--ease-in);
+}
+
+/* 7. Ambient power gate (unfocused + pointer outside viewport) & GPU fallback */
+:root[data-ambient-paused="true"] .streaming-wave-dots i,
+:root[data-ambient-paused="true"] .streaming-shimmer-text,
+:root[data-ambient-paused="true"] .connection-dot.is-connecting,
+:root[data-ambient-paused="true"] .steps-dot.is-pulsing,
+:root[data-ambient-paused="true"] .step-status-dot.is-running,
+:root[data-ambient-paused="true"] .th-stream-tail-dot,
+:root[data-ambient-paused="true"] .ui-skeleton,
+:root[data-ambient-paused="true"] .msg-img-skeleton,
+:root[data-ambient-paused="true"] .entity-avatar-ambient-breath > .entity-avatar-core,
+:root[data-ambient-paused="true"] .project-dirty-dot,
+:root[data-ambient-paused="true"] .project-identity-status-dot.is-running,
+:root[data-ambient-paused="true"] .island-avatar-dot--running {
+  animation-play-state: paused !important;
+}
+
+:root[data-gpu-fallback="true"] .dialog::backdrop,
+:root[data-gpu-fallback="true"] .ps-backdrop,
+:root[data-gpu-fallback="true"] .project-drawer-backdrop,
+:root[data-gpu-fallback="true"] .island-shell,
+:root[data-gpu-fallback="true"] .flow-canvas-attention-dock .readonly-approval-bar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-motion="reduce"] .ui-skeleton,
+:root[data-motion="reduce"] .ui-skeleton-stack,
+:root[data-motion="reduce"] .msg-img-skeleton,
+:root[data-motion="reduce"] .live-loading-shell,
+:root[data-motion="reduce"] .anchored-menu-portal[data-state="exiting"],
+:root[data-motion="reduce"] .select-menu-popover[data-state="exiting"],
+:root[data-motion="reduce"] .inspector-scrim,
+:root[data-motion="reduce"] .ps-backdrop[data-state="exiting"],
+:root[data-motion="reduce"] .ps-dirty-bar-wrap[data-state="exiting"] {
+  animation: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-skeleton,
+  .ui-skeleton-stack,
+  .msg-img-skeleton,
+  .live-loading-shell,
+  .anchored-menu-portal[data-state="exiting"],
+  .select-menu-popover[data-state="exiting"],
+  .inspector-scrim,
+  .ps-backdrop[data-state="exiting"],
+  .ps-dirty-bar-wrap[data-state="exiting"] {
+    animation: none;
+    transition: none;
+  }
+}

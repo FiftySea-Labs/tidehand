@@ -2,6 +2,7 @@ import { createEffect, createSignal } from 'solid-js';
 import type { SettingsNavigationTarget } from '../../../../shared/settings-overview';
 import { findSettingsPlace, isSettingsPlaceId, splitSettingsRoutePath } from '../../../../shared/settings-places';
 import { go } from '../../../app/navigation';
+import { isReducedMotion } from '../../../ui/motion/reduced-motion';
 
 export interface ActiveSettingsTarget {
   target: SettingsNavigationTarget;
@@ -26,8 +27,7 @@ function sanitizeFocusId(value: string | null | undefined): string | undefined {
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined') return true;
-  if (document.documentElement.dataset.motion === 'reduced') return true;
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  return isReducedMotion();
 }
 
 function escapeAttrValue(value: string): string {

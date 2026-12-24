@@ -1044,3 +1044,12 @@
     transition: none;
   }
 }
+
+:root[data-motion="reduce"] .uinbox-new-pill,
+:root[data-motion="reduce"] .uinbox-filter-pill,
+:root[data-motion="reduce"] .uinbox-card,
+:root[data-motion="reduce"] .uinbox-open-link,
+:root[data-motion="reduce"] .uinbox-unread-row,
+:root[data-motion="reduce"] .uinbox-unread-hover-btn {
+  transition: none;
+}

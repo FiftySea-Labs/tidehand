@@ -27,6 +27,7 @@ import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Collapse } from '../../ui/Collapse';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { AnimatedCopyIcon } from '../../ui/motion/AnimatedCopyIcon';
 import { Status, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
@@ -470,7 +471,7 @@ export function MessageItem(props: {
                       title={t('common.action.copy')}
                       onClick={() => void copyMessage()}
                     >
-                      <Icon name={copied() ? 'check' : 'copy'} size="md" />
+                      <AnimatedCopyIcon copied={copied()} size="md" />
                     </button>
                     <Show when={!isOptimisticUser()}>
                       <button
@@ -956,7 +957,7 @@ export function MessageItem(props: {
               title={t('common.action.copy')}
               onClick={() => void copyMessage()}
             >
-              <Icon name={copied() ? 'check' : 'copy'} size="md" />
+              <AnimatedCopyIcon copied={copied()} size="md" />
             </button>
             <button
               type="button"

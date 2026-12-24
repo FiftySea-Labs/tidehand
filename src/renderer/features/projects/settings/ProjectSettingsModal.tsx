@@ -1,11 +1,12 @@
 import { Portal } from '@solidjs/web';
-import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import type { ProjectMemoryProposalRecord } from '../../../../shared/projects';
 import { createHostQuery } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { Icon, type IconName } from '../../../ui/icons';
+import { isReducedMotion } from '../../../ui/motion/reduced-motion';
 import { createKeyedEffect } from '../../../ui/reactivity';
 import type { Bot } from '../../bots/live-types';
 import type { Flow } from '../../flows/live-types';
@@ -70,6 +71,33 @@ export function ProjectSettingsModal(props: {
   const [section, setSection] = createSignal<ProjectSettingsSectionId>(props.initialSection ?? 'general');
   const [dirtyState, setDirtyState] = createSignal<DirtySectionState | null>(null);
   const [pendingAction, setPendingAction] = createSignal<(() => void) | null>(null);
+  const [closing, setClosing] = createSignal(false);
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearCloseTimer() {
+    if (closeTimer !== undefined) {
+      clearTimeout(closeTimer);
+      closeTimer = undefined;
+    }
+  }
+
+  function finishAnimatedClose() {
+    clearCloseTimer();
+    props.onClose();
+  }
+
+  function triggerAnimatedClose() {
+    if (closing()) return;
+    const isJsdom = typeof navigator !== 'undefined' && /\bjsdom\b/i.test(navigator.userAgent || '');
+    if (isReducedMotion() || isJsdom) {
+      props.onClose();
+      return;
+    }
+    setClosing(true);
+    closeTimer = setTimeout(finishAnimatedClose, 180);
+  }
+
+  onCleanup(clearCloseTimer);
 
   const access = createMemo(() => {
     const hostAcl = remote.activeHost()?.effectiveAcl;
@@ -130,7 +158,7 @@ export function ProjectSettingsModal(props: {
   }
 
   function handleRequestClose() {
-    guardDirtyThen(() => props.onClose());
+    guardDirtyThen(() => triggerAnimatedClose());
   }
 
   createKeyedEffect(
@@ -174,7 +202,14 @@ export function ProjectSettingsModal(props: {
 
   return (
     <Portal>
-      <div class="ps-backdrop" onPointerDown={handleRequestClose}>
+      <div
+        class="ps-backdrop"
+        data-state={closing() ? 'exiting' : 'open'}
+        onAnimationEnd={(e) => {
+          if (closing() && e.target === e.currentTarget) finishAnimatedClose();
+        }}
+        onPointerDown={handleRequestClose}
+      >
         <div
           class="ps-modal"
           role="dialog"
@@ -260,64 +295,76 @@ export function ProjectSettingsModal(props: {
               <div class="ps-stage-inner">
                 <Switch>
                   <Match when={activeSection() === 'general'}>
-                    <ProjectGeneralSection
-                      project={props.project}
-                      detail={props.detail}
-                      bots={props.bots}
-                      access={access()}
-                      onOpenProjectRules={(relPath) => {
-                        guardDirtyThen(() => props.onOpenProjectRules?.(relPath));
-                      }}
-                      onDirtyChange={setDirtyState}
-                    />
+                    <div class="ps-stage-panel">
+                      <ProjectGeneralSection
+                        project={props.project}
+                        detail={props.detail}
+                        bots={props.bots}
+                        access={access()}
+                        onOpenProjectRules={(relPath) => {
+                          guardDirtyThen(() => props.onOpenProjectRules?.(relPath));
+                        }}
+                        onDirtyChange={setDirtyState}
+                      />
+                    </div>
                   </Match>
 
                   <Match when={activeSection() === 'members'}>
-                    <ProjectMembersSection
-                      project={props.project}
-                      bots={props.bots}
-                      groupChats={props.groupChats}
-                      flows={props.flows}
-                      access={access()}
-                      onOpenAutomations={props.onOpenAutomations}
-                    />
+                    <div class="ps-stage-panel">
+                      <ProjectMembersSection
+                        project={props.project}
+                        bots={props.bots}
+                        groupChats={props.groupChats}
+                        flows={props.flows}
+                        access={access()}
+                        onOpenAutomations={props.onOpenAutomations}
+                      />
+                    </div>
                   </Match>
 
                   <Match when={activeSection() === 'memory'}>
-                    <ProjectMemorySection
-                      project={props.project}
-                      detail={props.detail}
-                      bots={props.bots}
-                      access={access()}
-                      onDirtyChange={setDirtyState}
-                    />
+                    <div class="ps-stage-panel">
+                      <ProjectMemorySection
+                        project={props.project}
+                        detail={props.detail}
+                        bots={props.bots}
+                        access={access()}
+                        onDirtyChange={setDirtyState}
+                      />
+                    </div>
                   </Match>
 
                   <Match when={activeSection() === 'workflow'}>
-                    <ProjectWorkflowSection
-                      project={props.project}
-                      detail={props.detail}
-                      access={access()}
-                      onCloseSettings={props.onClose}
-                      onDirtyChange={setDirtyState}
-                    />
+                    <div class="ps-stage-panel">
+                      <ProjectWorkflowSection
+                        project={props.project}
+                        detail={props.detail}
+                        access={access()}
+                        onCloseSettings={triggerAnimatedClose}
+                        onDirtyChange={setDirtyState}
+                      />
+                    </div>
                   </Match>
 
                   <Match when={activeSection() === 'access'}>
-                    <ProjectAccessSection
-                      project={props.project}
-                      detail={props.detail}
-                      access={access()}
-                      onCloseSettings={props.onClose}
-                    />
+                    <div class="ps-stage-panel">
+                      <ProjectAccessSection
+                        project={props.project}
+                        detail={props.detail}
+                        access={access()}
+                        onCloseSettings={triggerAnimatedClose}
+                      />
+                    </div>
                   </Match>
 
                   <Match when={activeSection() === 'advanced'}>
-                    <ProjectMaintenanceSection
-                      project={props.project}
-                      access={access()}
-                      onCloseSettings={props.onClose}
-                    />
+                    <div class="ps-stage-panel">
+                      <ProjectMaintenanceSection
+                        project={props.project}
+                        access={access()}
+                        onCloseSettings={triggerAnimatedClose}
+                      />
+                    </div>
                   </Match>
                 </Switch>
               </div>

@@ -71,7 +71,7 @@ export function ProjectSearchModal(props: {
   }
 
   return (
-    <Modal title={t('desktop.projects.searchProjectTitle')} onClose={props.onClose}>
+    <Modal title={t('desktop.projects.searchProjectTitle')} class="project-quick-dialog" onClose={props.onClose}>
       <div class="project-search-modal-body">
         <div class="project-search-input-row">
           <Icon name="search" size="sm" />

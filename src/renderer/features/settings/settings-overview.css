@@ -76,7 +76,7 @@
   }
 }
 
-:root[data-motion="reduced"] [data-setting-highlighted="true"] {
+:root[data-motion="reduce"] [data-setting-highlighted="true"] {
   transition: none;
 }
 

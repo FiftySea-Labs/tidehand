@@ -9,6 +9,7 @@ import { canConfigureHostModelsForHost } from '../app/remote-privilege-gates';
 import { useI18n } from '../i18n/preferences';
 import { Action } from './components';
 import { Icon } from './icons';
+import { SkeletonRows } from './motion/Skeleton';
 import { SelectMenu } from './SelectMenu';
 import './live.css';
 
@@ -169,13 +170,28 @@ export function ErrorNotice(props: {
   );
 }
 
-export function Loading(props: { active: boolean }) {
+export function Loading(props: { active: boolean; variant?: 'inline' | 'rows'; rows?: number; avatar?: boolean }) {
   const { t } = useI18n();
   return (
     <Show when={props.active}>
-      <p class="muted live-loading" role="status">
-        {t('common.state.loading')}
-      </p>
+      <Show
+        when={props.variant === 'rows'}
+        fallback={
+          <div class="live-loading-shell" role="status">
+            <span class="streaming-wave-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span>{t('common.state.loading')}</span>
+          </div>
+        }
+      >
+        <div class="live-loading-rows" role="status" aria-label={t('common.state.loading')}>
+          <SkeletonRows count={props.rows ?? 4} avatar={props.avatar} />
+          <span class="sr-only">{t('common.state.loading')}</span>
+        </div>
+      </Show>
     </Show>
   );
 }
@@ -213,8 +229,20 @@ export function LiveForm(
           }
         >
           <Show when={props.footerStart}>{(slot) => <div class="live-form-footer-start">{slot()}</div>}</Show>
-          <button type="submit" class="action primary" disabled={props.disabled || action.pending()}>
-            {action.pending() ? t('errors.ui.working') : (props.label ?? t('common.action.save'))}
+          <button
+            type="submit"
+            class={['action primary', { 'is-pending': action.pending() }]}
+            disabled={props.disabled || action.pending()}
+          >
+            <span class="action-label-slot">{props.label ?? t('common.action.save')}</span>
+            <Show when={action.pending()}>
+              <span class="action-pending-dots" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span class="sr-only">{t('errors.ui.working')}</span>
+            </Show>
           </button>
         </footer>
       </Show>
