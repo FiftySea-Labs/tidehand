@@ -6,6 +6,7 @@ import { canEditBotConfigForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { Bot } from './live-types';
 
 type SessionScopeItem = { key: string; label: string };
@@ -27,6 +28,15 @@ export function PermissionPolicyPill(props: {
   const [pendingPolicy, setPendingPolicy] = createSignal<ExecutorPermissionPolicy | undefined>(undefined);
   const action = createHostAction();
   let wrapRef: HTMLDivElement | undefined;
+
+  createKeyedEffect(
+    () => props.bot.id,
+    () => {
+      setOpen(false);
+      setPendingPolicy(undefined);
+      action.clearError();
+    },
+  );
 
   const effectiveSessionId = () => props.sessionId ?? props.session?.id;
   const effectivePlanMode = () => props.planMode ?? props.session?.planMode === true;

@@ -27,8 +27,10 @@ import {
   createQueuedRunRecord,
   notifyRunListeners,
   projectPublicRun,
+  projectRunForList,
   runTargetKey as targetKey,
   stableStringify as stable,
+  type RunListProjection,
 } from './run-helpers';
 import { createActiveRunSlot, createRunSlotCoordinator, type ActiveRunSlot, type RunPriority } from './run-parking';
 import { recoverRunsOnBoot, STALE_RESTORE_QUEUE_MS } from './run-recovery';
@@ -516,9 +518,11 @@ export function createRuntime(
           ? (input.origin as Data)
           : undefined;
       const principalId = optStr(origin?.principalId) ?? OWNER_PRINCIPAL_ID;
+      const requestedProjection: RunListProjection | undefined =
+        input?.projection === 'summary' || input?.projection === 'chat' ? input.projection : undefined;
       const nowMs = now();
       const decorateRun = (run: Run): Run => {
-        const clean = publicRun(run);
+        const clean = projectRunForList(publicRun(run), requestedProjection, terminal);
         return isFailedRunDismissed(store, principalId, clean, nowMs) ? { ...clean, errorDismissed: true } : clean;
       };
       const db = (store as WorkspaceStore & { db?: import('node:sqlite').DatabaseSync }).db;
@@ -544,6 +548,11 @@ export function createRuntime(
         }
         addCond("json_extract(body, '$.request.target.groupSessionId') = ?", groupSessionId);
         addCond("json_extract(body, '$.status') = ?", status);
+        // Match Migration 25's partial predicate on unfiltered chronological queries so SQLite
+        // seeks directly into `idx_records_runs_created` with zero TEMP B-TREE sort.
+        if (conds.length === 1) {
+          conds.push("json_extract(body, '$.createdAt') IS NOT NULL");
+        }
         params.push(requestedLimit);
         const rows = db
           .prepare(

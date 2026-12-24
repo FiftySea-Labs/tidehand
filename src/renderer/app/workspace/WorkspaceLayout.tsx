@@ -1,8 +1,9 @@
-import { createEffect, createSignal, createUniqueId, Show, type ParentProps } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, onCleanup, Show, untrack, type ParentProps } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
 import { createPresence } from '../../ui/motion/createPresence';
+import { isReducedMotion } from '../../ui/motion/reduced-motion';
 import {
   clampInspectorWidth,
   INSPECTOR_DEFAULT_WIDTH,
@@ -49,6 +50,8 @@ export function WorkspaceLayout(
     inspector: JSX.Element;
     footer?: JSX.Element;
     centeredEmptyStage?: boolean;
+    /** Scope key (`botId:sessionId`) so empty-stage FLIP glide plays only on in-place send, never on cross-session switches. */
+    emptyStageScopeKey?: string;
     emptyTail?: JSX.Element;
   }>,
 ) {
@@ -64,6 +67,83 @@ export function WorkspaceLayout(
 
   let titleButton!: HTMLButtonElement;
   let closeButton!: HTMLButtonElement;
+  let mainEl: HTMLElement | undefined;
+  let footerEl: HTMLDivElement | undefined;
+  let wasCenteredEmpty = untrack(() => Boolean(props.centeredEmptyStage));
+  let lastCenteredScopeKey = untrack(() => (props.centeredEmptyStage ? props.emptyStageScopeKey : undefined));
+  let lastCenteredFooterTop: number | undefined;
+  let footerGlideAnim: Animation | undefined;
+  let centeredResizeObserver: ResizeObserver | undefined;
+
+  function stopCenteredMeasure() {
+    centeredResizeObserver?.disconnect();
+    centeredResizeObserver = undefined;
+  }
+
+  function sampleCenteredFooterTop() {
+    if (!wasCenteredEmpty || !footerEl) return;
+    const top = footerEl.getBoundingClientRect().top;
+    if (Number.isFinite(top) && top > 0) lastCenteredFooterTop = top;
+  }
+
+  onCleanup(() => {
+    stopCenteredMeasure();
+    footerGlideAnim?.cancel();
+    footerGlideAnim = undefined;
+  });
+
+  // Compositor-only FLIP glide when leaving the centered empty launchpad stage in place
+  // (e.g. first message send): layout snaps in a single frame without animating `flex-grow`,
+  // eliminating 320ms Flexbox reflows and ResizeObserver storms while keeping the composer
+  // smoothly gliding down to the bottom dock. Skips when switching across sessions/BOTs.
+  createEffect(
+    () => ({ centered: Boolean(props.centeredEmptyStage), scopeKey: props.emptyStageScopeKey }),
+    ({ centered, scopeKey }) => {
+      const prevCentered = wasCenteredEmpty;
+      const prevScopeKey = lastCenteredScopeKey;
+      wasCenteredEmpty = centered;
+      if (!footerEl) return;
+      if (centered) {
+        footerGlideAnim?.cancel();
+        footerGlideAnim = undefined;
+        lastCenteredScopeKey = scopeKey;
+        stopCenteredMeasure();
+        queueMicrotask(sampleCenteredFooterTop);
+        if (typeof ResizeObserver === 'function') {
+          centeredResizeObserver = new ResizeObserver(sampleCenteredFooterTop);
+          centeredResizeObserver.observe(footerEl);
+          if (mainEl) centeredResizeObserver.observe(mainEl);
+        }
+        return;
+      }
+      stopCenteredMeasure();
+      const fromTop = lastCenteredFooterTop;
+      lastCenteredFooterTop = undefined;
+      lastCenteredScopeKey = undefined;
+      if (!prevCentered) return;
+      if (scopeKey !== undefined && prevScopeKey !== undefined && scopeKey !== prevScopeKey) return;
+      if (
+        fromTop === undefined ||
+        isReducedMotion() ||
+        typeof footerEl.animate !== 'function' ||
+        (typeof navigator !== 'undefined' && /\bjsdom\b/i.test(navigator.userAgent || ''))
+      ) {
+        return;
+      }
+      const nextTop = footerEl.getBoundingClientRect().top;
+      const deltaY = fromTop - nextTop;
+      if (!Number.isFinite(deltaY) || Math.abs(deltaY) < 4) return;
+      footerGlideAnim?.cancel();
+      try {
+        footerGlideAnim = footerEl.animate(
+          [{ transform: `translate3d(0, ${deltaY}px, 0)` }, { transform: 'translate3d(0, 0, 0)' }],
+          { duration: 320, easing: 'cubic-bezier(0.19, 1, 0.22, 1)' },
+        );
+      } catch {
+        // Ignore WAAPI failures in constrained environments.
+      }
+    },
+  );
 
   createEffect(overlayOpen, (open) => {
     if (open) closeButton.focus({ preventScroll: true });
@@ -126,7 +206,10 @@ export function WorkspaceLayout(
       style={{ '--inspector-width': `${inspectorWidth()}px` }}
     >
       <main
-        ref={props.mainRef}
+        ref={(el) => {
+          mainEl = el;
+          props.mainRef?.(el);
+        }}
         class={[
           'entity-main',
           {
@@ -190,7 +273,9 @@ export function WorkspaceLayout(
           <div class="entity-split-body">{props.children}</div>
         </Show>
         <Show when={props.footer}>
-          <div class="entity-footer">{props.footer}</div>
+          <div ref={footerEl} class="entity-footer">
+            {props.footer}
+          </div>
         </Show>
         <Show when={props.emptyTail !== undefined}>
           <div

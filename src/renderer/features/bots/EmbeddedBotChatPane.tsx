@@ -181,6 +181,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
             botId: props.bot.id,
             ...(resolvedSessionId() ? { sessionId: resolvedSessionId() } : {}),
             limit: 40,
+            projection: 'chat',
           }
         : undefined,
     true,

@@ -50,6 +50,9 @@
 .transcript > .action {
   align-self: flex-start;
 }
+.transcript > .live-loading-shell {
+  animation-delay: 100ms;
+}
 .transcript-virtual-list {
   position: relative;
   width: 100%;
@@ -323,7 +326,9 @@
 .message-bot.is-streaming {
   animation: messageEnter var(--motion-enter) var(--ease-out) both;
 }
-.transcript:not(.is-virtualized) .message-bot:not(.is-streaming):not(.is-latest-assistant) {
+/* Skip content-visibility: auto on messages containing sticky-header code blocks
+ * so Chromium never fights intrinsic sizing against sticky offsets mid-scroll. */
+.transcript:not(.is-virtualized) .message-bot:not(.is-streaming):not(.is-latest-assistant):not(:has(.md-code-block)) {
   content-visibility: auto;
   contain-intrinsic-size: auto 128px;
 }

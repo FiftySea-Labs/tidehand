@@ -126,8 +126,8 @@ test('SQLite queryFlowHistory uses row-value cursor seek on idx_records_runs_exe
 
   assert.equal(
     (store.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-    24,
-    'expected Migration 24 schema version for idx_records_runs_executor_created_id',
+    25,
+    'expected Migration 25 schema version',
   );
 
   const makeFlowRun = (id: string, createdAt: number, flowId = 'flow-1'): Run => ({

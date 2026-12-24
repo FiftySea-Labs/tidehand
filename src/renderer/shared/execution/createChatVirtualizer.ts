@@ -11,11 +11,11 @@ import {
 import { createEffect, createMemo, createSignal, createStore, onCleanup, onSettled, untrack } from 'solid-js';
 
 /** Row count above which true window virtualization activates. */
-export const VIRTUALIZATION_ENABLE_THRESHOLD = 100;
+export const VIRTUALIZATION_ENABLE_THRESHOLD = 36;
 /** Row count below which an already-virtualized list returns to static DOM flow (hysteresis). */
-export const VIRTUALIZATION_DISABLE_THRESHOLD = 90;
+export const VIRTUALIZATION_DISABLE_THRESHOLD = 28;
 
-const DEFAULT_OVERSCAN = 8;
+const DEFAULT_OVERSCAN = 5;
 const DEFAULT_GAP_PX = 14;
 const SCROLL_END_THRESHOLD_PX = 80;
 
@@ -176,7 +176,7 @@ function buildFallbackItems(
 
 /**
  * SolidJS 2 wrapper around `@tanstack/virtual-core` tailored for long desktop chat transcripts:
- * - Hysteresis threshold (`> 100` enables, `< 90` disables) prevents flicker near the boundary;
+ * - Hysteresis threshold (`> 36` enables, `< 28` disables) prevents flicker near the boundary;
  * - Keyed `createStore` per `message.id` keeps `<MessageItem>` instances mounted across offset updates;
  * - Microtask-batched `ResizeObserver` row measurement avoids layout thrash;
  * - Preserves `keptIndexes` (turn-top-anchor, search match, nav reading target, active L3 card)

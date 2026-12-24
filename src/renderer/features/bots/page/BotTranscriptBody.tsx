@@ -36,6 +36,7 @@ import { persistFailedTurnDismiss } from './dismissFailedBotTurn';
 import { Action, Empty } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Loading } from '../../../ui/live';
+import { createKeyedEffect } from '../../../ui/reactivity';
 import { firstReply, hasIlluminatedFirstReply, illuminateFirstReply } from '../../onboarding/first-visit';
 import { Coast } from '../../onboarding/Coast';
 import { Avatar } from '../Avatar';
@@ -478,6 +479,20 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   });
 
   const [expandedAutomatedGroups, setExpandedAutomatedGroups] = createSignal<Set<string>>(new Set());
+
+  // Reset transient per-session disclosure/jump state and reclaim stale virtualizer measurements
+  // when reusing `BotPage` across BOT or session switches.
+  createKeyedEffect(
+    () => `${props.bot.id}:${props.sessionId ?? ''}`,
+    () => {
+      setExpandedAutomatedGroups(new Set<string>());
+      pinJumpTarget(undefined);
+      queueMicrotask(() => {
+        const valid = new Set(unifiedItems().map((item) => item.id));
+        virtualizer.reconcileAfterReclaim(valid);
+      });
+    },
+  );
   const automatedGrouping = createMemo(() => {
     const orderedTranscript = orderBotTranscriptByTurnAnchor(props.transcript);
     const runMeta = runGroupingMetaById();

@@ -48,6 +48,8 @@ export type Run = Item & {
   endedAt?: number;
   text: string;
   reasoning?: string;
+  /** True when `runs.list` (`projection: 'chat'`) returned a truncated settled reasoning prefix; full text loads via `runs.get`. */
+  reasoningTruncated?: boolean;
   steps?: RunStep[];
   /** Monotonic total tool/child step count for this run, unaffected by the bounded `steps` window. */
   totalStepCount?: number;

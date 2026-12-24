@@ -11,20 +11,44 @@ type StartViewTransitionDoc = Document & {
 
 let activeTransition: ViewTransitionLike | undefined;
 
-/**
- * Determines whether two hash route paths represent distinct top-level sections
- * worthy of a subtle main-stage cross-dissolve (ignoring query-only anchor jumps).
- */
-export function isCrossRouteTransition(currentHash: string, nextPath: string): boolean {
-  const prevBase = currentHash.replace(/^#\/?/, '').split('?')[0] ?? '';
-  const nextBase = nextPath.replace(/^#\/?/, '').split('?')[0] ?? '';
-  if (!prevBase || !nextBase || prevBase === nextBase) return false;
-  return true;
+const activeTransitionAttr = 'mainStageTransition';
+
+function normalizeTopLevelSection(rawPath: string): string {
+  const base = rawPath.replace(/^#\/?/, '').split('?')[0] ?? '';
+  const first = base.split('/').filter(Boolean)[0] ?? '';
+  if (!first) return '';
+  if (first === 'home') return 'bots';
+  if (first === 'attention') return 'inbox';
+  return first;
 }
 
 /**
- * Safely wraps a route/view DOM update in Chromium's native View Transitions API
- * scoped to the main stage (`view-transition-name: tidehand-main-stage`).
+ * Determines whether two hash route paths represent distinct top-level sections
+ * worthy of a subtle main-stage cross-dissolve.
+ *
+ * Intra-section switches (BOT <-> BOT, session <-> session, new conversation,
+ * first-send session resolution, Group <-> Group, Project <-> Project, Settings
+ * tab <-> tab) return `false` so high-frequency workspace navigation stays
+ * instantaneous without GPU full-frame capture or frame freezing.
+ */
+export function isCrossRouteTransition(currentHash: string, nextPath: string): boolean {
+  const prevSection = normalizeTopLevelSection(currentHash);
+  const nextSection = normalizeTopLevelSection(nextPath);
+  if (!prevSection || !nextSection || prevSection === nextSection) return false;
+  return true;
+}
+
+function clearTransitionFlag(): void {
+  if (typeof document !== 'undefined') {
+    delete document.documentElement.dataset[activeTransitionAttr];
+  }
+}
+
+/**
+ * Safely wraps a cross-section route DOM update in Chromium's native View Transitions API
+ * scoped exclusively to `.workspace-content` (`view-transition-name: tidehand-main-stage`)
+ * while disabling `:root` full-window capture (`view-transition-name: none`) via the
+ * transient `data-main-stage-transition="true"` attribute.
  *
  * - Supports synchronous or async DOM update callbacks.
  * - Skips cleanly under Reduce Motion, hidden windows, jsdom, or unsupported browsers.
@@ -54,15 +78,31 @@ export function runMainStageTransition(update: () => void | Promise<void>): void
       // Ignore already-finished transition errors.
     }
     activeTransition = undefined;
+    clearTransitionFlag();
   }
 
   try {
+    document.documentElement.dataset[activeTransitionAttr] = 'true';
     const transition = doc.startViewTransition(update);
     activeTransition = transition;
-    void transition.finished?.finally(() => {
-      if (activeTransition === transition) activeTransition = undefined;
-    });
+    if (transition.finished) {
+      void transition.finished
+        .catch(() => {
+          // `skipTransition()` rejects `finished` with AbortError; swallow cleanly to prevent unhandled rejections.
+        })
+        .finally(() => {
+          if (activeTransition === transition) {
+            activeTransition = undefined;
+            clearTransitionFlag();
+          }
+        });
+    } else {
+      activeTransition = undefined;
+      clearTransitionFlag();
+    }
   } catch {
+    activeTransition = undefined;
+    clearTransitionFlag();
     void update();
   }
 }

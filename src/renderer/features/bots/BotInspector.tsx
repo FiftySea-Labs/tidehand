@@ -61,12 +61,20 @@ export function BotInspector(props: {
     props.onSubpageChange?.(next);
   };
 
+  const action = createHostAction();
+  const executor = () => ({ kind: 'bot' as const, id: props.bot.id });
+  const policy = (): ExecutorPermissionPolicy => props.bot.permissionPolicy ?? 'workspace_auto';
+  const botHasWorkspace = () => Boolean(props.bot.workspacePath || props.bot.hasWorkspace);
+
   createKeyedEffect(
     () => props.bot.id,
-    (botId) => {
+    (botId, prevBotId) => {
+      action.clearError();
       setLocalSubpage('none');
       if (consumeOpenInspectorFiles(botId)) {
         setTab('files');
+      } else if (prevBotId !== undefined && tab() === 'files' && !botHasWorkspace()) {
+        setTab('overview');
       }
     },
     { skipInitial: false },
@@ -76,10 +84,6 @@ export function BotInspector(props: {
     () => ({ botId: props.bot.id, includeInactive: false }),
     true,
   );
-  const action = createHostAction();
-  const executor = () => ({ kind: 'bot' as const, id: props.bot.id });
-  const policy = (): ExecutorPermissionPolicy => props.bot.permissionPolicy ?? 'workspace_auto';
-  const botHasWorkspace = () => Boolean(props.bot.workspacePath || props.bot.hasWorkspace);
   const toggleShortcutLabel = () =>
     formatShortcutDisplay(resolveShortcutChord('toggleInspector', shortcutOverrides()), t);
 

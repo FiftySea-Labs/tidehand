@@ -11,6 +11,7 @@ import { WorkspaceLayout } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { createPresence } from '../../ui/motion/createPresence';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
@@ -66,11 +67,16 @@ export function BotPage(props: BotPageProps) {
     () => props.bot.id,
     () => props.sessionId,
   );
-  const runs = createHostQuery<Run[]>('runs.list', () => ({ botId: props.bot.id, limit: 30 }), true, {
-    // Ephemeral local/remote run stream overlays deliver incremental text/reasoning deltas directly;
-    // exclude `runs:delta` so active streaming never triggers full `runs.list` IPC refetches.
-    scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
-  });
+  const runs = createHostQuery<Run[]>(
+    'runs.list',
+    () => ({ botId: props.bot.id, limit: 30, projection: 'chat' }),
+    true,
+    {
+      // Ephemeral local/remote run stream overlays deliver incremental text/reasoning deltas directly;
+      // exclude `runs:delta` so active streaming never triggers full `runs.list` IPC refetches.
+      scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
+    },
+  );
   const activeDelegations = createHostQuery<AsyncBotTaskItem[]>(
     'botTasks.list',
     () => (selected() ? { botId: props.bot.id, sessionId: selected(), includeTerminal: false } : undefined),
@@ -296,10 +302,42 @@ export function BotPage(props: BotPageProps) {
     t,
   });
 
+  const resolvingDefaultSession = () => !props.sessionId && selected() === undefined && sessions.loading();
+
+  // Synchronize per-(host, botId, sessionId) drafts BEFORE shortcuts/deep-link handoffs run so
+  // switching BOTs saves the old draft & restores the target draft first, then lets incoming
+  // `stageBotDraft` / `stashComposerHandoff` payloads populate the target BOT composer cleanly.
+  createEffect(
+    () => ({
+      host: remote.activeHost()?.hostId ?? 'local',
+      botId: props.bot.id,
+      sid: selected(),
+      resolving: resolvingDefaultSession(),
+    }),
+    ({ sid, resolving }) => {
+      if (resolving) {
+        if (quickNew.suspendForBotSwitch()) {
+          setSideEntries([]);
+          setSideQuote(undefined);
+          commands.setOlder([]);
+          commands.setOlderCursor(undefined);
+        }
+        return;
+      }
+      if (quickNew.syncActiveSession(sid)) {
+        setSideEntries([]);
+        setSideQuote(undefined);
+        commands.setOlder([]);
+        commands.setOlderCursor(undefined);
+      }
+    },
+  );
+
   const shortcuts = useBotPageShortcutsAndDeepLinks({
     botId: () => props.bot.id,
     routeSessionId: () => props.sessionId,
     selectedSessionId: selected,
+    resolvingDefaultSession,
     hostScope: () => remote.activeHost()?.hostId ?? 'local',
     isRemote: () => remote.isRemote(),
     canCreateSession,
@@ -338,6 +376,41 @@ export function BotPage(props: BotPageProps) {
     },
   });
 
+  // Reset transient per-BOT UI state cleanly when reusing the mounted `BotPage` instance across BOT switches.
+  createKeyedEffect(
+    () => props.bot.id,
+    () => {
+      setDelegationsOpen(false);
+      setPreviewTarget(undefined);
+      setInspectDiff(undefined);
+      setRewindTarget(undefined);
+      setDraggingOver(false);
+      setInspectorMenuAnchor(undefined);
+      setEditing(false);
+      setInviteOpen(false);
+      setRightRailMode('inspector');
+      setInspectorTab('overview');
+      setInspectorSubpage('none');
+      setArchiveConfirm(false);
+      setArchiveError(undefined);
+      setDeleteConfirm(false);
+      setSideEntries([]);
+      setSideQuote(undefined);
+      setSidePendingQuestion(undefined);
+      setNavKeepMessageId(null);
+      setPinnedAtBottom(true);
+      split.setSecondarySessionId(undefined);
+      split.setFocusedPane('primary');
+      shortcuts.setFindOpen(false);
+      shortcuts.setFindQuery('');
+      commands.setDismissedFailedRunId(null);
+      commands.setStarterSending(false);
+      commands.loadOlder.clearError();
+      action.clearError();
+      stopAction.clearError();
+    },
+  );
+
   createEffect(
     () => [props.bot.id, selected()] as const,
     ([botId, sid]) => {
@@ -355,18 +428,6 @@ export function BotPage(props: BotPageProps) {
         setRightRailMode('inspector');
         setSideEntries([]);
         setSideQuote(undefined);
-      }
-    },
-  );
-
-  createEffect(
-    () => ({ host: remote.activeHost()?.hostId ?? 'local', botId: props.bot.id, sid: selected() }),
-    ({ sid }) => {
-      if (quickNew.syncActiveSession(sid)) {
-        setSideEntries([]);
-        setSideQuote(undefined);
-        commands.setOlder([]);
-        commands.setOlderCursor(undefined);
       }
     },
   );
@@ -886,6 +947,7 @@ export function BotPage(props: BotPageProps) {
           }
           footer={<Show when={!split.splitActive()}>{renderPrimaryFooter()}</Show>}
           centeredEmptyStage={isCenteredEmptyStage()}
+          emptyStageScopeKey={`${props.bot.id}:${selected() ?? 'new'}`}
           emptyTail={
             <Show when={!split.splitActive() && (props.bot.starterPrompts?.length ?? 0) > 0}>
               {/* Intentionally cap the centered empty launchpad grid to a balanced 2×2 (4 cards max). */}

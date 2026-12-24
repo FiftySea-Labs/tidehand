@@ -632,6 +632,11 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   `CREATE INDEX IF NOT EXISTS idx_records_runs_executor_created_id
     ON records(json_extract(body, '$.request.executor.kind'), json_extract(body, '$.request.executor.id'), json_extract(body, '$.createdAt'), id)
     WHERE scope = 'runs';`,
+  // Migration 25: Additive partial expression index for global chronological `runs.list({ limit })` queries without full-table scan or TEMP B-TREE sort.
+  // Scoping the partial predicate with `json_extract(body, '$.createdAt') IS NOT NULL` prevents SQLite from hijacking narrower partial indexes (such as `idx_records_runs_mcp_auth_server`) when ANALYZE has not run.
+  `CREATE INDEX IF NOT EXISTS idx_records_runs_created
+    ON records(scope, json_extract(body, '$.createdAt') DESC)
+    WHERE scope = 'runs' AND json_extract(body, '$.createdAt') IS NOT NULL;`,
 ];
 
 export function openWorkspace(

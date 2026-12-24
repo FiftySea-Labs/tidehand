@@ -12,6 +12,8 @@ export interface UseBotPageShortcutsAndDeepLinksParams {
   botId: () => string;
   routeSessionId: () => string | undefined;
   selectedSessionId: () => string | undefined;
+  /** True while switching to a BOT without an explicit route session and `conversations.list` is still loading. */
+  resolvingDefaultSession?: () => boolean;
   hostScope: () => string;
   isRemote: () => boolean;
   canCreateSession: () => boolean;
@@ -79,8 +81,16 @@ export function useBotPageShortcutsAndDeepLinks(params: UseBotPageShortcutsAndDe
   // Consume any staged draft (Run Detail diagnosis or prefill-only tidehand://ask) when opening or viewing this BOT.
   const botDraftVersion = useBotDraftVersion();
   createEffect(
-    () => [params.botId(), params.hostScope(), params.routeSessionId(), botDraftVersion()] as const,
-    ([botId, hostScope]) => {
+    () =>
+      [
+        params.botId(),
+        params.hostScope(),
+        params.routeSessionId(),
+        botDraftVersion(),
+        Boolean(params.resolvingDefaultSession?.()),
+      ] as const,
+    ([botId, hostScope, , , resolving]) => {
+      if (resolving) return;
       const staged = consumeBotDraft(botId, hostScope);
       if (staged) {
         params.setDraft((prev) => (prev.trim() ? `${prev}\n\n${staged}` : staged));
@@ -100,15 +110,21 @@ export function useBotPageShortcutsAndDeepLinks(params: UseBotPageShortcutsAndDe
 
   // Honor Library composer draft handoff (pre-attaches staged file without auto-sending).
   createEffect(
-    () => ({ botId: params.botId(), sessionId: params.selectedSessionId() }),
-    ({ botId, sessionId }) => {
+    () => ({
+      botId: params.botId(),
+      sessionId: params.selectedSessionId(),
+      resolving: Boolean(params.resolvingDefaultSession?.()),
+    }),
+    ({ botId, sessionId, resolving }) => {
+      if (resolving) return;
       const handoff = consumeComposerHandoff(botId, sessionId);
       if (!handoff) return;
       params.setStagedAttachments((current) =>
         current.some((item) => item.id === handoff.attachment.id) ? current : [...current, handoff.attachment],
       );
-      if (handoff.note && !params.draft().trim()) {
-        params.setDraft(handoff.note);
+      if (handoff.note) {
+        const note = handoff.note;
+        params.setDraft((prev) => (prev.trim() ? prev : note));
       }
       queueMicrotask(() => params.focusInput());
     },

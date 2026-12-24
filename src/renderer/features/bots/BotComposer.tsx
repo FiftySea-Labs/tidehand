@@ -15,6 +15,7 @@ import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { useToastBottomAnchor } from '../../ui/toast';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
@@ -116,38 +117,44 @@ export function BotComposer(props: BotComposerProps) {
   });
 
   async function stageFile(file: File) {
+    const botIdAtStart = props.bot.id;
     setAttachError(undefined);
     setUploading(true);
     try {
       const base64 = await fileToBase64(file);
+      if (props.bot.id !== botIdAtStart) return;
       const name = file.name || `pasted-${Date.now()}.${file.type.split('/')[1] || 'bin'}`;
       const meta = await invoke<AttachmentMeta>('attachments.stageFromData', {
-        botId: props.bot.id,
+        botId: botIdAtStart,
         name,
         mimeType: file.type || undefined,
         base64,
       });
+      if (props.bot.id !== botIdAtStart) return;
       props.setStagedAttachments((current) => [...current, meta]);
     } catch (err) {
-      setAttachError(err);
+      if (props.bot.id === botIdAtStart) setAttachError(err);
     } finally {
       setUploading(false);
     }
   }
 
   async function pickFilesFromSystem() {
+    const botIdAtStart = props.bot.id;
     setPlusMenuOpen(false);
     setAttachError(undefined);
     try {
       const paths = await invoke<string[]>('files.selectMultiple');
-      if (!paths.length) return;
+      if (!paths.length || props.bot.id !== botIdAtStart) return;
       setUploading(true);
       for (const path of paths) {
-        const meta = await invoke<AttachmentMeta>('attachments.stageFromPath', { botId: props.bot.id, path });
+        if (props.bot.id !== botIdAtStart) return;
+        const meta = await invoke<AttachmentMeta>('attachments.stageFromPath', { botId: botIdAtStart, path });
+        if (props.bot.id !== botIdAtStart) return;
         props.setStagedAttachments((current) => [...current, meta]);
       }
     } catch (err) {
-      setAttachError(err);
+      if (props.bot.id === botIdAtStart) setAttachError(err);
     } finally {
       setUploading(false);
     }
@@ -434,6 +441,30 @@ export function BotComposer(props: BotComposerProps) {
     onSubmit: () => submit(),
     onSubmitSteer: submitSteer,
   });
+
+  // Reset transient per-BOT composer state cleanly when `BotPage` is reused across BOT switches.
+  createKeyedEffect(
+    () => props.bot.id,
+    () => {
+      setPastes([]);
+      setEditingPaste(undefined);
+      setAttachError(undefined);
+      setModelPopoverOpen(false);
+      setDraftModelOverride(undefined);
+      setModelError(undefined);
+      setHelpOpen(false);
+      setPlusMenuOpen(false);
+      setVoiceDictated(false);
+      queueEdit.closeEditQueued();
+      queueEdit.setQueueError(undefined);
+      palette.setTrackedMentions([]);
+      palette.setTrayContextRefs([]);
+      palette.setSyntheticSlashOpen(false);
+      palette.setPaletteDismissedFor(undefined);
+      palette.setDrillDir(undefined);
+      keyboard.resetHistory();
+    },
+  );
 
   const directAskUserReplyReady = () =>
     Boolean(props.pendingAskUser && hasPayload() && !props.replyTo) &&

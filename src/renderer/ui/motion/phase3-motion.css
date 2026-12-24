@@ -1,8 +1,12 @@
 /* Kinetic Stone Phase 3 — Spatial Continuity, Edge Peek & Calm Celebrations
  * Strictly semantic CSS tokens only (zero raw color literals). */
 
-/* 1. Scoped Main-Stage View Transitions (sidebar & window chrome stay rock-steady) */
-.workspace-content {
+/* 1. Scoped Main-Stage View Transitions (enabled only during active cross-section switches;
+ *    disables `:root` full-window capture so only `.workspace-content` snapshots) */
+:root[data-main-stage-transition="true"] {
+  view-transition-name: none;
+}
+:root[data-main-stage-transition="true"] .workspace-content {
   view-transition-name: tidehand-main-stage;
 }
 ::view-transition-old(tidehand-main-stage) {

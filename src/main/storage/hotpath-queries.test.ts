@@ -91,7 +91,7 @@ describe('P0-1: SQLite PRAGMAs, additive Migration 23, and bounded statement cac
         assert.equal(busyTimeout, 5000, 'busy_timeout must match fts-indexer worker (5000ms)');
         assert.equal(synchronous, 1, 'synchronous must be NORMAL (1)');
         assert.equal(cacheSize, -65536, 'cache_size must be -65536 (64 MiB)');
-        assert.equal(userVersion, 24, 'schema must be upgraded to Migration 24');
+        assert.equal(userVersion, 25, 'schema must be upgraded to Migration 25');
 
         // Downgrade user_version to 22 and drop Migration 23 indexes to verify v22 -> v23 skips VACUUM backup.
         db.exec(`
@@ -101,6 +101,7 @@ describe('P0-1: SQLite PRAGMAs, additive Migration 23, and bounded statement cac
           DROP INDEX IF EXISTS idx_records_run_attempts_run;
           DROP INDEX IF EXISTS idx_records_runs_mcp_auth_server;
           DROP INDEX IF EXISTS idx_records_runs_terminal_ended;
+          DROP INDEX IF EXISTS idx_records_runs_created;
           PRAGMA user_version = 22;
         `);
       } finally {
@@ -113,12 +114,25 @@ describe('P0-1: SQLite PRAGMAs, additive Migration 23, and bounded statement cac
       const upgraded = openWorkspace(dir);
       try {
         const db = upgraded.db!;
-        assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 24);
+        assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 25);
         assert.equal(
           existsSync(backupsDir),
           false,
-          'Strictly additive Migration 23 (CREATE INDEX IF NOT EXISTS) must skip VACUUM backup',
+          'Strictly additive Migration 23-25 (CREATE INDEX IF NOT EXISTS) must skip VACUUM backup',
         );
+        const globalRunsPlan = db
+          .prepare(
+            "EXPLAIN QUERY PLAN SELECT body FROM records WHERE scope = 'runs' AND json_extract(body, '$.createdAt') IS NOT NULL ORDER BY json_extract(body, '$.createdAt') DESC LIMIT 60",
+          )
+          .all()
+          .map((row) => String((row as { detail?: string }).detail ?? ''))
+          .join(' | ');
+        assert.match(
+          globalRunsPlan,
+          /idx_records_runs_created/,
+          `expected idx_records_runs_created, got: ${globalRunsPlan}`,
+        );
+        assert.doesNotMatch(globalRunsPlan, /TEMP B-TREE/, `unexpected TEMP B-TREE sort: ${globalRunsPlan}`);
       } finally {
         upgraded.close();
       }

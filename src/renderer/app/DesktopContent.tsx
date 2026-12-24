@@ -230,10 +230,10 @@ export function DesktopContent(props: {
             </SolidLoading>
           )}
         </Match>
-        <Match when={bot()?.id} keyed>
-          {(id) => (
+        <Match when={bot()}>
+          {(activeBot) => (
             <BotPage
-              bot={props.bots.find((value) => value.id === id)!}
+              bot={activeBot()}
               sessionId={props.parts[2]}
               allBots={props.bots}
               botGroups={props.botGroups}
