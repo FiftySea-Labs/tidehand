@@ -23,7 +23,6 @@ import {
   canAccessBotMemory,
   canAccessGroupSession,
   canAccessSession,
-  canCallerMutateBotMemory,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
   getFlowGrantMode,
@@ -34,6 +33,7 @@ import {
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
 } from './grants';
+import { createConversationRewindResultFilters } from './conversation-result-filters';
 import { createDelegatedRpcResultFilters } from './delegated-result-filters';
 import { filterGroupMessagesPageForPolicy, filterGroupRoundForPolicy } from './group-result-filters';
 import {
@@ -983,42 +983,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
     },
   },
 
-  'conversations.deletePreview': {
-    filter: (ctx, policy, input, value) => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-      const botId = ctx.readBotId(input);
-      const raw = value as Record<string, unknown>;
-      const memoryIds =
-        botId && canCallerMutateBotMemory(policy, botId) && Array.isArray(raw.memoryIds) ? raw.memoryIds : [];
-      const scheduleIds =
-        policy.flows.canToggleSchedules && Array.isArray(raw.scheduleIds)
-          ? raw.scheduleIds.filter((sid) => {
-              if (typeof sid !== 'string' || !sid.trim()) return false;
-              const rule = ctx.store.get<Item & Data>(STORE_TABLES.schedules, sid.trim());
-              return Boolean(rule && !rule.deleted && ctx.isScheduleReadable(policy, rule));
-            })
-          : [];
-      return {
-        ...raw,
-        memoryIds,
-        scheduleIds,
-      };
-    },
-  },
-
-  'conversations.rewindPreview': {
-    filter: (ctx, policy, input, value) => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-      const botId = ctx.readBotId(input);
-      if (botId && canCallerMutateBotMemory(policy, botId)) return value;
-      const raw = value as Record<string, unknown>;
-      return {
-        ...raw,
-        affectedMemoryIds: [],
-        affectedCandidateIds: [],
-      };
-    },
-  },
+  ...createConversationRewindResultFilters(),
 
   'models.list': {
     filter: (ctx, policy, _input, value) => {

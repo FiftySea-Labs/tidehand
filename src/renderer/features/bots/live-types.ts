@@ -181,6 +181,7 @@ export interface ContextBreakdown {
   };
   messageCount: number;
   compactedCount: number;
+  preCompactionReady?: boolean;
   lastCompaction?: {
     beforeTokens: number;
     afterTokens: number;

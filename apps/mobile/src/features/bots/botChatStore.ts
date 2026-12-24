@@ -325,6 +325,7 @@ export interface MobileActiveRunStream {
 export interface MobileHydratedActiveRun extends MobileActiveRunStream {
   sessionId?: string;
   restorePaused?: boolean;
+  userPaused?: boolean;
   queuedText?: string;
 }
 
@@ -1176,7 +1177,15 @@ export function createBotChatController(
     },
 
     async resumePausedQueue(runId: string): Promise<unknown> {
-      return client.invoke('runs.resumePausedQueue', { runId });
+      return client.invoke('runs.queue.resume', { runId });
+    },
+
+    async pauseQueuedRun(runId: string): Promise<unknown> {
+      return client.invoke('runs.queue.pause', { runId });
+    },
+
+    async mergeQueuedRuns(botId: string, sessionId: string, runIds: string[]): Promise<unknown> {
+      return client.invoke('runs.queue.merge', { botId, sessionId, runIds });
     },
 
     async renameConversation(

@@ -3,6 +3,7 @@ import { MIN_SUPPORTED_MOBILE_VERSION } from '@tidehand/remote-protocol';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEventLoopDelayMonitor } from './event-loop-monitor';
+import { buildHostTrayStatus } from './host/tray-status';
 import {
   dispatchLocalRuntimeRunEvent,
   forwardBotChannelRunActivity,
@@ -905,6 +906,7 @@ export function createCoreHost(
     loginItem: adapters.loginItem,
     onBehaviorChange(behavior) {
       reconcileRunPowerBlocker();
+      domains.onBackgroundPreCompactionSettingChanged?.(behavior.backgroundPreCompaction === true);
       domains.bindRuntimePorts?.({
         engineeringCapabilities: { ssh: behavior.sshEnabled !== false, android: false },
       });
@@ -1106,6 +1108,7 @@ export function createCoreHost(
     if (cold) {
       runtime.recover();
       retentionPruner.start();
+      domains.startIdleSessionSweep?.();
     }
     recoveryPending = processes.blocksRecovery();
     if (recoveryPending) {
@@ -1155,23 +1158,16 @@ export function createCoreHost(
         locale: resolveLocale(settings.getLanguage()),
         ...(settledRunIds && settledRunIds.length > 0 ? { settledRunIds } : {}),
       }),
-    getTrayStatus: () => {
-      const connected = new Set<string>([
-        ...(remoteService.lanServer?.activeDeviceIds() ?? []),
-        ...(remoteService.relayClient?.activeDeviceIds() ?? []),
-      ]);
-      const { todayTokens, todayApiCostUsd, lowestQuotaRemainingPercent } = usage.getTraySummary();
-      const overlay = buildOverlayStatusProjection(store, { locale: resolveLocale(settings.getLanguage()) });
-      return {
-        ...overlay,
+    getTrayStatus: () =>
+      buildHostTrayStatus({
+        store,
+        language: settings.getLanguage(),
         activeRunCount: countActiveRuns(),
         scheduleRunning: awake,
-        remoteConnectedCount: connected.size,
-        todayTokens,
-        todayApiCostUsd,
-        ...(lowestQuotaRemainingPercent !== undefined ? { lowestQuotaRemainingPercent } : {}),
-      };
-    },
+        lanDeviceIds: remoteService.lanServer?.activeDeviceIds() ?? [],
+        relayDeviceIds: remoteService.relayClient?.activeDeviceIds() ?? [],
+        usageSummary: usage.getTraySummary(),
+      }),
     isAwake: () => awake,
     startWatchers: () => domains.startWatchers?.(),
     getRelayProxyMode: () => remoteService.devices.getSettings().relayProxyMode ?? 'auto',

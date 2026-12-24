@@ -9,13 +9,17 @@ interface ActiveRpcLike {
 interface QueueControlHandle {
   promoteQueuedToSteer: (runId: string) => Promise<unknown>;
   resumePausedQueue: (runId: string) => Promise<unknown>;
+  pauseQueuedRun: (runId: string) => Promise<unknown>;
+  mergeQueuedRuns: (botId: string, sessionId: string, runIds: string[]) => Promise<unknown>;
 }
 
 /**
  * Cohesive hook for AI conversation title regeneration and queued BOT run controls
- * (promote to steer, resume paused, and split into a new conversation).
+ * (promote to steer, pause/resume, multi-item merge, and split into a new conversation).
  */
-export function useBotTitleAndQueueActions<TQueued extends { runId: string; restorePaused?: boolean }>(params: {
+export function useBotTitleAndQueueActions<
+  TQueued extends { runId: string; text: string; restorePaused?: boolean; userPaused?: boolean },
+>(params: {
   getActiveRpc: () => ActiveRpcLike | null;
   chatCtrlRef: React.MutableRefObject<QueueControlHandle | null>;
   requireOnline: (ctrl: QueueControlHandle | null) => QueueControlHandle;
@@ -78,15 +82,83 @@ export function useBotTitleAndQueueActions<TQueued extends { runId: string; rest
       setQueuedBySession((prev) => ({
         ...prev,
         [sessionId]: (prev[sessionId] ?? []).map((item) =>
-          item.runId === runId ? { ...item, restorePaused: undefined } : item,
+          item.runId === runId ? { ...item, restorePaused: undefined, userPaused: undefined } : item,
         ),
       }));
     },
     [chatCtrlRef, requireOnline, setQueuedBySession],
   );
 
+  const pauseQueuedRun = useCallback(
+    async (sessionId: string, runId: string) => {
+      await requireOnline(chatCtrlRef.current).pauseQueuedRun(runId);
+      setQueuedBySession((prev) => ({
+        ...prev,
+        [sessionId]: (prev[sessionId] ?? []).map((item) =>
+          item.runId === runId ? { ...item, userPaused: true } : item,
+        ),
+      }));
+    },
+    [chatCtrlRef, requireOnline, setQueuedBySession],
+  );
+
+  const mergeQueuedRuns = useCallback(
+    async (botId: string, sessionId: string, runIds: string[]) => {
+      if (runIds.length < 2) return;
+      const res = (await requireOnline(chatCtrlRef.current).mergeQueuedRuns(botId, sessionId, runIds)) as
+        | {
+            run?: { id?: string; userPaused?: boolean; request?: { input?: { text?: string } } };
+            mergedRunIds?: string[];
+          }
+        | undefined;
+      const survivorId = res?.run?.id ?? runIds[0]!;
+      const absorbed = new Set(res?.mergedRunIds ?? runIds.slice(1));
+      const nextText = typeof res?.run?.request?.input?.text === 'string' ? res.run.request.input.text : undefined;
+      setQueuedBySession((prev) => {
+        const list = prev[sessionId] ?? [];
+        const fallbackMergedText =
+          nextText ??
+          list
+            .filter((item) => runIds.includes(item.runId))
+            .map((item) => item.text.trim())
+            .filter(Boolean)
+            .join('\n\n');
+        return {
+          ...prev,
+          [sessionId]: list
+            .filter((item) => !absorbed.has(item.runId))
+            .map((item) =>
+              item.runId === survivorId
+                ? {
+                    ...item,
+                    text: fallbackMergedText,
+                    restorePaused: undefined,
+                    userPaused: res?.run?.userPaused === true ? true : undefined,
+                  }
+                : item,
+            ),
+        };
+      });
+    },
+    [chatCtrlRef, requireOnline, setQueuedBySession],
+  );
+
   return useMemo(
-    () => ({ regenerateBotSessionTitle, splitQueuedRunToNewSession, promoteQueuedToSteer, resumePausedQueue }),
-    [regenerateBotSessionTitle, splitQueuedRunToNewSession, promoteQueuedToSteer, resumePausedQueue],
+    () => ({
+      regenerateBotSessionTitle,
+      splitQueuedRunToNewSession,
+      promoteQueuedToSteer,
+      resumePausedQueue,
+      pauseQueuedRun,
+      mergeQueuedRuns,
+    }),
+    [
+      regenerateBotSessionTitle,
+      splitQueuedRunToNewSession,
+      promoteQueuedToSteer,
+      resumePausedQueue,
+      pauseQueuedRun,
+      mergeQueuedRuns,
+    ],
   );
 }

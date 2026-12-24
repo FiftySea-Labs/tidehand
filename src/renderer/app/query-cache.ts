@@ -179,8 +179,20 @@ export function subscribeQueryCacheKey(
   };
 }
 
+const clearHostListeners = new Set<(hostId: string) => void>();
+
+export function onClearQueryCacheForHost(listener: (hostId: string) => void): () => void {
+  clearHostListeners.add(listener);
+  return () => {
+    clearHostListeners.delete(listener);
+  };
+}
+
 export function clearQueryCacheForHost(hostId: string): void {
   entriesByHost.delete(hostId);
+  for (const listener of clearHostListeners) {
+    listener(hostId);
+  }
 }
 
 export function deleteQueryCacheEntry(action: string, paramsKey: string, hostScope: string = activeHostScope): void {

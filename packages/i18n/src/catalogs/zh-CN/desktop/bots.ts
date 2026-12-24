@@ -462,4 +462,14 @@ export const zhCNDesktopBots: ExactTranslation<typeof enDesktopBots> = {
   'desktop.bots.memoryPrivateToast': '已设为仅自己可见',
   'desktop.bots.groupRoundCappedSteps': '按序接力已达 {maxHops} 步上限，自动停止。',
   'desktop.bots.groupRoundCappedQuota': '已达到使用配额上限，按序接力自动停止。',
+  'desktop.bots.backgroundPreCompactionReady': '后台预压缩摘要已就绪',
+  'desktop.bots.pauseQueuedMessage': '暂停此排队消息',
+  'desktop.bots.pausedQueuedMessage': '已暂停排队消息',
+  'desktop.bots.pausedQueuedShort': '已暂停',
+  'desktop.bots.pausedQueuedHint': '已暂停 — 手动恢复前不会自动发送',
+  'desktop.bots.mergeQueued': '合并',
+  'desktop.bots.mergeQueuedCount': '合并（{count}）',
+  'desktop.bots.mergedQueuedMessages': '已合并 {count} 条排队消息',
+  'desktop.bots.rewindCrossEngineNote':
+    '本次回退跨越了模型切换边界，当前模型将基于此前对话摘要自动重建干净上下文继续执行。',
 };

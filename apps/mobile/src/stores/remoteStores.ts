@@ -50,6 +50,7 @@ export interface RemoteQueuedSessionRun {
   runId: string;
   text: string;
   restorePaused?: boolean;
+  userPaused?: boolean;
 }
 
 export interface RemotePairingProgressState {

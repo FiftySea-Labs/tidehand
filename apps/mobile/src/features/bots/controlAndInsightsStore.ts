@@ -439,6 +439,12 @@ export interface MobileRewindPreview {
   hasConflicts: boolean;
   affectedMemoryIds: string[];
   affectedCandidateIds: string[];
+  crossEngineRewind?: {
+    crossed: boolean;
+    previousHarness?: string;
+    activeHarness?: string;
+    priorTurnCount: number;
+  };
 }
 
 export interface MobileRewindCommitResult {
@@ -450,6 +456,12 @@ export interface MobileRewindCommitResult {
   revertedFileCount: number;
   invalidatedMemoryCount: number;
   preRollbackSnapshotId?: string;
+  crossEngineRewind?: {
+    crossed: boolean;
+    previousHarness?: string;
+    activeHarness?: string;
+    priorTurnCount: number;
+  };
 }
 
 /**

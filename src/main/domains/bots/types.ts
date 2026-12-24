@@ -112,6 +112,19 @@ export type Session = Item & {
   /** Recent caller-owned mirrored attachment IDs produced by synchronous BOT delegations (capped at 12). */
   delegationAttachmentIds?: string[];
   archived: boolean;
+  /** Timestamp when this session was automatically archived (cleared on restore). */
+  autoArchivedAt?: number;
+  /** Reason for automatic archiving (`idle_14d` or `soft_cap_50`, cleared on restore). */
+  autoArchiveReason?: 'idle_14d' | 'soft_cap_50';
+  /** One-shot bounded handoff summary prepared when rewinding across a model/engine switch boundary. */
+  pendingRewindHandoff?: {
+    historyEpoch: number;
+    summary: string;
+    previousHarness?: string;
+    activeHarness?: string;
+    priorTurnCount: number;
+    createdAt: number;
+  };
   historyEpoch?: number;
   historyResetAt?: number;
   createdAt: number;

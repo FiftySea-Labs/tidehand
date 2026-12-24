@@ -20,8 +20,19 @@ export function inspectBotConversationContext(params: {
     sessionId: string,
     opts: { restrictedNonOwner: boolean; principalId: string },
   ) => { tokens: number; live?: boolean } | undefined;
+  hasPreparedPreCompaction?: (bot: Bot, session: Session) => boolean;
 }) {
-  const { store, input, aclStore, getBot, getSession, sessionMessages, memory, latestSessionReportedContext } = params;
+  const {
+    store,
+    input,
+    aclStore,
+    getBot,
+    getSession,
+    sessionMessages,
+    memory,
+    latestSessionReportedContext,
+    hasPreparedPreCompaction,
+  } = params;
   const botId = text(input.botId, 'botId', 200);
   const bot = getBot(botId);
   const sessionId = optionalText(input.sessionId, 'sessionId', 200);
@@ -43,7 +54,7 @@ export function inspectBotConversationContext(params: {
   const sessionProject = session?.projectId
     ? resolveSessionProjectForCaller(store, 'bot', botId, session.projectId, callerPolicy)
     : undefined;
-  return inspectSessionContext(store, {
+  const breakdown = inspectSessionContext(store, {
     botId,
     sessionId,
     botName: bot.name,
@@ -60,4 +71,7 @@ export function inspectBotConversationContext(params: {
     memoryAllowed,
     allowHostMcpAndCua,
   });
+  return session && !nonOwner && hasPreparedPreCompaction?.(bot, session)
+    ? { ...breakdown, preCompactionReady: true }
+    : breakdown;
 }

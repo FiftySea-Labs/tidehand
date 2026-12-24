@@ -21,6 +21,12 @@ import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import { AttentionCardView, resolveDesktopPresentation } from './AttentionCardView';
 import { ReadonlyApprovalWaitingBar } from './ReadonlyApprovalWaitingBar';
+import { UnsentFormDraftPanel } from './UnsentFormDraftPanel';
+import { unsentFormDraftStore } from './unsent-form-draft-store';
+
+const RESOLVED_ATTENTION_STATUSES = new Set(['approved', 'denied', 'responded', 'resolved', 'answered', 'allowed']);
+
+const ABNORMAL_CLOSED_RUN_STATUSES = new Set(['cancelled', 'failed', 'interrupted']);
 
 /**
  * Inline F10 approval and input prompt stack shared by BOT conversations and Flow workspaces.
@@ -41,6 +47,7 @@ export function InlineAttentionCard(props: {
   const action = createHostAction();
 
   const scopedRuns = () => props.runs ?? props.sessionRuns ?? [];
+  const scopedRunsById = createMemo(() => new Map(scopedRuns().map((run) => [run.id, run])));
   const scopedRunIds = createMemo(() => new Set(scopedRuns().map((run) => run.id)));
   const scopedAllItems = createMemo(() =>
     (items.data() ?? []).filter((item) => attentionMatchesScopedRuns(item, scopedRunIds(), props.lineageScope)),
@@ -121,6 +128,63 @@ export function InlineAttentionCard(props: {
     },
   );
 
+  const resolvedSessionId = () => props.lineageScope?.sessionId;
+  const closedUnsentAskDrafts = createMemo(() => {
+    const sid = resolvedSessionId();
+    if (!sid) return [];
+    const loadedItems = items.data();
+    const pendingIds = new Set(pendingItems().map((item) => item.id));
+    const allItemsById = new Map((loadedItems ?? []).map((item) => [item.id, item]));
+    const runsById = scopedRunsById();
+    return unsentFormDraftStore.listForSession(sid).filter((draft) => {
+      if (draft.kind !== 'ask_user') return false;
+      if (pendingIds.has(draft.requestId)) return false;
+      const item = allItemsById.get(draft.requestId);
+      if (item) {
+        // Never show retained drafts if the card was answered/approved/resolved/denied locally or remotely.
+        return !RESOLVED_ATTENTION_STATUSES.has(item.status);
+      }
+      // If `attention.list` has loaded and the item is absent (e.g. answered and scrolled out of the 200-item
+      // window), only surface the draft when its originating run ended abnormally (cancelled/failed/interrupted).
+      if (loadedItems !== undefined) {
+        const run = runsById.get(draft.turnId);
+        return Boolean(run && ABNORMAL_CLOSED_RUN_STATUSES.has(run.status));
+      }
+      return false;
+    });
+  });
+
+  // Purge stale drafts from the store once an ask_user item is resolved remotely or its run succeeds.
+  createEffect(
+    () => {
+      const sid = resolvedSessionId();
+      const loadedItems = items.data();
+      if (!sid || loadedItems === undefined) return [] as string[];
+      const allItemsById = new Map(loadedItems.map((item) => [item.id, item]));
+      const runsById = scopedRunsById();
+      const keysToClear: string[] = [];
+      for (const draft of unsentFormDraftStore.listForSession(sid)) {
+        if (draft.kind !== 'ask_user') continue;
+        const item = allItemsById.get(draft.requestId);
+        if (item) {
+          if (RESOLVED_ATTENTION_STATUSES.has(item.status)) {
+            keysToClear.push(draft.key);
+          }
+          continue;
+        }
+        const run = runsById.get(draft.turnId);
+        if (run && run.status === 'succeeded') {
+          keysToClear.push(draft.key);
+        }
+      }
+      return keysToClear;
+    },
+    (keysToClear) => {
+      for (const key of keysToClear) {
+        unsentFormDraftStore.clearByKey(key);
+      }
+    },
+  );
   const [selectedIndex, setSelectedIndex] = createSignal(0);
   const activeIndex = createMemo(() => {
     const total = actionablePendingItems().length;
@@ -159,7 +223,7 @@ export function InlineAttentionCard(props: {
     () => actionablePendingItems().length,
     (len) => {
       if (len === 0) setSelectedIndex(0);
-      else if (selectedIndex() >= len) setSelectedIndex(len - 1);
+      else setSelectedIndex((prev) => (prev >= len ? len - 1 : prev));
     },
   );
 
@@ -193,6 +257,17 @@ export function InlineAttentionCard(props: {
     decision: 'allow' | 'deny',
     options?: { rememberForRun?: boolean; rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
   ) {
+    // Explicit user submit (allow) or explicit user dismiss/cancel (deny) clears any unsent draft.
+    const draftSessionId =
+      resolvedSessionId() ??
+      (typeof item.details.sessionId === 'string' && item.details.sessionId.trim()
+        ? item.details.sessionId.trim()
+        : item.runId);
+    unsentFormDraftStore.clear({
+      sessionId: draftSessionId,
+      turnId: item.runId,
+      requestId: item.id,
+    });
     const isApproval = item.kind === 'approval';
     const rememberForRun = options?.rememberForRun === true;
     const rememberForSession = options?.rememberForSession === true;
@@ -448,79 +523,96 @@ export function InlineAttentionCard(props: {
   });
 
   return (
-    <Show when={activeItem() || readonlyPendingItems().length > 0 || settledReadonly().length > 0}>
-      <div
-        ref={stackRef}
-        class="inline-attention-stack"
-        role="region"
-        data-inline-attention-active={activeItem() ? 'true' : 'false'}
-        aria-label={t('desktop.base.request')}
-      >
-        <For each={readonlyPendingItems()}>
-          {(readonlyItem) => (
-            <ReadonlyApprovalWaitingBar
-              item={readonlyItem}
-              cancelling={cancellingId() === readonlyItem.id}
-              onCancelRequest={readonlyItem.canCancelRequest ? cancelOwnRequest : undefined}
-            />
-          )}
-        </For>
-        <For each={settledReadonly()}>
-          {(entry) => <ReadonlyApprovalWaitingBar item={entry.item} outcome={entry.outcome} />}
-        </For>
-        <Show when={activeItem()}>
-          {(current) => (
-            <>
-              <Show when={actionablePendingItems().length > 1}>
-                <div class="inline-attention-queue-bar">
-                  <span class="inline-attention-queue-count">
-                    {t('desktop.base.request')} · {activeIndex() + 1} / {actionablePendingItems().length}
-                  </span>
-                  <div class="inline-attention-queue-nav">
-                    <button
-                      type="button"
-                      class="mini-icon-btn"
-                      disabled={activeIndex() <= 0}
-                      aria-label={t('desktop.base.back')}
-                      onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
-                    >
-                      <Icon name="back" size="xs" />
-                    </button>
-                    <button
-                      type="button"
-                      class="mini-icon-btn"
-                      disabled={activeIndex() >= actionablePendingItems().length - 1}
-                      aria-label={t('desktop.bots.next')}
-                      onClick={() => setSelectedIndex((idx) => Math.min(actionablePendingItems().length - 1, idx + 1))}
-                    >
-                      <Icon name="next" size="xs" />
-                    </button>
-                  </div>
-                </div>
-              </Show>
-              <AttentionCardView
-                item={current()}
-                surface="inline"
-                shortcutsActive={true}
-                executorKind={props.executorKind}
-                bot={effectiveBot()}
-                flow={props.flow}
-                delegatedFromLabel={
-                  isDelegatedAttention(current(), scopedRunIds())
-                    ? formatDelegationChainLabel(current(), { omitThroughRunIds: scopedRunIds() })
-                    : undefined
-                }
-                pending={true}
-                actionPending={action.pending()}
-                error={action.error()}
-                onRespond={respond}
-                onUpgradeWorkspaceAuto={remote.canElevatePrivilege() ? upgradeToWorkspaceAutoAndAllow : undefined}
-                onUpgradeTrusted={remote.canElevatePrivilege() ? upgradeToTrustedAndAllow : undefined}
+    <>
+      <Show when={closedUnsentAskDrafts().length > 0}>
+        <div class="inline-attention-closed-drafts">
+          <For each={closedUnsentAskDrafts()}>
+            {(draft) => (
+              <UnsentFormDraftPanel
+                draft={draft}
+                heading={t('desktop.execution.questionsCancelledDraft')}
+                onDismiss={() => unsentFormDraftStore.clearByKey(draft.key)}
               />
-            </>
-          )}
-        </Show>
-      </div>
-    </Show>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={activeItem() || readonlyPendingItems().length > 0 || settledReadonly().length > 0}>
+        <div
+          ref={stackRef}
+          class="inline-attention-stack"
+          role="region"
+          data-inline-attention-active={activeItem() ? 'true' : 'false'}
+          aria-label={t('desktop.base.request')}
+        >
+          <For each={readonlyPendingItems()}>
+            {(readonlyItem) => (
+              <ReadonlyApprovalWaitingBar
+                item={readonlyItem}
+                cancelling={cancellingId() === readonlyItem.id}
+                onCancelRequest={readonlyItem.canCancelRequest ? cancelOwnRequest : undefined}
+              />
+            )}
+          </For>
+          <For each={settledReadonly()}>
+            {(entry) => <ReadonlyApprovalWaitingBar item={entry.item} outcome={entry.outcome} />}
+          </For>
+          <Show when={activeItem()}>
+            {(current) => (
+              <>
+                <Show when={actionablePendingItems().length > 1}>
+                  <div class="inline-attention-queue-bar">
+                    <span class="inline-attention-queue-count">
+                      {t('desktop.base.request')} · {activeIndex() + 1} / {actionablePendingItems().length}
+                    </span>
+                    <div class="inline-attention-queue-nav">
+                      <button
+                        type="button"
+                        class="mini-icon-btn"
+                        disabled={activeIndex() <= 0}
+                        aria-label={t('desktop.base.back')}
+                        onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
+                      >
+                        <Icon name="back" size="xs" />
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-icon-btn"
+                        disabled={activeIndex() >= actionablePendingItems().length - 1}
+                        aria-label={t('desktop.bots.next')}
+                        onClick={() =>
+                          setSelectedIndex((idx) => Math.min(actionablePendingItems().length - 1, idx + 1))
+                        }
+                      >
+                        <Icon name="next" size="xs" />
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+                <AttentionCardView
+                  item={current()}
+                  surface="inline"
+                  shortcutsActive={true}
+                  executorKind={props.executorKind}
+                  bot={effectiveBot()}
+                  flow={props.flow}
+                  delegatedFromLabel={
+                    isDelegatedAttention(current(), scopedRunIds())
+                      ? formatDelegationChainLabel(current(), { omitThroughRunIds: scopedRunIds() })
+                      : undefined
+                  }
+                  pending={true}
+                  actionPending={action.pending()}
+                  error={action.error()}
+                  onRespond={respond}
+                  onUpgradeWorkspaceAuto={remote.canElevatePrivilege() ? upgradeToWorkspaceAutoAndAllow : undefined}
+                  onUpgradeTrusted={remote.canElevatePrivilege() ? upgradeToTrustedAndAllow : undefined}
+                />
+              </>
+            )}
+          </Show>
+        </div>
+      </Show>
+    </>
   );
 }

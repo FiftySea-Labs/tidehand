@@ -7,6 +7,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
 import { ErrorNotice, SwitchControl } from '../../ui/live';
 import { createKeyedEffect } from '../../ui/reactivity';
+import type { DesktopSettingsData } from '../settings/DesktopPreferences';
 import type { Bot, ContextBreakdown } from './live-types';
 
 export function formatCompactTokens(tokens: number): string {
@@ -109,12 +110,14 @@ export function ContextGauge(props: {
   const [open, setOpen] = createSignal(false);
   const compactAction = createHostAction();
   const extendedAction = createHostAction();
+  const preCompactAction = createHostAction();
   const [compactedNote, setCompactedNote] = createSignal<string>();
 
   const closePopover = () => {
     setOpen(false);
     compactAction.clearError();
     extendedAction.clearError();
+    preCompactAction.clearError();
   };
 
   createKeyedEffect(
@@ -123,6 +126,7 @@ export function ContextGauge(props: {
       setCompactedNote(undefined);
       compactAction.clearError();
       extendedAction.clearError();
+      preCompactAction.clearError();
     },
     { skipInitial: true },
   );
@@ -152,12 +156,43 @@ export function ContextGauge(props: {
     }),
     true,
   );
+  const canTogglePreCompact = () => !remote.isRemote();
+  const desktopSettings = createHostQuery<DesktopSettingsData>(
+    'settings.get',
+    () => (open() && canTogglePreCompact() ? {} : undefined),
+    true,
+  );
 
   const metrics = createMemo(() => resolveContextGaugeMetrics(context.data()));
   const share = () => metrics().share;
   const percent = () => metrics().percent;
   const tone = () => metrics().tone;
   const canToggleExtended = () => !remote.isRemote() || remote.canManage();
+
+  function toggleBackgroundPreCompaction(backgroundPreCompaction: boolean) {
+    const current = desktopSettings.data();
+    if (!current || props.disabled || preCompactAction.pending() || !canTogglePreCompact()) return;
+    void preCompactAction.execute(
+      () =>
+        invoke('settings.updateBehavior', {
+          expectedVersion: current.version,
+          behavior: {
+            keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
+            preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
+            remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
+            sshEnabled: current.behavior?.sshEnabled ?? true,
+            statusIslandEnabled: current.behavior?.statusIslandEnabled ?? true,
+            statusIslandQuietOnFocusedRoute: current.behavior?.statusIslandQuietOnFocusedRoute ?? true,
+            idleSessionAutoArchive: current.behavior?.idleSessionAutoArchive ?? true,
+            backgroundPreCompaction,
+          },
+        }),
+      () => {
+        desktopSettings.refresh();
+        refreshHostViews();
+      },
+    );
+  }
 
   const radius = 7.5;
   const circumference = 2 * Math.PI * radius;
@@ -371,6 +406,11 @@ export function ContextGauge(props: {
                       </p>
                     )}
                   </Show>
+                  <Show when={info().preCompactionReady}>
+                    <p class="context-compaction-ok" data-testid="context-precompaction-ready">
+                      {t('desktop.bots.backgroundPreCompactionReady')}
+                    </p>
+                  </Show>
                   <Show when={m().supportsExtendedContext && canToggleExtended()}>
                     <div class="context-extended-row" data-testid="context-popover-extended-toggle">
                       <span class="context-extended-label" title={t('desktop.bots.extendedContextHint')}>
@@ -385,7 +425,25 @@ export function ContextGauge(props: {
                       />
                     </div>
                   </Show>
-                  <ErrorNotice error={compactAction.error() ?? extendedAction.error()} />
+                  <Show when={canTogglePreCompact() && desktopSettings.data()}>
+                    {(settings) => (
+                      <div class="context-extended-row" data-testid="context-popover-precompact-toggle">
+                        <span
+                          class="context-extended-label"
+                          title={t('desktop.settingsGeneral.backgroundPreCompactionDesc')}
+                        >
+                          <span>{t('desktop.settingsGeneral.backgroundPreCompaction')}</span>
+                        </span>
+                        <SwitchControl
+                          checked={settings().behavior?.backgroundPreCompaction === true}
+                          disabled={props.disabled || preCompactAction.pending()}
+                          label={t('desktop.settingsGeneral.backgroundPreCompaction')}
+                          onChange={toggleBackgroundPreCompaction}
+                        />
+                      </div>
+                    )}
+                  </Show>
+                  <ErrorNotice error={compactAction.error() ?? extendedAction.error() ?? preCompactAction.error()} />
                   <div class="context-popover-actions">
                     <Action
                       disabled={

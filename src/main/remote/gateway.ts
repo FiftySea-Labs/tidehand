@@ -701,6 +701,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'runs.promoteQueuedToSteer' ||
             action === 'runs.splitQueuedToNewSession' ||
             action === 'runs.resumePausedQueue' ||
+            action === 'runs.queue.pause' ||
+            action === 'runs.queue.resume' ||
+            action === 'runs.queue.merge' ||
             action === 'followUps.respond' ||
             action === 'flows.start' ||
             action === 'flows.rerun' ||

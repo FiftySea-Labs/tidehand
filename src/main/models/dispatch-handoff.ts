@@ -1006,11 +1006,13 @@ export function resolveExplicitSwitchIntent(params: {
     prepared.metadata?.explicitModelSwitch === true &&
     !subagentFallbackToBase &&
     (hostedRole ? subagentSlotKind === 'direct' : selection.kind === 'direct');
+  const rewindCrossEngineHandoff = prepared.metadata?.rewindCrossEngineHandoff === true;
   const explicitSwitch = Boolean(
     interactiveOwnerEligible &&
       (run.request.modelOverride !== undefined ||
         run.request.origin?.switchOnce === true ||
-        allowMetadataExplicitSwitch),
+        allowMetadataExplicitSwitch ||
+        rewindCrossEngineHandoff),
   );
   const explicitRouteEntrySwitch = Boolean(
     interactiveOwnerEligible &&
@@ -1026,7 +1028,7 @@ export function resolveExplicitSwitchIntent(params: {
   return {
     explicitSwitch,
     explicitRouteEntrySwitch,
-    forceRecoveryRebuild: prepared.metadata?.hasTrailingUnansweredTurns === true,
+    forceRecoveryRebuild: prepared.metadata?.hasTrailingUnansweredTurns === true || rewindCrossEngineHandoff,
   };
 }
 

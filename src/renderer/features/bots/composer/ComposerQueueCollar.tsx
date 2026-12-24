@@ -36,8 +36,19 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
   const [draggingRunId, setDraggingRunId] = createSignal<string>();
   const [dragOverRunId, setDragOverRunId] = createSignal<string>();
   const [queueAnnouncement, setQueueAnnouncement] = createSignal('');
+  const [mergeSelectMode, setMergeSelectMode] = createSignal(false);
+  const [selectedMergeIds, setSelectedMergeIds] = createSignal<string[]>([]);
   let queueListEl: HTMLUListElement | undefined;
   let detachDragListeners: (() => void) | undefined;
+
+  createEffect(
+    () => props.queuedRuns.filter((r) => !isOptimisticRunId(r.id)).map((r) => r.id),
+    (authoritativeIds) => {
+      const validIds = new Set(authoritativeIds);
+      setSelectedMergeIds((prev) => prev.filter((id) => validIds.has(id)));
+      if (validIds.size < 2) setMergeSelectMode(false);
+    },
+  );
 
   createEffect(queueAction.error, (err) => {
     props.onError?.(err);
@@ -135,15 +146,47 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
     );
   }
 
-  function resumePausedQueue(runId: string) {
+  function resumePausedQueue(runId: string, restorePaused: boolean) {
+    const action = restorePaused ? 'runs.resumePausedQueue' : 'runs.queue.resume';
     void queueAction.execute(
-      () => invoke('runs.resumePausedQueue', { runId }),
+      () => invoke(action, { runId }),
       () => {
         refreshHostViews();
         props.onNotice?.(t('desktop.bots.resumedQueuedMessage'));
       },
     );
   }
+
+  function pauseQueuedRun(runId: string) {
+    void queueAction.execute(
+      () => invoke('runs.queue.pause', { runId }),
+      () => {
+        refreshHostViews();
+        props.onNotice?.(t('desktop.bots.pausedQueuedMessage'));
+      },
+    );
+  }
+
+  function mergeQueuedRuns(runIds: string[]) {
+    const sid = props.sessionId;
+    if (!sid || runIds.length < 2) return;
+    void queueAction.execute(
+      () => invoke('runs.queue.merge', { botId: props.botId, sessionId: sid, runIds }),
+      () => {
+        setMergeSelectMode(false);
+        setSelectedMergeIds([]);
+        setQueueAnnouncement(t('desktop.bots.mergedQueuedMessages', { count: runIds.length }));
+        refreshHostViews();
+        props.onNotice?.(t('desktop.bots.mergedQueuedMessages', { count: runIds.length }));
+      },
+    );
+  }
+
+  function toggleMergeSelect(runId: string) {
+    setSelectedMergeIds((prev) => (prev.includes(runId) ? prev.filter((id) => id !== runId) : [...prev, runId]));
+  }
+
+  const authoritativeQueuedIds = () => props.queuedRuns.filter((r) => !isOptimisticRunId(r.id)).map((r) => r.id);
 
   return (
     <Show when={props.queuedRuns.length > 0}>
@@ -153,9 +196,55 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
             <Icon name="clock" />
             <span>{t('desktop.bots.queued', { count: props.queuedRuns.length })}</span>
           </span>
-          <Show when={props.queuedRuns.length > 1}>
-            <span class="muted queue-drag-hint">{t('desktop.bots.dragOrAltToReorder')}</span>
-          </Show>
+          <div class="queue-strip-head-right">
+            <Show when={authoritativeQueuedIds().length >= 2}>
+              <Show
+                when={mergeSelectMode()}
+                fallback={
+                  <button
+                    type="button"
+                    class="queue-merge-trigger"
+                    disabled={queueAction.pending()}
+                    onClick={() => {
+                      const ids = authoritativeQueuedIds();
+                      if (ids.length === 2) {
+                        mergeQueuedRuns(ids);
+                      } else {
+                        setSelectedMergeIds(ids);
+                        setMergeSelectMode(true);
+                      }
+                    }}
+                  >
+                    <Icon name="layers" size="xs" />
+                    <span>{t('desktop.bots.mergeQueued')}</span>
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  class="queue-merge-trigger is-active"
+                  disabled={queueAction.pending() || selectedMergeIds().length < 2}
+                  onClick={() => mergeQueuedRuns(selectedMergeIds())}
+                >
+                  <Icon name="layers" size="xs" />
+                  <span>{t('desktop.bots.mergeQueuedCount', { count: selectedMergeIds().length })}</span>
+                </button>
+                <button
+                  type="button"
+                  class="queue-merge-cancel"
+                  onClick={() => {
+                    setMergeSelectMode(false);
+                    setSelectedMergeIds([]);
+                  }}
+                >
+                  {t('desktop.base.cancel')}
+                </button>
+              </Show>
+            </Show>
+            <Show when={props.queuedRuns.length > 1 && !mergeSelectMode()}>
+              <span class="muted queue-drag-hint">{t('desktop.bots.dragOrAltToReorder')}</span>
+            </Show>
+          </div>
         </div>
         <ul ref={queueListEl} class="queue-list">
           <For each={props.queuedRuns}>
@@ -164,7 +253,10 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
               const qPreview = () => formatQueuedRunPreview(qRun);
               const isLocked = () => props.editingRunId === qRun.id;
               const isRestorePaused = () => qRun.restorePaused === true;
+              const isUserPaused = () => qRun.userPaused === true;
+              const isPaused = () => isRestorePaused() || isUserPaused();
               const isOptimistic = () => isOptimisticRunId(qRun.id);
+              const isSelectedForMerge = () => selectedMergeIds().includes(qRun.id);
               return (
                 <li
                   data-queue-run-id={qRun.id}
@@ -177,7 +269,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                         dragOverRunId() === qRun.id && draggingRunId() && draggingRunId() !== qRun.id,
                       ),
                       'is-editing-locked': isLocked(),
-                      'is-restore-paused': isRestorePaused(),
+                      'is-restore-paused': isPaused(),
                     },
                   ]}
                   onKeyDown={(e) => {
@@ -191,7 +283,16 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                     }
                   }}
                 >
-                  <Show when={props.queuedRuns.length > 1}>
+                  <Show when={mergeSelectMode() && !isOptimistic()}>
+                    <input
+                      type="checkbox"
+                      class="queue-merge-checkbox"
+                      checked={isSelectedForMerge()}
+                      aria-label={qPreview()}
+                      onChange={() => toggleMergeSelect(qRun.id)}
+                    />
+                  </Show>
+                  <Show when={props.queuedRuns.length > 1 && !mergeSelectMode()}>
                     <button
                       type="button"
                       class="queue-drag-handle"
@@ -208,26 +309,49 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                   <span class="queue-item-text" title={qPreview()}>
                     {qPreview()}
                   </span>
-                  <Show when={isRestorePaused()}>
-                    <span class="queue-item-paused-state" title={t('desktop.bots.pausedAfterRestart')}>
+                  <Show when={isPaused()}>
+                    <span
+                      class="queue-item-paused-state"
+                      title={
+                        isRestorePaused() ? t('desktop.bots.pausedAfterRestart') : t('desktop.bots.pausedQueuedHint')
+                      }
+                    >
                       <span class="queue-item-paused-dot" aria-hidden="true" />
-                      <span>{t('desktop.bots.pausedAfterRestartShort')}</span>
+                      <span>
+                        {isRestorePaused()
+                          ? t('desktop.bots.pausedAfterRestartShort')
+                          : t('desktop.bots.pausedQueuedShort')}
+                      </span>
                     </span>
                   </Show>
                   <div class="queue-item-actions">
-                    <Show when={isRestorePaused()}>
+                    <Show
+                      when={isPaused()}
+                      fallback={
+                        <button
+                          type="button"
+                          class="mini-icon-btn"
+                          aria-label={t('desktop.bots.pauseQueuedMessage')}
+                          title={t('desktop.bots.pauseQueuedMessage')}
+                          disabled={isOptimistic()}
+                          onClick={() => pauseQueuedRun(qRun.id)}
+                        >
+                          <Icon name="pause" />
+                        </button>
+                      }
+                    >
                       <button
                         type="button"
                         class="mini-icon-btn"
                         aria-label={t('desktop.bots.resumeQueuedMessage')}
                         title={t('desktop.bots.resumeQueuedMessage')}
                         disabled={isOptimistic()}
-                        onClick={() => resumePausedQueue(qRun.id)}
+                        onClick={() => resumePausedQueue(qRun.id, isRestorePaused())}
                       >
                         <Icon name="play" />
                       </button>
                     </Show>
-                    <Show when={props.inProgress && !isRestorePaused()}>
+                    <Show when={props.inProgress && !isPaused()}>
                       <button
                         type="button"
                         class="mini-icon-btn"

@@ -23,6 +23,8 @@ export interface UseBotChatStableCallbacksParams {
   composerKitRef: React.RefObject<ReturnType<typeof useMobileComposerKit>>;
   setDraft: React.Dispatch<React.SetStateAction<string>>;
   setSessionId: React.Dispatch<React.SetStateAction<string | undefined>>;
+  setShowSessions: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowHeaderMenu: React.Dispatch<React.SetStateAction<boolean>>;
   setMemoryReceiptRequest: React.Dispatch<React.SetStateAction<MobileMemoryReceiptSheetRequest | null>>;
   setEditingSchedule: React.Dispatch<React.SetStateAction<MobileScheduleSummary | null>>;
   setShowAddSchedule: React.Dispatch<React.SetStateAction<boolean>>;
@@ -44,6 +46,7 @@ export interface UseBotChatStableCallbacksParams {
   splitQueuedRunToNewSession: RemoteAppActionsValue['splitQueuedRunToNewSession'];
   sendProactiveFeedbackAction: RemoteAppActionsValue['sendProactiveFeedbackAction'];
   sendBotMessage: RemoteAppActionsValue['sendBotMessage'];
+  mergeQueuedRuns: RemoteAppActionsValue['mergeQueuedRuns'];
   reorderQueuedMessages: RemoteAppActionsValue['reorderQueuedMessages'];
   setConversationModelOverride: RemoteAppActionsValue['setConversationModelOverride'];
   handleRetryFailedRun: (failed: MobileFailedRunSummary) => void;
@@ -69,6 +72,8 @@ export function useBotChatStableCallbacks(params: UseBotChatStableCallbacksParam
     composerKitRef,
     setDraft,
     setSessionId,
+    setShowSessions,
+    setShowHeaderMenu,
     setMemoryReceiptRequest,
     setEditingSchedule,
     setShowAddSchedule,
@@ -83,6 +88,7 @@ export function useBotChatStableCallbacks(params: UseBotChatStableCallbacksParam
     splitQueuedRunToNewSession,
     sendProactiveFeedbackAction,
     sendBotMessage,
+    mergeQueuedRuns,
     reorderQueuedMessages,
     setConversationModelOverride,
     handleRetryFailedRun,
@@ -167,6 +173,11 @@ export function useBotChatStableCallbacks(params: UseBotChatStableCallbacksParam
     [botId, hostCapabilities, resolvedSessionId, sendBotMessage, sendProactiveFeedbackAction],
   );
 
+  const handleMergeQueuedRunsCb = useCallback(
+    (sid: string, runIds: string[]) => mergeQueuedRuns(botId ?? '', sid, runIds),
+    [botId, mergeQueuedRuns],
+  );
+
   const handleReorderQueuedMessagesCb = useCallback(
     (sid: string, runIds: string[]) => reorderQueuedMessages(botId ?? '', sid, runIds),
     [botId, reorderQueuedMessages],
@@ -194,6 +205,9 @@ export function useBotChatStableCallbacks(params: UseBotChatStableCallbacksParam
     (precision: MobileLocationPrecision) => void handleAttachLocation(precision),
     [handleAttachLocation],
   );
+  const handleOpenSessions = useCallback(() => setShowSessions(true), [setShowSessions]);
+  const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), [setShowHeaderMenu]);
+
   const handleOpenComposerShortcutCb = useCallback(
     (mode: 'slash' | 'mention') =>
       mode === 'slash' ? composerKitRef.current.openSlashTrigger() : composerKitRef.current.openMentionTrigger(),
@@ -213,6 +227,7 @@ export function useBotChatStableCallbacks(params: UseBotChatStableCallbacksParam
     handleOpenMemoryReadsCb,
     handleInspectMemoryCb,
     handleProactiveFeedbackActionCb,
+    handleMergeQueuedRunsCb,
     handleReorderQueuedMessagesCb,
     handleResetModelAndRetryFailedRunCb,
     handleSelectSessionCb,
@@ -222,5 +237,7 @@ export function useBotChatStableCallbacks(params: UseBotChatStableCallbacksParam
     handlePickAttachmentCb,
     handleAttachLocationCb,
     handleOpenComposerShortcutCb,
+    handleOpenSessions,
+    handleOpenHeaderMenu,
   };
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeSteerDeliveryResult } from '../../features/bots/durableOutbox';
+import { normalizeActiveBotRuns } from '../../features/bots/normalizeActiveBotRuns';
 import {
   removeQueuedSessionRun,
   resolveQueuedSendLabel,
@@ -8,6 +9,8 @@ import {
   shouldTreatSteerFallbackAsQueued,
   upsertQueuedSessionRun,
 } from './botQueueSendHelpers';
+import { mergeHydratedPausedQueuedRuns } from './helpers';
+import { partitionHydratedBotRuns } from './hydrateBotActiveRuns';
 import type { MobileActiveRunStream } from '../../features/bots/botChatStore';
 
 function makeStream(status: MobileActiveRunStream['status']): MobileActiveRunStream {
@@ -58,4 +61,51 @@ test('queue list helpers deduplicate, remove, and resolve preview labels', () =>
     resolveQueuedSendLabel('', undefined, { precision: 'city', label: 'Shanghai', capturedAt: '2026-12-15T00:00:00Z' }),
     'Shanghai',
   );
+});
+
+test('normalizeActiveBotRuns and mergeHydratedPausedQueuedRuns preserve userPaused queued turns', () => {
+  const normalized = normalizeActiveBotRuns([
+    {
+      id: 'run-paused-1',
+      status: 'queued',
+      userPaused: true,
+      lastSeq: 2,
+      request: {
+        target: { sessionId: 'sess-1' },
+        input: { text: 'Wait until I confirm' },
+      },
+    },
+  ]);
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0]?.userPaused, true);
+  assert.equal(normalized[0]?.queuedText, 'Wait until I confirm');
+
+  const merged = mergeHydratedPausedQueuedRuns(
+    {},
+    new Map([['sess-1', [{ runId: 'run-paused-1', text: 'Wait until I confirm', userPaused: true }]]]),
+    ['sess-1'],
+  );
+  assert.deepEqual(merged['sess-1'], [{ runId: 'run-paused-1', text: 'Wait until I confirm', userPaused: true }]);
+
+  // Once resumed/gone on host, reconciliation removes it cleanly from the paused queue.
+  const reconciled = mergeHydratedPausedQueuedRuns(merged, new Map(), ['sess-1']);
+  assert.deepEqual(reconciled['sess-1'], []);
+
+  // P0-1 regression: partitionHydratedBotRuns routes userPaused queued runs strictly to
+  // pausedQueuedBySession (queue strip) and NEVER seeds them as active streaming runs.
+  const registeredTargets: string[] = [];
+  const partitioned = partitionHydratedBotRuns(
+    'bot-1',
+    normalized,
+    undefined,
+    null,
+    (runId) => registeredTargets.push(runId),
+    () => {},
+    (status) => status === 'running' || status === 'queued' || status === 'preparing',
+  );
+  assert.equal(partitioned.seeded.length, 0);
+  assert.deepEqual(partitioned.pausedQueuedBySession.get('sess-1'), [
+    { runId: 'run-paused-1', text: 'Wait until I confirm', userPaused: true },
+  ]);
+  assert.deepEqual(registeredTargets, ['run-paused-1']);
 });

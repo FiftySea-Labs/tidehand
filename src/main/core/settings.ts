@@ -114,6 +114,10 @@ export function createCoreSettings(
         statusIslandEnabled: stored?.behavior?.statusIslandEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandEnabled,
         statusIslandQuietOnFocusedRoute:
           stored?.behavior?.statusIslandQuietOnFocusedRoute ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandQuietOnFocusedRoute,
+        backgroundPreCompaction:
+          stored?.behavior?.backgroundPreCompaction ?? DEFAULT_DESKTOP_BEHAVIOR.backgroundPreCompaction,
+        idleSessionAutoArchive:
+          stored?.behavior?.idleSessionAutoArchive ?? DEFAULT_DESKTOP_BEHAVIOR.idleSessionAutoArchive,
       },
       sidebarPins: Array.isArray(stored?.sidebarPins) ? stored.sidebarPins : [],
       shortcuts: stored?.shortcuts && typeof stored.shortcuts === 'object' ? stored.shortcuts : {},
@@ -235,6 +239,14 @@ export function createCoreSettings(
           ? patch.statusIslandQuietOnFocusedRoute
           : (currentBehavior.statusIslandQuietOnFocusedRoute ??
             DEFAULT_DESKTOP_BEHAVIOR.statusIslandQuietOnFocusedRoute),
+      backgroundPreCompaction:
+        typeof patch.backgroundPreCompaction === 'boolean'
+          ? patch.backgroundPreCompaction
+          : (currentBehavior.backgroundPreCompaction ?? DEFAULT_DESKTOP_BEHAVIOR.backgroundPreCompaction),
+      idleSessionAutoArchive:
+        typeof patch.idleSessionAutoArchive === 'boolean'
+          ? patch.idleSessionAutoArchive
+          : (currentBehavior.idleSessionAutoArchive ?? DEFAULT_DESKTOP_BEHAVIOR.idleSessionAutoArchive),
     };
     const islandChanged =
       (currentBehavior.statusIslandEnabled ?? true) !== (nextBehavior.statusIslandEnabled ?? true) ||
@@ -349,6 +361,10 @@ export function createCoreSettings(
           statusIslandEnabled: typeof raw.statusIslandEnabled === 'boolean' ? raw.statusIslandEnabled : undefined,
           statusIslandQuietOnFocusedRoute:
             typeof raw.statusIslandQuietOnFocusedRoute === 'boolean' ? raw.statusIslandQuietOnFocusedRoute : undefined,
+          backgroundPreCompaction:
+            typeof raw.backgroundPreCompaction === 'boolean' ? raw.backgroundPreCompaction : undefined,
+          idleSessionAutoArchive:
+            typeof raw.idleSessionAutoArchive === 'boolean' ? raw.idleSessionAutoArchive : undefined,
         },
         typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
       );

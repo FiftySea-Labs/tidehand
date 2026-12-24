@@ -44,6 +44,7 @@ import { DesktopContent } from './DesktopContent';
 import { DesktopWindowControls } from './DesktopWindowControls';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from './host';
 import { clearQueryCacheForHost, hydrateQueryCacheFromOfflineDocument, setQueryCacheHostScope } from './query-cache';
+import { clearAllUnsentFormDrafts, unsentFormDraftStore } from '../shared/execution/unsent-form-draft-store';
 import { buildRemoteHostAclSignature } from './remote-privilege-gates';
 import { stabilizeQueryData } from './query-stabilizer';
 import { EntityActionsProvider } from './EntityActionsContext';
@@ -173,6 +174,7 @@ export function App() {
       for (const prevId of knownRemoteHostIds) {
         if (!nextSet.has(prevId)) {
           clearQueryCacheForHost(prevId);
+          unsentFormDraftStore.clearForHost(prevId);
           clearProjectAssetUrlCache(prevId);
           void clearProjectDraftsForHost(prevId);
           hydratedOfflineHosts.delete(prevId);
@@ -183,6 +185,7 @@ export function App() {
         const prevSig = aclSignatureByHost.get(id);
         if (prevSig !== undefined && prevSig !== aclSig) {
           clearQueryCacheForHost(id);
+          unsentFormDraftStore.clearForHost(id);
           clearProjectAssetUrlCache(id);
           void clearProjectDraftsForHost(id);
           hydratedOfflineHosts.delete(id);
@@ -191,6 +194,7 @@ export function App() {
       }
       if (revokedHostId && !nextSet.has(revokedHostId)) {
         clearQueryCacheForHost(revokedHostId);
+        unsentFormDraftStore.clearForHost(revokedHostId);
         clearProjectAssetUrlCache(revokedHostId);
         void clearProjectDraftsForHost(revokedHostId);
         hydratedOfflineHosts.delete(revokedHostId);
@@ -357,6 +361,7 @@ export function App() {
 
   async function selectActiveHost(hostId: string | 'local') {
     stopSpeechTts();
+    clearAllUnsentFormDrafts();
     if (hostId !== 'local') void closeBrowserDock();
     if (!desktop) {
       setPreviewRemoteState((prev) => ({ ...prev, activeHostId: hostId }));

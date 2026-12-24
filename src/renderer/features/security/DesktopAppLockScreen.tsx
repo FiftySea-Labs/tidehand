@@ -3,13 +3,14 @@ import type { AppLockState } from '../../../shared/app-lock';
 import { ClaspTideMark } from '../../app/HostSwitcher';
 import { desktopBridge, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { clearAllUnsentFormDrafts } from '../../shared/execution/unsent-form-draft-store';
 import { Icon } from '../../ui/icons';
 import './desktop-app-lock.css';
 
 /**
  * Subscribes to Main-process authoritative Desktop App Lock state.
- * Unmounts the workspace DOM whenever `locked()` is true and refreshes host
- * views immediately upon unlock.
+ * Unmounts the workspace DOM whenever `locked()` is true, flushes ephemeral unsent
+ * form drafts on lock, and refreshes host views immediately upon unlock.
  */
 export function useDesktopAppLock() {
   const desktop = desktopBridge();
@@ -19,6 +20,9 @@ export function useDesktopAppLock() {
   if (desktop) {
     void invoke<AppLockState>('appLock.getState', {})
       .then((res) => {
+        if (res?.locked === true) {
+          clearAllUnsentFormDrafts();
+        }
         setState(res);
         setInitialized(true);
       })
@@ -30,6 +34,9 @@ export function useDesktopAppLock() {
     const unlisten = desktop.subscribe((event) => {
       if ('appLock' in event && event.appLock) {
         const wasLocked = state()?.locked === true;
+        if (event.appLock.locked) {
+          clearAllUnsentFormDrafts();
+        }
         setState(event.appLock);
         setInitialized(true);
         if (wasLocked && !event.appLock.locked) {
@@ -46,6 +53,9 @@ export function useDesktopAppLock() {
     locked: () => Boolean(desktop && state()?.locked === true),
     applyState: (next: AppLockState) => {
       const wasLocked = state()?.locked === true;
+      if (next.locked) {
+        clearAllUnsentFormDrafts();
+      }
       setState(next);
       if (wasLocked && !next.locked) {
         refreshHostViews();

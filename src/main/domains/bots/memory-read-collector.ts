@@ -4,7 +4,10 @@ import {
   type MemoryReadReceipt,
   type MemoryReadReceiptSource,
 } from '@tidehand/remote-protocol';
+import type { Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { redactInlineSecrets } from '../../policy/redact';
+import type { Memory } from '../memory-model';
 
 const MAX_TOOL_RECEIPTS_PER_RUN = 60;
 const MAX_TRACKED_RUNS = 512;
@@ -121,4 +124,40 @@ export function mergeMemoryReadReceipts(
   for (const entry of promptReads) upsert(entry);
 
   return [...byId.values()].slice(0, MAX_MEMORY_READ_RECEIPTS_PER_MESSAGE);
+}
+
+/**
+ * Builds prompt-injected memory read receipts for owner 1:1 turns.
+ */
+export function buildPromptMemoryReadReceipts(params: {
+  store: Store;
+  botId: string;
+  targetIds: readonly string[];
+  essentialPool: readonly {
+    id: string;
+    botId?: string;
+    text?: string;
+    tier?: string;
+    pinned?: boolean;
+    until?: string;
+  }[];
+}): MemoryReadReceipt[] {
+  if (params.targetIds.length === 0) return [];
+  const essentialById = new Map(params.essentialPool.map((item) => [item.id, item]));
+  const receipts: MemoryReadReceipt[] = [];
+  for (const memId of params.targetIds) {
+    const row = essentialById.get(memId) ?? params.store.get<Memory>(STORE_TABLES.memories, memId);
+    if (!row || row.botId !== params.botId || typeof row.text !== 'string') continue;
+    const preview = formatMemoryReadPreview(row.text);
+    if (!preview) continue;
+    receipts.push({
+      memoryId: row.id,
+      preview,
+      tier: row.tier === 'searchable' ? 'searchable' : 'essential',
+      source: 'prompt',
+      ...(row.pinned ? { pinned: true } : {}),
+      ...(row.until ? { until: row.until } : {}),
+    });
+  }
+  return receipts;
 }

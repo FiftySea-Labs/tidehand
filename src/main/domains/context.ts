@@ -99,6 +99,8 @@ export type ContextBreakdown = {
   };
   messageCount: number;
   compactedCount: number;
+  /** True when a silent background pre-compaction summary is cached and ready for instant consumption. */
+  preCompactionReady?: boolean;
   lastCompaction?: {
     beforeTokens: number;
     afterTokens: number;

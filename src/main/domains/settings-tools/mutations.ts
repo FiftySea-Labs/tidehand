@@ -600,7 +600,12 @@ export async function executeAppSettingsUpdate(deps: ExecuteSettingsToolDeps): P
     if (!bridge?.getDesktopSettings || !bridge?.updateBehavior) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section });
     }
-    const allowedKeys = new Set(['keepRunningInBackground', 'preventSleepDuringRuns']);
+    const allowedKeys = new Set([
+      'keepRunningInBackground',
+      'preventSleepDuringRuns',
+      'backgroundPreCompaction',
+      'idleSessionAutoArchive',
+    ]);
     const cleanPatch: Partial<DesktopBehavior> = {};
     for (const [key, val] of Object.entries(patch)) {
       if (!allowedKeys.has(key)) throw new HostError('INVALID_FIELD', { field: `patch.${key}` });

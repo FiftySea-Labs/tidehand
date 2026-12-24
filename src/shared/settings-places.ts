@@ -14,6 +14,10 @@ export type DesktopBehavior = {
   sshEnabled?: boolean;
   statusIslandEnabled?: boolean;
   statusIslandQuietOnFocusedRoute?: boolean;
+  /** Opt-in (default OFF) silent background pre-compaction when idle >= 20s at >= 65% context. */
+  backgroundPreCompaction?: boolean;
+  /** Default ON soft-cap (50 active/BOT) and 14-day idle session auto-archive. */
+  idleSessionAutoArchive?: boolean;
 };
 export type DesktopNotificationPreferences = {
   approval: boolean;
@@ -39,6 +43,8 @@ export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
   sshEnabled: true,
   statusIslandEnabled: true,
   statusIslandQuietOnFocusedRoute: true,
+  backgroundPreCompaction: false,
+  idleSessionAutoArchive: true,
 };
 
 export const ALLOWED_SHORTCUT_IDS = new Set([
@@ -297,6 +303,8 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'general.remoteChatContent',
     'general.statusIsland',
     'general.statusIslandQuiet',
+    'general.backgroundPreCompaction',
+    'general.idleSessionAutoArchive',
   ],
   appearance: [
     'appearance.mode',

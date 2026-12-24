@@ -37,7 +37,9 @@ import {
   buildToolPreparingPayload,
   canonicalLeasePath as canonical,
   createActiveToolPreparingStore,
+  createQueuedRunRecord,
   leasesOverlap as overlaps,
+  notifyRunListeners,
   projectPublicRun,
   runTargetKey as targetKey,
   shouldClearToolPreparingOnUpdate,
@@ -96,6 +98,7 @@ export function createRuntime(
   let paused = true;
   let ending = false;
   let scheduled = false;
+  let lastQueueOrder = 0;
   const coordinator = createRunSlotCoordinator({
     active,
     parallelism,
@@ -105,20 +108,12 @@ export function createRuntime(
     onWakePump: () => pump(),
   });
   const get = (id: string) => liveRuns.get(id)?.run ?? store.get<Run>('runs', id);
-  function notifyListeners<Args extends unknown[]>(
+  const notifyListeners = <Args extends unknown[]>(
     listeners: Set<(...args: Args) => void>,
     label: string,
     meta: Data,
     ...args: Args
-  ): void {
-    for (const listener of listeners) {
-      try {
-        listener(...args);
-      } catch (err) {
-        runLog.warn(label, { ...meta, error: err instanceof Error ? err.message : String(err) });
-      }
-    }
-  }
+  ) => notifyRunListeners((l, m) => runLog.warn(l, m), listeners, label, meta, ...args);
   const usageListeners = new Set<(runId: string) => void>();
   const liveUsage = createLiveRunUsageTracker({
     getRun: get,
@@ -413,7 +408,7 @@ export function createRuntime(
           break;
         }
         if (active.has(run.id)) continue;
-        if (run.restorePaused === true) continue;
+        if (run.restorePaused === true || run.userPaused === true) continue;
         const priority = runPriority(run);
         const key = targetKey(run.request);
         const editLocked = isEditLocked(run);
@@ -1138,7 +1133,9 @@ export function createRuntime(
         return get(String(previous.runId))!;
       }
       if (request.parentRunId && !get(request.parentRunId)) throw new HostError('NOT_FOUND');
-      const run: Run = { id: randomUUID(), request, status: 'queued', lastSeq: 1, createdAt: now(), text: '' };
+      const createdAt = now();
+      lastQueueOrder = Math.max(lastQueueOrder + 1, createdAt);
+      const run = createQueuedRunRecord(randomUUID(), request, createdAt, lastQueueOrder);
       const queuedEvent = { runId: run.id, seq: 1, type: 'queued', payload: { trigger: request.trigger } };
       store.transaction(() => {
         store.put('runs', run);
@@ -1147,11 +1144,8 @@ export function createRuntime(
       });
       const dispatchQueued = () =>
         notifyListeners(eventListeners, 'Run queued event listener failed', { runId: run.id }, queuedEvent, run);
-      if (typeof store.afterCommit === 'function') {
-        store.afterCommit(dispatchQueued);
-      } else {
-        dispatchQueued();
-      }
+      if (typeof store.afterCommit === 'function') store.afterCommit(dispatchQueued);
+      else dispatchQueued();
       pump();
       return run;
     },
@@ -1220,10 +1214,12 @@ export function createRuntime(
       if (!current) throw new HostError('NOT_FOUND');
       if (current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
       if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
-      if (!current.restorePaused) return current;
-      const updated = update(id, 'restore_resumed', {
+      if (!current.restorePaused && !current.userPaused) return current;
+      const updated = update(id, current.userPaused ? 'queue_resumed' : 'restore_resumed', {
         restorePaused: undefined,
         restorePauseReason: undefined,
+        userPaused: undefined,
+        userPausedAt: undefined,
       });
       publish();
       return updated;
@@ -1427,7 +1423,9 @@ export function createRuntime(
     isBusy(request: RunRequest) {
       return (
         Array.from(active.values()).some((item) => item.key === targetKey(request)) ||
-        queryQueuedRuns(store).some((r) => !r.restorePaused && targetKey(r.request) === targetKey(request))
+        queryQueuedRuns(store).some(
+          (r) => !r.restorePaused && !r.userPaused && targetKey(r.request) === targetKey(request),
+        )
       );
     },
     attentionControls: attention,

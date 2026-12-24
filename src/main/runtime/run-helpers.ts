@@ -130,3 +130,23 @@ export function projectPublicRun(
       : run;
   return preparingStore.attach(masked);
 }
+
+export function createQueuedRunRecord(id: string, request: RunRequest, createdAt: number, queueOrder: number): Run {
+  return { id, request, status: 'queued', lastSeq: 1, createdAt, queueOrder, text: '' };
+}
+
+export function notifyRunListeners<Args extends unknown[]>(
+  warn: (label: string, meta: Data) => void,
+  listeners: Set<(...args: Args) => void>,
+  label: string,
+  meta: Data,
+  ...args: Args
+): void {
+  for (const listener of listeners) {
+    try {
+      listener(...args);
+    } catch (err) {
+      warn(label, { ...meta, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+}

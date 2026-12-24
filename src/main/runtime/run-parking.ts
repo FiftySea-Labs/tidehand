@@ -1,9 +1,26 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
+import { realpathSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import { HostError, type PreparedRun } from '../../shared/host';
 
 export type Lease = NonNullable<PreparedRun['resourceKeys']>[number];
 export type RunPriority = 0 | 1 | 2;
+
+export function canonicalLeasePath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+export function leasesOverlap(left: Lease, right: Lease): boolean {
+  if (!left.write && !right.write) return false;
+  const a = left.path.normalize('NFC').toLowerCase();
+  const b = right.path.normalize('NFC').toLowerCase();
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep) || b.startsWith(a.endsWith(sep) ? a : a + sep);
+}
 
 export type ActiveRunSlot = {
   controller: AbortController;

@@ -364,4 +364,46 @@ describe('A2uiCard', () => {
       'm-legacy',
     ]);
   });
+
+  it('retains non-secret typed answers across unmount when closed unsent and clears them on explicit Dismiss/X', async () => {
+    const target = { botId: 'bot-1', sessionId: 'sess-draft-1', messageId: 'msg-draft-1', runId: 'run-draft-1' };
+    view = renderWithProviders(() => (
+      <A2uiCard block={makeFormBlock()} scopeKey="msg-draft-1" persistenceTarget={target} />
+    ));
+    await flushUi();
+
+    const textInput = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    textInput.value = 'release/draft-preserved';
+    textInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    // Unmount (simulate switching chats) and remount in disabled/closed-unsent state (simulate Stop/disconnect).
+    view.unmount();
+    view = renderWithProviders(() => (
+      <A2uiCard block={makeFormBlock()} scopeKey="msg-draft-1" persistenceTarget={target} disabled={true} />
+    ));
+    await flushUi();
+
+    const draftPanel = view.container.querySelector('[data-testid="unsent-form-draft-panel"]');
+    expect(draftPanel).not.toBeNull();
+    expect(draftPanel?.textContent).toContain('release/draft-preserved');
+
+    // Remount open and explicitly click Dismiss/X -> draft is cleared and not retained when later disabled.
+    view.unmount();
+    view = renderWithProviders(() => (
+      <A2uiCard block={makeFormBlock()} scopeKey="msg-draft-1" persistenceTarget={target} />
+    ));
+    await flushUi();
+    const closeBtn = view.container.querySelector<HTMLButtonElement>('button.a2ui-close-btn');
+    expect(closeBtn).not.toBeNull();
+    closeBtn!.click();
+    await flushUi();
+
+    view.unmount();
+    view = renderWithProviders(() => (
+      <A2uiCard block={makeFormBlock()} scopeKey="msg-draft-1" persistenceTarget={target} disabled={true} />
+    ));
+    await flushUi();
+    expect(view.container.querySelector('[data-testid="unsent-form-draft-panel"]')).toBeNull();
+  });
 });

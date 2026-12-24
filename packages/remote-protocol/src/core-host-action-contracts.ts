@@ -44,6 +44,9 @@ export interface RunSummaryDto {
   status?: string;
   createdAt?: number;
   updatedAt?: number;
+  restorePaused?: boolean;
+  userPaused?: boolean;
+  userPausedAt?: number;
   toolPreparing?: { active: true; toolName?: string; targetPath?: string };
   [key: string]: unknown;
 }
@@ -397,6 +400,10 @@ export interface CoreHostActionSchemaMap {
     input: { botId: string; sessionId: string; messageId?: string; title?: string };
     output: ConversationSessionDto;
   };
+  'conversations.setFocused': {
+    input: { botId?: string; sessionId?: string | null; clientId?: string };
+    output: { ok: boolean; sessionId?: string | null };
+  };
   'conversations.rewindPreview': {
     input: { botId: string; sessionId: string; targetMessageId?: string; messageId?: string };
     output: {
@@ -412,6 +419,12 @@ export interface CoreHostActionSchemaMap {
       hasConflicts: boolean;
       affectedMemoryIds: string[];
       affectedCandidateIds: string[];
+      crossEngineRewind?: {
+        crossed: boolean;
+        previousHarness?: string;
+        activeHarness?: string;
+        priorTurnCount: number;
+      };
     };
   };
   'conversations.rewindCommit': {
@@ -423,6 +436,12 @@ export interface CoreHostActionSchemaMap {
       revertedFileCount: number;
       invalidatedMemoryCount: number;
       preRollbackSnapshotId?: string;
+      crossEngineRewind?: {
+        crossed: boolean;
+        previousHarness?: string;
+        activeHarness?: string;
+        priorTurnCount: number;
+      };
       [key: string]: unknown;
     };
   };
@@ -752,6 +771,12 @@ export interface CoreHostActionSchemaMap {
   'runs.cancel': { input: { id?: string; runId?: string }; output: RunSummaryDto };
   'runs.updateQueued': { input: { id?: string; runId?: string; text: string }; output: RunSummaryDto };
   'runs.resumePausedQueue': { input: { id?: string; runId?: string }; output: RunSummaryDto };
+  'runs.queue.pause': { input: { id?: string; runId?: string }; output: RunSummaryDto };
+  'runs.queue.resume': { input: { id?: string; runId?: string }; output: RunSummaryDto };
+  'runs.queue.merge': {
+    input: { botId: string; sessionId: string; runIds: string[] };
+    output: { run: RunSummaryDto; mergedRunIds: string[] };
+  };
   'runs.lockQueuedEdit': {
     input: { id?: string; runId?: string; locked: boolean };
     output: { runId: string; locked: boolean };

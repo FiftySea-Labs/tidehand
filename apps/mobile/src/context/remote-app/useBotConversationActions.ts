@@ -209,14 +209,13 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [chatCtrlRef, conversationsByBotRef, setConversationsByBot],
   );
 
-  const { regenerateBotSessionTitle, splitQueuedRunToNewSession, promoteQueuedToSteer, resumePausedQueue } =
-    useBotTitleAndQueueActions({
-      getActiveRpc,
-      chatCtrlRef,
-      requireOnline: requireOnlineHandle,
-      setConversationsByBot,
-      setQueuedBySession,
-    });
+  const titleAndQueueActions = useBotTitleAndQueueActions({
+    getActiveRpc,
+    chatCtrlRef,
+    requireOnline: requireOnlineHandle,
+    setConversationsByBot,
+    setQueuedBySession,
+  });
 
   const archiveBotConversation = useCallback(
     async (botId: string, sessionId: string, expectedVersion?: number) => {
@@ -1133,8 +1132,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       listBotConversations,
       createBotConversation,
       renameBotConversation,
-      regenerateBotSessionTitle,
-      splitQueuedRunToNewSession,
+      ...titleAndQueueActions,
       archiveBotConversation,
       setConversationPinned,
       markConversationRead,
@@ -1155,8 +1153,6 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       cancelRun,
       updateQueuedMessage,
       reorderQueuedMessages,
-      promoteQueuedToSteer,
-      resumePausedQueue,
       listModels,
       selectBotModel,
     }),
@@ -1164,8 +1160,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       listBotConversations,
       createBotConversation,
       renameBotConversation,
-      regenerateBotSessionTitle,
-      splitQueuedRunToNewSession,
+      titleAndQueueActions,
       archiveBotConversation,
       setConversationPinned,
       markConversationRead,
@@ -1186,8 +1181,6 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       cancelRun,
       updateQueuedMessage,
       reorderQueuedMessages,
-      promoteQueuedToSteer,
-      resumePausedQueue,
       listModels,
       selectBotModel,
     ],

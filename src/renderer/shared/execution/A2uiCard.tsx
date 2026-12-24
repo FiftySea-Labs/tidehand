@@ -6,6 +6,8 @@ import { HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { useI18n } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { RemoteImageGate } from './RemoteImageGate';
+import { UnsentFormDraftPanel } from './UnsentFormDraftPanel';
+import { isSecretFormField, unsentFormDraftStore } from './unsent-form-draft-store';
 import {
   buildA2uiSurface,
   extractBindingPath,
@@ -96,15 +98,79 @@ export function A2uiCard(props: {
 
   const isInlineMarkdownBlock = () => props.block.id.startsWith('md-a2ui-');
   const inlineStorageKey = () => `${DISMISSED_INLINE_A2UI_PREFIX}${props.scopeKey ?? ''}:${props.block.id}`;
+  const draftKeyParts = createMemo(() => ({
+    sessionId:
+      props.persistenceTarget?.sessionId ??
+      props.persistenceTarget?.groupSessionId ??
+      props.persistenceTarget?.botId ??
+      props.scopeKey ??
+      'default',
+    turnId: props.persistenceTarget?.messageId ?? props.persistenceTarget?.runId ?? props.scopeKey ?? 'turn',
+    requestId: props.block.id,
+  }));
+  const retainedDraft = createMemo(() => unsentFormDraftStore.get(draftKeyParts()));
+
+  function extractNonSecretDraftEntries(currentModel: Record<string, unknown>) {
+    const entries: Array<{
+      fieldId: string;
+      label: string;
+      value: string;
+      path: string;
+      isSecret?: boolean;
+      secret?: boolean;
+      sensitive?: boolean;
+      textFieldType?: unknown;
+    }> = [];
+    for (const node of surface().components.values()) {
+      if (node.type !== 'TextField') continue;
+      const p = node.props;
+      const path = extractBindingPath(p.text ?? p.value) ?? `/fields/${node.id}`;
+      const raw = resolveBoundValue(p.text ?? p.value, currentModel);
+      const value = typeof raw === 'string' ? raw : '';
+      if (!value.trim()) continue;
+      const label = String(resolveBoundValue(p.label, currentModel) ?? node.id);
+      if (
+        isSecretFormField({
+          isSecret: p.isSecret === true,
+          secret: p.secret === true,
+          sensitive: p.sensitive === true,
+          textFieldType: p.textFieldType,
+          fieldId: node.id,
+          path,
+          label,
+        })
+      ) {
+        continue;
+      }
+      entries.push({
+        fieldId: node.id,
+        label,
+        value,
+        path,
+        isSecret: p.isSecret === true,
+        secret: p.secret === true,
+        sensitive: p.sensitive === true,
+        textFieldType: p.textFieldType,
+      });
+    }
+    return entries;
+  }
 
   function hydrateModel(
     initial: Record<string, unknown>,
     submittedValues?: Record<string, unknown>,
+    draftRecord?: ReturnType<typeof unsentFormDraftStore.get>,
   ): Record<string, unknown> {
     let next = structuredClone(initial);
     if (submittedValues) {
       for (const [key, value] of Object.entries(submittedValues)) {
         next = setPointer(next, `/fields/${key}`, value);
+      }
+    } else if (draftRecord) {
+      for (const entry of draftRecord.entries) {
+        if (entry.path) {
+          next = setPointer(next, entry.path, entry.value);
+        }
       }
     }
     return next;
@@ -118,28 +184,30 @@ export function A2uiCard(props: {
       initial: surface().dataModel,
       persisted: props.block.submittedAction,
       persistedDismissed: Boolean(props.block.dismissedAt),
+      isInline: isInlineMarkdownBlock(),
+      inlineKey: inlineStorageKey(),
+      draftParts: draftKeyParts(),
     }),
-    ({ key, initial, persisted, persistedDismissed }) => {
+    ({ key, initial, persisted, persistedDismissed, isInline, inlineKey, draftParts }) => {
       if (initializedInstanceKey !== key) {
         initializedInstanceKey = key;
         prevPersistedDismissed = persistedDismissed;
         setSubmitted(persisted);
-        setDismissed(
-          persisted
-            ? false
-            : persistedDismissed || (isInlineMarkdownBlock() && readInlineDismissed(inlineStorageKey())),
-        );
+        setDismissed(persisted ? false : persistedDismissed || (isInline && readInlineDismissed(inlineKey)));
         setSubmitting(false);
-        setModel(hydrateModel(initial, persisted?.values));
+        const existingDraft = !persisted && !persistedDismissed ? unsentFormDraftStore.peek(draftParts) : undefined;
+        setModel(hydrateModel(initial, persisted?.values, existingDraft));
         setValidationError(undefined);
         setSubmitError(undefined);
       } else {
         if (persisted) {
+          unsentFormDraftStore.clear(draftParts);
           setSubmitted(persisted);
           setDismissed(false);
           prevPersistedDismissed = false;
         } else if (persistedDismissed !== prevPersistedDismissed) {
           prevPersistedDismissed = persistedDismissed;
+          if (persistedDismissed) unsentFormDraftStore.clear(draftParts);
           setDismissed(persistedDismissed);
         }
         if (persisted?.values) {
@@ -151,6 +219,10 @@ export function A2uiCard(props: {
 
   async function toggleDismiss(nextDismissed: boolean) {
     if (submitting() || submitted()) return;
+    if (nextDismissed) {
+      // Explicit user Dismiss/X must NOT retain unsent answers.
+      unsentFormDraftStore.clear(draftKeyParts());
+    }
     setDismissed(nextDismissed);
     if (isInlineMarkdownBlock() || !props.persistenceTarget) {
       writeInlineDismissed(inlineStorageKey(), nextDismissed);
@@ -175,7 +247,23 @@ export function A2uiCard(props: {
     if (!path || locked()) return;
     setValidationError(undefined);
     setSubmitError(undefined);
-    setModel((current) => setPointer(current, path, value));
+    let latestModel: Record<string, unknown> | undefined;
+    setModel((current) => {
+      const next = setPointer(current, path, value);
+      latestModel = next;
+      return next;
+    });
+    if (latestModel) {
+      const parts = draftKeyParts();
+      unsentFormDraftStore.save({
+        kind: 'a2ui',
+        sessionId: parts.sessionId,
+        turnId: parts.turnId,
+        requestId: parts.requestId,
+        title: surface().title,
+        entries: extractNonSecretDraftEntries(latestModel),
+      });
+    }
   }
 
   function findMissingRequiredLabels(): string[] {
@@ -228,6 +316,7 @@ export function A2uiCard(props: {
     setSubmitting(true);
     try {
       await props.onAction?.(payload, summary, activeBlockId, submission.cardAction, submission.displayText);
+      unsentFormDraftStore.clear(draftKeyParts());
       if (initializedInstanceKey === activeInstanceKey) {
         setSubmitted({
           name: payload.name,
@@ -264,7 +353,7 @@ export function A2uiCard(props: {
     if (kind === 'Column' || kind === 'List') {
       return (
         <div class="a2ui-col">
-          <For each={node.childrenIds}>{(childId) => renderNode(childId, depth + 1)}</For>
+          <For each={node.childrenIds}>{(childId) => <>{() => renderNode(childId, depth + 1)}</>}</For>
         </div>
       );
     }
@@ -272,7 +361,7 @@ export function A2uiCard(props: {
     if (kind === 'Row') {
       return (
         <div class="a2ui-row">
-          <For each={node.childrenIds}>{(childId) => renderNode(childId, depth + 1)}</For>
+          <For each={node.childrenIds}>{(childId) => <>{() => renderNode(childId, depth + 1)}</>}</For>
         </div>
       );
     }
@@ -280,7 +369,7 @@ export function A2uiCard(props: {
     if (kind === 'Card') {
       return (
         <div class="a2ui-subcard">
-          <For each={node.childrenIds}>{(childId) => renderNode(childId, depth + 1)}</For>
+          <For each={node.childrenIds}>{(childId) => <>{() => renderNode(childId, depth + 1)}</>}</For>
         </div>
       );
     }
@@ -428,7 +517,7 @@ export function A2uiCard(props: {
         ? (p.options as Data[])
             .map((opt) => ({
               value: String(opt.value ?? ''),
-              label: String(resolveBoundValue(opt.label, model()) ?? opt.value ?? ''),
+              labelSpec: opt.label,
             }))
             .filter((opt) => opt.value)
         : [];
@@ -478,7 +567,7 @@ export function A2uiCard(props: {
                     <Show when={selected()}>
                       <Icon name="check" />
                     </Show>
-                    <span>{opt.label}</span>
+                    <span>{String(resolveBoundValue(opt.labelSpec, model()) ?? opt.value)}</span>
                   </button>
                 );
               }}
@@ -491,9 +580,7 @@ export function A2uiCard(props: {
     if (kind === 'Button') {
       const isPrimary = p.primary === true || p.variant === 'primary';
       const isDanger = p.variant === 'danger';
-      const childText = node.childrenIds.length
-        ? undefined
-        : String(resolveBoundValue(p.label ?? p.text, model()) ?? node.id);
+      const childText = () => String(resolveBoundValue(p.label ?? p.text, model()) ?? node.id);
       return (
         <button
           type="button"
@@ -501,8 +588,8 @@ export function A2uiCard(props: {
           disabled={locked()}
           onClick={() => triggerButton(node)}
         >
-          <Show when={node.childrenIds.length > 0} fallback={<span>{childText}</span>}>
-            <For each={node.childrenIds}>{(childId) => renderNode(childId, depth + 1)}</For>
+          <Show when={node.childrenIds.length > 0} fallback={<span>{childText()}</span>}>
+            <For each={node.childrenIds}>{(childId) => <>{() => renderNode(childId, depth + 1)}</>}</For>
           </Show>
         </button>
       );
@@ -528,7 +615,9 @@ export function A2uiCard(props: {
               )}
             </For>
           </div>
-          <Show when={tabItems[activeIdx()]?.child}>{(childId) => renderNode(String(childId()), depth + 1)}</Show>
+          <Show when={tabItems[activeIdx()]?.child}>
+            {(childId) => <>{() => renderNode(String(childId()), depth + 1)}</>}
+          </Show>
         </div>
       );
     }
@@ -596,13 +685,18 @@ export function A2uiCard(props: {
         </div>
         <div class="a2ui-card-body">
           <Show when={surface().rootId} fallback={<p class="muted">{t('desktop.execution.waitingForCardLayout')}</p>}>
-            {(rootId) => renderNode(rootId())}
+            {(rootId) => <>{() => renderNode(rootId())}</>}
           </Show>
           <Show when={validationError() || submitError()}>
             {(msg) => (
               <p class="a2ui-error" role="alert">
                 {msg()}
               </p>
+            )}
+          </Show>
+          <Show when={props.disabled === true && !submitted() && !dismissed() && retainedDraft()}>
+            {(draft) => (
+              <UnsentFormDraftPanel draft={draft()} onDismiss={() => unsentFormDraftStore.clear(draftKeyParts())} />
             )}
           </Show>
         </div>

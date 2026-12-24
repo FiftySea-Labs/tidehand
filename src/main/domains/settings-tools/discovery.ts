@@ -116,6 +116,8 @@ export function buildSectionDiscovery(
       allowed: {
         keepRunningInBackground: 'boolean',
         preventSleepDuringRuns: 'boolean',
+        backgroundPreCompaction: 'boolean',
+        idleSessionAutoArchive: 'boolean',
       },
     };
   }
