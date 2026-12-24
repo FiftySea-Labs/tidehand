@@ -241,6 +241,7 @@ rl.on('line', (line) => {
       subtype: 'initialize',
       hooks: {
         PreToolUse: [{ hookCallbackIds: ['tidehand-pre-tool-use'] }],
+        PostToolUse: [{ matcher: 'Skill', hookCallbackIds: ['tidehand-post-tool-use-skill'] }],
       },
     });
 

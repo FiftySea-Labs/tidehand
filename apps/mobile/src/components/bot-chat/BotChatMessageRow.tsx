@@ -1,11 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
-import {
-  buildAssistantFoldSummary,
-  hasVisibleRunActivity,
-  isAssistantMessageCollapsible,
-  shouldShowStreamingWait,
-} from '@tidehand/composer-kit';
+import { hasVisibleRunActivity, shouldShowStreamingWait } from '@tidehand/composer-kit';
 import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
 import {
   normalizeMessageTriggerMeta,
@@ -25,6 +20,7 @@ import {
 } from '../../features/selection/selectionContext';
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
 import type { MobileStreamingMode } from '../../features/bots/modelSelection';
+import { deriveSettledMessageRenderMeta } from '../../features/bots/streamProjection';
 import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
 import { useStreamingReveal } from '../../features/bots/useStreamingReveal';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../../features/files/diffAndFilesStore';
@@ -336,10 +332,13 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
   const msgArtifacts = props.artifacts;
   const msgChanges = props.changes;
   const msgActions = props.actions;
-  const canFoldAssistant = !isLiveRow && isAssistantMessageCollapsible(rawAssistantText);
-  const assistantSummary =
-    canFoldAssistant && assistantFolded ? buildAssistantFoldSummary(rawAssistantText) : undefined;
-  const normalizedTrigger = normalizeMessageTriggerMeta(effectiveTriggerRaw);
+  const settledRenderMeta = !isLiveRow ? deriveSettledMessageRenderMeta(msg) : undefined;
+  const canFoldAssistant = settledRenderMeta ? settledRenderMeta.canFoldAssistant : false;
+  const assistantSummary = canFoldAssistant && assistantFolded ? settledRenderMeta?.foldSummary : undefined;
+  const normalizedTrigger =
+    settledRenderMeta && effectiveTriggerRaw === msg.trigger
+      ? settledRenderMeta.normalizedTrigger
+      : normalizeMessageTriggerMeta(effectiveTriggerRaw);
   const turnBoundary = resolveAssistantTurnBoundary({
     prevMessage: props.prevMsg,
     trigger: normalizedTrigger,
@@ -354,12 +353,14 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
           props.editableScheduleIds?.has(normalizedTrigger.sourceId))),
   );
 
+  const activeToolPreparing = isLiveRow ? liveStream?.toolPreparing : undefined;
   const hasActivity = Boolean(
     activitySource &&
       hasVisibleRunActivity({
         reasoning: activitySource.reasoningText,
         steps: activitySource.steps,
         stepNotes: activitySource.stepNotes,
+        toolPreparing: activeToolPreparing,
       }),
   );
   const showStreamingWait = shouldShowStreamingWait({
@@ -371,6 +372,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
     reasoning: activitySource?.reasoningText,
     steps: activitySource?.steps,
     stepNotes: activitySource?.stepNotes,
+    toolPreparing: activeToolPreparing,
   });
 
   const canShareSelect = !isLiveRow && (displayText.trim().length > 0 || Boolean(msg.attachments?.length));
@@ -404,6 +406,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
               reasoningText={activitySource.reasoningText}
               steps={activitySource.steps}
               stepNotes={activitySource.stepNotes}
+              toolPreparing={activeToolPreparing}
               active={isLiveRow}
               hasFinalText={isLiveRow ? Boolean(rawAssistantText.trim()) : undefined}
               runId={msg.runId}

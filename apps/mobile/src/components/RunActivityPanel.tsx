@@ -10,7 +10,12 @@ import {
 } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { getLatestStepNoteText, hasVisibleRunActivity } from '@tidehand/composer-kit';
-import { extractLatestThinkingSnippet, formatSemanticStepError, formatSemanticStepLabel } from '@tidehand/i18n';
+import {
+  extractLatestThinkingSnippet,
+  formatSemanticStepError,
+  formatSemanticStepLabel,
+  formatToolPreparingLabel,
+} from '@tidehand/i18n';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_EASE_OUT, MOBILE_MOTION } from '../theme/motion';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -82,6 +87,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   reasoningText?: string;
   steps: readonly RunActivityStep[];
   stepNotes?: readonly RunActivityStepNote[];
+  toolPreparing?: { active: boolean; toolName?: string; targetPath?: string };
   /** Number of omitted earlier steps preceding `steps[0]` when a long run's inline window is truncated. */
   stepOffset?: number;
   active?: boolean;
@@ -106,12 +112,14 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
     reasoning: props.reasoningText,
     steps: props.steps,
     stepNotes,
+    toolPreparing: props.active ? props.toolPreparing : undefined,
   });
   const timeline = interleaveMobileStepsAndNotes(props.steps, stepNotes, Math.max(0, props.stepOffset ?? 0));
   const isLiveThinking = Boolean(props.active) && hasReasoning && !props.hasFinalText;
 
+  const hasExpandableBody = hasReasoning || timeline.length > 0 || props.steps.some((s) => Boolean(s.subagent));
   // Default to collapsed even while live thinking; active progress streams inline on the single row.
-  const expanded = userOverride === 'expanded' ? true : false;
+  const expanded = hasExpandableBody && userOverride === 'expanded';
   const chevronDeg = useSharedValue(expanded ? 90 : 0);
   const tickerTranslateY = useSharedValue(0);
   const tickerOpacity = useSharedValue(1);
@@ -130,12 +138,16 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   const runningStep = useMemo(() => props.steps.find((s) => s.status === 'running'), [props.steps]);
   const rawTicker = useMemo(() => {
     if (!props.active) return '';
+    if (props.toolPreparing?.active) {
+      const preparingLabel = formatToolPreparingLabel(props.toolPreparing, props.language);
+      if (preparingLabel) return preparingLabel;
+    }
     const stepLabel = runningStep
       ? formatSemanticStepLabel({ name: runningStep.name, title: runningStep.title }, props.language)
       : undefined;
     const tickerSource = trimmedReasoning || getLatestStepNoteText(stepNotes);
     return extractLatestThinkingSnippet(tickerSource, stepLabel);
-  }, [props.active, runningStep, props.language, stepNotes, trimmedReasoning]);
+  }, [props.active, props.toolPreparing, runningStep, props.language, stepNotes, trimmedReasoning]);
 
   useEffect(() => {
     if (!rawTicker) {
@@ -224,34 +236,57 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
 
   return (
     <View style={styles.wrap}>
-      <Pressable
-        onPress={() => setUserOverride(expanded ? 'collapsed' : 'expanded')}
-        style={styles.header}
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-      >
-        <View style={styles.headerLeft}>
-          <Animated.View style={chevronStyle}>
-            <Reicon name="chevronRight" color={theme.colors.muted} size={13} boxSize={16} />
-          </Animated.View>
-          {props.active ? (
-            <StreamingIndicator compact label={summaryLabel} />
-          ) : (
-            <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '500' }}>{summaryLabel}</Text>
-          )}
-          {props.active && !expanded && tickerText ? (
-            <View style={[styles.tickerSlot, { borderLeftColor: theme.colors.border }]}>
-              <Animated.Text
-                style={[tickerAnimStyle, { color: theme.colors.muted, fontSize: 12 }]}
-                numberOfLines={1}
-                ellipsizeMode="tail"
-              >
-                {tickerText}
-              </Animated.Text>
-            </View>
-          ) : null}
+      {hasExpandableBody ? (
+        <Pressable
+          onPress={() => setUserOverride(expanded ? 'collapsed' : 'expanded')}
+          style={styles.header}
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+        >
+          <View style={styles.headerLeft}>
+            <Animated.View style={chevronStyle}>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={13} boxSize={16} />
+            </Animated.View>
+            {props.active ? (
+              <StreamingIndicator compact label={summaryLabel} />
+            ) : (
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '500' }}>{summaryLabel}</Text>
+            )}
+            {props.active && !expanded && tickerText ? (
+              <View style={[styles.tickerSlot, { borderLeftColor: theme.colors.border }]}>
+                <Animated.Text
+                  style={[tickerAnimStyle, { color: theme.colors.muted, fontSize: 12 }]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
+                  {tickerText}
+                </Animated.Text>
+              </View>
+            ) : null}
+          </View>
+        </Pressable>
+      ) : (
+        <View style={styles.header}>
+          <View style={styles.headerLeft}>
+            {props.active ? (
+              <StreamingIndicator compact label={summaryLabel} />
+            ) : (
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '500' }}>{summaryLabel}</Text>
+            )}
+            {props.active && tickerText ? (
+              <View style={[styles.tickerSlot, { borderLeftColor: theme.colors.border }]}>
+                <Animated.Text
+                  style={[tickerAnimStyle, { color: theme.colors.muted, fontSize: 12 }]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
+                  {tickerText}
+                </Animated.Text>
+              </View>
+            ) : null}
+          </View>
         </View>
-      </Pressable>
+      )}
 
       {expanded ? (
         <View style={[styles.body, { borderLeftColor: theme.colors.border }]}>

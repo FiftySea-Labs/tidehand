@@ -18,6 +18,8 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import type { CapabilityId, CapabilityReadinessCode, CapabilitySnapshot } from '../capabilities/registry';
 import { createLogger } from '../diagnostics/logger';
 import { parseSkillFrontmatter as parseCanonicalSkillFrontmatter } from '../skills/frontmatter';
+import { MAX_SKILL_CATALOG_DESCRIPTION_CHARS, MAX_SKILL_DESCRIPTION_CODEPOINTS } from '../skills/limits';
+import { truncateSkillDescription } from '../skills/prompt-budget';
 import { readSystemSkillReference, resolveSystemSkillsSourceDir } from '../skills/system-skill-references';
 
 export { readSystemSkillReference, resolveSystemSkillsSourceDir };
@@ -833,6 +835,15 @@ export interface SkillCatalogCandidate {
   capabilityRefs?: string[];
 }
 
+function escapeCatalogXmlText(raw: string): string {
+  return raw
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+    .replace(/"/gu, '&quot;')
+    .replace(/'/gu, '&#39;');
+}
+
 /**
  * Formats and budgets catalog-only skills, recording prompt-scoped metadata
  * fingerprints (omitting full body digests so body-only edits preserve KV cache).
@@ -840,6 +851,7 @@ export interface SkillCatalogCandidate {
 export function collectSkillCatalogEntries(
   candidates: readonly SkillCatalogCandidate[],
   maxCatalogChars: number,
+  maxTotalDescriptionChars = MAX_SKILL_CATALOG_DESCRIPTION_CHARS,
 ): {
   trustedCatalogLines: string[];
   workspaceCatalogLines: string[];
@@ -853,17 +865,40 @@ export function collectSkillCatalogEntries(
   const fingerprintSkills: SkillFingerprintEntry[] = [];
   const diagnostics: Data[] = [];
   let remaining = maxCatalogChars;
+  let remainingDescriptionChars = Math.max(0, maxTotalDescriptionChars);
 
   for (const item of candidates) {
     const tag = item.source === 'system' ? ' [system]' : item.source === 'workspace' ? ' [workspace]' : '';
-    const line = item.description
-      ? `- [${item.id}] ${item.name}${tag}: ${item.description}`
-      : `- [${item.id}] ${item.name}${tag}`;
+    const boundedRawDescription = item.description
+      ? truncateSkillDescription(item.description, MAX_SKILL_DESCRIPTION_CODEPOINTS)
+      : '';
+    let effectiveRawDescription = boundedRawDescription;
+    if (effectiveRawDescription) {
+      if (remainingDescriptionChars <= 0) {
+        effectiveRawDescription = '';
+      } else if (effectiveRawDescription.length > remainingDescriptionChars) {
+        effectiveRawDescription =
+          remainingDescriptionChars >= 24
+            ? truncateSkillDescription(effectiveRawDescription, remainingDescriptionChars)
+            : '';
+      }
+    }
+    const formattedName = item.source === 'workspace' ? escapeCatalogXmlText(item.name) : item.name;
+    const formattedDescription =
+      effectiveRawDescription && item.source === 'workspace'
+        ? escapeCatalogXmlText(effectiveRawDescription)
+        : effectiveRawDescription;
+    const line = formattedDescription
+      ? `- [${item.id}] ${formattedName}${tag}: ${formattedDescription}`
+      : `- [${item.id}] ${formattedName}${tag}`;
     if (line.length + 1 > remaining) {
       diagnostics.push({ id: item.id, reason: 'SKILL_CATALOG_LIMIT' });
       continue;
     }
     remaining -= line.length + 1;
+    if (effectiveRawDescription) {
+      remainingDescriptionChars = Math.max(0, remainingDescriptionChars - effectiveRawDescription.length);
+    }
     if (item.source === 'workspace') workspaceCatalogLines.push(line);
     else trustedCatalogLines.push(line);
     active.push({ id: item.id, version: item.version, digest: item.digest, mode: 'catalog' });
@@ -871,8 +906,8 @@ export function collectSkillCatalogEntries(
       id: item.id,
       mode: 'catalog',
       source: item.source,
-      name: item.name,
-      description: item.description,
+      name: formattedName,
+      description: formattedDescription,
       capabilityRefs: item.capabilityRefs ?? [],
     });
   }

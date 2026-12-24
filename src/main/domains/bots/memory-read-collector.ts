@@ -7,6 +7,7 @@ import {
 import { redactInlineSecrets } from '../../policy/redact';
 
 const MAX_TOOL_RECEIPTS_PER_RUN = 60;
+const MAX_TRACKED_RUNS = 512;
 
 const SOURCE_PRIORITY: Record<MemoryReadReceiptSource, number> = {
   prompt: 1,
@@ -34,6 +35,10 @@ export function recordRunMemoryReads(runId: string, entries: readonly MemoryRead
   if (!runId || entries.length === 0) return;
   let bucket = runToolMemoryReads.get(runId);
   if (!bucket) {
+    if (runToolMemoryReads.size >= MAX_TRACKED_RUNS) {
+      const oldestRunId = runToolMemoryReads.keys().next().value;
+      if (oldestRunId !== undefined) runToolMemoryReads.delete(oldestRunId);
+    }
     bucket = new Map<string, MemoryReadReceipt>();
     runToolMemoryReads.set(runId, bucket);
   }

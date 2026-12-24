@@ -27,24 +27,26 @@ export function mapLocalRuntimeRunEvent(
         ? 'run.reasoning'
         : event.type === 'step_note'
           ? 'run.stepNote'
-          : event.type === 'step' || event.type === 'tool_start' || event.type === 'tool_end'
-            ? 'run.step'
-            : event.type === 'dag_steps'
-              ? 'run.dagSteps'
-              : event.type === 'ui_block'
-                ? 'run.uiBlock'
-                : event.type === 'steer_injected'
-                  ? 'run.steer'
-                  : event.type === 'settled'
-                    ? 'run.settled'
-                    : event.type === 'preparing' ||
-                        event.type === 'started' ||
-                        event.type === 'waiting' ||
-                        event.type === 'resumed' ||
-                        event.type === 'cancelling' ||
-                        (event.type === 'attempt_phase' && typeof event.payload.runStatus === 'string')
-                      ? 'run.status'
-                      : null;
+          : event.type === 'tool_preparing'
+            ? 'run.toolPreparing'
+            : event.type === 'step' || event.type === 'tool_start' || event.type === 'tool_end'
+              ? 'run.step'
+              : event.type === 'dag_steps'
+                ? 'run.dagSteps'
+                : event.type === 'ui_block'
+                  ? 'run.uiBlock'
+                  : event.type === 'steer_injected'
+                    ? 'run.steer'
+                    : event.type === 'settled'
+                      ? 'run.settled'
+                      : event.type === 'preparing' ||
+                          event.type === 'started' ||
+                          event.type === 'waiting' ||
+                          event.type === 'resumed' ||
+                          event.type === 'cancelling' ||
+                          (event.type === 'attempt_phase' && typeof event.payload.runStatus === 'string')
+                        ? 'run.status'
+                        : null;
   if (!mappedType) return null;
   return {
     runId: event.runId,

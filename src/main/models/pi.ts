@@ -27,8 +27,18 @@ import {
 } from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import { mergeRunUsage, piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
+import {
+  buildDirectSdkPrompt,
+  classifyDirectSdkErrorCode,
+  DIRECT_SDK_PROTOCOLS,
+  extractBedrockRegionFromBaseUrl,
+  extractVertexLocationFromBaseUrl,
+  resolvePiToolCallName,
+} from './pi-direct-sdk-helpers';
+import { RunawayRepetitionWatch } from './runaway-repetition';
 import { attachStepRelaySnapshot } from './step-relay';
 import { MAX_TRANSIENT_STEP_RETRIES } from './stream-resilience';
+import { createRuntimeToolPreparingTracker } from './tool-preparing-tracker';
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
 import { loadModelShim } from './shims/loader';
@@ -158,93 +168,6 @@ function parseCatalogEntries(raw: unknown): {
   const camelPageToken = str(obj.nextPageToken);
   if (camelPageToken) return { items, nextCursor: { param: 'pageToken', value: camelPageToken } };
   return { items };
-}
-
-const DIRECT_SDK_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set(['bedrock-converse-stream', 'google-vertex']);
-
-function classifyDirectSdkErrorCode(message: string | undefined): string {
-  if (!message) return 'MODEL_PROVIDER_FAILED';
-  if (isContextOverflowErrorMessage(message)) return 'MODEL_CONTEXT_OVERFLOW';
-  if (isContentFilteredErrorMessage(message)) return 'MODEL_CONTENT_FILTERED';
-  if (/\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(message)) return 'MODEL_PROTOCOL_TIMEOUT';
-  if (
-    /\b(401|403|unauthorized|unauthenticated|access\s*denied|invalid\s*(?:api\s*)?key|invalid\s*credentials|expired\s*token|security\s*token|permission\s*denied|forbidden)\b/iu.test(
-      message,
-    )
-  ) {
-    return 'MODEL_AUTH_FAILED';
-  }
-  if (
-    /\b(429|rate\s*limit(?:ed)?|too\s*many\s*requests|throttl(?:ed|ing)|quota\s*exceeded|resource_exhausted)\b/iu.test(
-      message,
-    )
-  ) {
-    return 'MODEL_RATE_LIMITED';
-  }
-  if (/\b(404|model\s*not\s*found|not\s*found|does\s*not\s*exist|unknown\s*model|resourcenotfound)\b/iu.test(message)) {
-    return 'MODEL_NOT_FOUND';
-  }
-  if (
-    /\b(502|503|504|529|service\s*unavailable|overloaded|temporarily\s*unavailable|internal\s*server\s*error|econnreset|etimedout|network\s*error|socket\s*hang\s*up)\b/iu.test(
-      message,
-    )
-  ) {
-    return 'MODEL_UPSTREAM_TEMPORARY';
-  }
-  return 'MODEL_PROVIDER_FAILED';
-}
-
-function extractBedrockRegionFromBaseUrl(baseUrl?: string): string | undefined {
-  if (!baseUrl) return undefined;
-  try {
-    const match = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/iu.exec(new URL(baseUrl).hostname);
-    return match?.[1];
-  } catch {
-    return undefined;
-  }
-}
-
-function extractVertexLocationFromBaseUrl(baseUrl?: string): string | undefined {
-  if (!baseUrl) return undefined;
-  try {
-    const match = /^([a-z0-9-]+)-aiplatform\.googleapis\.com$/iu.exec(new URL(baseUrl).hostname);
-    return match?.[1];
-  } catch {
-    return undefined;
-  }
-}
-
-function buildDirectSdkPrompt(messages: readonly { role: string; content: string }[], resumed = false): string {
-  let selected = messages;
-  if (resumed) {
-    const nonSystem = messages.filter((msg) => msg.role !== 'system');
-    let lastAssistantIdx = -1;
-    for (let i = nonSystem.length - 1; i >= 0; i -= 1) {
-      if (nonSystem[i]!.role === 'assistant') {
-        lastAssistantIdx = i;
-        break;
-      }
-    }
-    if (lastAssistantIdx >= 0 && lastAssistantIdx < nonSystem.length - 1) {
-      selected = nonSystem.slice(lastAssistantIdx + 1);
-    } else if (nonSystem.length > 0) {
-      selected = nonSystem.slice(-1);
-    } else {
-      selected = messages.slice(-1);
-    }
-    if (selected.length === 1 && selected[0]!.role === 'user') {
-      return selected[0]!.content.trim() || '[tidehand-turn]';
-    }
-  }
-  const sections: string[] = [];
-  for (const msg of selected) {
-    const body = msg.content.trim();
-    if (!body) continue;
-    if (msg.role === 'system') sections.push(`[System]\n${body}`);
-    else if (msg.role === 'assistant') sections.push(`[Assistant]\n${body}`);
-    else sections.push(`[User]\n${body}`);
-  }
-  return sections.join('\n\n') || '[tidehand-turn]';
 }
 
 function buildCloudSdkEnv(
@@ -544,7 +467,9 @@ export function createPi(
             await client.call('set_thinking_level', { level: effectiveEffort });
           }
 
+          const toolPreparing = createRuntimeToolPreparingTracker(input.onEvent, () => activeComplete?.touch());
           const complete = completion<RuntimeOutput>(input.signal, () => {
+            toolPreparing.clear();
             void client.call('abort').catch(() => {});
           });
           activeComplete = complete;
@@ -552,6 +477,7 @@ export function createPi(
           let activeToolEnds = 0;
           const activeLogContext = getLogContext();
           client.disconnect = (err) => {
+            toolPreparing.clear();
             const unsettledTools = Math.max(0, activeToolStarts - activeToolEnds);
             if (unsettledTools > 0 && !input.signal.aborted) {
               piLogger.warn(
@@ -565,8 +491,31 @@ export function createPi(
             complete.reject(err);
           };
           let settled = false;
+          let repetitionStopped = false;
+          let repetitionChannel: 'text' | 'thinking' | undefined;
           let awaitingAutoRetry = false;
           let pendingAutoRetryDecision = false;
+          const textRepetitionWatch = new RunawayRepetitionWatch();
+          const thinkingRepetitionWatch = new RunawayRepetitionWatch();
+          const stopOnRunawayRepetition = (channel: 'text' | 'thinking') => {
+            if (settled || repetitionStopped) return;
+            repetitionStopped = true;
+            repetitionChannel = channel;
+            settled = true;
+            toolPreparing.clear();
+            piLogger.warn(
+              'Detected runaway periodic repetition in Pi stream; aborting turn',
+              { modelId: input.modelId, channel },
+              activeLogContext,
+            );
+            void client.call('abort').catch(() => {});
+            complete.reject(
+              new RunError('MODEL_REPETITION_LOOP_DETECTED', 'failed', false, {
+                reason: 'MODEL_REPETITION_LOOP_DETECTED',
+                channel,
+              }),
+            );
+          };
           const exposedToolNames = new Set<string>();
           for (const binding of resolvePiToolBindings(input.tools)) {
             exposedToolNames.add(binding.tool.name);
@@ -624,6 +573,16 @@ export function createPi(
           const settleTurn = () => {
             if (settled) return;
             settled = true;
+            toolPreparing.clear();
+            if (repetitionStopped) {
+              complete.reject(
+                new RunError('MODEL_REPETITION_LOOP_DETECTED', 'failed', false, {
+                  reason: 'MODEL_REPETITION_LOOP_DETECTED',
+                  ...(repetitionChannel ? { channel: repetitionChannel } : {}),
+                }),
+              );
+              return;
+            }
             const errorDetails = mergePiErrorDetails(proxy.errorDetail(), assistantErrorMessage);
             if (proxy.error() === 'EXECUTION_UNKNOWN') {
               complete.reject(new HostError('EXECUTION_UNKNOWN', errorDetails));
@@ -748,6 +707,9 @@ export function createPi(
                 }
                 awaitingAutoRetry = true;
                 leakFilter.reset();
+                textRepetitionWatch.reset();
+                thinkingRepetitionWatch.reset();
+                toolPreparing.clear();
                 failed = false;
                 assistantErrorMessage = undefined;
                 lastAssistantStopReason = undefined;
@@ -853,6 +815,9 @@ export function createPi(
             if (event.type === 'message_start') {
               const startMessage = record(event.message);
               if (!startMessage.role || startMessage.role === 'assistant') {
+                textRepetitionWatch.reset();
+                thinkingRepetitionWatch.reset();
+                toolPreparing.clear();
                 input.onEvent?.({ kind: 'assistant_turn_start' });
                 if (text.trim().length > 0) {
                   needsParagraphBreak = true;
@@ -866,6 +831,7 @@ export function createPi(
             }
             if (event.type === 'tool_execution_start') {
               activeToolStarts += 1;
+              toolPreparing.clear();
               flushLeakFilter();
               finalTurnHasToolCall = true;
               const startedToolName = str(event.toolName);
@@ -891,22 +857,43 @@ export function createPi(
               activeToolEnds += 1;
             }
             const update = record(event.assistantMessageEvent);
+            if (event.type === 'message_update' && update.type === 'toolcall_start') {
+              toolPreparing.start(resolvePiToolCallName(update));
+              return;
+            }
+            if (event.type === 'message_update' && update.type === 'toolcall_delta') {
+              toolPreparing.delta(typeof update.delta === 'string' ? update.delta : undefined);
+              return;
+            }
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {
+              toolPreparing.clear();
               emitFilteredChunk(leakFilter.push(update.delta));
+              if (textRepetitionWatch.feed(update.delta)) {
+                stopOnRunawayRepetition('text');
+              }
             }
             if (
               event.type === 'message_update' &&
               update.type === 'thinking_delta' &&
               typeof update.delta === 'string'
             ) {
+              toolPreparing.clear();
               if (update.delta.length > 0) finalTurnHasThinking = true;
               input.reasoningDelta?.(update.delta);
+              if (thinkingRepetitionWatch.feed(update.delta)) {
+                stopOnRunawayRepetition('thinking');
+              }
             }
             if (event.type === 'message_end') {
               const message = record(event.message);
               if (message.role === 'assistant') {
+                textRepetitionWatch.reset();
+                thinkingRepetitionWatch.reset();
                 flushLeakFilter();
                 const stopReason = str(message.stopReason);
+                if (stopReason === 'error' || stopReason === 'aborted' || stopReason === 'stop') {
+                  toolPreparing.clear();
+                }
                 lastAssistantStopReason = stopReason;
                 if (stopReason === 'error') {
                   failed = true;
@@ -974,6 +961,7 @@ export function createPi(
               const revokeSteer = proxy.authorizeSteer(steered.content);
               if (!revokeSteer) return false;
               try {
+                toolPreparing.clear();
                 await client.call('steer', { message: steered.content });
                 return true;
               } catch {
@@ -993,12 +981,14 @@ export function createPi(
               }
             });
             return await complete.promise.catch((err) => {
+              toolPreparing.clear();
               if (!proxy.hasUnconfirmedSideEffect() && !proxy.hasEmittedServerToolUse()) {
                 attachStepRelaySnapshot(err, proxy.stepRelaySnapshot());
               }
               throw err;
             });
           } finally {
+            toolPreparing.dispose();
             input.onSteerReady?.(undefined);
             complete.clear();
           }

@@ -681,6 +681,7 @@ export function MessageItem(props: {
       reasoning: props.run?.reasoning,
       steps: props.run?.steps,
       stepNotes: props.run?.stepNotes,
+      toolPreparing: props.streaming ? props.run?.toolPreparing : undefined,
     });
   const canShareAssistant = () => Boolean(assistantDisplayText().trim() || props.message.attachments?.length);
   const isAssistantShareSelecting = () => Boolean(props.shareSelectMode && !props.streaming && canShareAssistant());

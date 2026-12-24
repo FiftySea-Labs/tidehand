@@ -510,6 +510,10 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
         watchdog.noteActivity(`compaction_${event.phase}`);
         return;
       }
+      if (event.kind === 'tool_preparing') {
+        watchdog.noteActivity(event.active ? 'tool_preparing' : 'tool_preparing_end');
+        return;
+      }
       if (event.kind === 'output_limit') {
         if (event.details) observedOutputLimit = event.details;
         watchdog.noteActivity('output_limit');

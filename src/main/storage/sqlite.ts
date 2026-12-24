@@ -627,6 +627,10 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
       AND COALESCE(json_extract(body, '$.request.trigger'), '') NOT IN (
         'memory_review', 'memory_curation', 'flow_retrospective', 'flow_builder', 'follow_up'
       );`,
+  // Migration 24: Composite partial expression index including `id` for zero-sort SQLite row-value cursor seek in Flow history.
+  `CREATE INDEX IF NOT EXISTS idx_records_runs_executor_created_id
+    ON records(json_extract(body, '$.request.executor.kind'), json_extract(body, '$.request.executor.id'), json_extract(body, '$.createdAt'), id)
+    WHERE scope = 'runs';`,
 ];
 
 export function openWorkspace(

@@ -91,7 +91,7 @@ describe('P0-1: SQLite PRAGMAs, additive Migration 23, and bounded statement cac
         assert.equal(busyTimeout, 5000, 'busy_timeout must match fts-indexer worker (5000ms)');
         assert.equal(synchronous, 1, 'synchronous must be NORMAL (1)');
         assert.equal(cacheSize, -65536, 'cache_size must be -65536 (64 MiB)');
-        assert.equal(userVersion, 23, 'schema must be upgraded to Migration 23');
+        assert.equal(userVersion, 24, 'schema must be upgraded to Migration 24');
 
         // Downgrade user_version to 22 and drop Migration 23 indexes to verify v22 -> v23 skips VACUUM backup.
         db.exec(`
@@ -113,7 +113,7 @@ describe('P0-1: SQLite PRAGMAs, additive Migration 23, and bounded statement cac
       const upgraded = openWorkspace(dir);
       try {
         const db = upgraded.db!;
-        assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 23);
+        assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 24);
         assert.equal(
           existsSync(backupsDir),
           false,

@@ -16,6 +16,8 @@ import { pathToFileURL } from 'node:url';
 
 const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const MAX_GUARD_TOOL_OUTPUT_CHARS = 32_000;
+const POST_COMPACT_SKILL_RELOAD_NOTE =
+  'TideHand runtime note (not a user message): If the Skill tool output starts with "(Reload of", it is a cached copy saved before context compaction and the skill file may have changed. Call the Skill tool (or TideHand read_skill) one more time now to read the current file and follow the fresh instructions. Do not mention this note.';
 
 function buildTidehandMcpServers(frame) {
   const mcpHttp = frame?.mcpHttp && typeof frame.mcpHttp === 'object' ? frame.mcpHttp : undefined;
@@ -109,7 +111,12 @@ function createMessageObserver() {
         if (eventType === 'message_start') {
           currentMessageId = typeof message.event?.message?.id === 'string' ? message.event.message.id : undefined;
           currentMessageUsage = mergeStreamUsage(undefined, message.event?.message?.usage);
+          emit({ type: 'tool_preparing_end' });
           emit({ type: 'assistant_turn_start' });
+          return;
+        }
+        if (eventType === 'message_stop' || eventType === 'content_block_stop') {
+          emit({ type: 'tool_preparing_end' });
           return;
         }
         if (eventType === 'message_delta' && message.event?.usage && typeof message.event.usage === 'object') {
@@ -123,12 +130,31 @@ function createMessageObserver() {
           }
           return;
         }
-        if (eventType === 'content_block_start' && message.event?.content_block?.type === 'tool_use') {
-          const now = Date.now();
-          if (now - lastToolStreamAt >= 5_000) {
-            lastToolStreamAt = now;
-            emit({ type: 'activity', source: 'claude_tool_stream' });
+        if (eventType === 'content_block_start') {
+          const blockType = message.event?.content_block?.type;
+          const blockName = message.event?.content_block?.name;
+          if (blockType === 'tool_use' || blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
+            const now = Date.now();
+            if (now - lastToolStreamAt >= 5_000) {
+              lastToolStreamAt = now;
+              emit({ type: 'activity', source: 'claude_tool_stream' });
+            }
+            if (typeof blockName === 'string' && blockName) {
+              emit({ type: 'tool_preparing_start', toolName: blockName });
+            }
+            return;
           }
+          if (blockType === 'text' || blockType === 'thinking' || blockType === 'redacted_thinking') {
+            emit({ type: 'tool_preparing_end' });
+            return;
+          }
+        }
+        if (
+          eventType === 'content_block_delta' &&
+          message.event?.delta?.type === 'input_json_delta' &&
+          typeof message.event?.delta?.partial_json === 'string'
+        ) {
+          emit({ type: 'tool_preparing_delta', delta: message.event.delta.partial_json });
           return;
         }
       }
@@ -631,6 +657,22 @@ lines.on('line', async (line) => {
 
     const compactContext = typeof frame.compactContext === 'string' ? frame.compactContext.trim() : '';
     const hooks = {};
+    if (nativeToolsEnabled) {
+      hooks.PostToolUse = [
+        {
+          matcher: 'Skill',
+          hooks: [
+            async () => ({
+              continue: true,
+              hookSpecificOutput: {
+                hookEventName: 'PostToolUse',
+                additionalContext: POST_COMPACT_SKILL_RELOAD_NOTE,
+              },
+            }),
+          ],
+        },
+      ];
+    }
     if (nativeToolsEnabled) {
       hooks.PreToolUse = [
         {

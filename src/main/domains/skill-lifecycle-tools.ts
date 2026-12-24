@@ -45,6 +45,7 @@ import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import {
+  assertCreateSkillNoSecrets,
   executeSkillUpdateOrLearning,
   frameUntrustedWorkspaceSkill,
   isManagedSkillPath,
@@ -278,6 +279,7 @@ export interface ExecuteSkillLifecycleDeps {
   activeGrants?: readonly ReadGrantRow[];
   principalPolicy?: PrincipalAclPolicy;
   dataRoot?: string;
+  redactSecret?: (text: string) => string;
   skills?: ReturnType<typeof createSkills>;
   approve: (
     toolName: string,
@@ -326,6 +328,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     activeGrants = [],
     principalPolicy,
     dataRoot,
+    redactSecret,
     skills,
     approve,
     recordControlAction,
@@ -581,6 +584,31 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     for (const target of targets) {
       checkExecutor(store, { kind: target.kind, id: target.id });
     }
+    const finalizeCreatedSkill = async (registered: StoredSkill, slug: string, summary: string) => {
+      const boundTargets: Array<{ kind: 'bot' | 'flow'; id: string }> = [];
+      for (const target of targets) {
+        await skills.handlers['skills.bind']({
+          skillId: registered.id,
+          executor: { kind: target.kind, id: target.id },
+          required: target.required === true,
+        });
+        boundTargets.push({ kind: target.kind, id: target.id });
+      }
+      const controlAction = recordControlAction?.({
+        runId: run.id,
+        botId: callerBotId,
+        sessionId,
+        kind: 'skill_create',
+        targetId: registered.id,
+        targetName: registered.name,
+        summary,
+        settingsPath: 'settings/skills',
+        targetRoute: 'settings/skills',
+        beforeSnapshot: { slug, boundTargets },
+        afterVersion: registered.version,
+      });
+      return { boundTargets, controlAction };
+    };
 
     const baseDir = managedSkillsRoot(dataRoot);
 
@@ -806,6 +834,14 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
 
       const displayName = parsed.name ?? inspected.name;
+      assertCreateSkillNoSecrets({
+        name: displayName,
+        content: inspected.skillMd,
+        contentField: 'sourcePath',
+        contentPath: 'SKILL.md',
+        binaryFiles: pkg.files,
+        redactSecret,
+      });
       const hasScripts = inspected.scriptFiles.length > 0;
       const requiresPostInspectApproval = preApprovedExternalSource
         ? hasScripts
@@ -859,30 +895,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         path: join(realTargetDir, 'SKILL.md'),
         name: displayName,
       }) as StoredSkill;
-
-      const boundTargets: Array<{ kind: 'bot' | 'flow'; id: string }> = [];
-      for (const target of targets) {
-        await skills.handlers['skills.bind']({
-          skillId: registered.id,
-          executor: { kind: target.kind, id: target.id },
-          required: target.required === true,
-        });
-        boundTargets.push({ kind: target.kind, id: target.id });
-      }
-
-      const controlAction = recordControlAction?.({
-        runId: run.id,
-        botId: callerBotId,
-        sessionId,
-        kind: 'skill_create',
-        targetId: registered.id,
-        targetName: registered.name,
-        summary: `Installed skill package "${registered.name}" (${slug}, ${inspected.fileNames.length} files)`,
-        settingsPath: 'settings/skills',
-        targetRoute: 'settings/skills',
-        beforeSnapshot: { slug, boundTargets },
-        afterVersion: registered.version,
-      });
+      const { boundTargets, controlAction } = await finalizeCreatedSkill(
+        registered,
+        slug,
+        `Installed skill package "${registered.name}" (${slug}, ${inspected.fileNames.length} files)`,
+      );
 
       return {
         created: true,
@@ -927,6 +944,13 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
       validatedFiles.push({ relPath, content: file.content });
     }
+    assertCreateSkillNoSecrets({
+      name: parsed.name,
+      content: contentText,
+      contentField: 'content',
+      textFiles: validatedFiles,
+      redactSecret,
+    });
 
     const targetDir = resolve(baseDir, slug);
     if (!within(baseDir, targetDir) || targetDir === baseDir) {
@@ -979,30 +1003,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       path: join(realTargetDir, 'SKILL.md'),
       ...(parsed.name ? { name: parsed.name } : {}),
     }) as StoredSkill;
-
-    const boundTargets: Array<{ kind: 'bot' | 'flow'; id: string }> = [];
-    for (const target of targets) {
-      await skills.handlers['skills.bind']({
-        skillId: registered.id,
-        executor: { kind: target.kind, id: target.id },
-        required: target.required === true,
-      });
-      boundTargets.push({ kind: target.kind, id: target.id });
-    }
-
-    const controlAction = recordControlAction?.({
-      runId: run.id,
-      botId: callerBotId,
-      sessionId,
-      kind: 'skill_create',
-      targetId: registered.id,
-      targetName: registered.name,
-      summary: `Created skill "${registered.name}" (${slug})`,
-      settingsPath: 'settings/skills',
-      targetRoute: 'settings/skills',
-      beforeSnapshot: { slug, boundTargets },
-      afterVersion: registered.version,
-    });
+    const { boundTargets, controlAction } = await finalizeCreatedSkill(
+      registered,
+      slug,
+      `Created skill "${registered.name}" (${slug})`,
+    );
 
     return {
       created: true,
@@ -1032,6 +1037,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       intent,
       trustedAutoApprove,
       dataRoot,
+      redactSecret,
       skills,
       approve,
       recordControlAction,

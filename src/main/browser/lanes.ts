@@ -111,6 +111,18 @@ export class BrowserLaneManager {
     return Boolean(state && (state.active || state.waiters.length > 0));
   }
 
+  /**
+   * Removes idle lane state and per-profile takeover metadata once a profile
+   * (especially an ephemeral guest session) is destroyed or closed.
+   */
+  clearProfile(profileKey: string): void {
+    const state = this.lanes.get(profileKey);
+    if (state && !state.active && state.waiters.length === 0) {
+      this.lanes.delete(profileKey);
+    }
+    this.takeovers.delete(profileKey);
+  }
+
   private releaseLane(laneKey: string, state: LaneState): void {
     while (state.waiters.length > 0) {
       const next = state.waiters.shift()!;

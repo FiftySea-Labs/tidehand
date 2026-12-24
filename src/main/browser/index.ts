@@ -293,6 +293,7 @@ export function createBuiltInBrowser(
       const key = `named:${deleted.id}`;
       await driver.closeProfileSession(key);
       await controller?.destroyProfile(key);
+      lanes.clearProfile(key);
       options?.onChange?.();
       return { id: deleted.id, deleted: true, unboundCount };
     },

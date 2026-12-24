@@ -166,7 +166,13 @@ export async function downloadArtifactChunked(
       throwIfAborted(params.signal, cancelOnHost);
 
       const data = base64ToBytes(part.dataB64);
-      const actualChunkHash = await computeMobileSha256Hex(data);
+      let actualChunkHash: string;
+      try {
+        actualChunkHash = await computeMobileSha256Hex(data, { signal: params.signal });
+      } catch (err) {
+        if (params.signal?.aborted) cancelOnHost();
+        throw err;
+      }
       throwIfAborted(params.signal, cancelOnHost);
       if (actualChunkHash !== part.sha256.toLowerCase()) {
         throw new RemoteProtocolError('CHECKSUM_MISMATCH', { chunkIndex: i });
@@ -196,7 +202,14 @@ export async function downloadArtifactChunked(
     offset += chunk.byteLength;
   }
 
-  const fullHash = await computeMobileSha256Hex(combined);
+  let fullHash: string;
+  try {
+    fullHash = await computeMobileSha256Hex(combined, { signal: params.signal });
+  } catch (err) {
+    if (params.signal?.aborted) cancelOnHost();
+    throw err;
+  }
+  throwIfAborted(params.signal, cancelOnHost);
   if (fullHash !== init.sha256.toLowerCase()) {
     throw new RemoteProtocolError('CHECKSUM_MISMATCH');
   }
@@ -287,7 +300,13 @@ export async function downloadAttachmentChunked(
       throwIfAborted(params.signal, cancelOnHost);
 
       const data = base64ToBytes(part.dataB64);
-      const actualChunkHash = await computeMobileSha256Hex(data);
+      let actualChunkHash: string;
+      try {
+        actualChunkHash = await computeMobileSha256Hex(data, { signal: params.signal });
+      } catch (err) {
+        if (params.signal?.aborted) cancelOnHost();
+        throw err;
+      }
       throwIfAborted(params.signal, cancelOnHost);
       if (actualChunkHash !== part.sha256.toLowerCase()) {
         throw new RemoteProtocolError('CHECKSUM_MISMATCH', { chunkIndex: i });
@@ -317,7 +336,14 @@ export async function downloadAttachmentChunked(
     offset += chunk.byteLength;
   }
 
-  const fullHash = await computeMobileSha256Hex(combined);
+  let fullHash: string;
+  try {
+    fullHash = await computeMobileSha256Hex(combined, { signal: params.signal });
+  } catch (err) {
+    if (params.signal?.aborted) cancelOnHost();
+    throw err;
+  }
+  throwIfAborted(params.signal, cancelOnHost);
   if (fullHash !== init.sha256.toLowerCase()) {
     throw new RemoteProtocolError('CHECKSUM_MISMATCH');
   }

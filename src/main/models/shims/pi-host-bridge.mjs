@@ -141,8 +141,76 @@ function extractToolResultContent(result) {
   return blocks;
 }
 
+function limitPiAvailableSkillDescriptions(systemPrompt, limit = 160) {
+  if (typeof systemPrompt !== 'string' || !systemPrompt.includes('<available_skills')) return undefined;
+  const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  const decode = (value) =>
+    value.replace(/&(#(?:x[0-9a-f]+|[0-9]+)|amp|lt|gt|quot|apos);/giu, (match, entity) => {
+      if (entity[0] === '#') {
+        const hex = entity[1]?.toLowerCase() === 'x';
+        const codePoint = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+        if (
+          Number.isSafeInteger(codePoint) &&
+          codePoint >= 0 &&
+          codePoint <= 0x10ffff &&
+          !(codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ) {
+          return String.fromCodePoint(codePoint);
+        }
+        return match;
+      }
+      return entities[entity.toLowerCase()] ?? match;
+    });
+  const encode = (value) =>
+    value
+      .replace(/&/gu, '&amp;')
+      .replace(/</gu, '&lt;')
+      .replace(/>/gu, '&gt;')
+      .replace(/"/gu, '&quot;')
+      .replace(/'/gu, '&apos;');
+  const truncate = (value) => {
+    const normalized = decode(value).replace(/\s+/gu, ' ').trim();
+    const codePoints = Array.from(normalized);
+    if (codePoints.length <= limit) return value;
+    const contentLimit = Math.max(0, limit - 1);
+    const minBoundary = Math.ceil(limit * 0.6);
+    const boundaryRe = /[。；！？.!?;,\s]/u;
+    let end = contentLimit;
+    for (let index = contentLimit; index >= minBoundary; index -= 1) {
+      if (boundaryRe.test(codePoints[index - 1] ?? '')) {
+        end = index;
+        break;
+      }
+    }
+    let prefix = codePoints.slice(0, end).join('').replace(/\s+$/u, '');
+    if (!prefix) prefix = codePoints.slice(0, contentLimit).join('');
+    return encode(`${prefix}…`);
+  };
+  let changed = false;
+  const limited = systemPrompt.replace(
+    /<available_skills\b[^>]*>(?:(?!<available_skills\b)[\s\S])*?<\/available_skills>/gu,
+    (block) =>
+      block.replace(/<skill\b[^>]*>[\s\S]*?<\/skill>/gu, (skill) =>
+        skill.replace(/(<description\b[^>]*>)([\s\S]*?)(<\/description>)/gu, (match, open, value, close) => {
+          const replacement = truncate(value);
+          if (replacement === value) return match;
+          changed = true;
+          return `${open}${replacement}${close}`;
+        }),
+      ),
+  );
+  return changed ? limited : undefined;
+}
+
 export function registerPiHostTools(pi, targetUrl, tools) {
   const target = new URL(targetUrl);
+  if (typeof pi.on === 'function') {
+    pi.on('before_agent_start', (event) => {
+      const systemPrompt = typeof event?.systemPrompt === 'string' ? event.systemPrompt : '';
+      const limited = limitPiAvailableSkillDescriptions(systemPrompt);
+      return limited === undefined ? undefined : { systemPrompt: limited };
+    });
+  }
   for (const tool of tools) {
     pi.registerTool({
       name: tool.name,

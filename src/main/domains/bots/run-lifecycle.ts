@@ -64,6 +64,11 @@ import { consumeRunMemoryReads, formatMemoryReadPreview, mergeMemoryReadReceipts
 import { resolveEffectiveBotSessionSelection, shouldMarkExplicitModelSwitch } from './session-model-override';
 import { isEphemeralSubagentRun, prepareEphemeralSubagentRun, settleEphemeralSubagentRun } from '../subagents';
 import { materializeDeferredUserMessageIfNeeded } from './deferred-user-message';
+import {
+  buildSessionRecoveryHintSection,
+  collectCompanionImageAttachmentIds,
+  reconcileSessionRecoveryHintOnSettle,
+} from './recovery-hint';
 import { buildCoalescedBotHistory, buildPriorBotHistory } from './unanswered-history';
 import {
   computeBotContextFingerprint,
@@ -71,7 +76,6 @@ import {
   isInternalProactiveReflectionRun,
   resolveBotRunSessionId,
   type Bot,
-  type Message,
   type Session,
   type SessionSyncWatermark,
 } from './types';
@@ -565,6 +569,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ],
       });
     }
+    const recoveryHintSection = buildSessionRecoveryHintSection(session);
+    if (recoveryHintSection) turnContextSections.push(recoveryHintSection);
     turnContextSections.push(
       ...buildTurnInputContextSections({
         session,
@@ -602,22 +608,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const resolvedAttachments = attachments
       ? attachments.resolveForPrompt(bot.id, attachmentIds)
       : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
-    const collectCompanionImageIds = (companionMessages: Message[], seen: Set<string>): string[] => {
-      const ids: string[] = [];
-      for (const msg of companionMessages) {
-        if (!msg.attachments?.length) continue;
-        for (const att of msg.attachments) {
-          if (att?.id && (att.kind === 'image' || att.mimeType?.startsWith('image/')) && !seen.has(att.id)) {
-            seen.add(att.id);
-            ids.push(att.id);
-          }
-        }
-      }
-      return ids;
-    };
     const seenCurrentAttIds = new Set(attachmentIds);
-    const priorRunImageIds = collectCompanionImageIds(sameRunPriorUsers, seenCurrentAttIds);
-    const trailingSteerImageIds = collectCompanionImageIds(sameRunTrailingSteers, seenCurrentAttIds);
+    const priorRunImageIds = collectCompanionImageAttachmentIds(sameRunPriorUsers, seenCurrentAttIds);
+    const trailingSteerImageIds = collectCompanionImageAttachmentIds(sameRunTrailingSteers, seenCurrentAttIds);
     const resolvedPriorRunImages =
       attachments && priorRunImageIds.length > 0
         ? attachments
@@ -980,9 +973,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       return runPatch;
     }
     const sessionId = run.request.target.sessionId;
-    const session = sessionId ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId) : undefined;
+    let session = sessionId ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId) : undefined;
     if (!session || session.botId !== run.request.executor.id || store.get(STORE_TABLES.messages, 'run:' + run.id))
       return runPatch;
+    session = reconcileSessionRecoveryHintOnSettle(store, session, run);
     const messageId = prepared?.metadata?.userMessageId ?? run.request.input?.messageId;
     const isDelegationWakeup = run.request.origin?.delegationWakeup === true;
     const isWaitWake = run.request.origin?.kind === 'wait_wake';

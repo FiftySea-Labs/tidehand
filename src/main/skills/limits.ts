@@ -12,6 +12,8 @@ export const MAX_WORKSPACE_SKILLS = 50;
 /** Context injection anti-bloat budgets. */
 export const MAX_REQUIRED_SKILL_INLINE_CHARS = 16_000;
 export const MAX_SKILL_CATALOG_CHARS = 8_000;
+export const MAX_SKILL_DESCRIPTION_CODEPOINTS = 160;
+export const MAX_SKILL_CATALOG_DESCRIPTION_CHARS = 4_800;
 export const MAX_MENTIONED_SKILL_INLINE_CHARS = 16_000;
 
 /** Post-session Skill learning synthesis headroom (never silently truncate existing SKILL.md). */

@@ -56,6 +56,12 @@ export type RuntimeObservationEvent =
       readonly details?: OutputLimitDetails;
     }
   | {
+      readonly kind: 'tool_preparing';
+      readonly active: boolean;
+      readonly toolName?: string;
+      readonly targetPath?: string;
+    }
+  | {
       /**
        * Signals the start of a new assistant response turn so same-turn tool calls share one contract batch.
        * - `authoritative !== false` (default): exact per-response boundary emitted on every assistant message

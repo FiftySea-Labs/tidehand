@@ -1,5 +1,6 @@
 import type { FlowStepExecutionState } from './flow-graph';
 import {
+  buildToolPreparingClearPatch,
   isStaleOverlaySeq,
   mapRawRunEventType,
   mergeOverlaySteeredInputs,
@@ -10,6 +11,9 @@ import {
   parseOverlaySteerInput,
   parseOverlayStep,
   parseOverlayStepNote,
+  parseOverlayToolPreparing,
+  pruneOverlayToolPreparing,
+  resolveMergedToolPreparing,
   SETTLED_OVERLAY_GRACE_MS,
   upsertOverlayStep,
   upsertOverlayUiBlocks,
@@ -19,6 +23,7 @@ import {
   type OverlayRunStep,
   type OverlayRunStepNote,
   type OverlayStepLike,
+  type OverlayToolPreparing,
   type OverlayUiBlockLike,
 } from './run-overlay-collections';
 import { isTerminalRunStatus, isValidRunStatus } from './types';
@@ -43,6 +48,9 @@ export interface RunOverlayState<
   status?: OverlayRunStatus;
   steps?: TStep[];
   stepNotes?: OverlayRunStepNote[];
+  toolPreparing?: OverlayToolPreparing;
+  toolPreparingSeq?: number;
+  toolPreparingClearedAtSeq?: number;
   uiBlocks?: TUiBlock[];
   stepResults?: Record<string, FlowStepExecutionState>;
   steeredInputs?: OverlayRunSteeredInput[];
@@ -63,6 +71,7 @@ export interface AuthoritativeRunLike<
   lastSeq?: number;
   steps?: TStep[];
   stepNotes?: OverlayRunStepNote[];
+  toolPreparing?: { active: boolean; toolName?: string; targetPath?: string };
   uiBlocks?: TUiBlock[];
   steeredInputs?: OverlayRunSteeredInput[];
   result?: Record<string, unknown>;
@@ -335,11 +344,18 @@ export function mergeRunWithOverlay<
   TStep extends OverlayStepLike = OverlayRunStep,
   TUiBlock extends OverlayUiBlockLike = OverlayUiBlockLike,
 >(item: TRun, overlay: RunOverlayState<TStep, TUiBlock> | undefined): TRun {
-  if (!overlay) return item;
+  if (!overlay) {
+    if (item.toolPreparing && item.status !== 'running') {
+      const { toolPreparing: _omit, ...rest } = item;
+      return rest as TRun;
+    }
+    return item;
+  }
   const itemTerminal = isTerminalRunStatus(item.status);
   // Never regress an authoritative terminal run status back to an active status from a stale overlay.
   const overlayStatus =
     !itemTerminal && overlay.status && isValidRunStatus(overlay.status) ? overlay.status : undefined;
+  const effectiveStatus = overlayStatus ?? item.status;
   const mergedStepNotes = mergeOverlayStepNotes(item.stepNotes, overlay.stepNotes);
   const itemCaughtUpToReset = isResetMatchedByAuthoritative(item, overlay);
   const pendingUnmatchedReset = hasPendingUnmatchedReset(item, overlay);
@@ -386,13 +402,19 @@ export function mergeRunWithOverlay<
   const mergedUiBlocks = upsertOverlayUiBlocks(item.uiBlocks, overlay.uiBlocks);
   const mergedSteered = mergeOverlaySteeredInputs(item.steeredInputs, overlay.steeredInputs);
   const mergedResult = overlay.stepResults ? { ...(item.result ?? {}), stepResults: overlay.stepResults } : item.result;
+  const resolvedToolPreparing = resolveMergedToolPreparing(item, overlay, itemTerminal, effectiveStatus);
+  const baseItem =
+    'toolPreparing' in item && !resolvedToolPreparing
+      ? (({ toolPreparing: _omit, ...rest }) => rest as TRun)(item)
+      : item;
   return {
-    ...item,
+    ...baseItem,
     ...(overlayStatus ? { status: overlayStatus } : {}),
     text: mergedText ?? '',
     ...(mergedReasoning ? { reasoning: mergedReasoning } : {}),
     ...(mergedSteps ? { steps: mergedSteps } : {}),
     ...(mergedStepNotes ? { stepNotes: mergedStepNotes } : {}),
+    ...(resolvedToolPreparing ? { toolPreparing: resolvedToolPreparing } : {}),
     ...(mergedUiBlocks ? { uiBlocks: mergedUiBlocks } : {}),
     ...(mergedSteered ? { steeredInputs: mergedSteered } : {}),
     ...(mergedResult ? { result: mergedResult } : {}),
@@ -448,11 +470,13 @@ export function applyStatusToOverlayMap<
   if (cur && (cur.settledAt !== undefined || isTerminalRunStatus(cur.status)) && !isTerminalRunStatus(candidate)) {
     return current;
   }
+  const seqPatch = resolveSeqPatch(cur, seq, isCatchUpReplay);
   return {
     ...current,
     [runId]: {
       ...(cur ?? {}),
-      ...resolveSeqPatch(cur, seq, isCatchUpReplay),
+      ...seqPatch,
+      ...(candidate !== 'running' ? buildToolPreparingClearPatch(seqPatch.lastSeq ?? seq ?? cur?.lastSeq ?? 0) : {}),
       status: candidate,
     },
   };
@@ -497,6 +521,7 @@ export function applySettledToOverlayMap<
                 : {}),
           }
         : {}),
+      ...buildToolPreparingClearPatch(lastSeq ?? existing.lastSeq ?? 0),
       ...CLEAR_CATCH_UP,
       settledAt: nowMs,
     },
@@ -529,6 +554,32 @@ export function applyRunEventToOverlayMap<
 
   if (type === 'run.settled') {
     return applySettledToOverlayMap(current, runId, effectivePayload, nowMs, seq);
+  }
+  if (type === 'run.toolPreparing') {
+    if (authoritativeStatus && isTerminalRunStatus(authoritativeStatus)) return current;
+    if (cur && (cur.settledAt !== undefined || isTerminalRunStatus(cur.status))) return current;
+    if (!isCatchUpReplay && cur?.needsCatchUp) {
+      return holdOverlayForCatchUp(current, runId, cur, seq, onCatchUpNeeded);
+    }
+    if (typeof seq === 'number') {
+      if (typeof cur?.lastSeq === 'number' && seq < cur.lastSeq) return current;
+      if (typeof authoritativeLastSeq === 'number' && seq < authoritativeLastSeq) return current;
+    }
+    const nextPreparing = parseOverlayToolPreparing(effectivePayload);
+    const effectiveSeq = Math.max(seq ?? 0, cur?.lastSeq ?? 0, authoritativeLastSeq ?? 0);
+    if (!nextPreparing) {
+      if (!cur?.toolPreparing && (cur?.toolPreparingClearedAtSeq ?? -1) >= effectiveSeq) return current;
+      return { ...current, [runId]: { ...(cur ?? {}), ...buildToolPreparingClearPatch(effectiveSeq) } };
+    }
+    return {
+      ...current,
+      [runId]: {
+        ...(cur ?? {}),
+        toolPreparing: nextPreparing,
+        toolPreparingSeq: effectiveSeq,
+        toolPreparingClearedAtSeq: undefined,
+      },
+    };
   }
   if (isStaleOverlaySeq(cur, seq)) return current;
 
@@ -597,7 +648,15 @@ export function applyRunEventToOverlayMap<
             ...(result.segments ? { reasoningSegments: result.segments } : {}),
           }
       : {};
-    return { ...current, [runId]: { ...(cur ?? {}), ...seqPatch, ...contentPatch } };
+    return {
+      ...current,
+      [runId]: {
+        ...(cur ?? {}),
+        ...seqPatch,
+        ...buildToolPreparingClearPatch(seqPatch.lastSeq ?? seq ?? cur?.lastSeq ?? 0),
+        ...contentPatch,
+      },
+    };
   }
 
   if (type === 'run.stepNote') return applyStepNoteToOverlayMap(current, runId, effectivePayload, seq, isCatchUpReplay);
@@ -609,6 +668,7 @@ export function applyRunEventToOverlayMap<
       [runId]: {
         ...(cur ?? {}),
         ...seqPatch,
+        ...buildToolPreparingClearPatch(seqPatch.lastSeq ?? seq ?? cur?.lastSeq ?? 0),
         steps: upsertOverlayStep((cur?.steps ?? []) as unknown as OverlayRunStep[], step) as unknown as TStep[],
       },
     };
@@ -709,22 +769,25 @@ export function pruneSettledRunOverlays<
   let changed = false;
   const next: Record<string, RunOverlayState<TStep, TUiBlock>> = {};
   const byId = new Map(runs.map((run) => [run.id, run]));
-  for (const [runId, overlay] of Object.entries(current)) {
+  for (const [runId, rawOverlay] of Object.entries(current)) {
     const authoritative = byId.get(runId);
     if (authoritative && isTerminalRunStatus(authoritative.status)) {
       changed = true;
       continue;
     }
-    if (overlay.settledAt !== undefined && nowMs - overlay.settledAt >= graceMs) {
+    if (rawOverlay.settledAt !== undefined && nowMs - rawOverlay.settledAt >= graceMs) {
       changed = true;
       continue;
     }
     // Keep settled overlays intact during the grace window so lagging non-terminal
     // snapshots never trim segments or clear redacted text / textReplacedSeq.
-    if (overlay.settledAt !== undefined) {
-      next[runId] = overlay;
+    if (rawOverlay.settledAt !== undefined) {
+      next[runId] = rawOverlay;
       continue;
     }
+    const prunedPreparing = pruneOverlayToolPreparing(rawOverlay, authoritative);
+    const overlay = prunedPreparing.overlay;
+    if (prunedPreparing.changed) changed = true;
     if (
       authoritative &&
       typeof authoritative.lastSeq === 'number' &&

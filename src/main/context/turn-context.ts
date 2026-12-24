@@ -17,7 +17,8 @@ export type TurnContextKind =
   | 'voice_dictation'
   | 'project_topic_shift'
   | 'project_external_edits'
-  | 'group_note';
+  | 'group_note'
+  | 'recovery_hint';
 
 export const VOICE_DICTATION_TURN_CONTEXT_LINE =
   'Voice dictation input: minor homophone, proper-noun, or punctuation errors are possible; infer intent from context without pointing out transcription mistakes unless critical details are ambiguous.';
@@ -84,6 +85,7 @@ const EPHEMERAL_TURN_CONTEXT_KINDS = new Set<TurnContextKind>([
   'voice_dictation',
   'project_topic_shift',
   'project_external_edits',
+  'recovery_hint',
 ]);
 
 export class TurnContextState {

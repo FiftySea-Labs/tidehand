@@ -556,6 +556,8 @@ export type RunToolLoopDetail = {
 };
 
 export type RunErrorDetail = {
+  code?: string;
+  causeCode?: string;
   reason?: string;
   errRef?: string;
   protocolCode?: number;
@@ -579,6 +581,12 @@ export type ModelRetryProgress = {
   maxAttempts?: number;
   delayMs?: number;
   active: boolean;
+};
+
+export type ToolPreparingProgress = {
+  active: boolean;
+  toolName?: string;
+  targetPath?: string;
 };
 
 export type Run = Item & {
@@ -607,6 +615,8 @@ export type Run = Item & {
   errorDetail?: RunErrorDetail;
   errorDismissed?: boolean;
   modelRetryAt?: number;
+  /** Ephemeral live indicator while a slow streaming tool call is still generating parameters. */
+  toolPreparing?: ToolPreparingProgress;
   needsVerification?: boolean;
   actualModel?: Data;
   switchOffer?: SwitchOffer;
@@ -625,6 +635,8 @@ export interface Runs {
     botId: string,
     sessionId: string,
   ): { runId: string; usage: RunUsage; principalId?: string } | undefined;
+  /** Read-only lookup of strictly in-memory active `tool_preparing` state for a running run. */
+  getActiveToolPreparing?(runId: string): ToolPreparingProgress | undefined;
   settleBotApprovalsOnTrustedUpgrade?(botId: string): number;
   settleFlowApprovalsOnTrustedUpgrade?(flowId: string): number;
 }
@@ -771,6 +783,7 @@ export interface Execution {
   recordDagSteps?(stepResults: Data): void;
   recordUiBlock?(block: UiBlock): void;
   reportRetryProgress?(progress: ModelRetryProgress): void;
+  reportToolPreparing?(progress: ToolPreparingProgress): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   /** Losslessly caches an earlier tool output in the per-run spillover cache and returns its `resultId` for `read_tool_result`. */
   spillToolOutput?(toolName: string, rawText: string): { resultId: string } | undefined;

@@ -47,6 +47,20 @@ export interface OverlayRunSteeredInput {
   createdAt: number;
 }
 
+export interface OverlayToolPreparing {
+  active: true;
+  toolName?: string;
+  targetPath?: string;
+}
+
+export interface OverlayToolPreparingSlice {
+  toolPreparing?: OverlayToolPreparing;
+  toolPreparingSeq?: number;
+  toolPreparingClearedAtSeq?: number;
+  settledAt?: number;
+  lastSeq?: number;
+}
+
 export interface OverlayDeltaSegment {
   fromSeq: number;
   toSeq: number;
@@ -85,6 +99,7 @@ const RAW_EVENT_TYPE_MAP: Record<string, string> = {
   delta: 'run.delta',
   reasoning_delta: 'run.reasoning',
   step_note: 'run.stepNote',
+  tool_preparing: 'run.toolPreparing',
   step: 'run.step',
   tool_start: 'run.step',
   tool_end: 'run.step',
@@ -369,6 +384,81 @@ export function parseOverlayStep(
     ...(error ? { error } : {}),
     ...(errorDetail ? { errorDetail } : {}),
     ...(subagent ? { subagent } : {}),
+  };
+}
+
+export function parseOverlayToolPreparing(raw: unknown): OverlayToolPreparing | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  if (rec.active !== true) return undefined;
+  const toolName = typeof rec.toolName === 'string' && rec.toolName.trim() ? rec.toolName.trim() : undefined;
+  const targetPath = typeof rec.targetPath === 'string' && rec.targetPath.trim() ? rec.targetPath.trim() : undefined;
+  return {
+    active: true,
+    ...(toolName ? { toolName } : {}),
+    ...(targetPath ? { targetPath } : {}),
+  };
+}
+
+export function buildToolPreparingClearPatch(clearedAtSeq: number) {
+  return {
+    toolPreparing: undefined,
+    toolPreparingSeq: undefined,
+    toolPreparingClearedAtSeq: clearedAtSeq,
+  } as const;
+}
+
+export function resolveMergedToolPreparing(
+  item: { lastSeq?: number; toolPreparing?: { active?: boolean; toolName?: string; targetPath?: string } },
+  overlay: OverlayToolPreparingSlice,
+  itemTerminal: boolean,
+  effectiveStatus: string,
+): OverlayToolPreparing | undefined {
+  if (itemTerminal || overlay.settledAt !== undefined || effectiveStatus !== 'running') return undefined;
+  if (overlay.toolPreparing?.active) {
+    if (
+      typeof item.lastSeq === 'number' &&
+      typeof overlay.toolPreparingSeq === 'number' &&
+      item.lastSeq > overlay.toolPreparingSeq
+    ) {
+      return parseOverlayToolPreparing(item.toolPreparing);
+    }
+    return overlay.toolPreparing;
+  }
+  if (
+    overlay.toolPreparingClearedAtSeq !== undefined &&
+    (typeof item.lastSeq !== 'number' || overlay.toolPreparingClearedAtSeq >= item.lastSeq)
+  ) {
+    return undefined;
+  }
+  if (typeof overlay.lastSeq === 'number' && typeof item.lastSeq === 'number' && overlay.lastSeq > item.lastSeq) {
+    return undefined;
+  }
+  return parseOverlayToolPreparing(item.toolPreparing);
+}
+
+export function pruneOverlayToolPreparing<T extends OverlayToolPreparingSlice>(
+  overlay: T,
+  authoritative: { status: string; lastSeq?: number } | undefined,
+): { overlay: T; changed: boolean } {
+  if (!authoritative) return { overlay, changed: false };
+  const authSeq = typeof authoritative.lastSeq === 'number' ? authoritative.lastSeq : undefined;
+  const clearPreparing =
+    Boolean(overlay.toolPreparing) &&
+    (authoritative.status !== 'running' ||
+      (authSeq !== undefined && typeof overlay.toolPreparingSeq === 'number' && authSeq > overlay.toolPreparingSeq));
+  const clearClearedAt =
+    overlay.toolPreparingClearedAtSeq !== undefined &&
+    authSeq !== undefined &&
+    authSeq > overlay.toolPreparingClearedAtSeq;
+  if (!clearPreparing && !clearClearedAt) return { overlay, changed: false };
+  return {
+    overlay: {
+      ...overlay,
+      ...(clearPreparing ? { toolPreparing: undefined, toolPreparingSeq: undefined } : {}),
+      ...(clearClearedAt ? { toolPreparingClearedAtSeq: undefined } : {}),
+    },
+    changed: true,
   };
 }
 

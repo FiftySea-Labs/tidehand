@@ -73,6 +73,7 @@ export type ToolsExtras = {
   markProjectInternalWrite?: (projectId: string, relPath: string) => void;
   projectIndexer?: import('../projects/indexer').ProjectIndexer;
   skills?: ReturnType<typeof createSkills>;
+  redactSecret?: (text: string) => string;
   vault?: Vault;
   attachments?: Attachments;
   stageRunAttachment?: (

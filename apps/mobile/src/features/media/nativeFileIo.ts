@@ -1,5 +1,8 @@
-import { mobileCryptoProvider } from '../../transport/mobileCrypto';
+import { sha256 } from '@noble/hashes/sha2';
+import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import { uint8ArrayToBase64 } from './binaryUtils';
+
+export const MOBILE_SHA256_CHUNK_BYTES = 256 * 1024;
 
 const IOS_UNSUPPORTED_VIDEO_EXT_RE = /\.(webm|mkv|avi|ogv|mpeg|mpg|flv|wmv)$/i;
 const IOS_UNSUPPORTED_VIDEO_MIMES = new Set([
@@ -81,22 +84,65 @@ function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
+function throwIfHashAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new RemoteProtocolError('TRANSFER_CANCELLED');
+  }
+}
+
+/**
+ * Pure-JS incremental SHA-256 hashing over `<= 256 KiB` chunks that yields to the
+ * event loop (`setTimeout(0)`) between chunks and checks `AbortSignal` before each
+ * slice and immediately after each yield so UI frames and cancellations stay responsive.
+ */
+export async function sha256BytesChunked(
+  bytes: Uint8Array,
+  options?: {
+    signal?: AbortSignal;
+    onChunk?: (offset: number, length: number) => void;
+    yieldChunk?: () => Promise<void>;
+  },
+): Promise<string> {
+  throwIfHashAborted(options?.signal);
+  const hash = sha256.create();
+  if (bytes.byteLength === 0) {
+    return bytesToHex(hash.digest());
+  }
+  const yieldToLoop = options?.yieldChunk ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  for (let offset = 0; offset < bytes.byteLength; offset += MOBILE_SHA256_CHUNK_BYTES) {
+    throwIfHashAborted(options?.signal);
+    const end = Math.min(offset + MOBILE_SHA256_CHUNK_BYTES, bytes.byteLength);
+    const slice = bytes.subarray(offset, end);
+    options?.onChunk?.(offset, slice.byteLength);
+    hash.update(slice);
+    if (end < bytes.byteLength) {
+      await yieldToLoop();
+      throwIfHashAborted(options?.signal);
+    }
+  }
+  return bytesToHex(hash.digest());
+}
+
 /**
  * Computes lowercase hex SHA-256 using native platform primitives whenever available
- * (`expo-crypto` native digest -> WebCrypto `SubtleCrypto` -> pure-JS `@noble/hashes` fallback)
- * so multi-megabyte video downloads never block the Hermes JS thread.
+ * (`expo-crypto` native digest -> WebCrypto `SubtleCrypto` -> chunked 256 KiB
+ * event-loop-yielding `@noble/hashes/sha2` fallback) so multi-megabyte media
+ * transfers never block the Hermes JS thread and honor `AbortSignal` cancellation.
  */
-export async function computeMobileSha256Hex(bytes: Uint8Array): Promise<string> {
+export async function computeMobileSha256Hex(bytes: Uint8Array, options?: { signal?: AbortSignal }): Promise<string> {
+  throwIfHashAborted(options?.signal);
   try {
     // Static require keeps Metro bundling `expo-crypto` while avoiding TS pulling RN types into root typecheck.
     const expoCrypto = require('expo-crypto') as ExpoCryptoDigestModule;
     const sha256Algo = expoCrypto?.CryptoDigestAlgorithm?.SHA256 ?? 'SHA-256';
     if (typeof expoCrypto?.digest === 'function') {
       const digestBuf = await expoCrypto.digest(sha256Algo, bytes);
+      throwIfHashAborted(options?.signal);
       return bytesToHex(new Uint8Array(digestBuf));
     }
-  } catch {
-    // Fall through to SubtleCrypto / noble fallback.
+  } catch (err) {
+    if (err instanceof RemoteProtocolError && err.code === 'TRANSFER_CANCELLED') throw err;
+    // Fall through to SubtleCrypto / chunked noble fallback.
   }
 
   try {
@@ -105,13 +151,15 @@ export async function computeMobileSha256Hex(bytes: Uint8Array): Promise<string>
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
       const digestBuf = await subtle.digest('SHA-256', copy.buffer);
+      throwIfHashAborted(options?.signal);
       return bytesToHex(new Uint8Array(digestBuf));
     }
-  } catch {
-    // Fall through to pure-JS noble SHA-256.
+  } catch (err) {
+    if (err instanceof RemoteProtocolError && err.code === 'TRANSFER_CANCELLED') throw err;
+    // Fall through to chunked pure-JS noble SHA-256.
   }
 
-  return bytesToHex(mobileCryptoProvider.sha256(bytes));
+  return sha256BytesChunked(bytes, options);
 }
 
 /**

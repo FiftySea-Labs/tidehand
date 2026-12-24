@@ -1,4 +1,9 @@
-import { isSameMessageTriggerMeta, type MessageTriggerMeta } from '@tidehand/remote-protocol';
+import { buildAssistantFoldSummary, isAssistantMessageCollapsible } from '@tidehand/composer-kit';
+import {
+  isSameMessageTriggerMeta,
+  normalizeMessageTriggerMeta,
+  type MessageTriggerMeta,
+} from '@tidehand/remote-protocol';
 
 export interface StreamProjectedMessage {
   id: string;
@@ -18,6 +23,140 @@ export interface StreamProjectedMessage {
   outboxError?: string;
 }
 
+const itemSignatureCache = new WeakMap<object, string>();
+let objectSignatureComputations = 0;
+let objectSignatureHits = 0;
+
+export interface SettledMessageRenderMeta {
+  readonly canFoldAssistant: boolean;
+  readonly foldSummary?: ReturnType<typeof buildAssistantFoldSummary>;
+  readonly normalizedTrigger?: MessageTriggerMeta;
+  readonly inlineImageUrls: readonly string[];
+  readonly toolBlockIds: readonly string[];
+}
+
+interface SettledMessageRenderMetaEntry {
+  readonly text: string;
+  readonly trigger: unknown;
+  readonly attachments: readonly unknown[] | undefined;
+  readonly uiBlocks: readonly unknown[] | undefined;
+  readonly meta: SettledMessageRenderMeta;
+}
+
+const settledMessageRenderMetaCache = new WeakMap<object, SettledMessageRenderMetaEntry>();
+let derivedMetaComputations = 0;
+let derivedMetaHits = 0;
+
+const MARKDOWN_INLINE_IMAGE_RE = /!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu;
+
+function extractInlineImageUrls(text: string): string[] {
+  if (!text || !text.includes('![')) return [];
+  const urls: string[] = [];
+  MARKDOWN_INLINE_IMAGE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MARKDOWN_INLINE_IMAGE_RE.exec(text)) !== null) {
+    const url = match[1]?.trim();
+    if (url) urls.push(url);
+  }
+  return urls;
+}
+
+function extractToolBlockIds(uiBlocks: readonly unknown[] | undefined): string[] {
+  if (!uiBlocks?.length) return [];
+  const ids: string[] = [];
+  for (const block of uiBlocks) {
+    if (block && typeof block === 'object' && typeof (block as { id?: unknown }).id === 'string') {
+      const id = (block as { id: string }).id.trim();
+      if (id) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * WeakMap-memoized derived render projection for settled messages (`!msg.streaming`).
+ * Avoids re-scanning markdown foldability, inline image URLs, trigger metadata, and UI
+ * block descriptors on every streaming render tick while keeping garbage collection automatic.
+ */
+export function deriveSettledMessageRenderMeta(
+  msg: Pick<StreamProjectedMessage, 'role' | 'text' | 'trigger' | 'attachments' | 'uiBlocks' | 'streaming'>,
+): SettledMessageRenderMeta {
+  if (!msg.streaming) {
+    const cached = settledMessageRenderMetaCache.get(msg);
+    if (
+      cached &&
+      cached.text === msg.text &&
+      cached.trigger === msg.trigger &&
+      cached.attachments === msg.attachments &&
+      cached.uiBlocks === msg.uiBlocks
+    ) {
+      derivedMetaHits += 1;
+      return cached.meta;
+    }
+  }
+  derivedMetaComputations += 1;
+  const canFoldAssistant = msg.role === 'assistant' && isAssistantMessageCollapsible(msg.text);
+  const foldSummary = canFoldAssistant ? buildAssistantFoldSummary(msg.text) : undefined;
+  const normalizedTrigger = normalizeMessageTriggerMeta(msg.trigger);
+  const inlineImageUrls = extractInlineImageUrls(msg.text);
+  const toolBlockIds = extractToolBlockIds(msg.uiBlocks);
+  const meta: SettledMessageRenderMeta = {
+    canFoldAssistant,
+    ...(foldSummary !== undefined ? { foldSummary } : {}),
+    ...(normalizedTrigger !== undefined ? { normalizedTrigger } : {}),
+    inlineImageUrls,
+    toolBlockIds,
+  };
+  if (!msg.streaming) {
+    settledMessageRenderMetaCache.set(msg, {
+      text: msg.text,
+      trigger: msg.trigger,
+      attachments: msg.attachments,
+      uiBlocks: msg.uiBlocks,
+      meta,
+    });
+  }
+  return meta;
+}
+
+/** Exposes WeakMap memoization metrics for unit tests and profiling harnesses. */
+export function getStreamProjectionCacheStats(): {
+  objectSignatureComputations: number;
+  objectSignatureHits: number;
+  derivedMetaComputations: number;
+  derivedMetaHits: number;
+} {
+  return {
+    objectSignatureComputations,
+    objectSignatureHits,
+    derivedMetaComputations,
+    derivedMetaHits,
+  };
+}
+
+export function resetStreamProjectionCacheStats(): void {
+  objectSignatureComputations = 0;
+  objectSignatureHits = 0;
+  derivedMetaComputations = 0;
+  derivedMetaHits = 0;
+}
+
+function cachedObjectSignature(obj: object): string | undefined {
+  const existing = itemSignatureCache.get(obj);
+  if (existing !== undefined) {
+    objectSignatureHits += 1;
+    return existing;
+  }
+  objectSignatureComputations += 1;
+  try {
+    const serialized = JSON.stringify(obj);
+    itemSignatureCache.set(obj, serialized);
+    return serialized;
+  } catch {
+    return undefined;
+  }
+}
+
 function areItemsSignatureEqual(prev: readonly unknown[] | undefined, next: readonly unknown[] | undefined): boolean {
   if (prev === next) return true;
   const prevLen = prev?.length ?? 0;
@@ -29,11 +168,9 @@ function areItemsSignatureEqual(prev: readonly unknown[] | undefined, next: read
     const b = next![i];
     if (a === b) continue;
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-    try {
-      if (JSON.stringify(a) !== JSON.stringify(b)) return false;
-    } catch {
-      return false;
-    }
+    const sigA = cachedObjectSignature(a);
+    const sigB = cachedObjectSignature(b);
+    if (sigA === undefined || sigB === undefined || sigA !== sigB) return false;
   }
   return true;
 }

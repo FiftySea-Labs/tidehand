@@ -98,6 +98,8 @@ export const enErrors = defineMessages('errors', {
     'Timed out waiting for the model provider response. Earlier external actions may have already taken effect—verify before retrying.',
   'errors.host.EXECUTION_UNKNOWN_TURN_STALL_TIMEOUT':
     'Stopped automatically after prolonged inactivity. Earlier external actions may have already taken effect—verify before retrying.',
+  'errors.host.EXECUTION_UNKNOWN_REPETITION_LOOP':
+    'Stopped automatically after the model repeated the same text in a loop. Earlier external actions may have already taken effect—verify before retrying.',
   'errors.host.MODEL_STREAM_INTERRUPTED':
     'The model response stream was interrupted by a network change or reset. Completed steps were not affected and you can safely retry.',
   'errors.host.LOCAL_PROXY_UNREACHABLE':
@@ -115,6 +117,14 @@ export const enErrors = defineMessages('errors', {
     'This run reached the maximum cumulative model processing time and was stopped automatically. No persistent write actions were executed; narrow the scope or switch to a faster model and retry.',
   'errors.host.MODEL_TURN_STALL_TIMEOUT':
     'This turn produced no activity for an extended period and was stopped automatically. Please retry.',
+  'errors.host.MODEL_REPETITION_LOOP_DETECTED':
+    'The model got stuck repeating the same text and this turn was stopped automatically. Retry or send a new message to continue.',
+  'errors.host.MODEL_CONTEXT_OVERFLOW_COMPACTION_THRASHING':
+    'Claude Code stopped after repeated context compactions filled the window again. The session was reset—send your next message to continue in a fresh session, or reduce loaded instructions/tools.',
+  'errors.host.SKILL_SECRET_REDACTED':
+    'Blocked saving this Skill because it contains a secret or token that triggered redaction.',
+  'errors.host.SKILL_FILTER_MARKER_ADDED':
+    'Blocked saving this Skill because it copied redacted placeholders ([REDACTED] or •••) from the conversation.',
   'errors.host.MODEL_TOOL_LOOP_DETECTED':
     'The model got stuck repeating tool calls and this turn was stopped automatically. Adjust the request or switch models to continue.',
   'errors.host.MODEL_TOOL_LOOP_DETECTED_CONSECUTIVE':
