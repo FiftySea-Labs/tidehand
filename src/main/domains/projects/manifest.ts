@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { HostError, type Store } from '../../../shared/host';
 import {
   MAX_PROJECT_PINNED_FILES,
@@ -720,11 +720,19 @@ export function patchProjectManifestForUpdate(params: {
   validatedInboxDir?: string;
 }): void {
   const { patch } = params;
+  const hasInstructionsFilePatch = patch.instructionsFile !== undefined;
+  const hasAssetsDirPatch = patch.assetsDir !== undefined;
+  const hasDailyNotePatch = patch.dailyNote !== undefined;
+  const hasDocumentTemplatesPatch = patch.documentTemplates !== undefined;
+
   if (
     patch.immutableDirs === undefined &&
     patch.pinnedFiles === undefined &&
     patch.actions === undefined &&
-    patch.assetsDir === undefined &&
+    !hasInstructionsFilePatch &&
+    !hasAssetsDirPatch &&
+    !hasDailyNotePatch &&
+    !hasDocumentTemplatesPatch &&
     patch.propertySchemas === undefined &&
     patch.icon === undefined &&
     patch.color === undefined &&
@@ -737,6 +745,104 @@ export function patchProjectManifestForUpdate(params: {
   ) {
     return;
   }
+
+  let validatedInstructionsFile: string | undefined;
+  if (hasInstructionsFilePatch) {
+    if (patch.instructionsFile === null || patch.instructionsFile === '') {
+      validatedInstructionsFile = undefined;
+    } else {
+      const sanitized = sanitizeInstructionsFileName(patch.instructionsFile);
+      if (!sanitized) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'instructionsFile',
+          reason: 'instructionsFile must be PROJECT.md, AGENTS.md, or CLAUDE.md.',
+        });
+      }
+      validatedInstructionsFile = sanitized;
+    }
+  }
+
+  let validatedAssetsDir: string | undefined;
+  if (hasAssetsDirPatch) {
+    if (patch.assetsDir === null || (typeof patch.assetsDir === 'string' && !patch.assetsDir.trim())) {
+      validatedAssetsDir = undefined;
+    } else {
+      const sanitized = sanitizeSafeRelDirOrTemplate(patch.assetsDir);
+      if (!sanitized) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'assetsDir',
+          reason: 'assetsDir must be a safe project-relative directory path.',
+        });
+      }
+      validatedAssetsDir = sanitized;
+    }
+  }
+
+  let validatedDailyNote: ProjectDailyNoteConfig | undefined;
+  if (hasDailyNotePatch) {
+    if (patch.dailyNote === null) {
+      validatedDailyNote = undefined;
+    } else {
+      const sanitized = sanitizeDailyNoteConfig(patch.dailyNote);
+      if (!sanitized) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'dailyNote',
+          reason: 'dailyNote.pathTemplate must be a safe project-relative path template.',
+        });
+      }
+      validatedDailyNote = sanitized;
+    }
+  }
+
+  let validatedDocumentTemplates: ProjectDocumentTemplate[] | undefined;
+  if (hasDocumentTemplatesPatch) {
+    if (
+      patch.documentTemplates === null ||
+      (Array.isArray(patch.documentTemplates) && patch.documentTemplates.length === 0)
+    ) {
+      validatedDocumentTemplates = undefined;
+    } else if (!Array.isArray(patch.documentTemplates)) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'documentTemplates',
+        reason: 'documentTemplates must be an array or null.',
+      });
+    } else {
+      if (patch.documentTemplates.length > 24) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'documentTemplates',
+          reason: 'documentTemplates cannot exceed 24 entries.',
+        });
+      }
+      const seenIds = new Set<string>();
+      for (const rawItem of patch.documentTemplates) {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+          throw new HostError('INVALID_FIELD', {
+            field: 'documentTemplates',
+            reason: 'Each document template must be an object.',
+          });
+        }
+        const item = rawItem as Record<string, unknown>;
+        const id = typeof item.id === 'string' ? item.id.trim() : '';
+        const label = typeof item.label === 'string' ? item.label.trim() : '';
+        const safeFileName = sanitizeSafeRelDirOrTemplate(item.fileNameTemplate);
+        if (!id || !label || !safeFileName || seenIds.has(id)) {
+          throw new HostError('INVALID_FIELD', {
+            field: 'documentTemplates',
+            reason: 'Each document template requires a unique id, label, and safe fileNameTemplate.',
+          });
+        }
+        if (item.defaultDir !== undefined && item.defaultDir !== '' && !sanitizeSafeRelDirOrTemplate(item.defaultDir)) {
+          throw new HostError('INVALID_FIELD', {
+            field: 'documentTemplates',
+            reason: 'documentTemplates[].defaultDir must be a safe project-relative path.',
+          });
+        }
+        seenIds.add(id);
+      }
+      validatedDocumentTemplates = sanitizeDocumentTemplates(patch.documentTemplates);
+    }
+  }
+
   const loaded = readProjectManifest(params.rootPath);
   if (loaded.corruptError || loaded.readOnlyHigherVersion) return;
   const nextManifest: Partial<ProjectManifestV1> = {
@@ -744,7 +850,10 @@ export function patchProjectManifestForUpdate(params: {
     name: params.nextName,
     ...(params.nextIcon !== undefined ? { icon: params.nextIcon } : {}),
     ...(params.nextColor !== undefined ? { color: params.nextColor } : {}),
-    ...(typeof patch.assetsDir === 'string' ? { assetsDir: normalizeProjectRelPath(patch.assetsDir) } : {}),
+    ...(hasInstructionsFilePatch ? { instructionsFile: validatedInstructionsFile } : {}),
+    ...(hasAssetsDirPatch ? { assetsDir: validatedAssetsDir } : {}),
+    ...(hasDailyNotePatch ? { dailyNote: validatedDailyNote } : {}),
+    ...(hasDocumentTemplatesPatch ? { documentTemplates: validatedDocumentTemplates } : {}),
     ...(patch.propertySchemas && typeof patch.propertySchemas === 'object'
       ? { propertySchemas: patch.propertySchemas as ProjectManifestV1['propertySchemas'] }
       : {}),
@@ -764,4 +873,17 @@ export function patchProjectManifestForUpdate(params: {
     ...(params.hasInboxDirPatch ? { inboxDir: params.validatedInboxDir } : {}),
   };
   writeProjectManifest(params.rootPath, nextManifest, loaded.sha256);
+}
+
+/** Apply manifest, automations, and instructions files from a validated project config bundle. */
+export function applyProjectConfigBundleFiles(rootPath: string, bundle: ProjectConfigBundle): void {
+  if (bundle.manifest) writeProjectManifest(rootPath, bundle.manifest);
+  // Imported automations deliberately require fresh local SHA-256 owner consent before activating.
+  if (bundle.automations) writeProjectAutomations(rootPath, bundle.automations);
+  if (bundle.instructionsFileName && typeof bundle.instructionsContent === 'string') {
+    const safeName = basename(bundle.instructionsFileName);
+    if (safeName === 'PROJECT.md' || safeName === 'AGENTS.md' || safeName === 'CLAUDE.md') {
+      writeFileAtomicChecked(join(rootPath, safeName), bundle.instructionsContent);
+    }
+  }
 }

@@ -1,12 +1,21 @@
 import type { ProjectConversationMode } from '@tidehand/remote-protocol';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Reicon } from '../../components/Reicon';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import { getAclPresetLabel } from '../security/aclPermissions';
 import type { MobileTheme } from '../../theme/tokens';
-import type { MobileProjectDirResponse } from './projectClient';
+import { getAclPresetLabel } from '../security/aclPermissions';
+import {
+  SettingsActionRow,
+  SettingsInfoRow,
+  SettingsNavRow,
+  SettingsOptionList,
+  SettingsSection,
+  SettingsSwitchRow,
+} from '../settings/components/SettingsPrimitives';
 import { MobileProjectDirectoryPickerContent } from './MobileProjectDirectoryPickerSheet';
+import type { MobileProjectDirResponse } from './projectClient';
 import type { MobileProjectSharingMember } from './projectV3Client';
 
 interface SharingDraft {
@@ -38,6 +47,7 @@ export function MobileProjectSharingPanel(props: {
   const [members, setMembers] = useState<MobileProjectSharingMember[]>([]);
   const [drafts, setDrafts] = useState<Record<string, SharingDraft>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [activeMemberId, setActiveMemberId] = useState<string | null>(null);
   const [pickerMemberId, setPickerMemberId] = useState<string | null>(null);
 
   const load = async () => {
@@ -102,6 +112,7 @@ export function MobileProjectSharingPanel(props: {
         return next;
       });
       mobileToast.success(tMobile(language, 'mobile.projects.sharingSavedToast', { name: m.displayName }));
+      setActiveMemberId(null);
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED' && !confirmSharePrivacyIsolated) {
@@ -131,21 +142,33 @@ export function MobileProjectSharingPanel(props: {
     }
   };
 
+  const modeLabel = (mode: MobileProjectSharingMember['mode']) => {
+    if (mode === 'manage') return tMobile(language, 'mobile.projects.sharingManagedOnDesktop');
+    if (mode === 'collaborate') return tMobile(language, 'mobile.projects.sharingCollaborate');
+    if (mode === 'view_only') return tMobile(language, 'mobile.projects.sharingViewOnly');
+    return tMobile(language, 'mobile.projects.sharingNone');
+  };
+
   if (loading) {
     return (
-      <View style={{ padding: 24, alignItems: 'center' }}>
+      <View style={styles.loadingWrap}>
         <ActivityIndicator color={c.accent} />
       </View>
     );
   }
 
   if (members.length === 0) {
-    return <Text style={[styles.empty, { color: c.muted }]}>{tMobile(language, 'mobile.projects.sharingEmpty')}</Text>;
+    return (
+      <SettingsSection
+        title={tMobile(language, 'mobile.projects.settingsTabSharing')}
+        footer={tMobile(language, 'mobile.projects.sharingEmpty')}
+      >
+        <SettingsInfoRow icon="users" label={tMobile(language, 'mobile.projects.settingsTabSharing')} value="0" />
+      </SettingsSection>
+    );
   }
 
   const pickerMember = pickerMemberId ? (members.find((m) => m.principalId === pickerMemberId) ?? null) : null;
-
-  // Render excluded-folder picker in-sheet inside Settings modal to avoid stacking a second native Modal on iOS.
   if (pickerMember) {
     return (
       <MobileProjectDirectoryPickerContent
@@ -174,172 +197,112 @@ export function MobileProjectSharingPanel(props: {
     );
   }
 
+  const activeMember = activeMemberId ? (members.find((m) => m.principalId === activeMemberId) ?? null) : null;
+  if (activeMember) {
+    const isDesktopManaged = activeMember.mode === 'manage';
+    const draft = getDraft(activeMember);
+    const shared = draft.mode !== 'none';
+
+    return (
+      <View style={styles.root} testID={`projectSharing.member.${activeMember.principalId}`}>
+        <Pressable onPress={() => setActiveMemberId(null)} style={styles.memberBackRow}>
+          <Reicon name="chevronLeft" color={c.accent} size={16} boxSize={18} />
+          <Text style={[styles.memberBackText, { color: c.accent }]}>
+            {tMobile(language, 'mobile.projects.settingsTabSharing')}
+          </Text>
+        </Pressable>
+
+        <SettingsSection title={`${activeMember.displayName} · ${getAclPresetLabel(activeMember.preset, language)}`}>
+          {isDesktopManaged ? (
+            <SettingsInfoRow
+              icon="shieldCheck"
+              label={tMobile(language, 'mobile.projects.settingsAccessRole')}
+              value={tMobile(language, 'mobile.projects.sharingManagedOnDesktop')}
+            />
+          ) : (
+            <SettingsOptionList
+              options={[
+                { value: 'none', label: tMobile(language, 'mobile.projects.sharingNone') },
+                { value: 'view_only', label: tMobile(language, 'mobile.projects.sharingViewOnly') },
+                { value: 'collaborate', label: tMobile(language, 'mobile.projects.sharingCollaborate') },
+              ]}
+              selectedValue={draft.mode}
+              onSelect={(mode) => patchDraft(activeMember, (cur) => ({ ...cur, mode }))}
+            />
+          )}
+        </SettingsSection>
+
+        {!isDesktopManaged && shared ? (
+          <>
+            <SettingsSection title={tMobile(language, 'mobile.projects.sharingConvLabel')}>
+              <SettingsOptionList
+                options={[
+                  { value: 'isolated', label: tMobile(language, 'mobile.projects.sharingConvIsolated') },
+                  { value: 'shared', label: tMobile(language, 'mobile.projects.sharingConvShared') },
+                ]}
+                selectedValue={draft.conversationMode}
+                onSelect={(cm) => patchDraft(activeMember, (cur) => ({ ...cur, conversationMode: cm }))}
+              />
+            </SettingsSection>
+
+            <SettingsSection>
+              <SettingsNavRow
+                icon="folder"
+                title={tMobile(language, 'mobile.projects.sharingExcludedLabel')}
+                value={
+                  draft.excludedSubdirs.length > 0
+                    ? String(draft.excludedSubdirs.length)
+                    : tMobile(language, 'mobile.projects.noneConfigured')
+                }
+                onPress={() => setPickerMemberId(activeMember.principalId)}
+              />
+              <SettingsSwitchRow
+                title={tMobile(language, 'mobile.projects.sharingSyncExecutors')}
+                value={draft.syncBaseExecutors}
+                onValueChange={(v) => patchDraft(activeMember, (cur) => ({ ...cur, syncBaseExecutors: v }))}
+              />
+            </SettingsSection>
+          </>
+        ) : null}
+
+        {!isDesktopManaged ? (
+          <SettingsSection>
+            <SettingsActionRow
+              title={tMobile(
+                language,
+                savingId === activeMember.principalId ? 'mobile.projects.saving' : 'mobile.projects.save',
+              )}
+              tone="accent"
+              centered
+              disabled={savingId === activeMember.principalId}
+              onPress={() => void handleSave(activeMember)}
+              testID={`projectSharing.save.${activeMember.principalId}`}
+            />
+          </SettingsSection>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
-    <View style={styles.root}>
-      {members.map((m) => {
-        const isDesktopManaged = m.mode === 'manage';
-        const draft = getDraft(m);
-        const shared = draft.mode !== 'none';
-        return (
-          <View
-            key={m.principalId}
-            style={[styles.memberCard, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
-            testID={`projectSharing.member.${m.principalId}`}
-          >
-            <View style={styles.memberHead}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.name, { color: c.text }]}>{m.displayName}</Text>
-                <Text style={[styles.meta, { color: c.muted }]}>{getAclPresetLabel(m.preset, language)}</Text>
-              </View>
-              {!isDesktopManaged ? (
-                <Pressable
-                  disabled={savingId === m.principalId}
-                  onPress={() => void handleSave(m)}
-                  style={[
-                    styles.ctaBtn,
-                    { backgroundColor: c.ctaNeutral, opacity: savingId === m.principalId ? 0.55 : 1 },
-                  ]}
-                  testID={`projectSharing.save.${m.principalId}`}
-                >
-                  <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
-                    {tMobile(language, savingId === m.principalId ? 'mobile.projects.saving' : 'mobile.projects.save')}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-
-            {isDesktopManaged ? (
-              <View style={styles.pillRow}>
-                <View style={[styles.pill, { backgroundColor: c.selected, borderColor: c.border }]}>
-                  <Text style={[styles.pillText, { color: c.text }]}>
-                    {tMobile(language, 'mobile.projects.sharingManagedOnDesktop')}
-                  </Text>
-                </View>
-              </View>
-            ) : (
-              <>
-                <View style={styles.pillRow}>
-                  {(
-                    [
-                      ['none', 'mobile.projects.sharingNone'],
-                      ['view_only', 'mobile.projects.sharingViewOnly'],
-                      ['collaborate', 'mobile.projects.sharingCollaborate'],
-                    ] as const
-                  ).map(([mode, labelKey]) => (
-                    <Pressable
-                      key={mode}
-                      onPress={() => patchDraft(m, (cur) => ({ ...cur, mode }))}
-                      style={[
-                        styles.pill,
-                        {
-                          backgroundColor: draft.mode === mode ? c.selected : c.surface,
-                          borderColor: c.border,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.pillText, { color: draft.mode === mode ? c.text : c.muted }]}>
-                        {tMobile(language, labelKey)}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-
-                {shared ? (
-                  <>
-                    <View style={styles.subRow}>
-                      <Text style={[styles.meta, { color: c.muted }]}>
-                        {tMobile(language, 'mobile.projects.sharingConvLabel')}
-                      </Text>
-                      <View style={styles.pillRow}>
-                        {(
-                          [
-                            ['isolated', 'mobile.projects.sharingConvIsolated'],
-                            ['shared', 'mobile.projects.sharingConvShared'],
-                          ] as const
-                        ).map(([cm, labelKey]) => (
-                          <Pressable
-                            key={cm}
-                            onPress={() => patchDraft(m, (cur) => ({ ...cur, conversationMode: cm }))}
-                            style={[
-                              styles.pill,
-                              {
-                                backgroundColor: draft.conversationMode === cm ? c.selected : c.surface,
-                                borderColor: c.border,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[styles.pillText, { color: draft.conversationMode === cm ? c.text : c.muted }]}
-                            >
-                              {tMobile(language, labelKey)}
-                            </Text>
-                          </Pressable>
-                        ))}
-                      </View>
-                    </View>
-
-                    <View style={styles.subRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.meta, { color: c.muted }]}>
-                          {tMobile(language, 'mobile.projects.sharingExcludedLabel')}
-                        </Text>
-                        <Text style={[styles.meta, { color: c.textSecondary }]} numberOfLines={2}>
-                          {draft.excludedSubdirs.length > 0
-                            ? draft.excludedSubdirs.join(', ')
-                            : tMobile(language, 'mobile.projects.noneConfigured')}
-                        </Text>
-                      </View>
-                      <Pressable
-                        onPress={() => setPickerMemberId(m.principalId)}
-                        style={[styles.pill, { borderColor: c.border, backgroundColor: c.surface }]}
-                      >
-                        <Text style={[styles.pillText, { color: c.text }]}>
-                          {tMobile(language, 'mobile.projects.chooseFolder')}
-                        </Text>
-                      </Pressable>
-                    </View>
-
-                    <View style={styles.subRow}>
-                      <Text style={[styles.meta, { color: c.textSecondary, flex: 1 }]}>
-                        {tMobile(language, 'mobile.projects.sharingSyncExecutors')}
-                      </Text>
-                      <Switch
-                        value={draft.syncBaseExecutors}
-                        onValueChange={(v) => patchDraft(m, (cur) => ({ ...cur, syncBaseExecutors: v }))}
-                      />
-                    </View>
-                  </>
-                ) : null}
-              </>
-            )}
-          </View>
-        );
-      })}
-    </View>
+    <SettingsSection title={tMobile(language, 'mobile.projects.settingsTabSharing')}>
+      {members.map((m) => (
+        <SettingsNavRow
+          key={m.principalId}
+          icon="users"
+          title={m.displayName}
+          value={modeLabel(drafts[m.principalId]?.mode ?? m.mode)}
+          onPress={() => setActiveMemberId(m.principalId)}
+          testID={`projectSharing.member.${m.principalId}`}
+        />
+      ))}
+    </SettingsSection>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { gap: 10 },
-  empty: { paddingVertical: 24, textAlign: 'center', fontSize: 13 },
-  memberCard: {
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 12,
-    gap: 10,
-  },
-  memberHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  name: { fontSize: 14, fontWeight: '600' },
-  meta: { fontSize: 12 },
-  pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  pill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  pillText: { fontSize: 12, fontWeight: '500' },
-  subRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  ctaBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
-  ctaText: { fontSize: 12, fontWeight: '600' },
+  root: { gap: 16 },
+  loadingWrap: { padding: 24, alignItems: 'center' },
+  memberBackRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 2 },
+  memberBackText: { fontSize: 13.5, fontWeight: '500' },
 });

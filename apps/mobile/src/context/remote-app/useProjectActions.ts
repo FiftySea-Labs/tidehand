@@ -16,10 +16,12 @@ import {
 } from '../../features/projects/projectV6Client';
 import {
   applyRemoteProjectMemoryProposal,
+  applyRemoteProjectTemplate,
   archiveRemoteProject,
   deleteRemoteProject,
   deleteRemoteProjectMemoryFile,
   exportRemoteProjectConfigBundle,
+  exportRemoteProjectScenarioPack,
   getRemoteProjectPropertiesSummary,
   importRemoteProjectConfigBundle,
   linkRemoteProjectEntity,
@@ -29,6 +31,7 @@ import {
   rejectRemoteProjectMemoryProposal,
   unlinkRemoteProjectEntity,
   updateRemoteProjectSettings,
+  type MobileProjectUpdateParams,
 } from '../../features/projects/projectGovernanceClient';
 import {
   analyzeRemoteProjectImage,
@@ -121,20 +124,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
   );
 
   const updateProject = useCallback(
-    async (params: {
-      projectId: string;
-      expectedVersion?: number;
-      name?: string;
-      icon?: string;
-      color?: string;
-      leadBotId?: string;
-      inboxDir?: string;
-      immutableDirs?: string[];
-      autoRolloverEnabled?: boolean;
-      privacyIsolated?: boolean;
-      revokeExistingShares?: boolean;
-      secondaryLock?: boolean;
-    }) => {
+    async (params: MobileProjectUpdateParams) => {
       const res = await updateRemoteProjectSettings(getActiveRpc(), caps(), params);
       if (setProjects) {
         const list = await listRemoteProjects(getActiveRpc(), caps()).catch(() => null);
@@ -143,6 +133,23 @@ export function useProjectActions(deps: ProjectActionDeps) {
       return res;
     },
     [getActiveRpc, setProjects],
+  );
+
+  const applyProjectTemplate = useCallback(
+    async (params: { projectId: string; templateId: string; focusMode?: string }) => {
+      const res = await applyRemoteProjectTemplate(getActiveRpc(), caps(), params);
+      if (setProjects) {
+        const list = await listRemoteProjects(getActiveRpc(), caps()).catch(() => null);
+        if (list) setProjects(list);
+      }
+      return res;
+    },
+    [getActiveRpc, setProjects],
+  );
+
+  const exportProjectScenarioPack = useCallback(
+    async (projectId: string) => exportRemoteProjectScenarioPack(getActiveRpc(), caps(), projectId),
+    [getActiveRpc],
   );
 
   const archiveProject = useCallback(
@@ -745,6 +752,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
       listProjects,
       getProject,
       updateProject,
+      applyProjectTemplate,
+      exportProjectScenarioPack,
       archiveProject,
       deleteProject,
       linkProjectEntity,
@@ -814,6 +823,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
       listProjects,
       getProject,
       updateProject,
+      applyProjectTemplate,
+      exportProjectScenarioPack,
       archiveProject,
       deleteProject,
       linkProjectEntity,

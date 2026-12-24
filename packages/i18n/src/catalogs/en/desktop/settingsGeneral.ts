@@ -412,4 +412,8 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.appLockPasscodePlaceholder': 'Enter local passcode',
   'desktop.settingsGeneral.appLockLockoutHint': 'Too many attempts. Try again in {seconds}s.',
   'desktop.settingsGeneral.appLockBackgroundRunningNote': 'Background host and schedules continue running.',
+  'desktop.settingsGeneral.noTrustedLanEndpoints': 'No trusted LAN endpoints configured.',
+  'desktop.settingsGeneral.trustedLanScheme': 'Scheme',
+  'desktop.settingsGeneral.trustedLanHost': 'Host',
+  'desktop.settingsGeneral.trustedLanPort': 'Port',
 });

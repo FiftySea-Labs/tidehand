@@ -126,6 +126,9 @@ export function MobileProjectStudioOverlays(props: {
   const { theme, language, projectId, detail } = props;
   const {
     updateProject,
+    applyProjectTemplate,
+    exportProjectScenarioPack,
+    listProjectTemplates,
     archiveProject,
     deleteProject,
     linkProjectEntity,
@@ -237,11 +240,22 @@ export function MobileProjectStudioOverlays(props: {
         language={language}
         detail={detail}
         isOwner={props.isOwner}
+        isOnline={props.isOnline}
+        grantMode={detail?.remoteGrantMode}
         supportsV2={props.supportsV2}
         supportsV3={props.supportsV3}
         allBots={props.bots}
         allGroups={props.groupChats}
         allFlows={props.flows}
+        onOpenProjectRules={props.onOpenRefFile}
+        onListTemplates={listProjectTemplates}
+        onApplyTemplate={async (p) => {
+          if (!projectId) return;
+          await applyProjectTemplate({ projectId, ...p });
+          await props.onRefreshMetadata();
+          await props.onRefreshDir();
+        }}
+        onExportScenarioPack={() => exportProjectScenarioPack(projectId!)}
         sharingSlot={
           projectId && props.supportsV3 && props.isOwner && props.isOnline ? (
             <MobileProjectSharingPanel

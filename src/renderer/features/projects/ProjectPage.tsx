@@ -35,7 +35,7 @@ import {
   lockProjectInSession,
   ProjectSecondaryLockGate,
 } from './ProjectSecondaryLockGate';
-import { ProjectSettingsDrawer } from './ProjectSettingsDrawer';
+import { ProjectSettingsModal } from './settings/ProjectSettingsModal';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
 import './projects.css';
@@ -926,16 +926,21 @@ export function ProjectPage(props: {
         </div>
 
         <Show when={settingsOpen()}>
-          <ProjectSettingsDrawer
+          <ProjectSettingsModal
             project={detail.data()?.project ?? props.project}
             detail={detail.data()}
             bots={props.bots}
             groupChats={props.groupChats}
+            flows={props.flows}
             canManage={props.canManage}
             onOpenProjectRules={(relPath) => {
               setSettingsOpen(false);
               setTopTab('home');
               handleSelectEntry({ kind: 'file', relPath });
+            }}
+            onOpenAutomations={() => {
+              setSettingsOpen(false);
+              setTopTab('schedules');
             }}
             onClose={() => setSettingsOpen(false)}
           />

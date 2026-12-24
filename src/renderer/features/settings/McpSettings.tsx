@@ -11,7 +11,9 @@ import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status, SwitchControl } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { AppCatalogConnectModal } from './AppCatalogConnectModal';
+import { HostProjectExtensionsSettings } from './HostProjectExtensionsSettings';
 import { LocalCapabilitiesSettings } from './LocalCapabilitiesSettings';
+import { useActiveSettingsTarget } from './search/anchor';
 import { McpEditorModal, type McpEditorPreset } from './McpEditorModal';
 import { McpExportModal, McpImportModal } from './McpImportExportModal';
 import type {
@@ -22,7 +24,7 @@ import type {
   RegistryInputFieldHint,
 } from './capability-types';
 
-type AppsTab = 'catalog' | 'connected' | 'local';
+type AppsTab = 'catalog' | 'connected' | 'local' | 'extensions';
 type CategoryFilter = 'all' | AppCatalogCategory;
 
 function transportChip(server: McpServer, t: DesktopTranslate): string {
@@ -51,10 +53,28 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
     true,
   );
   const [tab, setTab] = createSignal<AppsTab>(props.initialTab ?? (remote.isRemote() ? 'connected' : 'catalog'));
+  const activeSettingsTarget = useActiveSettingsTarget();
   createEffect(
-    () => props.initialTab,
-    (next) => {
-      if (next) setTab(next);
+    () => ({
+      initialTab: props.initialTab,
+      target: activeSettingsTarget(),
+    }),
+    ({ initialTab, target }) => {
+      if (target?.target.placeId === 'mcp') {
+        if (target.target.subTab === 'extensions' || target.target.anchorId === 'mcp.projectExtensions') {
+          setTab('extensions');
+          return;
+        }
+        if (target.target.subTab === 'local') {
+          setTab('local');
+          return;
+        }
+        if (target.target.subTab === 'connected') {
+          setTab('connected');
+          return;
+        }
+      }
+      if (initialTab) setTab(initialTab);
     },
   );
   createEffect(
@@ -426,6 +446,17 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
           >
             {t('desktop.settingsCapabilities.local')}
           </button>
+          <Show when={!remote.isRemote()}>
+            <button
+              type="button"
+              role="tab"
+              class="apps-tab-btn"
+              aria-selected={tab() === 'extensions' ? 'true' : 'false'}
+              onClick={() => setTab('extensions')}
+            >
+              {t('desktop.settingsCapabilities.extensionsTab')}
+            </button>
+          </Show>
         </div>
       </div>
 
@@ -776,6 +807,10 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
 
       <Show when={tab() === 'local'}>
         <LocalCapabilitiesSettings />
+      </Show>
+
+      <Show when={tab() === 'extensions'}>
+        <HostProjectExtensionsSettings />
       </Show>
 
       <AnchoredMenuPortal

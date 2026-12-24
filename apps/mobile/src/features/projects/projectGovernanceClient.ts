@@ -3,6 +3,7 @@ import {
   assertProjectsSupported,
   assertProjectsV2Supported,
   type MobileCapabilitiesCollection,
+  type MobileProjectDocumentTemplate,
   type MobileProjectSummary,
   type RemoteRpcClient,
 } from './projectClient';
@@ -103,26 +104,51 @@ export function resolveGlobalSearchProjectHref(hit: {
   return null;
 }
 
+export interface MobileProjectUpdateParams {
+  projectId: string;
+  expectedVersion?: number;
+  name?: string;
+  icon?: string;
+  color?: string;
+  leadBotId?: string;
+  inboxDir?: string | null;
+  instructionsFile?: string | null;
+  assetsDir?: string | null;
+  dailyNote?: { pathTemplate: string; titleTemplate?: string } | null;
+  documentTemplates?: MobileProjectDocumentTemplate[] | null;
+  immutableDirs?: string[];
+  autoRolloverEnabled?: boolean;
+  privacyIsolated?: boolean;
+  allowCloudEmbeddingsOnIsolated?: boolean;
+  revokeExistingShares?: boolean;
+  secondaryLock?: boolean;
+}
+
 export async function updateRemoteProjectSettings(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
-  params: {
-    projectId: string;
-    expectedVersion?: number;
-    name?: string;
-    icon?: string;
-    color?: string;
-    leadBotId?: string;
-    inboxDir?: string;
-    immutableDirs?: string[];
-    autoRolloverEnabled?: boolean;
-    privacyIsolated?: boolean;
-    revokeExistingShares?: boolean;
-    secondaryLock?: boolean;
-  },
+  params: MobileProjectUpdateParams,
 ): Promise<{ project: MobileProjectSummary }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
-  return active.invoke('projects.update', params);
+  return active.invoke('projects.update', { ...params });
+}
+
+export async function applyRemoteProjectTemplate(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; templateId: string; focusMode?: string },
+): Promise<{ project?: MobileProjectSummary; applied?: boolean }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.templates.apply', params);
+}
+
+export async function exportRemoteProjectScenarioPack(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+): Promise<{ bundle: Record<string, unknown> }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.templates.exportPack', { projectId });
 }
 
 export async function archiveRemoteProject(

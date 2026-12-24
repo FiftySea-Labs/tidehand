@@ -524,3 +524,15 @@
   gap: 8px;
   flex: none;
 }
+
+.host-toolpack-env-grid {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.lan-endpoint-form-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}

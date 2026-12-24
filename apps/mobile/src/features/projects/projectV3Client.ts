@@ -44,6 +44,15 @@ export interface MobileHostDirListResult {
   entries: MobileHostDirEntry[];
 }
 
+export interface MobileProjectTemplateFocusMode {
+  id: string;
+  label: string;
+  labelKey?: string;
+  description?: string;
+  descriptionKey?: string;
+  isDefault?: boolean;
+}
+
 export interface MobileProjectTemplateItem {
   id: string;
   category?: string;
@@ -56,6 +65,8 @@ export interface MobileProjectTemplateItem {
   directories?: string[];
   defaultImmutableDirs?: string[];
   automationsCount?: number;
+  focusModes?: MobileProjectTemplateFocusMode[];
+  recommendedPlugins?: string[];
 }
 
 export interface MobileProjectSharingMember {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import {
   HostError,
   type Data,
@@ -70,16 +70,15 @@ import {
   scaffoldProjectTemplate,
 } from './templates';
 import {
+  applyProjectConfigBundleFiles,
   buildProjectConfigBundle,
   consentRecordId,
   evaluateProjectAutomationsConsent,
   patchProjectManifestForUpdate,
   projectMetadataDirPath,
   readProjectManifest,
+  resolveInstructionsFileName,
   validateInboxDirInput,
-  writeFileAtomicChecked,
-  writeProjectAutomations,
-  writeProjectManifest,
 } from './manifest';
 import type { SemanticIndexer } from '../semantic-indexer';
 import type { TurnChanges } from '../turn-changes';
@@ -790,19 +789,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     if (bundle?.format !== 'tidehand-project-config-v1') {
       throw new HostError('INVALID_FIELD', { field: 'bundle', reason: 'Unsupported project config bundle format.' });
     }
-    if (bundle.manifest) {
-      writeProjectManifest(project.rootPath, bundle.manifest);
-    }
-    if (bundle.automations) {
-      // Imported automations deliberately require fresh local SHA-256 owner consent before activating.
-      writeProjectAutomations(project.rootPath, bundle.automations);
-    }
-    if (bundle.instructionsFileName && typeof bundle.instructionsContent === 'string') {
-      const safeName = basename(bundle.instructionsFileName);
-      if (safeName === 'PROJECT.md' || safeName === 'AGENTS.md' || safeName === 'CLAUDE.md') {
-        writeFileAtomicChecked(join(project.rootPath, safeName), bundle.instructionsContent);
-      }
-    }
+    applyProjectConfigBundleFiles(project.rootPath, bundle);
     let memoryCount = 0;
     const auth: ProjectMemoryWriteAuth = { isOwnerUiEdit: true };
     for (const mem of bundle.memoryFiles ?? []) {
@@ -835,6 +822,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       return {
         project,
         folderLabel: basename(project.rootPath),
+        resolvedInstructionsFile: resolveInstructionsFileName(project.rootPath, manifest.data),
         manifest: manifest.data,
         manifestSha256: manifest.sha256,
         ...(manifest.corruptError ? { manifestError: manifest.corruptError } : {}),

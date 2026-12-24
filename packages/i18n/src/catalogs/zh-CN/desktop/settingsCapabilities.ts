@@ -308,4 +308,9 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.trustedWorkspacesHint':
     '已授权无需逐次确认即可加载 .agents/skills 与 .claude/skills 的工作区仓库。',
   'desktop.settingsCapabilities.revokeWorkspaceTrust': '取消信任',
+  'desktop.settingsCapabilities.extensionsTab': '项目扩展',
+  'desktop.settingsCapabilities.noPluginsAvailable': '暂无可用的文件预览插件。',
+  'desktop.settingsCapabilities.noToolPacksAvailable': '暂无可用的工具包。',
+  'desktop.settingsCapabilities.scenarioPackLibraryTitle': '自定义场景包库',
+  'desktop.settingsCapabilities.noCustomScenarioPacks': '暂未导入自定义场景包。',
 });

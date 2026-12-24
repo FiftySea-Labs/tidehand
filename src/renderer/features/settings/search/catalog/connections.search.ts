@@ -114,6 +114,16 @@ const entries = defineSettingsSearch([
     sectionKey: 'desktop.base.permissions',
     synonymKeys: ['desktop.search.synonyms.permissions'],
   },
+  {
+    id: 'permissions.trustedLan',
+    placeId: 'permissions',
+    subTab: 'grants',
+    anchorId: 'permissions.trustedLan',
+    titleKey: 'desktop.projects.trustedLanSectionTitle',
+    sectionKey: 'desktop.base.permissions',
+    synonymKeys: ['desktop.search.synonyms.permissions'],
+    isVisible: (ctx) => ctx.isDesktop && !ctx.isRemoteHost,
+  },
 ]);
 
 const connectionsSearchModule: SettingSearchModule = {

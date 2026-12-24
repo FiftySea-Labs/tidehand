@@ -54,11 +54,18 @@ export interface MobileProjectSummary {
   color?: string;
   templateId?: string;
   folderLabel: string;
+  extraReadPaths?: string[];
+  syncEnvFlags?: {
+    isCloudSynced?: 'icloud' | 'dropbox' | 'onedrive';
+    isObsidianVault?: boolean;
+    isGitRepo?: boolean;
+  };
   leadBotId: string;
   memberBotIds: string[];
   groupChatIds: string[];
   flowIds: string[];
   privacyIsolated?: boolean;
+  allowCloudEmbeddingsOnIsolated?: boolean;
   secondaryLock?: boolean;
   archived: boolean;
   lastActivityAt: number;
@@ -70,10 +77,15 @@ export interface MobileProjectSummary {
 export interface MobileProjectDetail {
   project: MobileProjectSummary;
   folderLabel: string;
+  resolvedInstructionsFile?: string;
   manifest?: {
     schemaVersion: number;
     name?: string;
+    templateId?: string;
+    focusMode?: string;
+    instructionsFile?: string;
     inboxDir?: string;
+    assetsDir?: string;
     immutableDirs?: string[];
     pinnedFiles?: string[];
     dailyNote?: { pathTemplate: string; titleTemplate?: string };
@@ -81,6 +93,7 @@ export interface MobileProjectDetail {
     actions?: MobileProjectQuickAction[];
     autoRolloverEnabled?: boolean;
     privacyIsolated?: boolean;
+    allowCloudEmbeddingsOnIsolated?: boolean;
     secondaryLock?: boolean;
     propertySchemas?: Record<
       string,
@@ -104,6 +117,7 @@ export interface MobileProjectDetail {
     status: 'approved' | 'pending_consent';
   }>;
   remoteGrantMode?: ProjectGrantMode;
+  conversationMode?: 'isolated' | 'shared';
 }
 
 export interface MobileProjectFileEntry {

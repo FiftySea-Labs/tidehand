@@ -393,4 +393,8 @@ export const zhCNDesktopSettingsGeneral = defineTranslation(enDesktopSettingsGen
   'desktop.settingsGeneral.appLockPasscodePlaceholder': '输入本地口令',
   'desktop.settingsGeneral.appLockLockoutHint': '尝试次数过多，请 {seconds} 秒后再试。',
   'desktop.settingsGeneral.appLockBackgroundRunningNote': '后台宿主与定时任务仍在正常运行。',
+  'desktop.settingsGeneral.noTrustedLanEndpoints': '暂未配置受信任局域网端点。',
+  'desktop.settingsGeneral.trustedLanScheme': '协议',
+  'desktop.settingsGeneral.trustedLanHost': '主机地址',
+  'desktop.settingsGeneral.trustedLanPort': '端口',
 });

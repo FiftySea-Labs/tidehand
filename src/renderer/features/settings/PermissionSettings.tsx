@@ -12,6 +12,7 @@ import type { ScheduleListResult } from '../operations/live-types';
 import { CapabilityTarget, createExecutorDirectory, parseRef, refValue } from './CapabilityTarget';
 import { HostQuietHoursSection, type DesktopSettingsData } from './DesktopPreferences';
 import { SystemPermissionsPanel } from './SystemPermissionsPanel';
+import { TrustedLanEndpointsSection } from './TrustedLanEndpointsSection';
 import type { Grant, McpServer } from './capability-types';
 import { useActiveSettingsTarget } from './search/anchor';
 
@@ -141,7 +142,8 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
         hash.includes('target=permissions.savedApprovalRules') ||
         hash.includes('target=permissions.encryptedVault') ||
         hash.includes('target=permissions.remoteChatContent') ||
-        hash.includes('target=permissions.sshTools')
+        hash.includes('target=permissions.sshTools') ||
+        hash.includes('target=permissions.trustedLan')
       ) {
         setActiveTab('grants');
       }
@@ -565,6 +567,8 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
               </For>
             </ul>
           </Show>
+
+          <TrustedLanEndpointsSection />
         </RemoteLockBox>
       </Show>
 

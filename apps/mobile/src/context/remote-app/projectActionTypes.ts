@@ -16,6 +16,7 @@ import type {
   MobileProjectMemoryFileSummary,
   MobileProjectMemoryProposal,
   MobileProjectPropertiesSummary,
+  MobileProjectUpdateParams,
 } from '../../features/projects/projectGovernanceClient';
 import type {
   MobileProjectAiInlineEditResult,
@@ -222,20 +223,13 @@ export interface ProjectRemoteAppActions {
     projectId: string,
   ) => Promise<{ watchId?: string; active: boolean; stop: () => Promise<void> } | null>;
   stopProjectWatch: (projectId: string, watchId?: string) => Promise<void>;
-  updateProject: (params: {
+  updateProject: (params: MobileProjectUpdateParams) => Promise<{ project: MobileProjectSummary }>;
+  applyProjectTemplate: (params: {
     projectId: string;
-    expectedVersion?: number;
-    name?: string;
-    icon?: string;
-    color?: string;
-    leadBotId?: string;
-    inboxDir?: string;
-    immutableDirs?: string[];
-    autoRolloverEnabled?: boolean;
-    privacyIsolated?: boolean;
-    revokeExistingShares?: boolean;
-    secondaryLock?: boolean;
-  }) => Promise<{ project: MobileProjectSummary }>;
+    templateId: string;
+    focusMode?: string;
+  }) => Promise<{ project?: MobileProjectSummary; applied?: boolean }>;
+  exportProjectScenarioPack: (projectId: string) => Promise<{ bundle: Record<string, unknown> }>;
   archiveProject: (params: { projectId: string; archived: boolean }) => Promise<{ project: MobileProjectSummary }>;
   deleteProject: (params: { projectId: string; removeMetadataDir?: boolean }) => Promise<{ deleted: boolean }>;
   linkProjectEntity: (params: {
