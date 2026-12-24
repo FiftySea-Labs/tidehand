@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { isSoftwareWebGLRenderer } from './ambient-gate';
 import { isReducedMotion } from './reduced-motion';
 import { isComposerTypingRecently, markComposerTyping } from './typing-activity';
+import { isCrossRouteTransition, runMainStageTransition } from './view-transition';
 
 describe('ui/motion pure helpers', () => {
   it('detects software WebGL renderer strings accurately', () => {
@@ -23,5 +24,17 @@ describe('ui/motion pure helpers', () => {
     assert.equal(isComposerTypingRecently(350, 1_200), true);
     assert.equal(isComposerTypingRecently(350, 1_350), true);
     assert.equal(isComposerTypingRecently(350, 1_400), false);
+  });
+
+  it('classifies cross-route transitions and runs view transitions safely outside DOM', () => {
+    assert.equal(isCrossRouteTransition('#/bots/bot-1', 'flows/flow-1'), true);
+    assert.equal(isCrossRouteTransition('#/settings/general?target=foo', 'settings/general?target=bar'), false);
+    assert.equal(isCrossRouteTransition('', 'bots/bot-1'), false);
+
+    let ran = false;
+    runMainStageTransition(() => {
+      ran = true;
+    });
+    assert.equal(ran, true);
   });
 });

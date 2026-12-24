@@ -1,8 +1,11 @@
 import { render } from '@solidjs/web';
 import { createSignal, flush } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useSidebarPeek } from '../../src/renderer/app/useSidebarPeek';
+import { InspectorTabs } from '../../src/renderer/shared/inspector/InspectorTabs';
 import { AnimatedCopyIcon } from '../../src/renderer/ui/motion/AnimatedCopyIcon';
 import { installAmbientMotionGate } from '../../src/renderer/ui/motion/ambient-gate';
+import { CelebrationMark } from '../../src/renderer/ui/motion/CelebrationMark';
 import { createPresence } from '../../src/renderer/ui/motion/createPresence';
 import { GlidingHighlight } from '../../src/renderer/ui/motion/GlidingHighlight';
 import { isReducedMotion } from '../../src/renderer/ui/motion/reduced-motion';
@@ -186,6 +189,62 @@ describe('Kinetic Stone renderer motion primitives', () => {
       expect(glider).not.toBeNull();
       expect(glider?.getAttribute('data-instant')).toBe('true');
       expect(glider?.style.transform).toMatch(/translate3d\(0(?:px)?,\s*36px,\s*0(?:px)?\)/);
+    } finally {
+      dispose();
+      container.remove();
+    }
+  });
+
+  it('renders CelebrationMark, InspectorTabs gliding bar, and useSidebarPeek dwell timers', () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const [tab, setTab] = createSignal<'a' | 'b'>('a');
+    const [peekEnabled, setPeekEnabled] = createSignal(true);
+    let peekApi: ReturnType<typeof useSidebarPeek> | undefined;
+
+    const dispose = render(() => {
+      peekApi = useSidebarPeek(peekEnabled);
+      return (
+        <div>
+          <CelebrationMark size={46} />
+          <InspectorTabs
+            label="Inspector"
+            items={[
+              { value: 'a', label: 'Overview' },
+              { value: 'b', label: 'Memory' },
+            ]}
+            value={tab()}
+            onChange={setTab}
+          />
+        </div>
+      );
+    }, container);
+
+    try {
+      expect(container.querySelector('.ui-celebration-check')).not.toBeNull();
+      const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+      expect(tabs.length).toBe(2);
+      Object.defineProperty(tabs[1]!, 'offsetLeft', { value: 72, configurable: true });
+      Object.defineProperty(tabs[1]!, 'offsetWidth', { value: 56, configurable: true });
+      setTab('b');
+      flush();
+      const glider = container.querySelector<HTMLElement>('.inspector-tabs-glider');
+      expect(glider).not.toBeNull();
+      expect(glider?.style.width).toBe('56px');
+
+      // Sidebar hover-peek dwell & close
+      peekApi?.onEdgeEnter();
+      vi.advanceTimersByTime(100);
+      flush();
+      expect(peekApi?.peeking()).toBe(false);
+      vi.advanceTimersByTime(100);
+      flush();
+      expect(peekApi?.peeking()).toBe(true);
+
+      setPeekEnabled(false);
+      flush();
+      expect(peekApi?.peeking()).toBe(false);
     } finally {
       dispose();
       container.remove();

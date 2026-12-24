@@ -1,6 +1,7 @@
-import { createSignal, onCleanup } from 'solid-js';
+import { createSignal, flush, onCleanup } from 'solid-js';
 import { isValidExecutorInspectorRoutePath, isValidSettingsRoutePath } from '../../shared/settings-places';
 import type { IconName } from '../ui/icons';
+import { isCrossRouteTransition, runMainStageTransition } from '../ui/motion/view-transition';
 
 export const workspaceItems = [
   { key: 'bots', icon: 'chat' },
@@ -116,15 +117,61 @@ export function href(path: string) {
   return `#/${path}`;
 }
 
+const routeSubscribers = new Set<() => void>();
+let routePreloader: ((path: string) => Promise<unknown> | undefined) | undefined;
+
+export function registerRoutePreloader(preloader: (path: string) => Promise<unknown> | undefined) {
+  routePreloader = preloader;
+}
+
+function notifyRouteSubscribers() {
+  for (const subscriber of routeSubscribers) {
+    subscriber();
+  }
+}
+
+async function preloadRouteBounded(path: string, timeoutMs = 150): Promise<void> {
+  const pending = routePreloader?.(path);
+  if (!pending) return;
+  try {
+    await Promise.race([
+      pending.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } catch {
+    // Never block navigation if a chunk preload rejects.
+  }
+}
+
 export function go(path: string) {
-  window.location.hash = href(path);
+  const nextHash = href(path);
+  if (typeof window !== 'undefined' && isCrossRouteTransition(window.location.hash, path)) {
+    runMainStageTransition(async () => {
+      await preloadRouteBounded(path);
+      window.location.hash = nextHash;
+      notifyRouteSubscribers();
+      flush();
+    });
+    return;
+  }
+  window.location.hash = nextHash;
+  notifyRouteSubscribers();
 }
 
 export function createRoute() {
   const readRoute = () => (location.hash.slice(1).split('?')[0] ?? '').split('/').filter(Boolean);
   const [parts, setParts] = createSignal(readRoute());
-  const update = () => setParts(readRoute());
+  const update = () => {
+    const next = readRoute();
+    setParts((prev) => (prev.length === next.length && prev.every((seg, i) => seg === next[i]) ? prev : next));
+  };
+  routeSubscribers.add(update);
   window.addEventListener('hashchange', update);
-  onCleanup(() => window.removeEventListener('hashchange', update));
+  onCleanup(() => {
+    routeSubscribers.delete(update);
+    window.removeEventListener('hashchange', update);
+  });
   return parts;
 }

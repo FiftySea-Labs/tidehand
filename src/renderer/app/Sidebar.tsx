@@ -17,7 +17,7 @@ import { SidebarGroupMenu, type SidebarGroupMenuState } from './SidebarGroupMenu
 import { SidebarHeader } from './SidebarHeader';
 import { SidebarPinnedDock } from './SidebarPinnedDock';
 import { SidebarFlowRow, SidebarRosterRow } from './SidebarRow';
-import { href, type EntityKind } from './navigation';
+import { go, href, type EntityKind } from './navigation';
 import { createSidebarScrollAnchor } from './sidebar-scroll-anchor';
 import type { SidebarEntityRow, SidebarFilterPillEntry, SidebarMenuTarget, UnifiedRosterItem } from './sidebar-types';
 import { useAttentionGraceSettle } from './useAttentionGraceSettle';
@@ -95,6 +95,8 @@ export function Sidebar(props: {
   onNewWindow?: () => void;
   onToggleExamples: () => void;
   onNavigate: () => void;
+  onPointerEnter?: (event: PointerEvent) => void;
+  onPointerLeave?: (event: PointerEvent) => void;
 }) {
   const { t } = usePreferences();
   const attention = () => props.attentionCount;
@@ -544,8 +546,33 @@ export function Sidebar(props: {
   const showBotSortToggle = () => props.kind === 'bots' && allRosterItems().length > 1 && Boolean(props.onSetSortMode);
   const showInlineSortToggle = () => showBotSortToggle() && !hasGroups();
 
+  function handleSidebarLinkClick(event: MouseEvent) {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    const anchor = (event.target as Element | null)?.closest?.('a[href^="#/"]');
+    if (!(anchor instanceof HTMLAnchorElement)) return;
+    const rawHref = anchor.getAttribute('href');
+    if (!rawHref || !rawHref.startsWith('#/')) return;
+    event.preventDefault();
+    go(rawHref.slice(2));
+  }
+
   return (
-    <aside class="sidebar" id="workspace-navigation">
+    <aside
+      class="sidebar"
+      id="workspace-navigation"
+      onClick={handleSidebarLinkClick}
+      onPointerEnter={props.onPointerEnter}
+      onPointerLeave={props.onPointerLeave}
+    >
       <SidebarHeader
         page={props.page}
         kind={props.kind}

@@ -19,6 +19,7 @@ import { createHostAction, createHostQuery, invoke, refreshHostScopes, requestId
 import { go } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, ChoiceGroup, Empty } from '../../../ui/components';
+import { CelebrationMark } from '../../../ui/motion/CelebrationMark';
 import { ErrorNotice, Loading } from '../../../ui/live';
 import { toast } from '../../../ui/toast';
 import { InboxBatchBar, type UndoToastState } from './InboxBatchBar';
@@ -994,14 +995,15 @@ export function InboxPage(props: {
           fallback={
             <Show when={!snapshotQuery.loading()}>
               <div class="uinbox-empty-wrap">
-                <Empty
-                  icon="inbox"
-                  label={translate(
-                    sourceFilter() !== 'all' || groupFilter() !== 'all'
-                      ? 'inbox.empty.filtered'
-                      : 'inbox.empty.pending',
-                  )}
-                />
+                <Show
+                  when={sourceFilter() === 'all' && groupFilter() === 'all'}
+                  fallback={<Empty icon="inbox" label={translate('inbox.empty.filtered')} />}
+                >
+                  <div class="empty">
+                    <CelebrationMark size={46} />
+                    <p>{translate('inbox.empty.pending')}</p>
+                  </div>
+                </Show>
                 <Show when={sourceFilter() !== 'all' || groupFilter() !== 'all'}>
                   <Action
                     onClick={() => {
