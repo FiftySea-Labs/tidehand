@@ -347,23 +347,44 @@ export function useMobileConversationShare(
     [selectMode, selectedIdSet, toggleMessage],
   );
 
-  return {
-    choiceVisible: Boolean(choiceTarget),
-    selectMode,
-    selectedCount: selectedIds.length,
-    allSelected,
-    busy,
-    shareSelection,
-    svgExporterRef,
-    openShareChoice,
-    closeChoice,
-    handleChoiceDismiss,
-    handleShareText,
-    handleChooseLongImage,
-    cancelSelection,
-    toggleSelectAll,
-    generateAndShareImage,
-  };
+  const choiceVisible = Boolean(choiceTarget);
+  const selectedCount = selectedIds.length;
+
+  return useMemo<MobileConversationShareController>(
+    () => ({
+      choiceVisible,
+      selectMode,
+      selectedCount,
+      allSelected,
+      busy,
+      shareSelection,
+      svgExporterRef,
+      openShareChoice,
+      closeChoice,
+      handleChoiceDismiss,
+      handleShareText,
+      handleChooseLongImage,
+      cancelSelection,
+      toggleSelectAll,
+      generateAndShareImage,
+    }),
+    [
+      allSelected,
+      busy,
+      cancelSelection,
+      choiceVisible,
+      closeChoice,
+      generateAndShareImage,
+      handleChoiceDismiss,
+      handleChooseLongImage,
+      handleShareText,
+      openShareChoice,
+      selectMode,
+      selectedCount,
+      shareSelection,
+      toggleSelectAll,
+    ],
+  );
 }
 
 /**

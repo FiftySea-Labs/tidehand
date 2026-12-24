@@ -32,7 +32,7 @@ export function useEmbeddedBotChatNavigation(params: {
   initialSessionParam: string | undefined;
   sessionId: string | undefined;
   resolvedSessionId: string | undefined;
-  draftText?: string;
+  hasDraft?: boolean;
   activeConversation?: MobileConversationItem;
   embedded: boolean;
   projectId?: string;
@@ -80,7 +80,7 @@ export function useEmbeddedBotChatNavigation(params: {
     initialSessionParam,
     sessionId,
     resolvedSessionId,
-    draftText,
+    hasDraft,
     activeConversation,
     embedded,
     projectId,
@@ -445,7 +445,7 @@ export function useEmbeddedBotChatNavigation(params: {
       return;
     }
     const prevSessionId = resolvedSessionId;
-    const hadActivityOrDraft = Boolean(prevSessionId && (isStreaming || Boolean(draftText?.trim())));
+    const hadActivityOrDraft = Boolean(prevSessionId && (isStreaming || Boolean(hasDraft)));
     if (!projectId) {
       const guard = sessionGuardRef.current!;
       guard.beginManualSwitch();
@@ -493,12 +493,13 @@ export function useEmbeddedBotChatNavigation(params: {
     activeConversation,
     botId,
     createBotConversation,
-    draftText,
     flashNotice,
     handleSelectSession,
+    hasDraft,
     isStreaming,
     language,
     nearBottomRef,
+    onResetComposerForNewSession,
     onSessionResolved,
     projectId,
     resolvedSessionId,

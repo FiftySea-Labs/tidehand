@@ -133,6 +133,8 @@ export function useBotChatSlashAndSend(params: {
 
   const draftRef = useRef(draft ?? '');
   draftRef.current = draft ?? '';
+  const composerKitRef = useRef(composerKit);
+  composerKitRef.current = composerKit;
   useEffect(() => {
     if (!draft?.trim() && voiceDictatedRef) voiceDictatedRef.current = false;
   }, [draft, voiceDictatedRef]);
@@ -531,12 +533,12 @@ export function useBotChatSlashAndSend(params: {
       if (target.role !== 'user' || (!target.text.trim() && !target.location)) return;
       setEditingMessageId(target.id);
       if (voiceDictatedRef) voiceDictatedRef.current = false;
-      composerKit.clearComposerState();
+      composerKitRef.current.clearComposerState();
       setDraft(target.text);
-      composerKit.onChangeText(target.text);
+      composerKitRef.current.onChangeText(target.text);
       setTimeout(() => inputRef.current?.focus(), 60);
     },
-    [composerKit, inputRef, setDraft, setEditingMessageId],
+    [inputRef, setDraft, setEditingMessageId, voiceDictatedRef],
   );
 
   const handleInspectFailedRun = useCallback(

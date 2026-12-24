@@ -23,6 +23,31 @@ interface EncryptedCacheEnvelope {
 }
 
 /**
+ * Thrown by `EncryptedKeyValueStorage.getItemStrict` when valid ciphertext exists
+ * on disk while the OS Keychain/Keystore master key is transiently unavailable
+ * (e.g. iOS background wake under `errSecInteractionNotAllowed`).
+ * Callers such as migrating MMKV adapters must treat this as transient failure
+ * rather than an absent legacy key.
+ */
+export class TransientEncryptionUnavailableError extends Error {
+  readonly code = 'TRANSIENT_ENCRYPTION_UNAVAILABLE';
+
+  constructor(key: string) {
+    super(`Encryption master key transiently unavailable while reading "${key}"`);
+    this.name = 'TransientEncryptionUnavailableError';
+  }
+}
+
+export interface EncryptedKeyValueStorage extends KeyValueStorage {
+  /**
+   * Strict read variant that distinguishes a genuinely absent key (`null`) from
+   * intact ciphertext blocked by a transient Keychain/Keystore lock (throws
+   * `TransientEncryptionUnavailableError`).
+   */
+  getItemStrict(key: string): Promise<string | null>;
+}
+
+/**
  * Pure-TS AES-256-GCM encrypted KeyValueStorage wrapper backed by an OS
  * Keychain/Keystore master key.
  * - v2 envelopes cryptographically bind `key` into AES-GCM AAD so ciphertext
@@ -36,7 +61,7 @@ export function createEncryptedKeyValueStorage(options: {
   inner: KeyValueStorage;
   secrets: SecretStorageAdapter;
   crypto?: RemoteCryptoProvider;
-}): KeyValueStorage {
+}): EncryptedKeyValueStorage {
   const crypto = options.crypto ?? mobileCryptoProvider;
   let cachedKeyPromise: Promise<Uint8Array | null> | null = null;
 
@@ -62,42 +87,56 @@ export function createEncryptedKeyValueStorage(options: {
     return key;
   }
 
-  return {
-    async getItem(key: string): Promise<string | null> {
-      const raw = await Promise.resolve(options.inner.getItem(key));
-      if (!raw) return null;
-      try {
-        const parsed = JSON.parse(raw) as Partial<EncryptedCacheEnvelope>;
-        if (
-          (parsed?.v === 1 || parsed?.v === 2) &&
-          parsed.enc === 'aes-256-gcm' &&
-          typeof parsed.iv === 'string' &&
-          typeof parsed.ct === 'string'
-        ) {
-          const masterKey = await resolveMasterKey();
-          if (!masterKey) {
-            // Transient Keychain lock (e.g. background wake with errSecInteractionNotAllowed):
-            // keep intact ciphertext on disk and fail closed instead of deleting it.
-            return null;
+  async function readItemInternal(key: string, throwOnTransientLock: boolean): Promise<string | null> {
+    const raw = await Promise.resolve(options.inner.getItem(key));
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<EncryptedCacheEnvelope>;
+      if (
+        (parsed?.v === 1 || parsed?.v === 2) &&
+        parsed.enc === 'aes-256-gcm' &&
+        typeof parsed.iv === 'string' &&
+        typeof parsed.ct === 'string'
+      ) {
+        const masterKey = await resolveMasterKey();
+        if (!masterKey) {
+          // Transient Keychain lock (e.g. background wake with errSecInteractionNotAllowed):
+          // keep intact ciphertext on disk and fail closed instead of deleting it.
+          if (throwOnTransientLock) {
+            throw new TransientEncryptionUnavailableError(key);
           }
-          const iv = decodeBase64Url(parsed.iv);
-          const ct = decodeBase64Url(parsed.ct);
-          if (!iv || !ct) {
-            await Promise.resolve(options.inner.removeItem(key)).catch(() => {});
-            return null;
-          }
-          const aad = parsed.v === 2 ? buildKeyBoundAadV2(key) : ENCRYPTED_CACHE_AAD_V1;
-          const plainBytes = crypto.aes256GcmDecrypt(masterKey, iv, ct, aad);
-          return new TextDecoder().decode(plainBytes);
+          return null;
         }
-      } catch {
-        // Corrupt or key-mismatched encrypted envelope: self-heal below.
+        const iv = decodeBase64Url(parsed.iv);
+        const ct = decodeBase64Url(parsed.ct);
+        if (!iv || !ct) {
+          await Promise.resolve(options.inner.removeItem(key)).catch(() => {});
+          return null;
+        }
+        const aad = parsed.v === 2 ? buildKeyBoundAadV2(key) : ENCRYPTED_CACHE_AAD_V1;
+        const plainBytes = crypto.aes256GcmDecrypt(masterKey, iv, ct, aad);
+        return new TextDecoder().decode(plainBytes);
       }
-      if (raw.includes('"enc":"aes-256-gcm"')) {
-        await Promise.resolve(options.inner.removeItem(key)).catch(() => {});
-        return null;
+    } catch (err) {
+      if (err instanceof TransientEncryptionUnavailableError) {
+        throw err;
       }
-      return raw;
+      // Corrupt or key-mismatched encrypted envelope: self-heal below.
+    }
+    if (raw.includes('"enc":"aes-256-gcm"')) {
+      await Promise.resolve(options.inner.removeItem(key)).catch(() => {});
+      return null;
+    }
+    return raw;
+  }
+
+  return {
+    getItem(key: string): Promise<string | null> {
+      return readItemInternal(key, false);
+    },
+
+    getItemStrict(key: string): Promise<string | null> {
+      return readItemInternal(key, true);
     },
 
     async setItem(key: string, value: string): Promise<void> {

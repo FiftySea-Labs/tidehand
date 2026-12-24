@@ -55,7 +55,6 @@ import {
 import {
   isDraftNewSessionId,
   type MobileAsyncBotTask,
-  type MobileChatAttachment,
   type MobileConversationItem,
   type MobileModelCatalog,
 } from '../../features/bots/botChatStore';
@@ -70,6 +69,7 @@ import { useBotAttachmentMedia } from '../../features/bots/useBotAttachmentMedia
 import { BotChatFloatingComposerDock } from './BotChatFloatingComposerDock';
 import { useBotChatResourceActions } from '../../features/bots/useBotChatResourceActions';
 import { useBotChatSlashAndSend } from '../../features/bots/useBotChatSlashAndSend';
+import { useBotChatStableCallbacks } from '../../features/bots/useBotChatStableCallbacks';
 import { buildBotHeaderMenuItems, useBotMessageRowActions } from '../../features/bots/useBotMessageRowActions';
 import { useAutoMarkSessionRead } from '../../features/inbox/useAutoMarkSessionRead';
 import type {
@@ -90,7 +90,6 @@ import {
   canUndoBotTurnChanges,
   canUploadBotAttachment,
   canWriteBotMemoryOnHost,
-  formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../features/security/aclPermissions';
 import { tMobile } from '../../i18n';
@@ -298,6 +297,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     [botId, isDraftNew, resolvedSessionId, sessionId],
   );
   const [draft, setDraft] = usePersistedDraft(activeHostId, draftKey);
+  const hasDraft = draft.trim().length > 0;
   const activeConversation = useMemo(
     () =>
       conversations.find((c) => c.id === resolvedSessionId) ??
@@ -409,6 +409,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     stagedAttachments: stagedMentionAttachments,
     fetchCatalog: getMentionCatalog,
   });
+  const composerKitRef = useRef(composerKit);
+  composerKitRef.current = composerKit;
 
   const msgActions = useBotMessageRowActions({
     botId,
@@ -643,8 +645,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     setQuotedMessage(null);
     setAttachedLocation(null);
     setAttachments([]);
-    composerKit.clearComposerState();
-  }, [composerKit]);
+    composerKitRef.current.clearComposerState();
+  }, [setAttachments]);
 
   const {
     listInstanceKey,
@@ -668,7 +670,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     initialSessionParam,
     sessionId,
     resolvedSessionId,
-    draftText: draft,
+    hasDraft,
     activeConversation,
     embedded,
     projectId,
@@ -711,26 +713,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     setActiveDelegations,
     onSessionResolved,
   });
-  const handlePickStarterPrompt = useCallback(
-    (prompt: string) => {
-      setDraft(prompt);
-      inputRef.current?.focus();
-    },
-    [setDraft],
-  );
-  const handleOpenMessageAttachmentCb = useCallback(
-    (att: MobileChatAttachment, resolvedUri?: string, siblingImages?: readonly MobileChatAttachment[]) =>
-      void handleOpenMessageAttachment(att, resolvedUri, siblingImages),
-    [handleOpenMessageAttachment],
-  );
-  const handlePreviewArtifactCb = useCallback(
-    (runId: string, artifact: MobileArtifactRecord) => void handlePreviewArtifact(runId, artifact),
-    [handlePreviewArtifact],
-  );
-  const handleOpenDiffCb = useCallback((id: string) => void handleOpenDiff(id), [handleOpenDiff]);
-  const handleLoadOlderCb = useCallback(() => void handleLoadOlder(), [handleLoadOlder]);
-  const handleRetryOutboxMessageCb = useCallback((id: string) => void retryOutboxMessage(id), [retryOutboxMessage]);
-  const handleCancelOutboxMessageCb = useCallback((id: string) => void cancelOutboxMessage(id), [cancelOutboxMessage]);
 
   const {
     handleSelectSlashCommand,
@@ -812,12 +794,63 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     });
   }, [composerKit, onRegisterDraftSetter, setDraft]);
 
-  const handleOpenFailedSchedule = useCallback((scheduleId: string) => {
-    const matched = useFlowStore.getState().schedules.find((s) => s.id === scheduleId);
-    if (!matched) return;
-    setEditingSchedule(matched);
-    setShowAddSchedule(true);
-  }, []);
+  const handleOpenSessions = useCallback(() => setShowSessions(true), []);
+  const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), []);
+  const {
+    handlePickStarterPrompt,
+    handleOpenMessageAttachmentCb,
+    handlePreviewArtifactCb,
+    handleOpenDiffCb,
+    handleLoadOlderCb,
+    handleRetryOutboxMessageCb,
+    handleCancelOutboxMessageCb,
+    handleOpenFailedSchedule,
+    handleSplitQueuedCb,
+    handleOpenMemoryReadsCb,
+    handleInspectMemoryCb,
+    handleProactiveFeedbackActionCb,
+    handleReorderQueuedMessagesCb,
+    handleResetModelAndRetryFailedRunCb,
+    handleSelectSessionCb,
+    handleCreateSessionCb,
+    handleOpenModelPickerCb,
+    handleInspectRunCb,
+    handlePickAttachmentCb,
+    handleAttachLocationCb,
+    handleOpenComposerShortcutCb,
+  } = useBotChatStableCallbacks({
+    botId,
+    resolvedSessionId,
+    language,
+    hostCapabilities,
+    inputRef,
+    composerKitRef,
+    setDraft,
+    setSessionId,
+    setMemoryReceiptRequest,
+    setEditingSchedule,
+    setShowAddSchedule,
+    onSessionResolved,
+    flashNotice,
+    handleOpenMessageAttachment,
+    handlePreviewArtifact,
+    handleOpenDiff,
+    handleLoadOlder,
+    retryOutboxMessage,
+    cancelOutboxMessage,
+    splitQueuedRunToNewSession,
+    sendProactiveFeedbackAction,
+    sendBotMessage,
+    reorderQueuedMessages,
+    setConversationModelOverride,
+    handleRetryFailedRun,
+    handleSelectSession,
+    handleCreateSession,
+    handleOpenModelPicker,
+    handleInspectRun,
+    handlePickAndUpload,
+    handleAttachLocation,
+  });
 
   useBotChatKeyCommands({
     isFocused,
@@ -827,21 +860,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     canCreateSession,
     onSend: () => void handleSend(),
     onOpenSearch: openSearchModal,
-    onCreateSession: () => void handleCreateSession(),
+    onCreateSession: handleCreateSessionCb,
   });
-
-  const handleOpenSessions = useCallback(() => setShowSessions(true), []);
-  const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), []);
-  const handleSplitQueuedCb = useCallback(
-    async (runId: string) => {
-      const res = await splitQueuedRunToNewSession(runId);
-      if (!res?.sessionId) return;
-      setSessionId(res.sessionId);
-      onSessionResolved?.(res.sessionId);
-      flashNotice(tMobile(language, 'common.session.splitQueuedDone'), 'success');
-    },
-    [flashNotice, language, onSessionResolved, splitQueuedRunToNewSession],
-  );
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
@@ -898,13 +918,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onPreviewArtifact={handlePreviewArtifactCb}
             onOpenDiff={handleOpenDiffCb}
             onUndoControlAction={handleUndoControlAction}
-            onOpenMemoryReads={botId ? (reads) => setMemoryReceiptRequest({ kind: 'reads', botId, reads }) : undefined}
-            onInspectMemory={
-              allowWriteMemory
-                ? (targetBotId, memoryId) =>
-                    setMemoryReceiptRequest({ kind: 'edit_by_id', botId: targetBotId, memoryId })
-                : undefined
-            }
+            onOpenMemoryReads={botId ? handleOpenMemoryReadsCb : undefined}
+            onInspectMemory={allowWriteMemory ? handleInspectMemoryCb : undefined}
             onOpenExecutorInspector={handleOpenExecutorInspector}
             onRetryOutboxMessage={handleRetryOutboxMessageCb}
             onCancelOutboxMessage={handleCancelOutboxMessageCb}
@@ -913,33 +928,17 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onLoadAttentionFullPayload={getAttentionFullPayload}
             onCancelAttentionRequest={cancelAttentionRequest}
             onRespondSwitchOffer={respondSwitchOffer}
-            onProactiveFeedbackAction={async (input) => {
-              if (hostCapabilities.has('proactive-v1')) {
-                await sendProactiveFeedbackAction({
-                  botId,
-                  sessionId: resolvedSessionId,
-                  ...input,
-                });
-              } else if (input.action === 'act' && input.prompt && resolvedSessionId) {
-                await sendBotMessage(botId, resolvedSessionId, input.prompt);
-              }
-            }}
+            onProactiveFeedbackAction={handleProactiveFeedbackActionCb}
             onUpdateQueuedMessage={updateQueuedMessage}
             onPromoteQueuedToSteer={promoteQueuedToSteer}
             onSplitQueuedToNewSession={canCreateSession ? handleSplitQueuedCb : undefined}
             onResumePausedQueue={resumePausedQueue}
-            onReorderQueuedMessages={(sid, runIds) => reorderQueuedMessages(botId ?? '', sid, runIds)}
+            onReorderQueuedMessages={handleReorderQueuedMessagesCb}
             onCancelRun={cancelRun}
             retryingFailedRunId={retryingFailedRunId}
             hasSessionModelOverride={Boolean(activeConversation?.modelOverride)}
             onResetModelAndRetryFailedRun={
-              canChat && botId && resolvedSessionId
-                ? (failed) => {
-                    void setConversationModelOverride(botId, resolvedSessionId, null)
-                      .then(() => handleRetryFailedRun(failed))
-                      .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-                  }
-                : undefined
+              canChat && botId && resolvedSessionId ? handleResetModelAndRetryFailedRunCb : undefined
             }
             onRetryFailedRun={canChat ? handleRetryFailedRun : undefined}
             onEditFailedUserMessage={canChat ? handleEditFailedUserMessage : undefined}
@@ -1084,7 +1083,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         setArchivedConversations={setArchivedConversations}
         resolvedSessionId={resolvedSessionId}
         setSessionId={setSessionId}
-        draft={draft}
+        hasDraft={hasDraft}
         setDraft={setDraft}
         language={language}
         hostKey={activeHostId ?? 'none'}
@@ -1113,8 +1112,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         handleModalDismissed={handleModalDismissed}
         showSessions={showSessions}
         setShowSessions={setShowSessions}
-        onSelectSession={(sid) => void handleSelectSession(sid)}
-        onCreateSession={() => void handleCreateSession()}
+        onSelectSession={handleSelectSessionCb}
+        onCreateSession={handleCreateSessionCb}
         showModels={showModels}
         setShowModels={setShowModels}
         modelCatalog={modelCatalog}
@@ -1123,7 +1122,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         setSelectedModelKey={setSelectedModelKey}
         draftModelOverride={draftModelOverride}
         setDraftModelOverride={setDraftModelOverride}
-        onOpenModelPicker={() => void handleOpenModelPicker()}
+        onOpenModelPicker={handleOpenModelPickerCb}
         showDiffModal={showDiffModal}
         setShowDiffModal={setShowDiffModal}
         diffDetail={diffDetail}
@@ -1136,7 +1135,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         retainedActionMenuMsg={msgActions.retainedActionMenuMsg}
         setActionMenuMsg={msgActions.setActionMenuMsg}
         clearRetainedActionMenuMsg={msgActions.clearRetainedActionMenuMsg}
-        onInspectRun={(rid) => void handleInspectRun(rid)}
+        onInspectRun={handleInspectRunCb}
         showSearchModal={showSearchModal}
         setShowSearchModal={setShowSearchModal}
         searchQuery={searchQuery}
@@ -1178,13 +1177,11 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         inspectorInitialTab={inspectorInitialTab}
         setInspectorInitialTab={setInspectorInitialTab}
         locationEnabled={locationEnabled}
-        onPickAttachment={(kind) => void handlePickAndUpload(kind)}
-        onAttachLocation={(precision) => void handleAttachLocation(precision)}
+        onPickAttachment={handlePickAttachmentCb}
+        onAttachLocation={handleAttachLocationCb}
         shareController={msgActions.share}
         onResolveImageUri={handleResolveAttachmentImageUri}
-        onOpenComposerShortcut={(mode) =>
-          mode === 'slash' ? composerKit.openSlashTrigger() : composerKit.openMentionTrigger()
-        }
+        onOpenComposerShortcut={handleOpenComposerShortcutCb}
       />
 
       <ChatNavigationSheet

@@ -269,7 +269,12 @@ test('mobile BOT and group chat screens wire list reset keys, display-count init
   ]
     .map((rel) => readFileSync(join(mobileRoot, rel), 'utf8'))
     .join('\n');
-  const groupScreenSrc = readFileSync(join(mobileRoot, 'src/features/groups/EmbeddedGroupChatView.tsx'), 'utf8');
+  const groupCombinedSrc = [
+    'src/features/groups/EmbeddedGroupChatView.tsx',
+    'src/components/group-chat/GroupChatMessageList.tsx',
+  ]
+    .map((rel) => readFileSync(join(mobileRoot, rel), 'utf8'))
+    .join('\n');
 
   assert.match(streamSrc, /key=\{props\.listInstanceKey\}/);
   assert.match(streamSrc, /getEstimatedItemSize=\{estimateBotMessageItemSize\}/);
@@ -284,11 +289,12 @@ test('mobile BOT and group chat screens wire list reset keys, display-count init
   assert.match(botScreenSrc, /scrollToEnd\(\{ animated: false \}\)/);
   assert.match(botScreenSrc, /createMobileInitialSettleScheduler/);
 
-  assert.match(groupScreenSrc, /useMobileInitialBottomScroll\(/);
-  assert.match(groupScreenSrc, /key=\{initialBottom\.listInstanceKey\}/);
-  assert.match(groupScreenSrc, /getEstimatedItemSize=\{estimateGroupMessageItemSize\}/);
+  assert.match(groupCombinedSrc, /useMobileInitialBottomScroll\(/);
+  assert.match(groupCombinedSrc, /listInstanceKey=\{initialBottom\.listInstanceKey\}/);
+  assert.match(groupCombinedSrc, /key=\{listInstanceKey\}/);
+  assert.match(groupCombinedSrc, /getEstimatedItemSize=\{estimateGroupMessageItemSize\}/);
   assert.match(
-    groupScreenSrc,
+    groupCombinedSrc,
     /initialScrollIndex=\{displayMessages\.length > 0 \? displayMessages\.length - 1 : undefined\}/,
   );
 });
