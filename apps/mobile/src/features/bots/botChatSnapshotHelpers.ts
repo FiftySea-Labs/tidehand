@@ -13,6 +13,7 @@ import type {
 } from './botChatTypes';
 import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
 import { normalizeMobileChatMessage } from './normalizeMobileChatMessage';
+import { extractMobileSubagentMeta } from './subagentStepMeta';
 import {
   didStepNotesAdvance,
   extractRunTriggerMetadata,
@@ -118,19 +119,30 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
   const steps = Array.isArray(obj.steps)
     ? obj.steps
         .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
-        .map((s, idx) => ({
-          id: typeof s.id === 'string' ? s.id : `step-${idx}`,
-          title:
-            typeof s.title === 'string'
-              ? s.title
-              : typeof s.label === 'string'
-                ? s.label
-                : typeof s.name === 'string'
-                  ? s.name
-                  : 'Step',
-          status: typeof s.status === 'string' ? s.status : 'failed',
-          summary: typeof s.summary === 'string' ? s.summary : undefined,
-        }))
+        .map((s, idx) => {
+          const subagent = extractMobileSubagentMeta(s.subagent);
+          const name = typeof s.name === 'string' && s.name.trim() ? s.name.trim() : undefined;
+          const error = typeof s.error === 'string' && s.error.trim() ? s.error.trim() : undefined;
+          const errorDetail =
+            typeof s.errorDetail === 'string' && s.errorDetail.trim() ? s.errorDetail.trim() : undefined;
+          return {
+            id: typeof s.id === 'string' ? s.id : `step-${idx}`,
+            ...(name ? { name } : {}),
+            title:
+              typeof s.title === 'string'
+                ? s.title
+                : typeof s.label === 'string'
+                  ? s.label
+                  : typeof s.name === 'string'
+                    ? s.name
+                    : 'Step',
+            status: typeof s.status === 'string' ? s.status : 'failed',
+            summary: typeof s.summary === 'string' ? s.summary : undefined,
+            ...(error ? { error } : {}),
+            ...(errorDetail ? { errorDetail } : {}),
+            ...(subagent ? { subagent } : {}),
+          };
+        })
     : undefined;
   const stepNotes = parseMobileStepNotes(obj.stepNotes) ?? [];
   const reqOrigin =
@@ -421,19 +433,30 @@ export function applyAuthoritativeRunSnapshot(
   if (Array.isArray(raw.steps) && raw.steps.length >= next.steps.length) {
     next.steps = raw.steps
       .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
-      .map((s, idx) => ({
-        id: typeof s.id === 'string' ? s.id : `step-${idx}`,
-        title:
-          typeof s.title === 'string' && s.title.trim()
-            ? s.title
-            : typeof s.label === 'string' && s.label.trim()
-              ? s.label
-              : typeof s.name === 'string' && s.name.trim()
-                ? s.name
-                : `Step ${idx + 1}`,
-        status: typeof s.status === 'string' ? s.status : 'confirmed',
-        summary: typeof s.summary === 'string' ? s.summary : undefined,
-      }));
+      .map((s, idx) => {
+        const subagent = extractMobileSubagentMeta(s.subagent);
+        const name = typeof s.name === 'string' && s.name.trim() ? s.name.trim() : undefined;
+        const error = typeof s.error === 'string' && s.error.trim() ? s.error.trim() : undefined;
+        const errorDetail =
+          typeof s.errorDetail === 'string' && s.errorDetail.trim() ? s.errorDetail.trim() : undefined;
+        return {
+          id: typeof s.id === 'string' ? s.id : `step-${idx}`,
+          ...(name ? { name } : {}),
+          title:
+            typeof s.title === 'string' && s.title.trim()
+              ? s.title
+              : typeof s.label === 'string' && s.label.trim()
+                ? s.label
+                : typeof s.name === 'string' && s.name.trim()
+                  ? s.name
+                  : `Step ${idx + 1}`,
+          status: typeof s.status === 'string' ? s.status : 'confirmed',
+          summary: typeof s.summary === 'string' ? s.summary : undefined,
+          ...(error ? { error } : {}),
+          ...(errorDetail ? { errorDetail } : {}),
+          ...(subagent ? { subagent } : {}),
+        };
+      });
   }
   if (typeof raw.endedAt === 'number') {
     next.endedAt = raw.endedAt;

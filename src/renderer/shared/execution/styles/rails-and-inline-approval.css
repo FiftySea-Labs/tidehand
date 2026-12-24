@@ -325,6 +325,9 @@
   font-weight: 500;
   color: var(--muted);
   text-decoration: none;
+  border: none;
+  background: transparent;
+  cursor: pointer;
   padding: 1px 6px;
   border-radius: 6px;
   white-space: nowrap;

@@ -31,6 +31,7 @@ import type { AttentionItem } from '../operations/live-types';
 import { deriveBotTranscriptNavTurns, hasScopedPendingAttention } from './page/session-attention-state';
 import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
+import { useSessionTypingSignal } from './useTypingSignal';
 import { BotFindBar } from './page/BotFindBar';
 import { BotInspectorActions, BotInspectorLeading, BotInspectorRailContent } from './page/BotInspectorChrome';
 import { isWorkspaceMentionDrag, readWorkspaceMentionFromDrop } from './files/file-format';
@@ -488,6 +489,14 @@ export function BotPage(props: BotPageProps) {
       onStage: (meta) => setStagedAttachments((list) => [...list, meta]),
     });
   }
+
+  useSessionTypingSignal({
+    botId: () => props.bot.id,
+    sessionId: selected,
+    draft,
+    hasActiveTasks: () => (activeDelegations.data()?.length ?? 0) > 0,
+    onMergeAssist: (prompt) => setDraft(prompt),
+  });
 
   const renderPrimaryFooter = () => (
     <Show when={!share.selectMode()} fallback={<DesktopShareSelectionBar controller={share} />}>

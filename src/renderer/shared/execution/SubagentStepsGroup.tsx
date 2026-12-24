@@ -5,11 +5,16 @@ import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { openSubagentDrilldown } from './subagent-drilldown-store';
+import { formatShortWorktreeBranch } from './SubagentWorktreeSummaryCard';
 
 function subagentDotClass(step: RunStep): string {
+  if (step.subagent?.waitingAttentionId || step.subagent?.worktreeState === 'conflict') return 'is-warning';
   if (step.status === 'running') return 'is-running';
   if (step.status === 'failed') return 'is-failed';
-  if (step.subagent?.stepLimitReached || step.subagent?.timedOut) return 'is-warning';
+  if (step.subagent?.stepLimitReached || step.subagent?.timedOut || step.subagent?.deliveryCheckPassed === false) {
+    return 'is-warning';
+  }
   if (step.status === 'confirmed') return 'is-confirmed';
   return 'is-pending';
 }
@@ -73,10 +78,27 @@ export function SubagentStepsGroup(props: SubagentStepsGroupProps) {
               const parts: string[] = [];
               if (m.mode === 'async') parts.push(t('desktop.execution.subagent.background'));
               if (m.readOnly) parts.push(t('desktop.execution.subagent.readOnly'));
+              if (m.harnessKind) parts.push(m.harnessKind);
+              if (m.modelId) parts.push(m.modelId);
+              if (m.worktreeBranch) parts.push(formatShortWorktreeBranch(m.worktreeBranch));
+              if (typeof m.worktreeFilesChanged === 'number' && m.worktreeFilesChanged > 0) {
+                parts.push(`+${m.worktreeInsertions ?? 0} -${m.worktreeDeletions ?? 0}`);
+              }
+              if (m.worktreeState === 'conflict') {
+                parts.push(
+                  t('desktop.execution.subagent.worktreeConflict', {
+                    count: Math.max(1, m.worktreeConflictCount ?? 1),
+                  }),
+                );
+              } else if (m.worktreeState === 'merged') {
+                parts.push(t('desktop.execution.subagent.worktreeMerged'));
+              }
               if (typeof m.stepsCount === 'number' && typeof m.maxSteps === 'number' && m.stepsCount > 0) {
                 parts.push(t('desktop.execution.subagent.stepsRatio', { steps: m.stepsCount, max: m.maxSteps }));
               }
-              if (m.modelId) parts.push(m.modelId);
+              if (m.waitingAttentionId) parts.push(t('desktop.execution.subagent.waitingApproval'));
+              if (m.reworkAttempted) parts.push(t('desktop.execution.subagent.reworked'));
+              if (m.deliveryCheckPassed === false) parts.push(t('desktop.execution.subagent.deliveryFlagged'));
               if (m.stepLimitReached) parts.push(t('desktop.execution.subagent.partialBudget'));
               if (m.timedOut) parts.push(t('desktop.execution.subagent.timedOut'));
               const d = dur();
@@ -111,7 +133,20 @@ export function SubagentStepsGroup(props: SubagentStepsGroupProps) {
                         </button>
                       </Show>
                       <Show when={childRunId()}>
-                        <a class="subagent-details-link" href={href(`runs/${childRunId()}`)}>
+                        <a
+                          class="subagent-details-link"
+                          href={href(`runs/${childRunId()}`)}
+                          onClick={(e) => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                            e.preventDefault();
+                            openSubagentDrilldown({
+                              childRunId: childRunId(),
+                              role: meta()?.role || step.label,
+                              harnessKind: meta()?.harnessKind,
+                              modelId: meta()?.modelId,
+                            });
+                          }}
+                        >
                           <span>{t('desktop.execution.subagent.viewRun')}</span>
                           <Icon name="next" size="xs" />
                         </a>

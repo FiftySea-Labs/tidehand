@@ -29,6 +29,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'projects-v8',
   'projects-v9',
   'mobile-manage-v1',
+  'subagent-worktree-v1',
   'attachment-download-v1',
   ATTACHMENT_PREVIEW_CAPABILITY,
   VIDEO_PREVIEW_CAPABILITY,

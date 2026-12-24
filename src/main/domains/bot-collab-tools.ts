@@ -39,7 +39,14 @@ import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { extractPreservedParentOrigin, formatDelegationSessionTitle, isExternalGroupChannel } from './trusted-policy';
 import type { AsyncBotTaskRecord, PendingSideFollowUp } from './bot-collab-types';
-import { countActiveEphemeralChildren } from './subagents/store';
+import {
+  AsyncWakeupCoalescer,
+  countActiveEphemeralChildren,
+  createSubagentRpcHandlers,
+  finalizeAsyncSubagentWorktree,
+  hasActiveAsyncSubagentWorktree,
+  verifySettledAsyncSubagent,
+} from './subagents';
 
 export type { AsyncBotTaskRecord, PendingSideFollowUp };
 import { isNonOwnerChannelOrigin, isNonOwnerRun, isUnattendedFailClosedRun } from './trusted-policy';
@@ -632,8 +639,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const parsed = parseToolArguments(name, messageSideTaskSchema, input, MESSAGE_SIDE_TASK_SPEC.inputSchema);
     const record = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, parsed.taskId);
     if (
-      !record ||
-      record.isSideTask !== true ||
+      record?.isSideTask !== true ||
       record.parentBotId !== callerBotId ||
       !callerSessionId ||
       record.parentSessionId !== callerSessionId ||
@@ -943,7 +949,44 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
  * Automatically writes an idempotent inline result card back into the parent conversation when
  * a background delegation run settles.
  */
-export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attachments?: Attachments) {
+export function createBotTasksDomain(
+  store: Store,
+  runs: Runs,
+  bots: Bots,
+  attachments?: Attachments,
+  options?: { readonly wakeupDebounceMs?: number; readonly wakeupMaxWaitMs?: number },
+) {
+  const coalescer = new AsyncWakeupCoalescer({
+    store,
+    runs,
+    isSessionActive: (botId, sessionId) => isBotSessionActive(store, botId, sessionId),
+    countActiveSiblings: (botId, sessionId, excludeTaskIds, batchId) =>
+      store
+        .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
+        .filter(
+          (row) =>
+            !excludeTaskIds.has(row.id) &&
+            row.parentBotId === botId &&
+            row.parentSessionId === sessionId &&
+            (!batchId || row.batchId === batchId) &&
+            !terminal.has(runs.get(row.childRunId)?.status ?? row.status),
+        ).length,
+    onWakeupDispatched: (taskIds, wakeupRunId) => {
+      const now = Date.now();
+      for (const tid of taskIds) {
+        const existing = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, tid);
+        if (!existing || existing.wakeupRunId) continue;
+        store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
+          ...existing,
+          wakeupRunId,
+          updatedAt: now,
+        });
+      }
+    },
+    ...(options?.wakeupDebounceMs !== undefined ? { debounceMs: options.wakeupDebounceMs } : {}),
+    ...(options?.wakeupMaxWaitMs !== undefined ? { maxWaitMs: options.wakeupMaxWaitMs } : {}),
+  });
+
   function settleRun(run: Run): void {
     if (run.request.trigger !== 'object_call' || !terminal.has(run.status)) return;
     const matches = store.list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE).filter((row) => row.childRunId === run.id);
@@ -1034,60 +1077,10 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
           // Fall through to normal settlement if queued follow-up cannot be launched.
         }
       }
-      let wakeupRunId = task.wakeupRunId;
-      if (
-        task.notifyOnComplete !== false &&
-        task.parentSessionId &&
-        !wakeupRunId &&
-        run.status !== 'cancelled' &&
-        (task.wakeupDepth ?? 0) < MAX_DELEGATION_WAKEUP_DEPTH &&
-        isBotSessionActive(store, task.parentBotId, task.parentSessionId)
-      ) {
-        const siblings = store
-          .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
-          .filter(
-            (row) =>
-              row.id !== task.id &&
-              row.parentBotId === task.parentBotId &&
-              row.parentSessionId === task.parentSessionId &&
-              !terminal.has(runs.get(row.childRunId)?.status ?? row.status),
-          ).length;
-        const outcomeBody =
-          run.status === 'succeeded'
-            ? trimmedText.slice(0, limit) || '(completed with no text output)'
-            : formatChildRunFailureForWakeup(run, error);
-        const artifactNote = artifacts?.length
-          ? `\nDeliverable artifacts produced (read-only):\n${artifacts.map((a) => `- ${a.name} (${a.bytes} B)${a.readablePath ? ` -> ${a.readablePath}` : ''}`).join('\n')}`
-          : '';
-        const siblingNote = siblings
-          ? `\nNote: ${siblings} other background task(s) are still running in this conversation; summarize what is ready now without inventing pending results.`
-          : '';
-        const instruction =
-          `Background task "${task.requestSummary}" delegated to ${task.targetBotName} has finished (status: ${run.status}).\n\n` +
-          `Result:\n${outcomeBody}${artifactNote}${siblingNote}\n\n` +
-          'Synthesize this result concisely for the user in this conversation: lead with items requiring user decision, action, or attention (one line each), followed by at most 3 brief points on what is new or produced. Omit routine checks that found nothing and unchanged "all OK" boilerplate unless the user explicitly requested a full format.';
-        try {
-          wakeupRunId = runs.start({
-            requestId: `delegation-wakeup:${task.id}:${task.childRunId}`,
-            trigger: 'bot_message',
-            executor: { kind: 'bot', id: task.parentBotId },
-            target: { sessionId: task.parentSessionId },
-            input: { instruction },
-            origin: {
-              ...(task.parentOrigin ?? {}),
-              delegationWakeup: true,
-              delegationWakeupDepth: (task.wakeupDepth ?? 0) + 1,
-              parentTaskCreatedAt: task.createdAt,
-              taskId: task.id,
-              childRunId: task.childRunId,
-              targetBotId: task.targetBotId,
-              targetBotName: task.targetBotName,
-            },
-          }).id;
-        } catch {
-          // Never fail child run settlement if parent wakeup cannot be queued.
-        }
-      }
+      const deliveryCheckNote =
+        task.taskKind === 'subagent' ? verifySettledAsyncSubagent(store, run, trimmedText, now) : '';
+
+      // Persist terminal task state before enqueuing wakeup so coalescer counts & handlers see accurate state.
       store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
         ...task,
         status: run.status,
@@ -1099,8 +1092,51 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
         ...(artifacts?.length ? { artifacts } : {}),
         ...failure,
         ...(reportedToSession ? { reportedToSession: true } : {}),
-        ...(wakeupRunId ? { wakeupRunId } : {}),
+        ...(task.wakeupRunId ? { wakeupRunId: task.wakeupRunId } : {}),
       });
+
+      if (
+        task.notifyOnComplete !== false &&
+        task.parentSessionId &&
+        !task.wakeupRunId &&
+        run.status !== 'cancelled' &&
+        (task.wakeupDepth ?? 0) < MAX_DELEGATION_WAKEUP_DEPTH &&
+        isBotSessionActive(store, task.parentBotId, task.parentSessionId)
+      ) {
+        const outcomeBody =
+          run.status === 'succeeded'
+            ? trimmedText.slice(0, limit) || '(completed with no text output)'
+            : formatChildRunFailureForWakeup(run, error);
+        const artifactNote = artifacts?.length
+          ? `\nDeliverable artifacts produced (read-only):\n${artifacts.map((a) => `- ${a.name} (${a.bytes} B)${a.readablePath ? ` -> ${a.readablePath}` : ''}`).join('\n')}`
+          : '';
+        const enqueueWakeup = (extraNote = '') => {
+          const combinedNote = `${deliveryCheckNote}${extraNote}`;
+          coalescer.enqueue(task.parentBotId, task.parentSessionId!, {
+            taskId: task.id,
+            childRunId: task.childRunId,
+            targetBotId: task.targetBotId,
+            targetBotName: task.targetBotName,
+            requestSummary: task.requestSummary,
+            status: run.status,
+            outcomeBody,
+            ...(artifactNote ? { artifactNote } : {}),
+            ...(combinedNote ? { deliveryCheckNote: combinedNote } : {}),
+            createdAt: task.createdAt,
+            wakeupDepth: task.wakeupDepth ?? 0,
+            parentOrigin: task.parentOrigin,
+            ...(task.batchId ? { batchId: task.batchId } : {}),
+          });
+        };
+        if (task.taskKind === 'subagent' && hasActiveAsyncSubagentWorktree(store, run.id)) {
+          void finalizeAsyncSubagentWorktree(store, run, now).then(
+            (wtNote) => enqueueWakeup(wtNote),
+            () => enqueueWakeup(''),
+          );
+        } else {
+          enqueueWakeup();
+        }
+      }
     }
   }
 
@@ -1151,6 +1187,7 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attac
       }
       return clearPendingAndCancelTask(store, runs, task, settleRun);
     },
+    ...createSubagentRpcHandlers(store, runs, coalescer),
   };
-  return { handlers, settleRun };
+  return { handlers, settleRun, coalescer };
 }

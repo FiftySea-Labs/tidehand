@@ -7,6 +7,12 @@ import type {
   MobileConversationItem,
 } from '../../features/bots/botChatStore';
 import type {
+  MobileSubagentDiffPayload,
+  MobileSubagentInspectPayload,
+  MobileSubagentInspectResult,
+  MobileSubagentWorktreeMeta,
+} from '../../features/bots/subagentStepMeta';
+import type {
   MobileControlActionRecord,
   MobileFollowUpRecord,
   MobileMemoryBudget,
@@ -339,6 +345,89 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       await rpc.invoke('botTasks.cancel', { taskId });
     },
     [getActiveRpc],
+  );
+
+  const inspectSubagent = useCallback(
+    async (childRunId: string): Promise<MobileSubagentInspectResult> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return { ok: false, retryable: true, code: 'HOST_OFFLINE' };
+      try {
+        const res = await rpc.invoke<MobileSubagentInspectPayload>('subagents.inspect', { childRunId });
+        if (!res) return { ok: false, retryable: false, code: 'RUN_NOT_FOUND' };
+        return { ok: true, data: res };
+      } catch (err) {
+        const code =
+          err instanceof RemoteProtocolError
+            ? err.code
+            : err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+              ? (err as { code: string }).code
+              : undefined;
+        const nonRetryable =
+          code === 'ACL_FORBIDDEN' ||
+          code === 'OWNER_ONLY' ||
+          code === 'NOT_FOUND' ||
+          code === 'RUN_NOT_FOUND' ||
+          code === 'METHOD_NOT_FOUND' ||
+          code === 'REMOTE_ACTION_NOT_ALLOWED';
+        return { ok: false, retryable: !nonRetryable, ...(code ? { code } : {}) };
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const getSubagentDiff = useCallback(
+    async (params: { childRunId: string; subagentId?: string }): Promise<MobileSubagentDiffPayload> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileSubagentDiffPayload>('subagents.diff', params);
+    },
+    [getActiveRpc],
+  );
+
+  const mergeSubagentWorktree = useCallback(
+    async (params: {
+      childRunId: string;
+      subagentId?: string;
+      strategy?: 'squash' | 'merge';
+    }): Promise<{
+      worktree: MobileSubagentWorktreeMeta;
+      siblings?: Array<{ subagentId: string; state: string; conflictFiles: string[] }>;
+    }> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<{
+        worktree: MobileSubagentWorktreeMeta;
+        siblings?: Array<{ subagentId: string; state: string; conflictFiles: string[] }>;
+      }>('subagents.mergeWorktree', params);
+      void refreshWorkspace().catch(() => {});
+      return res;
+    },
+    [getActiveRpc, refreshWorkspace],
+  );
+
+  const sendSessionTypingSignal = useCallback(
+    async (botId: string, sessionId: string, active: boolean): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc || !botId || !sessionId) return;
+      await rpc.invoke('sessions.typingSignal', { botId, sessionId, active }).catch(() => {});
+    },
+    [getActiveRpc],
+  );
+
+  const cleanupSubagentWorktree = useCallback(
+    async (params: {
+      childRunId: string;
+      subagentId?: string;
+      mode: 'retain_branch' | 'discard';
+      force?: boolean;
+    }): Promise<{ worktree: MobileSubagentWorktreeMeta }> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<{ worktree: MobileSubagentWorktreeMeta }>('subagents.cleanupWorktree', params);
+      void refreshWorkspace().catch(() => {});
+      return res;
+    },
+    [getActiveRpc, refreshWorkspace],
   );
 
   const listControlActions = useCallback(
@@ -682,6 +771,11 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       deleteConversationMessage,
       listBotTasks,
       cancelBotTask,
+      inspectSubagent,
+      getSubagentDiff,
+      mergeSubagentWorktree,
+      cleanupSubagentWorktree,
+      sendSessionTypingSignal,
       listControlActions,
       undoControlAction,
       listBotMemory,
@@ -719,6 +813,11 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       deleteConversationMessage,
       listBotTasks,
       cancelBotTask,
+      inspectSubagent,
+      getSubagentDiff,
+      mergeSubagentWorktree,
+      cleanupSubagentWorktree,
+      sendSessionTypingSignal,
       listControlActions,
       undoControlAction,
       listBotMemory,

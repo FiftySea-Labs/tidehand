@@ -37,14 +37,68 @@ export {
 } from './schema';
 export {
   countActiveEphemeralChildren,
+  countTotalEphemeralChildren,
   getSubagentExecutionByChildRunId,
+  isWaitingSubagentStatus,
   listSubagentExecutionsForParentRun,
   MAX_ACTIVE_EPHEMERAL_CHILDREN,
+  MAX_TOTAL_EPHEMERAL_CHILDREN,
   putSubagentExecution,
   resolveRunModelId,
   SUBAGENT_EXECUTIONS_TABLE,
   syncSubagentExecutionOnSettle,
 } from './store';
+export {
+  buildAvailableSubagentTargetsSummary,
+  buildOwnerSubagentTargets,
+  resolveRunHarnessKind,
+  resolveSubagentTargetSelection,
+  type AvailableSubagentTarget,
+  type SubagentTargetResolution,
+  type SubagentTargetResolutionInput,
+} from './model-resolver';
+export {
+  buildSubagentHardConstraints,
+  extractParentVerbatimUserPrompt,
+  MAX_VERBATIM_USER_PROMPT_CHARS,
+  type SubagentHardConstraintsInput,
+} from './dispatch-envelope';
+export {
+  buildSilentReworkPrompt,
+  runZeroTokenDeliveryCheck,
+  shouldTriggerSilentRework,
+  type ZeroTokenDeliveryCheckInput,
+} from './delivery-check';
+export {
+  createSubagentRpcHandlers,
+  finalizeAsyncSubagentWorktree,
+  hasActiveAsyncSubagentWorktree,
+  verifySettledAsyncSubagent,
+} from './handlers';
+export {
+  buildSubagentWorktreeStepFields,
+  cleanupSubagentWorktree,
+  decideSubagentWorktreeIsolation,
+  finalizeSubagentWorktreeOnSettle,
+  inspectSubagentWorktreeDiff,
+  mergeSubagentWorktree,
+  provisionSubagentWorktree,
+  rePreflightSubagentWorktree,
+  resolveVerifiedSubagentWorktreePath,
+  type SubagentWorktreeDecisionInput,
+  type SubagentWorktreeDiffPayload,
+  type SubagentWorktreeMergeResult,
+} from './worktree-lifecycle';
+export {
+  AsyncWakeupCoalescer,
+  resolveSubagentNotificationTier,
+  TYPING_DEFER_POLL_MS,
+  TYPING_SIGNAL_TTL_MS,
+  WAKEUP_COALESCE_DEBOUNCE_MS,
+  WAKEUP_COALESCE_MAX_WAIT_MS,
+  type AsyncWakeupCoalescerDeps,
+  type PendingWakeupEntry,
+} from './wakeup-coalescer';
 export {
   buildSubagentRuntimePolicy,
   isSubagentToolAllowed,

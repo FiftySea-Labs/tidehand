@@ -371,6 +371,13 @@ const REMOTE_ACTION_SPECS = {
   'conversations.deleteMessage': capWrite('mobile-manage-v1'),
   'botTasks.list': capRead('mobile-manage-v1'),
   'botTasks.cancel': capWrite('mobile-manage-v1'),
+  'subagents.inspect': capRead('mobile-manage-v1'),
+  'sessions.typingSignal': capWrite('mobile-manage-v1'),
+
+  // Subagent Git Worktree diff, merge, and cleanup (subagent-worktree-v1)
+  'subagents.diff': capRead('subagent-worktree-v1', { timeoutMs: 25_000 }),
+  'subagents.mergeWorktree': capWrite('subagent-worktree-v1', { timeoutMs: 45_000 }),
+  'subagents.cleanupWorktree': capWrite('subagent-worktree-v1', { timeoutMs: 25_000 }),
 
   // Global cross-entity search with M18 ACL filtering (search-v1)
   'search.global': capRead('search-v1', { coalescable: true }),

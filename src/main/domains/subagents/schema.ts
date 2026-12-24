@@ -4,10 +4,12 @@ import type {
   SubagentContextMode,
   SubagentEffortTier,
   SubagentExecutionMode,
+  SubagentIsolationMode,
   SubagentModelTier,
   SubagentPreset,
   SubagentToolProfile,
 } from '../../../shared/subagents';
+import type { ModelRuntimeKind } from '../../../shared/runtime-descriptors';
 import { MAX_HANDOFF_FILES } from '../delegation-artifacts';
 import { defineBuiltinTool, type BuiltinToolSpec } from '../tool-registry';
 import { isReadOnlyToolProfile, resolveDefaultMaxSteps, SUBAGENT_PRESETS } from './presets';
@@ -38,6 +40,8 @@ export const subagentToolProfileSchema = z.enum([
 export const subagentContextModeSchema = z.enum(['fresh', 'parent_summary']);
 export const subagentModelTierSchema = z.enum(['subagent_default', 'fast', 'inherit']);
 export const subagentEffortSchema = z.enum(['low', 'medium', 'high']);
+export const subagentHarnessSchema = z.enum(['pi', 'claude', 'codex', 'opencode', 'antigravity', 'acp-plugin']);
+export const subagentIsolationSchema = z.enum(['auto', 'inherit', 'worktree']);
 
 export const singleSubagentSpecSchema = z.strictObject({
   preset: subagentPresetSchema
@@ -86,6 +90,26 @@ export const singleSubagentSpecSchema = z.strictObject({
     .describe(
       'subagent_default (Settings Subagent slot, default), fast (Auxiliary lightweight slot), or inherit (parent model).',
     ),
+  harness: subagentHarnessSchema
+    .optional()
+    .describe(
+      'Optional explicit host runtime/harness for heterogeneous delegation (e.g. "claude", "codex", "antigravity", "pi").',
+    ),
+  model: trimmedText(
+    160,
+    'Optional explicit model ID or "connectionId:modelId" selector from available host targets.',
+  ).optional(),
+  routeId: trimmedText(80, 'Optional configured model route ID on this host.').optional(),
+  isolation: subagentIsolationSchema
+    .optional()
+    .describe('Workspace isolation preference: auto (default), inherit (shared workspace), or worktree.'),
+  baseRef: trimmedText(120, 'Optional Git base ref when worktree isolation is active (defaults to HEAD).').optional(),
+  expectedDeliverables: z
+    .array(trimmedText(260))
+    .min(1)
+    .max(12)
+    .optional()
+    .describe('Optional expected workspace file paths verified deterministically before settling.'),
   effort: subagentEffortSchema.optional().describe('Optional reasoning effort override (low, medium, high).'),
   maxSteps: z
     .number()
@@ -122,6 +146,12 @@ export const runSubagentSchema = z.strictObject({
   includeWorkspaceDocs: z.boolean().optional(),
   attachmentPaths: z.array(trimmedText(1024)).min(1).max(MAX_HANDOFF_FILES).optional(),
   modelTier: subagentModelTierSchema.optional(),
+  harness: subagentHarnessSchema.optional(),
+  model: trimmedText(160).optional(),
+  routeId: trimmedText(80).optional(),
+  isolation: subagentIsolationSchema.optional(),
+  baseRef: trimmedText(120).optional(),
+  expectedDeliverables: z.array(trimmedText(260)).min(1).max(12).optional(),
   effort: subagentEffortSchema.optional(),
   maxSteps: z.number().int().min(1).max(MAX_SUBAGENT_STEPS).optional(),
   maxOutputChars: z.number().int().min(500).max(MAX_SUBAGENT_OUTPUT_CHARS).optional(),
@@ -149,9 +179,9 @@ export const RUN_SUBAGENT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   domain: 'flow_bot',
   exposure: 'deferred',
   description:
-    'Run one or more ephemeral specialist subagents with custom role, focused instructions, and narrowed tool subset. Runs in isolated context without creating persistent BOTs or chat sessions, returning synthesized results in this turn (mode="sync", default) or in the background (mode="async").',
+    'Run one or more ephemeral specialist subagents with custom role, focused instructions, optional heterogeneous host harness/model routing, and narrowed tool subset. Runs in isolated context without creating persistent BOTs or chat sessions, returning verified results in this turn (mode="sync", default) or in the background (mode="async").',
   guidance:
-    'Use run_subagent when you need temporary specialist perspectives (built-in presets researcher/reviewer/planner/worker or ad-hoc role + instructions) with tight tool boundaries. Prefer tasks[] for parallel independent angles. Use start_side_task instead only when you want a resumable background copy of yourself, and delegate_to_bot / create_bot for persistent specialist BOTs.',
+    'Handle single tightly coupled tasks directly in this conversation to avoid delegation overhead. Use run_subagent when you need parallel independent work, heterogeneous model/harness strengths (specify harness/model from available host targets only when configured), or temporary specialist perspectives with tight tool boundaries. Clarify ambiguous high-impact goals before fanning out multiple write subagents. Prefer tasks[] for parallel independent angles. Use start_side_task instead only when you want a resumable background copy of yourself, and delegate_to_bot / create_bot for persistent specialist BOTs.',
   searchAlias:
     'run_subagent spawn_subagent subagent ephemeral agent specialist parallel fanout reviewer researcher planner worker',
   schema: runSubagentSchema,
@@ -173,6 +203,12 @@ export interface NormalizedSubagentTask {
   readonly includeWorkspaceDocs: boolean;
   readonly attachmentPaths?: string[];
   readonly modelTier: SubagentModelTier;
+  readonly harness?: ModelRuntimeKind;
+  readonly model?: string;
+  readonly routeId?: string;
+  readonly isolation: SubagentIsolationMode;
+  readonly baseRef?: string;
+  readonly expectedDeliverables?: string[];
   readonly effort?: SubagentEffortTier;
   readonly maxSteps: number;
   readonly maxOutputChars: number;
@@ -219,6 +255,12 @@ function normalizeSingleSpec(
     includeWorkspaceDocs,
     ...(raw.attachmentPaths?.length ? { attachmentPaths: raw.attachmentPaths } : {}),
     modelTier: raw.modelTier ?? 'subagent_default',
+    ...(raw.harness ? { harness: raw.harness } : {}),
+    ...(raw.model ? { model: raw.model } : {}),
+    ...(raw.routeId ? { routeId: raw.routeId } : {}),
+    isolation: raw.isolation ?? 'auto',
+    ...(raw.baseRef ? { baseRef: raw.baseRef } : {}),
+    ...(dedupeList(raw.expectedDeliverables) ? { expectedDeliverables: dedupeList(raw.expectedDeliverables) } : {}),
     ...(raw.effort ? { effort: raw.effort } : {}),
     maxSteps,
     maxOutputChars,
@@ -259,6 +301,12 @@ export function normalizeRunSubagentInput(parsed: z.infer<typeof runSubagentSche
           includeWorkspaceDocs: parsed.includeWorkspaceDocs,
           attachmentPaths: parsed.attachmentPaths,
           modelTier: parsed.modelTier,
+          harness: parsed.harness,
+          model: parsed.model,
+          routeId: parsed.routeId,
+          isolation: parsed.isolation,
+          baseRef: parsed.baseRef,
+          expectedDeliverables: parsed.expectedDeliverables,
           effort: parsed.effort,
           maxSteps: parsed.maxSteps,
           maxOutputChars: parsed.maxOutputChars,

@@ -12,6 +12,8 @@ export interface AssembleSubagentSystemContextInput {
   readonly workspaceDoc?: { fileName: string; content: string };
   readonly runtimeEnvLines: readonly string[];
   readonly parentSummary?: string;
+  readonly verbatimUserPrompt?: string;
+  readonly hardConstraints?: readonly string[];
   readonly handoffFileNames?: readonly string[];
 }
 
@@ -81,6 +83,24 @@ export function assembleSubagentSystemContext(input: AssembleSubagentSystemConte
   input.runtimeEnvLines.forEach((line, index) => {
     context.push(promptBlock(`subagent:env:${index}`, 'runtime_env', line));
   });
+  if (input.verbatimUserPrompt) {
+    context.push(
+      promptBlock(
+        'subagent:verbatim_user_prompt',
+        'handoff',
+        `Authoritative user request (verbatim — preserve all explicit intent and constraints):\n${input.verbatimUserPrompt}`,
+      ),
+    );
+  }
+  if (input.hardConstraints?.length) {
+    context.push(
+      promptBlock(
+        'subagent:hard_constraints',
+        'anchor',
+        `Host-enforced hard constraints:\n${input.hardConstraints.map((line) => `- ${line}`).join('\n')}`,
+      ),
+    );
+  }
   if (input.parentSummary) {
     context.push(
       promptBlock(

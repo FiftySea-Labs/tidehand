@@ -19,6 +19,7 @@ import { MobileComposerMentionStrip } from '../../components/MobileComposerMenti
 import { MobileMentionPalette } from '../../components/MobileMentionPalette';
 import { Reicon } from '../../components/Reicon';
 import { useReliableWindowDimensions } from '../../components/ResponsiveLayout';
+import { useRemoteActions } from '../../context/RemoteAppContext';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { resolveComposerMentionSegmentColors } from '../composer/composerInputMetrics';
@@ -100,7 +101,42 @@ const COMPOSER_STEER_PILL_FALLBACK_WIDTH = 64;
 
 export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyProps) {
   const { theme } = useMobileTheme();
+  const { sendSessionTypingSignal } = useRemoteActions();
   const { width: windowWidth } = useReliableWindowDimensions();
+  const typingTargetRef = useRef<{ botId: string; sessionId: string; lastSentAt: number } | null>(null);
+  const firstActiveDelegation = props.activeDelegations[0];
+  const typingBotId = firstActiveDelegation?.parentBotId;
+  const typingSessionId = firstActiveDelegation?.parentSessionId;
+  const hasTypingDraft = props.draft.trim().length > 0;
+
+  useEffect(() => {
+    const prev = typingTargetRef.current;
+    if (prev && (prev.botId !== typingBotId || prev.sessionId !== typingSessionId)) {
+      void sendSessionTypingSignal(prev.botId, prev.sessionId, false);
+      typingTargetRef.current = null;
+    }
+    if (!typingBotId || !typingSessionId || !hasTypingDraft) {
+      if (typingTargetRef.current) {
+        void sendSessionTypingSignal(typingTargetRef.current.botId, typingTargetRef.current.sessionId, false);
+        typingTargetRef.current = null;
+      }
+      return;
+    }
+    const now = Date.now();
+    if (!typingTargetRef.current || now - typingTargetRef.current.lastSentAt >= 2_500) {
+      typingTargetRef.current = { botId: typingBotId, sessionId: typingSessionId, lastSentAt: now };
+      void sendSessionTypingSignal(typingBotId, typingSessionId, true);
+    }
+  }, [hasTypingDraft, sendSessionTypingSignal, typingBotId, typingSessionId]);
+
+  useEffect(() => {
+    return () => {
+      if (typingTargetRef.current) {
+        void sendSessionTypingSignal(typingTargetRef.current.botId, typingTargetRef.current.sessionId, false);
+        typingTargetRef.current = null;
+      }
+    };
+  }, [sendSessionTypingSignal]);
   const isCompactPhone = windowWidth < 410;
   const {
     maxWidth,

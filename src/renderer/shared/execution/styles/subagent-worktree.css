@@ -1,0 +1,198 @@
+.subagent-worktree-card {
+  margin-top: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2, var(--quiet));
+  overflow: hidden;
+}
+
+.subagent-worktree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.subagent-worktree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.subagent-worktree-row {
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+
+.subagent-worktree-row-top {
+  display: grid;
+  gap: 8px;
+}
+
+.subagent-worktree-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subagent-worktree-info .step-status-dot {
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+
+.subagent-worktree-titles {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.subagent-worktree-role {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.subagent-worktree-meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.subagent-worktree-add {
+  color: var(--status-success);
+}
+
+.subagent-worktree-del {
+  color: var(--status-danger);
+}
+
+.subagent-worktree-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-left: 14px;
+}
+
+.subagent-worktree-strategy {
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.subagent-worktree-btn-primary {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: none;
+  background: var(--cta-neutral, var(--text));
+  color: var(--on-cta-neutral, var(--surface));
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.subagent-worktree-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.subagent-worktree-btn-ghost {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.subagent-worktree-btn-ghost:hover,
+.subagent-worktree-btn-ghost:focus-visible {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+.subagent-worktree-btn-ghost.is-danger:hover,
+.subagent-worktree-btn-ghost.is-danger:focus-visible {
+  color: var(--status-danger);
+}
+
+.subagent-worktree-btn-danger-confirm {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--status-danger);
+  background: transparent;
+  color: var(--status-danger);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.subagent-worktree-btn-danger-confirm:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.subagent-worktree-conflict {
+  padding-left: 10px;
+  border-left: 2px solid var(--status-warning);
+  font-size: 12px;
+  color: var(--text);
+  display: grid;
+  gap: 2px;
+}
+
+.subagent-worktree-conflict-files {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.subagent-worktree-diff-box {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  max-height: 280px;
+  overflow: auto;
+  padding: 8px 10px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre;
+  color: var(--text);
+}
+
+.subagent-worktree-diff-line.is-add {
+  color: var(--status-success);
+}
+
+.subagent-worktree-diff-line.is-del {
+  color: var(--status-danger);
+}
+
+.subagent-worktree-diff-line.is-hunk {
+  color: var(--muted);
+}
+
+.subagent-worktree-error {
+  font-size: 12px;
+  color: var(--status-danger);
+}

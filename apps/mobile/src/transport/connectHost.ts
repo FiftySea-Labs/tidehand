@@ -51,6 +51,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'projects-v8',
   'projects-v9',
   'mobile-manage-v1',
+  'subagent-worktree-v1',
   'attachment-download-v1',
   ATTACHMENT_PREVIEW_CAPABILITY,
   VIDEO_PREVIEW_CAPABILITY,

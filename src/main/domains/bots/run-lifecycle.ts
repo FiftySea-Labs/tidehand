@@ -62,7 +62,7 @@ import { isQuietTrailingToolLoop } from '../proactive/settlement';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
 import { buildPromptMemoryReadReceipts, consumeRunMemoryReads, mergeMemoryReadReceipts } from './memory-read-collector';
 import { resolveEffectiveBotSessionSelection, shouldMarkExplicitModelSwitch } from './session-model-override';
-import { isEphemeralSubagentRun, prepareEphemeralSubagentRun, settleEphemeralSubagentRun } from '../subagents';
+import * as subagents from '../subagents';
 import { materializeDeferredUserMessageIfNeeded } from './deferred-user-message';
 import { resolveActiveRewindHandoff } from './rewind-handoff';
 import {
@@ -117,8 +117,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
   async function prepare(run: Run, options?: { referencedContextBlock?: string }): Promise<PreparedRun> {
     let bot = getActiveBot(run.request.executor.id);
-    if (isEphemeralSubagentRun(run))
-      return prepareEphemeralSubagentRun({ store, run, bot, dataRoot, aclStore, getCapabilityProbes });
+    if (subagents.isEphemeralSubagentRun(run))
+      return subagents.prepareEphemeralSubagentRun({ store, run, bot, dataRoot, aclStore, getCapabilityProbes });
     const isInternalReflection = isInternalProactiveReflectionRun(run);
     let session = getSession(bot.id, text(resolveBotRunSessionId(run), 'sessionId', 200), true);
     if (!isInternalReflection) {
@@ -494,6 +494,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       frozenMemoryBlock: memoryAllowed ? frozenMemoryBlock : undefined,
       memoryAllowed,
       searchableMemoryCount: searchableCount,
+      availableSubagentTargetsText: subagents.buildOwnerSubagentTargets(store, run, session, isOwnerInteractive1on1),
     });
     let systemSegments = assembledSystem.segments;
 
@@ -968,8 +969,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       });
     }
     recordScheduleGuard();
-    if (isEphemeralSubagentRun(run)) {
-      settleEphemeralSubagentRun({ store, run, stagedAttachments, patchRun });
+    if (subagents.isEphemeralSubagentRun(run)) {
+      subagents.settleEphemeralSubagentRun({ store, run, stagedAttachments, patchRun });
       return runPatch;
     }
     const sessionId = run.request.target.sessionId;

@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import { toCacheableConversations } from '../cache/workspaceCacheBridge';
 import { createBotChatController } from './botChatStore';
+import { applyAuthoritativeRunSnapshot, normalizeMobileFailedRunSummary } from './botChatSnapshotHelpers';
 import { extractMobileSubagentMeta } from './subagentStepMeta';
 import { normalizeActiveBotRuns } from './normalizeActiveBotRuns';
 import { applyRunEventToStream } from './run-event-reducer';
@@ -252,4 +253,73 @@ test('PoC 3a/3b & P1-4: applyAuthoritativeRunSnapshot blocks stale un-redaction 
   ]);
   assert.equal(cached[0]?.ownerPrincipalId, 'member:alice');
   assert.equal(cached[1]?.ownerPrincipalId, 'owner');
+});
+
+test('applyAuthoritativeRunSnapshot and normalizeMobileFailedRunSummary preserve step.subagent metadata', () => {
+  const sampleSubagent = {
+    subagentId: 'sub_fe',
+    batchId: 'batch_1',
+    childRunId: 'run-child-fe',
+    role: 'Frontend Worker',
+    preset: 'worker',
+    toolProfile: 'workspace_write',
+    mode: 'sync',
+    readOnly: false,
+    harnessKind: 'codex',
+    modelId: 'gpt-5.4',
+    stepsCount: 3,
+    maxSteps: 16,
+    waitingAttentionId: 'attn-1',
+    deliveryCheckPassed: false,
+    deliveryCheckSummary: 'Delivery check flagged: missing deliverables: report.md',
+    reworkAttempted: true,
+  };
+
+  const reconciled = applyAuthoritativeRunSnapshot(
+    {
+      runId: 'run-parent-reconcile',
+      status: 'running',
+      text: '',
+      reasoningText: '',
+      steps: [],
+      lastSeq: 1,
+    },
+    {
+      id: 'run-parent-reconcile',
+      status: 'running',
+      lastSeq: 2,
+      steps: [
+        {
+          id: 'subagent:sub_fe',
+          name: 'run_subagent',
+          label: 'Frontend Worker',
+          status: 'running',
+          summary: 'Waiting for approval',
+          subagent: sampleSubagent,
+        },
+      ],
+    },
+  );
+  assert.equal(reconciled.steps[0]?.subagent?.harnessKind, 'codex');
+  assert.equal(reconciled.steps[0]?.subagent?.waitingAttentionId, 'attn-1');
+  assert.equal(reconciled.steps[0]?.subagent?.deliveryCheckPassed, false);
+  assert.equal(reconciled.steps[0]?.subagent?.reworkAttempted, true);
+
+  const failed = normalizeMobileFailedRunSummary({
+    id: 'run-parent-failed',
+    status: 'failed',
+    error: 'Subagent failed',
+    steps: [
+      {
+        id: 'subagent:sub_fe',
+        name: 'run_subagent',
+        label: 'Frontend Worker',
+        status: 'failed',
+        error: 'SUBAGENT_TARGET_UNAVAILABLE',
+        subagent: sampleSubagent,
+      },
+    ],
+  });
+  assert.equal(failed?.steps?.[0]?.subagent?.harnessKind, 'codex');
+  assert.equal(failed?.steps?.[0]?.subagent?.deliveryCheckPassed, false);
 });

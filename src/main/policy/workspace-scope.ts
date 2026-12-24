@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError, type ExecutorPermissionPolicy, type Item, type Run, type Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -416,6 +416,56 @@ export function resolveExecutorWorkspace(
       policy,
       allowWorkspaceWrite: true,
       isEphemeralOutput: true,
+    };
+  }
+  if (
+    run.request.origin?.ephemeralSubagent === true &&
+    typeof run.request.origin.subagentWorktreePath === 'string' &&
+    run.request.origin.subagentWorktreePath.trim() &&
+    workspacePath
+  ) {
+    const candidate = run.request.origin.subagentWorktreePath.trim();
+    const realWorkspace = existsSync(workspacePath) ? realpathSync(workspacePath) : undefined;
+    // Walk upward from `realWorkspace` to locate the enclosing Git repository root so
+    // projects/BOTs bound to a repository subdirectory stay scoped to `<worktree>/<relSubdir>`.
+    let repoRoot: string | undefined;
+    if (realWorkspace) {
+      let cur = realWorkspace;
+      while (true) {
+        if (existsSync(join(cur, '.git'))) {
+          repoRoot = collapseGitWorktreeRoot(cur) ?? cur;
+          break;
+        }
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+    }
+    if (!repoRoot || !realWorkspace || !existsSync(candidate)) {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE', { path: candidate });
+    }
+    const realRepoRoot = realpathSync(repoRoot);
+    const container = join(realRepoRoot, '.worktree');
+    const realCandidate = realpathSync(candidate);
+    const rel = relative(container, realCandidate);
+    const firstSeg = rel.split(sep)[0] ?? '';
+    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !firstSeg.startsWith('sub-')) {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE', { path: candidate });
+    }
+    const relSubdir = relative(realRepoRoot, realWorkspace);
+    const scopedWorktreePath =
+      relSubdir && !relSubdir.startsWith('..') && !isAbsolute(relSubdir)
+        ? join(realCandidate, relSubdir)
+        : realCandidate;
+    if (!existsSync(scopedWorktreePath)) {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE', { path: scopedWorktreePath });
+    }
+    return {
+      workspacePath: realpathSync(scopedWorktreePath),
+      ...projectMeta,
+      secondaryWorkspaces: undefined,
+      policy,
+      allowWorkspaceWrite,
     };
   }
   return { workspacePath, ...projectMeta, policy, allowWorkspaceWrite };

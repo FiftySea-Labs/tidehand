@@ -222,6 +222,38 @@ const STEP_ERROR_LABELS: Record<string, { zh: string; en: string }> = {
   SUBAGENT_LIMIT_EXCEEDED: { zh: '已达当前对话子代理并发上限', en: 'Concurrent subagent limit reached' },
   SUBAGENT_STEP_LIMIT_EXCEEDED: { zh: '子代理已达最大步数上限', en: 'Subagent step budget exceeded' },
   SUBAGENT_TIMEOUT: { zh: '子代理执行超时', en: 'Subagent timed out' },
+  SUBAGENT_TARGET_UNAVAILABLE: {
+    zh: '指定的子代理引擎或模型当前不可用',
+    en: 'Requested subagent harness or model is unavailable',
+  },
+  SUBAGENT_TARGET_QUOTA_RESERVED: {
+    zh: '指定的子代理模型已触及配额保留水位',
+    en: 'Requested subagent model is below its quota reserve floor',
+  },
+  PRIMARY_WORKTREE_DIRTY: {
+    zh: '主工作区存在未提交改动并与待合并文件冲突，请先提交或暂存后再合并',
+    en: 'Primary workspace has uncommitted changes colliding with files in this branch',
+  },
+  WORKTREE_MERGE_CONFLICT: {
+    zh: '隔离分支与当前分支存在合并冲突',
+    en: 'Isolated branch conflicts with the current branch',
+  },
+  WORKTREE_UNMERGED_PROTECTED: {
+    zh: '该隔离分支仍有未合并改动，需明确确认放弃后方可删除',
+    en: 'Unmerged worktree changes are protected and require explicit discard confirmation',
+  },
+  WORKTREE_INVALID_STATE: {
+    zh: '当前隔离分支状态不允许执行此操作',
+    en: 'Worktree state does not allow this action',
+  },
+  WORKTREE_NOT_FOUND: {
+    zh: '未找到对应的隔离工作树记录',
+    en: 'Isolated worktree record not found',
+  },
+  WORKTREE_SAVEPOINT_FAILED: {
+    zh: '合并前创建 Git Savepoint 失败，已中止合并以保护主分支',
+    en: 'Failed to create pre-merge Git savepoint; merge aborted to protect current branch',
+  },
   TOOL_EXECUTION_FAILED: { zh: '工具执行失败', en: 'Tool execution failed' },
   TOOL_NOT_FOUND: { zh: '未找到指定工具', en: 'Tool not found' },
   TOOL_TIMEOUT: { zh: '工具执行超时', en: 'Tool timed out' },
