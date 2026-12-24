@@ -63,6 +63,8 @@ export {
 const LOOPBACK_PEERS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const MAX_TABS_PER_PROFILE = 8;
 const MAX_LIVE_VIEWS = 6;
+const MAX_DORMANT_TABS = 32;
+const DORMANT_TAB_TTL_MS = 60 * 60_000;
 const IDLE_THROTTLE_MS = 2 * 60_000;
 const IDLE_EVICT_MS = 15 * 60_000;
 
@@ -104,6 +106,7 @@ interface DormantTabEntry {
   partition: string;
   url: string;
   title: string;
+  evictedAt: number;
 }
 
 type ClientState = CdpClientState<LiveViewEntry>;
@@ -780,6 +783,19 @@ export function createElectronBrowserController(options?: {
     return visibleProfileKey === entry.profileKey || dock.isActiveDockedEntry(entry);
   }
 
+  function pruneDormantTabs(nowMs = Date.now()): void {
+    for (const [id, entry] of dormant) {
+      if (nowMs - entry.evictedAt >= DORMANT_TAB_TTL_MS) {
+        dormant.delete(id);
+      }
+    }
+    while (dormant.size > MAX_DORMANT_TABS) {
+      const oldestId = dormant.keys().next().value;
+      if (oldestId === undefined) break;
+      dormant.delete(oldestId);
+    }
+  }
+
   async function evictEntryToDormant(entry: LiveViewEntry): Promise<boolean> {
     if (entry.sessions.size > 0 || !views.has(entry.tabId) || isActiveVisibleEntry(entry)) return false;
     const wc = entry.view.webContents;
@@ -793,13 +809,17 @@ export function createElectronBrowserController(options?: {
     ) {
       return false;
     }
+    const evictedAt = Date.now();
+    dormant.delete(entry.tabId);
     dormant.set(entry.tabId, {
       tabId: entry.tabId,
       profileKey: entry.profileKey,
       partition: entry.partition,
       url: wc.isDestroyed() ? entry.fallbackUrl : wc.getURL() || entry.fallbackUrl,
       title: wc.isDestroyed() ? entry.fallbackTitle : wc.getTitle() || entry.fallbackTitle,
+      evictedAt,
     });
+    pruneDormantTabs(evictedAt);
     closeTab(entry.tabId);
     return true;
   }
@@ -823,6 +843,7 @@ export function createElectronBrowserController(options?: {
     idleSweepRunning = true;
     try {
       const now = Date.now();
+      pruneDormantTabs(now);
       for (const entry of [...views.values()]) {
         if (disposed || !views.has(entry.tabId) || isActiveVisibleEntry(entry)) continue;
         if (now - entry.lastUsedAt >= IDLE_EVICT_MS && entry.sessions.size === 0) {
@@ -929,6 +950,7 @@ export function createElectronBrowserController(options?: {
   }
 
   function listTabs(profileKey: string): BrowserTabSummary[] {
+    pruneDormantTabs();
     const activeId = activeTabByProfile.get(profileKey);
     const live = profileViews(profileKey).map((entry): BrowserTabSummary => {
       const wc = entry.view.webContents;
@@ -1201,6 +1223,8 @@ export function createElectronBrowserController(options?: {
         } catch {
           /* ignore */
         }
+      } else if (profile?.partition) {
+        configuredPartitions.delete(profile.partition);
       }
       if (dock.isAttached() && dock.getProfileKey() === profileKey) {
         dock.closeDock();

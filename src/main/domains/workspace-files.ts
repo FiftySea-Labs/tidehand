@@ -813,7 +813,13 @@ export function createWorkspaceFiles(
       const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath, sessionId);
       const roots = resolveApprovedRoots(store, botId, effectiveWsPath);
       if (!roots.length) return { watchId: '', active: false };
-      return watcher.start(roots[0]!.root);
+      const origin = input.origin && typeof input.origin === 'object' ? (input.origin as Data) : undefined;
+      const originDeviceId =
+        typeof origin?.deviceId === 'string' && origin.deviceId.trim() ? origin.deviceId.trim() : undefined;
+      const ownerKey = originDeviceId
+        ? `remote:${originDeviceId}`
+        : optionalText(input._watchOwnerKey, '_watchOwnerKey', 128);
+      return watcher.start(roots[0]!.root, ownerKey);
     },
 
     'workspace.watchStop': (input) => {
@@ -1166,6 +1172,7 @@ export function createWorkspaceFiles(
     listMentionEntries,
     readMentionTarget,
     resolveApprovedPath,
+    releaseOwner: (ownerKey: string) => watcher.releaseOwner(ownerKey),
     close: () => watcher.closeAll(),
   };
 }

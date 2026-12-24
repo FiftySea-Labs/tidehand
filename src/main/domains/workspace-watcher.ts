@@ -41,7 +41,31 @@ interface ActiveRootWatcher {
 export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
   const byRoot = new Map<string, ActiveRootWatcher>();
   const tokenToRoot = new Map<string, string>();
+  const tokenToOwnerKey = new Map<string, string>();
+  const ownerKeyToTokens = new Map<string, Set<string>>();
   let closed = false;
+
+  function registerOwnerToken(watchId: string, ownerKey?: string) {
+    const cleanOwner = typeof ownerKey === 'string' ? ownerKey.trim() : '';
+    if (!cleanOwner) return;
+    tokenToOwnerKey.set(watchId, cleanOwner);
+    let set = ownerKeyToTokens.get(cleanOwner);
+    if (!set) {
+      set = new Set();
+      ownerKeyToTokens.set(cleanOwner, set);
+    }
+    set.add(watchId);
+  }
+
+  function unregisterOwnerToken(watchId: string) {
+    const ownerKey = tokenToOwnerKey.get(watchId);
+    if (!ownerKey) return;
+    tokenToOwnerKey.delete(watchId);
+    const set = ownerKeyToTokens.get(ownerKey);
+    if (!set) return;
+    set.delete(watchId);
+    if (set.size === 0) ownerKeyToTokens.delete(ownerKey);
+  }
 
   function scheduleEmit(entry: ActiveRootWatcher) {
     if (closed || !onWorkspaceFilesChanged) return;
@@ -51,6 +75,7 @@ export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
       if (closed || !byRoot.has(entry.root)) return;
       onWorkspaceFilesChanged();
     }, WATCH_DEBOUNCE_MS);
+    entry.debounceTimer.unref?.();
   }
 
   function tearDownRoot(root: string) {
@@ -63,6 +88,7 @@ export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
     }
     for (const token of entry.refIds) {
       tokenToRoot.delete(token);
+      unregisterOwnerToken(token);
     }
     try {
       entry.watcher.close();
@@ -71,7 +97,7 @@ export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
     }
   }
 
-  function start(targetDir: string): { watchId: string; active: boolean } {
+  function start(targetDir: string, ownerKey?: string): { watchId: string; active: boolean } {
     if (closed || !targetDir) return { watchId: '', active: false };
     let realRoot: string;
     try {
@@ -88,6 +114,7 @@ export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
       const watchId = randomUUID();
       existing.refIds.add(watchId);
       tokenToRoot.set(watchId, realRoot);
+      registerOwnerToken(watchId, ownerKey);
       return { watchId, active: true };
     }
 
@@ -113,6 +140,7 @@ export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
       });
       byRoot.set(realRoot, entry);
       tokenToRoot.set(watchId, realRoot);
+      registerOwnerToken(watchId, ownerKey);
       return { watchId, active: true };
     } catch {
       return { watchId: '', active: false };
@@ -123,6 +151,7 @@ export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
     const root = tokenToRoot.get(watchId);
     if (!root) return { stopped: false };
     tokenToRoot.delete(watchId);
+    unregisterOwnerToken(watchId);
     const entry = byRoot.get(root);
     if (!entry) return { stopped: true };
     entry.refIds.delete(watchId);
@@ -132,17 +161,33 @@ export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
     return { stopped: true };
   }
 
+  function releaseOwner(ownerKey: string): number {
+    const cleanOwner = typeof ownerKey === 'string' ? ownerKey.trim() : '';
+    if (!cleanOwner) return 0;
+    const tokens = ownerKeyToTokens.get(cleanOwner);
+    if (!tokens || tokens.size === 0) return 0;
+    let released = 0;
+    for (const watchId of [...tokens]) {
+      if (stop(watchId).stopped) released += 1;
+    }
+    ownerKeyToTokens.delete(cleanOwner);
+    return released;
+  }
+
   function closeAll() {
     closed = true;
     for (const root of [...byRoot.keys()]) {
       tearDownRoot(root);
     }
     tokenToRoot.clear();
+    tokenToOwnerKey.clear();
+    ownerKeyToTokens.clear();
   }
 
   return {
     start,
     stop,
+    releaseOwner,
     closeAll,
     hasWatchId: (watchId: string) => tokenToRoot.has(watchId),
     activeRootCount: () => byRoot.size,

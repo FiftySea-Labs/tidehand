@@ -16,32 +16,45 @@ export type TimePoint = { at: number; scheduledForUtc?: number; nominalLocal: st
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
+const MAX_FORMATTER_CACHE = 128;
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 function formatter(zone: string) {
   let result = formatters.get(zone);
-  if (!result) {
-    try {
-      if (zone.length > 100 || /^[+-]/.test(zone)) throw new RangeError();
-      result = new Intl.DateTimeFormat('en-CA', {
-        timeZone: zone,
-        calendar: 'gregory',
-        numberingSystem: 'latn',
-        hourCycle: 'h23',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
-    } catch {
-      throw new HostError('INVALID_TIME_ZONE');
-    }
-    if (formatters.size >= 80) formatters.clear();
+  if (result) {
+    formatters.delete(zone);
     formatters.set(zone, result);
+    return result;
   }
+  try {
+    if (zone.length > 100 || /^[+-]/.test(zone)) throw new RangeError();
+    result = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      calendar: 'gregory',
+      numberingSystem: 'latn',
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    throw new HostError('INVALID_TIME_ZONE');
+  }
+  while (formatters.size >= MAX_FORMATTER_CACHE) {
+    const oldest = formatters.keys().next().value;
+    if (oldest === undefined) break;
+    formatters.delete(oldest);
+  }
+  formatters.set(zone, result);
   return result;
+}
+
+/** Returns the current size of the timezone formatter LRU cache (for tests/diagnostics). */
+export function getFormatterCacheSize(): number {
+  return formatters.size;
 }
 
 function localFields(at: number, zone: string) {

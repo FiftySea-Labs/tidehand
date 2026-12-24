@@ -11,6 +11,7 @@ import { migrateTaskToFlow } from './migrate-task-to-flow';
 import { createProjectFileFtsIndex } from './project-fts';
 import { pruneWorkspaceRetention, type RetentionPruneOptions, type RetentionPruneResult } from './retention-pruner';
 import { clearStatementCache, prepareCached } from './statement-cache';
+import { startWalCheckpointer, WAL_AUTOCHECKPOINT_BACKSTOP } from './wal-checkpointer';
 import { HostError, type Item, type RunEvent, type Store } from '../../shared/host';
 
 export interface WorkspaceStore extends Store {
@@ -651,7 +652,9 @@ export function openWorkspace(
       // so bounded `PRAGMA incremental_vacuum(N)` genuinely reclaims freelist pages without full VACUUM.
       db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
     }
-    db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;');
+    db.exec(
+      `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=${WAL_AUTOCHECKPOINT_BACKSTOP}; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;`,
+    );
     const current = Number(db.prepare('PRAGMA user_version').get()?.user_version);
     if (current > migrations.length) throw new HostError('STORAGE_NEWER_VERSION');
     const pendingMigrations = current < migrations.length ? migrations.slice(current) : [];
@@ -679,6 +682,7 @@ export function openWorkspace(
   }
 
   const ftsIndexer = startAsyncFtsIndexer(path);
+  const walCheckpointer = startWalCheckpointer(path);
 
   const read = db.prepare('SELECT body FROM records WHERE scope=? AND id=?');
   const list = db.prepare('SELECT body FROM records WHERE scope=? ORDER BY id');
@@ -937,12 +941,14 @@ export function openWorkspace(
     },
     put<T extends Item>(scope: string, item: T): T {
       put.run(scope, item.id, JSON.stringify(item));
+      if (transactionDepth === 0) walCheckpointer.notifyCommit();
       if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
       changed(scope === 'attention_requests', scope);
       return item;
     },
     putWithScope<T extends Item>(scope: string, item: T, emitScope?: string): T {
       put.run(scope, item.id, JSON.stringify(item));
+      if (transactionDepth === 0) walCheckpointer.notifyCommit();
       if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
       const effectiveScope = emitScope ?? scope;
       changed(effectiveScope === 'attention_requests', effectiveScope);
@@ -950,6 +956,7 @@ export function openWorkspace(
     },
     remove(scope, id) {
       if (remove.run(scope, id).changes) {
+        if (transactionDepth === 0) walCheckpointer.notifyCommit();
         if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
         changed(false, scope);
       }
@@ -993,6 +1000,7 @@ export function openWorkspace(
         transactionDepth--;
       }
       if (!nested) {
+        walCheckpointer.notifyCommit();
         const shouldNotifyChange = pendingChange;
         const notify = pendingNotification;
         const scopes = pendingScopes.size > 0 ? [...pendingScopes] : undefined;
@@ -1020,10 +1028,14 @@ export function openWorkspace(
       return value;
     },
     redactRunEvents(runId) {
-      if (redact.run(runId).changes) changed(false, 'run_events');
+      if (redact.run(runId).changes) {
+        if (transactionDepth === 0) walCheckpointer.notifyCommit();
+        changed(false, 'run_events');
+      }
     },
     append(event) {
       append.run(event.runId, event.seq, event.type, JSON.stringify(event.payload));
+      if (transactionDepth === 0) walCheckpointer.notifyCommit();
       const emitScope =
         event.type === 'delta' || event.type === 'reasoning_delta'
           ? 'runs:delta'
@@ -1051,6 +1063,7 @@ export function openWorkspace(
     },
     close() {
       ftsIndexer.stopSync();
+      walCheckpointer.stopSync();
       clearStatementCache(db);
       try {
         db.exec('PRAGMA wal_checkpoint(TRUNCATE);');

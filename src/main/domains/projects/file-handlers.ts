@@ -916,14 +916,24 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const project = getProject(text(input.projectId, 'projectId', 200));
       const access = resolveCallerAccess(input, project.id);
       let ownedCount = 0;
-      for (const entry of watchOwners.values()) {
+      for (const [wid, entry] of [...watchOwners.entries()]) {
+        if (!projectWatcher.hasWatchId(wid)) {
+          watchOwners.delete(wid);
+          continue;
+        }
         if (entry.principalId === access.principalId) ownedCount += 1;
       }
       if (ownedCount >= MAX_WATCHES_PER_PRINCIPAL) {
         throw new HostError('LIMIT_EXCEEDED', { resource: 'projectWatchers', limit: MAX_WATCHES_PER_PRINCIPAL });
       }
+      const origin = input.origin && typeof input.origin === 'object' ? (input.origin as Data) : undefined;
+      const originDeviceId =
+        typeof origin?.deviceId === 'string' && origin.deviceId.trim() ? origin.deviceId.trim() : undefined;
+      const ownerKey = originDeviceId
+        ? `remote:${originDeviceId}`
+        : optionalText(input._watchOwnerKey, '_watchOwnerKey', 128);
       projectIndexer.scheduleFullIndex(project);
-      const started = projectWatcher.start(project.id, project.rootPath);
+      const started = projectWatcher.start(project.id, project.rootPath, ownerKey);
       if (started.active && started.watchId) {
         watchOwners.set(started.watchId, { projectId: project.id, principalId: access.principalId });
       }

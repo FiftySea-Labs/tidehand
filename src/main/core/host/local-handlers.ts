@@ -648,11 +648,17 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         };
       }
       if ((kind === 'image' || kind === 'pdf') && bytes.length <= maxBinaryPreview) {
+        const commaIdx = unified.dataUrl ? unified.dataUrl.indexOf(',') : -1;
+        const header = commaIdx > 0 ? unified.dataUrl!.slice(0, commaIdx) : '';
+        const b64 =
+          header.startsWith('data:') && header.endsWith(';base64')
+            ? unified.dataUrl!.slice(commaIdx + 1)
+            : bytes.toString('base64');
         return {
           ...unified,
           meta,
-          base64: bytes.toString('base64'),
-          dataUrl: unified.dataUrl ?? `data:${mimeType};base64,${bytes.toString('base64')}`,
+          base64: b64,
+          dataUrl: unified.dataUrl ?? `data:${mimeType};base64,${b64}`,
         };
       }
       return { ...unified, meta };

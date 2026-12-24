@@ -1156,6 +1156,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       projectWatcher.closeAll();
       projectIndexer.close();
     },
+    releaseWatcherOwner: (ownerKey: string) => projectWatcher.releaseOwner(ownerKey),
     markInternalWrite: (projectId: string, relPath: string) => projectWatcher.markInternalWrite(projectId, relPath),
     recordExternalEdit: (projectId: string, relPath: string, ts?: number) =>
       projectWatcher.recordExternalEdit(projectId, relPath, ts),

@@ -82,6 +82,7 @@ const WORKTREE_CONTAINER_DIR = '.worktree';
 const DEFAULT_WORKTREE_PROBE_CONCURRENCY = 4;
 const DEFAULT_MAX_CONSECUTIVE_TIMEOUTS = 2;
 const DIRTY_PROBE_CIRCUIT_COOLDOWN_MS = 30_000;
+const MAX_DIRTY_PROBE_CIRCUITS = 256;
 
 interface RepoDirtyProbeCircuit {
   consecutiveTimeouts: number;
@@ -92,12 +93,32 @@ interface RepoDirtyProbeCircuit {
 const repoDirtyProbeCircuits = new Map<string, RepoDirtyProbeCircuit>();
 
 function getRepoDirtyProbeCircuit(realRoot: string): RepoDirtyProbeCircuit {
-  let circuit = repoDirtyProbeCircuits.get(realRoot);
-  if (!circuit) {
-    circuit = { consecutiveTimeouts: 0, openUntil: 0, activeControllers: new Set() };
-    repoDirtyProbeCircuits.set(realRoot, circuit);
+  const existing = repoDirtyProbeCircuits.get(realRoot);
+  if (existing) {
+    repoDirtyProbeCircuits.delete(realRoot);
+    repoDirtyProbeCircuits.set(realRoot, existing);
+    return existing;
   }
+  while (repoDirtyProbeCircuits.size >= MAX_DIRTY_PROBE_CIRCUITS) {
+    let evictKey: string | undefined;
+    for (const [key, entry] of repoDirtyProbeCircuits) {
+      if (entry.activeControllers.size === 0) {
+        evictKey = key;
+        break;
+      }
+    }
+    evictKey ??= repoDirtyProbeCircuits.keys().next().value;
+    if (evictKey === undefined) break;
+    repoDirtyProbeCircuits.delete(evictKey);
+  }
+  const circuit: RepoDirtyProbeCircuit = { consecutiveTimeouts: 0, openUntil: 0, activeControllers: new Set() };
+  repoDirtyProbeCircuits.set(realRoot, circuit);
   return circuit;
+}
+
+/** Returns the number of cached repo dirty-probe circuit entries (for tests/diagnostics). */
+export function getWorktreeDirtyCircuitCount(): number {
+  return repoDirtyProbeCircuits.size;
 }
 
 /** Resets per-repo worktree dirty-probe circuit breaker state (for tests or manual recovery). */
