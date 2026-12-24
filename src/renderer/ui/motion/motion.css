@@ -244,23 +244,31 @@
 }
 
 /* 5. Subtle 1px top inner rim highlight on elevated L3 floating surfaces */
-.dialog,
-.th-toast-pill,
-.inline-attention-card,
-.ps-modal,
-.ps-dirty-bar,
-.select-menu-popover,
-.anchored-menu-portal {
+:root .dialog,
+:root .th-toast-pill,
+:root .inline-attention-card,
+:root .ps-modal,
+:root .ps-dirty-bar,
+:root .select-menu-popover,
+:root .anchored-menu-portal {
   box-shadow: var(--rim-l3), var(--shadow-l3);
 }
-.composer {
+:root .composer {
   box-shadow: var(--rim-l3), var(--shadow-dock);
 }
-.composer:focus-within {
+:root .composer:focus-within {
   box-shadow: var(--rim-l3), var(--shadow-dock-focus);
 }
 
 /* 6. Symmetric Presence exit choreography for overlays, menus, scrims & modals */
+@keyframes uiFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 @keyframes uiPopoverExitDown {
   from {
     opacity: 1;
@@ -333,7 +341,7 @@
 
 .inspector-scrim[data-state="entering"],
 .inspector-scrim[data-state="open"] {
-  animation: projectDrawerScrimIn var(--motion-enter) var(--ease-out) both;
+  animation: uiFadeIn var(--motion-enter) var(--ease-out) both;
 }
 .inspector-scrim[data-state="exiting"] {
   pointer-events: none;
@@ -355,8 +363,8 @@
   animation: uiDirtyBarExit var(--motion-exit) var(--ease-in) both;
 }
 
-/* Native <dialog> synchronized exit before unmount */
-.dialog[data-closing="true"] {
+/* Native <dialog> synchronized exit before unmount (higher specificity than .dialog[open]) */
+.dialog[open][data-closing="true"] {
   opacity: 0;
   transform: translateY(6px) scale(0.985);
   pointer-events: none;
@@ -364,7 +372,7 @@
     opacity var(--motion-exit) var(--ease-in),
     transform var(--motion-exit) var(--ease-in);
 }
-.dialog[data-closing="true"]::backdrop {
+.dialog[open][data-closing="true"]::backdrop {
   opacity: 0;
   transition: opacity var(--motion-exit) var(--ease-in);
 }
@@ -382,7 +390,7 @@
 :root[data-ambient-paused="true"] .project-dirty-dot,
 :root[data-ambient-paused="true"] .project-identity-status-dot.is-running,
 :root[data-ambient-paused="true"] .island-avatar-dot--running {
-  animation-play-state: paused !important;
+  animation-play-state: paused;
 }
 
 :root[data-gpu-fallback="true"] .dialog::backdrop,
@@ -390,8 +398,8 @@
 :root[data-gpu-fallback="true"] .project-drawer-backdrop,
 :root[data-gpu-fallback="true"] .island-shell,
 :root[data-gpu-fallback="true"] .flow-canvas-attention-dock .readonly-approval-bar {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 :root[data-motion="reduce"] .ui-skeleton,

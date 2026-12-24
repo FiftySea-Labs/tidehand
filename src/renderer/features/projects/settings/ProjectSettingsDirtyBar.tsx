@@ -11,20 +11,15 @@ export function ProjectSettingsDirtyBar(props: {
   onSave: () => void;
 }) {
   const { t } = usePreferences();
-  const presence = createPresence(() => props.visible, { exitMs: 140 });
+  let barRef: HTMLDivElement | undefined;
+  const presence = createPresence(() => props.visible, { exitMs: 140, element: () => barRef });
 
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
 
   return (
     <Show when={presence.mounted()}>
-      <div
-        class="ps-dirty-bar-wrap"
-        data-state={presence.state()}
-        role="region"
-        aria-live="polite"
-        onAnimationEnd={presence.onAnimationEnd}
-      >
-        <div class="ps-dirty-bar">
+      <div class="ps-dirty-bar-wrap" data-state={presence.state()} role="region" aria-live="polite">
+        <div ref={barRef} class="ps-dirty-bar" onAnimationEnd={presence.onAnimationEnd}>
           <span class="ps-dirty-bar-text">{t('desktop.projects.settingsUnsavedChanges')}</span>
           <div class="ps-dirty-bar-actions">
             <button type="button" class="project-ghost-btn" disabled={props.saving} onClick={props.onDiscard}>

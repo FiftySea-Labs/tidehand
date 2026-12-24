@@ -123,8 +123,11 @@ export function ChoiceGroup<T extends string>(props: {
   }
 
   createEffect(
-    () => [props.value, props.items.length] as const,
+    () => [props.value, props.items.map((item) => `${item.value}:${item.label}`).join('|')] as const,
     ([val]) => {
+      for (const [key, el] of buttonRefs) {
+        if (!el.isConnected) buttonRefs.delete(key);
+      }
       measure(val);
       const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => measure(val)) : undefined;
       const track = trackRef;
@@ -132,6 +135,9 @@ export function ChoiceGroup<T extends string>(props: {
       if (track && typeof ResizeObserver !== 'undefined') {
         ro = new ResizeObserver(() => measure(val));
         ro.observe(track);
+        for (const btn of buttonRefs.values()) {
+          if (btn.isConnected) ro.observe(btn);
+        }
       }
       return () => {
         if (raf !== undefined) cancelAnimationFrame(raf);

@@ -69,6 +69,7 @@ import { createSidebarMutations } from './sidebar-mutations';
 import { computeEntityAttentionMap } from './waiting-keys';
 import { useWorkspacePanels } from './workspace/useWorkspacePanels';
 import './app.css';
+import '../ui/motion/motion.css';
 
 const AppPreviewContent = lazy(() => import('./AppPreviewContent'), { export: 'AppPreviewContent' });
 
