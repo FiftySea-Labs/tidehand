@@ -407,9 +407,31 @@ function getDateTimeFormatter(locale: string, timeZone?: string): Intl.DateTimeF
   return formatter;
 }
 
+const shortTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getShortTimeFormatter(locale: string, timeZone?: string): Intl.DateTimeFormat {
+  const key = `${locale}\u0000${timeZone ?? ''}`;
+  let formatter = shortTimeFormatterCache.get(key);
+  if (!formatter) {
+    if (shortTimeFormatterCache.size >= 32) {
+      const oldest = shortTimeFormatterCache.keys().next();
+      if (!oldest.done) shortTimeFormatterCache.delete(oldest.value);
+    }
+    formatter = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
+    shortTimeFormatterCache.set(key, formatter);
+  }
+  return formatter;
+}
+
 export function timestamp(value: number | undefined, locale: string, timeZone?: string) {
   return typeof value === 'number' && Number.isFinite(value)
     ? getDateTimeFormatter(locale, timeZone).format(value)
+    : '—';
+}
+
+export function shortTime(value: number | undefined, locale: string, timeZone?: string) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? getShortTimeFormatter(locale, timeZone).format(value)
     : '—';
 }
 

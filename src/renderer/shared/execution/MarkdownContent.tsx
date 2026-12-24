@@ -23,6 +23,7 @@ import { Icon } from '../../ui/icons';
 import { parseInlineChartSpec } from '../../../shared/inline-chart';
 import { parseA2uiText, type A2uiUserAction, type MessageCardActionMeta } from './a2ui';
 import { A2uiCard } from './A2uiCard';
+import { CodeBlockHeader } from './CodeBlockHeader';
 import { HtmlArtifactFrame } from './HtmlArtifactFrame';
 import { InlineChartBlock } from './InlineChartBlock';
 import { MarkdownTableBlock } from './MarkdownTableBlock';
@@ -184,6 +185,7 @@ function CodeBlockView(props: {
 }) {
   const { t } = usePreferences();
   const [copied, setCopied] = createSignal(false);
+  const [wrapped, setWrapped] = createSignal(false);
   const [entering, setEntering] = createSignal(untrack(() => Boolean(props.entering) && !isDesktopReducedMotion()));
   // Keep code blocks that finished streaming expanded so they never snap shut at turn end.
   const [expanded, setExpanded] = createSignal(untrack(() => Boolean(props.streaming)));
@@ -325,29 +327,23 @@ function CodeBlockView(props: {
 
   return (
     <div
-      class={['md-code-block', { 'is-collapsed': isCollapsed(), 'is-stream-entering': entering() }]}
+      class={[
+        'md-code-block',
+        { 'is-collapsed': isCollapsed(), 'is-wrapped': wrapped(), 'is-stream-entering': entering() },
+      ]}
       onAnimationEnd={(e) => {
         if (e.target === e.currentTarget && e.animationName === 'thStreamBlockIn') setEntering(false);
       }}
     >
-      <div class="md-code-head">
-        <span class="md-code-lang">
-          {props.lang || 'text'}
-          <Show when={lineCount() > 1}>
-            <span class="md-code-lines">
-              {' '}
-              · {lineCount()} {t('desktop.execution.lines')}
-            </span>
-          </Show>
-          <Show when={props.isStreamingTail}>
-            <span class="th-stream-tail-dot is-header-dot" aria-hidden="true" />
-          </Show>
-        </span>
-        <button type="button" class="md-code-copy" onClick={() => void copyCode()}>
-          <Icon name={copied() ? 'check' : 'copy'} />
-          <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
-        </button>
-      </div>
+      <CodeBlockHeader
+        lang={props.lang}
+        lineCount={lineCount()}
+        isStreamingTail={props.isStreamingTail}
+        wrapped={wrapped()}
+        copied={copied()}
+        onToggleWrap={() => setWrapped((v) => !v)}
+        onCopy={() => void copyCode()}
+      />
       <pre class="md-code-pre" ref={preRef}>
         <Show when={highlighted()} fallback={<code>{visibleCode()}</code>}>
           {(html) => <code class="shj-code" innerHTML={html()} />}

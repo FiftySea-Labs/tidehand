@@ -14,6 +14,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
 import { Icon } from '../../ui/icons';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { summarizeSettledStepCategories } from './step-rail-summary';
 import { SubagentStepsGroup } from './SubagentStepsGroup';
 import { SubagentWorktreeSummaryCard } from './SubagentWorktreeSummaryCard';
 import {
@@ -309,6 +310,20 @@ export function MessageSteps(props: {
     return parts.join(' · ');
   };
 
+  const settledSemanticHint = createMemo(() => {
+    if (props.active || steps().length === 0) return undefined;
+    const summary = summarizeSettledStepCategories(steps());
+    if (summary.length === 0) return undefined;
+    return summary
+      .map(({ category, count }) => {
+        if (category === 'read') return t('desktop.execution.stepCatRead', { count });
+        if (category === 'edit') return t('desktop.execution.stepCatEdit', { count });
+        if (category === 'shell') return t('desktop.execution.stepCatShell', { count });
+        return t('desktop.execution.stepCatWeb', { count });
+      })
+      .join(' · ');
+  });
+
   const hasExpandableBody = () =>
     reasoning().length > 0 || steps().length > 0 || declared().length > 0 || nonEmptyStepNoteCount() > 0;
   const effectiveOpen = () => hasExpandableBody() && open();
@@ -324,6 +339,9 @@ export function MessageSteps(props: {
               <div class="message-steps-toggle">
                 <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
                   <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
+                </Show>
+                <Show when={settledSemanticHint()}>
+                  {(hint) => <span class="message-steps-semantic-hint">· {hint()}</span>}
                 </Show>
                 <Show when={showInlineTicker()}>
                   <span class="message-steps-ticker" aria-live="polite">
@@ -347,6 +365,9 @@ export function MessageSteps(props: {
               <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
                 <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
               </Show>
+              <Show when={settledSemanticHint()}>
+                {(hint) => <span class="message-steps-semantic-hint">· {hint()}</span>}
+              </Show>
               <Show when={showInlineTicker()}>
                 <span class="message-steps-ticker" aria-live="polite">
                   <For each={[tickerSeq()]}>{() => <span class="message-steps-ticker-line">{tickerText()}</span>}</For>
@@ -355,6 +376,9 @@ export function MessageSteps(props: {
             </button>
           </Show>
           <Show when={props.run?.id && !props.hideRunDetailsLink}>
+            <span class="message-steps-sep" aria-hidden="true">
+              ·
+            </span>
             <a class="message-steps-details-link" href={href(`runs/${props.run!.id}`)}>
               {t('desktop.base.runDetails')}
             </a>

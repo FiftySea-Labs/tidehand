@@ -1,5 +1,5 @@
 import { resolveBotAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
@@ -47,6 +47,7 @@ import { createBotOlderPagesReclaim, hasNonCollapsedWindowSelection } from './pa
 import { createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createBotConversationQueries } from './page/remote-bot-open';
 import { BotHeaderSessionCluster } from './page/BotHeaderSessionCluster';
+import { JumpToBottomPill } from './page/JumpToBottomPill';
 import { useBotConversationCommands } from './page/useBotConversationCommands';
 import { useBotPageShortcutsAndDeepLinks } from './page/useBotPageShortcutsAndDeepLinks';
 import { useBotSessionDerivedState } from './page/useBotSessionDerivedState';
@@ -575,6 +576,27 @@ export function BotPage(props: BotPageProps) {
     </Show>
   );
 
+  const isCenteredEmptyStage = createMemo(() => {
+    const failedRun = derived.latestRun();
+    const hasVisibleFailedRun = failedRun?.status === 'failed' && failedRun.id !== commands.dismissedFailedRunId();
+    return (
+      !split.splitActive() &&
+      !props.bot.archived &&
+      !session()?.archived &&
+      !messages.loading() &&
+      !sessions.loading() &&
+      !messages.error() &&
+      !sessions.error() &&
+      !runs.error() &&
+      !hasVisibleFailedRun &&
+      transcript().length === 0 &&
+      !derived.interim() &&
+      !derived.inProgress() &&
+      !shortcuts.terminalOpen() &&
+      !shortcuts.findOpen()
+    );
+  });
+
   const renderPrimaryTranscript = () => (
     <>
       <BotFindBar
@@ -662,6 +684,7 @@ export function BotPage(props: BotPageProps) {
         getScrollElement={() => scroll}
         scrollController={scrollController}
         pinnedAtBottom={pinnedAtBottom()}
+        centeredEmptyStage={isCenteredEmptyStage()}
         navKeepMessageId={navKeepMessageId()}
         hasActiveDecision={derived.hasPendingAskUser()}
         isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
@@ -852,9 +875,37 @@ export function BotPage(props: BotPageProps) {
           scrollOverlay={
             <Show when={!split.splitActive()}>
               <ConversationNavOverlay guide={navGuide} />
+              <JumpToBottomPill
+                visible={
+                  !pinnedAtBottom() && !isCenteredEmptyStage() && (transcript().length > 0 || derived.inProgress())
+                }
+                streaming={derived.inProgress()}
+                onJump={() => scrollController.pinToBottom()}
+              />
             </Show>
           }
           footer={<Show when={!split.splitActive()}>{renderPrimaryFooter()}</Show>}
+          centeredEmptyStage={isCenteredEmptyStage()}
+          emptyTail={
+            <Show when={!split.splitActive() && (props.bot.starterPrompts?.length ?? 0) > 0}>
+              {/* Intentionally cap the centered empty launchpad grid to a balanced 2×2 (4 cards max). */}
+              <div class="empty-stage-starters" role="group" aria-label={t('desktop.bots.starterPrompts')}>
+                <For each={(props.bot.starterPrompts ?? []).slice(0, 4)}>
+                  {(prompt) => (
+                    <button
+                      type="button"
+                      class="empty-stage-starter-card"
+                      disabled={commands.starterSending() || action.pending()}
+                      onClick={() => commands.sendStarterPrompt(prompt)}
+                    >
+                      <Icon name="sparkles" size="sm" />
+                      <span>{prompt}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          }
         >
           <Show when={split.splitActive()} fallback={renderPrimaryTranscript()}>
             <BotSplitWorkspace

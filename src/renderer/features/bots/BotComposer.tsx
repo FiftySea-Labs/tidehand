@@ -30,6 +30,7 @@ import { ComposerAttachmentsStrip } from './composer/ComposerAttachmentsStrip';
 import { CollapsedPasteModal, ComposerHelpModal, type CollapsedPaste } from './composer/ComposerHelpAndPasteModals';
 import { ComposerModelControl } from './composer/ComposerModelControl';
 import { ComposerQueueCollar, QueuedEditModal } from './composer/ComposerQueueCollar';
+import { stripMarkdownForQuotePreview } from './composer/quote-preview';
 import { ComposerPlusMenu, ComposerShortcutTriggers } from './composer/ComposerShortcutTriggers';
 import { useBotComposerDictation } from './composer/useBotComposerDictation';
 import { useBotComposerKeyboard } from './composer/useBotComposerKeyboard';
@@ -511,7 +512,9 @@ export function BotComposer(props: BotComposerProps) {
                           reply().role === 'user' ? resolveUserMessageCardActionView(reply(), cardOpts) : null;
                         const text = cardMeta
                           ? formatCardActionSingleLineSummary(cardMeta, { ...cardOpts, includeCardTitle: true })
-                          : renderMentionDisplayText(reply().text).trim() || reply().location?.label || '';
+                          : stripMarkdownForQuotePreview(renderMentionDisplayText(reply().text)) ||
+                            reply().location?.label ||
+                            '';
                         return text.slice(0, 140);
                       })()}
                     </span>

@@ -230,4 +230,10 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.fitMarks': 'Fit marks',
   'desktop.execution.saveAnnotatedImage': 'Save annotated image',
   'desktop.execution.croppedBadge': 'Cropped',
+  'desktop.execution.wrapCode': 'Wrap',
+  'desktop.execution.unwrapCode': 'Unwrap',
+  'desktop.execution.stepCatRead': 'read {count}',
+  'desktop.execution.stepCatEdit': 'edit {count}',
+  'desktop.execution.stepCatShell': 'shell {count}',
+  'desktop.execution.stepCatWeb': 'web {count}',
 });
