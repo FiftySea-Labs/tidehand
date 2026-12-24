@@ -3,7 +3,7 @@ import {
   normalizeMessageCardActionMeta,
   normalizeMobileLocationSnapshot,
 } from '@tidehand/remote-protocol';
-import type { MobileChatMessage, MobileCompactionMeta } from './botChatStore';
+import type { MobileChatMessage, MobileCompactionMeta } from './botChatTypes';
 
 /**
  * Normalizes optional host compaction metadata onto `MobileChatMessage.compaction`,

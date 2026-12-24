@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
 import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -12,8 +12,12 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
 export function useAttentionActionGuard(language: MobileLanguage) {
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+  const clearActionError = useCallback(() => setActionError(null), []);
   const runGuarded = useCallback(
     async (fn: () => Promise<void>) => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
       setSubmitting(true);
       setActionError(null);
       try {
@@ -21,12 +25,13 @@ export function useAttentionActionGuard(language: MobileLanguage) {
       } catch (err) {
         setActionError(formatRemoteErrorMessage(err, language));
       } finally {
+        inFlightRef.current = false;
         setSubmitting(false);
       }
     },
     [language],
   );
-  return { submitting, setSubmitting, actionError, runGuarded };
+  return { submitting, setSubmitting, actionError, clearActionError, runGuarded };
 }
 
 /**

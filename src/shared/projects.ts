@@ -1,5 +1,5 @@
 import type { ConversationRuntimeSummary } from '@tidehand/composer-kit';
-import type { Item } from './host';
+import type { Item } from './host-primitives';
 
 export const PROJECT_MANIFEST_SCHEMA_VERSION = 1;
 export const PROJECT_METADATA_DIR = '.tidehand';

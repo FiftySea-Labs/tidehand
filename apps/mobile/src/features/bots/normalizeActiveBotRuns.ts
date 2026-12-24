@@ -1,6 +1,6 @@
 import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
 import { extractMobileSubagentMeta, type MobileStepSubagentMeta } from './subagentStepMeta';
-import type { MobileHydratedActiveRun, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
+import type { MobileHydratedActiveRun, MobileRunErrorDetail, MobileRunStepNote } from './botChatTypes';
 import { extractRunTriggerMetadata, parseMobileToolPreparing } from './run-event-reducer';
 
 const ACTIVE_BOT_RUN_STATUSES: ReadonlySet<string> = ACTIVE_RUN_STATUSES;

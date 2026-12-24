@@ -15,7 +15,7 @@ import {
   type SupportedLocale,
 } from '@tidehand/i18n';
 import type { FlowMapErrorPolicy, FlowMapSource } from './flow-graph';
-import type { Item } from './host';
+import type { Item } from './host-primitives';
 import type {
   ProjectAutomationsManifestV1,
   ProjectDailyNoteConfig,

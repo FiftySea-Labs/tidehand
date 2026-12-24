@@ -1,4 +1,4 @@
-import type { Item } from './host';
+import type { Item } from './host-primitives';
 
 export type EmbeddingProviderMode = 'disabled' | 'connection' | 'custom';
 export type EmbeddingProtocol = 'openai-embeddings' | 'gemini-embeddings';

@@ -1,5 +1,6 @@
 import type { EmbeddingSettingsRecord } from './embeddings';
-import type { ApprovalRuleRecord, ControlActionRecord, Data, Item, Run, TurnChangeSetSummary } from './host';
+import type { ApprovalRuleRecord, ControlActionRecord, Data, Item, TurnChangeSetSummary } from './host-primitives';
+import type { Run } from './host-run';
 import type { InstalledPluginRecord } from './plugins';
 import type { InstalledScenarioPackRecord } from './scenario-packs';
 import type {

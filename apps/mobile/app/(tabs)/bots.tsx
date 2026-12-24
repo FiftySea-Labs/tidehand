@@ -1,7 +1,6 @@
 import { useAvatarList } from '../../src/components/avatar/AvatarVisibility';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   FlatList,
   Platform,
   Pressable,
@@ -15,80 +14,43 @@ import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useShallow } from 'zustand/react/shallow';
-import { deriveEntityAttentionMap } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { BotEditorModal } from '../../src/components/BotEditorModal';
-import { MobileGroupFilterBar } from '../../src/components/MobileGroupFilterBar';
-import { MobilePinnedDock } from '../../src/components/MobilePinnedDock';
-import {
-  MobileAttentionSectionHeader,
-  MobileCollapsedGroupUnreadPill,
-  MobileCollapsibleChevron,
-  PhoneArchivedEntityRow,
-  PhoneBotRosterRow,
-  PhoneGroupRosterRow,
-} from '../../src/components/MobileRosterRows';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
-import { resolveGlobalSearchProjectHref } from '../../src/features/projects/projectGovernanceClient';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { GroupCreateModal } from '../../src/components/GroupChatModals';
+import { MobileGroupFilterBar } from '../../src/components/MobileGroupFilterBar';
 import { formatMobileHostDisplayName, MobileRootTabHeader } from '../../src/components/MobileRootTabHeader';
+import { PhoneArchivedEntityRow, PhoneBotRosterRow, PhoneGroupRosterRow } from '../../src/components/MobileRosterRows';
 import { MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
-import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
-import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
-import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import {
   ManageGroupsAndSortModal,
   RosterCreateActionSheet,
   RosterRowActionSheet,
 } from '../../src/components/RosterManagementModals';
 import { StatusPill } from '../../src/components/StatusPill';
+import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { UpdateReadyBanner } from '../../src/components/UpdateReadyBanner';
-import { HostModelReadinessStrip } from '../../src/features/onboarding/HostModelReadinessStrip';
+import type { MobilePinnedDockItem } from '../../src/features/groups/mobileListRedesignHelpers';
+import type { MobileRosterEntry } from '../../src/features/groups/rosterLayout';
+import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
+import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { MobileGuidedCreateSheet } from '../../src/features/onboarding/MobileGuidedCreateSheet';
-import type { MobileModelReadinessSummary } from '../../src/features/onboarding/onboardingTypes';
-import { useRemoteActions } from '../../src/context/RemoteAppContext';
-import type { MobileBotSummary } from '../../src/features/bots/botChatStore';
-import type { MobileGroupChat } from '../../src/features/groups/groupChatStore';
-import { findPreferredUnreadSessionId } from '../../src/features/inbox/unreadSyncHelpers';
-import { indexActiveEntityRuns } from '../../src/features/groups/mobileListPresentation';
 import {
-  buildMobilePinnedRosterDockItems,
-  buildMobileRosterGroupFilterPills,
-  indexMobileUnreadCounts,
-  resolveEffectiveGroupFilter,
-  type MobilePinnedDockItem,
-} from '../../src/features/groups/mobileListRedesignHelpers';
-import { buildPhoneRosterFlatRows, type PhoneRosterFlatRow } from '../../src/features/groups/phoneRosterRowsBuilder';
-import {
-  listOrderedPinnedRosterItems,
-  partitionMobileRoster,
-  type MobileRosterEntry,
-} from '../../src/features/groups/rosterLayout';
-import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
+  PhoneRosterEmptyState,
+  RosterModelReadinessStrip,
+  RosterSectionChromeRow,
+} from '../../src/features/roster/RosterSharedComponents';
+import { resolveGlobalSearchNavigationHref, type BotsRosterFlatRow } from '../../src/features/roster/rosterHelpers';
+import { useBotsRosterModel } from '../../src/features/roster/useBotsRosterModel';
+import { getAclRoleLabel } from '../../src/features/security/aclPermissions';
 import { createModalTransitionController } from '../../src/features/ui/modalTransition';
-import {
-  canCreateBotOnHost,
-  canGlobalSearchOnHost,
-  canViewLibraryOnHost,
-  getAclRoleLabel,
-  isOwnerAcl,
-} from '../../src/features/security/aclPermissions';
 import { tMobile, translateMobile } from '../../src/i18n';
-import {
-  useAttentionStore,
-  useHostSessionStore,
-  useRosterStore,
-  useRunStreamStore,
-} from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
-type RosterEntry = MobileRosterEntry;
-
-const flatRowKeyExtractor = (row: PhoneRosterFlatRow) => row.key;
+const flatRowKeyExtractor = (row: BotsRosterFlatRow) => row.key;
 
 export default function BotsTab() {
   const router = useRouter();
@@ -96,162 +58,66 @@ export default function BotsTab() {
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
-  const { language, connectionState, hydrationState, activeHost, effectiveAcl, hostCapabilities } = useHostSessionStore(
-    useShallow((s) => ({
-      language: s.language,
-      connectionState: s.connectionState,
-      hydrationState: s.hydrationState,
-      activeHost: s.activeHost,
-      effectiveAcl: s.effectiveAcl,
-      hostCapabilities: s.hostCapabilities,
-    })),
-  );
-  const { bots, botGroups, sidebarPrefs, groupChats } = useRosterStore(
-    useShallow((s) => ({
-      bots: s.bots,
-      botGroups: s.botGroups,
-      sidebarPrefs: s.sidebarPrefs,
-      groupChats: s.groupChats,
-    })),
-  );
-  const { activeBotIds, activeEntityRuns } = useRunStreamStore(
-    useShallow((s) => ({
-      activeBotIds: s.activeBotIds,
-      activeEntityRuns: s.activeEntityRuns,
-    })),
-  );
-  const { attentions, unifiedInbox } = useAttentionStore(
-    useShallow((s) => ({
-      attentions: s.attentions,
-      unifiedInbox: s.unifiedInbox,
-    })),
-  );
+
+  const model = useBotsRosterModel({
+    includeArchivedSection: true,
+    isFocused,
+    pollModelReadiness: true,
+  });
+
   const {
-    refreshWorkspace,
-    toggleSidebarPin,
-    assignBotGroup,
-    createBotGroup,
-    renameBotGroup,
-    reorderBotGroups,
-    deleteBotGroup,
-    setSidebarSortMode,
-    reorderSidebarItems,
-    reorderSidebarPins,
-    createGroupChat,
-    createBot,
-    restoreBot,
-    deleteBot,
-    listArchivedBots,
-    listArchivedGroupChats,
-    restoreGroupChat,
-    deleteGroupChat,
-    searchGlobal,
-    fetchModelReadiness,
-    connectHostFreeOpenCode,
-    openDesktopSettings,
-  } = useRemoteActions();
+    actions,
+    language,
+    connectionState,
+    hydrationState,
+    activeHost,
+    effectiveAcl,
+    bots,
+    botGroups,
+    sidebarPrefs,
+    isOnline,
+    ownerAccess,
+    allowCreateBot,
+    allowGlobalSearch,
+    allowLibrary,
+    showPlusAction,
+    pinSet,
+    roster,
+    pinnedRosterItems,
+    filterPillGroups,
+    effectiveGroupFilter,
+    setActiveGroupFilter,
+    entryByKey,
+    flatRows,
+    refreshing,
+    handleRefresh,
+    toggleGroupCollapsed,
+    modelReadiness,
+    setModelReadiness,
+    toggleArchivedSection,
+    handleRestoreArchivedBot,
+    handleRestoreArchivedGroup,
+    confirmDeleteArchivedBot,
+    confirmDeleteArchivedGroup,
+    resolvePreferredSessionId,
+  } = model;
 
-  const [refreshing, setRefreshing] = useState(false);
-  const [activeGroupFilter, setActiveGroupFilter] = useState<string | null>(null);
-  const collapsedGroups = useRosterPrefsStore((s) => s.collapsedBotGroupIds);
-  const toggleGroupCollapsed = useRosterPrefsStore((s) => s.toggleBotGroupCollapsed);
-
-  useEffect(() => {
-    setActiveGroupFilter(null);
-  }, [activeHost?.hostId]);
-  const [actionEntry, setActionEntry] = useState<RosterEntry | null>(null);
+  const [actionEntry, setActionEntry] = useState<MobileRosterEntry | null>(null);
   const [showCreateSheet, setShowCreateSheet] = useState(false);
   const [showGuidedCreate, setShowGuidedCreate] = useState(false);
-  const [modelReadiness, setModelReadiness] = useState<MobileModelReadinessSummary | null>(null);
   const [showManageGroups, setShowManageGroups] = useState(false);
   const [showCreateGroupChat, setShowCreateGroupChat] = useState(false);
   const [showCreateBot, setShowCreateBot] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showWorkspaceTools, setShowWorkspaceTools] = useState(false);
-  const [archivedOpen, setArchivedOpen] = useState(false);
-  const [archivedLoading, setArchivedLoading] = useState(false);
-  const [archivedBots, setArchivedBots] = useState<MobileBotSummary[]>([]);
-  const [archivedGroups, setArchivedGroups] = useState<MobileGroupChat[]>([]);
 
-  const refreshArchivedLists = useCallback(async () => {
-    const [bRows, gRows] = await Promise.all([listArchivedBots(), listArchivedGroupChats()]);
-    setArchivedBots(bRows);
-    setArchivedGroups(gRows);
-  }, [listArchivedBots, listArchivedGroupChats]);
-
+  const createMenuTransitionRef = useRef(createModalTransitionController());
   useEffect(() => {
-    setModelReadiness(null);
-    if (!isFocused || connectionState.kind !== 'online') return;
-    let active = true;
-    void fetchModelReadiness().then((res) => {
-      if (active) setModelReadiness(res);
-    });
+    const controller = createMenuTransitionRef.current;
     return () => {
-      active = false;
+      controller.cancel();
     };
-  }, [isFocused, connectionState.kind, activeHost?.hostId, bots.length, fetchModelReadiness]);
-
-  const toggleArchivedSection = useCallback(async () => {
-    const next = !archivedOpen;
-    setArchivedOpen(next);
-    if (!next) return;
-    setArchivedLoading(true);
-    try {
-      await refreshArchivedLists();
-    } finally {
-      setArchivedLoading(false);
-    }
-  }, [archivedOpen, refreshArchivedLists]);
-
-  const confirmDeleteArchivedBot = useCallback(
-    (bot: MobileBotSummary) => {
-      Alert.alert(
-        tMobile(language, 'mobile.bots.deleteBotPermanently'),
-        tMobile(language, 'mobile.bots.permanentlyDeleteAndItsConversations', { name: bot.name }),
-        [
-          { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
-          {
-            text: tMobile(language, 'mobile.bots.delete'),
-            style: 'destructive',
-            onPress: () => {
-              void deleteBot(bot.id, bot.version ?? 1, false)
-                .then(refreshArchivedLists)
-                .catch(() => {});
-            },
-          },
-        ],
-      );
-    },
-    [deleteBot, language, refreshArchivedLists],
-  );
-
-  const confirmDeleteArchivedGroup = useCallback(
-    (gc: MobileGroupChat) => {
-      Alert.alert(
-        tMobile(language, 'mobile.bots.deleteGroupChatPermanently'),
-        tMobile(language, 'mobile.bots.permanentlyDeleteGroupChatAnd', { name: gc.name }),
-        [
-          { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
-          {
-            text: tMobile(language, 'mobile.bots.delete'),
-            style: 'destructive',
-            onPress: () => {
-              void deleteGroupChat(gc.id, gc.version)
-                .then(refreshArchivedLists)
-                .catch(() => {});
-            },
-          },
-        ],
-      );
-    },
-    [deleteGroupChat, language, refreshArchivedLists],
-  );
-
-  const isOnline = connectionState.kind === 'online';
-  const ownerAccess = isOwnerAcl(effectiveAcl);
-  const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
-  const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
-  const allowLibrary = canViewLibraryOnHost(hostCapabilities);
+  }, []);
 
   useKeyCommand(
     'search',
@@ -262,93 +128,12 @@ export default function BotsTab() {
     },
     isFocused && allowGlobalSearch && !showGlobalSearch,
   );
-  const showPlusHeaderAction = ownerAccess || allowCreateBot;
-  const createMenuTransitionRef = useRef(createModalTransitionController());
-  useEffect(() => {
-    const controller = createMenuTransitionRef.current;
-    return () => {
-      controller.cancel();
-    };
-  }, []);
 
-  const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-  const pinSet = useMemo(() => new Set((sidebarPrefs?.pins ?? []).map((p) => `${p.kind}:${p.id}`)), [sidebarPrefs]);
-  const activeRunMap = useMemo(() => indexActiveEntityRuns(activeEntityRuns), [activeEntityRuns]);
-  const hasAuthoritativeInbox = Boolean(unifiedInbox);
-  const inboxUnreadCounts = useMemo(
-    () => indexMobileUnreadCounts(unifiedInbox?.unreadConversations),
-    [unifiedInbox?.unreadConversations],
-  );
-  const attentionMap = useMemo(
-    () =>
-      deriveEntityAttentionMap({
-        inbox: unifiedInbox,
-        attentions,
-        includeFixTier: true,
-      }),
-    [attentions, unifiedInbox],
-  );
-
-  const roster = useMemo(
-    () =>
-      partitionMobileRoster({
-        bots,
-        groupChats,
-        botGroups,
-        sidebarPrefs,
-        attentionMap,
-        ownerAccess,
-      }),
-    [attentionMap, bots, groupChats, botGroups, sidebarPrefs, ownerAccess],
-  );
-  const pinnedRosterItems = useMemo(
-    () => listOrderedPinnedRosterItems(roster.allEntries, sidebarPrefs),
-    [roster.allEntries, sidebarPrefs],
-  );
-  const filterPillGroups = useMemo(
-    () =>
-      buildMobileRosterGroupFilterPills({
-        allEntries: roster.allEntries,
-        botGroups,
-        attentionMap,
-        inboxUnreadCounts,
-        hasAuthoritativeInbox,
-        ownerAccess,
-      }),
-    [attentionMap, botGroups, hasAuthoritativeInbox, inboxUnreadCounts, ownerAccess, roster.allEntries],
-  );
-  const validFilterGroupIds = useMemo(() => new Set(filterPillGroups.map((g) => g.id)), [filterPillGroups]);
-  const effectiveGroupFilter = resolveEffectiveGroupFilter(activeGroupFilter, validFilterGroupIds);
-  const entryByKey = useMemo(
-    () => new Map(roster.allEntries.map((entry) => [`${entry.kind}:${entry.id}`, entry])),
-    [roster.allEntries],
-  );
-  const pinnedDockItems = useMemo(
-    () =>
-      buildMobilePinnedRosterDockItems({
-        pinnedEntries: roster.pinnedEntries,
-        botsById,
-        activeRunsByKey: activeRunMap,
-        activeBotIds,
-        hostOnline: isOnline,
-        inboxUnreadCounts,
-        hasAuthoritativeInbox,
-      }),
-    [activeBotIds, activeRunMap, botsById, hasAuthoritativeInbox, inboxUnreadCounts, isOnline, roster.pinnedEntries],
-  );
-
-  const handleRefresh = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      await refreshWorkspace();
-    } finally {
-      setRefreshing(false);
-    }
-  }, [refreshWorkspace]);
-
-  const openEntryActions = useCallback((entry: RosterEntry) => {
+  const openEntryActions = useCallback((entry: MobileRosterEntry) => {
     if (Platform.OS === 'ios') {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {
+        // Best-effort haptics
+      });
     }
     setActionEntry(entry);
   }, []);
@@ -357,36 +142,34 @@ export default function BotsTab() {
     (botId: string, sessionId?: string) => {
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
-          // Best-effort haptics.
+          // Best-effort haptics
         });
       }
-      const targetSessionId =
-        sessionId ?? findPreferredUnreadSessionId(unifiedInbox?.unreadConversations, 'bot', botId);
+      const targetSessionId = resolvePreferredSessionId('bot', botId, sessionId);
       if (targetSessionId) {
         router.push(`/bots/${encodeURIComponent(botId)}?sessionId=${encodeURIComponent(targetSessionId)}` as Href);
         return;
       }
       router.push(`/bots/${encodeURIComponent(botId)}`);
     },
-    [router, unifiedInbox?.unreadConversations],
+    [resolvePreferredSessionId, router],
   );
 
   const handlePressGroup = useCallback(
     (groupId: string, sessionId?: string) => {
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
-          // Best-effort haptics.
+          // Best-effort haptics
         });
       }
-      const targetSessionId =
-        sessionId ?? findPreferredUnreadSessionId(unifiedInbox?.unreadConversations, 'group', groupId);
+      const targetSessionId = resolvePreferredSessionId('group', groupId, sessionId);
       if (targetSessionId) {
         router.push(`/groups/${encodeURIComponent(groupId)}?sessionId=${encodeURIComponent(targetSessionId)}` as Href);
         return;
       }
       router.push(`/groups/${encodeURIComponent(groupId)}` as Href);
     },
-    [router, unifiedInbox?.unreadConversations],
+    [resolvePreferredSessionId, router],
   );
 
   const handlePressPinnedItem = useCallback(
@@ -405,108 +188,25 @@ export default function BotsTab() {
     [entryByKey, openEntryActions],
   );
 
-  const flatRows = useMemo<PhoneRosterFlatRow[]>(
-    () =>
-      buildPhoneRosterFlatRows({
-        roster,
-        pinnedDockItems,
-        effectiveGroupFilter,
-        sidebarPrefs,
-        attentionMap,
-        activeRunMap,
-        activeBotIds,
-        botsById,
-        pinSet,
-        collapsedGroups,
-        inboxUnreadCounts,
-        hasAuthoritativeInbox,
-        effectiveAcl,
-        ownerAccess,
-        isOnline,
-        language,
-        archivedOpen,
-        archivedLoading,
-        archivedBots,
-        archivedGroups,
-      }),
-    [
-      activeBotIds,
-      activeRunMap,
-      archivedBots,
-      archivedGroups,
-      archivedLoading,
-      archivedOpen,
-      attentionMap,
-      botsById,
-      collapsedGroups,
-      effectiveAcl,
-      effectiveGroupFilter,
-      hasAuthoritativeInbox,
-      inboxUnreadCounts,
-      isOnline,
-      language,
-      ownerAccess,
-      pinnedDockItems,
-      pinSet,
-      roster,
-      sidebarPrefs,
-    ],
-  );
-
   const renderItem = useCallback(
-    ({ item }: ListRenderItemInfo<PhoneRosterFlatRow>) => {
+    ({ item }: ListRenderItemInfo<BotsRosterFlatRow>) => {
       switch (item.kind) {
         case 'attentionHeader':
-          return (
-            <MobileAttentionSectionHeader
-              label={item.label}
-              count={item.count}
-              hasDecide={item.hasDecide}
-              theme={theme}
-            />
-          );
         case 'sectionLabel':
-          return (
-            <Text style={[styles.sectionTitle, styles.sectionTitleSpacing, { color: theme.colors.muted }]}>
-              {item.label}
-            </Text>
-          );
         case 'pinnedDock':
-          return (
-            <MobilePinnedDock
-              items={item.items}
-              variant="phone"
-              language={language}
-              theme={theme}
-              onPressItem={handlePressPinnedItem}
-              onLongPressItem={handleLongPressPinnedItem}
-              testIDPrefix="bots.pinnedDock"
-            />
-          );
         case 'groupHeader':
           return (
-            <View style={[styles.sectionHeaderRow, styles.sectionTitleSpacing]}>
-              <Pressable onPress={() => toggleGroupCollapsed(item.groupId)} style={[styles.sectionHeader, { flex: 1 }]}>
-                <MobileCollapsibleChevron
-                  collapsed={item.collapsed}
-                  color={theme.colors.muted}
-                  size={14}
-                  reduceMotion={theme.reduceMotion}
-                />
-                <Text style={[styles.sectionTitle, { color: theme.colors.muted }]} numberOfLines={1}>
-                  {item.title}
-                </Text>
-                {item.collapsed && item.unreadCount > 0 ? (
-                  <MobileCollapsedGroupUnreadPill count={item.unreadCount} language={language} theme={theme} />
-                ) : null}
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{item.count}</Text>
-              </Pressable>
-              {item.canManage ? (
-                <Pressable onPress={() => setShowManageGroups(true)} hitSlop={8} style={{ padding: 2 }}>
-                  <Reicon name="moreHorizontal" color={theme.colors.muted} size={15} boxSize={18} />
-                </Pressable>
-              ) : null}
-            </View>
+            <RosterSectionChromeRow
+              item={item}
+              variant="phone-bots"
+              language={language}
+              theme={theme}
+              pinnedDockTestIDPrefix="bots.pinnedDock"
+              onPressPinnedItem={handlePressPinnedItem}
+              onLongPressPinnedItem={handleLongPressPinnedItem}
+              onToggleGroupCollapsed={toggleGroupCollapsed}
+              onManageGroups={() => setShowManageGroups(true)}
+            />
           );
         case 'bot':
           return (
@@ -580,11 +280,7 @@ export default function BotsTab() {
               subtitle="BOT"
               language={language}
               theme={theme}
-              onRestore={() =>
-                void restoreBot(item.bot.id, item.bot.version ?? 1)
-                  .then(refreshArchivedLists)
-                  .catch(() => {})
-              }
+              onRestore={() => handleRestoreArchivedBot(item.bot)}
               onDelete={() => confirmDeleteArchivedBot(item.bot)}
             />
           );
@@ -595,11 +291,7 @@ export default function BotsTab() {
               subtitle={tMobile(language, 'mobile.bots.groupMembers', { count: item.groupChat.memberBotIds.length })}
               language={language}
               theme={theme}
-              onRestore={() =>
-                void restoreGroupChat(item.groupChat.id, item.groupChat.version)
-                  .then(refreshArchivedLists)
-                  .catch(() => {})
-              }
+              onRestore={() => handleRestoreArchivedGroup(item.groupChat)}
               onDelete={() => confirmDeleteArchivedGroup(item.groupChat)}
             />
           );
@@ -612,11 +304,10 @@ export default function BotsTab() {
       handlePressBot,
       handlePressGroup,
       handlePressPinnedItem,
+      handleRestoreArchivedBot,
+      handleRestoreArchivedGroup,
       language,
       openEntryActions,
-      refreshArchivedLists,
-      restoreBot,
-      restoreGroupChat,
       theme,
       toggleArchivedSection,
       toggleGroupCollapsed,
@@ -641,27 +332,21 @@ export default function BotsTab() {
         <StatusPill
           state={connectionState}
           language={language}
-          onRetry={() => void refreshWorkspace()}
+          onRetry={() => void actions.refreshWorkspace()}
           onRepair={() => router.replace('/pair')}
         />
 
         <UpdateReadyBanner language={language} />
 
-        <HostModelReadinessStrip
+        <RosterModelReadinessStrip
           readiness={modelReadiness}
           language={language}
           ownerAccess={ownerAccess}
           hostName={formatMobileHostDisplayName(activeHost?.hostName)}
-          onStartFree={async () => {
-            await connectHostFreeOpenCode();
-            const next = await fetchModelReadiness();
-            setModelReadiness(next);
-          }}
-          onOpenMacSettings={() => openDesktopSettings('settings/models')}
-          onModelConnected={() => {
-            void fetchModelReadiness().then((next) => setModelReadiness(next));
-          }}
-          onNotice={(msg) => Alert.alert(msg)}
+          connectHostFreeOpenCode={actions.connectHostFreeOpenCode}
+          fetchModelReadiness={actions.fetchModelReadiness}
+          openDesktopSettings={actions.openDesktopSettings}
+          setModelReadiness={setModelReadiness}
         />
 
         {effectiveAcl && !ownerAccess ? (
@@ -674,79 +359,35 @@ export default function BotsTab() {
         ) : null}
 
         {roster.allEntries.length === 0 && (hydrationState !== 'empty' || connectionState.kind !== 'connecting') ? (
-          <View style={styles.emptyWrap}>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', textAlign: 'center' }}>
-              {tMobile(language, 'mobile.onboarding.emptyBotsTitle')}
-            </Text>
-            <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, textAlign: 'center' }}>
-              {translateMobile(language, 'emptyBots')}
-            </Text>
-            {ownerAccess ? (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 8 }}>
-                <Pressable
-                  onPress={() => setShowGuidedCreate(true)}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    paddingHorizontal: 16,
-                    paddingVertical: 10,
-                    borderRadius: 999,
-                    backgroundColor: theme.colors.action,
-                  }}
-                >
-                  <Reicon name="sparkles" color={theme.colors.onAction} size={14} boxSize={16} />
-                  <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
-                    {tMobile(language, 'mobile.onboarding.describeCreateBtn')}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => setShowCreateBot(true)}
-                  style={{
-                    paddingHorizontal: 16,
-                    paddingVertical: 10,
-                    borderRadius: 999,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.colors.border,
-                    backgroundColor: theme.colors.surface,
-                  }}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.onboarding.fromTemplateOrBlankBtn')}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
+          <PhoneRosterEmptyState
+            title={tMobile(language, 'mobile.onboarding.emptyBotsTitle')}
+            subtitle={translateMobile(language, 'emptyBots')}
+            canCreate={ownerAccess}
+            language={language}
+            theme={theme}
+            onDescribeCreate={() => setShowGuidedCreate(true)}
+            onManualCreate={() => setShowCreateBot(true)}
+          />
         ) : null}
       </View>
     ),
     [
+      actions,
       activeHost?.hostName,
-      connectHostFreeOpenCode,
       connectionState,
       effectiveAcl,
-      fetchModelReadiness,
       hydrationState,
       language,
       modelReadiness,
-      openDesktopSettings,
       ownerAccess,
-      refreshWorkspace,
       roster.allEntries.length,
       router,
-      theme.colors.accent,
-      theme.colors.border,
-      theme.colors.muted,
-      theme.colors.quiet,
-      theme.colors.surface,
-      theme.colors.text,
-      theme.colors.textSecondary,
-      theme.typography.base,
+      setModelReadiness,
+      theme,
     ],
   );
 
-  const avatarList = useAvatarList<PhoneRosterFlatRow>(renderItem);
+  const avatarList = useAvatarList<BotsRosterFlatRow>(renderItem);
 
   return (
     <SafeAreaView
@@ -780,14 +421,14 @@ export default function BotsTab() {
             showSearch={allowGlobalSearch}
             onOpenSearch={() => setShowGlobalSearch(true)}
             primaryAction={{
-              icon: showPlusHeaderAction ? 'plus' : 'sliders',
-              iconSize: showPlusHeaderAction ? 17 : 16,
-              accessibilityLabel: showPlusHeaderAction
+              icon: showPlusAction ? 'plus' : 'sliders',
+              iconSize: showPlusAction ? 17 : 16,
+              accessibilityLabel: showPlusAction
                 ? tMobile(language, 'mobile.bots.createBotGroupChatOr')
                 : tMobile(language, 'mobile.bots.sortOptions'),
               testID: 'bots.headerActionButton',
               onPress: () => {
-                if (showPlusHeaderAction) {
+                if (showPlusAction) {
                   setShowCreateSheet(true);
                 } else {
                   setShowManageGroups(true);
@@ -839,10 +480,10 @@ export default function BotsTab() {
         pinned={Boolean(actionEntry && pinSet.has(`${actionEntry.kind}:${actionEntry.id}`))}
         ownerAccess={ownerAccess}
         botGroups={botGroups}
-        onTogglePin={toggleSidebarPin}
-        onAssignGroup={assignBotGroup}
+        onTogglePin={actions.toggleSidebarPin}
+        onAssignGroup={actions.assignBotGroup}
         onCreateGroupWithMember={async (name, member) => {
-          await createBotGroup(name, [member]);
+          await actions.createBotGroup(name, [member]);
         }}
         onClose={() => setActionEntry(null)}
       />
@@ -867,7 +508,7 @@ export default function BotsTab() {
         mode="create"
         ownerAccess={ownerAccess}
         botGroups={botGroups}
-        onSaveCreate={createBot}
+        onSaveCreate={actions.createBot}
         onSaved={(created) => router.push(`/bots/${encodeURIComponent(created.id)}` as Href)}
         onClose={() => setShowCreateBot(false)}
       />
@@ -881,14 +522,14 @@ export default function BotsTab() {
         pinnedItems={pinnedRosterItems}
         regularEntries={roster.regularEntries}
         onCreateGroup={async (name) => {
-          await createBotGroup(name);
+          await actions.createBotGroup(name);
         }}
-        onRenameGroup={renameBotGroup}
-        onReorderGroups={reorderBotGroups}
-        onDeleteGroup={deleteBotGroup}
-        onSetSortMode={setSidebarSortMode}
-        onReorderItems={reorderSidebarItems}
-        onReorderPins={reorderSidebarPins}
+        onRenameGroup={actions.renameBotGroup}
+        onReorderGroups={actions.reorderBotGroups}
+        onDeleteGroup={actions.deleteBotGroup}
+        onSetSortMode={actions.setSidebarSortMode}
+        onReorderItems={actions.reorderSidebarItems}
+        onReorderPins={actions.reorderSidebarPins}
         onClose={() => setShowManageGroups(false)}
       />
 
@@ -897,7 +538,7 @@ export default function BotsTab() {
         language={language}
         bots={bots}
         botGroups={botGroups}
-        onCreateStandalone={createGroupChat}
+        onCreateStandalone={actions.createGroupChat}
         onCreated={(gc) => router.push(`/groups/${encodeURIComponent(gc.id)}` as Href)}
         onClose={() => setShowCreateGroupChat(false)}
       />
@@ -912,24 +553,10 @@ export default function BotsTab() {
       <GlobalSearchModal
         visible={showGlobalSearch}
         language={language}
-        onSearch={searchGlobal}
+        onSearch={actions.searchGlobal}
         onSelectHit={(hit) => {
-          const projectHref = resolveGlobalSearchProjectHref(hit);
-          if (projectHref) {
-            router.push(projectHref as Href);
-          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-            router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}` as Href);
-          } else if (hit.kind === 'flow') {
-            router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);
-          } else if (hit.kind === 'schedule') {
-            router.push((hit.id ? `/schedules/${encodeURIComponent(hit.id)}` : '/schedules') as Href);
-          } else if (hit.botId) {
-            router.push(
-              (hit.sessionId
-                ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
-                : `/bots/${encodeURIComponent(hit.botId)}`) as Href,
-            );
-          }
+          const href = resolveGlobalSearchNavigationHref(hit);
+          if (href) router.push(href as Href);
         }}
         onClose={() => setShowGlobalSearch(false)}
       />
@@ -962,17 +589,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  sectionTitleSpacing: {
-    marginTop: 4,
-    marginBottom: 8,
-  },
-  dot: { width: 7, height: 7, borderRadius: 4 },
   emptyWrap: { alignItems: 'center', paddingVertical: 56 },
   sectionHeader: {
     flexDirection: 'row',

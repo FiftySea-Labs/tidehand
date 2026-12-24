@@ -1,4 +1,4 @@
-import type { Data, Item, RunErrorDetail } from './host';
+import type { Data, Item, RunErrorDetail } from './host-primitives';
 
 export type SubagentPreset = 'researcher' | 'reviewer' | 'planner' | 'worker';
 

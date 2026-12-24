@@ -1,67 +1,40 @@
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
-import { applyExternalMentionToDraft } from './files/file-format';
 import { formatCardActionSingleLineSummary, resolveUserMessageCardActionView } from '@tidehand/remote-protocol';
 import {
-  detectComposerTrigger,
-  filterSlashCommands,
-  filterSlashSkills,
-  handleAtomicMentionBackspace,
-  hydrateWireToDraft,
-  insertTrackedMention,
-  normalizeSlashSkillToken,
   parseSlashInvocation,
   parseSlashSkillInvocation,
-  pruneTrackedAttachmentMentions,
-  rankMentionCandidates,
-  reconcileTrackedDraftEdit,
   removeTriggerRange,
   renderMentionDisplayText,
-  serializeDraftToWire,
-  type ComposerTrigger,
-  type MentionCandidate,
-  type MentionFilterCategory,
   type SlashCommandSpec,
-  type SlashSkillItem,
   type StructuredContextRef,
-  type TrackedDraftMention,
   type TrayContextRef,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
-import type { DictationStateSnapshot } from '../../../shared/dictation';
+import { createEffect, createMemo, createSignal, Show, untrack } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
-import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import { useToastBottomAnchor } from '../../ui/toast';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
-import type { ExecutorSkillsPayload } from '../settings/capability-types';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { clearDraftCropRegion } from '../../shared/execution/annotation-crop-store';
 import { ContextGauge } from './ContextGauge';
 import { BackgroundCommandsCollar } from './composer/BackgroundCommandsCollar';
-import {
-  getCachedMentionCatalog,
-  type MentionCatalogResponse,
-  setCachedMentionCatalog,
-  useMentionCatalogEpoch,
-} from './mention-catalog-cache';
-import { loadMentionRecency, recordMentionUsage } from './mention-recency';
 import { PermissionPolicyPill } from './PermissionPolicyPill';
 import { UnifiedMentionPalette } from './UnifiedMentionPalette';
 import { SpeechTtsBar } from './SpeechTtsBar';
 import { DictationStatusBar } from './DictationStatusBar';
-import { createDictationController } from './useDictation';
 import { isSpeechTtsActive, registerInlineSpeechHost, useSpeechTtsState } from './useSpeechTts';
 import { ComposerAttachmentsStrip } from './composer/ComposerAttachmentsStrip';
 import { CollapsedPasteModal, ComposerHelpModal, type CollapsedPaste } from './composer/ComposerHelpAndPasteModals';
 import { ComposerModelControl } from './composer/ComposerModelControl';
-import { ComposerQueueCollar, QueuedEditModal, type EditingQueuedRun } from './composer/ComposerQueueCollar';
-import {
-  ComposerPlusMenu,
-  ComposerShortcutTriggers,
-  createComposerTriggerController,
-} from './composer/ComposerShortcutTriggers';
+import { ComposerQueueCollar, QueuedEditModal } from './composer/ComposerQueueCollar';
+import { ComposerPlusMenu, ComposerShortcutTriggers } from './composer/ComposerShortcutTriggers';
+import { useBotComposerDictation } from './composer/useBotComposerDictation';
+import { useBotComposerKeyboard } from './composer/useBotComposerKeyboard';
+import { useBotComposerPalette } from './composer/useBotComposerPalette';
+import { useBotComposerQueueEdit } from './composer/useBotComposerQueueEdit';
 import { fileToBase64 } from './file-helpers';
 import type { AttachmentMeta, Bot, SteerMode } from './live-types';
 import type { BotComposerProps, ComposerSubmitResult } from './composer/types';
@@ -78,13 +51,8 @@ const LONG_PASTE_LINES = 24;
  */
 export function BotComposer(props: BotComposerProps) {
   const { t, language } = usePreferences();
-  const [historyIndex, setHistoryIndex] = createSignal(-1);
-  const [savedDraftBeforeHistory, setSavedDraftBeforeHistory] = createSignal('');
-  const [savedTrackedBeforeHistory, setSavedTrackedBeforeHistory] = createSignal<TrackedDraftMention[]>([]);
   const [pastes, setPastes] = createSignal<CollapsedPaste[]>([]);
   const [editingPaste, setEditingPaste] = createSignal<CollapsedPaste>();
-  const [editingQueued, setEditingQueued] = createSignal<EditingQueuedRun>();
-  const [queueError, setQueueError] = createSignal<unknown>();
   const [attachError, setAttachError] = createSignal<unknown>();
   const [uploading, setUploading] = createSignal(false);
   const [modelPopoverOpen, setModelPopoverOpen] = createSignal(false);
@@ -92,25 +60,12 @@ export function BotComposer(props: BotComposerProps) {
   const [modelError, setModelError] = createSignal<unknown>();
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
-  const [paletteIndex, setPaletteIndex] = createSignal(0);
-  const [paletteDismissedFor, setPaletteDismissedFor] = createSignal<string>();
-  const [syntheticSlashOpen, setSyntheticSlashOpen] = createSignal(false);
-  const [caretPos, setCaretPos] = createSignal(0);
-  const [selEndPos, setSelEndPos] = createSignal(0);
-  const [trackedMentions, setTrackedMentions] = createSignal<TrackedDraftMention[]>([]);
-  const [trayContextRefs, setTrayContextRefs] = createSignal<TrayContextRef[]>([]);
   const [voiceDictated, setVoiceDictated] = createSignal(false);
-  const [mentionCategory, setMentionCategory] = createSignal<MentionFilterCategory>('all');
-  const [drillDir, setDrillDir] = createSignal<string | undefined>(undefined);
-  const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
-  const [catalogData, setCatalogData] = createSignal<MentionCatalogResponse | undefined>(undefined);
-  const [catalogTruncated, setCatalogTruncated] = createSignal(false);
-  const [catalogLoading, setCatalogLoading] = createSignal(false);
   let composerAnchorRef: HTMLDivElement | undefined;
   let plusWrapRef: HTMLDivElement | undefined;
   let editorHandle: RichComposerHandle | undefined;
-  let lastDraftSeen = untrack(() => props.draft);
-  const editQueueAction = createHostAction();
+
+  const queueEdit = useBotComposerQueueEdit();
   const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({
     botId: props.bot.id,
     ...(props.session?.id ? { sessionId: props.session.id } : {}),
@@ -121,334 +76,43 @@ export function BotComposer(props: BotComposerProps) {
   const botsById = createMemo(() => props.botsById ?? new Map((allBotsQuery.data() ?? []).map((b) => [b.id, b])));
   const nativeSteer = () => steerCapability.data()?.mode === 'native';
 
-  // Reset inline tracked mentions when draft text is cleared, while preserving Context Tray refs
-  // (e.g. picking `@README` from an empty composer clears `@README` to `""` while keeping the chip).
-  createEffect(
-    () => props.draft,
-    (val) => {
-      if (!val) {
-        setVoiceDictated(false);
-        if (trackedMentions().length > 0) {
-          setTrackedMentions([]);
-          setCaretPos(0);
-          setSelEndPos(0);
-        }
-        setSyntheticSlashOpen(false);
-      }
-      if (val !== lastDraftSeen) {
-        setVoiceDictated(false);
-        if (val && trackedMentions().length > 0) {
-          setTrackedMentions((prev) => reconcileTrackedDraftEdit(lastDraftSeen, val, prev));
-        }
-        lastDraftSeen = val;
-      }
-    },
-  );
-
-  // Clear Context Tray refs and inline mention tracking only when switching BOT or conversation session.
-  let lastScopeKey = `${props.bot.id}:${props.session?.id ?? ''}`;
-  createEffect(
-    () => `${props.bot.id}:${props.session?.id ?? ''}`,
-    (scopeKey) => {
-      if (scopeKey === lastScopeKey) return;
-      lastScopeKey = scopeKey;
-      setTrackedMentions([]);
-      setTrayContextRefs([]);
-      setDrillDir(undefined);
-      setMentionCategory('all');
-      triggerActions.reset();
-      setCaretPos(0);
-      setSelEndPos(0);
-    },
-  );
-
-  // Caret-aware trigger detection supporting mid-sentence `@`, full-width `＠`, and doc-start `/` or `、`.
-  const typedTrigger = createMemo(() => {
-    const val = props.draft;
-    if (!val || paletteDismissedFor() === val) return undefined;
-    const candidateNames = (catalogData()?.items ?? [])
-      .filter((i) => i.kind === 'bot' || i.kind === 'flow')
-      .map((i) => i.label);
-    return detectComposerTrigger(val, caretPos(), selEndPos(), {
-      allowSlash: true,
-      allowDunhaoSlash: true,
-      trackedSpans: trackedMentions(),
-      candidateNames,
-    });
-  });
-
-  // Merge synthetic slash mode (used when clicking `/` while draft has text) ahead of keyboard-typed triggers
-  // so switching from an active `@query` to `/` takes over immediately without ghost palettes.
-  const trigger = createMemo<ComposerTrigger | undefined>(() => {
-    if (syntheticSlashOpen()) return { mode: 'slash', query: '', start: 0, end: 0 };
-    return typedTrigger();
-  });
-
-  // Reset category & directory drill-down whenever the trigger closes.
-  createEffect(
-    () => trigger()?.mode,
-    (mode) => {
-      if (mode !== 'mention') {
-        setDrillDir(undefined);
-        setMentionCategory('all');
-      }
-    },
-  );
-
-  // Fetch unified 7-entity mention catalog with 60s client TTL cache + debounced fallback when truncated.
-  // Use a primitive key so typing characters while the initial fetch is in flight does not cancel and
-  // restart the unfiltered request unless the unfiltered catalog is known to have truncated files.
-  createEffect(
-    () => {
-      const active = trigger();
-      if (active?.mode !== 'mention') return '';
-      const truncatedQuery = catalogTruncated() ? active.query.trim() : '';
-      return `${props.bot.id}\u0000${props.projectId ?? props.session?.projectId ?? ''}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
-    },
-    (fetchKey) => {
-      if (!fetchKey) return;
-      const [botId, projectId, , query] = fetchKey.split('\u0000');
-      if (!botId) return;
-      const cacheKey = projectId ? `bot:${botId}:project:${projectId}` : `bot:${botId}`;
-      const cached = getCachedMentionCatalog(cacheKey);
-      if (cached) {
-        setCatalogTruncated(Boolean(cached.truncatedFiles));
-        setCatalogData(cached);
-        if (!cached.truncatedFiles || !query) return;
-      } else {
-        setCatalogTruncated(false);
-        setCatalogData(undefined);
-      }
-      let cancelled = false;
-      const delay = query ? 180 : 0;
-      const timer = setTimeout(() => {
-        setCatalogLoading(true);
-        void invoke<MentionCatalogResponse>('composer.mentionCatalog', {
-          botId,
-          ...(projectId ? { projectId } : {}),
-          ...(query ? { query } : {}),
-          fileLimit: 600,
-        })
-          .then((res) => {
-            if (cancelled) return;
-            if (!query) {
-              setCachedMentionCatalog(cacheKey, res);
-              setCatalogTruncated(Boolean(res.truncatedFiles));
-            }
-            setCatalogData(res);
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (!cancelled) setCatalogLoading(false);
-          });
-      }, delay);
-      return () => {
-        cancelled = true;
-        clearTimeout(timer);
-      };
-    },
-  );
-
-  const executorSkills = createHostQuery<ExecutorSkillsPayload>(
-    'skills.listForExecutor',
-    () => (props.bot?.id ? { executor: { kind: 'bot', id: props.bot.id } } : undefined),
-    true,
-  );
-
-  const availableSlashSkills = createMemo<SlashSkillItem[]>(() => {
-    const data = executorSkills.data();
-    if (!data) return [];
-    const out: SlashSkillItem[] = [];
-    for (const s of data.workspaceSkills ?? []) {
-      if (s.active === false) continue;
-      out.push({
-        id: s.id,
-        slug: s.slug || normalizeSlashSkillToken(s.name),
-        name: s.name,
-        description: s.description,
-        origin: 'workspace',
-      });
-    }
-    for (const s of data.globalSkills ?? []) {
-      if (s.active === false || !s.enabled) continue;
-      out.push({
-        id: s.id,
-        slug: s.slug || normalizeSlashSkillToken(s.name),
-        name: s.name,
-        description: s.description,
-        origin: s.origin === 'managed' || s.origin === 'shared_home' ? s.origin : 'linked',
-      });
-    }
-    return out;
-  });
-
-  const slashItems = createMemo<SlashCommandSpec[]>(() => {
-    const active = trigger();
-    if (active?.mode !== 'slash') return [];
-    return filterSlashCommands(active.query, { platform: 'desktop', isGroupChat: false });
-  });
-
-  const slashSkillItems = createMemo<SlashSkillItem[]>(() => {
-    const active = trigger();
-    if (active?.mode !== 'slash') return [];
-    return filterSlashSkills(availableSlashSkills(), active.query, 8);
-  });
-
-  const attachmentMetaById = createMemo(
-    () => new Map(props.stagedAttachments.map((att) => [att.id, { name: att.name, mimeType: att.mimeType }])),
-  );
-
-  const stagedAttachmentCandidates = createMemo<MentionCandidate[]>(() =>
-    props.stagedAttachments.map((att) => ({
-      kind: 'attachment',
-      id: att.id,
-      label: att.name,
-      size: att.bytes,
-      mimeType: att.mimeType,
-      attachmentKind: att.kind === 'image' ? 'image' : 'file',
-    })),
-  );
-
-  // Prune orphaned inline `@attachment` chips when a staged attachment is removed from the top strip.
-  createEffect(
-    () => props.stagedAttachments.map((att) => att.id).join('\u0000'),
-    () => {
-      const tracked = trackedMentions();
-      if (!tracked.some((item) => item.kind === 'attachment')) return;
-      const validIds = new Set(props.stagedAttachments.map((att) => att.id));
-      const pruned = pruneTrackedAttachmentMentions(props.draft, tracked, validIds);
-      if (pruned.changed) {
-        lastDraftSeen = pruned.text;
-        setTrackedMentions(pruned.tracked);
-        props.setDraft(pruned.text);
-        setCaretPos((pos) => Math.min(pos, pruned.text.length));
-        setSelEndPos((pos) => Math.min(pos, pruned.text.length));
-      }
-    },
-  );
-
-  const mentionItems = createMemo(() => {
-    const active = trigger();
-    if (active?.mode !== 'mention') return [];
-    const items = [...stagedAttachmentCandidates(), ...(catalogData()?.items ?? [])];
-    return rankMentionCandidates(items, active.query, {
-      category: mentionCategory(),
-      isGroupChat: false,
-      recencyMap: recencyMap(),
-      directoryPrefix: drillDir(),
-      limit: 12,
-    });
-  });
-
-  const paletteCount = () =>
-    trigger()?.mode === 'slash' ? slashItems().length + slashSkillItems().length : mentionItems().length;
-
-  createEffect(
-    () => ({ mode: trigger()?.mode, count: paletteCount(), cat: mentionCategory(), dir: drillDir() }),
-    () => {
-      setPaletteIndex(0);
-    },
-  );
-
-  const onPointerDown = (event: PointerEvent) => {
-    const target = event.target as Node;
-    if (plusMenuOpen() && plusWrapRef && !plusWrapRef.contains(target)) {
-      setPlusMenuOpen(false);
-    }
-    if (syntheticSlashOpen() && composerAnchorRef && !composerAnchorRef.contains(target)) {
-      setSyntheticSlashOpen(false);
-    }
-  };
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
-    if (plusMenuOpen() && event.key === 'Escape') {
-      event.preventDefault();
-      setPlusMenuOpen(false);
-    } else if (syntheticSlashOpen() && event.key === 'Escape') {
-      event.preventDefault();
-      setSyntheticSlashOpen(false);
-    }
-  };
-  document.addEventListener('pointerdown', onPointerDown);
-  document.addEventListener('keydown', onKeyDown);
-  onCleanup(() => {
-    document.removeEventListener('pointerdown', onPointerDown);
-    document.removeEventListener('keydown', onKeyDown);
-  });
-
   const disabled = () => props.bot.archived || props.session?.archived === true;
   const inProgress = () => !!props.activeRun;
+
+  const palette = useBotComposerPalette({
+    botId: () => props.bot.id,
+    sessionId: () => props.session?.id,
+    projectId: () => props.projectId ?? props.session?.projectId,
+    disabled,
+    draft: () => props.draft,
+    setDraft: (value) => props.setDraft(value),
+    stagedAttachments: () => props.stagedAttachments,
+    pastes,
+    plusMenuOpen,
+    setPlusMenuOpen,
+    setVoiceDictated,
+    getEditorHandle: () => editorHandle,
+    getComposerAnchorEl: () => composerAnchorRef,
+    getPlusWrapEl: () => plusWrapRef,
+    composerHandleRef: props.composerHandleRef,
+  });
+
   const hasPayload = () =>
     props.draft.trim().length > 0 ||
     pastes().length > 0 ||
     props.stagedAttachments.length > 0 ||
-    trayContextRefs().length > 0;
+    palette.trayContextRefs().length > 0;
 
-  function insertTextAtCursor(snippet: string) {
-    const clean = snippet.trim();
-    if (!clean) return;
-    const current = props.draft;
-    const sel = editorHandle?.getSelection() ?? { start: current.length, end: current.length };
-    const start = Math.max(0, Math.min(sel.start, current.length));
-    const end = Math.max(start, Math.min(sel.end, current.length));
-    const before = current.slice(0, start);
-    const after = current.slice(end);
-    const needLeadSpace = before.length > 0 && !/[\s\n]$/.test(before) && /^[a-zA-Z0-9]/.test(clean);
-    const insert = `${needLeadSpace ? ' ' : ''}${clean}`;
-    const next = `${before}${insert}${after}`;
-    const nextTracked = reconcileTrackedDraftEdit(current, next, trackedMentions(), { start, end });
-    const nextCursor = before.length + insert.length;
-    applyDraftWithCaret(next, nextTracked, nextCursor);
-  }
-
-  const dictationState = createHostQuery<DictationStateSnapshot>('dictation.getState', () => ({}), true);
-  const voiceInputEnabled = () => dictationState.data()?.config.enabled !== false;
-
-  const dictation = createDictationController({
-    disabled: () => disabled() || !voiceInputEnabled(),
-    onTranscript: (transcript) => {
+  const { voiceInputEnabled, dictation } = useBotComposerDictation({
+    scopeKey: () => `${props.bot.id}:${props.session?.id ?? ''}`,
+    disabled,
+    onVoiceTranscript: (transcript) => {
       if (transcript.trim()) setVoiceDictated(true);
-      insertTextAtCursor(transcript);
+      palette.insertTextAtCursor(transcript);
     },
-    onNotice: props.onNotice,
+    onScopeReset: () => setVoiceDictated(false),
+    onNotice: (text) => props.onNotice?.(text),
   });
-
-  createEffect(
-    () => voiceInputEnabled(),
-    (enabled) => {
-      if (!enabled && dictation.recording()) {
-        dictation.cancel();
-      }
-    },
-  );
-
-  // Cancel active dictation and discard stale retry buffers when switching BOT or session.
-  createEffect(
-    () => `${props.bot.id}:${props.session?.id ?? ''}`,
-    (_next, prev) => {
-      if (prev === undefined) return;
-      setVoiceDictated(false);
-      dictation.cancel();
-      dictation.dismissRetry();
-    },
-  );
-
-  // Option+Space quick dictation toggle when composer window is focused.
-  const onOptionSpace = (event: KeyboardEvent) => {
-    if (
-      event.altKey &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      event.code === 'Space' &&
-      !disabled() &&
-      voiceInputEnabled()
-    ) {
-      event.preventDefault();
-      dictation.toggle();
-    }
-  };
-  document.addEventListener('keydown', onOptionSpace);
-  onCleanup(() => document.removeEventListener('keydown', onOptionSpace));
 
   async function stageFile(file: File) {
     setAttachError(undefined);
@@ -511,64 +175,16 @@ export function BotComposer(props: BotComposerProps) {
     }
   }
 
-  function applyDraftWithCaret(nextText: string, nextTracked: TrackedDraftMention[], nextCaret: number) {
-    lastDraftSeen = nextText;
-    setTrackedMentions(nextTracked);
-    props.setDraft(nextText);
-    setCaretPos(nextCaret);
-    setSelEndPos(nextCaret);
-    queueMicrotask(() => {
-      if (editorHandle) {
-        editorHandle.focus();
-        editorHandle.setSelection(nextCaret, nextCaret);
-      }
-    });
-  }
-
-  function insertAttachmentReference(att: AttachmentMeta) {
-    const current = props.draft;
-    const sel = editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() };
-    const start = Math.max(0, Math.min(sel.start, current.length));
-    const end = Math.max(start, Math.min(sel.end, current.length));
-    const before = current.slice(0, start);
-    const needLeadSpace = before.length > 0 && !/[\s\n([{"'（【「]$/.test(before);
-    const prefixDraft = needLeadSpace ? `${before} ${current.slice(end)}` : `${before}${current.slice(end)}`;
-    const insertOffset = needLeadSpace ? start + 1 : start;
-    const baseTracked = reconcileTrackedDraftEdit(current, prefixDraft, trackedMentions(), { start, end });
-    const inserted = insertTrackedMention(
-      prefixDraft,
-      baseTracked,
-      { start: insertOffset, end: insertOffset },
-      { kind: 'attachment', id: att.id, label: att.name },
-    );
-    applyDraftWithCaret(inserted.text, inserted.tracked, inserted.caret);
-  }
-
-  const triggerActions = createComposerTriggerController({
-    disabled,
-    draft: () => props.draft,
-    trackedMentions,
-    typedTrigger,
-    syntheticSlashOpen,
-    setSyntheticSlashOpen,
-    getSelection: () => editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() },
-    applyDraftWithCaret,
-    focusEditor: () => editorHandle?.focus(),
-    dismissCurrentTrigger: () => setPaletteDismissedFor(props.draft),
-    clearDismissed: () => setPaletteDismissedFor(undefined),
-    onBeforeTrigger: () => setPlusMenuOpen(false),
-  });
-
   function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '', options?: { preserveDraft?: boolean }) {
     const keepDraft = Boolean(options?.preserveDraft) && cmdId !== 'new';
-    setSyntheticSlashOpen(false);
-    setPaletteDismissedFor(undefined);
+    palette.setSyntheticSlashOpen(false);
+    palette.setPaletteDismissedFor(undefined);
     if (!keepDraft) {
-      lastDraftSeen = '';
-      setTrackedMentions([]);
+      palette.markDraftSeen('');
+      palette.setTrackedMentions([]);
       props.setDraft('');
-      setCaretPos(0);
-      setSelEndPos(0);
+      palette.setCaretPos(0);
+      palette.setSelEndPos(0);
     }
     if (cmdId === 'new') props.onNewConversation();
     else if (cmdId === 'compact') props.onCompact?.(arg || undefined);
@@ -585,15 +201,15 @@ export function BotComposer(props: BotComposerProps) {
         keepDraft &&
         (props.draft.trim() ||
           pastes().length > 0 ||
-          trayContextRefs().length > 0 ||
+          palette.trayContextRefs().length > 0 ||
           props.stagedAttachments.length > 0)
       ) {
-        const payload = buildPayload();
+        const payload = palette.buildPayload();
         const textToSend = payload.combined ? `${base}\n\n${t('desktop.bots.focus')} ${payload.combined}` : base;
-        lastDraftSeen = '';
+        palette.markDraftSeen('');
         props.setDraft('');
-        setCaretPos(0);
-        setSelEndPos(0);
+        palette.setCaretPos(0);
+        palette.setSelEndPos(0);
         dispatchSend(
           textToSend,
           payload.attachmentIds,
@@ -601,85 +217,13 @@ export function BotComposer(props: BotComposerProps) {
           pendingOverride,
         );
       } else {
-        lastDraftSeen = base;
+        palette.markDraftSeen(base);
         props.setDraft(base);
-        setCaretPos(base.length);
-        setSelEndPos(base.length);
+        palette.setCaretPos(base.length);
+        palette.setSelEndPos(base.length);
         queueMicrotask(() => editorHandle?.focus());
       }
     } else if (cmdId === 'help') setHelpOpen(true);
-  }
-
-  function selectSlashSkill(skill: SlashSkillItem) {
-    const wasSynthetic = syntheticSlashOpen();
-    const active = typedTrigger();
-    setSyntheticSlashOpen(false);
-    setPaletteDismissedFor(undefined);
-    setTrayContextRefs((prev) => {
-      if (prev.some((entry) => entry.kind === 'skill' && entry.id === skill.id)) return prev;
-      return [
-        ...prev,
-        {
-          kind: 'skill',
-          id: skill.id,
-          label: `/${skill.slug || skill.name}`,
-          subtitle: skill.name !== skill.slug ? skill.name : undefined,
-        },
-      ];
-    });
-    if (!wasSynthetic && active?.mode === 'slash') {
-      const removed = removeTriggerRange(props.draft, trackedMentions(), { start: active.start, end: active.end });
-      applyDraftWithCaret(removed.text, removed.tracked, removed.caret);
-    } else {
-      queueMicrotask(() => editorHandle?.focus());
-    }
-  }
-
-  function selectMentionCandidate(item: MentionCandidate) {
-    const active = typedTrigger();
-    if (active?.mode !== 'mention') return;
-    setSyntheticSlashOpen(false);
-    triggerActions.markMentionPicked();
-    setRecencyMap(recordMentionUsage(item.kind, item.id));
-    setPaletteDismissedFor(undefined);
-    setDrillDir(undefined);
-
-    // Pure inline model: insert every picked mention (`file`, `dir`, `attachment`, `bot`,
-    // `all`, `skill`, `flow`, `session`) as an atomic inline chip at the caret so reference
-    // relationships stay explicit inside the message sentence.
-    const inserted = insertTrackedMention(
-      props.draft,
-      trackedMentions(),
-      { start: active.start, end: active.end },
-      { kind: item.kind, id: item.id, label: item.label },
-    );
-    applyDraftWithCaret(inserted.text, inserted.tracked, inserted.caret);
-  }
-
-  props.composerHandleRef?.({
-    insertMention: (ref) => {
-      if (props.bot.archived || props.session?.archived) return;
-      const sel = editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() };
-      const ins = applyExternalMentionToDraft(props.draft, trackedMentions(), sel.start, sel.end, ref);
-      setRecencyMap(recordMentionUsage(ref.kind, ref.id));
-      applyDraftWithCaret(ins.text, ins.tracked, ins.caret);
-    },
-  });
-
-  function stepBackDir() {
-    const cur = drillDir();
-    if (!cur) return;
-    const slash = cur.lastIndexOf('/');
-    setDrillDir(slash > 0 ? cur.slice(0, slash) : undefined);
-  }
-
-  function buildPayload(draftText = props.draft, tracked = trackedMentions(), tray = trayContextRefs()) {
-    const { wireText, contextRefs } = serializeDraftToWire(draftText, tracked, tray);
-    return {
-      combined: [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n'),
-      attachmentIds: props.stagedAttachments.map((item) => item.id),
-      contextRefs,
-    };
   }
 
   function dispatchSend(
@@ -690,30 +234,31 @@ export function BotComposer(props: BotComposerProps) {
   ) {
     const sessionKeyAtSubmit = `${props.bot.id}:${props.session?.id ?? ''}`;
     const snapshotPastes = pastes();
-    const snapshotTracked = trackedMentions();
-    const snapshotTray = trayContextRefs();
+    const snapshotTracked = palette.trackedMentions();
+    const snapshotTray = palette.trayContextRefs();
     const snapshotVoiceDictated = voiceDictated();
     let clearedByHandler = false;
 
     const clearExtras = () => {
       clearedByHandler = true;
       setPastes([]);
-      setTrackedMentions([]);
-      setTrayContextRefs([]);
+      palette.setTrackedMentions([]);
+      palette.setTrayContextRefs([]);
       setVoiceDictated(false);
-      setSyntheticSlashOpen(false);
-      setPaletteDismissedFor(undefined);
-      setHistoryIndex(-1);
+      palette.setSyntheticSlashOpen(false);
+      palette.setPaletteDismissedFor(undefined);
+      keyboard.resetHistory();
     };
 
     const composerControl: BotComposerSendControl = {
-      isExtrasClean: () => pastes().length === 0 && trackedMentions().length === 0 && trayContextRefs().length === 0,
+      isExtrasClean: () =>
+        pastes().length === 0 && palette.trackedMentions().length === 0 && palette.trayContextRefs().length === 0,
       clearExtras,
       restoreExtras: () => {
         if (`${props.bot.id}:${props.session?.id ?? ''}` !== sessionKeyAtSubmit) return;
         if (snapshotPastes.length > 0) setPastes(snapshotPastes);
-        if (snapshotTracked.length > 0) setTrackedMentions(snapshotTracked);
-        if (snapshotTray.length > 0) setTrayContextRefs(snapshotTray);
+        if (snapshotTracked.length > 0) palette.setTrackedMentions(snapshotTracked);
+        if (snapshotTray.length > 0) palette.setTrayContextRefs(snapshotTray);
         if (snapshotVoiceDictated) setVoiceDictated(true);
       },
       ...(snapshotVoiceDictated ? { voiceDictation: true as const } : {}),
@@ -727,7 +272,9 @@ export function BotComposer(props: BotComposerProps) {
           .then((ok) => {
             if (ok !== false && !clearedByHandler) clearExtras();
           })
-          .catch(() => {});
+          .catch(() => {
+            // Send rejection is surfaced by the caller; keep composer extras untouched.
+          });
       } else {
         clearExtras();
       }
@@ -738,19 +285,21 @@ export function BotComposer(props: BotComposerProps) {
     if (result === false) return;
     const clear = () => {
       setPastes([]);
-      setTrackedMentions([]);
-      setTrayContextRefs([]);
+      palette.setTrackedMentions([]);
+      palette.setTrayContextRefs([]);
       setVoiceDictated(false);
-      setSyntheticSlashOpen(false);
-      setPaletteDismissedFor(undefined);
-      setHistoryIndex(-1);
+      palette.setSyntheticSlashOpen(false);
+      palette.setPaletteDismissedFor(undefined);
+      keyboard.resetHistory();
     };
     if (result && typeof result === 'object' && typeof result.then === 'function') {
       void result
         .then((ok) => {
           if (ok !== false) clear();
         })
-        .catch(() => {});
+        .catch(() => {
+          // Steer rejection is surfaced by the caller; keep composer extras untouched.
+        });
     } else {
       clear();
     }
@@ -765,7 +314,7 @@ export function BotComposer(props: BotComposerProps) {
       trimmed.startsWith('/') &&
       pastes().length === 0 &&
       props.stagedAttachments.length === 0 &&
-      trayContextRefs().length === 0
+      palette.trayContextRefs().length === 0
     ) {
       const parsedSlash = parseSlashInvocation(trimmed, { isGroupChat: false });
       if (parsedSlash) {
@@ -775,14 +324,16 @@ export function BotComposer(props: BotComposerProps) {
     }
     // Support direct `/skill-slug [prompt]` submission without opening the palette.
     if (trimmed.startsWith('/')) {
-      const parsedSkill = parseSlashSkillInvocation(props.draft, availableSlashSkills(), { isGroupChat: false });
+      const parsedSkill = parseSlashSkillInvocation(props.draft, palette.availableSlashSkills(), {
+        isGroupChat: false,
+      });
       if (parsedSkill) {
-        const nextTray: TrayContextRef[] = trayContextRefs().some(
-          (entry) => entry.kind === 'skill' && entry.id === parsedSkill.skill.id,
-        )
-          ? trayContextRefs()
+        const nextTray: TrayContextRef[] = palette
+          .trayContextRefs()
+          .some((entry) => entry.kind === 'skill' && entry.id === parsedSkill.skill.id)
+          ? palette.trayContextRefs()
           : [
-              ...trayContextRefs(),
+              ...palette.trayContextRefs(),
               {
                 kind: 'skill',
                 id: parsedSkill.skill.id,
@@ -790,8 +341,15 @@ export function BotComposer(props: BotComposerProps) {
                 subtitle: parsedSkill.skill.name !== parsedSkill.skill.slug ? parsedSkill.skill.name : undefined,
               },
             ];
-        const stripped = removeTriggerRange(props.draft, trackedMentions(), { start: 0, end: parsedSkill.prefixEnd });
-        const { combined, attachmentIds, contextRefs } = buildPayload(stripped.text, stripped.tracked, nextTray);
+        const stripped = removeTriggerRange(props.draft, palette.trackedMentions(), {
+          start: 0,
+          end: parsedSkill.prefixEnd,
+        });
+        const { combined, attachmentIds, contextRefs } = palette.buildPayload(
+          stripped.text,
+          stripped.tracked,
+          nextTray,
+        );
         const fallback = `Use the "${parsedSkill.skill.name}" skill for this request.`;
         dispatchSend(
           combined || fallback,
@@ -802,14 +360,14 @@ export function BotComposer(props: BotComposerProps) {
         return;
       }
     }
-    const { combined, attachmentIds, contextRefs } = buildPayload();
+    const { combined, attachmentIds, contextRefs } = palette.buildPayload();
     const fallback = contextRefs.length ? 'Please inspect the referenced context.' : '';
     dispatchSend(combined || fallback, attachmentIds, contextRefs, props.session ? undefined : draftModelOverride());
   }
 
   function submitSteer() {
     if (disabled() || props.pending || uploading() || !hasPayload() || !inProgress()) return;
-    const { combined, attachmentIds, contextRefs } = buildPayload();
+    const { combined, attachmentIds, contextRefs } = palette.buildPayload();
     if (!combined && contextRefs.length === 0) return;
     // Mid-turn steer does not carry structured contextRefs; queue via onSend when contextRefs are present.
     const fallback = combined || 'Please inspect the referenced context.';
@@ -822,192 +380,45 @@ export function BotComposer(props: BotComposerProps) {
     }
   }
 
-  function handleKeyDown(event: KeyboardEvent) {
-    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
-    const active = trigger();
-    const count = paletteCount();
-    if (active && count > 0) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        setPaletteIndex((idx) => (idx + 1) % count);
-        return;
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        setPaletteIndex((idx) => (idx - 1 + count) % count);
-        return;
-      }
-      if (event.key === 'ArrowRight' && active.mode === 'mention') {
-        const focused = mentionItems()[paletteIndex()]?.item;
-        if (focused?.kind === 'dir') {
-          event.preventDefault();
-          setDrillDir(focused.relPath ?? focused.id);
-          return;
-        }
-      }
-      if (event.key === 'ArrowLeft' && active.mode === 'mention' && drillDir()) {
-        event.preventDefault();
-        stepBackDir();
-        return;
-      }
-      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
-        event.preventDefault();
-        if (active.mode === 'slash') {
-          const idx = paletteIndex();
-          const cmds = slashItems();
-          if (idx < cmds.length) {
-            const chosen = cmds[idx];
-            if (chosen) executeSlashCommand(chosen.id, '', { preserveDraft: syntheticSlashOpen() });
-          } else {
-            const chosenSkill = slashSkillItems()[idx - cmds.length];
-            if (chosenSkill) selectSlashSkill(chosenSkill);
-          }
-        } else {
-          const chosen = mentionItems()[paletteIndex()]?.item;
-          if (chosen) selectMentionCandidate(chosen);
-        }
-        return;
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        if (syntheticSlashOpen()) {
-          setSyntheticSlashOpen(false);
-        } else if (drillDir()) {
-          stepBackDir();
-        } else {
-          setPaletteDismissedFor(props.draft);
-        }
-        return;
-      }
-    }
-    if (event.key === 'Backspace' && editorHandle) {
-      const sel = editorHandle.getSelection();
-      if (sel.start === sel.end) {
-        if (active?.mode === 'mention' && !active.query && drillDir()) {
-          event.preventDefault();
-          stepBackDir();
-          return;
-        }
-        const bs = handleAtomicMentionBackspace(props.draft, sel.start, trackedMentions());
-        if (bs.handled) {
-          event.preventDefault();
-          applyDraftWithCaret(bs.text, bs.tracked, bs.caret);
-          return;
-        }
-      }
-    }
-    if (event.key === 'Tab' && !event.shiftKey && inProgress() && hasPayload()) {
-      event.preventDefault();
-      submitSteer();
-      return;
-    }
-    if (event.key === 'Enter' && !event.shiftKey) {
-      if ((event.metaKey || event.ctrlKey) && document.querySelector('[data-inline-attention-active="true"]')) {
-        return;
-      }
-      event.preventDefault();
-      submit();
-      return;
-    }
-    if (event.key === 'Escape') {
-      if (syntheticSlashOpen()) {
-        event.preventDefault();
-        setSyntheticSlashOpen(false);
-        return;
-      }
-      if (active) {
-        event.preventDefault();
-        setPaletteDismissedFor(props.draft);
-        return;
-      }
-      if (modelPopoverOpen()) {
-        event.preventDefault();
-        setModelPopoverOpen(false);
-        return;
-      }
-      if (props.replyTo) {
-        event.preventDefault();
-        props.onClearReply();
-        return;
-      }
-    }
-    if (event.key === 'ArrowUp' && props.userHistory.length > 0) {
-      const sel = editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() };
-      const atBoundary =
-        sel.start === sel.end &&
-        ((!props.draft && sel.start === 0) ||
-          (historyIndex() >= 0 && (sel.start === 0 || sel.start === props.draft.length)));
-      if (atBoundary) {
-        event.preventDefault();
-        const nextIndex = Math.min(props.userHistory.length - 1, historyIndex() + 1);
-        if (historyIndex() === -1) {
-          setSavedDraftBeforeHistory(props.draft);
-          setSavedTrackedBeforeHistory(trackedMentions());
-        }
-        setHistoryIndex(nextIndex);
-        setVoiceDictated(false);
-        const validAttachmentIds = new Set(props.stagedAttachments.map((item) => item.id));
-        const hydrated = hydrateWireToDraft(props.userHistory[nextIndex] ?? '', { validAttachmentIds });
-        applyDraftWithCaret(hydrated.text, hydrated.tracked, hydrated.text.length);
-      }
-    } else if (event.key === 'ArrowDown' && historyIndex() >= 0) {
-      const sel = editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() };
-      const atBoundary = sel.start === sel.end && (sel.start === 0 || sel.start === props.draft.length);
-      if (atBoundary) {
-        event.preventDefault();
-        const nextIndex = historyIndex() - 1;
-        setHistoryIndex(nextIndex);
-        setVoiceDictated(false);
-        if (nextIndex < 0) {
-          const restoredText = savedDraftBeforeHistory();
-          applyDraftWithCaret(restoredText, savedTrackedBeforeHistory(), restoredText.length);
-        } else {
-          const validAttachmentIds = new Set(props.stagedAttachments.map((item) => item.id));
-          const hydrated = hydrateWireToDraft(props.userHistory[nextIndex] ?? '', { validAttachmentIds });
-          applyDraftWithCaret(hydrated.text, hydrated.tracked, hydrated.text.length);
-        }
-      }
-    }
-  }
-
-  function startEditQueued(runId: string, currentText: string) {
-    const prev = editingQueued();
-    if (prev && prev.runId !== runId) {
-      void invoke('runs.lockQueuedEdit', { runId: prev.runId, locked: false }).catch(() => {});
-    }
-    setEditingQueued({ runId, text: currentText });
-    void editQueueAction.execute(() => invoke('runs.lockQueuedEdit', { runId, locked: true }));
-  }
-
-  function closeEditQueued() {
-    const current = editingQueued();
-    setEditingQueued(undefined);
-    if (current) {
-      void invoke('runs.lockQueuedEdit', { runId: current.runId, locked: false }).catch(() => {});
-    }
-  }
-
-  function saveQueuedEdit(event: Event) {
-    event.preventDefault();
-    const current = editingQueued();
-    if (!current || !current.text.trim()) return;
-    void editQueueAction.execute(
-      () => invoke('runs.updateQueued', { runId: current.runId, text: current.text.trim() }),
-      () => {
-        setEditingQueued(undefined);
-        refreshHostViews();
-      },
-    );
-  }
-
-  onCleanup(() => {
-    const current = editingQueued();
-    if (current) void invoke('runs.lockQueuedEdit', { runId: current.runId, locked: false }).catch(() => {});
+  const keyboard = useBotComposerKeyboard({
+    draft: () => props.draft,
+    userHistory: () => props.userHistory,
+    stagedAttachments: () => props.stagedAttachments,
+    inProgress,
+    hasPayload,
+    replyToPresent: () => Boolean(props.replyTo),
+    modelPopoverOpen,
+    setModelPopoverOpen,
+    onClearReply: () => props.onClearReply(),
+    setVoiceDictated,
+    getEditorHandle: () => editorHandle,
+    trigger: palette.trigger,
+    paletteCount: palette.paletteCount,
+    paletteIndex: palette.paletteIndex,
+    setPaletteIndex: palette.setPaletteIndex,
+    syntheticSlashOpen: palette.syntheticSlashOpen,
+    setSyntheticSlashOpen: palette.setSyntheticSlashOpen,
+    setPaletteDismissedFor: palette.setPaletteDismissedFor,
+    drillDir: palette.drillDir,
+    setDrillDir: palette.setDrillDir,
+    stepBackDir: palette.stepBackDir,
+    caretPos: palette.caretPos,
+    selEndPos: palette.selEndPos,
+    trackedMentions: palette.trackedMentions,
+    slashItems: palette.slashItems,
+    slashSkillItems: palette.slashSkillItems,
+    mentionItems: palette.mentionItems,
+    applyDraftWithCaret: palette.applyDraftWithCaret,
+    executeSlashCommand,
+    selectSlashSkill: palette.selectSlashSkill,
+    selectMentionCandidate: palette.selectMentionCandidate,
+    onSubmit: () => submit(),
+    onSubmitSteer: submitSteer,
   });
 
   const directAskUserReplyReady = () =>
     Boolean(props.pendingAskUser && hasPayload() && !props.replyTo) &&
-    props.stagedAttachments.length + trayContextRefs().length === 0;
+    props.stagedAttachments.length + palette.trayContextRefs().length === 0;
   const primaryMode = () => resolveBotComposerPrimaryMode(inProgress(), hasPayload(), directAskUserReplyReady());
   const primaryDisabled = () =>
     primaryMode() === 'stop'
@@ -1055,11 +466,11 @@ export function BotComposer(props: BotComposerProps) {
             queuedRuns={props.queuedRuns}
             inProgress={inProgress()}
             nativeSteer={nativeSteer()}
-            editingRunId={editingQueued()?.runId}
-            onStartEdit={startEditQueued}
+            editingRunId={queueEdit.editingQueued()?.runId}
+            onStartEdit={queueEdit.startEditQueued}
             onSplitToNewSession={props.onSplitQueuedToNewSession}
             onNotice={props.onNotice}
-            onError={setQueueError}
+            onError={queueEdit.setQueueError}
           />
 
           <Show when={props.replyTo}>
@@ -1092,48 +503,48 @@ export function BotComposer(props: BotComposerProps) {
             )}
           </Show>
         </div>
-        <Show when={trigger()}>
+        <Show when={palette.trigger()}>
           {(active) => (
             <UnifiedMentionPalette
               mode={active().mode}
               isGroupChat={false}
               hasWorkspace={
-                (catalogData()?.hasWorkspace ?? Boolean(props.bot.hasWorkspace || props.bot.workspacePath)) ||
+                (palette.catalogData()?.hasWorkspace ?? Boolean(props.bot.hasWorkspace || props.bot.workspacePath)) ||
                 props.stagedAttachments.length > 0
               }
-              category={mentionCategory()}
-              onCategoryChange={setMentionCategory}
-              drillDir={drillDir()}
-              onStepBackDir={stepBackDir}
-              onDrillDir={(rel) => setDrillDir(rel)}
-              mentionItems={mentionItems()}
-              slashItems={slashItems()}
-              slashSkills={slashSkillItems()}
+              category={palette.mentionCategory()}
+              onCategoryChange={palette.setMentionCategory}
+              drillDir={palette.drillDir()}
+              onStepBackDir={palette.stepBackDir}
+              onDrillDir={(rel) => palette.setDrillDir(rel)}
+              mentionItems={palette.mentionItems()}
+              slashItems={palette.slashItems()}
+              slashSkills={palette.slashSkillItems()}
               botsById={botsById()}
               planMode={props.planMode}
               compacting={props.compacting}
-              activeIndex={paletteIndex()}
-              loading={active().mode === 'mention' && catalogLoading()}
-              onHover={setPaletteIndex}
-              onSelectMention={selectMentionCandidate}
-              onSelectSlash={(cmd) => executeSlashCommand(cmd.id, '', { preserveDraft: syntheticSlashOpen() })}
-              onSelectSlashSkill={selectSlashSkill}
-              onSwitchMode={triggerActions.switchPaletteMode}
+              activeIndex={palette.paletteIndex()}
+              loading={active().mode === 'mention' && palette.catalogLoading()}
+              onHover={palette.setPaletteIndex}
+              onSelectMention={palette.selectMentionCandidate}
+              onSelectSlash={(cmd) => executeSlashCommand(cmd.id, '', { preserveDraft: palette.syntheticSlashOpen() })}
+              onSelectSlashSkill={palette.selectSlashSkill}
+              onSwitchMode={palette.triggerActions.switchPaletteMode}
             />
           )}
         </Show>
         <form class="composer live-composer" onSubmit={submit}>
           <ComposerAttachmentsStrip
-            trayContextRefs={trayContextRefs()}
+            trayContextRefs={palette.trayContextRefs()}
             stagedAttachments={props.stagedAttachments}
             stagedAnnotations={props.stagedAnnotations}
             pastes={pastes()}
             disabled={disabled()}
             onRemoveTrayRef={(kind, id) =>
-              setTrayContextRefs((list) => list.filter((entry) => !(entry.kind === kind && entry.id === id)))
+              palette.setTrayContextRefs((list) => list.filter((entry) => !(entry.kind === kind && entry.id === id)))
             }
             onPreviewAttachment={props.onPreviewAttachment}
-            onInsertAttachmentRef={insertAttachmentReference}
+            onInsertAttachmentRef={palette.insertAttachmentReference}
             onAnnotateAttachment={props.onAnnotateAttachment}
             onRemoveAttachment={(attId) => {
               if (props.onRemoveAttachment) {
@@ -1147,11 +558,11 @@ export function BotComposer(props: BotComposerProps) {
             onRemovePaste={(pasteId) => setPastes((list) => list.filter((item) => item.id !== pasteId))}
           />
 
-          <div class={['composer-editor-stack', { 'has-inline-chips': trackedMentions().length > 0 }]}>
+          <div class={['composer-editor-stack', { 'has-inline-chips': palette.trackedMentions().length > 0 }]}>
             <RichComposerInput
               value={props.draft}
-              trackedMentions={trackedMentions()}
-              attachmentMetaById={attachmentMetaById()}
+              trackedMentions={palette.trackedMentions()}
+              attachmentMetaById={palette.attachmentMetaById()}
               ariaLabel={t('desktop.base.message')}
               placeholder={
                 inProgress() ? t('desktop.bots.queueAFollowUpMessage') : t('common.composer.placeholder.desktop')
@@ -1164,25 +575,25 @@ export function BotComposer(props: BotComposerProps) {
                 props.inputRef(el);
               }}
               onChange={(nextText, nextTracked, sel) => {
-                lastDraftSeen = nextText;
-                if (syntheticSlashOpen()) setSyntheticSlashOpen(false);
-                setHistoryIndex(-1);
-                setTrackedMentions(nextTracked);
+                palette.markDraftSeen(nextText);
+                if (palette.syntheticSlashOpen()) palette.setSyntheticSlashOpen(false);
+                keyboard.resetHistory();
+                palette.setTrackedMentions(nextTracked);
                 props.setDraft(nextText);
-                setCaretPos(sel.start);
-                setSelEndPos(sel.end);
+                palette.setCaretPos(sel.start);
+                palette.setSelEndPos(sel.end);
               }}
               onSelectionChange={(sel) => {
-                setCaretPos(sel.start);
-                setSelEndPos(sel.end);
+                palette.setCaretPos(sel.start);
+                palette.setSelEndPos(sel.end);
               }}
-              onKeyDown={handleKeyDown}
+              onKeyDown={keyboard.handleKeyDown}
               onPaste={handlePaste}
             />
           </div>
 
           <ErrorNotice
-            error={props.error ?? attachError() ?? queueError() ?? editQueueAction.error() ?? modelError()}
+            error={props.error ?? attachError() ?? queueEdit.queueError() ?? queueEdit.editQueueError() ?? modelError()}
           />
 
           <Show when={props.compacting}>
@@ -1203,21 +614,21 @@ export function BotComposer(props: BotComposerProps) {
                 }}
                 onToggle={() => setPlusMenuOpen((v) => !v)}
                 onPickFiles={() => void pickFilesFromSystem()}
-                onToggleMention={triggerActions.openMentionTrigger}
-                onToggleSlash={triggerActions.openSlashTrigger}
+                onToggleMention={palette.triggerActions.openMentionTrigger}
+                onToggleSlash={palette.triggerActions.openSlashTrigger}
                 onNewConversation={() => {
                   setPlusMenuOpen(false);
                   props.onNewConversation();
                 }}
               />
               <ComposerShortcutTriggers
-                activeMode={trigger()?.mode}
+                activeMode={palette.trigger()?.mode}
                 disabled={disabled()}
                 showDivider
                 mentionTestId="composer-mention-trigger"
                 slashTestId="composer-slash-trigger"
-                onToggleMention={triggerActions.toggleMentionTrigger}
-                onToggleSlash={triggerActions.toggleSlashTrigger}
+                onToggleMention={palette.triggerActions.toggleMentionTrigger}
+                onToggleSlash={palette.triggerActions.toggleSlashTrigger}
               />
 
               <ComposerModelControl
@@ -1352,11 +763,11 @@ export function BotComposer(props: BotComposerProps) {
       />
 
       <QueuedEditModal
-        queued={editingQueued()}
-        pending={editQueueAction.pending()}
-        onChangeText={(text) => setEditingQueued((cur) => (cur ? { ...cur, text } : cur))}
-        onSave={saveQueuedEdit}
-        onClose={closeEditQueued}
+        queued={queueEdit.editingQueued()}
+        pending={queueEdit.editQueuePending()}
+        onChangeText={(text) => queueEdit.setEditingQueued((cur) => (cur ? { ...cur, text } : cur))}
+        onSave={queueEdit.saveQueuedEdit}
+        onClose={queueEdit.closeEditQueued}
       />
     </div>
   );

@@ -1,20 +1,10 @@
 import { resolveBotAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createSignal, lazy, Loading as SolidLoading, onCleanup, Show } from 'solid-js';
-import { createKeyedEffect } from '../../ui/reactivity';
+import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
-import {
-  activeRunStatuses,
-  createHostAction,
-  createHostQuery,
-  HostFailure,
-  invoke,
-  refreshHostScopes,
-  requestId,
-} from '../../app/host';
+import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canCreateBotSessionForHost, canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
-import { matchesAppShortcut } from '../../app/shortcuts';
 import { createBotQuickNewSessionController, stageDroppedBotFiles } from './page/useBotQuickNewSession';
 import { resolveSessionUnreadFlag, useForegroundAutoMarkRead } from '../../app/unread-suppression';
 import { WorkspaceLayout } from '../../app/workspace/WorkspaceLayout';
@@ -22,11 +12,6 @@ import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
-import {
-  collectA2uiBlocksFromMessages,
-  type A2uiUserAction,
-  type MessageCardActionMeta,
-} from '../../shared/execution/a2ui';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
@@ -36,25 +21,13 @@ import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
-import { formatCompactTokens } from './ContextGauge';
-import {
-  consumeComposerHandoff,
-  consumeJumpMessageIf,
-  OPEN_INSPECTOR_FILES_STORAGE_KEY,
-} from '../library/library-helpers';
+import { consumeJumpMessageIf } from '../library/library-helpers';
 import type { BotInspectorSubpage, BotInspectorTab } from './BotInspector';
 import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
 import type { BotGroup } from '../groups/live-types';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import type { AttentionItem } from '../operations/live-types';
-import {
-  deriveBotTranscriptNavTurns,
-  groupControlActionsByRunId,
-  hasScopedPendingAskUser,
-  hasScopedPendingAttention,
-  resolveSessionDisplayActiveRun,
-} from './page/session-attention-state';
-import { isInternalProactiveReflectionRun, selectActiveSessionRun, selectQueuedSessionRuns } from './queued-run-utils';
+import { deriveBotTranscriptNavTurns, hasScopedPendingAttention } from './page/session-attention-state';
 import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
 import { BotFindBar } from './page/BotFindBar';
@@ -62,53 +35,25 @@ import { BotInspectorActions, BotInspectorLeading, BotInspectorRailContent } fro
 import { isWorkspaceMentionDrag, readWorkspaceMentionFromDrop } from './files/file-format';
 import { useBotInspectorDeepLinkEffect } from './page/bot-inspector-links';
 import { BotPageModals } from './page/BotPageModals';
+import { BotSplitWorkspace } from './page/BotSplitWorkspace';
 import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
 import { BotTerminalHost } from './page/BotTerminalHost';
 import { BotWorkspaceHeaderActions } from './page/BotWorkspaceHeaderActions';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
-import {
-  beginSplitPaneResize,
-  BOT_REFRESH_SCOPES,
-  consumeJumpSessionIf,
-  dispatchBotA2uiAction,
-  exportBotSessionMarkdown,
-  extractBotUserHistory,
-  formatBotCompactNotice,
-  reportFocusedBotConversation,
-  resolveBotLiveAvatarState,
-  findBotTranscriptMatches,
-  isStepCommittedSelection,
-  resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
-  resolveBotModelSetupBannerMode,
-  type BotPageProps,
-} from './page/bot-page-actions';
-import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
-import {
-  createBotOlderPagesReclaim,
-  hasNonCollapsedWindowSelection,
-  isUncertainSteerError,
-  observeHostWidth,
-} from './page/older-pages-reclaim';
-import { BOT_SEND_REFRESH_SCOPES, createBotOptimisticSend } from './page/createBotOptimisticSend';
+import { BOT_REFRESH_SCOPES, reportFocusedBotConversation, type BotPageProps } from './page/bot-page-actions';
+import { createBotOlderPagesReclaim, hasNonCollapsedWindowSelection } from './page/older-pages-reclaim';
+import { createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createBotConversationQueries } from './page/remote-bot-open';
 import { BotHeaderSessionCluster } from './page/BotHeaderSessionCluster';
+import { useBotConversationCommands } from './page/useBotConversationCommands';
+import { useBotPageShortcutsAndDeepLinks } from './page/useBotPageShortcutsAndDeepLinks';
+import { useBotSessionDerivedState } from './page/useBotSessionDerivedState';
+import { useBotSplitPane } from './page/useBotSplitPane';
 import type { SideQuestionEntry } from './SideQuestionView';
-import { consumeBotDraft, useBotDraftVersion } from '../../shared/execution/run-detail/run-detail-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
-import type {
-  AsyncBotTaskItem,
-  AttachmentMeta,
-  Bot,
-  Conversation,
-  ConversationMessage,
-  ConversationPage,
-  SteerDeliveryResult,
-  TurnChangeSetSummary,
-} from './live-types';
+import type { AsyncBotTaskItem, AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } from './live-types';
 import '../../shared/execution/execution.css';
 import './bots.css';
-
-const SecondarySessionPane = lazy(() => import('./SecondarySessionPane'), { export: 'SecondarySessionPane' });
 
 export function BotPage(props: BotPageProps) {
   const { t, language } = usePreferences();
@@ -129,27 +74,208 @@ export function BotPage(props: BotPageProps) {
     true,
   );
   const models = createHostQuery<ModelDirectory>('models.list');
+  const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const action = createHostAction();
   const stopAction = createHostAction();
-  const compactAction = createHostAction();
-  const [compactingSessionId, setCompactingSessionId] = createSignal<string>();
-  const loadOlder = createHostAction();
   const [delegationsOpen, setDelegationsOpen] = createSignal(false);
 
   const [draft, setDraft] = createSignal('');
   const [stagedAttachments, setStagedAttachments] = createSignal<AttachmentMeta[]>([]);
   const [stagedAnnotations, setStagedAnnotations] = createSignal<Record<string, ImageAnnotationItem[]>>({});
-  const [burningAnnotations, setBurningAnnotations] = createSignal(false);
   const [replyTo, setReplyTo] = createSignal<ConversationMessage>();
+  const [previewTarget, setPreviewTarget] = createSignal<{ attachment: AttachmentMeta; annotate?: boolean }>();
+  const [inspectDiff, setInspectDiff] = createSignal<{ changeSet: TurnChangeSetSummary; initialFile?: string }>();
+  const [rewindTarget, setRewindTarget] = createSignal<ConversationMessage>();
+  const [draggingOver, setDraggingOver] = createSignal(false);
+  const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
+  const [editing, setEditing] = createSignal(false);
+  const [inviteOpen, setInviteOpen] = createSignal(false);
+  const [rightRailMode, setRightRailMode] = createSignal<'inspector' | 'side_question'>('inspector');
+  const [inspectorTab, setInspectorTab] = createSignal<BotInspectorTab>('overview');
+  const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
+  const [archiveConfirm, setArchiveConfirm] = createSignal(false);
+  const [archiveError, setArchiveError] = createSignal<unknown>();
+  const [deleteConfirm, setDeleteConfirm] = createSignal(false);
+  const [sideEntries, setSideEntries] = createSignal<SideQuestionEntry[]>([]);
+  const [sideQuote, setSideQuote] = createSignal<string>();
+  const [sidePendingQuestion, setSidePendingQuestion] = createSignal<string>();
+  const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
+  const [navKeepMessageId, setNavKeepMessageId] = createSignal<string | null>(null);
+
+  let scroll!: HTMLDivElement;
+  let outerScroll: HTMLDivElement | undefined;
+  let innerScroll: HTMLDivElement | undefined;
+  let outerStage: HTMLDivElement | undefined;
+  let innerStage: HTMLDivElement | undefined;
+  let virtualHandle: BotTranscriptVirtualHandle | undefined;
+  let input: HTMLElement | undefined;
+  let composerHandle: { insertMention: (ref: { kind: 'file' | 'dir'; id: string; label: string }) => void } | undefined;
+
+  function showNotice(text: string, action?: { label: string; onClick: () => void }, tone: ToastTone = 'neutral') {
+    toast.show(text, {
+      tone,
+      ...(action ? { action: { label: action.label, onClick: action.onClick, accent: true } } : {}),
+    });
+  }
+
+  const openMemoryPanel = () => {
+    setRightRailMode('inspector');
+    setInspectorSubpage('none');
+    setInspectorTab('memory');
+    if (!props.panel.open) props.panel.toggle();
+  };
+
+  function openSideQuestion(options?: { quote?: string; question?: string }) {
+    if (options?.quote) setSideQuote(options.quote);
+    if (options?.question) setSidePendingQuestion(options.question);
+    setRightRailMode('side_question');
+    if (!props.panel.open) props.panel.toggle();
+  }
+
+  useBotInspectorDeepLinkEffect({
+    botId: () => props.bot.id,
+    isPanelOpen: () => props.panel.open,
+    togglePanel: () => props.panel.toggle(),
+    setRightRailMode,
+    setInspectorSubpage,
+  });
+
+  const fallbackBots = createHostQuery<Bot[]>('bots.list', () =>
+    props.allBots === undefined ? { includeArchived: false } : undefined,
+  );
+  const activeBots = createMemo<Bot[]>(() =>
+    props.allBots ? props.allBots.filter((b) => !b.archived) : (fallbackBots.data() ?? []),
+  );
+  const botsById = createMemo(
+    () => new Map((props.allBots ?? fallbackBots.data() ?? []).map((item) => [item.id, item])),
+  );
+  const fallbackBotGroups = createHostQuery<BotGroup[]>('botGroups.list', () =>
+    props.botGroups === undefined ? {} : undefined,
+  );
+  const resolvedBotGroups = () => (props.botGroups ? [...props.botGroups] : (fallbackBotGroups.data() ?? []));
+
   const canCreateSession = createMemo(() => canCreateBotSessionForHost(remote.activeHost(), props.bot));
+
+  const scrollController = createChatScrollController({ onPinnedChange: setPinnedAtBottom });
+  scrollController.setVirtualOffsetResolver((msgId) => {
+    const idx = virtualHandle?.resolveIndex(msgId) ?? -1;
+    return idx >= 0 ? virtualHandle?.getItemStart(idx) : undefined;
+  });
+
+  const split = useBotSplitPane({
+    botId: () => props.bot.id,
+    selectedSessionId: selected,
+    sessions: () => sessions.data() ?? [],
+    isPanelOpen: () => props.panel.open,
+    togglePanel: () => props.panel.toggle(),
+  });
+
+  const commands = useBotConversationCommands({
+    bot: () => props.bot,
+    routeSessionId: () => props.sessionId,
+    selectedSessionId: selected,
+    session,
+    inProgress: () => derived.inProgress(),
+    canSplit: split.canSplit,
+    messagesNextBeforeSeq: () => messages.data()?.nextBeforeSeq,
+    action,
+    stagedAnnotations,
+    setDraft,
+    setStagedAttachments,
+    setStagedAnnotations,
+    setReplyTo,
+    selectSession: (sid) => quickNew.selectSession(sid),
+    openSplitSession: split.openSplitSession,
+    send: (text, attachmentIds) => optimisticSend.send(text, attachmentIds),
+    getScrollEl: () => scroll,
+    scrollController,
+    showNotice,
+    t,
+  });
+
+  const olderReclaim = createBotOlderPagesReclaim(
+    () => scroll,
+    () => {
+      commands.setOlder([]);
+      commands.setOlderCursor(undefined);
+      queueMicrotask(() => virtualHandle?.reconcileAfterReclaim());
+    },
+    (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
+  );
+  onCleanup(() => {
+    olderReclaim.dispose();
+    scrollController.dispose();
+  });
+
+  const persistedTranscript = createMemo(() => {
+    const all = [...commands.older(), ...(messages.data()?.items ?? [])];
+    return [...new Map(all.map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq);
+  });
+
+  const optimisticSend = createBotOptimisticSend({
+    botId: () => props.bot.id,
+    sessionId: selected,
+    isArchived: () => Boolean(props.bot.archived || session()?.archived),
+    isBurningAnnotations: commands.burningAnnotations,
+    isRemote: () => remote.isRemote(),
+    language,
+    persistedTranscript,
+    authoritativeRuns: () => runs.data(),
+    activeRun: () => derived.activeRun(),
+    hasPendingAskUser: () => derived.hasPendingAskUser(),
+    draft,
+    setDraft,
+    stagedAttachments,
+    setStagedAttachments,
+    stagedAnnotations,
+    setStagedAnnotations,
+    replyTo,
+    setReplyTo,
+    resolveAttachmentsWithBurnIn: commands.resolveAttachmentsWithBurnIn,
+    onAnnotationBurnFailed: () => {
+      commands.setStarterSending(false);
+      showNotice(t('desktop.bots.failedToRenderImageAnnotations'), undefined, 'error');
+    },
+    onBeforeSendClear: () => {
+      commands.setStarterSending(false);
+      toast.dismiss('quick-new-return');
+    },
+    pinToBottom: () => scrollController.pinToBottom(),
+    onSessionResolved: (botIdAtSend, resolvedSessionId) => {
+      if (resolvedSessionId !== selected() || !props.sessionId) {
+        go(`bots/${botIdAtSend}/${resolvedSessionId}`);
+      }
+    },
+  });
+  const transcript = optimisticSend.transcript;
+
+  const derived = useBotSessionDerivedState({
+    bot: () => props.bot,
+    session,
+    selectedSessionId: selected,
+    runs: () => runs.data(),
+    mergeOptimisticRuns: optimisticSend.mergeRuns,
+    transcript,
+    turnChanges: () => turnChanges.data(),
+    controlActions: () => controlActions.data(),
+    liveAttentions: () => liveAttentions.data(),
+    modelsDirectory: () => models.data(),
+    modelsOfflineFallback: () => models.offlineFallback(),
+    isRemote: () => remote.isRemote(),
+    canManage: () => remote.canManage(),
+    activeHostId: () => remote.activeHost()?.hostId,
+    hostOnline: () => remote.activeHost()?.connectionState.kind === 'online',
+    language,
+  });
+
   const quickNew = createBotQuickNewSessionController({
     botId: () => props.bot.id,
     hostKey: () => remote.activeHost()?.hostId ?? 'local',
     canCreate: canCreateSession,
     selectedSessionId: selected,
     session,
-    inProgress: () => inProgress(),
-    queuedCount: () => queuedRuns().length,
+    inProgress: derived.inProgress,
+    queuedCount: () => derived.queuedRuns().length,
     messagesLoaded: () => messages.data() !== undefined,
     transcriptLength: () => transcript().length,
     draft,
@@ -165,127 +291,55 @@ export function BotPage(props: BotPageProps) {
     runAction: (fn, onSuccess) => action.execute(fn, onSuccess, { refreshScopes: false }),
     t,
   });
-  const [previewTarget, setPreviewTarget] = createSignal<{ attachment: AttachmentMeta; annotate?: boolean }>();
-  const [inspectDiff, setInspectDiff] = createSignal<{ changeSet: TurnChangeSetSummary; initialFile?: string }>();
-  const [rewindTarget, setRewindTarget] = createSignal<ConversationMessage>();
-  const [starterSending, setStarterSending] = createSignal(false);
-  const [draggingOver, setDraggingOver] = createSignal(false);
-  const [older, setOlder] = createSignal<ConversationMessage[]>([]);
-  const [olderCursor, setOlderCursor] = createSignal<number | null>();
-  const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
-  const [editing, setEditing] = createSignal(false);
-  const [inviteOpen, setInviteOpen] = createSignal(false);
-  const [rightRailMode, setRightRailMode] = createSignal<'inspector' | 'side_question'>('inspector');
-  const [inspectorTab, setInspectorTab] = createSignal<BotInspectorTab>('overview');
-  const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
-  const openMemoryPanel = () => {
-    setRightRailMode('inspector');
-    setInspectorSubpage('none');
-    setInspectorTab('memory');
-    if (!props.panel.open) props.panel.toggle();
-  };
-  useBotInspectorDeepLinkEffect({
+
+  const shortcuts = useBotPageShortcutsAndDeepLinks({
     botId: () => props.bot.id,
+    routeSessionId: () => props.sessionId,
+    selectedSessionId: selected,
+    hostScope: () => remote.activeHost()?.hostId ?? 'local',
+    isRemote: () => remote.isRemote(),
+    canCreateSession,
+    sessions: () => sessions.data(),
+    transcript,
+    language,
+    draft,
+    setDraft,
+    setStagedAttachments,
     isPanelOpen: () => props.panel.open,
     togglePanel: () => props.panel.toggle(),
-    setRightRailMode,
-    setInspectorSubpage,
+    startQuickNew: () => quickNew.startQuickNew(),
+    focusInput: () => input?.focus(),
+    getScrollEl: () => scroll,
+    getVirtualHandle: () => virtualHandle,
   });
-  const fallbackBots = createHostQuery<Bot[]>('bots.list', () =>
-    props.allBots === undefined ? { includeArchived: false } : undefined,
-  );
-  const activeBots = createMemo<Bot[]>(() =>
-    props.allBots ? props.allBots.filter((b) => !b.archived) : (fallbackBots.data() ?? []),
-  );
-  const botsById = createMemo(
-    () => new Map((props.allBots ?? fallbackBots.data() ?? []).map((item) => [item.id, item])),
-  );
-  const fallbackBotGroups = createHostQuery<BotGroup[]>('botGroups.list', () =>
-    props.botGroups === undefined ? {} : undefined,
-  );
-  const resolvedBotGroups = () => (props.botGroups ? [...props.botGroups] : (fallbackBotGroups.data() ?? []));
-  const [archiveConfirm, setArchiveConfirm] = createSignal(false);
-  const [archiveError, setArchiveError] = createSignal<unknown>();
-  const [deleteConfirm, setDeleteConfirm] = createSignal(false);
-  const [findOpen, setFindOpen] = createSignal(false);
-  const [findQuery, setFindQuery] = createSignal('');
-  const [findIndex, setFindIndex] = createSignal(0);
-  const [sideEntries, setSideEntries] = createSignal<SideQuestionEntry[]>([]);
-  const [sideQuote, setSideQuote] = createSignal<string>();
-  const [sidePendingQuestion, setSidePendingQuestion] = createSignal<string>();
-  const [workspaceWidth, setWorkspaceWidth] = createSignal(0);
-  const [secondarySessionId, setSecondarySessionId] = createSignal<string>();
-  const [splitRatio, setSplitRatio] = createSignal(50);
-  const [draggingSplit, setDraggingSplit] = createSignal(false);
-  const [focusedPane, setFocusedPane] = createSignal<'primary' | 'secondary'>('primary');
-  let scroll!: HTMLDivElement;
-  let outerScroll: HTMLDivElement | undefined;
-  let innerScroll: HTMLDivElement | undefined;
-  let outerStage: HTMLDivElement | undefined;
-  let innerStage: HTMLDivElement | undefined;
-  const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
-  const [navKeepMessageId, setNavKeepMessageId] = createSignal<string | null>(null);
-  let virtualHandle: BotTranscriptVirtualHandle | undefined;
-  const scrollController = createChatScrollController({ onPinnedChange: setPinnedAtBottom });
-  scrollController.setVirtualOffsetResolver((msgId) => {
-    const idx = virtualHandle?.resolveIndex(msgId) ?? -1;
-    return idx >= 0 ? virtualHandle?.getItemStart(idx) : undefined;
-  });
-  const olderReclaim = createBotOlderPagesReclaim(
-    () => scroll,
-    () => {
-      setOlder([]);
-      setOlderCursor(undefined);
-      queueMicrotask(() => virtualHandle?.reconcileAfterReclaim());
-    },
-    (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
-  );
-  onCleanup(() => {
-    olderReclaim.dispose();
-    scrollController.dispose();
-  });
-  let input: HTMLElement | undefined;
-  let findInput: HTMLInputElement | undefined;
-  let _mainHostEl: HTMLElement | undefined;
-  let splitContainerEl: HTMLDivElement | undefined;
 
-  const SPLIT_MIN_WIDTH = 1040;
-  const canSplit = () => workspaceWidth() >= SPLIT_MIN_WIDTH;
-  const splitActive = () =>
-    Boolean(
-      canSplit() &&
-        secondarySessionId() &&
-        secondarySessionId() !== selected() &&
-        (sessions.data() ?? []).some((s) => s.id === secondarySessionId() && !s.archived),
-    );
+  const navTurns = createMemo(() => deriveBotTranscriptNavTurns(transcript()));
+  const navGuide = createConversationNavGuide({
+    sessionKey: () => (selected() ? `${props.bot.id}:${selected()}` : undefined),
+    turns: navTurns,
+    hasOlder: () => commands.cursor() !== undefined,
+    onLoadOlder: () => commands.showOlder(),
+    scrollController,
+    findBarOpen: shortcuts.findOpen,
+    adapter: createVirtualConversationNavAdapter({
+      resolveIndex: (msgId, fallback) => virtualHandle?.resolveIndex(msgId) ?? fallback,
+      getItemStart: (index) => virtualHandle?.getItemStart(index) ?? null,
+      scrollToIndex: (index, opts) => virtualHandle?.scrollToIndex(index, opts),
+      onKeepMessageChange: setNavKeepMessageId,
+    }),
+    refreshKey: () => {
+      const items = transcript();
+      const tail = items.at(-1);
+      return `${items.length}:${derived.inProgress() ? '1' : '0'}:${tail?.id ?? ''}`;
+    },
+  });
 
   createEffect(
     () => [props.bot.id, selected()] as const,
     ([botId, sid]) => {
-      compactAction.clearError();
+      commands.compactAction.clearError();
       optimisticSend.clearSendError();
       reportFocusedBotConversation(invoke, botId, sid);
-    },
-  );
-
-  let stopHostWidthObserver: (() => void) | undefined;
-  onCleanup(() => stopHostWidthObserver?.());
-  function bindMainHost(el: HTMLElement) {
-    _mainHostEl = el;
-    stopHostWidthObserver?.();
-    stopHostWidthObserver = observeHostWidth(el, setWorkspaceWidth);
-  }
-
-  // Consume any staged draft (Run Detail diagnosis or prefill-only tidehand://ask) when opening or viewing this BOT.
-  const botDraftVersion = useBotDraftVersion();
-  createEffect(
-    () => [props.bot.id, remote.activeHost()?.hostId ?? 'local', props.sessionId, botDraftVersion()] as const,
-    ([botId, hostScope]) => {
-      const staged = consumeBotDraft(botId, hostScope);
-      if (staged) {
-        setDraft((prev) => (prev.trim() ? `${prev}\n\n${staged}` : staged));
-        queueMicrotask(() => input?.focus());
-      }
     },
   );
 
@@ -301,295 +355,20 @@ export function BotPage(props: BotPageProps) {
     },
   );
 
-  const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
-  const botLiveState = createMemo(() =>
-    resolveBotLiveAvatarState({
-      botId: props.bot.id,
-      archived: props.bot.archived,
-      runs: runs.data(),
-      attentions: liveAttentions.data(),
-    }),
-  );
-
-  const cursor = () => (olderCursor() === undefined ? messages.data()?.nextBeforeSeq : (olderCursor() ?? undefined));
-  const persistedTranscript = createMemo(() => {
-    const all = [...older(), ...(messages.data()?.items ?? [])];
-    return [...new Map(all.map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq);
-  });
-  const optimisticSend = createBotOptimisticSend({
-    botId: () => props.bot.id,
-    sessionId: selected,
-    isArchived: () => Boolean(props.bot.archived || session()?.archived),
-    isBurningAnnotations: burningAnnotations,
-    isRemote: () => remote.isRemote(),
-    language,
-    persistedTranscript,
-    authoritativeRuns: () => runs.data(),
-    activeRun: () => activeRun(),
-    hasPendingAskUser: () => hasPendingAskUser(),
-    draft,
-    setDraft,
-    stagedAttachments,
-    setStagedAttachments,
-    stagedAnnotations,
-    setStagedAnnotations,
-    replyTo,
-    setReplyTo,
-    resolveAttachmentsWithBurnIn,
-    onAnnotationBurnFailed: () => {
-      setStarterSending(false);
-      showNotice(t('desktop.bots.failedToRenderImageAnnotations'), undefined, 'error');
-    },
-    onBeforeSendClear: () => {
-      setStarterSending(false);
-      toast.dismiss('quick-new-return');
-    },
-    pinToBottom: () => scrollController.pinToBottom(),
-    onSessionResolved: (botIdAtSend, resolvedSessionId) => {
-      if (resolvedSessionId !== selected() || !props.sessionId) {
-        go(`bots/${botIdAtSend}/${resolvedSessionId}`);
-      }
-    },
-  });
-  const transcript = optimisticSend.transcript;
-
-  const navTurns = createMemo(() => deriveBotTranscriptNavTurns(transcript()));
-  const navGuide = createConversationNavGuide({
-    sessionKey: () => (selected() ? `${props.bot.id}:${selected()}` : undefined),
-    turns: navTurns,
-    hasOlder: () => cursor() !== undefined,
-    onLoadOlder: () => showOlder(),
-    scrollController,
-    findBarOpen: findOpen,
-    adapter: createVirtualConversationNavAdapter({
-      resolveIndex: (msgId, fallback) => virtualHandle?.resolveIndex(msgId) ?? fallback,
-      getItemStart: (index) => virtualHandle?.getItemStart(index) ?? null,
-      scrollToIndex: (index, opts) => virtualHandle?.scrollToIndex(index, opts),
-      onKeepMessageChange: setNavKeepMessageId,
-    }),
-    refreshKey: () => {
-      const items = transcript();
-      const tail = items.at(-1);
-      return `${items.length}:${inProgress() ? '1' : '0'}:${tail?.id ?? ''}`;
-    },
-  });
-
-  const { remoteLiveByRun } = createRemoteBotRunOverlay({
-    botId: () => props.bot.id,
-    runs: () => runs.data() ?? [],
-    isRemote: () => remote.isRemote(),
-    activeHostId: () => remote.activeHost()?.hostId,
-  });
-
-  const mergedBotRuns = createMemo(() => {
-    const liveOverlay = remoteLiveByRun();
-    const mergedSource = optimisticSend.mergeRuns(runs.data() ?? []);
-    return mergedSource.map((item) => mergeRemoteRunOverlay(item, liveOverlay[item.id]));
-  });
-
-  const sessionRuns = createMemo(() => {
-    const id = selected();
-    if (!id) return [] as Run[];
-    return mergedBotRuns()
-      .filter(
-        (item) =>
-          !isInternalProactiveReflectionRun(item) &&
-          item.request.executor.kind === 'bot' &&
-          item.request.executor.id === props.bot.id &&
-          item.request.target.sessionId === id,
-      )
-      .sort((a, b) => b.createdAt - a.createdAt);
-  });
-
-  const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
-  const changeSetsByRunId = createMemo(() => new Map((turnChanges.data() ?? []).map((cs) => [cs.runId, cs])));
-  const controlActionsByRunId = createMemo(() => groupControlActionsByRunId(controlActions.data()));
-  const activeRun = createMemo(() => selectActiveSessionRun(sessionRuns(), activeRunStatuses));
-  const displayActiveRun = createMemo(() => {
-    const scope = { botId: props.bot.id, sessionId: selected() };
-    return resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), scope);
-  });
-  const hasPendingAskUser = createMemo(() =>
-    hasScopedPendingAskUser(liveAttentions.data(), sessionRuns(), { botId: props.bot.id, sessionId: selected() }),
-  );
-  const queuedRuns = createMemo<Run[]>((prev) => selectQueuedSessionRuns(sessionRuns(), activeRun()?.id, prev));
-  const composerSurfaceBlocks = createMemo(() => collectA2uiBlocksFromMessages(transcript()));
-  const latestRun = () => sessionRuns()[0];
-  const inProgress = () => !!activeRun();
-  const interim = () => {
-    const current = activeRun();
-    return current && !transcript().some((item) => item.runId === current.id && item.role === 'assistant')
-      ? current.text
-      : '';
-  };
-  const lastUserMessageId = createMemo(() => {
-    const items = transcript();
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i]!.role === 'user') return items[i]!.id;
-    }
-    return undefined;
-  });
-  const lastAssistantMessageId = createMemo(() => {
-    const items = transcript();
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i]!.role === 'assistant') return items[i]!.id;
-    }
-    return undefined;
-  });
-  const userHistory = createMemo(() => extractBotUserHistory(transcript(), language()));
-  const findMatches = createMemo(() => findBotTranscriptMatches(transcript(), findQuery(), language()));
-  const findMatchSet = createMemo(() => new Set(findMatches()));
-  const activeMatchId = () => findMatches()[findIndex()];
-
-  const [terminalOpen, setTerminalOpen] = createSignal(false);
-  const onGlobalKeyDown = (event: KeyboardEvent) => {
-    if (document.body.dataset.shortcutRecording === 'true') return;
-    if (matchesAppShortcut(event, 'newConversation') && !document.querySelector('dialog[open]') && canCreateSession()) {
-      event.preventDefault();
-      quickNew.startQuickNew();
-      return;
-    }
-    if (matchesAppShortcut(event, 'toggleTerminal') && !document.querySelector('dialog[open]') && !remote.isRemote()) {
-      event.preventDefault();
-      setTerminalOpen((v) => !v);
-      return;
-    }
-    if (matchesAppShortcut(event, 'findInChat')) {
-      event.preventDefault();
-      setFindOpen(true);
-      queueMicrotask(() => {
-        findInput?.focus();
-        findInput?.select();
-      });
-    } else if (findOpen() && event.key === 'Escape') {
-      event.preventDefault();
-      setFindOpen(false);
-      setFindQuery('');
-    }
-  };
-  document.addEventListener('keydown', onGlobalKeyDown);
-  onCleanup(() => document.removeEventListener('keydown', onGlobalKeyDown));
-
-  // Honor session jump requests initiated by Cmd+K global FTS5 search results.
-  createEffect(
-    () => sessions.data(),
-    (list) => {
-      const jumpId = consumeJumpSessionIf(list);
-      if (jumpId && selected() !== jumpId) go(`bots/${props.bot.id}/${jumpId}`);
-    },
-  );
-
-  // Honor Library composer draft handoff (pre-attaches staged file without auto-sending).
-  createEffect(
-    () => ({ botId: props.bot.id, sessionId: selected() }),
-    ({ botId, sessionId }) => {
-      const handoff = consumeComposerHandoff(botId, sessionId);
-      if (!handoff) return;
-      setStagedAttachments((current) =>
-        current.some((item) => item.id === handoff.attachment.id) ? current : [...current, handoff.attachment],
-      );
-      if (handoff.note && !draft().trim()) {
-        setDraft(handoff.note);
-      }
-      queueMicrotask(() => input?.focus());
-    },
-  );
-
-  // Open inspector automatically when jumping to a BOT's isolated workspace document from Library.
-  createKeyedEffect(
-    () => props.bot.id,
-    (botId) => {
-      try {
-        if (sessionStorage.getItem(OPEN_INSPECTOR_FILES_STORAGE_KEY) === botId && !props.panel.open) {
-          props.panel.toggle();
-        }
-      } catch {
-        // Ignore storage restrictions.
-      }
-    },
-    { skipInitial: false },
-  );
-
-  const modelSetupBannerMode = createMemo(() =>
-    resolveBotModelSetupBannerMode({
-      directory: models.data(),
-      isRemote: remote.isRemote(),
-      canManage: remote.canManage(),
-      hostOnline: remote.activeHost()?.connectionState.kind === 'online',
-      offlineFallback: models.offlineFallback(),
-    }),
-  );
-
-  const isStepCommittedConnection = createMemo(() =>
-    isStepCommittedSelection(models.data(), session()?.modelOverride, props.bot.selection),
-  );
-
-  createEffect(
-    () => ({ q: findQuery(), total: findMatches().length }),
-    () => {
-      setFindIndex(0);
-    },
-  );
-
-  createEffect(
-    () => activeMatchId(),
-    (targetId) => {
-      if (targetId && scroll) virtualHandle?.jumpToMessage(targetId, { behavior: 'smooth' });
-    },
-  );
-
-  function showNotice(text: string, action?: { label: string; onClick: () => void }, tone: ToastTone = 'neutral') {
-    toast.show(text, {
-      tone,
-      ...(action ? { action: { label: action.label, onClick: action.onClick, accent: true } } : {}),
-    });
-  }
-
-  function openSideQuestion(options?: { quote?: string; question?: string }) {
-    if (options?.quote) setSideQuote(options.quote);
-    if (options?.question) setSidePendingQuestion(options.question);
-    setRightRailMode('side_question');
-    if (!props.panel.open) props.panel.toggle();
-  }
-
-  function openSplitSession(targetId: string) {
-    if (!canSplit() || !targetId || targetId === selected()) return;
-    setSecondarySessionId(targetId);
-    setFocusedPane('secondary');
-    if (props.panel.open) props.panel.toggle();
-  }
-
-  function swapSplitPanes() {
-    const sec = secondarySessionId();
-    const pri = selected();
-    if (!sec || !pri || sec === pri) return;
-    setSecondarySessionId(pri);
-    go(`bots/${props.bot.id}/${sec}`);
-  }
-
-  function startSplitResize(event: PointerEvent) {
-    beginSplitPaneResize({
-      container: splitContainerEl,
-      event,
-      onDragging: setDraggingSplit,
-      onRatio: setSplitRatio,
-    });
-  }
-
   createEffect(
     () => ({ host: remote.activeHost()?.hostId ?? 'local', botId: props.bot.id, sid: selected() }),
     ({ sid }) => {
       if (quickNew.syncActiveSession(sid)) {
         setSideEntries([]);
         setSideQuote(undefined);
-        setOlder([]);
-        setOlderCursor(undefined);
+        commands.setOlder([]);
+        commands.setOlderCursor(undefined);
       }
     },
   );
 
   createEffect(
-    () => splitActive(),
+    () => split.splitActive(),
     (isSplit) => {
       const target = isSplit ? innerScroll : outerScroll;
       const targetStage = isSplit ? innerStage : outerStage;
@@ -619,25 +398,25 @@ export function BotPage(props: BotPageProps) {
       const sid = selected();
       const items = transcript();
       const last = items.at(-1);
-      const interimLen = interim().length;
-      const run = activeRun();
+      const interimLen = derived.interim().length;
+      const run = derived.activeRun();
       const streamingMarker = run
         ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
         : '';
       olderReclaim.sync({
-        olderCount: older().length,
+        olderCount: commands.older().length,
         totalMessageCount: items.length,
         isPinnedAtBottom: pinnedAtBottom(),
         isVirtualized: virtualHandle?.isVirtualized() ?? false,
         hasActiveRun: Boolean(run),
-        loadingOlder: loadOlder.pending(),
-        hasJumpOrSearchHighlight: Boolean(findOpen() || activeMatchId()),
+        loadingOlder: commands.loadOlder.pending(),
+        hasJumpOrSearchHighlight: Boolean(shortcuts.findOpen() || shortcuts.activeMatchId()),
         hasReplyQuote: Boolean(replyTo()),
         shareSelectMode: share.selectMode(),
         hasActiveTextSelection: hasNonCollapsedWindowSelection(),
       });
-      const latest = latestRun();
-      const tailChrome = `${!run && latest?.error && !latest.errorDismissed ? latest.id : ''}:${hasPendingAskUser() ? '1' : ''}`;
+      const latest = derived.latestRun();
+      const tailChrome = `${!run && latest?.error && !latest.errorDismissed ? latest.id : ''}:${derived.hasPendingAskUser() ? '1' : ''}`;
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
@@ -663,22 +442,6 @@ export function BotPage(props: BotPageProps) {
     },
   );
 
-  const { selectSession, removeStagedAttachment, saveDraftAnnotations } = quickNew;
-
-  async function resolveAttachmentsWithBurnIn(attachmentIds: string[]): Promise<string[]> {
-    setBurningAnnotations(true);
-    try {
-      return await resolveBurnedAttachments({
-        botId: props.bot.id,
-        attachmentIds,
-        annotationsByAttachmentId: stagedAnnotations(),
-        invoke,
-      });
-    } finally {
-      setBurningAnnotations(false);
-    }
-  }
-
   const windowFocused = useDocumentVisibleFocused();
   useForegroundAutoMarkRead({
     kind: 'bot',
@@ -689,113 +452,9 @@ export function BotPage(props: BotPageProps) {
     windowFocused,
   });
 
-  function togglePlanMode() {
-    const sid = selected();
-    if (!sid || props.bot.archived || session()?.archived) return;
-    const nextEnabled = !session()?.planMode;
-    void action.execute(
-      () => invoke('conversations.setPlanMode', { botId: props.bot.id, sessionId: sid, enabled: nextEnabled }),
-      () => showNotice(nextEnabled ? t('common.session.planModeOn') : t('common.session.planModeOff')),
-      { refreshScopes: BOT_REFRESH_SCOPES.planMode },
-    );
-  }
-
-  const send = optimisticSend.send;
-
-  const steerOutbox = new Map<string, string>();
-  async function steer(
-    messageText: string,
-    attachmentIds: string[],
-    options?: { voiceDictation?: true },
-  ): Promise<boolean> {
-    const sid = selected();
-    if (!sid || !messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return false;
-    const steerKey = `${props.bot.id}:${sid}:${messageText}:${attachmentIds.join(',')}`;
-    let succeeded = false;
-    await action.execute(
-      async () => {
-        let finalIds = attachmentIds;
-        try {
-          finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
-        } catch {
-          showNotice(t('desktop.bots.failedToRenderImageAnnotations2'), undefined, 'error');
-          throw new Error('ANNOTATION_BURN_FAILED');
-        }
-        const reqId = steerOutbox.get(steerKey) ?? requestId();
-        if (!steerOutbox.has(steerKey)) {
-          if (steerOutbox.size >= 32) steerOutbox.delete(steerOutbox.keys().next().value!);
-          steerOutbox.set(steerKey, reqId);
-        }
-        return invoke<SteerDeliveryResult>('runs.steerActive', {
-          botId: props.bot.id,
-          sessionId: sid,
-          requestId: reqId,
-          text: messageText,
-          ...(finalIds.length ? { attachmentIds: finalIds } : {}),
-          ...(options?.voiceDictation === true ? { voiceDictation: true } : {}),
-        }).catch((err) => {
-          if (!isUncertainSteerError(err)) steerOutbox.delete(steerKey);
-          throw err;
-        });
-      },
-      (result) => {
-        steerOutbox.delete(steerKey);
-        succeeded = true;
-        setDraft('');
-        setStagedAttachments([]);
-        setStagedAnnotations({});
-        setReplyTo(undefined);
-        refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
-        if (result.delivery === 'steered') showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
-        else if (result.delivery === 'queued' && result.reason === 'STEER_UNSUPPORTED')
-          showNotice(t('desktop.bots.engineDoesNotSupportMid'), undefined, 'warning');
-        else if (result.delivery === 'queued') showNotice(t('desktop.bots.queuedFirstForNextTurn'));
-      },
-      { refreshScopes: false },
-    );
-    return succeeded;
-  }
-
-  function sendStarterPrompt(promptText: string) {
-    if (starterSending() || action.pending() || inProgress() || props.bot.archived || session()?.archived) return;
-    setStarterSending(true);
-    void send(promptText, []);
-  }
-
-  const [dismissedFailedRunId, setDismissedFailedRunId] = createSignal<string | null>(null);
-
-  function retryRun(runId: string) {
-    if (inProgress() || props.bot.archived || session()?.archived) return;
-    setDismissedFailedRunId(null);
-    void action.execute(
-      () => invoke('conversations.retry', { botId: props.bot.id, runId, requestId: requestId() }),
-      undefined,
-      { refreshScopes: BOT_REFRESH_SCOPES.send },
-    );
-  }
-
-  function editAndResend(message: ConversationMessage, nextText: string) {
-    const sid = selected();
-    if (!sid || inProgress() || props.bot.archived || session()?.archived) return;
-    void action.execute(
-      () =>
-        invoke('conversations.editAndResend', {
-          botId: props.bot.id,
-          sessionId: sid,
-          messageId: message.id,
-          text: nextText,
-          requestId: requestId(),
-        }),
-      () => {
-        if (useSpeechTtsState()().sessionId === sid) stopSpeechTts();
-      },
-      { refreshScopes: BOT_REFRESH_SCOPES.editMessage },
-    );
-  }
-
   function deleteMessage(message: ConversationMessage) {
     const sid = selected();
-    if (!sid || inProgress() || props.bot.archived || session()?.archived) return;
+    if (!sid || derived.inProgress() || props.bot.archived || session()?.archived) return;
     void action.execute(
       () =>
         invoke('conversations.deleteMessage', {
@@ -811,133 +470,6 @@ export function BotPage(props: BotPageProps) {
     );
   }
 
-  function forkMessage(message: ConversationMessage) {
-    const sid = selected();
-    if (!sid || props.bot.archived) return;
-    void action.execute(
-      () =>
-        invoke<Conversation>('conversations.fork', { botId: props.bot.id, sessionId: sid, fromMessageId: message.id }),
-      (forked) => {
-        selectSession(forked.id);
-        showNotice(
-          t('desktop.bots.forkedInto', { title: forked.title }),
-          canSplit() ? { label: t('desktop.bots.compareSideBySide'), onClick: () => openSplitSession(sid) } : undefined,
-          'success',
-        );
-      },
-      { refreshScopes: BOT_REFRESH_SCOPES.fork },
-    );
-  }
-
-  function compactSession(focus?: string, targetSessionId?: string) {
-    const sid = targetSessionId ?? selected();
-    if (!sid || compactAction.pending() || props.bot.archived) return;
-    if (sid === selected() && (inProgress() || session()?.archived)) return;
-    setCompactingSessionId(sid);
-    void compactAction
-      .execute(
-        () =>
-          invoke<{ beforeTokens?: number; afterTokens?: number }>('conversations.compact', {
-            botId: props.bot.id,
-            sessionId: sid,
-            ...(focus ? { instructions: focus } : {}),
-          }),
-        (result) =>
-          showNotice(
-            formatBotCompactNotice(
-              result,
-              formatCompactTokens,
-              (before, after) => t('desktop.bots.contextCompactedDelta', { before, after }),
-              t('desktop.bots.contextCompacted'),
-            ),
-            undefined,
-            'success',
-          ),
-        { refreshScopes: BOT_REFRESH_SCOPES.compact },
-      )
-      .finally(() => {
-        if (compactingSessionId() === sid) setCompactingSessionId(undefined);
-      });
-  }
-
-  function exportSession(targetSessionId?: string) {
-    const sid = targetSessionId ?? selected();
-    if (!sid) return;
-    void action.execute(
-      async () => {
-        const outcome = await exportBotSessionMarkdown({
-          botId: props.bot.id,
-          sessionId: sid,
-          invoke,
-          writeClipboard: (text) => navigator.clipboard?.writeText(text) ?? Promise.resolve(),
-        });
-        if (outcome.destination === 'file') {
-          showNotice(t('desktop.bots.exported', { fileName: outcome.fileName }), undefined, 'success');
-        } else {
-          showNotice(t('desktop.bots.copiedMarkdownTranscriptToClipboard'), undefined, 'success');
-        }
-      },
-      undefined,
-      { refreshScopes: false },
-    );
-  }
-
-  async function handleA2uiAction(
-    messageId: string,
-    act: A2uiUserAction,
-    summary: string,
-    blockId: string,
-    cardAction?: MessageCardActionMeta,
-    displayText?: string,
-  ) {
-    if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
-    if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
-    const result = await dispatchBotA2uiAction({
-      botId: props.bot.id,
-      sessionId: selected(),
-      messageId,
-      act,
-      summary,
-      blockId,
-      cardAction,
-      displayText,
-      requestId: requestId(),
-      invoke,
-    });
-    scrollController.pinToBottom();
-    if (result.sessionId !== selected() || !props.sessionId) {
-      go(`bots/${props.bot.id}/${result.sessionId}`);
-    }
-    refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
-  }
-
-  function showOlder() {
-    const sessionId = selected();
-    if (!sessionId || cursor() === undefined) return;
-    const previousHeight = scroll.scrollHeight;
-    void loadOlder.execute(
-      () =>
-        invoke<ConversationPage>('conversations.page', {
-          botId: props.bot.id,
-          sessionId,
-          beforeSeq: cursor(),
-          limit: 50,
-        }),
-      (result) => {
-        if (sessionId !== selected()) return;
-        setOlder((current) => [...result.items, ...current]);
-        setOlderCursor(result.nextBeforeSeq ?? null);
-        requestAnimationFrame(() => {
-          scrollController.adjustScrollTopProgrammatically(
-            (target) => target.scrollTop + (target.scrollHeight - previousHeight),
-          );
-        });
-      },
-      { refreshScopes: false },
-    );
-  }
-
-  let composerHandle: { insertMention: (ref: { kind: 'file' | 'dir'; id: string; label: string }) => void } | undefined;
   const insertFileMention = (ref: { kind: 'file' | 'dir'; relPath: string; name: string }) =>
     composerHandle?.insertMention({ kind: ref.kind, id: ref.relPath, label: ref.name });
 
@@ -958,7 +490,7 @@ export function BotPage(props: BotPageProps) {
   const renderPrimaryFooter = () => (
     <Show when={!share.selectMode()} fallback={<DesktopShareSelectionBar controller={share} />}>
       <InlineAttentionCard
-        sessionRuns={sessionRuns()}
+        sessionRuns={derived.sessionRuns()}
         bot={props.bot}
         lineageScope={{ botId: props.bot.id, sessionId: selected() }}
       />
@@ -979,26 +511,26 @@ export function BotPage(props: BotPageProps) {
         session={session()}
         projectId={session()?.projectId}
         models={models.data()}
-        activeRun={activeRun()}
-        pendingAskUser={hasPendingAskUser()}
-        queuedRuns={queuedRuns()}
-        userHistory={userHistory()}
+        activeRun={derived.activeRun()}
+        pendingAskUser={derived.hasPendingAskUser()}
+        queuedRuns={derived.queuedRuns()}
+        userHistory={derived.userHistory()}
         draft={draft()}
         setDraft={setDraft}
         stagedAttachments={stagedAttachments()}
         setStagedAttachments={setStagedAttachments}
         stagedAnnotations={stagedAnnotations()}
         onAnnotateAttachment={(att) => setPreviewTarget({ attachment: att, annotate: true })}
-        onRemoveAttachment={removeStagedAttachment}
+        onRemoveAttachment={quickNew.removeStagedAttachment}
         replyTo={replyTo()}
-        surfaceBlocks={composerSurfaceBlocks()}
+        surfaceBlocks={derived.composerSurfaceBlocks()}
         onClearReply={() => setReplyTo(undefined)}
-        onSend={send}
-        onSteer={steer}
+        onSend={optimisticSend.send}
+        onSteer={commands.steer}
         onNotice={showNotice}
         onSideQuestion={(q) => openSideQuestion(q ? { question: q } : undefined)}
         onStop={() => {
-          const current = activeRun();
+          const current = derived.activeRun();
           if (current && current.status !== 'cancelling') {
             void stopAction.execute(() => invoke('runs.cancel', { runId: current.id }), undefined, {
               refreshScopes: BOT_REFRESH_SCOPES.cancelRun,
@@ -1007,11 +539,11 @@ export function BotPage(props: BotPageProps) {
         }}
         onNewConversation={() => quickNew.startQuickNew()}
         onSplitQueuedToNewSession={canCreateSession() ? quickNew.splitQueuedToNewSession : undefined}
-        onCompact={(focus) => compactSession(focus)}
-        onTogglePlanMode={togglePlanMode}
-        compacting={compactAction.pending() && compactingSessionId() === selected()}
+        onCompact={(focus) => commands.compactSession(focus)}
+        onTogglePlanMode={commands.togglePlanMode}
+        compacting={commands.compactAction.pending() && commands.compactingSessionId() === selected()}
         planMode={Boolean(session()?.planMode)}
-        onExport={() => exportSession()}
+        onExport={() => commands.exportSession()}
         onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
         inputRef={(el) => {
           input = el;
@@ -1019,15 +551,15 @@ export function BotPage(props: BotPageProps) {
         composerHandleRef={(handle) => {
           composerHandle = handle;
         }}
-        pending={action.pending() || burningAnnotations()}
-        error={optimisticSend.sendError() ?? action.error() ?? compactAction.error()}
+        pending={action.pending() || commands.burningAnnotations()}
+        error={optimisticSend.sendError() ?? action.error() ?? commands.compactAction.error()}
       />
       <BotTerminalHost
         botId={props.bot.id}
         workspacePath={props.bot.workspacePath}
-        open={terminalOpen()}
+        open={shortcuts.terminalOpen()}
         remoteActive={remote.isRemote()}
-        onClose={() => setTerminalOpen(false)}
+        onClose={() => shortcuts.setTerminalOpen(false)}
       />
     </Show>
   );
@@ -1035,19 +567,21 @@ export function BotPage(props: BotPageProps) {
   const renderPrimaryTranscript = () => (
     <>
       <BotFindBar
-        open={findOpen()}
-        query={findQuery()}
-        matchCount={findMatches().length}
-        activeIndex={findIndex()}
+        open={shortcuts.findOpen()}
+        query={shortcuts.findQuery()}
+        matchCount={shortcuts.findMatches().length}
+        activeIndex={shortcuts.findIndex()}
         inputRef={(el) => {
-          findInput = el;
+          shortcuts.setFindInput(el);
         }}
-        onQueryChange={setFindQuery}
-        onPrev={() => setFindIndex((i) => (i - 1 + findMatches().length) % findMatches().length)}
-        onNext={() => setFindIndex((i) => (i + 1) % findMatches().length)}
+        onQueryChange={shortcuts.setFindQuery}
+        onPrev={() =>
+          shortcuts.setFindIndex((i) => (i - 1 + shortcuts.findMatches().length) % shortcuts.findMatches().length)
+        }
+        onNext={() => shortcuts.setFindIndex((i) => (i + 1) % shortcuts.findMatches().length)}
         onClose={() => {
-          setFindOpen(false);
-          setFindQuery('');
+          shortcuts.setFindOpen(false);
+          shortcuts.setFindQuery('');
         }}
       />
 
@@ -1056,45 +590,45 @@ export function BotPage(props: BotPageProps) {
         botsById={botsById()}
         session={session()}
         sessionId={selected()}
-        splitActive={splitActive()}
+        splitActive={split.splitActive()}
         queryError={messages.error() ?? sessions.error() ?? runs.error()}
         loading={messages.loading() || sessions.loading()}
-        hasOlder={cursor() !== undefined}
-        loadOlderPending={loadOlder.pending()}
-        loadOlderError={loadOlder.error()}
+        hasOlder={commands.cursor() !== undefined}
+        loadOlderPending={commands.loadOlder.pending()}
+        loadOlderError={commands.loadOlder.error()}
         onRetryQueries={() => {
           messages.refresh();
           sessions.refresh();
           runs.refresh();
         }}
-        onLoadOlder={showOlder}
+        onLoadOlder={commands.showOlder}
         transcript={transcript()}
-        runsById={runsById()}
-        changeSetsByRunId={changeSetsByRunId()}
-        controlActionsByRunId={controlActionsByRunId()}
-        lastUserMessageId={lastUserMessageId()}
-        lastAssistantMessageId={lastAssistantMessageId()}
-        inProgress={inProgress()}
-        interim={interim()}
-        activeRun={displayActiveRun()}
-        latestRun={latestRun()}
-        dismissedFailedRunId={dismissedFailedRunId()}
-        botLiveState={botLiveState()}
-        isStepCommittedConnection={isStepCommittedConnection()}
-        starterSending={starterSending()}
+        runsById={derived.runsById()}
+        changeSetsByRunId={derived.changeSetsByRunId()}
+        controlActionsByRunId={derived.controlActionsByRunId()}
+        lastUserMessageId={derived.lastUserMessageId()}
+        lastAssistantMessageId={derived.lastAssistantMessageId()}
+        inProgress={derived.inProgress()}
+        interim={derived.interim()}
+        activeRun={derived.displayActiveRun()}
+        latestRun={derived.latestRun()}
+        dismissedFailedRunId={commands.dismissedFailedRunId()}
+        botLiveState={derived.botLiveState()}
+        isStepCommittedConnection={derived.isStepCommittedConnection()}
+        starterSending={commands.starterSending()}
         actionPending={action.pending()}
-        findMatchSet={findMatchSet()}
-        activeMatchId={activeMatchId()}
-        onSendStarterPrompt={sendStarterPrompt}
+        findMatchSet={shortcuts.findMatchSet()}
+        activeMatchId={shortcuts.activeMatchId()}
+        onSendStarterPrompt={commands.sendStarterPrompt}
         onOpenMemoryPanel={openMemoryPanel}
         onReply={(msg) => {
           setReplyTo(msg);
           queueMicrotask(() => input?.focus());
         }}
-        onFork={forkMessage}
+        onFork={commands.forkMessage}
         onRewind={(msg) => setRewindTarget(msg)}
-        onRetryRun={retryRun}
-        onEditResend={editAndResend}
+        onRetryRun={commands.retryRun}
+        onEditResend={commands.editAndResend}
         onEditFailedUserDraft={(text) => {
           setDraft(text);
           input?.focus();
@@ -1103,22 +637,22 @@ export function BotPage(props: BotPageProps) {
         onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
         onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
         onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
-        onA2uiAction={handleA2uiAction}
-        onSendMessage={(text) => send(text, [])}
+        onA2uiAction={commands.handleA2uiAction}
+        onSendMessage={(text) => optimisticSend.send(text, [])}
         onInsertDraft={(text) => {
           setDraft((prev) => (prev ? `${prev}\n${text}` : text));
           queueMicrotask(() => input?.focus());
         }}
-        onDismissFailedRun={(runId) => setDismissedFailedRunId(runId)}
+        onDismissFailedRun={(runId) => commands.setDismissedFailedRunId(runId)}
         onNotice={showNotice}
-        modelSetupBannerMode={modelSetupBannerMode()}
+        modelSetupBannerMode={derived.modelSetupBannerMode()}
         share={share}
         onStepsCollapse={() => scrollController.restoreFollowTailIfAtBottom()}
         getScrollElement={() => scroll}
         scrollController={scrollController}
         pinnedAtBottom={pinnedAtBottom()}
         navKeepMessageId={navKeepMessageId()}
-        hasActiveDecision={hasPendingAskUser()}
+        hasActiveDecision={derived.hasPendingAskUser()}
         isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
         onVirtualizerReady={(handle) => {
           virtualHandle = handle;
@@ -1147,9 +681,9 @@ export function BotPage(props: BotPageProps) {
       >
         <WorkspaceLayout
           panel={props.panel}
-          forceInspectorOverlay={splitActive()}
-          splitBody={splitActive()}
-          mainRef={bindMainHost}
+          forceInspectorOverlay={split.splitActive()}
+          splitBody={split.splitActive()}
+          mainRef={split.bindMainHost}
           name={props.bot.name}
           inspectorLabel={
             rightRailMode() === 'side_question' ? t('desktop.bots.sideQuestion') : t('desktop.base.details')
@@ -1194,10 +728,10 @@ export function BotPage(props: BotPageProps) {
                 );
               }}
             >
-              <Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />
+              <Avatar bot={props.bot} size="small" state={derived.botLiveState()} alive hoverWake />
             </AvatarPickerPopover>
           }
-          mark={<Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />}
+          mark={<Avatar bot={props.bot} size="small" state={derived.botLiveState()} alive hoverWake />}
           headerCenter={
             <BotHeaderSessionCluster
               bot={props.bot}
@@ -1207,13 +741,13 @@ export function BotPage(props: BotPageProps) {
               selected={selected()}
               draftSessionId={draft().trim() ? selected() : undefined}
               canCreate={canCreateSession()}
-              canSplit={canSplit()}
-              secondarySessionId={splitActive() ? secondarySessionId() : undefined}
+              canSplit={split.canSplit()}
+              secondarySessionId={split.splitActive() ? split.secondarySessionId() : undefined}
               newConvTooltip={quickNew.formatNewConvTooltip()}
-              mark={<Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />}
-              onSelect={selectSession}
+              mark={<Avatar bot={props.bot} size="small" state={derived.botLiveState()} alive hoverWake />}
+              onSelect={quickNew.selectSession}
               onQuickNew={() => quickNew.startQuickNew()}
-              onOpenSplit={openSplitSession}
+              onOpenSplit={split.openSplitSession}
               onStopSession={(sid) => {
                 const targetRun = findStoppableSessionRun(runs.data() ?? [], props.bot.id, sid);
                 if (targetRun) {
@@ -1222,8 +756,8 @@ export function BotPage(props: BotPageProps) {
                   });
                 }
               }}
-              onCompactSession={(sid) => compactSession(undefined, sid)}
-              onExport={(sid) => exportSession(sid)}
+              onCompactSession={(sid) => commands.compactSession(undefined, sid)}
+              onExport={(sid) => commands.exportSession(sid)}
               onPromoteToFlow={() => {
                 setDraft(t('desktop.bots.pleaseDistillTheWorkflowWe'));
                 queueMicrotask(() => input?.focus());
@@ -1234,9 +768,9 @@ export function BotPage(props: BotPageProps) {
             <BotWorkspaceHeaderActions
               botId={props.bot.id}
               remoteActive={remote.isRemote()}
-              terminalOpen={terminalOpen() && !remote.isRemote()}
+              terminalOpen={shortcuts.terminalOpen() && !remote.isRemote()}
               sideQuestionActive={props.panel.open && rightRailMode() === 'side_question'}
-              onToggleTerminal={() => setTerminalOpen((v) => !v)}
+              onToggleTerminal={() => shortcuts.setTerminalOpen((v) => !v)}
               onToggleSideQuestion={() =>
                 props.panel.open && rightRailMode() === 'side_question' ? props.panel.toggle() : openSideQuestion()
               }
@@ -1247,7 +781,7 @@ export function BotPage(props: BotPageProps) {
               bot={props.bot}
               sessionId={session()?.id}
               hasPendingDecision={
-                botLiveState() === 'waiting' ||
+                derived.botLiveState() === 'waiting' ||
                 hasScopedPendingAttention(liveAttentions.data(), runs.data() ?? [], { botId: props.bot.id })
               }
               rightRailMode={rightRailMode()}
@@ -1263,7 +797,7 @@ export function BotPage(props: BotPageProps) {
               bot={props.bot}
               session={session()}
               sessionId={selected()}
-              liveState={botLiveState()}
+              liveState={derived.botLiveState()}
               inspectorTab={inspectorTab()}
               onInspectorTabChange={setInspectorTab}
               inspectorSubpage={inspectorSubpage()}
@@ -1291,13 +825,13 @@ export function BotPage(props: BotPageProps) {
           }
           scrollStageRef={(element) => {
             outerStage = element;
-            if (!splitActive()) {
+            if (!split.splitActive()) {
               navGuide.bindStage(element);
             }
           }}
           scrollRef={(element) => {
             outerScroll = element;
-            if (!splitActive()) {
+            if (!split.splitActive()) {
               scroll = element;
               scrollController.attach(element);
               navGuide.bindScroller(element);
@@ -1305,87 +839,59 @@ export function BotPage(props: BotPageProps) {
             }
           }}
           scrollOverlay={
-            <Show when={!splitActive()}>
+            <Show when={!split.splitActive()}>
               <ConversationNavOverlay guide={navGuide} />
             </Show>
           }
-          footer={<Show when={!splitActive()}>{renderPrimaryFooter()}</Show>}
+          footer={<Show when={!split.splitActive()}>{renderPrimaryFooter()}</Show>}
         >
-          <Show when={splitActive()} fallback={renderPrimaryTranscript()}>
-            <div ref={splitContainerEl} class="bot-split-container">
-              <section
-                class={['bot-split-pane bot-split-primary', { 'is-focused': focusedPane() === 'primary' }]}
-                style={{ width: `${splitRatio()}%` }}
-                aria-label={t('desktop.bots.primaryConversationPane')}
-                onPointerDown={() => setFocusedPane('primary')}
-                onFocusIn={() => setFocusedPane('primary')}
-              >
-                <div class="split-pane-head">
-                  <div class="split-pane-title-wrap">
-                    <Icon name="chat" />
-                    <strong>{session()?.title ?? t('desktop.base.draftConversation')}</strong>
-                  </div>
-                </div>
-                <div
-                  class="entity-scroll-stage"
-                  ref={(element) => {
-                    innerStage = element;
-                    if (splitActive()) {
-                      navGuide.bindStage(element);
-                    }
-                  }}
-                >
-                  <div
-                    class="entity-scroll split-pane-scroll"
-                    ref={(element) => {
-                      innerScroll = element;
-                      if (splitActive()) {
-                        scroll = element;
-                        scrollController.attach(element);
-                        navGuide.bindScroller(element);
-                        virtualHandle?.notifyScrollElementChanged();
-                      }
-                    }}
-                  >
-                    {renderPrimaryTranscript()}
-                  </div>
-                  <ConversationNavOverlay guide={navGuide} />
-                </div>
-                {renderPrimaryFooter()}
-              </section>
-              <button
-                type="button"
-                class={['bot-split-divider', { 'is-dragging': draggingSplit() }]}
-                aria-label={t('desktop.bots.resizeSplitPanes')}
-                onPointerDown={startSplitResize}
-              />
-              <SolidLoading>
-                <SecondarySessionPane
-                  bot={props.bot}
-                  botsById={botsById()}
-                  sessionId={secondarySessionId()!}
-                  primarySessionId={selected()}
-                  sessions={sessions.data() ?? []}
-                  runs={mergedBotRuns()}
-                  models={models.data()}
-                  focused={focusedPane() === 'secondary'}
-                  onFocus={() => setFocusedPane('secondary')}
-                  onSelectSession={(nextId) => {
-                    if (nextId === selected()) return;
-                    setSecondarySessionId(nextId);
-                  }}
-                  onSwapWithPrimary={swapSplitPanes}
-                  onClose={() => {
-                    setSecondarySessionId(undefined);
-                    setFocusedPane('primary');
-                  }}
-                  onPreviewAttachment={(att, annotate) => setPreviewTarget({ attachment: att, annotate })}
-                  onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
-                  onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
-                  onNotice={showNotice}
-                />
-              </SolidLoading>
-            </div>
+          <Show when={split.splitActive()} fallback={renderPrimaryTranscript()}>
+            <BotSplitWorkspace
+              bot={props.bot}
+              botsById={botsById()}
+              primarySession={session()}
+              primarySessionId={selected()}
+              secondarySessionId={split.secondarySessionId()!}
+              sessions={sessions.data() ?? []}
+              mergedRuns={derived.mergedBotRuns()}
+              models={models.data()}
+              splitRatio={split.splitRatio()}
+              draggingSplit={split.draggingSplit()}
+              focusedPane={split.focusedPane()}
+              navGuide={navGuide}
+              primaryTranscript={renderPrimaryTranscript()}
+              primaryFooter={renderPrimaryFooter()}
+              onFocusPane={split.setFocusedPane}
+              onStartSplitResize={split.startSplitResize}
+              onSelectSecondarySession={(nextId) => {
+                if (nextId === selected()) return;
+                split.setSecondarySessionId(nextId);
+              }}
+              onSwapWithPrimary={split.swapSplitPanes}
+              onCloseSecondary={() => {
+                split.setSecondarySessionId(undefined);
+                split.setFocusedPane('primary');
+              }}
+              onInnerStageRef={(element) => {
+                innerStage = element;
+                if (split.splitActive()) {
+                  navGuide.bindStage(element);
+                }
+              }}
+              onInnerScrollRef={(element) => {
+                innerScroll = element;
+                if (split.splitActive()) {
+                  scroll = element;
+                  scrollController.attach(element);
+                  navGuide.bindScroller(element);
+                  virtualHandle?.notifyScrollElementChanged();
+                }
+              }}
+              onPreviewAttachment={(att, annotate) => setPreviewTarget({ attachment: att, annotate })}
+              onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
+              onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
+              onNotice={showNotice}
+            />
           </Show>
         </WorkspaceLayout>
 
@@ -1410,7 +916,7 @@ export function BotPage(props: BotPageProps) {
         previewTarget={previewTarget()}
         onClosePreview={() => setPreviewTarget(undefined)}
         onSaveDraftAnnotations={(attId, items) => {
-          saveDraftAnnotations(attId, items);
+          quickNew.saveDraftAnnotations(attId, items);
           if (items.length) showNotice(t('desktop.bots.savedAnnotationMarks', { count: items.length }));
         }}
         onQuoteAnnotatedAttachment={(annotatedMeta) => {

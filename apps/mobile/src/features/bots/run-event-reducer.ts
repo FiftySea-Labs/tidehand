@@ -23,7 +23,7 @@ import {
   type MessageTriggerMeta,
   type OverlayToolPreparing,
 } from '@tidehand/remote-protocol';
-import type { MobileActiveRunStream, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
+import type { MobileActiveRunStream, MobileRunErrorDetail, MobileRunStepNote } from './botChatTypes';
 
 /**
  * Returns true when an incoming snapshot's `stepNotes` contains a newer archived note
