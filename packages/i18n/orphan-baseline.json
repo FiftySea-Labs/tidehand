@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "orphanCount": 8,
+  "orphans": [
+    "attention.ui.kvDetails",
+    "desktop.flows.options",
+    "desktop.nav.navigation",
+    "desktop.operations.watchers",
+    "mobile.flows.steps",
+    "mobile.tabs.inbox",
+    "onboarding.probe.openaiLabel",
+    "onboarding.probe.openaiSubtitle"
+  ]
+}

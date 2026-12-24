@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "unusedFiles": ["src/renderer/app/submenu-safety-triangle.ts"],
+  "deadExports": [
+    "apps/mobile/src/components/UsageOverviewModal.tsx#UsageOverviewModal",
+    "apps/mobile/src/features/media/katexRuntimeAsset.ts#setKatexWebViewRuntimeForTest",
+    "apps/mobile/src/features/media/mermaidRuntimeAsset.ts#setMermaidWebViewRuntimeForTest",
+    "apps/mobile/src/features/media/pdfRuntimeAsset.ts#setPdfWebViewRuntimeForTest",
+    "apps/mobile/src/features/media/uploadImagePreprocess.ts#resetImageManipulatorProbeForTests",
+    "apps/mobile/src/features/projects/MobileProjectDirectoryPickerSheet.tsx#MobileProjectDirectoryPickerSheet",
+    "src/main/models/acp/deepseek-harness.ts#DEEPSEEK_HARNESS_NODE_INSTALL_COMMAND",
+    "src/main/platform/system-permissions/macos-native-bridge.ts#resetMacosNativePermissionsAddonCacheForTest",
+    "src/main/runtime/run-parking.ts#canonicalLeasePath",
+    "src/main/runtime/run-parking.ts#leasesOverlap",
+    "src/main/skills/prompt-budget.ts#MAX_SKILL_CATALOG_DESCRIPTION_CHARS",
+    "src/renderer/features/groups/live-types.ts#formatBotMentionToken",
+    "src/renderer/features/groups/live-types.ts#splitMentionSegments",
+    "src/renderer/features/onboarding/first-visit.ts#resetFirstReplyIlluminationForTests",
+    "src/renderer/features/settings/search/pinyin.ts#setPinyinMatcherForTest",
+    "src/renderer/shared/inspector/InspectorCapabilities.tsx#InspectorCapabilities",
+    "src/renderer/shared/inspector/WorkspaceFolderSection.tsx#WorkspaceFolderSection",
+    "src/shared/app-lock.ts#APP_LOCK_TIMEOUT_OPTIONS",
+    "src/shared/bot-templates.ts#findBotTemplate",
+    "src/shared/projects.ts#PROJECT_MEMORY_SOFT_BYTES"
+  ]
+}
