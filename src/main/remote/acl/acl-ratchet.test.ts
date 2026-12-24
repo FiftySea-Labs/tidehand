@@ -140,6 +140,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'projects.files.history.restore',
   'projects.files.pdfAnnotations.upsert',
   'projects.files.pdfAnnotations.delete',
+  'projects.spreadsheet.editCell',
   'flowGroups.create',
   'flowGroups.assign',
   'groupChats.save',
@@ -303,6 +304,8 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'projects.files.wordCountSummary',
   'projects.files.listTimeline',
   'projects.files.pdfAnnotations.list',
+  'projects.spreadsheet.readSheet',
+  'projects.spreadsheet.readCell',
   'projects.watchStart',
   'projects.watchStop',
 ]);

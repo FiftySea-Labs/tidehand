@@ -38,11 +38,14 @@ import {
   analyzeRemoteProjectImagesBatch,
   cancelRemoteProjectAiInlineEdit,
   deleteRemoteProjectPdfAnnotation,
+  editRemoteProjectSpreadsheetCell,
   getRemoteProjectPdfInfo,
   getRemoteProjectThumb,
   listRemoteProjectPdfAnnotations,
   ocrRemoteProjectPdfPages,
   previewRemoteProjectFile,
+  readRemoteProjectSpreadsheetCell,
+  readRemoteProjectSpreadsheetSheet,
   renderRemoteProjectHtml,
   revertRemoteProjectChangeHunk,
   runRemoteProjectAiInlineEdit,
@@ -614,6 +617,31 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const readProjectSpreadsheetSheet = useCallback(
+    async (params: { projectId: string; relPath: string; sheetIndex?: number; maxRows?: number; maxCols?: number }) =>
+      readRemoteProjectSpreadsheetSheet(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const readProjectSpreadsheetCell = useCallback(
+    async (params: { projectId: string; relPath: string; sheetIndex: number; row: number; col: number }) =>
+      readRemoteProjectSpreadsheetCell(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const editProjectSpreadsheetCell = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      sheetIndex: number;
+      row: number;
+      col: number;
+      input: string;
+      expectedSha256: string;
+    }) => editRemoteProjectSpreadsheetCell(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
   const renderProjectHtml = useCallback(
     async (params: { projectId: string; relPath: string; draftHtml?: string }) => {
       return renderRemoteProjectHtml(getActiveRpc(), caps(), params);
@@ -807,6 +835,9 @@ export function useProjectActions(deps: ProjectActionDeps) {
       listProjectPdfAnnotations,
       upsertProjectPdfAnnotation,
       deleteProjectPdfAnnotation,
+      readProjectSpreadsheetSheet,
+      readProjectSpreadsheetCell,
+      editProjectSpreadsheetCell,
       renderProjectHtml,
       getProjectPdfInfo,
       runProjectAiInlineEdit,
@@ -878,6 +909,9 @@ export function useProjectActions(deps: ProjectActionDeps) {
       listProjectPdfAnnotations,
       upsertProjectPdfAnnotation,
       deleteProjectPdfAnnotation,
+      readProjectSpreadsheetSheet,
+      readProjectSpreadsheetCell,
+      editProjectSpreadsheetCell,
       renderProjectHtml,
       getProjectPdfInfo,
       runProjectAiInlineEdit,

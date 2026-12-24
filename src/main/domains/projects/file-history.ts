@@ -30,7 +30,10 @@ import {
 export const FILE_HISTORY_COALESCE_MS = 5 * 60 * 1000;
 export const FILE_HISTORY_MAX_PER_FILE = 30;
 export const FILE_HISTORY_MAX_PROJECT_BYTES = 50 * 1024 * 1024;
+/** Separate bounded project quota for binary snapshots (e.g. `.xlsx`) so large binary edits never evict text history. */
+export const FILE_HISTORY_MAX_PROJECT_BINARY_BYTES = 50 * 1024 * 1024;
 const MAX_SNAPSHOT_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_BINARY_SNAPSHOT_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_REMOTE_DIFF_UTF8_BYTES = 420_000;
 const SNAPSHOT_ID_RE = /^snap-\d+-[a-z0-9]{6,16}$/i;
 
@@ -44,6 +47,8 @@ export interface ProjectFileHistoryEntry {
   savedAt: number;
   source: ProjectFileHistorySource;
   summary: string;
+  /** Defaults to `'text'` when omitted; `'binary'` stores raw bytes in `<id>.bin` (e.g. `.xlsx`). */
+  kind?: 'text' | 'binary';
 }
 
 export interface ProjectFileHistoryDiffResult {
@@ -51,6 +56,10 @@ export interface ProjectFileHistoryDiffResult {
   relPath: string;
   diff: TurnChangeFileDiff;
   truncated?: boolean;
+  /** True when the snapshot is a binary file (e.g. `.xlsx`) without line-level text diff. */
+  binary?: boolean;
+  /** Current on-disk file size in bytes when diffing a binary snapshot. */
+  currentBytes?: number;
 }
 
 export type SafeProjectPathResolver = (
@@ -60,6 +69,29 @@ export type SafeProjectPathResolver = (
 
 function sha256Text(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function sha256Bytes(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function snapshotFileName(entry: Pick<ProjectFileHistoryEntry, 'id' | 'kind'>): string {
+  return entry.kind === 'binary' ? `${entry.id}.bin` : `${entry.id}.txt`;
+}
+
+function writeBinaryAtomicPrivate(targetPath: string, bytes: Uint8Array): void {
+  const tmpPath = `${targetPath}.${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    writeFileSync(tmpPath, bytes, { mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort temporary file cleanup.
+    }
+    throw err;
+  }
 }
 
 function sanitizeSegment(raw: string): string {
@@ -100,8 +132,17 @@ function readBucketIndex(bucketDir: string): ProjectFileHistoryEntry[] {
 
 function writeFileAtomicPrivate(targetPath: string, content: string): void {
   const tmpPath = `${targetPath}.${randomUUID().slice(0, 8)}.tmp`;
-  writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmpPath, targetPath);
+  try {
+    writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort temporary file cleanup.
+    }
+    throw err;
+  }
 }
 
 function writeBucketIndex(bucketDir: string, entries: readonly ProjectFileHistoryEntry[]): void {
@@ -175,15 +216,17 @@ function computeChangedLineRatio(beforeText: string, afterText: string): number 
 function enforceProjectHistoryBudget(dataRoot: string, projectId: string): void {
   const rootDir = projectFileHistoryRootDir(dataRoot, projectId);
   if (!existsSync(rootDir)) return;
-  const allItems: Array<{ bucketDir: string; entry: ProjectFileHistoryEntry }> = [];
-  let totalBytes = 0;
+  const textItems: Array<{ bucketDir: string; entry: ProjectFileHistoryEntry }> = [];
+  const binaryItems: Array<{ bucketDir: string; entry: ProjectFileHistoryEntry }> = [];
+  let totalTextBytes = 0;
+  let totalBinaryBytes = 0;
 
   try {
     for (const dirName of readdirSync(rootDir)) {
       const bucketDir = join(rootDir, dirName);
       const entries = readBucketIndex(bucketDir);
-      const validFiles = new Set(entries.map((e) => `${e.id}.txt`));
-      // Sweep orphan `.txt` or `.tmp` files not referenced by index.json.
+      const validFiles = new Set(entries.map((e) => snapshotFileName(e)));
+      // Sweep orphan `.txt`, `.bin`, or `.tmp` files not referenced by index.json.
       try {
         for (const fName of readdirSync(bucketDir)) {
           if (fName === 'index.json') continue;
@@ -195,21 +238,21 @@ function enforceProjectHistoryBudget(dataRoot: string, projectId: string): void 
         // Best-effort orphan sweep.
       }
       for (const entry of entries) {
-        totalBytes += entry.bytes;
-        allItems.push({ bucketDir, entry });
+        if (entry.kind === 'binary') {
+          totalBinaryBytes += entry.bytes;
+          binaryItems.push({ bucketDir, entry });
+        } else {
+          totalTextBytes += entry.bytes;
+          textItems.push({ bucketDir, entry });
+        }
       }
     }
   } catch {
     return;
   }
 
-  if (totalBytes <= FILE_HISTORY_MAX_PROJECT_BYTES) return;
-  allItems.sort((a, b) => a.entry.savedAt - b.entry.savedAt);
-
   const removedByBucket = new Map<string, Set<string>>();
-  for (const item of allItems) {
-    if (totalBytes <= FILE_HISTORY_MAX_PROJECT_BYTES) break;
-    totalBytes -= item.entry.bytes;
+  const markRemoved = (item: { bucketDir: string; entry: ProjectFileHistoryEntry }) => {
     let set = removedByBucket.get(item.bucketDir);
     if (!set) {
       set = new Set<string>();
@@ -217,11 +260,31 @@ function enforceProjectHistoryBudget(dataRoot: string, projectId: string): void 
     }
     set.add(item.entry.id);
     try {
-      rmSync(join(item.bucketDir, `${item.entry.id}.txt`), { force: true });
+      rmSync(join(item.bucketDir, snapshotFileName(item.entry)), { force: true });
     } catch {
       // Best-effort cleanup.
     }
+  };
+
+  if (totalTextBytes > FILE_HISTORY_MAX_PROJECT_BYTES) {
+    textItems.sort((a, b) => a.entry.savedAt - b.entry.savedAt);
+    for (const item of textItems) {
+      if (totalTextBytes <= FILE_HISTORY_MAX_PROJECT_BYTES) break;
+      totalTextBytes -= item.entry.bytes;
+      markRemoved(item);
+    }
   }
+
+  if (totalBinaryBytes > FILE_HISTORY_MAX_PROJECT_BINARY_BYTES) {
+    binaryItems.sort((a, b) => a.entry.savedAt - b.entry.savedAt);
+    for (const item of binaryItems) {
+      if (totalBinaryBytes <= FILE_HISTORY_MAX_PROJECT_BINARY_BYTES) break;
+      totalBinaryBytes -= item.entry.bytes;
+      markRemoved(item);
+    }
+  }
+
+  if (removedByBucket.size === 0) return;
 
   for (const [bucketDir, removedIds] of removedByBucket) {
     const remaining = readBucketIndex(bucketDir).filter((e) => !removedIds.has(e.id));
@@ -309,7 +372,88 @@ export function captureProjectFileSnapshot(params: {
       const evicted = nextEntries.splice(FILE_HISTORY_MAX_PER_FILE);
       for (const old of evicted) {
         try {
-          rmSync(join(bucketDir, `${old.id}.txt`), { force: true });
+          rmSync(join(bucketDir, snapshotFileName(old)), { force: true });
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+    }
+    writeBucketIndex(bucketDir, nextEntries);
+    enforceProjectHistoryBudget(dataRoot, project.id);
+    return entry;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Captures a pre-write binary snapshot (e.g. `.xlsx` workbook) before overwriting it.
+ * Never throws into the caller's write path on cache IO errors.
+ */
+export function captureProjectBinaryFileSnapshot(params: {
+  dataRoot?: string;
+  project: ProjectRecord;
+  relPath: string;
+  beforeBytes: Uint8Array;
+  afterBytes: Uint8Array;
+  source: ProjectFileHistorySource;
+  summary?: string;
+  nowMs?: number;
+  forceNewSnapshot?: boolean;
+}): ProjectFileHistoryEntry | undefined {
+  const { dataRoot, project, beforeBytes, afterBytes, source } = params;
+  if (!dataRoot) return undefined;
+  const relPath = normalizeProjectRelPath(params.relPath);
+  if (!relPath) return undefined;
+
+  const beforeSha = sha256Bytes(beforeBytes);
+  const afterSha = sha256Bytes(afterBytes);
+  if (beforeSha === afterSha) return undefined;
+
+  const bytes = beforeBytes.byteLength;
+  if (bytes === 0 || bytes > MAX_BINARY_SNAPSHOT_FILE_BYTES) return undefined;
+
+  try {
+    const nowMs = params.nowMs ?? Date.now();
+    const bucketDir = fileHistoryBucketDir(dataRoot, project.id, relPath);
+    const entries = readBucketIndex(bucketDir);
+    const latest = entries[0];
+
+    if (
+      !params.forceNewSnapshot &&
+      latest &&
+      latest.kind === 'binary' &&
+      latest.source === source &&
+      source !== 'restore' &&
+      nowMs >= latest.savedAt &&
+      nowMs - latest.savedAt < FILE_HISTORY_COALESCE_MS
+    ) {
+      return latest;
+    }
+
+    const id = `snap-${nowMs}-${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+    const summary = (params.summary?.trim() || relPath).slice(0, 80);
+
+    mkdirSync(bucketDir, { recursive: true, mode: 0o700 });
+    writeBinaryAtomicPrivate(join(bucketDir, `${id}.bin`), beforeBytes);
+
+    const entry: ProjectFileHistoryEntry = {
+      id,
+      relPath,
+      sha256: beforeSha,
+      bytes,
+      savedAt: nowMs,
+      source,
+      summary,
+      kind: 'binary',
+    };
+
+    const nextEntries = [entry, ...entries];
+    if (nextEntries.length > FILE_HISTORY_MAX_PER_FILE) {
+      const evicted = nextEntries.splice(FILE_HISTORY_MAX_PER_FILE);
+      for (const old of evicted) {
+        try {
+          rmSync(join(bucketDir, snapshotFileName(old)), { force: true });
         } catch {
           // Best-effort cleanup.
         }
@@ -370,10 +514,11 @@ export function migrateProjectFileHistoryPath(params: {
           .sort((a, b) => b.savedAt - a.savedAt)
           .slice(0, FILE_HISTORY_MAX_PER_FILE);
         for (const e of updatedEntries) {
-          const srcTxt = join(bucketDir, `${e.id}.txt`);
-          const dstTxt = join(nextBucketDir, `${e.id}.txt`);
-          if (existsSync(srcTxt) && !existsSync(dstTxt)) {
-            renameSync(srcTxt, dstTxt);
+          const fname = snapshotFileName(e);
+          const srcFile = join(bucketDir, fname);
+          const dstFile = join(nextBucketDir, fname);
+          if (existsSync(srcFile) && !existsSync(dstFile)) {
+            renameSync(srcFile, dstFile);
           }
         }
         writeBucketIndex(nextBucketDir, merged);
@@ -441,7 +586,7 @@ export function readProjectFileHistorySnapshot(params: {
   snapshotId: string;
   resolveSafePath: SafeProjectPathResolver;
   excludedSubdirs?: readonly string[];
-}): { entry: ProjectFileHistoryEntry; content: string; relPath: string; absPath: string } {
+}): { entry: ProjectFileHistoryEntry; content: string; bytes?: Buffer; relPath: string; absPath: string } {
   const resolved = resolveHistoryPathGuarded(params.project, params.relPath, params.resolveSafePath, {
     excludedSubdirs: params.excludedSubdirs,
   });
@@ -457,8 +602,30 @@ export function readProjectFileHistorySnapshot(params: {
   const entries = readBucketIndex(bucketDir);
   const entry = entries.find((e) => e.id === snapshotId);
   if (!entry) throw new HostError('FILE_NOT_FOUND', { relPath: resolved.relPath });
-  const snapPath = join(bucketDir, `${entry.id}.txt`);
+  const snapPath = join(bucketDir, snapshotFileName(entry));
   if (!existsSync(snapPath)) throw new HostError('FILE_NOT_FOUND', { relPath: resolved.relPath });
+  const snapSt = statSync(snapPath);
+  if (!snapSt.isFile()) {
+    throw new HostError('RESOURCE_UNREADABLE', { relPath: resolved.relPath });
+  }
+  if (entry.kind === 'binary') {
+    if (snapSt.size > MAX_BINARY_SNAPSHOT_FILE_BYTES) {
+      throw new HostError('FILE_TOO_LARGE', {
+        relPath: resolved.relPath,
+        bytes: snapSt.size,
+        maxBytes: MAX_BINARY_SNAPSHOT_FILE_BYTES,
+      });
+    }
+    const bytes = readFileSync(snapPath);
+    return { entry, content: '', bytes, relPath: resolved.relPath, absPath: resolved.absPath };
+  }
+  if (snapSt.size > MAX_SNAPSHOT_FILE_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', {
+      relPath: resolved.relPath,
+      bytes: snapSt.size,
+      maxBytes: MAX_SNAPSHOT_FILE_BYTES,
+    });
+  }
   const content = readFileSync(snapPath, 'utf8');
   return { entry, content, relPath: resolved.relPath, absPath: resolved.absPath };
 }
@@ -473,6 +640,45 @@ export function diffProjectFileHistorySnapshot(params: {
   excludedSubdirs?: readonly string[];
 }): ProjectFileHistoryDiffResult {
   const { entry, content: snapshotContent, relPath, absPath } = readProjectFileHistorySnapshot(params);
+  if (entry.kind === 'binary') {
+    let currentSha = '';
+    let currentBytes = 0;
+    if (existsSync(absPath)) {
+      const st = statSync(absPath);
+      if (st.isFile()) {
+        currentBytes = st.size;
+        if (st.size <= MAX_BINARY_SNAPSHOT_FILE_BYTES) {
+          currentSha = sha256Bytes(readFileSync(absPath));
+        }
+      }
+    }
+    const summaryLine = `Binary snapshot (${entry.bytes} bytes, ${entry.summary}) vs current (${currentBytes} bytes). Restore to revert.`;
+    return {
+      snapshot: entry,
+      relPath,
+      binary: true,
+      currentBytes,
+      diff: {
+        path: relPath,
+        status: 'modified',
+        additions: 0,
+        deletions: 0,
+        beforeSha256: entry.sha256,
+        afterSha256: currentSha,
+        hunks: [
+          {
+            header: '@@ -1,1 +1,1 @@',
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            lines: [{ type: 'context', oldLine: 1, newLine: 1, text: summaryLine }],
+          },
+        ],
+        unifiedDiff: `--- snapshot/${relPath}\n+++ current/${relPath}\n@@ -1,1 +1,1 @@\n ${summaryLine}\n`,
+      },
+    };
+  }
   let currentContent = '';
   if (existsSync(absPath)) {
     const st = statSync(absPath);

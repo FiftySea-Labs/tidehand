@@ -58,6 +58,7 @@ export function MobileProjectStudioViewerStage(props: {
   canChatInProject: boolean;
   supportsV2: boolean;
   supportsV7?: boolean;
+  supportsV9?: boolean;
   isOnline: boolean;
   uploadingImage: boolean;
   isOwner: boolean;
@@ -117,6 +118,9 @@ export function MobileProjectStudioViewerStage(props: {
     listProjectPdfAnnotations,
     upsertProjectPdfAnnotation,
     deleteProjectPdfAnnotation,
+    readProjectSpreadsheetSheet,
+    readProjectSpreadsheetCell,
+    editProjectSpreadsheetCell,
     renderProjectHtml,
     searchProject,
     runProjectAiInlineEdit,
@@ -224,6 +228,39 @@ export function MobileProjectStudioViewerStage(props: {
     [previewProjectFile, projectId],
   );
 
+  const handleReadSpreadsheetSheet = useCallback(
+    (rel: string, sheetIndex?: number) => {
+      if (!projectId) return Promise.reject(new Error('Missing projectId'));
+      return readProjectSpreadsheetSheet({ projectId, relPath: rel, sheetIndex });
+    },
+    [projectId, readProjectSpreadsheetSheet],
+  );
+
+  const handleReadSpreadsheetCell = useCallback(
+    (rel: string, sheetIndex: number, row: number, col: number) => {
+      if (!projectId) return Promise.reject(new Error('Missing projectId'));
+      return readProjectSpreadsheetCell({ projectId, relPath: rel, sheetIndex, row, col });
+    },
+    [projectId, readProjectSpreadsheetCell],
+  );
+
+  const handleEditSpreadsheetCell = useCallback(
+    async (p: {
+      relPath: string;
+      sheetIndex: number;
+      row: number;
+      col: number;
+      input: string;
+      expectedSha256: string;
+    }) => {
+      if (!projectId) throw new Error('Missing projectId');
+      const res = await editProjectSpreadsheetCell({ projectId, ...p });
+      await onRefreshDir();
+      return res;
+    },
+    [editProjectSpreadsheetCell, onRefreshDir, projectId],
+  );
+
   const handleRenderHtml = useCallback(
     (rel: string, draftHtml?: string) => {
       if (!projectId) return Promise.reject(new Error('Missing projectId'));
@@ -266,6 +303,7 @@ export function MobileProjectStudioViewerStage(props: {
       canEdit={props.canEdit}
       canInsertImage={props.canEdit && supportsV2}
       supportsV2={supportsV2}
+      supportsV9={Boolean(props.supportsV9)}
       isOnline={isOnline}
       uploadingImage={props.uploadingImage}
       isOwner={props.isOwner}
@@ -346,6 +384,9 @@ export function MobileProjectStudioViewerStage(props: {
           : undefined
       }
       onLoadRichPreview={projectId && supportsV2 && isOnline ? handleLoadRichPreview : undefined}
+      onReadSpreadsheetSheet={projectId && props.supportsV9 && isOnline ? handleReadSpreadsheetSheet : undefined}
+      onReadSpreadsheetCell={projectId && props.supportsV9 && isOnline ? handleReadSpreadsheetCell : undefined}
+      onEditSpreadsheetCell={projectId && props.supportsV9 && isOnline ? handleEditSpreadsheetCell : undefined}
       onRenderHtml={projectId && supportsV2 && isOnline ? handleRenderHtml : undefined}
       onSearchWikiTargets={
         projectId && supportsV2 && isOnline

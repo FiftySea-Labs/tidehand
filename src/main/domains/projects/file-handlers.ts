@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
@@ -12,13 +13,15 @@ import {
 import {
   classifyProjectFileCapability,
   isPathInExcludedSubdir,
+  isPathInImmutableDir,
   normalizeProjectRelPath,
   readProjectImmutableDirsSync,
 } from '../../policy/project-scope';
 import { classifyAttachment } from '../attachments';
-import { optionalText, text } from '../common';
+import { integer, optionalText, text } from '../common';
 import { appendProjectFile } from './file-append';
 import {
+  captureProjectBinaryFileSnapshot,
   diffProjectFileHistorySnapshot,
   listProjectFileHistory,
   migrateProjectFileHistoryPath,
@@ -55,6 +58,14 @@ import {
 } from './indexer';
 import { deleteProjectPdfAnnotation, listProjectPdfAnnotations, upsertProjectPdfAnnotation } from './pdf-annotations';
 import { getOrExtractProjectPdfSidecar } from './pdf-sidecar';
+import {
+  editProjectSpreadsheetCell,
+  MAX_SPREADSHEET_EDIT_BYTES,
+  readProjectSpreadsheetCell,
+  readProjectSpreadsheetSheet,
+  replaceFileAtomicallyPreservingMode,
+  serializeForProjectFile,
+} from './spreadsheet-editor';
 import type { ProjectWatcher } from './watcher';
 import { enrichDirEntriesWithWordCount } from './word-count-and-timeline';
 
@@ -514,7 +525,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
       });
     },
-    'projects.files.history.restore': (input) => {
+    'projects.files.history.restore': async (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const access = resolveCallerAccess(input, project.id);
       if (!access.canWrite) {
@@ -532,6 +543,77 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         resolveSafePath: resolveSafeProjectPath,
         excludedSubdirs: access.excludedSubdirs,
       });
+      if (snap.entry.kind === 'binary' && snap.bytes) {
+        const snapBytes = snap.bytes;
+        const resolved = resolveSafeProjectPath(project.rootPath, snap.relPath);
+        const immutableDirs = readProjectImmutableDirsSync(resolved.realRoot);
+        if (!access.isOwner && isPathInImmutableDir(resolved.realRoot, resolved.absPath, immutableDirs).blocked) {
+          throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: resolved.relPath });
+        }
+        if (snapBytes.byteLength > MAX_SPREADSHEET_EDIT_BYTES) {
+          throw new HostError('FILE_TOO_LARGE', {
+            relPath: resolved.relPath,
+            bytes: snapBytes.byteLength,
+            maxBytes: MAX_SPREADSHEET_EDIT_BYTES,
+          });
+        }
+        return serializeForProjectFile(resolved.absPath, async () => {
+          const existingExists = existsSync(resolved.absPath);
+          let beforeBytes: Buffer = Buffer.alloc(0);
+          let mode = 0o644;
+          if (existingExists) {
+            const existingSt = statSync(resolved.absPath);
+            if (!existingSt.isFile()) {
+              throw new HostError('INVALID_FIELD', { field: 'relPath', reason: 'Path is not a file.' });
+            }
+            if (existingSt.size > MAX_SPREADSHEET_EDIT_BYTES) {
+              throw new HostError('FILE_TOO_LARGE', {
+                relPath: resolved.relPath,
+                bytes: existingSt.size,
+                maxBytes: MAX_SPREADSHEET_EDIT_BYTES,
+              });
+            }
+            mode = existingSt.mode;
+            beforeBytes = readFileSync(resolved.absPath);
+          }
+          const beforeSha = existingExists ? createHash('sha256').update(beforeBytes).digest('hex') : '';
+          if (access.isRemote && (!expectedSha256 || !expectedSha256.trim())) {
+            throw new HostError('INVALID_FIELD', {
+              field: 'expectedSha256',
+              reason: 'Remote file restore requires a non-empty expectedSha256.',
+            });
+          }
+          if (expectedSha256 !== undefined && expectedSha256 !== beforeSha) {
+            throw new HostError('FILE_CONFLICT', { relPath: resolved.relPath, diskSha256: beforeSha });
+          }
+          if (beforeBytes.byteLength > 0) {
+            captureProjectBinaryFileSnapshot({
+              dataRoot,
+              project,
+              relPath: resolved.relPath,
+              beforeBytes,
+              afterBytes: snapBytes,
+              source: 'restore',
+              summary: `Before restore (${snap.entry.summary})`,
+              nowMs: nowFn(),
+              forceNewSnapshot: true,
+            });
+          }
+          projectWatcher.markInternalWrite(project.id, resolved.relPath);
+          await replaceFileAtomicallyPreservingMode(resolved.absPath, snapBytes, mode);
+          const nextSt = statSync(resolved.absPath);
+          const nextSha = createHash('sha256').update(snapBytes).digest('hex');
+          indexAndEnqueueFile(project, resolved.relPath);
+          notify();
+          return {
+            relPath: resolved.relPath,
+            sha256: nextSha,
+            bytes: snapBytes.byteLength,
+            mtimeMs: nextSt.mtimeMs,
+            restoredFromSnapshotId: snap.entry.id,
+          };
+        });
+      }
       projectWatcher.markInternalWrite(project.id, snap.relPath);
       const written = writeProjectFile(project, {
         relPath: snap.relPath,
@@ -547,6 +629,84 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       indexAndEnqueueFile(project, written.relPath);
       notify();
       return { ...written, restoredFromSnapshotId: snap.entry.id };
+    },
+    'projects.spreadsheet.readSheet': async (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = resolveCallerAccess(input, project.id);
+      const sheetIndex =
+        input.sheetIndex !== undefined ? integer(input.sheetIndex, 'sheetIndex', 0, 10_000) : undefined;
+      const maxRows = input.maxRows !== undefined ? integer(input.maxRows, 'maxRows', 1, 10_000) : undefined;
+      const maxCols = input.maxCols !== undefined ? integer(input.maxCols, 'maxCols', 1, 10_000) : undefined;
+      const rowOffset = input.rowOffset !== undefined ? integer(input.rowOffset, 'rowOffset', 0, 1_048_575) : undefined;
+      const colOffset = input.colOffset !== undefined ? integer(input.colOffset, 'colOffset', 0, 16_383) : undefined;
+      return readProjectSpreadsheetSheet(project, {
+        relPath,
+        sheetIndex,
+        maxRows,
+        maxCols,
+        rowOffset,
+        colOffset,
+        isRemote: access.isRemote,
+        isOwner: access.isOwner,
+        canWrite: access.canWrite,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+    },
+    'projects.spreadsheet.readCell': async (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = resolveCallerAccess(input, project.id);
+      return readProjectSpreadsheetCell(project, {
+        relPath,
+        sheetIndex: integer(input.sheetIndex, 'sheetIndex', 0, 10_000),
+        row: integer(input.row, 'row', 0, 1_048_575),
+        col: integer(input.col, 'col', 0, 16_383),
+        isOwner: access.isOwner,
+        canWrite: access.canWrite,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+    },
+    'projects.spreadsheet.editCell': async (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', {
+          reason: 'Project collaborate permission is required to edit spreadsheets.',
+        });
+      }
+      if (typeof input.input !== 'string') {
+        throw new HostError('INVALID_FIELD', {
+          field: 'input',
+          expected: 'string',
+          reason: 'Expected a string cell value.',
+        });
+      }
+      const rawCellInput = input.input;
+      const expectedSha256 = optionalText(input.expectedSha256, 'expectedSha256', 128);
+      const res = await editProjectSpreadsheetCell(project, {
+        relPath,
+        sheetIndex: integer(input.sheetIndex, 'sheetIndex', 0, 10_000),
+        row: integer(input.row, 'row', 0, 1_048_575),
+        col: integer(input.col, 'col', 0, 16_383),
+        input: rawCellInput,
+        expectedSha256,
+        isRemote: access.isRemote,
+        isOwner: access.isOwner,
+        canWrite: access.canWrite,
+        excludedSubdirs: access.excludedSubdirs,
+        dataRoot,
+        nowMs: nowFn(),
+        onBeforeDiskWrite: (canonicalRel) => {
+          projectWatcher.markInternalWrite(project.id, canonicalRel);
+        },
+      });
+      if (res.applied) {
+        indexAndEnqueueFile(project, res.relPath);
+        notify();
+      }
+      return res;
     },
     'projects.files.trash': async (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));

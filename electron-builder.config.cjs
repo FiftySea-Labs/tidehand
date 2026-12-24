@@ -31,7 +31,11 @@ module.exports = {
     },
   ],
   asar: true,
-  asarUnpack: ['node_modules/@lydell/node-pty*/**/*'],
+  asarUnpack: [
+    'node_modules/@lydell/node-pty*/**/*',
+    'node_modules/@betteroffice/xlsx/**/*',
+    '!node_modules/@betteroffice/xlsx/dist/generated/xlsx_wasm_bg.wasm',
+  ],
   artifactName: '${productName}-${version}-${os}-${arch}.${ext}',
   electronUpdaterCompatibility: '>=2.16',
   directories: {
@@ -48,7 +52,15 @@ module.exports = {
     enableEmbeddedAsarIntegrityValidation: true,
     onlyLoadAppFromAsar: true,
   },
-  files: ['out/**/*', '!out/native/**', 'package.json', 'LICENSE', 'NOTICE', '!**/*.map'],
+  files: [
+    'out/**/*',
+    '!out/native/**',
+    'package.json',
+    'LICENSE',
+    'NOTICE',
+    '!**/*.map',
+    '!node_modules/@betteroffice/xlsx/dist/generated/xlsx_wasm_bg.wasm',
+  ],
   extraResources: [
     { from: 'LICENSE', to: 'LICENSE' },
     { from: 'NOTICE', to: 'NOTICE' },
