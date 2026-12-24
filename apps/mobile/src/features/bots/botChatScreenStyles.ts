@@ -339,6 +339,21 @@ export const botChatScreenStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  steerPill: {
+    height: 34,
+    minWidth: 50,
+    paddingHorizontal: 11,
+    borderRadius: 17,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  steerPillText: {
+    fontSize: 12.5,
+    lineHeight: 16,
+    fontWeight: '600',
+    includeFontPadding: false,
+  },
   sheetBackdrop: {
     flex: 1,
     backgroundColor: MOBILE_OVERLAY_COLORS.scrim,

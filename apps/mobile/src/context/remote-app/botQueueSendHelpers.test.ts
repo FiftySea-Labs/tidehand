@@ -3,6 +3,7 @@ import test from 'node:test';
 import { normalizeSteerDeliveryResult } from '../../features/bots/durableOutbox';
 import { normalizeActiveBotRuns } from '../../features/bots/normalizeActiveBotRuns';
 import {
+  buildBotSendResolutionMeta,
   removeQueuedSessionRun,
   resolveQueuedSendLabel,
   shouldQueueBotSendOptimistically,
@@ -108,4 +109,29 @@ test('normalizeActiveBotRuns and mergeHydratedPausedQueuedRuns preserve userPaus
     { runId: 'run-paused-1', text: 'Wait until I confirm', userPaused: true },
   ]);
   assert.deepEqual(registeredTargets, ['run-paused-1']);
+});
+
+test('buildBotSendResolutionMeta propagates queued and resolvedAttentionId flags accurately', () => {
+  assert.deepEqual(buildBotSendResolutionMeta('sess-1', { sessionId: 'sess-1', queued: true }), {
+    sessionId: 'sess-1',
+    queued: true,
+  });
+
+  // Direct ask_user resolution never reports queued: true even if host echoes queued.
+  assert.deepEqual(
+    buildBotSendResolutionMeta('sess-1', {
+      sessionId: 'sess-1',
+      queued: true,
+      resolvedAttentionId: 'att-ask-1',
+    }),
+    {
+      sessionId: 'sess-1',
+      resolvedAttentionId: 'att-ask-1',
+    },
+  );
+
+  // Non-queued immediate start omits queued flag.
+  assert.deepEqual(buildBotSendResolutionMeta('sess-1', { sessionId: 'sess-2', queued: false }), {
+    sessionId: 'sess-2',
+  });
 });

@@ -292,12 +292,15 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     location?: MobileLocationSnapshot,
     contextRefs?: StructuredContextRef[],
     cardAction?: MessageCardActionMeta,
-    options?: { voiceDictation?: true },
+    options?: { voiceDictation?: true; directAskUserReply?: boolean },
   ) => Promise<
     | {
         sessionId?: string;
         rolledOverFromSessionId?: string;
         rolloverReason?: 'daily_idle' | 'context_threshold';
+        queued?: boolean;
+        queuedOffline?: boolean;
+        resolvedAttentionId?: string;
       }
     | undefined
   >;
@@ -320,6 +323,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   ) => Promise<{
     delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
     runId?: string;
+    queued?: boolean;
     outboxEntryId?: string;
     resolvedAttentionId?: string;
   }>;

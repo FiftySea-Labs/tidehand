@@ -32,6 +32,8 @@ export const zhCNMobileBase = defineTranslation(enMobileBase, {
   'mobile.base.chatNewSession': '新建对话',
   'mobile.base.chatPlaceholder': '输入消息…',
   'mobile.base.chatPreparing': '准备中…',
+  'mobile.base.chatQueue': '排队发送',
+  'mobile.base.chatQueuePlaceholder': '输入排队消息…',
   'mobile.base.chatQueuedHint': '已排入下一轮队列',
   'mobile.base.chatQueuedMessages': '排队中',
   'mobile.base.chatRetry': '重试',

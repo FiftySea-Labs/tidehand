@@ -48,6 +48,7 @@ import {
   useSessionMessages,
 } from '../../stores/remoteStores';
 import { buildBotFallbackMentionItems, resolveDefaultBotChatSessionId } from './botFallbackMentions';
+import { hasMobilePendingAskUser } from './botComposerSendMode';
 import {
   isDraftNewSessionId,
   type MobileAsyncBotTask,
@@ -325,6 +326,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     [activeStreamMeta.status, inlineAttentions],
   );
   const isStreaming = activeStreamState.isStreaming;
+  const pendingAskUser = hasMobilePendingAskUser(inlineAttentions, ownerAccess);
 
   const defaultTitle = tMobile(language, 'common.session.defaultTitle');
   const fallbackMentionItems = useMemo<MentionCandidate[]>(
@@ -718,6 +720,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const {
     handleSelectSlashCommand,
     handleSend,
+    handleSteer,
     postSendGuard,
     retryingFailedRunId,
     handleRetryFailedRun,
@@ -735,6 +738,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     canChat,
     canSend,
     isStreaming,
+    pendingAskUser,
     activeStreamRunId,
     quotedMessage,
     editingMessageId,
@@ -1003,6 +1007,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
           canUploadAttach={canUploadAttach}
           canSwitchModel={canSwitchModel}
           isStreaming={isStreaming}
+          pendingAskUser={pendingAskUser}
+          extraContextRefCount={extraContextRefs?.length ?? 0}
           draft={draft}
           postSendGuard={postSendGuard}
           inputRef={inputRef}
@@ -1046,6 +1052,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
           onPasteError={handlePasteError}
           onComposerFocusChange={setComposerFocused}
           onSend={() => void handleSend()}
+          onSteer={() => void handleSteer()}
         />
       </View>
 

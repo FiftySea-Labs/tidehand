@@ -1,9 +1,9 @@
 import type React from 'react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
-import type { SlashCommandSpec } from '@tidehand/composer-kit';
+import { parseSlashInvocation, type SlashCommandSpec } from '@tidehand/composer-kit';
 import {
   ComposerPasteView,
   type PastedNativeError,
@@ -22,9 +22,16 @@ import { useReliableWindowDimensions } from '../../components/ResponsiveLayout';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { resolveComposerMentionSegmentColors } from '../composer/composerInputMetrics';
+import { COMPOSER_CONTROL_GAP } from '../composer/composerMultilineLayout';
 import { useMobileComposerLayout } from '../composer/useMobileComposerLayout';
 import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
 import { BotDelegationsBanner } from './BotDelegationsBanner';
+import {
+  isMobileDirectAskUserContextEligible,
+  isMobileDirectAskUserReplyReady,
+  resolveMobileComposerPrimaryMode,
+  shouldShowMobileSteerButton,
+} from './botComposerSendMode';
 import type { MobileAsyncBotTask } from './botChatStore';
 import { botChatScreenStyles as styles, type ComposerAttachmentItem } from './botChatScreenStyles';
 import type { MobileSessionContextSnapshot } from './controlAndInsightsStore';
@@ -39,6 +46,8 @@ export interface BotChatFloatingComposerBodyProps {
   canUploadAttach: boolean;
   canSwitchModel: boolean;
   isStreaming: boolean;
+  pendingAskUser?: boolean;
+  extraContextRefCount?: number;
   draft: string;
   /** Optional synchronously-armed post-send clear guard shared with `handleSend`. */
   postSendGuard?: PostSendClearGuard;
@@ -82,9 +91,12 @@ export interface BotChatFloatingComposerBodyProps {
   onPasteError?: (error: PastedNativeError) => void;
   onComposerFocusChange: (focused: boolean) => void;
   onSend: () => void;
+  onSteer?: () => void;
   quickActionsSlot?: React.ReactNode;
   composerCollarSlot?: React.ReactNode;
 }
+
+const COMPOSER_STEER_PILL_FALLBACK_WIDTH = 64;
 
 export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyProps) {
   const { theme } = useMobileTheme();
@@ -98,6 +110,8 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     canUploadAttach,
     canSwitchModel,
     isStreaming,
+    pendingAskUser = false,
+    extraContextRefCount = 0,
     draft,
     postSendGuard,
     sendCommitSeq = 0,
@@ -121,11 +135,66 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     composerCtxPct,
   } = props;
 
+  const [measuredSteerWidth, setMeasuredSteerWidth] = useState(0);
+  const trimmedDraft = draft.trim();
+  const hasDraftText = trimmedDraft.length > 0;
+  const attachmentCount = attachments.length;
+  const contextRefCount =
+    composerKit.trackedMentions.length + composerKit.trayContextRefs.length + Math.max(0, extraContextRefCount);
+  const hasLocation = Boolean(attachedLocation);
+  const hasQuote = Boolean(quotedMessage);
+  const isEditing = Boolean(editingMessageId);
+  const isSlashCommandDraft =
+    composerKit.trigger?.mode === 'slash' ||
+    (attachmentCount === 0 && Boolean(parseSlashInvocation(trimmedDraft, { isGroupChat: false })));
+
+  const directAskUserContextEligible = isMobileDirectAskUserContextEligible({
+    pendingAskUser,
+    attachmentCount,
+    contextRefCount,
+    hasLocation,
+    hasQuote,
+    isEditing,
+  });
+  const directAskUserReplyReady = isMobileDirectAskUserReplyReady({
+    pendingAskUser,
+    canSend,
+    hasDraftText,
+    attachmentCount,
+    contextRefCount,
+    hasLocation,
+    hasQuote,
+    isEditing,
+  });
+  const primaryMode = resolveMobileComposerPrimaryMode({
+    isStreaming,
+    canSend,
+    directAskUserReplyReady,
+    isEditing,
+    isSlashCommandDraft,
+  });
+  const showSteerButton =
+    Boolean(props.onSteer) &&
+    shouldShowMobileSteerButton({
+      isStreaming,
+      canSend,
+      directAskUserReplyReady,
+      isEditing,
+      hasDraftText,
+      attachmentCount,
+      contextRefCount,
+      hasLocation,
+      isSlashCommandDraft,
+    });
+
   const composerLayout = useMobileComposerLayout({
     draft,
     baseFontSize: theme.typography.base,
     hasLeadingButton: canUploadAttach,
     hasVoiceButton: true,
+    extraTrailingWidth: showSteerButton
+      ? (measuredSteerWidth || COMPOSER_STEER_PILL_FALLBACK_WIDTH) + COMPOSER_CONTROL_GAP
+      : 0,
     maxWidth,
     composerFocused,
     onCardHeightChange: props.onComposerCardHeightChange,
@@ -508,7 +577,9 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                   placeholder={
                     voiceListening
                       ? translateMobile(language, 'chatVoiceListening')
-                      : tMobile(language, 'common.composer.placeholder.mobile')
+                      : isStreaming && !directAskUserContextEligible && !isEditing
+                        ? translateMobile(language, 'chatQueuePlaceholder')
+                        : tMobile(language, 'common.composer.placeholder.mobile')
                   }
                   placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
                   style={[styles.input, composerLayout.metrics, { color: theme.colors.text }]}
@@ -586,14 +657,44 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                   />
                 </Pressable>
 
+                {showSteerButton ? (
+                  <Pressable
+                    testID="bot.steerButton"
+                    accessibilityRole="button"
+                    accessibilityLabel={translateMobile(language, 'chatSteer')}
+                    onLayout={(event) => {
+                      const nextWidth = Math.ceil(event.nativeEvent.layout.width);
+                      if (nextWidth > 0) {
+                        setMeasuredSteerWidth((prev) => (Math.abs(prev - nextWidth) >= 1 ? nextWidth : prev));
+                      }
+                    }}
+                    onPress={props.onSteer}
+                    style={({ pressed }) => [
+                      styles.steerPill,
+                      {
+                        backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                        borderColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      maxFontSizeMultiplier={1.15}
+                      numberOfLines={1}
+                      style={[styles.steerPillText, { color: theme.colors.text }]}
+                    >
+                      {tMobile(language, 'mobile.bots.steer')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
                 <Pressable
                   testID="bot.sendButton"
                   accessibilityRole="button"
                   accessibilityLabel={
-                    isStreaming && !canSend
+                    primaryMode === 'stop'
                       ? translateMobile(language, 'chatStop')
-                      : isStreaming && canSend
-                        ? translateMobile(language, 'chatSteer')
+                      : primaryMode === 'queue'
+                        ? translateMobile(language, 'chatQueue')
                         : translateMobile(language, 'chatSend')
                   }
                   onPress={props.onSend}
@@ -601,18 +702,14 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                     styles.sendCircle,
                     {
                       backgroundColor:
-                        isStreaming && !canSend
-                          ? theme.colors.text
-                          : canSend
-                            ? theme.colors.action
-                            : theme.colors.quiet,
+                        primaryMode === 'stop' ? theme.colors.text : canSend ? theme.colors.action : theme.colors.quiet,
                     },
                   ]}
                 >
                   <Reicon
-                    name={isStreaming && !canSend ? 'stop' : 'arrowUp'}
+                    name={primaryMode === 'stop' ? 'stop' : primaryMode === 'queue' ? 'clock' : 'arrowUp'}
                     color={
-                      isStreaming && !canSend
+                      primaryMode === 'stop'
                         ? theme.colors.background
                         : canSend
                           ? theme.colors.onAction

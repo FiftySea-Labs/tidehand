@@ -13,6 +13,7 @@ import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
 import { cleanupPastedTempUri, isPastedTempUri } from '../media/composerPasteHelpers';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { buildQuotedMessagePrefix } from './bot-chat-helpers';
+import { resolveMobileSendDispatchTarget, type MobileSendDispatchIntent } from './botComposerSendMode';
 import type {
   MobileBotSummary,
   MobileChatAttachment,
@@ -39,6 +40,7 @@ export function useBotChatSlashAndSend(params: {
   canChat: boolean;
   canSend: boolean;
   isStreaming: boolean;
+  pendingAskUser?: boolean;
   activeStreamRunId: string | undefined;
   quotedMessage: BotChatComposerQuote | null;
   editingMessageId: string | null;
@@ -91,6 +93,7 @@ export function useBotChatSlashAndSend(params: {
     canChat,
     canSend,
     isStreaming,
+    pendingAskUser = false,
     activeStreamRunId,
     quotedMessage,
     editingMessageId,
@@ -260,20 +263,24 @@ export function useBotChatSlashAndSend(params: {
     );
   }
 
-  async function handleSend() {
+  async function submitComposerMessage(intent: MobileSendDispatchIntent) {
     if (!botId) return;
     if (!canChat) {
       flashNotice(tMobile(language, 'mobile.bots.yourSharedAccessRoleIs'));
       return;
     }
 
-    // Always allow Stop immediately even during post-send cooldown.
-    if (isStreaming && !canSend && activeStreamRunId) {
+    // Always allow Stop immediately even during post-send cooldown (default primary button only).
+    if (intent === 'default' && isStreaming && !canSend && activeStreamRunId) {
       try {
         await cancelRun(activeStreamRunId);
       } catch (err) {
         flashNotice(formatRemoteErrorMessage(err, language));
       }
+      return;
+    }
+
+    if (intent === 'steer' && (!isStreaming || !canSend || editingMessageId)) {
       return;
     }
 
@@ -314,12 +321,6 @@ export function useBotChatSlashAndSend(params: {
       }
       if (!targetSessionId) {
         releaseCommit();
-        return;
-      }
-
-      if (isStreaming && !canSend && activeStreamRunId) {
-        releaseCommit();
-        await cancelRun(activeStreamRunId);
         return;
       }
 
@@ -408,7 +409,28 @@ export function useBotChatSlashAndSend(params: {
       releaseCommit();
 
       try {
-        if (editTargetId) {
+        const mergedContextRefs: StructuredContextRef[] = [];
+        const seenContextKeys = new Set<string>();
+        for (const ref of [...contextRefs, ...(extraContextRefs ?? [])]) {
+          const key = `${ref.kind}:${ref.id}`;
+          if (seenContextKeys.has(key)) continue;
+          seenContextKeys.add(key);
+          mergedContextRefs.push(ref);
+        }
+
+        const dispatchTarget = resolveMobileSendDispatchTarget({
+          intent,
+          isStreaming,
+          canSend,
+          hasActiveRunId: Boolean(activeStreamRunId),
+          isEditing: Boolean(editTargetId),
+          hasAttachments: attachmentIds.length > 0,
+          hasLocation: Boolean(locationToSend),
+          hasContextRefs: mergedContextRefs.length > 0,
+          hasTrimmedText: Boolean(text.trim()),
+        });
+
+        if (dispatchTarget === 'edit_and_resend' && editTargetId) {
           await editAndResendBotMessage(botId, targetSessionId, editTargetId, rawText.trim(), {
             allowEmpty: Boolean(editingTarget?.location),
           });
@@ -416,7 +438,7 @@ export function useBotChatSlashAndSend(params: {
           return;
         }
 
-        if (isStreaming && attachmentIds.length === 0 && !locationToSend && contextRefs.length === 0 && text.trim()) {
+        if (dispatchTarget === 'steer_active') {
           const res = await steerOrQueueBotMessage(
             botId,
             targetSessionId,
@@ -429,20 +451,24 @@ export function useBotChatSlashAndSend(params: {
             flashNotice(
               tMobile(language, online ? 'mobile.bots.outboxWaitingToRetry' : 'mobile.bots.outboxWaitingForConnection'),
             );
-          } else if (res.delivery !== 'answered_input') {
-            flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
+          } else if (res.delivery === 'steered') {
+            flashNotice(translateMobile(language, 'chatSteeredHint'));
+          } else if (res.delivery === 'queued' && res.queued !== false) {
+            flashNotice(translateMobile(language, 'chatQueuedHint'));
           }
           return;
         }
 
-        const mergedContextRefs: StructuredContextRef[] = [];
-        const seenContextKeys = new Set<string>();
-        for (const ref of [...contextRefs, ...(extraContextRefs ?? [])]) {
-          const key = `${ref.kind}:${ref.id}`;
-          if (seenContextKeys.has(key)) continue;
-          seenContextKeys.add(key);
-          mergedContextRefs.push(ref);
-        }
+        if (dispatchTarget === 'noop') return;
+
+        const directAskUserReply = Boolean(
+          pendingAskUser &&
+            !rollbackSnapshot.quote &&
+            attachmentIds.length === 0 &&
+            !locationToSend &&
+            mergedContextRefs.length === 0 &&
+            text.trim(),
+        );
 
         const sendResult = await sendBotMessage(
           botId,
@@ -453,7 +479,12 @@ export function useBotChatSlashAndSend(params: {
           locationToSend,
           mergedContextRefs.length ? mergedContextRefs : undefined,
           undefined,
-          wasVoiceDictated ? { voiceDictation: true } : undefined,
+          wasVoiceDictated || directAskUserReply
+            ? {
+                ...(wasVoiceDictated ? { voiceDictation: true as const } : {}),
+                ...(directAskUserReply ? { directAskUserReply: true } : {}),
+              }
+            : undefined,
         );
         const resolvedNextSessionId = sendResult?.sessionId ?? targetSessionId;
         if (resolvedNextSessionId && resolvedNextSessionId !== targetSessionId) {
@@ -469,6 +500,14 @@ export function useBotChatSlashAndSend(params: {
                 }
               : undefined,
           );
+        }
+        if (sendResult?.queuedOffline) {
+          const online = useHostSessionStore.getState().connectionState.kind === 'online';
+          flashNotice(
+            tMobile(language, online ? 'mobile.bots.outboxWaitingToRetry' : 'mobile.bots.outboxWaitingForConnection'),
+          );
+        } else if (sendResult?.queued && !sendResult.resolvedAttentionId) {
+          flashNotice(translateMobile(language, 'chatQueuedHint'));
         }
         // Clean up any non-image pasted temp files right after send; pasted image URIs remain
         // available for in-session thumbnail cache and are swept after 24h on startup.
@@ -503,6 +542,14 @@ export function useBotChatSlashAndSend(params: {
     } finally {
       releaseCommit();
     }
+  }
+
+  function handleSend() {
+    return submitComposerMessage('default');
+  }
+
+  function handleSteer() {
+    return submitComposerMessage('steer');
   }
 
   const [retryingFailedRunId, setRetryingFailedRunId] = useState<string | null>(null);
@@ -563,6 +610,7 @@ export function useBotChatSlashAndSend(params: {
     executeSlashCommand,
     handleSelectSlashCommand,
     handleSend,
+    handleSteer,
     postSendGuard,
     sendCommitSeq: sendCommitState.seq,
     lastSentText: sendCommitState.text,

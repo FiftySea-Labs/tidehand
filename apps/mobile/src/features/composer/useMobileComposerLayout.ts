@@ -30,6 +30,7 @@ export interface UseMobileComposerLayoutParams {
   baseFontSize: number;
   hasLeadingButton: boolean;
   hasVoiceButton?: boolean;
+  extraTrailingWidth?: number;
   maxWidth?: number;
   composerFocused?: boolean;
   onCardHeightChange?: (height: number) => void;
@@ -60,6 +61,7 @@ export function useMobileComposerLayout(params: UseMobileComposerLayoutParams): 
     baseFontSize,
     hasLeadingButton,
     hasVoiceButton = true,
+    extraTrailingWidth = 0,
     maxWidth,
     composerFocused = false,
     onCardHeightChange,
@@ -115,8 +117,9 @@ export function useMobileComposerLayout(params: UseMobileComposerLayoutParams): 
         cardWidth,
         hasLeadingButton,
         hasVoiceButton,
+        extraTrailingWidth,
       }),
-    [cardWidth, hasLeadingButton, hasVoiceButton],
+    [cardWidth, extraTrailingWidth, hasLeadingButton, hasVoiceButton],
   );
 
   const fullInputWidth = useMemo(() => resolveFullInputWidth(cardWidth), [cardWidth]);
@@ -167,9 +170,10 @@ export function useMobileComposerLayout(params: UseMobileComposerLayoutParams): 
       resolveComposerHorizontalInsets({
         hasLeadingButton,
         hasVoiceButton,
+        extraTrailingWidth,
         stacked: layoutDecision.stacked,
       }),
-    [hasLeadingButton, hasVoiceButton, layoutDecision.stacked],
+    [extraTrailingWidth, hasLeadingButton, hasVoiceButton, layoutDecision.stacked],
   );
 
   const onCardLayout = useCallback((event: LayoutChangeEvent) => {
