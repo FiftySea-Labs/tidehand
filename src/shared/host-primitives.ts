@@ -485,6 +485,7 @@ export function isToolDenialCode(value: unknown): value is ToolDenialCode {
 
 export type RunToolDenialDetail = {
   code: ToolDenialCode;
+  source?: 'policy' | 'user' | 'system';
   toolName?: string;
   kind?: string;
   count?: number;

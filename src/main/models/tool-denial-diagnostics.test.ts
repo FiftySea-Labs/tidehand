@@ -79,8 +79,10 @@ test('evaluateNativeToolDecision emits structured, sanitized denialCode across a
     assert.equal(dataRootShell.action, 'deny');
     assert.equal(dataRootShell.denialCode, 'data_root_protected');
 
-    // 2. Shell command touching sensitive credentials under non-trusted mode.
-    const sensitiveShell = evaluateNativeToolDecision({
+    // 2. Shell command touching sensitive credentials:
+    // Owner interactive workspace_auto -> prompt-each-time (high risk, no sessionScopeKey);
+    // Unattended / fail-closed -> hard deny with sensitive_path_protected.
+    const interactiveSensitiveShell = evaluateNativeToolDecision({
       profile: baseProfile,
       toolName: 'run_command',
       isWrite: false,
@@ -89,8 +91,21 @@ test('evaluateNativeToolDecision emits structured, sanitized denialCode across a
       command: 'cat ~/.ssh/id_rsa',
       dataRoot,
     });
-    assert.equal(sensitiveShell.action, 'deny');
-    assert.equal(sensitiveShell.denialCode, 'sensitive_path_protected');
+    assert.equal(interactiveSensitiveShell.action, 'ask');
+    assert.equal(interactiveSensitiveShell.riskLevel, 'high');
+    assert.equal(interactiveSensitiveShell.sessionScopeKey, undefined);
+
+    const unattendedSensitiveShell = evaluateNativeToolDecision({
+      profile: { ...baseProfile, failClosedOnApproval: true },
+      toolName: 'run_command',
+      isWrite: false,
+      isShell: true,
+      input: { command: 'cat ~/.ssh/id_rsa' },
+      command: 'cat ~/.ssh/id_rsa',
+      dataRoot,
+    });
+    assert.equal(unattendedSensitiveShell.action, 'deny');
+    assert.equal(unattendedSensitiveShell.denialCode, 'sensitive_path_protected');
 
     // 3. Keychain & runtime token shell commands.
     const keychainShell = evaluateNativeToolDecision({
@@ -337,9 +352,21 @@ test('createAcpPermissionGate records specific denialCode instead of generic pol
     });
     assert.equal(gate.getRejectedPermissions().at(-1)?.reason, 'runtime_dir_protected');
 
-    // 3. Native write_file targeting a read-only granted directory -> readonly_dir_protected.
-    await gate.handleRequest('session/request_permission', {
-      sessionId: 'sess-gate-1',
+    // 3. Native write_file targeting a read-only granted directory in unattended fail-closed mode -> readonly_dir_protected.
+    const strictGate = createAcpPermissionGate({
+      sessionId: 'sess-gate-strict',
+      cwd: workspacePath,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^run_command$/u, /^read_file$/u, /^write_file$/u],
+      executionProfile: { ...profile, failClosedOnApproval: true },
+      dataRoot,
+      readOnlyDirs: [readonlyDir],
+      protectedRuntimeDirs: [runtimePrivateDir],
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    await strictGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-gate-strict',
       toolCall: {
         toolCallId: 'c3',
         name: 'write_file',
@@ -348,11 +375,11 @@ test('createAcpPermissionGate records specific denialCode instead of generic pol
       },
       options: opts,
     });
-    assert.equal(gate.getRejectedPermissions().at(-1)?.reason, 'readonly_dir_protected');
+    assert.equal(strictGate.getRejectedPermissions().at(-1)?.reason, 'readonly_dir_protected');
 
-    // 4. Native read_file targeting outside workspace -> outside_workspace.
-    await gate.handleRequest('session/request_permission', {
-      sessionId: 'sess-gate-1',
+    // 4. Native read_file targeting outside workspace in unattended fail-closed mode -> outside_workspace.
+    await strictGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-gate-strict',
       toolCall: {
         toolCallId: 'c4',
         name: 'read_file',
@@ -361,7 +388,7 @@ test('createAcpPermissionGate records specific denialCode instead of generic pol
       },
       options: opts,
     });
-    assert.equal(gate.getRejectedPermissions().at(-1)?.reason, 'outside_workspace');
+    assert.equal(strictGate.getRejectedPermissions().at(-1)?.reason, 'outside_workspace');
 
     // Verify no rejected entry leaks any raw filesystem path.
     for (const entry of gate.getRejectedPermissions()) {

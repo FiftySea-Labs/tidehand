@@ -2,6 +2,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data, type ToolDenialCode } from '../../../shared/host';
 import { createLogger } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
+import { classifyToolDenialSource, type PermissionDenialSource } from '../../policy/action-review';
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
 import { isPathInImmutableDir, isProjectMetadataRelPath } from '../../policy/project-scope';
 import { isWithinWorkspace, isZeroFloorProtectedPath } from '../../policy/sensitive-paths';
@@ -12,6 +13,7 @@ import {
   evaluateNativeToolDecision,
   isPrivateOwnerGroupRevoked,
   isTrustedOwnerExecutionProfile,
+  isWithinAnyDir,
   resolveLiveExecutionProfile,
   type NativeToolDecision,
   type ToolExecutionProfile,
@@ -89,6 +91,7 @@ export type RejectedAcpPermission = {
   toolName?: string;
   kind?: string;
   reason: string;
+  source?: PermissionDenialSource;
 };
 
 type ObservedAcpToolCall = {
@@ -607,10 +610,12 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const toolCall = record(params.toolCall);
     const kind = nonEmptyStr(toolCall.kind)?.toLowerCase();
     const safeToolName = toolName ? redactText(toolName, { maxLength: 120 }) : undefined;
+    const source = classifyToolDenialSource(reason);
     const entry: RejectedAcpPermission = {
       ...(safeToolName ? { toolName: safeToolName } : {}),
       ...(kind ? { kind } : {}),
       reason,
+      source,
     };
     if (rejectedPermissions.length < MAX_REJECTED_PERMISSIONS) {
       rejectedPermissions.push(entry);
@@ -623,6 +628,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
       title: nonEmptyStr(toolCall.title) ? redactText(nonEmptyStr(toolCall.title)!, { maxLength: 120 }) : undefined,
       kind,
       reason,
+      source,
     });
     const rejectOption = Array.isArray(params.options)
       ? params.options.map(record).find((item) => item.kind === 'reject_once' || item.optionId === 'reject_once')
@@ -673,13 +679,22 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
       !isExplicitReadOnlyKind;
     const liveProfile = resolveLiveExecutionProfile(options.executionProfile);
     const trustedOwner = isTrustedOwnerExecutionProfile(liveProfile);
+    const ownerNonStrictProfile = Boolean(liveProfile && liveProfile.mode !== 'host_controlled_strict');
     const allowedReadFiles = !isWrite ? liveProfile?.allowedReadFiles : undefined;
-    const allowedDataRootDirs = liveProfile?.ownBotSandboxPath ? [liveProfile.ownBotSandboxPath] : undefined;
+    const allowedSkillDirs = liveProfile?.allowedSkillDirs?.length ? liveProfile.allowedSkillDirs : undefined;
+    const allowedDataRootDirs = [
+      ...(liveProfile?.ownBotSandboxPath ? [liveProfile.ownBotSandboxPath] : []),
+      ...(!isWrite && allowedSkillDirs ? allowedSkillDirs : []),
+    ];
+    const effectiveAllowedDataRootDirs = allowedDataRootDirs.length > 0 ? allowedDataRootDirs : undefined;
     const effectiveDataRoot = options.dataRoot ?? options.executionProfile?.dataRoot;
     for (const target of paths) {
       const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
       if (!resolvedTarget) return { allowed: false, reason: 'path_guard_denied' };
       if (isInsideProtectedRuntimeDir(resolvedTarget)) return { allowed: false, reason: 'runtime_dir_protected' };
+      if (isWrite && allowedSkillDirs && isWithinAnyDir(resolvedTarget, allowedSkillDirs)) {
+        return { allowed: false, reason: 'readonly_dir_protected' };
+      }
       if (isWrite && options.executionProfile?.projectProtections?.length) {
         for (const prj of options.executionProfile.projectProtections) {
           const realPrjRoot = resolveTargetPathFailClosed(prj.rootPath, options.cwd);
@@ -694,22 +709,30 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
           }
         }
       }
-      if (trustedOwner) {
-        // Genuine Owner `trusted` (Full access) runs allow non-Keychain host development paths
-        // while hard-denying zero-floor protections (`dataRoot`, `Library/Keychains`, DB/token files)
-        // before delegating to `evaluateNativeToolDecision`.
-        const dataRoot = options.executionProfile?.dataRoot;
+      if (ownerNonStrictProfile) {
+        // Hard-deny zero-floor protections (`dataRoot`, `Library/Keychains`, DB/token files) before
+        // delegating ordinary out-of-workspace reads/writes and dev credential paths to
+        // `evaluateNativeToolDecision` (which returns `allow`, `ask`, or `deny` uniformly across engines).
+        const dataRoot = effectiveDataRoot;
         const absTarget = isAbsolute(target) ? target : resolve(options.cwd, target);
         if (
-          isZeroFloorProtectedPath(absTarget, dataRoot, options.cwd, allowedReadFiles, allowedDataRootDirs) ||
-          isZeroFloorProtectedPath(resolvedTarget, dataRoot, options.cwd, allowedReadFiles, allowedDataRootDirs)
+          isZeroFloorProtectedPath(absTarget, dataRoot, options.cwd, allowedReadFiles, effectiveAllowedDataRootDirs) ||
+          isZeroFloorProtectedPath(
+            resolvedTarget,
+            dataRoot,
+            options.cwd,
+            allowedReadFiles,
+            effectiveAllowedDataRootDirs,
+          )
         ) {
           return {
             allowed: false,
-            reason: classifySensitivePathDenialCode(resolvedTarget, dataRoot ?? effectiveDataRoot, options.cwd),
+            reason: classifySensitivePathDenialCode(resolvedTarget, dataRoot, options.cwd),
           };
         }
-        continue;
+        if (trustedOwner || !liveProfile?.failClosedOnApproval) {
+          continue;
+        }
       }
       if (isSensitiveCredentialPath(target) || isSensitiveCredentialPath(resolvedTarget)) {
         return {
@@ -732,7 +755,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             allowedReadFiles!.some(
               (allowed) => resolveTargetPathFailClosed(allowed, options.cwd) === decision.resolvedPath,
             );
-          if (!matchesAllowedFile) {
+          const matchesAllowedSkillDir =
+            Boolean(decision.resolvedPath) &&
+            Boolean(allowedSkillDirs?.length) &&
+            isWithinAnyDir(decision.resolvedPath!, allowedSkillDirs);
+          if (!matchesAllowedFile && !matchesAllowedSkillDir) {
             if (
               decision.resolvedPath &&
               effectiveDataRoot &&

@@ -7,6 +7,7 @@ import { redactText } from '../../diagnostics/redact';
 
 const log = createLogger('models:acp');
 const PROMPT_STEER_ACK_WINDOW_MS = 500;
+import { classifyToolDenialSource } from '../../policy/action-review';
 import {
   collectSuppressedExternalMcpPatterns,
   evaluateCapabilityRoutingPolicy,
@@ -198,10 +199,12 @@ function buildToolDenialDetail(rejected: readonly RejectedAcpPermission[]): RunT
   if (rejected.length === 0) return undefined;
   const primary = rejected[rejected.length - 1]!;
   const code = isToolDenialCode(primary.reason) ? primary.reason : 'policy_denied';
+  const source = primary.source ?? classifyToolDenialSource(code);
   const toolName = primary.toolName?.trim() ? redactText(primary.toolName.trim(), { maxLength: 120 }) : undefined;
   const kind = primary.kind?.trim() ? primary.kind.trim().slice(0, 32) : undefined;
   return {
     code,
+    source,
     ...(toolName ? { toolName } : {}),
     ...(kind ? { kind } : {}),
     ...(rejected.length > 1 ? { count: rejected.length } : {}),

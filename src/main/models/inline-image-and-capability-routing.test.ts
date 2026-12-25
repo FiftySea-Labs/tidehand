@@ -452,7 +452,11 @@ test('P1-B CR Round 2 regression: ACP permission gate blocks web_search title/co
       options: opts,
     });
     assert.deepEqual(inWsSkillPath, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
-    assert.equal(approvalPrompts, 1, 'protected skill path in rawInput.paths must trigger approval');
+    assert.equal(
+      approvalPrompts,
+      2,
+      'both external write escape and in-workspace protected skill path in rawInput.paths must trigger interactive approval',
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

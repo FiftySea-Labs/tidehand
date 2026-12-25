@@ -30,13 +30,54 @@ const COPY_VALUE_FLAGS: ReadonlySet<string> = new Set([
 const VAR_DECL_BINS: ReadonlySet<string> = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
 const PIPELINE_EXEC_BINS: ReadonlySet<string> = new Set(['xargs', 'eval', 'source', '.']);
 
+const SKILL_EXEC_INTERPRETER_BINS: ReadonlySet<string> = new Set([
+  'python',
+  'python3',
+  'node',
+  'tsx',
+  'ts-node',
+  'deno',
+  'bun',
+  'uv',
+  'pip',
+  'pip3',
+  'ruby',
+  'perl',
+  'bash',
+  'sh',
+  'zsh',
+]);
+
+const SKILL_MUTATING_BINS: ReadonlySet<string> = new Set([
+  'rm',
+  'rmdir',
+  'mv',
+  'chmod',
+  'chown',
+  'chgrp',
+  'touch',
+  'mkdir',
+  'truncate',
+  'tee',
+  'unlink',
+  'shred',
+  'chattr',
+  'xattr',
+  'ln',
+]);
+
 const SHELL_VAR_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 const FLAG_VALUE_ASSIGN_RE = /^(--?[A-Za-z0-9_-]+)=(.+)$/s;
 const DD_IF_RE = /^if=(.+)$/is;
 const DD_OF_RE = /^of=(.+)$/is;
 const MAX_GUARD_DEPTH = 3;
 
-type DataRootPathClass = 'outside' | 'own_workspace' | 'allowed_readonly' | 'forbidden';
+type DataRootPathClass = 'outside' | 'own_workspace' | 'allowed_readonly' | 'allowed_skill_exec' | 'forbidden';
+
+export interface DataRootShellGuardOptions {
+  /** Active enabled managed skill roots under `<dataRoot>/skills/<slug>` allowed for read-only inspection and script execution (never write/delete/symlink). */
+  readonly allowedSkillExecDirs?: readonly string[];
+}
 
 function isWithinDir(candidate: string, dirPath: string): boolean {
   const realCandidate = normalizePathForCompare(resolveRealOrParent(candidate));
@@ -124,6 +165,7 @@ export function shellReferencesDataRoot(
   depth = 0,
   inheritedVars?: ReadonlyMap<string, string>,
   inheritedAllowedReadOnlyVars?: ReadonlySet<string>,
+  options?: DataRootShellGuardOptions,
 ): boolean {
   if (!command.trim()) return false;
   if (TIDEHAND_DB_RE.test(command)) return true;
@@ -155,6 +197,13 @@ export function shellReferencesDataRoot(
           .map((dirPath) => resolveRealOrParent(dirPath))
           .filter((entry) => !isWithinDir(realDataRoot, entry))
       : undefined;
+  const realAllowedSkillExecDirs =
+    options?.allowedSkillExecDirs && options.allowedSkillExecDirs.length > 0
+      ? options.allowedSkillExecDirs
+          .filter(Boolean)
+          .map((dirPath) => resolveRealOrParent(dirPath))
+          .filter((entry) => !isWithinDir(realDataRoot, entry))
+      : undefined;
   const home = homedir();
 
   const isAlwaysBlockedPath = (resolved: string): boolean => {
@@ -171,6 +220,12 @@ export function shellReferencesDataRoot(
     return false;
   };
 
+  const isAllowedSkillExecPath = (resolved: string): boolean => {
+    if (isAlwaysBlockedPath(resolved)) return false;
+    if (realAllowedSkillExecDirs?.some((dir) => isWithinDir(resolved, dir))) return true;
+    return false;
+  };
+
   const classifyPath = (candidate: string, baseDir: string): DataRootPathClass => {
     const absCandidate = isAbsolute(candidate) ? candidate : resolve(baseDir, candidate);
     const resolved = resolveRealOrParent(absCandidate);
@@ -178,6 +233,7 @@ export function shellReferencesDataRoot(
     if (!isWithinDir(resolved, realDataRoot)) return 'outside';
     if (realOwnWorkspaces.some((dir) => isWithinDir(resolved, dir))) return 'own_workspace';
     if (isAllowedReadOnlyPath(resolved)) return 'allowed_readonly';
+    if (isAllowedSkillExecPath(resolved)) return 'allowed_skill_exec';
     return 'forbidden';
   };
 
@@ -251,6 +307,7 @@ export function shellReferencesDataRoot(
           depth + 1,
           shellVars,
           allowedReadOnlyVars,
+          options,
         )
       ) {
         return true;
@@ -258,6 +315,9 @@ export function shellReferencesDataRoot(
     }
     return false;
   };
+
+  const isReadOnlyOrForbiddenDest = (cls: DataRootPathClass): boolean =>
+    cls === 'allowed_readonly' || cls === 'allowed_skill_exec' || cls === 'forbidden';
 
   const isAllowedCopyStyleConsumer = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
     if (bin === 'rsync' && expandedArgs.some((arg) => arg === '--remove-source-files')) {
@@ -277,16 +337,14 @@ export function shellReferencesDataRoot(
           hasTargetDirFlag = true;
           const targetVal = expandedArgs[i + 1];
           if (targetVal === undefined) return false;
-          const cls = classifyWordAsPath(targetVal, baseDir);
-          if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+          if (isReadOnlyOrForbiddenDest(classifyWordAsPath(targetVal, baseDir))) return false;
           i += 1;
           continue;
         }
         if (arg.startsWith('--target-directory=')) {
           hasTargetDirFlag = true;
           const targetVal = arg.slice('--target-directory='.length);
-          const cls = classifyWordAsPath(targetVal, baseDir);
-          if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+          if (isReadOnlyOrForbiddenDest(classifyWordAsPath(targetVal, baseDir))) return false;
           continue;
         }
         if (arg.startsWith('--')) {
@@ -303,8 +361,7 @@ export function shellReferencesDataRoot(
             const inlineVal = flags.slice(f + 1);
             const targetVal = inlineVal.length > 0 ? inlineVal : expandedArgs[i + 1];
             if (targetVal === undefined) return false;
-            const cls = classifyWordAsPath(targetVal, baseDir);
-            if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+            if (isReadOnlyOrForbiddenDest(classifyWordAsPath(targetVal, baseDir))) return false;
             if (inlineVal.length === 0) consumedNext = true;
             break;
           }
@@ -325,8 +382,7 @@ export function shellReferencesDataRoot(
     if (!hasTargetDirFlag) {
       if (positionals.length < 2) return false;
       const dest = positionals[positionals.length - 1]!;
-      const destCls = classifyWordAsPath(dest, baseDir);
-      if (destCls === 'allowed_readonly' || destCls === 'forbidden') return false;
+      if (isReadOnlyOrForbiddenDest(classifyWordAsPath(dest, baseDir))) return false;
     }
     return true;
   };
@@ -348,14 +404,12 @@ export function shellReferencesDataRoot(
       if (arg === '--directory') {
         const dirVal = expandedArgs[i + 1];
         if (dirVal === undefined) return false;
-        const cls = classifyWordAsPath(dirVal, baseDir);
-        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        if (isReadOnlyOrForbiddenDest(classifyWordAsPath(dirVal, baseDir))) return false;
         i += 1;
         continue;
       }
       if (arg.startsWith('--directory=')) {
-        const cls = classifyWordAsPath(arg.slice('--directory='.length), baseDir);
-        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        if (isReadOnlyOrForbiddenDest(classifyWordAsPath(arg.slice('--directory='.length), baseDir))) return false;
         continue;
       }
       if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
@@ -368,8 +422,7 @@ export function shellReferencesDataRoot(
             const inlineVal = flags.slice(f + 1);
             const dirVal = inlineVal.length > 0 ? inlineVal : expandedArgs[i + 1];
             if (dirVal === undefined) return false;
-            const cls = classifyWordAsPath(dirVal, baseDir);
-            if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+            if (isReadOnlyOrForbiddenDest(classifyWordAsPath(dirVal, baseDir))) return false;
             if (inlineVal.length === 0) i += 1;
             break;
           }
@@ -389,12 +442,10 @@ export function shellReferencesDataRoot(
       if (arg === '-d') {
         const dirVal = expandedArgs[i + 1];
         if (dirVal === undefined) return false;
-        const cls = classifyWordAsPath(dirVal, baseDir);
-        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        if (isReadOnlyOrForbiddenDest(classifyWordAsPath(dirVal, baseDir))) return false;
         i += 1;
       } else if (arg.startsWith('-d') && arg.length > 2) {
-        const cls = classifyWordAsPath(arg.slice(2), baseDir);
-        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        if (isReadOnlyOrForbiddenDest(classifyWordAsPath(arg.slice(2), baseDir))) return false;
       }
     }
     return true;
@@ -404,21 +455,16 @@ export function shellReferencesDataRoot(
     for (const arg of expandedArgs) {
       const ofMatch = DD_OF_RE.exec(arg);
       if (ofMatch) {
-        const cls = classifyWordAsPath(ofMatch[1]!, baseDir);
-        if (cls === 'allowed_readonly' || cls === 'forbidden') return false;
+        if (isReadOnlyOrForbiddenDest(classifyWordAsPath(ofMatch[1]!, baseDir))) return false;
         continue;
       }
       if (DD_IF_RE.test(arg)) continue;
-      if (classifyWordAsPath(arg, baseDir) === 'allowed_readonly') return false;
+      const cls = classifyWordAsPath(arg, baseDir);
+      if (cls === 'allowed_readonly' || cls === 'allowed_skill_exec') return false;
     }
     return true;
   };
 
-  /**
-   * Fail-closed safe-consumer allowlist: when a segment references an `allowed_readonly`
-   * `dataRoot` target, ONLY pure read-only commands (`SAFE_READONLY_BINS`) or verified
-   * source-only copy/extract commands are permitted.
-   */
   const isSafeConsumerForAllowedReadOnly = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
     if (!bin) return false;
     if (SAFE_READONLY_BINS.has(bin)) return true;
@@ -426,6 +472,44 @@ export function shellReferencesDataRoot(
     if (bin === 'dd') return isAllowedDdConsumer(expandedArgs, baseDir);
     if (bin === 'unzip') return isAllowedUnzipConsumer(expandedArgs, baseDir);
     if (bin === 'tar') return isAllowedTarConsumer(expandedArgs, baseDir);
+    return false;
+  };
+
+  const isSafeConsumerForAllowedSkillExec = (
+    bin: string,
+    rawCmdToken: string | undefined,
+    expandedArgs: string[],
+    baseDir: string,
+  ): boolean => {
+    if (!bin) return false;
+    if (SKILL_MUTATING_BINS.has(bin)) return false;
+    if (isSafeConsumerForAllowedReadOnly(bin, expandedArgs, baseDir)) return true;
+    if (bin === 'cd') return true;
+    if (bin === 'sed' || bin === 'awk') {
+      const hasInPlace = expandedArgs.some((arg) => arg === '-i' || /^-[a-zA-Z]*i/.test(arg) || arg === '--in-place');
+      return !hasInPlace;
+    }
+    if (bin === 'perl') {
+      const hasInPlace = expandedArgs.some(
+        (arg) => arg === '-i' || /^-[a-zA-Z]*i/.test(arg) || arg === '-e' || arg === '-E',
+      );
+      return !hasInPlace;
+    }
+    if (SKILL_EXEC_INTERPRETER_BINS.has(bin)) {
+      if (!NESTED_SHELL_BINS.has(bin)) {
+        // Require script-file or module invocation rather than arbitrary inline `-c`/`-e`/`--eval` strings
+        // when referencing or executing inside a read-only managed skill directory.
+        const hasInlineCodeFlag = expandedArgs.some(
+          (arg) => arg === '-c' || arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print',
+        );
+        if (hasInlineCodeFlag) return false;
+      }
+      return true;
+    }
+    if (rawCmdToken) {
+      const expandedBin = expandHomeAndVars(rawCmdToken, home, shellVars);
+      if (classifyWordAsPath(expandedBin, baseDir) === 'allowed_skill_exec') return true;
+    }
     return false;
   };
 
@@ -444,17 +528,18 @@ export function shellReferencesDataRoot(
       if (tok.hasSubstitution && inspectWordSubstitutions(tok.value, baseDir)) return true;
     }
 
-    // Output redirections can NEVER target dataRoot outside ownWorkspacePath (even if allowlisted read-only).
+    // Output redirections can NEVER target dataRoot outside ownWorkspacePath (even if allowlisted read-only or skill).
+    // Always resolve bare filenames against `baseDir` via `classifyPath` so `cd <skillDir> && echo x > SKILL.md` is blocked.
     for (const redir of segmentOutputRedirs) {
       const expanded = expandHomeAndVars(redir.value, home, shellVars);
-      const cls = classifyWordAsPath(expanded, baseDir);
-      if (cls === 'forbidden' || cls === 'allowed_readonly') return true;
+      const cls = classifyPath(expanded, baseDir);
+      if (cls === 'forbidden' || cls === 'allowed_readonly' || cls === 'allowed_skill_exec') return true;
     }
     for (const redir of segmentInputRedirs) {
       const expanded = expandHomeAndVars(redir.value, home, shellVars);
       const cls = classifyWordAsPath(expanded, baseDir);
       if (cls === 'forbidden') return true;
-      if (cls === 'allowed_readonly') anySegmentTouchedAllowedReadOnly = true;
+      if (cls === 'allowed_readonly' || cls === 'allowed_skill_exec') anySegmentTouchedAllowedReadOnly = true;
     }
 
     // Track standalone shell variable assignments (`src='/path/...'`) and declaration builtins (`export src='...'`).
@@ -467,7 +552,7 @@ export function shellReferencesDataRoot(
       if (cls === 'forbidden') return true;
       if (persist) {
         shellVars.set(varName, expandedVal);
-        if (cls === 'allowed_readonly') {
+        if (cls === 'allowed_readonly' || cls === 'allowed_skill_exec') {
           allowedReadOnlyVars.add(varName);
           anySegmentTouchedAllowedReadOnly = true;
         } else {
@@ -553,6 +638,7 @@ export function shellReferencesDataRoot(
               depth + 1,
               shellVars,
               allowedReadOnlyVars,
+              options,
             )
           ) {
             return true;
@@ -565,6 +651,7 @@ export function shellReferencesDataRoot(
     }
 
     let touchedAllowedReadOnly = false;
+    let touchedAllowedSkillExec = classifyPath(baseDir, baseDir) === 'allowed_skill_exec';
     let touchedOwnWorkspaceInDataRoot = false;
     let skippedVerifiedScript = false;
     for (const tok of segmentWords) {
@@ -589,15 +676,25 @@ export function shellReferencesDataRoot(
         touchedAllowedReadOnly = true;
         anySegmentTouchedAllowedReadOnly = true;
       }
+      if (cls === 'allowed_skill_exec') {
+        touchedAllowedSkillExec = true;
+        anySegmentTouchedAllowedReadOnly = true;
+      }
     }
 
-    // Block `ln` creating symlinks inside `dataRoot` (even in own_workspace) so relative links like
-    // `ln -s ../.. <ownBotSandbox>/r` cannot pivot into sibling BOT sandboxes, Vault, or host SQLite.
-    if (bin === 'ln' && (touchedOwnWorkspaceInDataRoot || touchedAllowedReadOnly)) {
+    // Block `ln` creating symlinks inside `dataRoot` (even in own_workspace or skill dirs) so relative links
+    // cannot pivot into sibling BOT sandboxes, Vault, or host SQLite.
+    if (bin === 'ln' && (touchedOwnWorkspaceInDataRoot || touchedAllowedReadOnly || touchedAllowedSkillExec)) {
       return true;
     }
 
     if (touchedAllowedReadOnly && !isSafeConsumerForAllowedReadOnly(bin, expandedArgs, baseDir)) {
+      return true;
+    }
+    if (
+      touchedAllowedSkillExec &&
+      !isSafeConsumerForAllowedSkillExec(bin, rawValues[assignEnd], expandedArgs, baseDir)
+    ) {
       return true;
     }
 
@@ -652,7 +749,7 @@ export function shellReferencesDataRoot(
       if (idx < 0) break;
       const candidate = extractRawPathCandidate(command, idx, rootNeedle.length);
       const cls = classifyPath(candidate, cwd);
-      if (cls !== 'own_workspace' && cls !== 'allowed_readonly') return false;
+      if (cls !== 'own_workspace' && cls !== 'allowed_readonly' && cls !== 'allowed_skill_exec') return false;
       searchFrom = idx + rootNeedle.length;
     }
     return true;
@@ -669,7 +766,8 @@ export function shellReferencesDataRoot(
     compareCommand.includes(normalizePathForCompare(dataRootBase)) &&
     /\b(?:vault|bots|schedules|attention_requests)\b/i.test(command) &&
     !realOwnWorkspaces.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) &&
-    !(realAllowedReadDirs?.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) ?? false)
+    !(realAllowedReadDirs?.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) ?? false) &&
+    !(realAllowedSkillExecDirs?.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) ?? false)
   ) {
     return true;
   }

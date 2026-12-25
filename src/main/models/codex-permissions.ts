@@ -2,6 +2,7 @@ import { accessSync, constants, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
+import { classifyToolDenialSource, formatPermissionDenialFeedback } from '../policy/action-review';
 import { isExternalMcpToolSuppressed } from '../policy/capability-routing';
 import { isSensitivePath } from '../policy/sensitive-paths';
 import {
@@ -449,9 +450,15 @@ export async function handleCodexApprovalRequest(ctx: {
   });
   if (decision.action === 'allow') return { decision: 'accept' };
   if (decision.action === 'deny') {
+    const deniedToolName = isShell ? 'codex_command' : 'codex_file_change';
     return denyWithFeedback(
-      isShell ? 'codex_command' : 'codex_file_change',
-      decision.reason ?? 'Blocked by host security policy.',
+      deniedToolName,
+      formatPermissionDenialFeedback({
+        source: classifyToolDenialSource(decision.denialCode ?? 'policy_denied'),
+        denialCode: decision.denialCode ?? 'policy_denied',
+        toolName: deniedToolName,
+        reason: decision.reason,
+      }),
     );
   }
   const releaseIdle = ctx.holdIdle();

@@ -245,15 +245,21 @@ rl.on('line', (line) => {
       },
     });
 
-    // Sensitive reads denied in PreToolUse hook format (continue: true keeps the turn alive so the model can recover).
-    for (const id of ['hk-env', 'hk-ssh', 'hk-db']) {
+    // Dev sensitive reads (.env, .ssh) defer via prompt-each-time ('ask') in Owner interactive native_owner runs,
+    // while zero-floor internal DB (tidehand.db) remains hard-denied in PreToolUse hook format.
+    for (const id of ['hk-env', 'hk-ssh']) {
       const res = capture.responses[id]!;
       assert.equal(res.continue, true, `Expected continue=true for ${id}`);
       const hookOut = res.hookSpecificOutput as Data;
       assert.equal(hookOut.hookEventName, 'PreToolUse');
-      assert.equal(hookOut.permissionDecision, 'deny');
-      assert.equal(typeof hookOut.permissionDecisionReason, 'string');
+      assert.equal(hookOut.permissionDecision, 'ask');
     }
+    const dbRes = capture.responses['hk-db']!;
+    assert.equal(dbRes.continue, true, 'Expected continue=true for hk-db');
+    const dbHookOut = dbRes.hookSpecificOutput as Data;
+    assert.equal(dbHookOut.hookEventName, 'PreToolUse');
+    assert.equal(dbHookOut.permissionDecision, 'deny');
+    assert.equal(typeof dbHookOut.permissionDecisionReason, 'string');
 
     // Out-of-workspace non-sensitive read defers via permissionDecision='ask'.
     assert.deepEqual(capture.responses['hk-outside'], {

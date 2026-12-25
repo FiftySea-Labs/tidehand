@@ -113,6 +113,7 @@ export type TrustedSafetyFloorCategory = (typeof TRUSTED_SAFETY_FLOOR_CATEGORIES
  * be auto-remembered in session/rule approvals under `ask` or `workspace_auto`.
  */
 export const HIGH_RISK_SENSITIVE_REASONS: ReadonlySet<string> = new Set([
+  'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME',
   'SHELL_DANGEROUS_COMMAND_REVIEW',
   'SHELL_NETWORK_ACCESS_REVIEW',
   'SHELL_UNSANDBOXED_REVIEW',

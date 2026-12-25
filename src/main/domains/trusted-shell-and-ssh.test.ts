@@ -374,17 +374,17 @@ test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile
       }).action,
       'allow',
     );
-    assert.equal(
-      evaluateNativeToolDecision({
-        profile: { ...trustedProfile, permissionPolicy: 'workspace_auto' },
-        toolName: 'Read',
-        isWrite: false,
-        isShell: false,
-        input: { file_path: join(sshDir, 'id_ed25519') },
-        dataRoot,
-      }).action,
-      'deny',
-    );
+    const autoSshKeyDecision = evaluateNativeToolDecision({
+      profile: { ...trustedProfile, permissionPolicy: 'workspace_auto' },
+      toolName: 'Read',
+      isWrite: false,
+      isShell: false,
+      input: { file_path: join(sshDir, 'id_ed25519') },
+      dataRoot,
+    });
+    assert.equal(autoSshKeyDecision.action, 'ask');
+    assert.equal(autoSshKeyDecision.riskLevel, 'high');
+    assert.equal(autoSshKeyDecision.sessionScopeKey, undefined);
     assert.equal(
       evaluateNativeToolDecision({
         profile: trustedProfile,
@@ -429,17 +429,17 @@ test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile
     const codexAuto = codexThreadPermissions(ws, autoProfile);
     assert.equal(codexAuto.permissions, 'tidehand-workspace');
     assert.equal('sandbox' in codexAuto ? codexAuto.sandbox : undefined, undefined);
-    assert.equal(
-      evaluateNativeToolDecision({
-        profile: autoProfile,
-        toolName: 'Bash',
-        isWrite: false,
-        isShell: true,
-        input: { command: 'cat ~/.ssh/config' },
-        dataRoot,
-      }).action,
-      'deny',
-    );
+    const autoSshShellDecision = evaluateNativeToolDecision({
+      profile: autoProfile,
+      toolName: 'Bash',
+      isWrite: false,
+      isShell: true,
+      input: { command: 'cat ~/.ssh/config' },
+      dataRoot,
+    });
+    assert.equal(autoSshShellDecision.action, 'ask');
+    assert.equal(autoSshShellDecision.riskLevel, 'high');
+    assert.equal(autoSshShellDecision.sessionScopeKey, undefined);
   } finally {
     await domains.close?.();
     await runtime.shutdown();
@@ -755,18 +755,21 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
       'deny',
       'Symlink .ssh/config -> dataRoot/workspace.sqlite must be denied',
     );
+    const symlinkKnownHostsDecision = evaluateNativeToolDecision({
+      profile: { ...trustedProfile, permissionPolicy: 'workspace_auto' },
+      toolName: 'Read',
+      isWrite: false,
+      isShell: false,
+      input: { file_path: join(wsSshDir, 'known_hosts') },
+      dataRoot,
+    });
     assert.equal(
-      evaluateNativeToolDecision({
-        profile: { ...trustedProfile, permissionPolicy: 'workspace_auto' },
-        toolName: 'Read',
-        isWrite: false,
-        isShell: false,
-        input: { file_path: join(wsSshDir, 'known_hosts') },
-        dataRoot,
-      }).action,
-      'deny',
-      'Symlink .ssh/known_hosts -> id_ed25519 must remain denied in workspace_auto mode',
+      symlinkKnownHostsDecision.action,
+      'ask',
+      'Symlink .ssh/known_hosts -> id_ed25519 must trigger high-risk prompt-each-time in workspace_auto mode',
     );
+    assert.equal(symlinkKnownHostsDecision.riskLevel, 'high');
+    assert.equal(symlinkKnownHostsDecision.sessionScopeKey, undefined);
     assert.equal(
       evaluateNativeToolDecision({
         profile: trustedProfile,

@@ -8,6 +8,7 @@ import { HostError, type Data, type NativeCompactionResult, type RunUsage } from
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 const log = createLogger('models:claude');
+import { classifyToolDenialSource, formatPermissionDenialFeedback } from '../policy/action-review';
 import {
   CLAUDE_CONNECTOR_CANDIDATE_MCPS,
   collectSuppressedExternalMcpPatterns,
@@ -561,7 +562,12 @@ export function createClaude(
                   client.tell('can_use_tool_result', {
                     requestId,
                     behavior: 'deny',
-                    message: decision.reason ?? 'Blocked by TideHand policy.',
+                    message: formatPermissionDenialFeedback({
+                      source: classifyToolDenialSource(decision.denialCode ?? 'policy_denied'),
+                      denialCode: decision.denialCode ?? 'policy_denied',
+                      toolName,
+                      reason: decision.reason,
+                    }),
                   });
                   return;
                 }
@@ -589,13 +595,25 @@ export function createClaude(
                   client.tell('can_use_tool_result', {
                     requestId,
                     behavior: allowed ? 'allow' : 'deny',
-                    ...(allowed ? {} : { message: 'Denied by user.' }),
+                    ...(allowed
+                      ? {}
+                      : {
+                          message: formatPermissionDenialFeedback({
+                            source: 'user',
+                            denialCode: 'user_denied',
+                            toolName,
+                          }),
+                        }),
                   });
                 } catch {
                   client.tell('can_use_tool_result', {
                     requestId,
                     behavior: 'deny',
-                    message: 'Approval request failed or was cancelled.',
+                    message: formatPermissionDenialFeedback({
+                      source: 'system',
+                      denialCode: 'approval_error',
+                      toolName,
+                    }),
                   });
                 } finally {
                   activeInteractionApprovals = Math.max(0, activeInteractionApprovals - 1);

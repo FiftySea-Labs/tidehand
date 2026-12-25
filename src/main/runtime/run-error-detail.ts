@@ -152,12 +152,17 @@ export function buildRunErrorDetail(
       typeof rawToolDenial.kind === 'string' && rawToolDenial.kind.trim()
         ? rawToolDenial.kind.trim().slice(0, 32)
         : undefined;
+    const source =
+      rawToolDenial.source === 'policy' || rawToolDenial.source === 'user' || rawToolDenial.source === 'system'
+        ? rawToolDenial.source
+        : undefined;
     const count =
       typeof rawToolDenial.count === 'number' && Number.isFinite(rawToolDenial.count) && rawToolDenial.count > 1
         ? Math.round(rawToolDenial.count)
         : undefined;
     toolDenial = {
       code: rawToolDenial.code,
+      ...(source ? { source } : {}),
       ...(toolName ? { toolName } : {}),
       ...(kind ? { kind } : {}),
       ...(count !== undefined ? { count } : {}),
@@ -167,6 +172,8 @@ export function buildRunErrorDetail(
     if (last && typeof last === 'object' && !Array.isArray(last)) {
       const row = last as Record<string, unknown>;
       const code = isToolDenialCode(row.reason) ? row.reason : 'policy_denied';
+      const source =
+        row.source === 'policy' || row.source === 'user' || row.source === 'system' ? row.source : undefined;
       const toolName =
         typeof row.toolName === 'string' && row.toolName.trim()
           ? redactText(row.toolName.trim(), { maxLength: 120 })
@@ -174,6 +181,7 @@ export function buildRunErrorDetail(
       const kind = typeof row.kind === 'string' && row.kind.trim() ? row.kind.trim().slice(0, 32) : undefined;
       toolDenial = {
         code,
+        ...(source ? { source } : {}),
         ...(toolName ? { toolName } : {}),
         ...(kind ? { kind } : {}),
         ...(error.details.rejectedTools.length > 1 ? { count: error.details.rejectedTools.length } : {}),

@@ -410,9 +410,15 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         ...(skill.sourceUrl ? { sourceUrl: skill.sourceUrl } : {}),
         ...topologyMeta,
         activeForCurrentExecutor: skill.enabled && !skills.isOptedOut(run.request.executor, skill.id),
+        ...(isInteractiveOwnerBot && !isExternalGroupChannel(run) && skill.root ? { rootPath: skill.root } : {}),
         files: companionFiles,
         ...(companionFiles.length > 0
-          ? { companionHint: 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.' }
+          ? {
+              companionHint:
+                isInteractiveOwnerBot && !isExternalGroupChannel(run) && skill.root
+                  ? 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`. Executable scripts live under `rootPath` (read-only; modify skills via update_skill).'
+                  : 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.',
+            }
           : {}),
         totalLines: paged.totalLines,
         startLine: paged.startLine,

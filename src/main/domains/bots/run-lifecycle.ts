@@ -80,6 +80,7 @@ import {
   type Session,
   type SessionSyncWatermark,
 } from './types';
+import { collectBotPromptDirectoryGrants } from './run-grant-dirs';
 import type { BotRunLifecycleDeps, OnProactiveSettle } from './run-lifecycle-types';
 
 export { isInternalProactiveReflectionRun, resolveBotRunSessionId, type BotRunLifecycleDeps, type OnProactiveSettle };
@@ -376,31 +377,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         : (ephemeralFit?.selected.map((item) => item.id) ?? []);
 
     const handoffSystem = ['You are ' + bot.name + '.', bot.role].join('\n');
-    const readGrants =
+    const { readGrantDirs: uniqueReadGrantDirs, writeGrantDirs: uniqueWriteGrantDirs } =
       nonOwnerRun || isGroupChannel
-        ? []
-        : store
-            .list<
-              Item & {
-                executor?: { kind?: string; id?: string };
-                toolName?: string;
-                resourcePath?: string;
-                revoked?: boolean;
-                expiresAt?: number;
-              }
-            >(STORE_TABLES.grants)
-            .filter(
-              (grant) =>
-                !grant.revoked &&
-                (!grant.expiresAt || grant.expiresAt > attemptTime) &&
-                grant.executor?.kind === 'bot' &&
-                grant.executor?.id === bot.id &&
-                grant.toolName === 'read_file' &&
-                typeof grant.resourcePath === 'string' &&
-                grant.resourcePath.length > 0,
-            );
-    const uniqueReadGrantDirs =
-      readGrants.length > 0 ? [...new Set(readGrants.map((grant) => grant.resourcePath!))] : [];
+        ? { readGrantDirs: [], writeGrantDirs: [] }
+        : collectBotPromptDirectoryGrants(store, bot.id, attemptTime);
 
     const capabilitySnapshot = evaluateRunCapabilities({
       store,
@@ -482,6 +462,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       isGroupChannel,
       hasRestrictedWorkspace: suppressWorkspacePromptDetails && Boolean(effectiveWorkspacePath),
       authorizedReadDirs: uniqueReadGrantDirs,
+      authorizedWriteDirs: uniqueWriteGrantDirs,
       workspaceDoc,
       runtimeEnvLines,
       workspaceRosterText: workspaceRoster.text,

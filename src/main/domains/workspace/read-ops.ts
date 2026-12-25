@@ -4,6 +4,8 @@ import { open, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
 import { isPathInExcludedSubdir } from '../../policy/project-scope';
+import { isWithinWorkspace } from '../../policy/sensitive-paths';
+import { collectActiveManagedSkillDirs } from '../../policy/skill-paths';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, readBoundedFileAsync, withFsTimeout } from '../fs-async-guard';
 import { extractPdfText } from '../pdf-extract';
@@ -339,6 +341,9 @@ export async function executeReadFile(
     policy: ws.policy,
     principalPolicy,
   });
+  const allowedSkillDirs =
+    !nonOwner && !isGroupChannel ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot) : [];
+  const allowedDataRootReadDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...allowedSkillDirs];
   const preMatchedAttachment =
     isGroupChannel && (await matchesTrustedFilePathWithoutProbingInput(input.path, runReadFilePaths, execution.signal))
       ? await resolveRunReadFileTarget(input.path, runReadFilePaths, execution.signal)
@@ -387,14 +392,31 @@ export async function executeReadFile(
           if (trustedTarget) {
             target = trustedTarget;
           } else {
-            // SEC-03: Non-owner runs and external IM group channels must never read host system skill files.
-            const codexSkillTarget =
-              !nonOwner && !isGroupChannel
-                ? await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal)
+            // Allow Owner runs to read companion files inside enabled managed Skill directories.
+            const matchedSkillDir =
+              !nonOwner && !isGroupChannel && isAbsolute(input.path) && allowedSkillDirs.length > 0
+                ? allowedSkillDirs.find((dir) => isWithinWorkspace(input.path, dir))
                 : undefined;
-            if (!codexSkillTarget) throw error;
-            target = codexSkillTarget;
-            isCodexSystemSkillRead = true;
+            if (matchedSkillDir) {
+              const realSkillFile = await withFsTimeout(() => realpath(resolve(input.path)), {
+                targetPath: input.path,
+                timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+                signal: execution.signal,
+              });
+              if (!isWithinWorkspace(realSkillFile, matchedSkillDir)) {
+                throwSensitivePathBlocked(realSkillFile);
+              }
+              target = { realPath: realSkillFile, matchedRoot: { root: matchedSkillDir, label: 'managed_skill' } };
+            } else {
+              // SEC-03: Non-owner runs and external IM group channels must never read host system skill files.
+              const codexSkillTarget =
+                !nonOwner && !isGroupChannel
+                  ? await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal)
+                  : undefined;
+              if (!codexSkillTarget) throw error;
+              target = codexSkillTarget;
+              isCodexSystemSkillRead = true;
+            }
           }
         }
       } else if (
@@ -430,7 +452,7 @@ export async function executeReadFile(
       !isCodexSystemSkillRead &&
       (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
         trustedOwnerBypass,
-        ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+        ...(allowedDataRootReadDirs.length ? { allowedDataRootDirs: allowedDataRootReadDirs } : {}),
       })))
   ) {
     throwSensitivePathBlocked(realPath);

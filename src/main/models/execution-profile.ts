@@ -1,19 +1,16 @@
-import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, normalize, relative, resolve } from 'node:path';
 import type {
   Data,
   ExecutorPermissionPolicy,
-  Item,
   PreparedRun,
   Run,
-  Store,
   ToolDefinition,
   ToolDenialCode,
 } from '../../shared/host';
-import { STORE_TABLES } from '../../shared/store-tables';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { detectMacosHeadlessChromeShell } from '../capabilities/macos-headless-chrome-guard';
 import { createLogger } from '../diagnostics/logger';
+import { canPromptEachTimeForDevSensitivePath, evaluateSensitivePathReview } from '../policy/action-review';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
@@ -35,8 +32,13 @@ import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { isNonOwnerChannelOrigin, resolveEffectiveExecutorPolicy } from '../policy/trusted-policy';
 import { extractRawPathsFromInput } from './acp/protocol';
 import { getHarnessDescriptor, listNativeCliAlignedKinds } from './harness-descriptors';
-import type { Connection, Kind } from './types';
+import type { Kind } from './types';
 
+export {
+  collectConnectionAvailabilityState,
+  collectVerifiedGrantedDirs,
+  type DispatchConnectionAvailability,
+} from './execution-profile-helpers';
 export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace, shellReferencesDataRoot };
 
 const log = createLogger('models/execution-profile');
@@ -104,6 +106,8 @@ export interface ToolExecutionProfile {
   allowedReadFiles?: readonly string[];
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
+  /** Canonical realpaths of enabled managed Skill directories under `<dataRoot>/skills/<slug>` (read-only + script execution for Owner runs). */
+  allowedSkillDirs?: readonly string[];
 }
 
 export interface NativeToolDecision {
@@ -307,6 +311,7 @@ export function resolveExecutionProfile(params: {
   isPrivateOwnerGroupStillValid?: () => boolean;
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
+  allowedSkillDirs?: readonly string[];
   ownBotSandboxPath?: string;
   projectProtections?: ReadonlyArray<{ rootPath: string; immutableDirs?: readonly string[] }>;
 }): ToolExecutionProfile {
@@ -442,6 +447,7 @@ export function resolveExecutionProfile(params: {
 
   const ownBotSandboxPath = params.ownBotSandboxPath;
   const projectProtections = params.projectProtections;
+  const allowedSkillDirs = params.allowedSkillDirs?.length ? [...new Set(params.allowedSkillDirs)] : undefined;
   const extraProfileFields = {
     ...(dataRoot ? { dataRoot } : {}),
     ...(ownBotSandboxPath ? { ownBotSandboxPath } : {}),
@@ -449,6 +455,7 @@ export function resolveExecutionProfile(params: {
     ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
     ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
     ...(writableDirs.length ? { writableDirs } : {}),
+    ...(allowedSkillDirs?.length ? { allowedSkillDirs } : {}),
   };
 
   if (isHeadlessOrBackground) {
@@ -475,16 +482,16 @@ export function resolveExecutionProfile(params: {
   }
 
   if (isOwnerChannelDm) {
-    const allowNativeShell = botAllowShell && !planMode && permissionPolicy !== 'ask';
+    // Owner external IM DMs support interactive approval cards (`failClosedOnApproval: false`),
+    // so `ask` mode keeps native shell available and routes each command to IM DM confirmation.
+    const allowNativeShell = botAllowShell && !planMode;
     return {
       mode: 'native_confined_workspace',
       nonOwner: false,
       allowNativeFileTools: true,
       allowNativeFileWrites,
       allowNativeShell,
-      ...(!allowNativeShell && !planMode
-        ? { shellDisabledReason: botAllowShell ? ('approval_policy' as const) : ('disabled' as const) }
-        : {}),
+      ...(!allowNativeShell && !planMode ? { shellDisabledReason: 'disabled' as const } : {}),
       allowNativeWeb,
       workspacePath,
       permissionPolicy,
@@ -604,27 +611,60 @@ export function evaluateNativeToolDecision(params: {
     ...(allowedDataRootReadDirs ?? []),
     ...(effectiveAllowedDataRootDirs ?? []),
   ];
+  const effectiveAllowedSkillDirs = profile.allowedSkillDirs?.length ? profile.allowedSkillDirs : undefined;
+  const dataRootShellOptions = effectiveAllowedSkillDirs
+    ? { allowedSkillExecDirs: effectiveAllowedSkillDirs }
+    : undefined;
+  const effectiveReadAllowedDataRootDirs = [
+    ...(effectiveAllowedDataRootDirs ?? []),
+    ...(effectiveAllowedSkillDirs ?? []),
+  ];
   // Owner `trusted` profiles span both `native_owner` and `native_confined_workspace`
   // (owner Flows, schedules, owner IM DMs), while preserving `host_controlled_strict`
   // isolation, Plan Mode, and zero-floor hard denials (`dataRoot`, Keychains, runtime tokens).
   const trustedOwnerProfile = isTrustedOwnerExecutionProfile(profile);
   const paths = extractPathsFromToolInput(input, cwd);
+  if (isWrite && effectiveAllowedSkillDirs?.length) {
+    for (const target of paths) {
+      if (isWithinAnyDir(target, effectiveAllowedSkillDirs)) {
+        return {
+          action: 'deny',
+          denialCode: 'readonly_dir_protected',
+          reason: 'MANAGED_SKILL_READ_ONLY: managed Skill directories are read-only; modify skills via update_skill.',
+        };
+      }
+    }
+  }
+  let requiresSensitivePathPrompt = false;
   if (profile.denySensitivePaths) {
     const readAllowlist = !isWrite && !isUnknownTool ? profile.allowedReadFiles : undefined;
     const allowSafeSshConfig = !isWrite && !isUnknownTool && trustedOwnerProfile;
+    const pathAllowedDataRootDirs =
+      !isWrite && !isUnknownTool
+        ? effectiveReadAllowedDataRootDirs.length
+          ? effectiveReadAllowedDataRootDirs
+          : undefined
+        : effectiveAllowedDataRootDirs;
     for (const target of paths) {
-      if (
-        isSensitivePath(target, effectiveDataRoot, cwd, readAllowlist, {
-          allowSafeSshConfig,
-          trustedOwnerBypass: trustedOwnerProfile,
-          ...(effectiveAllowedDataRootDirs ? { allowedDataRootDirs: effectiveAllowedDataRootDirs } : {}),
-        })
-      ) {
+      const verdict = evaluateSensitivePathReview({
+        targetPath: target,
+        profile,
+        trustedOwnerProfile,
+        dataRoot: effectiveDataRoot,
+        workspacePath: cwd,
+        allowedReadFiles: readAllowlist,
+        allowedDataRootDirs: pathAllowedDataRootDirs,
+        allowSafeSshConfig,
+      });
+      if (verdict === 'hard_deny') {
         return {
           action: 'deny',
           denialCode: classifySensitivePathDenialCode(target, effectiveDataRoot, cwd),
           reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).`,
         };
+      }
+      if (verdict === 'prompt_each_time') {
+        requiresSensitivePathPrompt = true;
       }
     }
   }
@@ -715,6 +755,10 @@ export function evaluateNativeToolDecision(params: {
             cwd,
             profile.allowedReadFiles,
             effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
+            0,
+            undefined,
+            undefined,
+            dataRootShellOptions,
           )
         ) {
           return {
@@ -792,6 +836,10 @@ export function evaluateNativeToolDecision(params: {
         cwd,
         profile.allowedReadFiles,
         effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
+        0,
+        undefined,
+        undefined,
+        dataRootShellOptions,
       );
       if (touchesDataRoot) {
         return {
@@ -800,7 +848,16 @@ export function evaluateNativeToolDecision(params: {
           reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.',
         };
       }
-      if (!trustedOwnerProfile && SENSITIVE_SHELL_RE.test(cmd)) {
+      if (!trustedOwnerProfile && (SENSITIVE_SHELL_RE.test(cmd) || requiresSensitivePathPrompt)) {
+        if (canPromptEachTimeForDevSensitivePath(profile)) {
+          return {
+            action: 'ask',
+            riskLevel: 'high',
+            reason:
+              'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME: command references a sensitive credential path or file and requires explicit confirmation each time.',
+            argumentSummary: cmd.slice(0, 240) || toolName,
+          };
+        }
         return {
           action: 'deny',
           denialCode: 'sensitive_path_protected',
@@ -809,7 +866,8 @@ export function evaluateNativeToolDecision(params: {
       }
     }
     const summary = cmd.slice(0, 240) || toolName;
-    const assessment = assessShellCommand(cmd, cwd);
+    const shellSafeReadOnlyDirs = [...(profile.readOnlyDirs ?? []), ...(effectiveAllowedSkillDirs ?? [])];
+    const assessment = assessShellCommand(cmd, cwd, shellSafeReadOnlyDirs.length ? shellSafeReadOnlyDirs : undefined);
 
     // Guard `.tidehand/` and primary/secondary `immutableDirs` even under `trustedOwnerProfile` for mutating shell commands.
     const allProtectedImmutableDirs = effectiveProjectProtections.flatMap((p) => p.immutableDirs ?? []);
@@ -926,7 +984,12 @@ export function evaluateNativeToolDecision(params: {
   }
 
   // File / directory / search tools
-  const authorizedReadDirs = [cwd, ...(profile.readOnlyDirs ?? []), ...(profile.writableDirs ?? [])];
+  const authorizedReadDirs = [
+    cwd,
+    ...(profile.readOnlyDirs ?? []),
+    ...(profile.writableDirs ?? []),
+    ...(effectiveAllowedSkillDirs ?? []),
+  ];
   const authorizedWriteDirs = [cwd, ...(profile.writableDirs ?? [])];
   const outsideReadPath = paths.find((p) => !isWithinAnyDir(p, authorizedReadDirs));
   const outsideWritePath = paths.find(
@@ -935,6 +998,16 @@ export function evaluateNativeToolDecision(params: {
       isBlockedByMoreSpecificReadOnlyDir(p, authorizedWriteDirs, profile.readOnlyDirs),
   );
   const summary = paths.length > 0 ? paths.join(', ').slice(0, 240) : toolName;
+
+  if (requiresSensitivePathPrompt) {
+    return {
+      action: 'ask',
+      riskLevel: 'high',
+      reason:
+        'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME: access to a sensitive credential path requires explicit confirmation each time.',
+      argumentSummary: summary,
+    };
+  }
 
   if (!isWrite) {
     if (!outsideReadPath) return { action: 'allow' };
@@ -1027,122 +1100,4 @@ export function filterRedundantHostTools(
     if (profile.allowNativeShell && NATIVE_REDUNDANT_SHELL_TOOLS.has(tool.name)) return false;
     return true;
   });
-}
-
-export interface DispatchConnectionAvailability {
-  getUnavailableConnectionIds?: () => Iterable<string>;
-  getRevokedConnectionIds?: () => Iterable<string>;
-}
-
-const OFFLINE_CONNECTION_ERROR_CODES = new Set(['HOST_OFFLINE', 'PEER_OFFLINE', 'MODEL_HOST_OFFLINE']);
-const REVOKED_CONNECTION_ERROR_CODES = new Set(['MODEL_ACCESS_REVOKED', 'DEVICE_REVOKED', 'ACCESS_REVOKED']);
-
-/**
- * Computes live offline/unavailable and access-revoked connection ID sets from
- * persisted connection state (`enabled`, `authStatus`, `error`), run metadata,
- * and optional runtime availability hooks so `routes.resolve(...)` failover runs
- * against authoritative production state.
- */
-export function collectConnectionAvailabilityState(
-  store: Store,
-  preparedMetadata?: Data,
-  availability?: DispatchConnectionAvailability,
-  runtimeUnavailable?: ReadonlySet<string>,
-  runtimeRevoked?: ReadonlySet<string>,
-  connectionTable = 'model_connections',
-): { unavailableConnectionIds: Set<string>; revokedConnectionIds: Set<string> } {
-  const unavailableConnectionIds = new Set<string>(runtimeUnavailable);
-  const revokedConnectionIds = new Set<string>(runtimeRevoked);
-
-  for (const conn of store.list<Connection>(connectionTable)) {
-    if (conn.removed || conn.enabled === false) continue;
-    const errCode = typeof conn.error === 'string' ? conn.error.trim() : '';
-    if (!errCode) continue;
-    if (REVOKED_CONNECTION_ERROR_CODES.has(errCode)) {
-      revokedConnectionIds.add(conn.id);
-      continue;
-    }
-    if (OFFLINE_CONNECTION_ERROR_CODES.has(errCode)) {
-      unavailableConnectionIds.add(conn.id);
-    }
-  }
-
-  for (const [list, target] of [
-    [preparedMetadata?.unavailableConnectionIds, unavailableConnectionIds],
-    [preparedMetadata?.revokedConnectionIds, revokedConnectionIds],
-  ] as const) {
-    if (Array.isArray(list)) {
-      for (const id of list) {
-        if (typeof id === 'string' && id.trim()) target.add(id.trim());
-      }
-    }
-  }
-  if (availability?.getUnavailableConnectionIds) {
-    for (const id of availability.getUnavailableConnectionIds()) {
-      if (typeof id === 'string' && id.trim()) unavailableConnectionIds.add(id.trim());
-    }
-  }
-  if (availability?.getRevokedConnectionIds) {
-    for (const id of availability.getRevokedConnectionIds()) {
-      if (typeof id === 'string' && id.trim()) revokedConnectionIds.add(id.trim());
-    }
-  }
-  return { unavailableConnectionIds, revokedConnectionIds };
-}
-
-/**
- * Projects active non-rule directory grants for an executor into read-only and
- * writable directory lists after verifying realpath and `dev:ino` `resourceIdentity`.
- * Any read-only directory already covered by a writable grant or `workspacePath` is excluded.
- */
-export function collectVerifiedGrantedDirs(
-  store: Store,
-  executor: { kind: string; id: string },
-  nowMs = Date.now(),
-  workspacePath?: string,
-): { readOnlyDirs: string[]; writableDirs: string[] } {
-  const rawReadOnlyDirs = new Set<string>();
-  const writableDirsSet = new Set<string>();
-  for (const grant of store.list<
-    Item & {
-      executor?: { kind?: string; id?: string };
-      toolName?: string;
-      resourcePath?: string;
-      resourceIdentity?: string;
-      access?: string;
-      ruleId?: string;
-      purpose?: string;
-      revoked?: boolean;
-      expiresAt?: number;
-    }
-  >(STORE_TABLES.grants)) {
-    if (grant.revoked === true) continue;
-    if (typeof grant.expiresAt === 'number' && grant.expiresAt <= nowMs) continue;
-    if (grant.ruleId || grant.purpose) continue;
-    if (grant.executor?.kind !== executor.kind || grant.executor?.id !== executor.id) continue;
-    const dir = typeof grant.resourcePath === 'string' ? grant.resourcePath.trim() : '';
-    if (!dir) continue;
-    let realDir: string;
-    try {
-      realDir = realpathSync(dir);
-      const st = statSync(realDir, { bigint: true });
-      if (!st.isDirectory()) continue;
-      if (typeof grant.resourceIdentity === 'string' && grant.resourceIdentity.trim()) {
-        if (`${String(st.dev)}:${String(st.ino)}` !== grant.resourceIdentity.trim()) continue;
-      }
-    } catch {
-      continue;
-    }
-    if (grant.toolName === 'write_file' && grant.access === 'write') {
-      writableDirsSet.add(realDir);
-    } else if (grant.toolName === 'read_file' || grant.access === 'read') {
-      rawReadOnlyDirs.add(realDir);
-    }
-  }
-  const writableDirs = [...writableDirsSet];
-  const readOnlyDirs = [...rawReadOnlyDirs].filter(
-    (ro) =>
-      (!workspacePath || !isWithinWorkspace(ro, workspacePath)) && !writableDirs.some((w) => isWithinWorkspace(ro, w)),
-  );
-  return { readOnlyDirs, writableDirs };
 }
