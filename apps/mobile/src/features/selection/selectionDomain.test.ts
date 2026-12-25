@@ -12,8 +12,9 @@ import {
 import { parseRichBlocksCached } from '../bots/richContentCache';
 import { buildQuotedMessagePrefix } from '../bots/bot-chat-helpers';
 
-test('sanitizeSelectedText strips object replacement chars, word joiners, list-marker tabs, and normalizes CRLF', () => {
+test('sanitizeSelectedText strips object replacement chars, narrow non-breaking code padding, word joiners, list-marker tabs, and normalizes CRLF', () => {
   assert.equal(sanitizeSelectedText('hello\uFFFC \u2060world\r\nline 2\rline 3'), 'hello world\nline 2\nline 3');
+  assert.equal(sanitizeSelectedText('run \u202Fpnpm test\u202F now'), 'run pnpm test now');
   assert.equal(
     sanitizeSelectedText('•\tFirst item\n1.\tSecond item\n\tindented code'),
     '• First item\n1. Second item\n\tindented code',
@@ -92,6 +93,14 @@ test('groupInlineSelectableMarkdownBlocks merges consecutive prose/headings/list
   assert.equal(canUseInlineNativeTextBlock(blocks[2]!), true);
   assert.equal(canUseInlineNativeTextBlock(blocks[3]!), false); // contains link/favicon chip
   assert.equal(canUseInlineNativeTextBlock(blocks[4]!), true);
+
+  // Links nested inside bold/strikethrough emphasis must also bypass plain UITextView runs so chips render.
+  const nestedBoldLinkBlocks = parseRichBlocksCached('Check **important [README.md](README.md)** now.');
+  assert.equal(canUseInlineNativeTextBlock(nestedBoldLinkBlocks[0]!), false);
+  const nestedProjected = selectableSegmentsToPlainText(
+    projectTextToSelectableSegments('Check **important [README.md](README.md)** now.'),
+  );
+  assert.equal(nestedProjected, 'Check important README.md now.');
 
   const grouped = groupInlineSelectableMarkdownBlocks(blocks, { enabled: true });
   assert.equal(grouped.length, 3);

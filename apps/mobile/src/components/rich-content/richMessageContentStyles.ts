@@ -1,4 +1,5 @@
 import { StyleSheet } from 'react-native';
+import { INLINE_CHIP_PADDING_VERTICAL } from '../../features/bots/inlineTextLayout';
 
 export const richMessageContentStyles = StyleSheet.create({
   root: { gap: 10 },
@@ -32,10 +33,10 @@ export const richMessageContentStyles = StyleSheet.create({
   tableRow: { flexDirection: 'row', width: '100%', borderBottomWidth: StyleSheet.hairlineWidth },
   tableCell: { paddingHorizontal: 12, paddingVertical: 9, flexShrink: 0 },
   quote: {
-    borderLeftWidth: 3,
+    borderLeftWidth: 2.5,
     borderRadius: 8,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 9,
   },
   list: { gap: 6 },
   listRow: { flexDirection: 'row', alignItems: 'flex-start' },
@@ -46,28 +47,26 @@ export const richMessageContentStyles = StyleSheet.create({
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 4,
+    marginTop: 5,
     marginRight: 8,
   },
   inlineLinkIconWrap: {
-    width: 16,
-    height: 13,
     paddingRight: 3,
     alignItems: 'center',
     justifyContent: 'center',
-    transform: [{ translateY: 1.5 }],
+  },
+  inlineChipWrap: {
+    paddingHorizontal: 2,
   },
   inlineChipPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    marginHorizontal: 2,
+    paddingVertical: INLINE_CHIP_PADDING_VERTICAL,
     borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: 320,
     overflow: 'hidden',
-    transform: [{ translateY: 2.5 }],
   },
 });

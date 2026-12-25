@@ -19,6 +19,7 @@ import {
 import type { useRemoteActions } from '../../context/RemoteAppContext';
 import type { A2uiSurfaceActionInput } from '../../features/attention/attentionStore';
 import type { MobileChatAttachment } from '../../features/bots/botChatStore';
+import { resolveUserBubbleTypography } from '../../features/bots/inlineTextLayout';
 import { buildGroupMessageActions } from '../../features/bots/messageActionBarModel';
 import { buildMobileSelectionActionPlan } from '../../features/selection/selectionActionPlan';
 import {
@@ -245,6 +246,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     );
   }
   if (msg.sender.kind === 'user') {
+    const userTypography = resolveUserBubbleTypography(theme.typography.base);
     const plainUserText = renderMobileMentionText(resolvedPlainText);
     const foldInfo = cardActionMeta
       ? {
@@ -305,8 +307,8 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                             right: 0,
                             top: 0,
                             opacity: 0,
-                            fontSize: theme.typography.base + 1,
-                            lineHeight: 22,
+                            fontSize: userTypography.fontSize,
+                            lineHeight: userTypography.lineHeight,
                           }}
                         >
                           {plainUserText}
@@ -317,7 +319,11 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                         selectable={!isUserCollapsed && !isShareSelecting}
                         highlightAllBroadcast
                         numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-                        style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+                        style={{
+                          color: theme.colors.text,
+                          fontSize: userTypography.fontSize,
+                          lineHeight: userTypography.lineHeight,
+                        }}
                       />
                     </View>
                     {canFoldUser && !isShareSelecting ? (

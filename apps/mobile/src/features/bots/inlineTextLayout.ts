@@ -25,6 +25,41 @@ export interface ListItemTypography {
   lineHeight: number;
 }
 
+export interface InlineChipTextLayout {
+  fontSize: number;
+  lineHeight: number;
+  includeFontPadding?: false;
+}
+
+export interface InlineChipMetrics {
+  textLayout: InlineChipTextLayout;
+  boxHeight: number;
+  translateY: number;
+}
+
+export interface InlineMentionMetrics {
+  textLayout: InlineChipTextLayout;
+  avatarSize: number;
+  iconSize: number;
+  iconBoxSize: number;
+  boxHeight: number;
+  translateY: number;
+}
+
+export interface InlineLinkIconMetrics {
+  iconSize: number;
+  boxSize: number;
+  width: number;
+  translateY: number;
+}
+
+export const INLINE_CHIP_PADDING_VERTICAL = 1.5;
+const INLINE_CHIP_HAIRLINE_BORDER_SUM = 0.67;
+
+function roundHalf(value: number): number {
+  return Math.round(value * 2) / 2;
+}
+
 /**
  * Resolves platform-safe React Native `<Text>` layout props for rich inline Markdown.
  *
@@ -82,6 +117,26 @@ export function resolveListItemTypography(baseFontSize: number): ListItemTypogra
 }
 
 /**
+ * Scalable user-bubble typography matching body prose rhythm so multi-line `@` mention pills
+ * inside user prompts never collide vertically at `default`, `large`, or `xlarge` presets.
+ */
+export function resolveUserBubbleTypography(baseFontSize: number): ListItemTypography {
+  return resolveBodyTextTypography(baseFontSize);
+}
+
+/**
+ * Scalable blockquote typography so quotes and embedded file/link chips keep comfortable
+ * leading across all 4 font-size presets.
+ */
+export function resolveBlockquoteTypography(baseFontSize: number): ListItemTypography {
+  const fontSize = Math.round(baseFontSize);
+  return {
+    fontSize,
+    lineHeight: Math.max(22, fontSize + 8),
+  };
+}
+
+/**
  * Aligns bullet and ordered-index markers with the first line of list item prose.
  */
 export function resolveListMarkerTextLayout(
@@ -92,16 +147,142 @@ export function resolveListMarkerTextLayout(
 }
 
 /**
+ * Centers a GFM task-list checkbox vertically against the first line of list prose.
+ */
+export function resolveTaskCheckboxTopMargin(lineHeight: number, boxSize = 15): number {
+  return Math.max(3, Math.round((lineHeight - boxSize) / 2));
+}
+
+/**
  * Resolves typography props for inline link chip labels rendered inside a nested `<View>`,
  * which creates an independent Fabric `ParagraphShadowNode` that does not inherit outer
  * Android `includeFontPadding` settings.
  */
-export function resolveInlineChipTextLayout(
-  platform: string,
-  inlineCodeFontSize: number,
-): { fontSize: number; lineHeight: number; includeFontPadding?: false } {
+export function resolveInlineChipTextLayout(platform: string, inlineCodeFontSize: number): InlineChipTextLayout {
   const lineHeight = Math.max(16, inlineCodeFontSize + 3);
   return platform === 'android'
     ? { fontSize: inlineCodeFontSize, lineHeight, includeFontPadding: false }
     : { fontSize: inlineCodeFontSize, lineHeight };
+}
+
+/**
+ * Computes the downward `translateY` needed to visually center an inline `<View>` attachment
+ * inside a React Native `<Text>` line across iOS and Android Fabric renderers.
+ *
+ * - Both `RCTTextLayoutManager` (iOS) and `TextLayoutManager` (Android) anchor an inline
+ *   attachment's bottom edge to the line baseline (`y = baseline - boxHeight`).
+ * - On Android, `CustomLineHeightSpan` distributes half-leading without an attribute baseline
+ *   shift, so centering against CJK/Latin visual ink center (`~0.36 * fontSize` above baseline)
+ *   requires `boxHeight / 2 - 0.36 * fontSize`.
+ * - On iOS Fabric, `RCTApplyBaselineOffset` shifts glyphs upward via `NSBaselineOffsetAttributeName`
+ *   while interacting with `NSLayoutManager` attachment placement, adding a line-height-dependent
+ *   upward bias calibrated empirically across body, heading, table, and icon sizes.
+ */
+export function resolveInlineAttachmentTranslateY(input: {
+  platform: string;
+  fontSize: number;
+  lineHeight: number;
+  boxHeight: number;
+}): number {
+  const fontSize = Math.max(10, Number.isFinite(input.fontSize) ? input.fontSize : 15);
+  const lineHeight = Math.max(fontSize, Number.isFinite(input.lineHeight) ? input.lineHeight : fontSize + 10);
+  const boxHeight = Math.max(0, Number.isFinite(input.boxHeight) ? input.boxHeight : 0);
+  if (input.platform === 'ios') {
+    return roundHalf(boxHeight / 2 - 0.1 * fontSize - 0.2 * lineHeight + 3.25);
+  }
+  return roundHalf(boxHeight / 2 - 0.36 * fontSize);
+}
+
+/**
+ * Resolves label metrics, outer pill height, and vertical alignment offset for inline
+ * file, GitHub, flow, and PDF citation chips rendered inside `<Text>`.
+ */
+export function resolveInlineChipMetrics(input: {
+  platform: string;
+  fontSize: number;
+  lineHeight: number;
+  inlineCodeFontSize?: number;
+}): InlineChipMetrics {
+  const chipFontSize = input.inlineCodeFontSize ?? Math.max(12, Math.floor(input.fontSize - 1.5));
+  const textLayout = resolveInlineChipTextLayout(input.platform, chipFontSize);
+  const boxHeight = textLayout.lineHeight + INLINE_CHIP_PADDING_VERTICAL * 2 + INLINE_CHIP_HAIRLINE_BORDER_SUM;
+  const translateY = resolveInlineAttachmentTranslateY({
+    platform: input.platform,
+    fontSize: input.fontSize,
+    lineHeight: input.lineHeight,
+    boxHeight,
+  });
+  return { textLayout, boxHeight, translateY };
+}
+
+/**
+ * Resolves label metrics, avatar/icon sizes, pill height, and vertical alignment offset
+ * for structured `@` mention pills rendered inside user bubbles or assistant prose.
+ */
+export function resolveInlineMentionMetrics(input: {
+  platform: string;
+  fontSize: number;
+  lineHeight: number;
+}): InlineMentionMetrics {
+  const chipFontSize = Math.max(12, Math.round(input.fontSize - 1));
+  const textLayout = resolveInlineChipTextLayout(input.platform, chipFontSize);
+  const avatarSize = Math.max(14, Math.min(18, chipFontSize));
+  const iconSize = Math.max(11.5, Math.min(14, chipFontSize - 2));
+  const iconBoxSize = Math.max(13, Math.min(16, chipFontSize - 0.5));
+  const contentHeight = Math.max(textLayout.lineHeight, avatarSize, iconBoxSize);
+  const boxHeight = contentHeight + INLINE_CHIP_PADDING_VERTICAL * 2 + INLINE_CHIP_HAIRLINE_BORDER_SUM;
+  const translateY = resolveInlineAttachmentTranslateY({
+    platform: input.platform,
+    fontSize: input.fontSize,
+    lineHeight: input.lineHeight,
+    boxHeight,
+  });
+  return { textLayout, avatarSize, iconSize, iconBoxSize, boxHeight, translateY };
+}
+
+/**
+ * Resolves favicon/globe slot size and vertical alignment offset for inline web prose links.
+ */
+export function resolveInlineLinkIconMetrics(input: {
+  platform: string;
+  fontSize: number;
+  lineHeight: number;
+}): InlineLinkIconMetrics {
+  const iconSize = Math.max(11, Math.min(14, roundHalf(input.fontSize - 3)));
+  const boxSize = iconSize + 1;
+  const translateY = resolveInlineAttachmentTranslateY({
+    platform: input.platform,
+    fontSize: input.fontSize,
+    lineHeight: input.lineHeight,
+    boxHeight: boxSize,
+  });
+  return {
+    iconSize,
+    boxSize,
+    width: boxSize + 3,
+    translateY,
+  };
+}
+
+/**
+ * Resolves subtle, legible inline-code fill across light and dark mobile themes so inline
+ * code stays clearly readable on warm-stone canvases and matches native `UITextView` runs.
+ */
+export function resolveInlineCodeBackground(theme: {
+  scheme: 'light' | 'dark';
+  colors: { quiet: string; selected: string };
+}): string {
+  return theme.scheme === 'light' ? theme.colors.selected : theme.colors.quiet;
+}
+
+/**
+ * Resolves calm L2 surface and border colors for inline file/link chips across light and dark modes.
+ */
+export function resolveInlineChipSurface(theme: {
+  scheme: 'light' | 'dark';
+  colors: { surfaceL2: string; raised: string; border: string; fieldBorder: string };
+}): { backgroundColor: string; borderColor: string } {
+  return theme.scheme === 'dark'
+    ? { backgroundColor: theme.colors.raised, borderColor: theme.colors.fieldBorder }
+    : { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border };
 }

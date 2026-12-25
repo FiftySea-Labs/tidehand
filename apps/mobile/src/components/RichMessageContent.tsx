@@ -1,27 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
-import { classifyInlineLink, repairStreamingMarkdown } from '@tidehand/composer-kit';
+import { repairStreamingMarkdown } from '@tidehand/composer-kit';
 import { parseA2uiText } from '@tidehand/remote-protocol';
 import type { A2uiSurfaceActionInput } from '../features/attention/attentionStore';
-import {
-  resolveMobileInternalRouteHref,
-  stripOuterInlineMarkdown,
-  type InlineMarkdownSpan,
-  type RichListItem,
-} from '../features/bots/botChatStore';
+import type { InlineMarkdownSpan, RichListItem } from '../features/bots/botChatStore';
 import { tableToCsv } from '../features/bots/codeHighlight';
 import {
+  resolveBlockquoteTypography,
   resolveBodyTextTypography,
-  resolveInlineChipTextLayout,
-  resolveInlineMarkdownTextLayout,
   resolveListItemTypography,
   resolveListMarkerTextLayout,
+  resolveTaskCheckboxTopMargin,
 } from '../features/bots/inlineTextLayout';
-import { parseKatexNative } from '../features/media/mobileKatexNative';
-import { formatMobileExternalLinkLogTarget, openMobileExternalLink } from '../features/bots/mobileExternalLink';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
 import {
   getRichContentCacheStats,
@@ -35,31 +27,21 @@ import { resolveMobileInlineWordFadeEnabled } from '../features/bots/useStreamin
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { InteractiveUiBlockCard } from './attention-card/InteractiveUiBlockCard';
-import { parseProjectWikiLinkUrl } from '../features/projects/projectMarkdownHelpers';
 import { richMessageContentStyles as styles } from './rich-content/richMessageContentStyles';
-import { Reicon, type ReiconName } from './Reicon';
-import { InlineLinkFavicon } from './InlineLinkFavicon';
+import { Reicon } from './Reicon';
 import { HighlightedCodeText } from './rich-content/HighlightedCodeText';
+import { InlineMarkdownText } from './rich-content/InlineMarkdownText';
 import { CollapsibleCodeBlock } from './rich-content/MobileCollapsibleCodeBlock';
 import { MobileHtmlArtifactCard } from './rich-content/MobileHtmlArtifactCard';
-import { renderTextWithPdfCitations } from './rich-content/InlinePdfCitationChips';
 import { MobileInlineChartBlock } from './rich-content/MobileInlineChartBlock';
 import { MobileMarkdownImage, type MobileResolvedLocalImage } from './rich-content/MobileMarkdownImage';
-import { MobileKatexMath } from './rich-content/MobileKatexMath';
 import { MobileMathBlock } from './rich-content/MobileMathBlock';
 import { MobileMermaidBlock } from './rich-content/MobileMermaidBlock';
 import { MobileSvgArtifactCard } from './rich-content/MobileSvgArtifactCard';
 import { isNativeInlineSelectableTextAvailable } from 'tidehand-selectable-text';
 import { groupInlineSelectableMarkdownBlocks } from '../features/selection/selectableDocumentProjection';
-import { AndroidSelectionMenuText, InlineNativeSelectableRun } from './selection/InlineSelectableTextBlock';
-import {
-  StreamingBlockFade,
-  StreamingTailDot,
-  StreamingTailText,
-  StreamRevealProvider,
-} from './rich-content/StreamingRevealPrimitives';
-import { WebBrandIcon } from './WebBrandIcon';
-import { isMonoLinkKind, mobileInlineLinkIcon, mobileInlineLinkIconColor } from './rich-content/mobileInlineLinkMeta';
+import { InlineNativeSelectableRun } from './selection/InlineSelectableTextBlock';
+import { StreamingBlockFade, StreamingTailDot, StreamRevealProvider } from './rich-content/StreamingRevealPrimitives';
 
 export {
   getRichContentCacheStats,
@@ -69,312 +51,6 @@ export {
   resetRichContentCacheStats,
   tokenizeCodeLineCached,
 };
-
-const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
-  text: string;
-  spans?: readonly InlineMarkdownSpan[];
-  fontSize: number;
-  lineHeight: number;
-  color: string;
-  fontWeight?: '400' | '500' | '600' | '700';
-  tabularNums?: boolean;
-  selectable?: boolean;
-  tailWordFade?: boolean;
-  initialTailSettled?: boolean;
-  showTailDot?: boolean;
-  /** Defers remote favicon fetches while a streaming tail block is still actively mutating. */
-  deferFavicons?: boolean;
-  /** Disables global LRU writes for actively mutating streaming tail text so settled spans stay cached. */
-  cacheInlineSpans?: boolean;
-  blockKey?: string;
-  copiedKey?: string | null;
-  onCopyPath?: (key: string, path: string) => void;
-  onOpenInternalRoute?: (internalRoute: string) => void;
-  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onOpenWikiLink?: (target: string) => void;
-  onToggleTaskCheckbox?: (taskIndex: number) => void;
-}) {
-  const { theme } = useMobileTheme();
-  const cacheInlineSpans = props.cacheInlineSpans !== false;
-  const spans = useMemo(
-    () => props.spans ?? parseInlineSpansCached(props.text, { cache: cacheInlineSpans }),
-    [cacheInlineSpans, props.spans, props.text],
-  );
-  const textLayout = resolveInlineMarkdownTextLayout({
-    platform: Platform.OS,
-    fontSize: props.fontSize,
-    lineHeight: props.lineHeight,
-    fontWeight: props.fontWeight,
-    tabularNums: props.tabularNums,
-  });
-  const lastTextSpanIdx = useMemo(() => {
-    if (!props.tailWordFade) return -1;
-    for (let i = spans.length - 1; i >= 0; i -= 1) {
-      if (spans[i]?.kind === 'text') return i;
-    }
-    return -1;
-  }, [props.tailWordFade, spans]);
-
-  return (
-    <AndroidSelectionMenuText
-      selectable={props.selectable}
-      textBreakStrategy={textLayout.textBreakStrategy}
-      style={{
-        color: props.color,
-        ...textLayout.style,
-      }}
-    >
-      {spans.map((span, idx) => {
-        if (span.kind === 'bold_italic') {
-          return (
-            <Text key={idx} style={{ fontWeight: '700', fontStyle: 'italic' }}>
-              {span.text}
-            </Text>
-          );
-        }
-        if (span.kind === 'bold') {
-          return (
-            <Text key={idx} style={{ fontWeight: '700' }}>
-              {span.text}
-            </Text>
-          );
-        }
-        if (span.kind === 'italic') {
-          return (
-            <Text key={idx} style={{ fontStyle: 'italic' }}>
-              {span.text}
-            </Text>
-          );
-        }
-        if (span.kind === 'image') {
-          return <React.Fragment key={idx}>{span.alt || span.url}</React.Fragment>;
-        }
-        if (span.kind === 'strike') {
-          return (
-            <Text key={idx} style={{ textDecorationLine: 'line-through', color: theme.colors.muted }}>
-              {span.text}
-            </Text>
-          );
-        }
-        if (span.kind === 'math') {
-          const parsed = parseKatexNative(span.text, false);
-          if (parsed.supported) {
-            return (
-              <MobileKatexMath
-                key={idx}
-                tree={parsed.tree}
-                tex={span.text}
-                displayMode={false}
-                fontSize={props.fontSize}
-                color={props.color}
-              />
-            );
-          }
-          // Invalid LaTeX or rare unsupported inline construct degrades cleanly to raw text.
-          return <React.Fragment key={idx}>{span.text}</React.Fragment>;
-        }
-        if (span.kind === 'code') {
-          return (
-            <Text
-              key={idx}
-              style={{
-                fontFamily: theme.typography.fontMono,
-                fontSize: textLayout.inlineCodeFontSize,
-                backgroundColor: theme.colors.quiet,
-                color: theme.colors.codeText,
-              }}
-            >
-              {` ${span.text} `}
-            </Text>
-          );
-        }
-        if (span.kind === 'link') {
-          const cleanLabel = stripOuterInlineMarkdown(span.label);
-          const wikiTarget = parseProjectWikiLinkUrl(span.url);
-          if (wikiTarget) {
-            return (
-              <Text
-                key={idx}
-                onPress={props.onOpenWikiLink ? () => props.onOpenWikiLink?.(wikiTarget) : undefined}
-                style={{
-                  ...textLayout.style,
-                  color: theme.colors.accent,
-                  textDecorationLine: props.onOpenWikiLink ? 'underline' : 'none',
-                  textDecorationColor: theme.colors.accent,
-                  fontWeight: '500',
-                }}
-              >
-                {cleanLabel}
-              </Text>
-            );
-          }
-          const classified = classifyInlineLink(span.url, cleanLabel);
-          if (!classified) {
-            return <React.Fragment key={idx}>{cleanLabel}</React.Fragment>;
-          }
-
-          const linkCopyKey = `${props.blockKey ?? 'inline'}-link-${idx}`;
-          const isPathCopied = classified.action === 'copy_path' && props.copiedKey === linkCopyKey;
-          const iconName: ReiconName = isPathCopied ? 'check' : mobileInlineLinkIcon(classified);
-          const iconColor = isPathCopied ? theme.colors.successFg : mobileInlineLinkIconColor(classified, theme);
-          const useBrandGlyph =
-            !isPathCopied && Boolean(classified.webBrand) && !classified.githubSubkind && !classified.fileVisualKind;
-          const handleLinkPress = () => {
-            if (classified.action === 'external' && classified.href) {
-              void openMobileExternalLink(
-                classified.href,
-                (url) => Linking.openURL(url),
-                (err, safeUrl) => {
-                  console.warn(
-                    '[mobile-links] failed to open external link:',
-                    formatMobileExternalLinkLogTarget(safeUrl),
-                    err instanceof Error ? err.name : 'Error',
-                  );
-                },
-              );
-              return;
-            }
-            if (classified.action === 'internal_route' && classified.internalRoute) {
-              if (props.onOpenInternalRoute) {
-                props.onOpenInternalRoute(classified.internalRoute);
-                return;
-              }
-              const targetHref = resolveMobileInternalRouteHref(classified.internalRoute);
-              if (targetHref) {
-                router.push(targetHref as never);
-              }
-              return;
-            }
-            if (classified.action === 'copy_path' && classified.copyPath) {
-              if (props.onCopyPath) {
-                props.onCopyPath(linkCopyKey, classified.copyPath);
-              } else {
-                void Clipboard.setStringAsync(classified.copyPath).catch(() => {});
-                if (Platform.OS === 'ios') {
-                  void Haptics.selectionAsync().catch(() => {});
-                }
-              }
-            }
-          };
-
-          if (classified.style === 'prose') {
-            const fallbackIcon =
-              useBrandGlyph && classified.webBrand ? (
-                <WebBrandIcon brand={classified.webBrand} color={iconColor} size={12} boxSize={13} />
-              ) : (
-                <Reicon name={iconName} color={iconColor} size={12} boxSize={13} />
-              );
-            return (
-              <Text key={idx} onPress={handleLinkPress}>
-                <View pointerEvents="none" style={styles.inlineLinkIconWrap}>
-                  <InlineLinkFavicon
-                    classified={classified}
-                    disabled={isPathCopied || Boolean(props.deferFavicons)}
-                    size={12}
-                    boxSize={13}
-                    darkBackingColor={theme.scheme === 'dark' ? theme.colors.faviconDarkBacking : undefined}
-                    fallback={fallbackIcon}
-                  />
-                </View>
-                {'\u2060'}
-                <Text
-                  style={{
-                    color: theme.colors.text,
-                    textDecorationLine: 'underline',
-                    textDecorationColor: theme.colors.fieldBorder,
-                  }}
-                >
-                  {classified.displayText}
-                </Text>
-              </Text>
-            );
-          }
-
-          const monoChip = isMonoLinkKind(classified.kind);
-          const chipTextLayout = resolveInlineChipTextLayout(Platform.OS, textLayout.inlineCodeFontSize);
-          const chipFallbackIcon =
-            useBrandGlyph && classified.webBrand ? (
-              <WebBrandIcon brand={classified.webBrand} color={iconColor} size={11.5} boxSize={13} />
-            ) : (
-              <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
-            );
-          return (
-            <Text key={idx} onPress={handleLinkPress}>
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.inlineChipPill,
-                  {
-                    backgroundColor: theme.colors.surfaceL2,
-                    borderColor: isPathCopied ? theme.colors.success : theme.colors.border,
-                  },
-                ]}
-              >
-                <InlineLinkFavicon
-                  classified={classified}
-                  disabled={isPathCopied || Boolean(props.deferFavicons)}
-                  size={11.5}
-                  boxSize={13}
-                  darkBackingColor={theme.scheme === 'dark' ? theme.colors.faviconDarkBacking : undefined}
-                  fallback={chipFallbackIcon}
-                />
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    flexShrink: 1,
-                    color: theme.colors.text,
-                    fontWeight: '500',
-                    fontFamily: monoChip ? theme.typography.fontMono : undefined,
-                    ...chipTextLayout,
-                  }}
-                >
-                  {classified.displayText}
-                  {classified.suffix ? (
-                    <Text
-                      style={{
-                        color: theme.colors.muted,
-                        fontFamily: theme.typography.fontMono,
-                        fontWeight: '400',
-                        fontVariant: ['tabular-nums'],
-                      }}
-                    >
-                      {classified.suffix.startsWith('#') ? ` ${classified.suffix}` : classified.suffix}
-                    </Text>
-                  ) : null}
-                </Text>
-              </View>
-            </Text>
-          );
-        }
-        if (props.tailWordFade && idx === lastTextSpanIdx) {
-          return (
-            <StreamingTailText
-              key={idx}
-              text={span.text}
-              enabled
-              initialSettled={props.initialTailSettled}
-              color={props.color}
-              style={{ color: props.color, ...textLayout.style }}
-            />
-          );
-        }
-        if (props.onOpenPdfCitation && span.text.includes('[')) {
-          const cited = renderTextWithPdfCitations({
-            text: span.text,
-            keyPrefix: String(idx),
-            inlineCodeFontSize: textLayout.inlineCodeFontSize,
-            theme,
-            chipStyle: styles.inlineChipPill,
-            onOpenPdfCitation: props.onOpenPdfCitation,
-          });
-          if (cited) return <React.Fragment key={idx}>{cited}</React.Fragment>;
-        }
-        return <React.Fragment key={idx}>{span.text}</React.Fragment>;
-      })}
-      {props.showTailDot !== undefined ? <StreamingTailDot active={props.showTailDot} inline /> : null}
-    </AndroidSelectionMenuText>
-  );
-});
 
 const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
   blockKey: string;
@@ -471,6 +147,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                   selectable={props.selectable}
                   deferFavicons={props.isStreamingTail}
                   cacheInlineSpans={props.cacheInlineSpans}
+                  chipMaxWidth={layout.columnWidths[hIdx] ? Math.max(84, layout.columnWidths[hIdx] - 28) : undefined}
                 />
               </View>
             ))}
@@ -503,6 +180,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                     selectable={props.selectable}
                     deferFavicons={props.isStreamingTail}
                     cacheInlineSpans={props.cacheInlineSpans}
+                    chipMaxWidth={layout.columnWidths[cIdx] ? Math.max(84, layout.columnWidths[cIdx] - 28) : undefined}
                   />
                 </View>
               ))}
@@ -791,6 +469,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
 
     if (block.kind === 'blockquote') {
       const quoteDepth = block.depth ?? 1;
+      const quoteTypography = resolveBlockquoteTypography(theme.typography.base);
       return (
         <View
           style={[
@@ -804,8 +483,8 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
         >
           <InlineMarkdownText
             text={block.text}
-            fontSize={theme.typography.base}
-            lineHeight={22}
+            fontSize={quoteTypography.fontSize}
+            lineHeight={quoteTypography.lineHeight}
             color={theme.colors.textSecondary}
             selectable={selectable}
             tailWordFade={tailWordFade}
@@ -827,6 +506,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
     if (block.kind === 'list') {
       const listTypography = resolveListItemTypography(theme.typography.base);
       const markerLayout = resolveListMarkerTextLayout(Platform.OS, listTypography.lineHeight);
+      const taskTopMargin = resolveTaskCheckboxTopMargin(listTypography.lineHeight);
       const listItems: RichListItem[] =
         block.richItems && block.richItems.length > 0
           ? block.richItems
@@ -845,6 +525,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             const taskBoxStyle = [
               styles.taskBox,
               {
+                marginTop: taskTopMargin,
                 borderColor: item.checked ? theme.colors.accent : theme.colors.fieldBorder,
                 backgroundColor: item.checked ? theme.colors.accent : 'transparent',
               },
