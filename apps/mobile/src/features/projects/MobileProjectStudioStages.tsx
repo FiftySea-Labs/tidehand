@@ -521,7 +521,6 @@ export function MobileProjectStudioChatStage(props: {
   ) => void;
   onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onRegisterDraftSetter: (setter: (value: string) => void) => void;
-  consumeDispatchModeOverride?: () => 'parallel' | 'sequential' | undefined;
   onDraftCleared?: () => void;
 }) {
   const { theme, language, activeEntity, projectId } = props;
@@ -601,7 +600,6 @@ export function MobileProjectStudioChatStage(props: {
     <EmbeddedGroupChatView
       key={`${projectId ?? ''}:group:${activeEntity.id}`}
       groupId={activeEntity.id}
-      consumeDispatchModeOverride={props.consumeDispatchModeOverride}
       onDraftCleared={props.onDraftCleared}
       {...shared}
     />

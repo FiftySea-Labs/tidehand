@@ -1,10 +1,12 @@
-import { HostError, type Handlers, type Runs, type Store } from '../../shared/host';
+import { HostError, type Handlers, type Item, type Runs, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
 import type { RemoteAclStore } from '../remote/acl';
 import type { Attachments } from './attachments';
 import type { CompactionSummarizer } from './context';
 import { createGroupAutoCompactor, type GroupBotCompaction } from './group-chat-compaction';
+import { GROUP_HANDOFF_DEFAULT_MAX_HOPS, normalizeGroupMaxHops } from './group-chat-handoff';
 import {
   createGroupTurnContextManager,
   resolveGroupUserDisplayName,
@@ -52,6 +54,8 @@ export {
   type GroupSession,
 };
 
+const GROUP_BOT_MENTIONS_MIGRATION_ID = 'group-bot-mentions-v1';
+
 /**
  * Native Multi-BOT Group Chat domain.
  *
@@ -83,6 +87,41 @@ export function createGroupChats(
     aclStore: extras?.aclStore,
     groupTurnCtx,
   });
+
+  // One-time idempotent upgrade for legacy group chats: enable BOT-to-BOT `@mention` relay
+  // by default and unify default routing (`lead`) & dispatch (`parallel`) while preserving
+  // any subsequent explicit user opt-outs.
+  if (!store.get<Item>(STORE_TABLES.host_migrations, GROUP_BOT_MENTIONS_MIGRATION_ID)) {
+    const migratedAt = clockNow();
+    store.transaction(() => {
+      for (const gc of store.list<GroupChat>(GROUP_CHATS_TABLE)) {
+        const nextMaxHops =
+          typeof gc.maxHops === 'number' && Number.isFinite(gc.maxHops) && gc.maxHops >= 2
+            ? normalizeGroupMaxHops(gc.maxHops, GROUP_HANDOFF_DEFAULT_MAX_HOPS)
+            : GROUP_HANDOFF_DEFAULT_MAX_HOPS;
+        const needsUpdate =
+          gc.defaultResponder !== 'lead' ||
+          gc.dispatchMode !== 'parallel' ||
+          gc.allowHandoff !== true ||
+          gc.maxHops !== nextMaxHops;
+        if (!needsUpdate) continue;
+        store.put<GroupChat>(GROUP_CHATS_TABLE, {
+          ...gc,
+          defaultResponder: 'lead',
+          dispatchMode: 'parallel',
+          allowHandoff: true,
+          maxHops: nextMaxHops,
+          version: gc.version + 1,
+          updatedAt: migratedAt,
+        });
+        helpers.bumpSessionEpochs(gc.id);
+      }
+      store.put(STORE_TABLES.host_migrations, {
+        id: GROUP_BOT_MENTIONS_MIGRATION_ID,
+        appliedAt: migratedAt,
+      });
+    });
+  }
 
   const { prepare, validateActiveSecurity, validatePrepared } = createGroupChatPreparer({
     store,

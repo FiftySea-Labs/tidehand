@@ -107,19 +107,21 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
               ? previous.leadBotId
               : memberBotIds[0]!;
 
-        const defaultResponder = normalizeDefaultResponder(
-          input.defaultResponder,
-          previous?.defaultResponder ?? 'lead',
-        );
-        const allowHandoff = Object.hasOwn(input, 'allowHandoff')
-          ? input.allowHandoff === true
-          : (previous?.allowHandoff ?? false);
-        const dispatchMode = Object.hasOwn(input, 'dispatchMode')
-          ? normalizeGroupDispatchMode(input.dispatchMode, previous?.dispatchMode ?? 'parallel')
-          : previous?.dispatchMode;
+        if (Object.hasOwn(input, 'defaultResponder')) {
+          normalizeDefaultResponder(input.defaultResponder, 'lead');
+        }
+        const defaultResponder = 'lead' as const;
+        const allowHandoff =
+          input.allowHandoff !== undefined && input.allowHandoff !== null
+            ? input.allowHandoff === true
+            : (previous?.allowHandoff ?? true);
+        if (Object.hasOwn(input, 'dispatchMode')) {
+          normalizeGroupDispatchMode(input.dispatchMode, 'parallel');
+        }
+        const dispatchMode = 'parallel' as const;
         const maxHops = Object.hasOwn(input, 'maxHops')
           ? normalizeGroupMaxHops(input.maxHops, previous?.maxHops ?? GROUP_HANDOFF_DEFAULT_MAX_HOPS)
-          : previous?.maxHops;
+          : (previous?.maxHops ?? GROUP_HANDOFF_DEFAULT_MAX_HOPS);
 
         const now = Date.now();
         const next: GroupChat = {
@@ -257,14 +259,19 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
         const name = optionalText(input.name, 'name', MAX_GROUP_NAME_CHARS) ?? defaultName;
         const instructions = optionalText(input.instructions, 'instructions', MAX_GROUP_INSTRUCTIONS_CHARS);
         const groupId = optionalText(input.groupId, 'groupId', 200) ?? sourceBot.groupId;
-        const defaultResponder = normalizeDefaultResponder(input.defaultResponder, 'lead');
-        const allowHandoff = input.allowHandoff === true;
-        const dispatchMode = Object.hasOwn(input, 'dispatchMode')
-          ? normalizeGroupDispatchMode(input.dispatchMode, 'parallel')
-          : undefined;
+        if (Object.hasOwn(input, 'defaultResponder')) {
+          normalizeDefaultResponder(input.defaultResponder, 'lead');
+        }
+        const defaultResponder = 'lead' as const;
+        const allowHandoff =
+          input.allowHandoff !== undefined && input.allowHandoff !== null ? input.allowHandoff === true : true;
+        if (Object.hasOwn(input, 'dispatchMode')) {
+          normalizeGroupDispatchMode(input.dispatchMode, 'parallel');
+        }
+        const dispatchMode = 'parallel' as const;
         const maxHops = Object.hasOwn(input, 'maxHops')
           ? normalizeGroupMaxHops(input.maxHops, GROUP_HANDOFF_DEFAULT_MAX_HOPS)
-          : undefined;
+          : GROUP_HANDOFF_DEFAULT_MAX_HOPS;
 
         const now = Date.now();
         const groupChat = store.put<GroupChat>(GROUP_CHATS_TABLE, {

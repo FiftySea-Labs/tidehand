@@ -461,9 +461,6 @@ export function GroupComposer(props: {
       const target = botsById().get(props.replyTo.sender.botId);
       if (target) return t('desktop.nav.willReplyTo', { name: target.name });
     }
-    if (props.groupChat.defaultResponder === 'mentions_only') {
-      return t('desktop.nav.typeToPickBotsMessages');
-    }
     const lead = leadBot();
     return lead ? t('desktop.nav.typeToMentionLeadResponds', { name: lead.name }) : t('desktop.nav.typeToMentionABot');
   });

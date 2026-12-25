@@ -98,7 +98,6 @@ export interface EmbeddedGroupChatViewProps {
   ) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  consumeDispatchModeOverride?: () => 'parallel' | 'sequential' | undefined;
   onDraftCleared?: () => void;
 }
 
@@ -526,7 +525,6 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
               mergedRefs.length ? mergedRefs : undefined,
               undefined,
               projectId,
-              props.consumeDispatchModeOverride?.(),
             );
             const nextSid = sent?.groupSessionId ?? sent?.sessionId ?? sessionIdAtSend;
             if (nextSid && nextSid !== sessionIdAtSend) {

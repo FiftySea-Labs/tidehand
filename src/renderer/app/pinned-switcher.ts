@@ -35,7 +35,7 @@ export function buildPreviewGroupFixtures(
         memberBotIds: ['harbor', 'atlas', 'quill'],
         leadBotId: 'harbor',
         defaultResponder: 'lead',
-        allowHandoff: false,
+        allowHandoff: true,
         archived: false,
         createdAt: 1,
         updatedAt: 2,

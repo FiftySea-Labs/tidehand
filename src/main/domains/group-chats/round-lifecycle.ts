@@ -5,12 +5,7 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
 import type { Attachments } from '../attachments';
 import type { Bot } from '../bots';
-import {
-  clearRunGroupHandoff,
-  consumeRunGroupHandoff,
-  dispatchNextGroupHandoffHop,
-  effectiveRoundMaxHops,
-} from '../group-chat-handoff';
+import { dispatchNextGroupHandoffHop, effectiveRoundMaxHops } from '../group-chat-handoff';
 import {
   advanceGroupBotCursor,
   bindGroupMessageDeliverables,
@@ -58,6 +53,7 @@ export interface DispatchMemberRunsParams {
     originalUserMessageId?: string;
     includePriorRoundHops?: boolean;
     visitedBotIds?: string[];
+    botTurnCounts?: Record<string, number>;
   };
   origin: Data;
   principalId: string;
@@ -78,7 +74,6 @@ export function createGroupRoundLifecycle(deps: CreateGroupRoundLifecycleDeps) {
     const session = groupSessionId ? store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId) : undefined;
     const bot = store.get<Bot>(STORE_TABLES.bots, run.request.executor.id);
     if (!groupChatId || !groupSessionId || !session || session.groupChatId !== groupChatId || !bot) {
-      clearRunGroupHandoff(store, run.id);
       groupTurnCtx.settle(run.id, 'failed');
       if (groupRoundId) refreshRoundState(groupRoundId);
       return;
@@ -86,7 +81,6 @@ export function createGroupRoundLifecycle(deps: CreateGroupRoundLifecycleDeps) {
 
     const msgId = `run:${run.id}`;
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
-    const stagedHandoff = consumeRunGroupHandoff(store, run.id);
     const hasContent = Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0 || stagedAttachments.length > 0);
     const isDeliveredTurn = run.status === 'succeeded' || (run.status === 'partial' && hasContent);
     groupTurnCtx.settle(run.id, isDeliveredTurn ? run.status : 'failed');
@@ -178,7 +172,6 @@ export function createGroupRoundLifecycle(deps: CreateGroupRoundLifecycleDeps) {
           groupRoundId,
           settledRun: run,
           settledMessage: settledMsg,
-          stagedHandoff,
           resolveCallerPolicy,
           writeSystemMessage: (sess, msgText, extra) =>
             writeGroupMessage(sess, { kind: 'system', displayName: 'System' }, msgText, extra),
@@ -197,16 +190,9 @@ export function createGroupRoundLifecycle(deps: CreateGroupRoundLifecycleDeps) {
     if (params.targets.length === 0) return { runIds: [] };
     const now = Date.now();
     const roundId = `ground_${randomUUID()}`;
-    const effectiveMode: GroupDispatchMode = params.dispatchModeOverride ?? params.groupChat.dispatchMode ?? 'parallel';
+    const effectiveMode: GroupDispatchMode = 'parallel';
     const roundMaxHops = effectiveRoundMaxHops(undefined, params.groupChat);
-    const isSequentialPipeline = effectiveMode === 'sequential' && params.targets.length > 1;
-    const immediateTargets = isSequentialPipeline ? [params.targets[0]!] : params.targets;
-    const pendingBotIds = isSequentialPipeline ? params.targets.slice(1).map((b) => b.id) : [];
-    const displayMaxHops = isSequentialPipeline
-      ? params.groupChat.allowHandoff
-        ? roundMaxHops
-        : Math.min(params.targets.length, roundMaxHops)
-      : params.handoffInputMeta?.maxHops;
+    const immediateTargets = params.targets;
     const runIds: string[] = [];
     const runBotIds: Record<string, string> = {};
 
@@ -225,7 +211,6 @@ export function createGroupRoundLifecycle(deps: CreateGroupRoundLifecycleDeps) {
           text: params.promptText ?? params.triggerMessage.text,
           messageId: params.triggerMessage.id,
           routingReason: params.routingReason,
-          ...(isSequentialPipeline ? { hopIndex: 1, maxHops: displayMaxHops } : {}),
           ...(params.handoffInputMeta?.fromBotId ? { fromBotId: params.handoffInputMeta.fromBotId } : {}),
           ...(params.handoffInputMeta?.hopIndex !== undefined ? { hopIndex: params.handoffInputMeta.hopIndex } : {}),
           ...(params.handoffInputMeta?.maxHops !== undefined ? { maxHops: params.handoffInputMeta.maxHops } : {}),
@@ -253,8 +238,14 @@ export function createGroupRoundLifecycle(deps: CreateGroupRoundLifecycleDeps) {
     }
 
     const initialVisitedBotIds = params.handoffInputMeta?.visitedBotIds?.length
-      ? [...new Set([...params.handoffInputMeta.visitedBotIds, ...immediateTargets.map((b) => b.id)])]
+      ? [...params.handoffInputMeta.visitedBotIds]
       : immediateTargets.map((b) => b.id);
+    const initialTurnCounts: Record<string, number> = { ...(params.handoffInputMeta?.botTurnCounts ?? {}) };
+    if (Object.keys(initialTurnCounts).length === 0) {
+      for (const bot of immediateTargets) {
+        initialTurnCounts[bot.id] = (initialTurnCounts[bot.id] ?? 0) + 1;
+      }
+    }
 
     const round = store.put<GroupRound>(GROUP_ROUNDS_TABLE, {
       id: roundId,
@@ -268,8 +259,9 @@ export function createGroupRoundLifecycle(deps: CreateGroupRoundLifecycleDeps) {
       activeRunIds: runIds,
       completedRunIds: [],
       runBotIds,
-      pendingBotIds,
+      pendingBotIds: [],
       visitedBotIds: initialVisitedBotIds,
+      botTurnCounts: initialTurnCounts,
       hopCount: params.handoffInputMeta?.hopIndex ?? 1,
       maxHops: roundMaxHops,
       replyCount: 0,

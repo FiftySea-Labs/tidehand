@@ -268,7 +268,6 @@ const STEP_LABEL_REGISTRY = new Map<string, ToolStepLabelFormatter>([
   ['generate_image', () => 'Generate image'],
   ['html_preview', () => 'Preview HTML artifact'],
   ['manage_group_chat', () => 'Manage group chat'],
-  ['group_handoff', () => 'Hand off to group member'],
   ['channel_list_targets', () => 'List external IM targets'],
   ['channel_send_message', () => 'Send external IM message'],
   ['channel_send_file', () => 'Send external IM file'],

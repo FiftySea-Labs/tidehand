@@ -193,10 +193,8 @@ export function createGroupChatMessageHandlers(deps: CreateGroupChatMessageHandl
         ) {
           targets = [eligibleById.get(replyTargetMessage.sender.botId)!];
           routingReason = 'reply';
-        } else if (groupChat.defaultResponder === 'mentions_only') {
-          targets = [];
         } else {
-          // 'lead' (default) or P0 fallback for 'auto': route deterministically to leadBotId (or first eligible).
+          // Always route unmentioned user messages to the Lead BOT (or first eligible active member).
           const lead = eligibleById.get(groupChat.leadBotId) ?? eligibleMembers[0]!;
           targets = [lead];
           routingReason = 'lead';
@@ -347,9 +345,11 @@ export function createGroupChatMessageHandlers(deps: CreateGroupChatMessageHandl
         const origRound = origRoundId ? store.get<GroupRound>(GROUP_ROUNDS_TABLE, origRoundId) : undefined;
         const fromBotId =
           typeof failedRun.request.input?.fromBotId === 'string' ? failedRun.request.input.fromBotId : undefined;
-        const preservedVisitedBotIds = [
-          ...new Set([...(origRound?.visitedBotIds ?? []), ...(fromBotId ? [fromBotId] : []), bot.id]),
-        ];
+        const preservedVisitedBotIds = [...(origRound?.visitedBotIds ?? [])];
+        if (fromBotId && !preservedVisitedBotIds.includes(fromBotId)) preservedVisitedBotIds.push(fromBotId);
+        if (!preservedVisitedBotIds.includes(bot.id)) preservedVisitedBotIds.push(bot.id);
+        const preservedTurnCounts: Record<string, number> = { ...(origRound?.botTurnCounts ?? {}) };
+        if ((preservedTurnCounts[bot.id] ?? 0) < 1) preservedTurnCounts[bot.id] = 1;
         const { round, runIds } = dispatchMemberRuns({
           groupChat,
           session,
@@ -375,6 +375,7 @@ export function createGroupChatMessageHandlers(deps: CreateGroupChatMessageHandl
             ...(originalUserMessageId ? { originalUserMessageId } : {}),
             ...(failedRun.request.input?.includePriorRoundHops === true ? { includePriorRoundHops: true } : {}),
             visitedBotIds: preservedVisitedBotIds,
+            botTurnCounts: preservedTurnCounts,
           },
           origin,
           principalId,

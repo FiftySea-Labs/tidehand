@@ -43,7 +43,6 @@ import { BOT_LIFECYCLE_TOOL_NAMES, executeBotLifecycleTool } from '../bot-lifecy
 import { CHANNEL_OUTBOUND_TOOL_NAMES, executeChannelOutboundTool } from '../channel-outbound-tools';
 import { executeRequestUserLocation, REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { executeFlowLifecycleTool, FLOW_LIFECYCLE_TOOL_NAMES } from '../flow-lifecycle-tools';
-import { executeGroupHandoffTool, GROUP_HANDOFF_SPEC } from '../group-chat-handoff';
 import { executeGenerateImage, GENERATE_IMAGE_SPEC } from '../image-gen-tool';
 import { RENDER_INTERACTIVE_CARD_TOOL } from '../interactive-card';
 import type { createMcp } from '../mcp';
@@ -830,19 +829,6 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
 
   if (name === RENDER_INTERACTIVE_CARD_TOOL.name) {
     return { handled: true, result: executeRenderInteractiveCard(execution, input, intent) };
-  }
-
-  if (name === GROUP_HANDOFF_SPEC.name) {
-    return {
-      handled: true,
-      result: executeGroupHandoffTool({
-        store,
-        execution,
-        input,
-        intent,
-        callerPolicy: runPolicy,
-      }),
-    };
   }
 
   if (name === SCHEDULE_OPEN_ITEM_SPEC.name) {
