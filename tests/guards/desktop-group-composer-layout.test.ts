@@ -20,6 +20,15 @@ test('RichComposerInput synchronizes editor padding and placeholder inset via sh
   assert.match(richCss, /\.rich-composer-editor\.is-empty::before\s*\{[\s\S]*?top:\s*var\(--rich-composer-pad-top\);/);
   assert.match(richCss, /\.rich-composer-editor\.is-empty::before\s*\{[\s\S]*?left:\s*var\(--rich-composer-pad-x\);/);
   assert.match(richCss, /\.rich-composer-editor\.is-empty::before\s*\{[\s\S]*?right:\s*var\(--rich-composer-pad-x\);/);
+
+  // Keep inline @-mention chips baseline-independent and bounded within the single-line height
+  // so BOT/Flow avatar portals and SVG file icons never expand the 32px row or shift adjacent text.
+  const chipMatch = richCss.match(/\.composer-inline-chip\s*\{([\s\S]*?)\}/);
+  assert.ok(chipMatch, 'Expected .composer-inline-chip rule in rich-composer.css');
+  const chipBody = chipMatch[1] ?? '';
+  assert.match(chipBody, /vertical-align:\s*text-bottom;/);
+  assert.match(chipBody, /padding:\s*0\s+6px\s+0\s+5px;/);
+  assert.match(chipBody, /line-height:\s*1\.35;/);
 });
 
 test('Desktop Group Chat capsule vertically centers RichComposerInput against 32px controls across all font presets', () => {

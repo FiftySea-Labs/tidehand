@@ -16,9 +16,10 @@ An audit of all other Desktop composers (`BotComposer` stacked two-row dock, `Si
 
 ## Design & Contract
 
-1. **Shared Padding Tokens (`src/renderer/shared/composer/rich-composer.css`)**:
+1. **Shared Padding Tokens & Baseline-Independent Inline Chips (`src/renderer/shared/composer/rich-composer.css`)**:
    - Define `--rich-composer-pad-top: 2px`, `--rich-composer-pad-bottom: 0px`, and `--rich-composer-pad-x: 2px` on `.rich-composer-editor`.
    - Drive both `padding` and `.rich-composer-editor.is-empty::before` (`top`, `left`, `right`) from these custom properties so placeholder text, empty caret, and typed content never diverge when a host layout overrides padding. Default values remain unchanged for the two-row 1:1 BOT dock.
+   - Update `.composer-inline-chip` from baseline-relative `vertical-align: -0.1em` (`padding: 1px 6px 1px 5px; line-height: 1.38`) to baseline-independent `vertical-align: text-bottom` (`padding: 0 6px 0 5px; line-height: 1.35`). Because `.composer-inline-chip` is an `inline-flex` element, baseline alignment previously varied depending on whether `.composer-inline-chip-icon` held a `<Portal>`-mounted `EntityAvatar` (BOT/Flow initial/emoji/SVG) versus a static SVG icon (file/dir/all), inflating single-line height from `32px` to `34.4–35.1px` and shifting adjacent text upward by `~2.5–3.3px`. Using `vertical-align: text-bottom` with `20px` default chip height keeps single-line height strictly at `32px` and aligns chips, adjacent text, and flanking controls within `<= 0.2px` across all mention kinds and font presets.
 2. **Dynamic Font-Scale Centering (`src/renderer/features/groups/groups.css`)**:
    - Replace the stale `.composer-editor-backdrop` / `textarea` selector with `.composer-group-pill .rich-composer-editor`:
      - `--rich-composer-pad-top: max(3px, calc((32px - var(--text-chat) * 1.54) / 2))`
