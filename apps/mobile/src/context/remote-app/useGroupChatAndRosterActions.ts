@@ -531,7 +531,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       name: string;
       memberBotIds: string[];
       leadBotId?: string;
-      defaultResponder: 'lead' | 'mentions_only';
+      defaultResponder?: 'lead' | 'mentions_only';
       dispatchMode?: 'parallel' | 'sequential';
       maxHops?: number;
       allowHandoff?: boolean;
@@ -554,7 +554,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       sourceSessionId?: string;
       memberBotIds: string[];
       name: string;
-      defaultResponder: 'lead' | 'mentions_only';
+      defaultResponder?: 'lead' | 'mentions_only';
       dispatchMode?: 'parallel' | 'sequential';
       maxHops?: number;
       allowHandoff?: boolean;

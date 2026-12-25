@@ -5,12 +5,7 @@ import { SessionRegenerateTitlePill } from './bot-modals/SessionRegenerateTitleP
 import { formatSessionDisplayTitle } from '@tidehand/remote-protocol';
 import { matchesSessionFilter, type SessionFilterTab } from '@tidehand/composer-kit';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
-import type {
-  MobileBotGroup,
-  MobileGroupChat,
-  MobileGroupDispatchMode,
-  MobileGroupSession,
-} from '../features/groups/groupChatStore';
+import type { MobileBotGroup, MobileGroupChat, MobileGroupSession } from '../features/groups/groupChatStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -34,8 +29,6 @@ export function GroupCreateModal(props: {
     name: string;
     memberBotIds: string[];
     leadBotId?: string;
-    defaultResponder: 'lead' | 'mentions_only';
-    dispatchMode?: MobileGroupDispatchMode;
     maxHops?: number;
     allowHandoff?: boolean;
     groupId?: string;
@@ -46,8 +39,6 @@ export function GroupCreateModal(props: {
     sourceSessionId?: string;
     memberBotIds: string[];
     name: string;
-    defaultResponder: 'lead' | 'mentions_only';
-    dispatchMode?: MobileGroupDispatchMode;
     maxHops?: number;
     allowHandoff?: boolean;
     groupId?: string;
@@ -61,10 +52,8 @@ export function GroupCreateModal(props: {
   const [selectedIds, setSelectedIds] = useState<string[]>(props.sourceBotId ? [props.sourceBotId] : []);
   const [name, setName] = useState('');
   const [leadBotId, setLeadBotId] = useState<string>(props.sourceBotId ?? '');
-  const [defaultResponder, setDefaultResponder] = useState<'lead' | 'mentions_only'>('lead');
-  const [dispatchMode, setDispatchMode] = useState<MobileGroupDispatchMode>('parallel');
   const [maxHops, setMaxHops] = useState<number>(4);
-  const [allowHandoff, setAllowHandoff] = useState<boolean>(false);
+  const [allowHandoff, setAllowHandoff] = useState<boolean>(true);
   const [groupId, setGroupId] = useState<string>('');
   const [instructions, setInstructions] = useState('');
   const [includeRecentSummary, setIncludeRecentSummary] = useState<boolean>(Boolean(props.sourceSessionId));
@@ -76,10 +65,8 @@ export function GroupCreateModal(props: {
     setSelectedIds(props.sourceBotId ? [props.sourceBotId] : []);
     setName('');
     setLeadBotId(props.sourceBotId ?? '');
-    setDefaultResponder('lead');
-    setDispatchMode('parallel');
     setMaxHops(4);
-    setAllowHandoff(false);
+    setAllowHandoff(true);
     const sourceBot = props.sourceBotId ? props.bots.find((b) => b.id === props.sourceBotId) : undefined;
     setGroupId(sourceBot?.groupId ?? '');
     setInstructions('');
@@ -123,8 +110,6 @@ export function GroupCreateModal(props: {
           sourceSessionId: props.sourceSessionId,
           memberBotIds: selectedIds.filter((id) => id !== props.sourceBotId),
           name: finalName,
-          defaultResponder,
-          dispatchMode,
           maxHops,
           allowHandoff,
           groupId: groupId || undefined,
@@ -136,8 +121,6 @@ export function GroupCreateModal(props: {
           name: finalName,
           memberBotIds: selectedIds,
           leadBotId: effectiveLeadId || undefined,
-          defaultResponder,
-          dispatchMode,
           maxHops,
           allowHandoff,
           groupId: groupId || undefined,
@@ -269,45 +252,10 @@ export function GroupCreateModal(props: {
           </View>
         ) : null}
 
-        <View style={{ gap: 8 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.bots.whenNobodyIsMentioned')}
-          </Text>
-          <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-            {(
-              [
-                ['lead', tMobile(props.language, 'mobile.bots.leadResponds')],
-                ['mentions_only', tMobile(props.language, 'mobile.bots.mentionsOnly')],
-              ] as const
-            ).map(([mode, label]) => {
-              const active = defaultResponder === mode;
-              return (
-                <Pressable
-                  key={mode}
-                  onPress={() => setDefaultResponder(mode)}
-                  style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-                >
-                  <Text
-                    style={{
-                      color: active ? theme.colors.text : theme.colors.muted,
-                      fontSize: 13,
-                      fontWeight: active ? '600' : '500',
-                    }}
-                  >
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
         <GroupDispatchModeControls
           language={props.language}
-          dispatchMode={dispatchMode}
           maxHops={maxHops}
           allowHandoff={allowHandoff}
-          onChangeDispatchMode={setDispatchMode}
           onChangeMaxHops={setMaxHops}
           onChangeAllowHandoff={setAllowHandoff}
         />
@@ -435,8 +383,6 @@ export function GroupInspectorModal(props: {
   onSavePatch: (patch: {
     name?: string;
     instructions?: string;
-    defaultResponder?: 'lead' | 'mentions_only';
-    dispatchMode?: MobileGroupDispatchMode;
     maxHops?: number;
     allowHandoff?: boolean;
     groupId?: string | null;
@@ -584,47 +530,11 @@ export function GroupInspectorModal(props: {
               </View>
             </View>
 
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.bots.defaultResponder')}
-              </Text>
-              <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-                {(
-                  [
-                    ['lead', tMobile(props.language, 'mobile.bots.lead2')],
-                    ['mentions_only', tMobile(props.language, 'mobile.bots.mentionsOnly')],
-                  ] as const
-                ).map(([mode, label]) => {
-                  const active = (gc.defaultResponder === 'mentions_only' ? 'mentions_only' : 'lead') === mode;
-                  return (
-                    <Pressable
-                      key={mode}
-                      disabled={!props.canManage || gc.archived || busy}
-                      onPress={() => void run(() => props.onSavePatch({ defaultResponder: mode }))}
-                      style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-                    >
-                      <Text
-                        style={{
-                          color: active ? theme.colors.text : theme.colors.muted,
-                          fontSize: 12.5,
-                          fontWeight: active ? '600' : '500',
-                        }}
-                      >
-                        {label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
             <GroupDispatchModeControls
               language={props.language}
-              dispatchMode={gc.dispatchMode === 'sequential' ? 'sequential' : 'parallel'}
               maxHops={gc.maxHops ?? 4}
-              allowHandoff={gc.allowHandoff === true}
+              allowHandoff={gc.allowHandoff !== false}
               disabled={!props.canManage || gc.archived || busy}
-              onChangeDispatchMode={(next) => void run(() => props.onSavePatch({ dispatchMode: next }))}
               onChangeMaxHops={(next) => void run(() => props.onSavePatch({ maxHops: next }))}
               onChangeAllowHandoff={(next) => void run(() => props.onSavePatch({ allowHandoff: next }))}
             />

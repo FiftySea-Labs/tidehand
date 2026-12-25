@@ -107,6 +107,7 @@ export interface GroupRound extends Item {
   runBotIds?: Record<string, string>;
   pendingBotIds?: string[];
   visitedBotIds?: string[];
+  botTurnCounts?: Record<string, number>;
   hopCount: number;
   maxHops?: number;
   replyCount: number;

@@ -53,14 +53,7 @@ import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
 import { GroupSequentialTrail } from './GroupSequentialTrail';
 import { GroupTranscriptRow } from './GroupTranscriptRow';
-import type {
-  GroupChat,
-  GroupDispatchMode,
-  GroupMessage,
-  GroupMessagePage,
-  GroupRound,
-  GroupSession,
-} from './live-types';
+import type { GroupChat, GroupMessage, GroupMessagePage, GroupRound, GroupSession } from './live-types';
 import '../../shared/execution/execution.css';
 import '../bots/bots.css';
 import './groups.css';
@@ -73,7 +66,6 @@ export interface EmbeddedGroupChatPaneProps extends EmbeddedChatSlots {
   onNotice?: (text: string) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
   onRegisterEmptyStateCheck?: (checker: () => boolean) => void;
-  consumeDispatchModeOverride?: () => GroupDispatchMode | undefined;
   onDraftCleared?: () => void;
 }
 
@@ -179,7 +171,6 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     setReplyTo,
     pinToBottom: () => scrollController.pinToBottom(),
     extraContextRefs: props.extraContextRefs,
-    consumeDispatchModeOverride: props.consumeDispatchModeOverride,
     onSessionResolved: (_groupChatIdAtSend, resolvedSessionId, meta) => {
       props.onSessionResolved?.(resolvedSessionId, meta);
       if (resolvedSessionId !== props.sessionId) {

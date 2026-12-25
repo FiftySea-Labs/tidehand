@@ -22,7 +22,7 @@ export function GroupSequentialTrail(props: {
   const visible = createMemo(() => {
     const round = props.round;
     if (!round || round.status !== 'running' || round.cancelled) return false;
-    return round.dispatchMode === 'sequential' || (round.pendingBotIds?.length ?? 0) > 0 || (round.hopCount ?? 0) > 1;
+    return (round.hopCount ?? 0) > 1 || (round.pendingBotIds?.length ?? 0) > 0;
   });
 
   const steps = createMemo(() => {
@@ -31,23 +31,23 @@ export function GroupSequentialTrail(props: {
     const activeSet = activeBotIds();
     const visited = round.visitedBotIds ?? [];
     const pending = round.pendingBotIds ?? [];
-    const ordered: string[] = [];
-    const seen = new Set<string>();
-    for (const id of [...visited, ...pending]) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      ordered.push(id);
+    const lastVisitedIdxByBot = new Map<string, number>();
+    for (let index = 0; index < visited.length; index += 1) {
+      lastVisitedIdxByBot.set(visited[index]!, index);
     }
-    const visitedSet = new Set(visited);
-    return ordered.map((botId) => {
-      const name = props.botsById.get(botId)?.name ?? botId;
-      const state: 'done' | 'active' | 'pending' = activeSet.has(botId)
-        ? 'active'
-        : visitedSet.has(botId)
-          ? 'done'
-          : 'pending';
-      return { botId, name, state };
-    });
+
+    const items: Array<{ botId: string; name: string; state: 'done' | 'active' | 'pending' }> = visited.map(
+      (botId, index) => {
+        const name = props.botsById.get(botId)?.name ?? botId;
+        const isLastOccurrence = lastVisitedIdxByBot.get(botId) === index;
+        const state: 'done' | 'active' = isLastOccurrence && activeSet.has(botId) ? 'active' : 'done';
+        return { botId, name, state };
+      },
+    );
+    for (const botId of pending) {
+      items.push({ botId, name: props.botsById.get(botId)?.name ?? botId, state: 'pending' });
+    }
+    return items;
   });
 
   return (

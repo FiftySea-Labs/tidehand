@@ -83,8 +83,7 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
     const round = groupRoundId ? store.get<GroupRound>(GROUP_ROUNDS_TABLE, groupRoundId) : undefined;
     const includePriorRoundHops = run.request.input?.includePriorRoundHops === true;
     const handoffTurnNote = buildGroupHandoffTurnNote({ store, runInput: run.request.input });
-    const isSequentialTurn = includePriorRoundHops || round?.dispatchMode === 'sequential';
-    const siblingTargetIds = isSequentialTurn ? [] : (round?.targetBotIds ?? []).filter((id) => id !== bot.id);
+    const siblingTargetIds = includePriorRoundHops ? [] : (round?.targetBotIds ?? []).filter((id) => id !== bot.id);
     const siblingNames = siblingTargetIds
       .map((id) => store.get<Bot>(STORE_TABLES.bots, id)?.name)
       .filter((name): name is string => Boolean(name));

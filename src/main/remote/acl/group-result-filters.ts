@@ -39,6 +39,9 @@ export function filterGroupRoundForPolicy(store: Store, policy: PrincipalAclPoli
     ...(round.runBotIds && typeof round.runBotIds === 'object' && !Array.isArray(round.runBotIds)
       ? Object.values(round.runBotIds as Record<string, unknown>)
       : []),
+    ...(round.botTurnCounts && typeof round.botTurnCounts === 'object' && !Array.isArray(round.botTurnCounts)
+      ? Object.keys(round.botTurnCounts as Record<string, unknown>)
+      : []),
   ];
   const hasUnreadableBot = rawBotIdCandidates.some(
     (bid) => typeof bid === 'string' && bid.trim().length > 0 && !isBotReadable(getBotGrantMode(policy, bid)),
@@ -60,6 +63,14 @@ export function filterGroupRoundForPolicy(store: Store, policy: PrincipalAclPoli
       filteredRunBotIds[rid] = bid;
     }
     next.runBotIds = filteredRunBotIds;
+  }
+  if (round.botTurnCounts && typeof round.botTurnCounts === 'object' && !Array.isArray(round.botTurnCounts)) {
+    const filteredTurnCounts: Record<string, number> = {};
+    for (const [bid, count] of Object.entries(round.botTurnCounts as Record<string, unknown>)) {
+      if (!isBotReadable(getBotGrantMode(policy, bid))) continue;
+      if (typeof count === 'number' && Number.isFinite(count)) filteredTurnCounts[bid] = count;
+    }
+    next.botTurnCounts = filteredTurnCounts;
   }
   if (hasUnreadableBot) delete next.handoffNote;
   return next;

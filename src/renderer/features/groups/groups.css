@@ -755,20 +755,7 @@
   min-height: 32px;
 }
 
-/* Sequential handoff controls & quiet L1 live step trail */
-.group-handoff-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-}
-.group-handoff-mode {
-  flex: 1;
-  min-width: 0;
-}
-.group-handoff-hops {
-  width: 112px;
-  flex: none;
-}
+/* BOT-to-BOT @mention relay controls & quiet L1 live step trail */
 .group-inspector-inline-row {
   display: flex;
   align-items: center;

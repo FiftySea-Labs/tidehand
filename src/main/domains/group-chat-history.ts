@@ -689,9 +689,9 @@ export function composeGroupTurnUserMessage(params: {
   if (params.handoffTurnNote) {
     const { fromBotName, hopIndex, maxHops, note } = params.handoffTurnNote;
     const safeNote = note ? neutralizeGroupFence(note.replace(/[\r\n]+/g, ' ')) : undefined;
-    const noteSuffix = safeNote ? ` Handoff note from ${fromBotName}: "${safeNote}"` : '';
+    const noteSuffix = safeNote ? ` Note from ${fromBotName}: "${safeNote}"` : '';
     userSections.push(
-      `Sequential handoff (Step ${hopIndex}/${maxHops}): ${fromBotName} has already responded above in <group_transcript>. Build on, critique, or complement prior perspectives from your own role without repeating them verbatim.${noteSuffix}`,
+      `Group @mention relay (Step ${hopIndex}/${maxHops}): ${fromBotName} mentioned you in <group_transcript> above. Build on, verify, or complement prior perspectives from your own role without repeating them verbatim. Only @mention ${fromBotName} or another teammate if you genuinely need them to synthesize or follow up next.${noteSuffix}`,
     );
   } else if (params.siblingNames.length > 0) {
     userSections.push(

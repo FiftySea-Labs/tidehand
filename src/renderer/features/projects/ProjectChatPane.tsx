@@ -18,7 +18,7 @@ import { isWorkspaceMentionDrag, readWorkspaceMentionFromDrop } from '../bots/fi
 import type { Bot } from '../bots/live-types';
 import { EmbeddedGroupChatPane } from '../groups/EmbeddedGroupChatPane';
 import { GroupAvatar } from '../groups/GroupAvatar';
-import type { GroupChat, GroupDispatchMode } from '../groups/live-types';
+import type { GroupChat } from '../groups/live-types';
 import type {
   ProjectActiveEntity,
   ProjectActiveSelection,
@@ -104,7 +104,6 @@ export function ProjectChatPane(props: {
   let draftSetter: ((value: string) => void) | undefined;
   let promptSender: ((value: string) => void) | undefined;
   let emptyStateChecker: (() => boolean) | undefined;
-  let pendingGroupDispatch: { mode: GroupDispatchMode; groupId?: string; armedAtSessionId?: string } | undefined;
   let handledPromptSeq = 0;
   let handledInsertNonce = 0;
   let stopDragListeners: (() => void) | undefined;
@@ -240,24 +239,6 @@ export function ProjectChatPane(props: {
   const resolveGroupMembers = (gc: GroupChat) =>
     gc.memberBotIds.map((id) => botsById().get(id)).filter((b): b is Bot => Boolean(b));
 
-  // Clear one-shot quick-action dispatch mode override when switching project, entity, or session.
-  createEffect(
-    () => `${props.project.id}:${props.activeEntity.kind}:${props.activeEntity.id}:${effectiveSessionId() ?? ''}`,
-    (_key, prev) => {
-      if (prev === undefined || !pendingGroupDispatch) return;
-      const sid = effectiveSessionId();
-      if (
-        props.activeEntity.kind !== 'group' ||
-        (pendingGroupDispatch.groupId && props.activeEntity.id !== pendingGroupDispatch.groupId) ||
-        (sid && pendingGroupDispatch.armedAtSessionId && sid !== pendingGroupDispatch.armedAtSessionId)
-      ) {
-        pendingGroupDispatch = undefined;
-      } else if (sid && !pendingGroupDispatch.armedAtSessionId) {
-        pendingGroupDispatch = { ...pendingGroupDispatch, armedAtSessionId: sid };
-      }
-    },
-  );
-
   // Evaluate cross-directory gentle nudge whenever the opened file changes.
   createEffect(
     () => ({ sel: props.selection, conv: currentConvMeta() }),
@@ -368,7 +349,6 @@ export function ProjectChatPane(props: {
 
   function triggerQuickAction(qa: ProjectQuickAction) {
     if (qa.kind === 'prompt_bot' && qa.promptTemplate) {
-      pendingGroupDispatch = undefined;
       draftSetter?.(qa.promptTemplate);
       return;
     }
@@ -376,8 +356,6 @@ export function ProjectChatPane(props: {
       const boundGroup =
         props.groupChats.find((g) => qa.groupKey && g.id === qa.groupKey) ??
         props.groupChats.find((g) => props.project.groupChatIds.includes(g.id));
-      const targetGroupId = boundGroup?.id ?? (props.activeEntity.kind === 'group' ? props.activeEntity.id : undefined);
-      pendingGroupDispatch = qa.dispatchMode ? { mode: qa.dispatchMode, groupId: targetGroupId } : undefined;
       if (boundGroup) {
         props.onChangeEntity({ kind: 'group', id: boundGroup.id });
         props.onChangeSession(undefined);
@@ -1038,14 +1016,6 @@ export function ProjectChatPane(props: {
                   }}
                   onRegisterEmptyStateCheck={(checker) => {
                     emptyStateChecker = checker;
-                  }}
-                  consumeDispatchModeOverride={() => {
-                    const next = pendingGroupDispatch?.mode;
-                    pendingGroupDispatch = undefined;
-                    return next;
-                  }}
-                  onDraftCleared={() => {
-                    pendingGroupDispatch = undefined;
                   }}
                 />
               )}

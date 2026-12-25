@@ -366,19 +366,24 @@ test('P0-B: Group routing, parallel sibling hiding, incremental delta, NO_REPLY,
   });
   ok(!pageAfterNoReply.items.some((m) => m.runId === rNoReply.runIds[0]));
 
-  // 5) Mentions-only mode stays quiet when nobody is mentioned.
+  // 5) Legacy mentions_only payload is normalized to lead — unmentioned messages always route to Lead.
   const updatedGc = await invoke<GroupChat>('groupChats.save', {
     id: groupChat.id,
     expectedVersion: groupChat.version,
     defaultResponder: 'mentions_only',
   });
-  const rQuiet = await invoke<{ runIds: string[] }>('groupChats.send', {
+  equal(updatedGc.defaultResponder, 'lead');
+  equal(updatedGc.dispatchMode, 'parallel');
+  equal(updatedGc.allowHandoff, true);
+  const rLeadFallback = await invoke<{ runIds: string[] }>('groupChats.send', {
     groupChatId: updatedGc.id,
     groupSessionId: sessionId,
     requestId: 'grp-quiet',
     text: 'Just dropping a note here without mentioning anyone.',
   });
-  deepEqual(rQuiet.runIds, []);
+  equal(rLeadFallback.runIds.length, 1);
+  equal(runs.get(rLeadFallback.runIds[0]!)?.request.executor.id, botA.id);
+  await complete(runs.get(rLeadFallback.runIds[0]!)!, 'Lead acknowledged.');
 
   // 6) Busy-member removal guard + single-member Skip vs Stop All.
   const rBusy = await invoke<{ roundId: string; runIds: string[] }>('groupChats.send', {

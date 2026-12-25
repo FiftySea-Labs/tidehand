@@ -56,27 +56,25 @@ export const GroupSequentialStepTrail = React.memo(function GroupSequentialStepT
 
   const steps = useMemo(() => {
     if (!round || round.cancelled || round.status !== 'running') return [];
-    const isSeq =
-      round.dispatchMode === 'sequential' || (round.pendingBotIds?.length ?? 0) > 0 || (round.hopCount ?? 0) > 1;
-    if (!isSeq) return [];
+    const isRelay = (round.hopCount ?? 0) > 1 || (round.pendingBotIds?.length ?? 0) > 0;
+    if (!isRelay) return [];
     const visited = round.visitedBotIds ?? [];
     const pending = round.pendingBotIds ?? [];
-    const ordered: string[] = [];
-    const seen = new Set<string>();
-    for (const id of [...visited, ...pending]) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      ordered.push(id);
+    const lastVisitedIdxByBot = new Map<string, number>();
+    for (let index = 0; index < visited.length; index += 1) {
+      lastVisitedIdxByBot.set(visited[index]!, index);
     }
-    const visitedSet = new Set(visited);
-    return ordered.map((botId) => {
-      const state: 'done' | 'active' | 'pending' = activeBotSet.has(botId)
-        ? 'active'
-        : visitedSet.has(botId)
-          ? 'done'
-          : 'pending';
-      return { botId, name: botsById.get(botId) ?? botId, state };
+
+    const items: Array<{ key: string; botId: string; name: string; state: 'done' | 'active' | 'pending' }> =
+      visited.map((botId, index) => {
+        const isLastOccurrence = lastVisitedIdxByBot.get(botId) === index;
+        const state: 'done' | 'active' = isLastOccurrence && activeBotSet.has(botId) ? 'active' : 'done';
+        return { key: `${botId}-${index}`, botId, name: botsById.get(botId) ?? botId, state };
+      });
+    pending.forEach((botId, index) => {
+      items.push({ key: `pending-${botId}-${index}`, botId, name: botsById.get(botId) ?? botId, state: 'pending' });
     });
+    return items;
   }, [activeBotSet, botsById, round]);
 
   if (!round || steps.length === 0) return null;
@@ -85,7 +83,7 @@ export const GroupSequentialStepTrail = React.memo(function GroupSequentialStepT
     <View style={[styles.rail, { borderLeftColor: theme.colors.accent }]}>
       <View style={styles.steps}>
         {steps.map((step, idx) => (
-          <View key={step.botId} style={styles.stepItem}>
+          <View key={step.key} style={styles.stepItem}>
             {idx > 0 ? <Text style={{ color: theme.colors.muted, fontSize: 12, opacity: 0.6 }}>→</Text> : null}
             <Text
               numberOfLines={1}
