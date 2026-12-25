@@ -447,6 +447,49 @@ export type RunToolLoopDetail = {
   toolLabel?: string;
 };
 
+export const TOOL_DENIAL_CODES = [
+  'shell_disabled',
+  'plan_mode_readonly',
+  'strict_mode_disabled',
+  'workspace_unbound',
+  'workspace_write_disabled',
+  'computer_use_disabled',
+  'headless_chrome_blocked',
+  'data_root_protected',
+  'keychain_protected',
+  'runtime_token_protected',
+  'sensitive_path_protected',
+  'project_metadata_protected',
+  'immutable_dir_protected',
+  'runtime_dir_protected',
+  'outside_workspace',
+  'readonly_dir_protected',
+  'native_web_denied',
+  'group_sharing_changed',
+  'suppressed_tool',
+  'unauthorized_tool',
+  'user_denied',
+  'approval_unavailable',
+  'approval_error',
+  'path_guard_denied',
+  'policy_denied',
+] as const;
+
+export type ToolDenialCode = (typeof TOOL_DENIAL_CODES)[number];
+
+const TOOL_DENIAL_CODE_SET: ReadonlySet<string> = new Set(TOOL_DENIAL_CODES);
+
+export function isToolDenialCode(value: unknown): value is ToolDenialCode {
+  return typeof value === 'string' && TOOL_DENIAL_CODE_SET.has(value);
+}
+
+export type RunToolDenialDetail = {
+  code: ToolDenialCode;
+  toolName?: string;
+  kind?: string;
+  count?: number;
+};
+
 export type RunErrorDetail = {
   code?: string;
   causeCode?: string;
@@ -464,6 +507,7 @@ export type RunErrorDetail = {
   msSinceLastEvent?: number;
   outputLimit?: OutputLimitDetails;
   toolLoop?: RunToolLoopDetail;
+  toolDenial?: RunToolDenialDetail;
   activeTools?: string[];
   osPermission?: OsPermissionErrorContext;
 };

@@ -143,6 +143,53 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_DUPLICATE_DISPATCH':
     'The model runtime attempted to repeat a turn without a valid tool result. Retry to start a clean turn.',
   'errors.host.MODEL_TOOL_DENIED': 'The model attempted to call a tool that is not authorized for this run.',
+  'errors.host.MODEL_TOOL_DENIED_SHELL_DISABLED':
+    'The model tried to run a shell command, but Controlled Shell is disabled for this BOT. Enable Shell in BOT settings and retry if you want to allow commands.',
+  'errors.host.MODEL_TOOL_DENIED_PLAN_MODE':
+    'Write and shell actions are blocked in read-only Plan Mode. Exit Plan Mode and retry to proceed.',
+  'errors.host.MODEL_TOOL_DENIED_STRICT_MODE':
+    'Native file and shell tools are blocked in strict controlled mode (such as shared sessions, group chats, or restricted background runs).',
+  'errors.host.MODEL_TOOL_DENIED_WORKSPACE_UNBOUND':
+    'Native file and shell tools require a bound local workspace. Bind a workspace to this BOT and retry.',
+  'errors.host.MODEL_TOOL_DENIED_WORKSPACE_WRITE_DISABLED':
+    'Workspace writes are disabled for this Flow. Enable workspace write access in Flow settings if file edits are intended.',
+  'errors.host.MODEL_TOOL_DENIED_COMPUTER_USE_DISABLED':
+    'The model tried to automate desktop GUI input via shell while Computer Use is disabled. Enable Computer Use in Settings and retry if intended.',
+  'errors.host.MODEL_TOOL_DENIED_HEADLESS_CHROME':
+    'Launching headless Chrome directly from shell is blocked. Use the built-in browser or preview tools instead.',
+  'errors.host.MODEL_TOOL_DENIED_DATA_ROOT':
+    'Blocked a native tool call that referenced TideHand’s internal app data directory (such as databases, credentials, or managed skill storage). Retry so the model can use built-in controlled tools instead.',
+  'errors.host.MODEL_TOOL_DENIED_KEYCHAIN':
+    'Blocked an attempt to access the system Keychain under TideHand’s security policy.',
+  'errors.host.MODEL_TOOL_DENIED_RUNTIME_TOKEN':
+    'Blocked an attempt to access a protected runtime authentication token under TideHand’s security policy.',
+  'errors.host.MODEL_TOOL_DENIED_SENSITIVE_PATH':
+    'Blocked an attempt to access a protected sensitive path or credential file (such as keys, dotenv files, or credential directories).',
+  'errors.host.MODEL_TOOL_DENIED_PROJECT_METADATA':
+    'Blocked an attempt to modify protected project metadata (.tidehand).',
+  'errors.host.MODEL_TOOL_DENIED_IMMUTABLE_DIR':
+    'Blocked an attempt to modify an AI read-only source directory in this project. Ask the model to write companion notes instead.',
+  'errors.host.MODEL_TOOL_DENIED_RUNTIME_DIR': 'Blocked an attempt to access a protected runtime internal directory.',
+  'errors.host.MODEL_TOOL_DENIED_OUTSIDE_WORKSPACE':
+    'Blocked an attempt to access a path outside the bound workspace and granted directories. Grant directory access or keep operations inside the workspace.',
+  'errors.host.MODEL_TOOL_DENIED_READONLY_DIR':
+    'Blocked a write attempt inside a read-only directory grant. Grant write access or write to the workspace instead.',
+  'errors.host.MODEL_TOOL_DENIED_NATIVE_WEB':
+    'Blocked a native web search call because web search is disabled or the request included disallowed local arguments. Enable Web Search in BOT settings if needed.',
+  'errors.host.MODEL_TOOL_DENIED_GROUP_SHARING_CHANGED':
+    'Group sharing scope changed during this run, so native tool access was tightened and this call was blocked.',
+  'errors.host.MODEL_TOOL_DENIED_SUPPRESSED_TOOL':
+    'Blocked a tool suppressed by TideHand’s capability routing policy. Retry so the model can use the built-in controlled tool instead.',
+  'errors.host.MODEL_TOOL_DENIED_USER_DENIED':
+    'You declined the tool permission request and the model stopped without a reply.',
+  'errors.host.MODEL_TOOL_DENIED_APPROVAL_UNAVAILABLE':
+    'This action requires interactive approval, which is unavailable in background or restricted runs. Adjust the BOT permission policy if unattended execution is intended.',
+  'errors.host.MODEL_TOOL_DENIED_APPROVAL_ERROR':
+    'The tool approval request failed or was interrupted, so the call was blocked. Please retry.',
+  'errors.host.MODEL_TOOL_DENIED_PATH_GUARD':
+    'Blocked a file path that failed sandbox safety validation (such as an unresolvable path or symlink escape).',
+  'errors.host.MODEL_TOOL_DENIED_POLICY':
+    'The tool call was blocked by the active run’s security or permission policy. Expand Technical details to inspect the blocked tool and reason.',
   'errors.host.MODEL_GATEWAY_UNAVAILABLE': 'The local model gateway could not start. Retry or restart TideHand.',
   'errors.host.MODEL_FRAME_TOO_LARGE': 'The model request exceeded the local gateway payload size limit.',
   'errors.host.MODEL_REDIRECT_BLOCKED':

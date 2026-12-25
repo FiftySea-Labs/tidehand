@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve } from 'node:path';
-import { HostError, type Data } from '../../../shared/host';
+import { HostError, type Data, type ToolDenialCode } from '../../../shared/host';
 import { createLogger } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
@@ -8,6 +8,7 @@ import { isWithinWorkspace, isZeroFloorProtectedPath } from '../../policy/sensit
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath, resolveTargetPathFailClosed } from '../acp-sandbox';
 import {
+  classifySensitivePathDenialCode,
   evaluateNativeToolDecision,
   isPrivateOwnerGroupRevoked,
   isTrustedOwnerExecutionProfile,
@@ -637,9 +638,24 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     return { outcome: { outcome: 'cancelled' } };
   }
 
-  function pathsAllowed(params: Data): boolean {
+  function mapDirectoryGuardDenialReason(reason: string | undefined): ToolDenialCode {
+    switch (reason) {
+      case 'SENSITIVE_CREDENTIAL_PATH':
+        return 'sensitive_path_protected';
+      case 'READ_ONLY_DIRECTORY':
+      case 'READ_ONLY_LIBRARY_ROOT':
+        return 'readonly_dir_protected';
+      case 'OUTSIDE_WRITABLE_DIRS':
+      case 'OUTSIDE_ALLOWED_DIRS':
+        return 'outside_workspace';
+      default:
+        return 'path_guard_denied';
+    }
+  }
+
+  function evaluatePathGuard(params: Data): { allowed: true } | { allowed: false; reason: ToolDenialCode } {
     const paths = extractAcpToolPaths(params);
-    if (paths.length === 0) return true;
+    if (paths.length === 0) return { allowed: true };
     const toolCall = record(params.toolCall);
     const rawInput = record(toolCall.rawInput);
     const kind = str(toolCall.kind)?.toLowerCase();
@@ -659,21 +675,22 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const trustedOwner = isTrustedOwnerExecutionProfile(liveProfile);
     const allowedReadFiles = !isWrite ? liveProfile?.allowedReadFiles : undefined;
     const allowedDataRootDirs = liveProfile?.ownBotSandboxPath ? [liveProfile.ownBotSandboxPath] : undefined;
+    const effectiveDataRoot = options.dataRoot ?? options.executionProfile?.dataRoot;
     for (const target of paths) {
       const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
-      if (!resolvedTarget) return false;
-      if (isInsideProtectedRuntimeDir(resolvedTarget)) return false;
+      if (!resolvedTarget) return { allowed: false, reason: 'path_guard_denied' };
+      if (isInsideProtectedRuntimeDir(resolvedTarget)) return { allowed: false, reason: 'runtime_dir_protected' };
       if (isWrite && options.executionProfile?.projectProtections?.length) {
         for (const prj of options.executionProfile.projectProtections) {
           const realPrjRoot = resolveTargetPathFailClosed(prj.rootPath, options.cwd);
           if (!realPrjRoot || !isWithinWorkspace(resolvedTarget, realPrjRoot)) continue;
           const rel = relative(realPrjRoot, resolvedTarget).replace(/\\/g, '/');
-          if (isProjectMetadataRelPath(rel)) return false;
+          if (isProjectMetadataRelPath(rel)) return { allowed: false, reason: 'project_metadata_protected' };
           if (
             prj.immutableDirs?.length &&
             isPathInImmutableDir(realPrjRoot, resolvedTarget, prj.immutableDirs).blocked
           ) {
-            return false;
+            return { allowed: false, reason: 'immutable_dir_protected' };
           }
         }
       }
@@ -687,14 +704,24 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
           isZeroFloorProtectedPath(absTarget, dataRoot, options.cwd, allowedReadFiles, allowedDataRootDirs) ||
           isZeroFloorProtectedPath(resolvedTarget, dataRoot, options.cwd, allowedReadFiles, allowedDataRootDirs)
         ) {
-          return false;
+          return {
+            allowed: false,
+            reason: classifySensitivePathDenialCode(resolvedTarget, dataRoot ?? effectiveDataRoot, options.cwd),
+          };
         }
         continue;
       }
-      if (isSensitiveCredentialPath(target) || isSensitiveCredentialPath(resolvedTarget)) return false;
+      if (isSensitiveCredentialPath(target) || isSensitiveCredentialPath(resolvedTarget)) {
+        return {
+          allowed: false,
+          reason: classifySensitivePathDenialCode(resolvedTarget, effectiveDataRoot, options.cwd),
+        };
+      }
       if (isWrite) {
         const decision = guard.verifyWritePath(target, options.cwd);
-        if (!decision.allowed) return false;
+        if (!decision.allowed) {
+          return { allowed: false, reason: mapDirectoryGuardDenialReason(decision.reason) };
+        }
       } else {
         const decision = guard.verifyReadPath(target, options.cwd);
         if (!decision.allowed) {
@@ -705,11 +732,21 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             allowedReadFiles!.some(
               (allowed) => resolveTargetPathFailClosed(allowed, options.cwd) === decision.resolvedPath,
             );
-          if (!matchesAllowedFile) return false;
+          if (!matchesAllowedFile) {
+            if (
+              decision.resolvedPath &&
+              effectiveDataRoot &&
+              isWithinWorkspace(decision.resolvedPath, effectiveDataRoot) &&
+              !isWithinWorkspace(decision.resolvedPath, options.cwd)
+            ) {
+              return { allowed: false, reason: 'data_root_protected' };
+            }
+            return { allowed: false, reason: mapDirectoryGuardDenialReason(decision.reason) };
+          }
         }
       }
     }
-    return true;
+    return { allowed: true };
   }
 
   return {
@@ -784,7 +821,8 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
           const isAllowedNative =
             typeof requestedTool === 'string' &&
             Boolean(options.allowedNativeTools?.some((pattern) => pattern.test(requestedTool.trim())));
-          if (isAllowedNative && pathsAllowed(resolvedParams)) {
+          const pathGuard = isAllowedNative ? evaluatePathGuard(resolvedParams) : undefined;
+          if (isAllowedNative && pathGuard?.allowed) {
             const toolCall = record(resolvedParams.toolCall);
             const rawInput = record(toolCall.rawInput);
             const kind = str(toolCall.kind)?.toLowerCase();
@@ -836,7 +874,12 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   !isExplicitReadOnlyKind);
 
               if ((isWrite || isShell) && !liveExecProfile.allowNativeFileTools) {
-                return selectRejectOption(resolvedParams, 'native_file_tools_disabled', requestedTool);
+                const strictReason: ToolDenialCode =
+                  liveExecProfile.strictModeReason === 'no_workspace' ||
+                  (!liveExecProfile.workspacePath && liveExecProfile.mode !== 'host_controlled_strict')
+                    ? 'workspace_unbound'
+                    : 'strict_mode_disabled';
+                return selectRejectOption(resolvedParams, strictReason, requestedTool);
               }
 
               const commandCandidates =
@@ -898,7 +941,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 ...(effectiveCommand ? { command: effectiveCommand } : {}),
               };
               if (decision.action === 'allow') return selectAllowOption(resolvedParams);
-              if (decision.action === 'deny') return selectRejectOption(resolvedParams, 'policy_denied', requestedTool);
+              if (decision.action === 'deny') {
+                return selectRejectOption(resolvedParams, decision.denialCode ?? 'policy_denied', requestedTool);
+              }
               if (!options.askApproval) {
                 return selectRejectOption(resolvedParams, 'approval_unavailable', requestedTool);
               }
@@ -958,7 +1003,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
 
           return selectRejectOption(
             resolvedParams,
-            isAllowedNative ? 'path_guard_denied' : 'unauthorized_tool',
+            isAllowedNative
+              ? pathGuard && !pathGuard.allowed
+                ? pathGuard.reason
+                : 'path_guard_denied'
+              : 'unauthorized_tool',
             requestedTool,
           );
         }

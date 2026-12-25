@@ -200,6 +200,38 @@ describe('ChatTurnErrorCard', () => {
     expect(scheduleLink?.getAttribute('href')).toContain('schedules/sched-poem');
   });
 
+  it('renders actionable copy and sanitized detail for structured MODEL_TOOL_DENIED errors', async () => {
+    view = renderWithProviders(
+      () => (
+        <ChatTurnErrorCard
+          run={makeFailedRun({
+            id: 'run-tool-denied-1',
+            error: 'MODEL_TOOL_DENIED',
+            errorDetail: {
+              errRef: 'runtime/MODEL_TOOL_DENIED',
+              reason: 'ACP_PERMISSION_REJECTED',
+              protocolMessage: 'ACP_PERMISSION_REJECTED: run_command (data_root_protected)',
+              toolDenial: {
+                code: 'data_root_protected',
+                toolName: 'run_command',
+                kind: 'execute',
+              },
+            },
+          })}
+          onRetry={vi.fn()}
+        />
+      ),
+      { language: 'zh-CN' },
+    );
+    await flushUi();
+
+    expect(view.container.textContent).toContain('内部应用数据目录');
+    const toggleBtn = view.container.querySelector('button.chat-error-disclosure-btn') as HTMLButtonElement;
+    toggleBtn.click();
+    await flushUi();
+    expect(view.container.textContent).toContain('ACP_PERMISSION_REJECTED: run_command (data_root_protected)');
+  });
+
   it('hides retry, edit-resend, and schedule link for proactive failures', async () => {
     view = renderWithProviders(() => (
       <ChatTurnErrorCard

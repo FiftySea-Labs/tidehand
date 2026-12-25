@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HostError, type Data } from '../../../shared/host';
+import { HostError, isToolDenialCode, type Data, type RunToolDenialDetail } from '../../../shared/host';
 import { createLogger, getLogContext, withLogContext, withoutLogContext } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
 
@@ -192,6 +192,20 @@ function formatRejectedPermissionsMessage(rejected: readonly RejectedAcpPermissi
     .filter(Boolean);
   if (items.length === 0) return 'ACP_PERMISSION_REJECTED';
   return redactText(`ACP_PERMISSION_REJECTED: ${items.join(', ')}`, { maxLength: 512 });
+}
+
+function buildToolDenialDetail(rejected: readonly RejectedAcpPermission[]): RunToolDenialDetail | undefined {
+  if (rejected.length === 0) return undefined;
+  const primary = rejected[rejected.length - 1]!;
+  const code = isToolDenialCode(primary.reason) ? primary.reason : 'policy_denied';
+  const toolName = primary.toolName?.trim() ? redactText(primary.toolName.trim(), { maxLength: 120 }) : undefined;
+  const kind = primary.kind?.trim() ? primary.kind.trim().slice(0, 32) : undefined;
+  return {
+    code,
+    ...(toolName ? { toolName } : {}),
+    ...(kind ? { kind } : {}),
+    ...(rejected.length > 1 ? { count: rejected.length } : {}),
+  };
 }
 
 function defaultClassifyPromptError(error: unknown): RunError {
@@ -785,11 +799,13 @@ export async function executeAcpTurn(
               complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
             } else if (answer.stopReason === 'end_turn' && gatewayOk) {
               if (cancelledAfterRejection) {
+                const toolDenial = buildToolDenialDetail(rejectedPermissions);
                 complete.reject(
                   new RunError('MODEL_TOOL_DENIED', 'failed', false, {
                     reason: 'ACP_PERMISSION_REJECTED',
                     protocolMessage: formatRejectedPermissionsMessage(rejectedPermissions),
                     rejectedTools: rejectedPermissions.slice(0, 5),
+                    ...(toolDenial ? { toolDenial } : {}),
                   }),
                 );
                 return;
@@ -803,11 +819,13 @@ export async function executeAcpTurn(
                 ...(accountFingerprint ? { accountFingerprint } : {}),
               });
             } else if (answer.stopReason === 'cancelled' && gatewayOk && cancelledAfterRejection) {
+              const toolDenial = buildToolDenialDetail(rejectedPermissions);
               complete.reject(
                 new RunError('MODEL_TOOL_DENIED', 'failed', false, {
                   reason: 'ACP_PERMISSION_REJECTED',
                   protocolMessage: formatRejectedPermissionsMessage(rejectedPermissions),
                   rejectedTools: rejectedPermissions.slice(0, 5),
+                  ...(toolDenial ? { toolDenial } : {}),
                 }),
               );
             } else if (answer.stopReason === 'max_tokens') {

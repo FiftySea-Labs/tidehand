@@ -37,6 +37,12 @@ export interface HostErrorDetails {
     readonly toolName?: unknown;
     readonly toolLabel?: unknown;
   };
+  readonly toolDenial?: {
+    readonly code?: unknown;
+    readonly toolName?: unknown;
+    readonly kind?: unknown;
+    readonly count?: unknown;
+  };
   readonly candidates?: ReadonlyArray<{
     readonly connectionName?: unknown;
     readonly modelId?: unknown;
@@ -259,6 +265,75 @@ function resolveReadableToolLoopLabel(
     if (options?.allowRawToolName !== false) return rawName;
   }
   return undefined;
+}
+
+const TOOL_DENIAL_CATALOG_KEYS: Readonly<Record<string, ErrorCatalogKey>> = {
+  shell_disabled: 'errors.host.MODEL_TOOL_DENIED_SHELL_DISABLED',
+  plan_mode_readonly: 'errors.host.MODEL_TOOL_DENIED_PLAN_MODE',
+  strict_mode_disabled: 'errors.host.MODEL_TOOL_DENIED_STRICT_MODE',
+  native_file_tools_disabled: 'errors.host.MODEL_TOOL_DENIED_STRICT_MODE',
+  workspace_unbound: 'errors.host.MODEL_TOOL_DENIED_WORKSPACE_UNBOUND',
+  workspace_write_disabled: 'errors.host.MODEL_TOOL_DENIED_WORKSPACE_WRITE_DISABLED',
+  computer_use_disabled: 'errors.host.MODEL_TOOL_DENIED_COMPUTER_USE_DISABLED',
+  headless_chrome_blocked: 'errors.host.MODEL_TOOL_DENIED_HEADLESS_CHROME',
+  data_root_protected: 'errors.host.MODEL_TOOL_DENIED_DATA_ROOT',
+  keychain_protected: 'errors.host.MODEL_TOOL_DENIED_KEYCHAIN',
+  runtime_token_protected: 'errors.host.MODEL_TOOL_DENIED_RUNTIME_TOKEN',
+  sensitive_path_protected: 'errors.host.MODEL_TOOL_DENIED_SENSITIVE_PATH',
+  project_metadata_protected: 'errors.host.MODEL_TOOL_DENIED_PROJECT_METADATA',
+  immutable_dir_protected: 'errors.host.MODEL_TOOL_DENIED_IMMUTABLE_DIR',
+  runtime_dir_protected: 'errors.host.MODEL_TOOL_DENIED_RUNTIME_DIR',
+  outside_workspace: 'errors.host.MODEL_TOOL_DENIED_OUTSIDE_WORKSPACE',
+  readonly_dir_protected: 'errors.host.MODEL_TOOL_DENIED_READONLY_DIR',
+  native_web_denied: 'errors.host.MODEL_TOOL_DENIED_NATIVE_WEB',
+  group_sharing_changed: 'errors.host.MODEL_TOOL_DENIED_GROUP_SHARING_CHANGED',
+  suppressed_tool: 'errors.host.MODEL_TOOL_DENIED_SUPPRESSED_TOOL',
+  unauthorized_tool: 'errors.host.MODEL_TOOL_DENIED',
+  user_denied: 'errors.host.MODEL_TOOL_DENIED_USER_DENIED',
+  approval_unavailable: 'errors.host.MODEL_TOOL_DENIED_APPROVAL_UNAVAILABLE',
+  approval_error: 'errors.host.MODEL_TOOL_DENIED_APPROVAL_ERROR',
+  path_guard_denied: 'errors.host.MODEL_TOOL_DENIED_PATH_GUARD',
+  policy_denied: 'errors.host.MODEL_TOOL_DENIED_POLICY',
+};
+
+const ACP_REJECTED_CODE_RE = /^ACP_PERMISSION_REJECTED:\s*.+\(([a-z0-9_]+)\)\s*$/iu;
+
+function resolveToolDenialCodeFromDetails(details: HostErrorDetails | undefined): string | undefined {
+  if (!details) return undefined;
+  const structuredCode =
+    details.toolDenial && typeof details.toolDenial === 'object' && typeof details.toolDenial.code === 'string'
+      ? details.toolDenial.code.trim()
+      : '';
+  if (structuredCode && Object.hasOwn(TOOL_DENIAL_CATALOG_KEYS, structuredCode)) {
+    return structuredCode;
+  }
+  const protocolMessage = typeof details.protocolMessage === 'string' ? details.protocolMessage.trim() : '';
+  if (protocolMessage) {
+    const match = ACP_REJECTED_CODE_RE.exec(protocolMessage);
+    const parsedCode = match?.[1]?.trim();
+    if (parsedCode && Object.hasOwn(TOOL_DENIAL_CATALOG_KEYS, parsedCode)) {
+      return parsedCode;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Formats a concise, sanitized diagnostic summary for `errorDetail.toolDenial`
+ * suitable for technical details panels and delegation failure summaries.
+ */
+export function formatToolDenialSummary(toolDenial: HostErrorDetails['toolDenial'] | undefined): string | undefined {
+  if (!toolDenial || typeof toolDenial !== 'object') return undefined;
+  const code = typeof toolDenial.code === 'string' && toolDenial.code.trim() ? toolDenial.code.trim() : '';
+  if (!code) return undefined;
+  const toolName =
+    typeof toolDenial.toolName === 'string' && toolDenial.toolName.trim() ? toolDenial.toolName.trim() : '';
+  const count =
+    typeof toolDenial.count === 'number' && Number.isFinite(toolDenial.count) && toolDenial.count > 1
+      ? Math.round(toolDenial.count)
+      : undefined;
+  const base = toolName ? `${toolName} (${code})` : code;
+  return count !== undefined ? `${base} ×${count}` : base;
 }
 
 /**
@@ -684,6 +759,18 @@ export function formatHostError(
           technicalCode: code,
         };
       }
+    }
+  }
+
+  if (code === 'MODEL_TOOL_DENIED') {
+    const denialCode = resolveToolDenialCodeFromDetails(details);
+    const denialKey = denialCode ? TOOL_DENIAL_CATALOG_KEYS[denialCode] : undefined;
+    if (denialKey) {
+      return {
+        code,
+        message: (t as (key: ErrorCatalogKey) => string)(denialKey),
+        technicalCode: code,
+      };
     }
   }
 

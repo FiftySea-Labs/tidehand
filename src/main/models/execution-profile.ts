@@ -1,6 +1,15 @@
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, normalize, relative, resolve } from 'node:path';
-import type { Data, ExecutorPermissionPolicy, Item, PreparedRun, Run, Store, ToolDefinition } from '../../shared/host';
+import type {
+  Data,
+  ExecutorPermissionPolicy,
+  Item,
+  PreparedRun,
+  Run,
+  Store,
+  ToolDefinition,
+  ToolDenialCode,
+} from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { detectMacosHeadlessChromeShell } from '../capabilities/macos-headless-chrome-guard';
@@ -64,6 +73,10 @@ export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | '
 
 export interface ToolExecutionProfile {
   mode: ToolExecutionMode;
+  /** Optional sanitized explanation for why `host_controlled_strict` was selected. */
+  strictModeReason?: 'no_workspace' | 'non_owner' | 'group_chat' | 'internal_run' | 'restricted_profile';
+  /** Optional sanitized explanation for why `allowNativeShell` is false on a non-strict profile. */
+  shellDisabledReason?: 'disabled' | 'approval_policy';
   nonOwner: boolean;
   isGroupChannel?: boolean;
   isNativeGroupChat?: boolean;
@@ -96,10 +109,58 @@ export interface ToolExecutionProfile {
 export interface NativeToolDecision {
   action: 'allow' | 'deny' | 'ask';
   reason?: string;
+  /** Sanitized, machine-readable policy category explaining why a call was denied. */
+  denialCode?: ToolDenialCode;
   riskLevel?: 'low' | 'medium' | 'high';
   argumentSummary?: string;
   sessionScopeKey?: string;
   sessionScopeLabel?: string;
+}
+
+const RUNTIME_TOKEN_BASENAMES = new Set(['antigravity-oauth-token', 'acp_token.json']);
+const DATA_ROOT_DB_BASENAMES = new Set([
+  'tidehand.db',
+  'tidehand.db-wal',
+  'tidehand.db-shm',
+  'workspace.sqlite',
+  'workspace.sqlite-wal',
+  'workspace.sqlite-shm',
+  'state.sqlite',
+  'state.sqlite-wal',
+  'state.sqlite-shm',
+]);
+
+/**
+ * Classifies an already-denied sensitive path into a sanitized, non-leaking
+ * `ToolDenialCode` without modifying any underlying security predicate.
+ */
+export function classifySensitivePathDenialCode(
+  targetPath: string,
+  dataRoot?: string,
+  workspacePath?: string,
+): 'keychain_protected' | 'runtime_token_protected' | 'data_root_protected' | 'sensitive_path_protected' {
+  const resolved = resolveRealOrParent(targetPath);
+  const segments = resolved.split(/[/\\]+/u).filter(Boolean);
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    if (segments[i]!.toLowerCase() === 'library' && segments[i + 1]!.toLowerCase() === 'keychains') {
+      return 'keychain_protected';
+    }
+  }
+  const lowerBase = (segments[segments.length - 1] ?? '').toLowerCase();
+  if (RUNTIME_TOKEN_BASENAMES.has(lowerBase)) {
+    return 'runtime_token_protected';
+  }
+  if (DATA_ROOT_DB_BASENAMES.has(lowerBase)) {
+    return 'data_root_protected';
+  }
+  if (
+    dataRoot &&
+    isWithinWorkspace(resolved, dataRoot) &&
+    (!workspacePath || !isWithinWorkspace(resolved, workspacePath))
+  ) {
+    return 'data_root_protected';
+  }
+  return 'sensitive_path_protected';
 }
 
 /**
@@ -147,6 +208,7 @@ export function resolveLiveExecutionProfile(profile?: ToolExecutionProfile): Too
   return {
     ...profile,
     mode: 'host_controlled_strict',
+    strictModeReason: 'group_chat',
     privateOwnerGroup: false,
     allowNativeFileTools: false,
     allowNativeFileWrites: false,
@@ -309,8 +371,18 @@ export function resolveExecutionProfile(params: {
       !effectiveNonOwner &&
       !isGroupChannel &&
       !isNativeGroupChat;
+    const strictModeReason: NonNullable<ToolExecutionProfile['strictModeReason']> = effectiveNonOwner
+      ? 'non_owner'
+      : isGroupChannel || (isNativeGroupChat && !privateOwnerGroup)
+        ? 'group_chat'
+        : isInternalMetaRun
+          ? 'internal_run'
+          : forcedStrict
+            ? 'restricted_profile'
+            : 'no_workspace';
     return {
       mode: 'host_controlled_strict',
+      strictModeReason,
       nonOwner: effectiveNonOwner,
       isGroupChannel,
       isNativeGroupChat,
@@ -380,12 +452,16 @@ export function resolveExecutionProfile(params: {
   };
 
   if (isHeadlessOrBackground) {
+    const allowNativeShell = botAllowShell && !planMode && (!failClosedOnApproval || permissionPolicy !== 'ask');
     return {
       mode: 'native_confined_workspace',
       nonOwner: false,
       allowNativeFileTools: true,
       allowNativeFileWrites,
-      allowNativeShell: botAllowShell && !planMode && (!failClosedOnApproval || permissionPolicy !== 'ask'),
+      allowNativeShell,
+      ...(!allowNativeShell && !planMode
+        ? { shellDisabledReason: botAllowShell ? ('approval_policy' as const) : ('disabled' as const) }
+        : {}),
       allowNativeWeb,
       workspacePath,
       permissionPolicy,
@@ -399,12 +475,16 @@ export function resolveExecutionProfile(params: {
   }
 
   if (isOwnerChannelDm) {
+    const allowNativeShell = botAllowShell && !planMode && permissionPolicy !== 'ask';
     return {
       mode: 'native_confined_workspace',
       nonOwner: false,
       allowNativeFileTools: true,
       allowNativeFileWrites,
-      allowNativeShell: botAllowShell && !planMode && permissionPolicy !== 'ask',
+      allowNativeShell,
+      ...(!allowNativeShell && !planMode
+        ? { shellDisabledReason: botAllowShell ? ('approval_policy' as const) : ('disabled' as const) }
+        : {}),
       allowNativeWeb,
       workspacePath,
       permissionPolicy,
@@ -417,6 +497,7 @@ export function resolveExecutionProfile(params: {
     };
   }
 
+  const allowNativeShell = botAllowShell && !planMode;
   return {
     mode: 'native_owner',
     nonOwner: false,
@@ -431,7 +512,8 @@ export function resolveExecutionProfile(params: {
       : {}),
     allowNativeFileTools: true,
     allowNativeFileWrites,
-    allowNativeShell: botAllowShell && !planMode,
+    allowNativeShell,
+    ...(!allowNativeShell && !planMode ? { shellDisabledReason: 'disabled' as const } : {}),
     allowNativeWeb,
     workspacePath,
     permissionPolicy,
@@ -479,22 +561,40 @@ export function evaluateNativeToolDecision(params: {
   const profile = resolveLiveExecutionProfile(params.profile) ?? params.profile;
 
   if (profile.mode === 'host_controlled_strict' || !profile.allowNativeFileTools || !profile.workspacePath) {
-    return { action: 'deny', reason: 'Native CLI tools are disabled in host_controlled_strict mode.' };
+    const denialCode: ToolDenialCode =
+      profile.strictModeReason === 'no_workspace' ||
+      (!profile.workspacePath && profile.mode !== 'host_controlled_strict')
+        ? 'workspace_unbound'
+        : 'strict_mode_disabled';
+    return {
+      action: 'deny',
+      denialCode,
+      reason: 'Native CLI tools are disabled in host_controlled_strict mode.',
+    };
   }
 
   if (isUnknownTool && profile.planMode) {
     return {
       action: 'deny',
+      denialCode: 'plan_mode_readonly',
       reason: `UNKNOWN_NATIVE_TOOL_BLOCKED: unclassified built-in tool "${toolName}" is blocked in Plan Mode.`,
     };
   }
 
   if (profile.planMode && (isWrite || isShell)) {
-    return { action: 'deny', reason: 'PLAN_MODE_READ_ONLY: write and shell operations are disabled in Plan Mode.' };
+    return {
+      action: 'deny',
+      denialCode: 'plan_mode_readonly',
+      reason: 'PLAN_MODE_READ_ONLY: write and shell operations are disabled in Plan Mode.',
+    };
   }
 
   if ((isWrite || isUnknownTool) && profile.allowNativeFileWrites === false) {
-    return { action: 'deny', reason: 'Workspace writes are disabled for this Flow.' };
+    return {
+      action: 'deny',
+      denialCode: 'workspace_write_disabled',
+      reason: 'Workspace writes are disabled for this Flow.',
+    };
   }
 
   const cwd = profile.workspacePath;
@@ -520,7 +620,11 @@ export function evaluateNativeToolDecision(params: {
           ...(effectiveAllowedDataRootDirs ? { allowedDataRootDirs: effectiveAllowedDataRootDirs } : {}),
         })
       ) {
-        return { action: 'deny', reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).` };
+        return {
+          action: 'deny',
+          denialCode: classifySensitivePathDenialCode(target, effectiveDataRoot, cwd),
+          reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).`,
+        };
       }
     }
   }
@@ -547,6 +651,7 @@ export function evaluateNativeToolDecision(params: {
         if (isProjectMetadataRelPath(rel)) {
           return {
             action: 'deny',
+            denialCode: 'project_metadata_protected',
             reason: `SENSITIVE_PATH_BLOCKED: modifying protected project metadata (${rel}) is denied.`,
           };
         }
@@ -555,6 +660,7 @@ export function evaluateNativeToolDecision(params: {
           if (immutable.blocked) {
             return {
               action: 'deny',
+              denialCode: 'immutable_dir_protected',
               reason: `IMMUTABLE_SOURCE_DIR: "${immutable.matchedDir}" is protected as AI read-only source material. Write companion *.notes.md files instead.`,
             };
           }
@@ -573,6 +679,7 @@ export function evaluateNativeToolDecision(params: {
         if (bypass) {
           return {
             action: 'deny',
+            denialCode: 'computer_use_disabled',
             reason: `DESKTOP_INPUT_SHELL_BLOCKED: Desktop GUI input automation (${bypass.reason}) is blocked while Computer Use is disabled. Call open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse" }) to guide the user to enable Computer Use.`,
           };
         }
@@ -581,6 +688,7 @@ export function evaluateNativeToolDecision(params: {
       if (headlessChrome) {
         return {
           action: 'deny',
+          denialCode: 'headless_chrome_blocked',
           reason: `MACOS_HEADLESS_CHROME_BLOCKED: ${headlessChrome.reason} Use built-in tools instead: html_preview, docs_render_pdf, or browser_screenshot.`,
         };
       }
@@ -588,11 +696,16 @@ export function evaluateNativeToolDecision(params: {
         if (RUNTIME_TOKEN_SHELL_RE.test(rawCmd)) {
           return {
             action: 'deny',
+            denialCode: 'runtime_token_protected',
             reason: 'SENSITIVE_PATH_BLOCKED: command references protected runtime OAuth token.',
           };
         }
         if (shellReferencesKeychain(rawCmd, effectiveShellCwd)) {
-          return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references macOS Keychains.' };
+          return {
+            action: 'deny',
+            denialCode: 'keychain_protected',
+            reason: 'SENSITIVE_PATH_BLOCKED: command references macOS Keychains.',
+          };
         }
         if (
           shellReferencesDataRoot(
@@ -604,7 +717,11 @@ export function evaluateNativeToolDecision(params: {
             effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
           )
         ) {
-          return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
+          return {
+            action: 'deny',
+            denialCode: 'data_root_protected',
+            reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.',
+          };
         }
       }
     }
@@ -628,7 +745,11 @@ export function evaluateNativeToolDecision(params: {
 
   if (isShell) {
     if (!profile.allowNativeShell) {
-      return { action: 'deny', reason: 'Native shell execution is disabled for this execution profile.' };
+      return {
+        action: 'deny',
+        denialCode: profile.shellDisabledReason === 'approval_policy' ? 'approval_unavailable' : 'shell_disabled',
+        reason: 'Native shell execution is disabled for this execution profile.',
+      };
     }
     const cmd = rawCmd;
     if (!profile.computerUseEnabled) {
@@ -636,6 +757,7 @@ export function evaluateNativeToolDecision(params: {
       if (bypass) {
         return {
           action: 'deny',
+          denialCode: 'computer_use_disabled',
           reason: `DESKTOP_INPUT_SHELL_BLOCKED: Desktop GUI input automation (${bypass.reason}) is blocked while Computer Use is disabled. Call open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse" }) to guide the user to enable Computer Use.`,
         };
       }
@@ -644,40 +766,46 @@ export function evaluateNativeToolDecision(params: {
     if (headlessChrome) {
       return {
         action: 'deny',
+        denialCode: 'headless_chrome_blocked',
         reason: `MACOS_HEADLESS_CHROME_BLOCKED: ${headlessChrome.reason} Use built-in tools instead: html_preview, docs_render_pdf, or browser_screenshot.`,
       };
     }
     if (profile.denySensitivePaths) {
       if (RUNTIME_TOKEN_SHELL_RE.test(cmd)) {
-        return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references protected runtime OAuth token.' };
+        return {
+          action: 'deny',
+          denialCode: 'runtime_token_protected',
+          reason: 'SENSITIVE_PATH_BLOCKED: command references protected runtime OAuth token.',
+        };
       }
       if (shellReferencesKeychain(cmd, effectiveShellCwd)) {
-        return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references macOS Keychains.' };
+        return {
+          action: 'deny',
+          denialCode: 'keychain_protected',
+          reason: 'SENSITIVE_PATH_BLOCKED: command references macOS Keychains.',
+        };
       }
-      if (trustedOwnerProfile) {
-        if (
-          shellReferencesDataRoot(
-            cmd,
-            effectiveDataRoot,
-            effectiveShellCwd,
-            cwd,
-            profile.allowedReadFiles,
-            effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
-          )
-        ) {
-          return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
-        }
-      } else if (
-        shellTouchesSensitiveTarget(
-          cmd,
-          effectiveDataRoot,
-          effectiveShellCwd,
-          cwd,
-          profile.allowedReadFiles,
-          effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
-        )
-      ) {
-        return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
+      const touchesDataRoot = shellReferencesDataRoot(
+        cmd,
+        effectiveDataRoot,
+        effectiveShellCwd,
+        cwd,
+        profile.allowedReadFiles,
+        effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
+      );
+      if (touchesDataRoot) {
+        return {
+          action: 'deny',
+          denialCode: 'data_root_protected',
+          reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.',
+        };
+      }
+      if (!trustedOwnerProfile && SENSITIVE_SHELL_RE.test(cmd)) {
+        return {
+          action: 'deny',
+          denialCode: 'sensitive_path_protected',
+          reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.',
+        };
       }
     }
     const summary = cmd.slice(0, 240) || toolName;

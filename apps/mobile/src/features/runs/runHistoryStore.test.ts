@@ -206,6 +206,29 @@ test('summarizeMobileRunExcerpt, duration formatting, and client markdown export
   assert.match(md, /read_file/);
 });
 
+test('summarizeMobileRunExcerpt formats structured MODEL_TOOL_DENIED toolDenial copy in zh-CN and en', () => {
+  const deniedRun = makeRun({
+    status: 'failed',
+    error: 'MODEL_TOOL_DENIED',
+    errorDetail: {
+      errRef: 'runtime/MODEL_TOOL_DENIED',
+      reason: 'ACP_PERMISSION_REJECTED',
+      protocolMessage: 'ACP_PERMISSION_REJECTED: run_command (data_root_protected)',
+      toolDenial: {
+        code: 'data_root_protected',
+        toolName: 'run_command',
+        kind: 'execute',
+      },
+    },
+  });
+  const zhExcerpt = summarizeMobileRunExcerpt(deniedRun, 'zh-CN');
+  const enExcerpt = summarizeMobileRunExcerpt(deniedRun, 'en');
+  assert.equal(zhExcerpt.tone, 'danger');
+  assert.match(zhExcerpt.text, /内部应用数据目录/);
+  assert.equal(enExcerpt.tone, 'danger');
+  assert.match(enExcerpt.text, /internal app data directory/i);
+});
+
 test('BotInspectorActivityTab sections expose Recent Runs link when enabled', () => {
   const sections = buildBotInspectorActivitySections({
     language: 'en',
