@@ -1080,27 +1080,3 @@ export function queryScheduleOccurrencesByStatusSince<
     return ts >= sinceUtc;
   });
 }
-
-/**
- * Returns the latest occurrence timestamp for one schedule in O(log N) using
- * `idx_records_schedule_occurrences_sched_ts`.
- */
-export function queryLatestScheduleOccurrenceTs(store: Store, scheduleId: string): number {
-  const db = getDb(store);
-  if (db) {
-    const row = prepareCached(
-      db,
-      `SELECT COALESCE(MAX(COALESCE(json_extract(body, '$.actualStartedAt'), json_extract(body, '$.scheduledForUtc'), 0)), 0) AS max_ts
-         FROM records
-         WHERE scope = 'schedule_occurrences'
-           AND json_extract(body, '$.scheduleId') = ?`,
-    ).get(scheduleId) as { max_ts?: number } | undefined;
-    return Number(row?.max_ts ?? 0);
-  }
-  return store
-    .list<Item & { scheduleId?: string; actualStartedAt?: number; scheduledForUtc?: number }>(
-      STORE_TABLES.schedule_occurrences,
-    )
-    .filter((o) => o.scheduleId === scheduleId)
-    .reduce((max, o) => Math.max(max, o.actualStartedAt ?? o.scheduledForUtc ?? 0), 0);
-}

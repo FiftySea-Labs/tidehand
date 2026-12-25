@@ -322,27 +322,6 @@ export function archiveOrDrainScheduleRule<T extends ScheduleLifecycleRuleLike>(
   return { rule: saved, archived: true, draining: false };
 }
 
-export function deactivateExpiredScheduleRule<T extends ScheduleLifecycleRuleLike>(
-  store: Store,
-  invalidateSchedule: (id: string, exemptRunId?: string) => void,
-  rule: T,
-  timestamp: number,
-  options?: {
-    inFlightCheckScripts?: ReadonlySet<string>;
-    exemptRunId?: string;
-    reason?: ScheduleEndedReason;
-  },
-): T {
-  return archiveOrDrainScheduleRule(
-    store,
-    invalidateSchedule,
-    rule,
-    timestamp,
-    options?.reason ?? 'end_time_reached',
-    options,
-  ).rule;
-}
-
 const OFFLINE_TOLERANCE_MS = 90_000;
 const OFFLINE_ONE_DAY_MS = 86_400_000;
 export const STARTUP_MISFIRE_GRACE_MS = 5 * 60_000;

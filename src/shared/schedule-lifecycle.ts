@@ -33,13 +33,3 @@ export interface ScheduleLifecycleFields {
   endingPendingDrain?: boolean;
   terminalIssue?: ScheduleTerminalIssue;
 }
-
-export function isScheduleArchived(rule: Pick<ScheduleLifecycleFields, 'archived'> | undefined | null): boolean {
-  return rule?.archived === true;
-}
-
-export function hasScheduleTerminalIssue(
-  rule: Pick<ScheduleLifecycleFields, 'archived' | 'terminalIssue'> | undefined | null,
-): boolean {
-  return Boolean(rule && rule.archived !== true && rule.terminalIssue);
-}
