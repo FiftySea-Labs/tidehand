@@ -27,6 +27,14 @@ function todayLocal() {
   return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
 }
 
+function tomorrowLocal() {
+  const next = new Date();
+  next.setDate(next.getDate() + 1);
+  return [next.getFullYear(), next.getMonth() + 1, next.getDate()]
+    .map((part) => String(part).padStart(2, '0'))
+    .join('-');
+}
+
 function refKey(ref: ObjectRef) {
   return `${ref.kind}:${ref.id}`;
 }
@@ -71,7 +79,7 @@ export function ScheduleEditor(props: {
     seed?.frequency ?? props.defaultFrequency ?? (props.defaultDate ? 'once' : 'weekdays'),
   );
   const [date, setDate] = createSignal(
-    props.duplicateFrom ? todayLocal() : (props.existing?.date ?? props.defaultDate ?? todayLocal()),
+    props.duplicateFrom ? tomorrowLocal() : (props.existing?.date ?? props.defaultDate ?? todayLocal()),
   );
   const [time, setTime] = createSignal(seed?.time ?? (props.weeklyReport ? '16:00' : '09:00'));
   const [weekday, setWeekday] = createSignal(String(seed?.weekday ?? (props.weeklyReport ? 5 : 1)));
@@ -103,7 +111,7 @@ export function ScheduleEditor(props: {
     initialChannelDelivery?.mode === 'selected' ? initialChannelDelivery.channelIds : [],
   );
   const [channelDeliveryTouched, setChannelDeliveryTouched] = createSignal(false);
-  const [modelOverride, setModelOverride] = createSignal<ModelSelection | undefined>(props.existing?.modelOverride);
+  const [modelOverride, setModelOverride] = createSignal<ModelSelection | undefined>(seed?.modelOverride);
   const [preview, setPreview] = createSignal<number[]>();
   const previewAction = createHostAction();
   const channelsQuery = createHostQuery<ChannelItem[] | { channels?: ChannelItem[] }>('channels.list');

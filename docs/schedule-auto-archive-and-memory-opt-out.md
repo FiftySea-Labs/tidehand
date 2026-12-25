@@ -52,10 +52,10 @@ Two recurring friction points affected unattended automations and long-term BOT 
   - Support `maxRuns` in `schedules.save`, `schedules.preview`, `schedule_create`, `schedule_update`, and `schedule_list` (`includeArchived?: boolean`, default `false`).
   - Editing and saving an archived or `terminalIssue` schedule with a valid future time/cleared limit automatically unarchives and re-enables it.
 - **Desktop & Mobile UI**:
-  - Add `Active | Archived` segmented tabs on Desktop `DesktopSchedules.tsx` and Mobile Schedules (`app/schedules/index.tsx`, `TabletSchedulesMasterPane.tsx`), collapsible `Archived (N)` section in Desktop `EntityAutomationSection.tsx` and `ProjectSchedulesView.tsx`.
-  - Pin `terminalIssue` schedules to the top of Active lists with `6px` semantic status dots and direct `Run now` / `Reschedule` / `Archive` controls.
-  - Display localized `archivedReason` labels, history counts, `Duplicate`, `Reschedule`, `Run now`, and `Delete` actions on Archived schedules across Desktop and Mobile.
-  - Add `maxRuns` to Desktop `ScheduleEditor.tsx` and add both `endAt` and `maxRuns` to Mobile `ScheduleEditorModal.tsx`.
+  - Add `Active | Archived` segmented tabs on Desktop `DesktopSchedules.tsx` (hiding the `List | Calendar` switcher while on `Archived`) and Mobile Schedules (`app/schedules/index.tsx`, `TabletSchedulesMasterPane.tsx`, showing the dedicated empty-archived copy on both Phone and iPad), collapsible `Archived (N)` section in Desktop `EntityAutomationSection.tsx` and `ProjectSchedulesView.tsx`, and matching archived/issue separation in Mobile `BotInspectorActivityTab.tsx` and `MobileProjectTasksView`.
+  - Pin `terminalIssue` schedules to the top of Active lists with `6px` semantic status dots (prioritizing semantic danger/warning dots and issue labels over generic "Paused" copy, and hiding enable toggles on both archived and `terminalIssue` schedules across list rows, detail views, and entity/project inspectors) and direct `Run now` / `Reschedule` / `Archive` controls.
+  - Display localized `archivedReason` labels, `endAt` stop times, history counts, `Duplicate` (preserving `modelOverride` and defaulting copied `once` schedules to local tomorrow so saving does not fail on a past clock time), `Reschedule` (re-enabling `archived`/`terminalIssue` rules on save across both Desktop and Mobile with contextual modal titles and reactivation notices), `Run now`, and `Delete` actions on Archived schedules across Desktop and Mobile.
+  - Add `maxRuns` to Desktop `ScheduleEditor.tsx` and add both `endAt` (parsing local `YYYY-MM-DD`, `YYYY-MM-DD HH:mm`, and slash-separated dates without UTC drift) and `maxRuns` to Mobile `ScheduleEditorModal.tsx`, while keeping Mobile `ScheduleDetailView.tsx` executor cards strictly free of misplaced timing rows.
 
 ### 2. Automatic BOT Memory Opt-Out Lifecycle (`memory-opt-out-v1`)
 
@@ -73,7 +73,7 @@ Two recurring friction points affected unattended automations and long-term BOT 
   - Upgrade `undoCurationBatch` so undoing an updated memory from a `review_auto_settle` batch also records a `user_reject` guard for the rejected new text.
   - Emit privacy-safe `memory.changed` (`{ botId, epoch, ts }`) over the remote event bus so Mobile refreshes automatically.
 - **Desktop & Mobile UI**:
-  - Upgrade inline L1 `AppliedActionList` receipts for `save_memory` (`Dismiss` for created auto-memories, `Revert` + previous-text preview for auto-updates, preserving multi-item collapse and quiet terminal states).
+  - Upgrade inline L1 `AppliedActionList` receipts (and Mobile's multi-action `AppliedActionsSheet`) for `save_memory` (`Dismiss` for created auto-memories, `Revert` + previous-text preview for auto-updates, preserving multi-item collapse and quiet terminal states such as `Dismissed` / `Reverted`).
   - Render calm L1 `Auto-updated` attribution with previous-text preview and one-click `Revert` / `Dismiss notice` on Desktop `MemoryListItem.tsx` and Mobile `MobileMemoryTab.tsx`, expose per-item `Dismiss` (with 5-second Undo toast) on auto-generated memories, and label `rejected_by_user` clearly in `Retired` with one-click `Restore` (clearing matching suppression guards).
 
 ## Acceptance Criteria

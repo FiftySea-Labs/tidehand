@@ -107,6 +107,22 @@ export function AppliedActionsSheet(props: {
             const nav = !action.undone ? props.resolveNavigation(action) : null;
             const busy = props.pendingId === action.id;
             const anyPending = props.pendingId !== null;
+            const isMemorySave = action.kind === 'save_memory';
+            const isMemoryUpdate = isMemorySave && action.summaryMeta?.op === 'updated';
+            const memoryPreviousText =
+              isMemoryUpdate && typeof action.summaryMeta?.previousText === 'string'
+                ? action.summaryMeta.previousText.trim()
+                : '';
+            const undoLabel = isMemorySave
+              ? isMemoryUpdate
+                ? tMobile(props.language, 'mobile.bots.memoryRevertAutoUpdate')
+                : tMobile(props.language, 'mobile.bots.memoryDismissAuto')
+              : tMobile(props.language, 'mobile.bots.undo');
+            const undoneLabel = isMemorySave
+              ? isMemoryUpdate
+                ? tMobile(props.language, 'mobile.bots.memoryReverted')
+                : tMobile(props.language, 'mobile.bots.memoryDismissed')
+              : tMobile(props.language, 'mobile.bots.undone');
 
             return (
               <View
@@ -139,6 +155,12 @@ export function AppliedActionsSheet(props: {
                   >
                     {summaryText}
                   </Text>
+
+                  {memoryPreviousText && !action.undone ? (
+                    <Text style={[styles.blockedHint, { color: theme.colors.muted }]} numberOfLines={2}>
+                      {tMobile(props.language, 'mobile.bots.memoryAutoUpdatedPrevious', { text: memoryPreviousText })}
+                    </Text>
+                  ) : null}
 
                   {blockedByNewer && props.canUndo && !action.undone ? (
                     <Text style={[styles.blockedHint, { color: theme.colors.muted }]}>
@@ -183,9 +205,7 @@ export function AppliedActionsSheet(props: {
                     ) : null}
 
                     {action.undone ? (
-                      <Text style={[styles.undoneLabel, { color: theme.colors.muted }]}>
-                        {tMobile(props.language, 'mobile.bots.undone')}
-                      </Text>
+                      <Text style={[styles.undoneLabel, { color: theme.colors.muted }]}>{undoneLabel}</Text>
                     ) : props.canUndo ? (
                       <Pressable
                         disabled={anyPending || blockedByNewer}
@@ -202,9 +222,7 @@ export function AppliedActionsSheet(props: {
                         ]}
                         hitSlop={4}
                       >
-                        <Text style={[styles.actionChipText, { color: theme.colors.textSecondary }]}>
-                          {tMobile(props.language, 'mobile.bots.undo')}
-                        </Text>
+                        <Text style={[styles.actionChipText, { color: theme.colors.textSecondary }]}>{undoLabel}</Text>
                       </Pressable>
                     ) : null}
                   </View>

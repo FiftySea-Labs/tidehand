@@ -268,15 +268,17 @@ export function DesktopSchedules(props: {
               title={t('desktop.base.schedules')}
               actions={
                 <>
-                  <ChoiceGroup
-                    label={t('desktop.operations.scheduleView')}
-                    value={viewMode()}
-                    onChange={setViewMode}
-                    items={[
-                      { value: 'list', label: t('desktop.operations.list') },
-                      { value: 'calendar', label: t('desktop.operations.calendar') },
-                    ]}
-                  />
+                  <Show when={archiveTab() !== 'archived'}>
+                    <ChoiceGroup
+                      label={t('desktop.operations.scheduleView')}
+                      value={viewMode()}
+                      onChange={setViewMode}
+                      items={[
+                        { value: 'list', label: t('desktop.operations.list') },
+                        { value: 'calendar', label: t('desktop.operations.calendar') },
+                      ]}
+                    />
+                  </Show>
                   <Show when={rules().length > 0}>
                     <Action icon="calendar" onClick={exportIcs}>
                       {t('desktop.operations.exportIcs')}
@@ -803,7 +805,14 @@ function ScheduleDetail(props: {
         </section>
       </div>
       <Show when={editing()}>
-        <Modal title={t('desktop.base.edit')} onClose={() => setEditing(false)}>
+        <Modal
+          title={t(
+            props.rule.archived || props.rule.terminalIssue
+              ? 'desktop.operations.scheduleReschedule'
+              : 'desktop.base.edit',
+          )}
+          onClose={() => setEditing(false)}
+        >
           <ScheduleEditor
             existing={props.rule}
             bots={props.bots}

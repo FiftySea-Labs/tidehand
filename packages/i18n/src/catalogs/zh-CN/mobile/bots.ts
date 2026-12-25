@@ -444,6 +444,8 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.memoryRevertAutoUpdate': '恢复旧值',
   'mobile.bots.memoryAckAutoUpdate': '知道了',
   'mobile.bots.memoryDismissAuto': '驳回',
+  'mobile.bots.memoryDismissed': '已驳回',
+  'mobile.bots.memoryReverted': '已恢复旧值',
   'mobile.bots.memoryDismissedNotice': '已驳回该记忆并防重复提取。',
   'mobile.bots.memoryRevertedNotice': '已恢复旧记忆。',
   'mobile.bots.memorySourceAuto': '自动记录',
