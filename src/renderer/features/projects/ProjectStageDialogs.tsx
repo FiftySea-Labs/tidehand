@@ -11,6 +11,7 @@ import { ProjectFolderView } from './ProjectFolderView';
 import { ProjectGalleryView } from './ProjectGalleryView';
 
 export function ProjectFolderStageBody(props: {
+  hostId?: string;
   projectId: string;
   relDir: string;
   manifest?: ProjectManifestV1;
@@ -75,6 +76,7 @@ export function ProjectFolderStageBody(props: {
       <Switch>
         <Match when={props.folderMode === 'calendar'}>
           <ProjectFolderCalendarView
+            hostId={props.hostId}
             projectId={props.projectId}
             relDir={props.relDir}
             manifest={props.manifest}

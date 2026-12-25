@@ -365,6 +365,8 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.compileFormatDocx': 'Word (.docx)',
   'mobile.projects.compileFormatEpub': 'EPUB 电子书 (.epub)',
   'mobile.projects.compileFailed': '合并导出失败',
+  'mobile.projects.calendarModeMonth': '月历',
+  'mobile.projects.calendarModeTimeline': '时间轴',
   'mobile.projects.calendarOverdue': '已逾期',
   'mobile.projects.calendarUndated': '未标注日期',
   'mobile.projects.calendarTruncated': '仅显示最近 {count} 篇记录。',

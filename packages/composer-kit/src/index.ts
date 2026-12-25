@@ -17,6 +17,7 @@ export * from './markdown-outline';
 export * from './markdown-table-layout';
 export * from './mermaid-autofix';
 export * from './pdf-citations';
+export * from './project-folder-view-prefs';
 export * from './project-rel-path';
 export * from './reading-navigation';
 export * from './search';

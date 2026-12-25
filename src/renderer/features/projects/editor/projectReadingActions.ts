@@ -293,6 +293,27 @@ export async function checkExternalFileConflict(params: {
 }
 
 /**
+ * Resolves a declared `manifest.propertySchemas[dir].defaultView` for `relDir`
+ * (matching exact directory or ancestor prefix).
+ */
+export function resolveManifestDefaultFolderView(
+  manifest?: { propertySchemas?: Record<string, { defaultView?: 'list' | 'table' | 'gallery' | 'calendar' }> },
+  relDir?: string,
+): 'list' | 'table' | 'gallery' | 'calendar' | undefined {
+  const cleanDir = (relDir ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!manifest?.propertySchemas || !cleanDir) return undefined;
+  const exact = manifest.propertySchemas[cleanDir]?.defaultView;
+  if (exact) return exact;
+  for (const [key, schema] of Object.entries(manifest.propertySchemas)) {
+    const cleanKey = key.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (cleanKey && schema.defaultView && (cleanDir === cleanKey || cleanDir.startsWith(`${cleanKey}/`))) {
+      return schema.defaultView;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Resolves a smart default folder view mode (`calendar` / `gallery` / `table` / `list`)
  * honoring declared `manifest.propertySchemas[dir].defaultView` first.
  */
@@ -302,17 +323,8 @@ export function pickSmartFolderViewMode(
   manifest?: { propertySchemas?: Record<string, { defaultView?: 'list' | 'table' | 'gallery' | 'calendar' }> },
   relDir?: string,
 ): 'list' | 'table' | 'gallery' | 'calendar' {
-  const cleanDir = (relDir ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  if (manifest?.propertySchemas && cleanDir) {
-    const exact = manifest.propertySchemas[cleanDir]?.defaultView;
-    if (exact) return exact;
-    for (const [key, schema] of Object.entries(manifest.propertySchemas)) {
-      const cleanKey = key.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-      if (cleanKey && schema.defaultView && (cleanDir === cleanKey || cleanDir.startsWith(`${cleanKey}/`))) {
-        return schema.defaultView;
-      }
-    }
-  }
+  const manifestDefault = resolveManifestDefaultFolderView(manifest, relDir);
+  if (manifestDefault) return manifestDefault;
   const files = entries.filter((e) => e.kind === 'file');
   if (files.length === 0) return 'list';
   const mediaCount = files.filter((e) => imageExts.has(e.ext.toLowerCase())).length;

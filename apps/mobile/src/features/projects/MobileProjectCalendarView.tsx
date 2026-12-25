@@ -1,8 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import {
+  normalizeProjectFolderRelDir,
+  resolveEffectiveProjectCalendarMode,
+  type ProjectCalendarSubModePref,
+} from '@tidehand/composer-kit';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
+import {
+  getMobileProjectFolderViewPrefsEpoch,
+  readMobileProjectFolderViewPref,
+  resolveCurrentMobileTimelineData,
+  saveMobileProjectFolderViewPref,
+  subscribeMobileProjectFolderViewPrefs,
+} from './projectFolderViewPrefs';
 import type { MobileProjectTimelineItem, MobileProjectTimelineListResult } from './projectV6Client';
 
 const CLOSED_STATUSES = new Set(['submitted', 'graded', 'published', 'final', 'done', 'archived', 'completed']);
@@ -60,6 +72,7 @@ function isOverdue(item: MobileProjectTimelineItem, today: string): boolean {
 export function MobileProjectCalendarView(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  hostId?: string;
   projectId: string;
   relDir: string;
   dailyNotePathTemplate?: string;
@@ -75,6 +88,7 @@ export function MobileProjectCalendarView(props: {
   onCreateDailyForDate?: (isoDate: string) => Promise<void>;
 }) {
   const { theme, language, projectId, relDir, onLoadTimeline } = props;
+  const hostScope = props.hostId?.trim() || 'default';
   const c = theme.colors;
   const t = translateForMobile(language);
   const now = new Date();
@@ -83,19 +97,68 @@ export function MobileProjectCalendarView(props: {
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth());
   const [selectedIso, setSelectedIso] = useState<string | null>(null);
-  const [selectedField, setSelectedField] = useState<string | undefined>(undefined);
+  const [localOverride, setLocalOverride] = useState<{
+    scopeKey: string;
+    epoch: number;
+    subMode?: ProjectCalendarSubModePref;
+    selectedField?: string;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<MobileProjectTimelineListResult | null>(null);
+  const prefsEpoch = useSyncExternalStore(subscribeMobileProjectFolderViewPrefs, getMobileProjectFolderViewPrefsEpoch);
+
+  const folderScopeKey = `${hostScope}::${projectId}::${normalizeProjectFolderRelDir(relDir)}`;
+  const savedPref = useMemo(
+    () => readMobileProjectFolderViewPref(hostScope, projectId, relDir),
+    [hostScope, projectId, relDir, prefsEpoch],
+  );
+  const subMode: 'auto' | ProjectCalendarSubModePref =
+    localOverride &&
+    localOverride.scopeKey === folderScopeKey &&
+    localOverride.epoch === prefsEpoch &&
+    localOverride.subMode
+      ? localOverride.subMode
+      : (savedPref?.calendarSubMode ?? 'auto');
+  const selectedField: string | undefined =
+    localOverride &&
+    localOverride.scopeKey === folderScopeKey &&
+    localOverride.epoch === prefsEpoch &&
+    localOverride.selectedField !== undefined
+      ? localOverride.selectedField
+      : savedPref?.calendarDateField;
+  const currentData = useMemo(() => resolveCurrentMobileTimelineData(data, relDir), [data, relDir]);
+  const effectiveMode = resolveEffectiveProjectCalendarMode(subMode, currentData?.axisKind);
 
   const cells = useMemo(() => buildCompactMonthDays(year, month), [year, month]);
   const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
-  const visibleDateFrom = cells[0]?.iso;
-  const visibleDateTo = cells[cells.length - 1]?.iso;
+  const useMonthBounds = subMode !== 'timeline';
+  const visibleDateFrom = useMonthBounds ? cells[0]?.iso : undefined;
+  const visibleDateTo = useMonthBounds ? cells[cells.length - 1]?.iso : undefined;
 
   useEffect(() => {
-    setSelectedField(undefined);
     setSelectedIso(null);
-  }, [relDir]);
+    setData(null);
+  }, [folderScopeKey]);
+
+  const handleSelectField = (field: string) => {
+    setLocalOverride((prev) => ({
+      ...(prev && prev.scopeKey === folderScopeKey && prev.epoch === prefsEpoch ? prev : {}),
+      scopeKey: folderScopeKey,
+      epoch: prefsEpoch,
+      selectedField: field,
+    }));
+    saveMobileProjectFolderViewPref(hostScope, projectId, relDir, { calendarDateField: field });
+  };
+
+  const handleSelectSubMode = (next: ProjectCalendarSubModePref) => {
+    setLocalOverride((prev) => ({
+      ...(prev && prev.scopeKey === folderScopeKey && prev.epoch === prefsEpoch ? prev : {}),
+      scopeKey: folderScopeKey,
+      epoch: prefsEpoch,
+      subMode: next,
+    }));
+    saveMobileProjectFolderViewPref(hostScope, projectId, relDir, { calendarSubMode: next });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -123,21 +186,21 @@ export function MobileProjectCalendarView(props: {
 
   const itemsByIso = useMemo(() => {
     const map = new Map<string, MobileProjectTimelineItem[]>();
-    for (const item of data?.items ?? []) {
+    for (const item of currentData?.items ?? []) {
       if (!item.resolvedDate || !/^\d{4}-\d{2}-\d{2}$/.test(item.resolvedDate)) continue;
       const list = map.get(item.resolvedDate) ?? [];
       list.push(item);
       map.set(item.resolvedDate, list);
     }
     return map;
-  }, [data]);
+  }, [currentData]);
 
   const visibleItems = useMemo(() => {
-    const all = data?.items ?? [];
-    if (data?.axisKind === 'narrative') return all;
+    const all = currentData?.items ?? [];
+    if (effectiveMode === 'timeline') return all;
     if (selectedIso) return itemsByIso.get(selectedIso) ?? [];
     return all.filter((item) => item.resolvedDate?.startsWith(monthPrefix) || !item.resolvedDate);
-  }, [data, selectedIso, itemsByIso, monthPrefix]);
+  }, [currentData, effectiveMode, selectedIso, itemsByIso, monthPrefix]);
 
   const shiftMonth = (delta: number) => {
     const next = new Date(year, month + delta, 1);
@@ -167,7 +230,7 @@ export function MobileProjectCalendarView(props: {
     'mobile.projects.calendarWeekdaySat',
   ] as const;
 
-  if (loading && !data) {
+  if (loading && !currentData) {
     return (
       <View style={styles.centerPad}>
         <ActivityIndicator color={c.muted} />
@@ -175,29 +238,73 @@ export function MobileProjectCalendarView(props: {
     );
   }
 
+  const showModeSwitch = Boolean(currentData && currentData.axisKind !== 'narrative');
+  const showFieldPicker = (currentData?.availableDateFields.length ?? 0) > 1;
+
   return (
     <View style={styles.container}>
-      {(data?.availableDateFields.length ?? 0) > 1 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.fieldRow}>
-          {(data?.availableDateFields ?? []).map((field) => {
-            const active = (selectedField ?? data?.inferredDateField) === field;
-            return (
-              <Pressable
-                key={field}
-                onPress={() => setSelectedField(field)}
-                style={[
-                  styles.fieldChip,
-                  { borderColor: c.border, backgroundColor: active ? c.selected : c.surfaceL2 },
-                ]}
-              >
-                <Text style={[styles.fieldText, { color: active ? c.text : c.muted }]}>{field}</Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+      {showFieldPicker || showModeSwitch ? (
+        <View style={styles.toolbarRow}>
+          {showFieldPicker ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.fieldScroll}
+              contentContainerStyle={styles.fieldRow}
+            >
+              {(currentData?.availableDateFields ?? []).map((field) => {
+                const active = (selectedField ?? currentData?.inferredDateField) === field;
+                return (
+                  <Pressable
+                    key={field}
+                    onPress={() => handleSelectField(field)}
+                    style={[
+                      styles.fieldChip,
+                      { borderColor: c.border, backgroundColor: active ? c.selected : c.surfaceL2 },
+                    ]}
+                  >
+                    <Text style={[styles.fieldText, { color: active ? c.text : c.muted }]}>{field}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : (
+            <View style={styles.fieldScroll} />
+          )}
+          {showModeSwitch ? (
+            <View style={[styles.modeSwitch, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+              {(
+                [
+                  ['month', 'mobile.projects.calendarModeMonth'],
+                  ['timeline', 'mobile.projects.calendarModeTimeline'],
+                ] as const
+              ).map(([mode, labelKey]) => {
+                const active = effectiveMode === mode;
+                return (
+                  <Pressable
+                    key={mode}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => handleSelectSubMode(mode)}
+                    style={[styles.modeSwitchBtn, active ? { backgroundColor: c.selected } : undefined]}
+                  >
+                    <Text
+                      style={[
+                        styles.modeSwitchText,
+                        { color: active ? c.text : c.muted, fontWeight: active ? '600' : '400' },
+                      ]}
+                    >
+                      {t(labelKey)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+        </View>
       ) : null}
 
-      {data?.axisKind === 'iso_date' ? (
+      {currentData?.axisKind === 'iso_date' && effectiveMode === 'month' ? (
         <View style={[styles.monthBlock, { borderBottomColor: c.border }]}>
           <View style={styles.monthHeader}>
             <Pressable onPress={() => shiftMonth(-1)} hitSlop={10}>
@@ -300,9 +407,9 @@ export function MobileProjectCalendarView(props: {
           })}
         </View>
       )}
-      {data?.truncated ? (
+      {currentData?.truncated ? (
         <Text style={[styles.truncatedNote, { color: c.muted }]}>
-          {t('mobile.projects.calendarTruncated', { count: data.items.length.toLocaleString() })}
+          {t('mobile.projects.calendarTruncated', { count: currentData.items.length.toLocaleString() })}
         </Text>
       ) : null}
     </View>
@@ -312,9 +419,21 @@ export function MobileProjectCalendarView(props: {
 const styles = StyleSheet.create({
   container: { gap: 12 },
   centerPad: { paddingVertical: 24, alignItems: 'center' },
+  toolbarRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  fieldScroll: { flex: 1, minWidth: 0 },
   fieldRow: { gap: 6, paddingVertical: 2 },
   fieldChip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
   fieldText: { fontSize: 12 },
+  modeSwitch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 2,
+    gap: 2,
+  },
+  modeSwitchBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
+  modeSwitchText: { fontSize: 12 },
   monthBlock: { paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth, gap: 8 },
   monthHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 },
   monthTitle: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },

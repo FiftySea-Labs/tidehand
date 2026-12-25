@@ -22,6 +22,7 @@ import {
   type ProjectFileStageProps,
   toggleProjectFileSpeech,
 } from './editor/projectSpeechActions';
+import { useDesktopProjectFolderViewMode } from './editor/projectFolderViewPrefs';
 import {
   analyzeProjectImageFile,
   attachUnsavedBeforeUnloadGuard,
@@ -30,7 +31,6 @@ import {
   handleProjectReadingClick,
   jumpToProjectHeading,
   patchProjectFrontmatterOrDraft,
-  pickSmartFolderViewMode,
   registerLocalProjectVideoStream,
   resolveAndOpenProjectLink,
   writeProjectSimpleTextFile,
@@ -41,7 +41,6 @@ import { ProjectEditableDocView } from './ProjectEditableDocView';
 import type {
   ProjectActiveSelection,
   ProjectFileReadResult,
-  ProjectFolderViewMode,
   ProjectListDirResponse,
   ProjectConversationSummary,
 } from './live-types';
@@ -73,7 +72,6 @@ import { ProjectFolderStageBody, ProjectStageDialogs } from './ProjectStageDialo
 export function ProjectFileStage(props: ProjectFileStageProps) {
   const { t, language } = usePreferences();
   const remote = useRemoteContext();
-  const [folderMode, setFolderMode] = createSignal<ProjectFolderViewMode>('list');
   const [docMode, setDocMode] = createSignal<DocStageMode>('read');
   const [analyzingImage, setAnalyzingImage] = createSignal(false);
   const [editDraft, setEditDraft] = createSignal('');
@@ -83,7 +81,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   const [csvHeaders, setCsvHeaders] = createSignal<string[]>([]);
   const [csvRows, setCsvRows] = createSignal<string[][]>([]);
   const [csvDirty, setCsvDirty] = createSignal(false);
-  const [folderModePickedFor, setFolderModePickedFor] = createSignal<string>();
   const [videoStreamUrl, setVideoStreamUrl] = createSignal<string>();
   const [selectedSheet, setSelectedSheet] = createSignal<string>();
   const [selectedChapter, setSelectedChapter] = createSignal<number>(1);
@@ -341,16 +338,14 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     setExternalConflict(undefined);
   }
 
-  // Pick smart default folder view once per opened directory (never overriding user toggles on refresh).
-  createEffect(
-    () => dirQuery.data(),
-    (data) => {
-      if (!data || props.selection.kind !== 'dir') return;
-      if (folderModePickedFor() === props.selection.relPath) return;
-      setFolderModePickedFor(props.selection.relPath);
-      setFolderMode(pickSmartFolderViewMode(data.entries, IMAGE_EXTS, props.manifest, props.selection.relPath));
-    },
-  );
+  const { folderMode, setFolderMode } = useDesktopProjectFolderViewMode({
+    hostId: hostScope,
+    projectId: () => props.project.id,
+    selection: () => props.selection,
+    manifest: () => props.manifest,
+    dirData: () => dirQuery.data(),
+    imageExts: IMAGE_EXTS,
+  });
 
   createEffect(
     () => fileQuery.data()?.csvPreview,
@@ -897,6 +892,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           when={props.selection.kind === 'file'}
           fallback={
             <ProjectFolderStageBody
+              hostId={hostScope()}
               projectId={props.project.id}
               relDir={props.selection.relPath}
               manifest={props.manifest}

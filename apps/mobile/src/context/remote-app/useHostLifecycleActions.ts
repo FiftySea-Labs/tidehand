@@ -42,6 +42,7 @@ import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
 import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
+import { clearMobileProjectFolderViewPrefsForHost } from '../../features/projects/projectFolderViewPrefs';
 import { clearProjectMediaDiskCache } from '../../features/projects/projectMediaClient';
 import { clearPdfBase64MemoryCache } from '../../components/rich-content/pdfBase64MemoryCache';
 import { clearProjectPdfDiskCache } from '../../features/projects/useProjectPdfCitations';
@@ -505,6 +506,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
       clearAttachmentThumbnailCache(hostId);
       clearPinnedProjectFileCache(hostId);
+      clearMobileProjectFolderViewPrefsForHost(hostId);
       void dismissDeliveredNotificationsForHost(hostId).catch(() => {
         // Best-effort notification cleanup on host removal.
       });
@@ -954,6 +956,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     clearMobileAvatarMemoryCache();
     clearAttachmentThumbnailCache();
     clearPinnedProjectFileCache();
+    for (const hid of knownHostIds) clearMobileProjectFolderViewPrefsForHost(hid);
     clearPdfBase64MemoryCache();
     useAttentionStore.getState().clearAllUnifiedInbox();
     const activeId = activeHostRef.current?.hostId;

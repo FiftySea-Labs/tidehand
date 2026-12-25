@@ -11,6 +11,7 @@ import type { Flow, FlowGroup } from '../features/flows/live-types';
 import type { ProjectListResponse } from '../features/projects/live-types';
 import { clearProjectAssetUrlCache } from '../features/projects/editor/projectAssetUrlCache';
 import { clearProjectDraftsForHost } from '../features/projects/editor/projectDraftStore';
+import { clearDesktopProjectFolderViewPrefsForHost } from '../features/projects/editor/projectFolderViewPrefs';
 import { statusLabel } from '../ui/live';
 import { SpeechTtsBar } from '../features/bots/SpeechTtsBar';
 import { stopSpeechTts } from '../features/bots/useSpeechTts';
@@ -173,35 +174,24 @@ export function App() {
       setQueryCacheHostScope(hostId);
       setSyncedHostScope(hostId);
       const nextSet = new Set(hostSignatures.map((item) => item.hostId));
+      const clearHostClientState = (targetHostId: string, forgetAclSig: boolean) => {
+        clearQueryCacheForHost(targetHostId);
+        unsentFormDraftStore.clearForHost(targetHostId);
+        clearProjectAssetUrlCache(targetHostId);
+        void clearProjectDraftsForHost(targetHostId);
+        clearDesktopProjectFolderViewPrefsForHost(targetHostId);
+        hydratedOfflineHosts.delete(targetHostId);
+        if (forgetAclSig) aclSignatureByHost.delete(targetHostId);
+      };
       for (const prevId of knownRemoteHostIds) {
-        if (!nextSet.has(prevId)) {
-          clearQueryCacheForHost(prevId);
-          unsentFormDraftStore.clearForHost(prevId);
-          clearProjectAssetUrlCache(prevId);
-          void clearProjectDraftsForHost(prevId);
-          hydratedOfflineHosts.delete(prevId);
-          aclSignatureByHost.delete(prevId);
-        }
+        if (!nextSet.has(prevId)) clearHostClientState(prevId, true);
       }
       for (const { hostId: id, aclSig } of hostSignatures) {
         const prevSig = aclSignatureByHost.get(id);
-        if (prevSig !== undefined && prevSig !== aclSig) {
-          clearQueryCacheForHost(id);
-          unsentFormDraftStore.clearForHost(id);
-          clearProjectAssetUrlCache(id);
-          void clearProjectDraftsForHost(id);
-          hydratedOfflineHosts.delete(id);
-        }
+        if (prevSig !== undefined && prevSig !== aclSig) clearHostClientState(id, false);
         aclSignatureByHost.set(id, aclSig);
       }
-      if (revokedHostId && !nextSet.has(revokedHostId)) {
-        clearQueryCacheForHost(revokedHostId);
-        unsentFormDraftStore.clearForHost(revokedHostId);
-        clearProjectAssetUrlCache(revokedHostId);
-        void clearProjectDraftsForHost(revokedHostId);
-        hydratedOfflineHosts.delete(revokedHostId);
-        aclSignatureByHost.delete(revokedHostId);
-      }
+      if (revokedHostId && !nextSet.has(revokedHostId)) clearHostClientState(revokedHostId, true);
       knownRemoteHostIds = nextSet;
       if (desktop && hostId !== 'local' && !hydratedOfflineHosts.has(hostId)) {
         hydratedOfflineHosts.add(hostId);
