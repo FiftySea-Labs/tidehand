@@ -746,9 +746,13 @@
   gap: 8px;
   width: 100%;
 }
-.composer-group-pill .composer-editor-backdrop,
-.composer-group-pill textarea {
-  padding: 6px 6px;
+/* Vertically center single-line text and placeholder against the 32px flanking controls
+   across all font-size presets while keeping multi-line growth anchored to the bottom row. */
+.composer-group-pill .rich-composer-editor {
+  --rich-composer-pad-top: max(3px, calc((32px - var(--text-chat) * 1.54) / 2));
+  --rich-composer-pad-bottom: var(--rich-composer-pad-top);
+  --rich-composer-pad-x: 4px;
+  min-height: 32px;
 }
 
 /* Sequential handoff controls & quiet L1 live step trail */
