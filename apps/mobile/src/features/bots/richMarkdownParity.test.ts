@@ -449,6 +449,16 @@ test('inlineTextLayout computes platform-calibrated inline chip, mention, and li
   const androidBodyIcon = resolveInlineLinkIconMetrics({ platform: 'android', fontSize: 15, lineHeight: 25 });
   assert.equal(androidBodyIcon.translateY, 1);
 
+  // Standalone chip-only `<Text>` (e.g. a table cell containing only a file link chip) keeps translateY at 0.
+  assert.equal(
+    resolveInlineChipMetrics({ platform: 'ios', fontSize: 13, lineHeight: 20, standalone: true }).translateY,
+    0,
+  );
+  assert.equal(
+    resolveInlineMentionMetrics({ platform: 'ios', fontSize: 15, lineHeight: 25, standalone: true }).translateY,
+    0,
+  );
+
   // Small inline streaming dot centers optically on text midline instead of hugging baseline.
   assert.equal(
     resolveInlineAttachmentTranslateY({ platform: 'ios', fontSize: 15, lineHeight: 25, boxHeight: 4.5 }),

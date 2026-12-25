@@ -183,7 +183,10 @@ export function resolveInlineAttachmentTranslateY(input: {
   fontSize: number;
   lineHeight: number;
   boxHeight: number;
+  /** True when the `<Text>` contains only inline chip/attachment view(s) with no sibling text runs. */
+  standalone?: boolean;
 }): number {
+  if (input.standalone) return 0;
   const fontSize = Math.max(10, Number.isFinite(input.fontSize) ? input.fontSize : 15);
   const lineHeight = Math.max(fontSize, Number.isFinite(input.lineHeight) ? input.lineHeight : fontSize + 10);
   const boxHeight = Math.max(0, Number.isFinite(input.boxHeight) ? input.boxHeight : 0);
@@ -195,7 +198,8 @@ export function resolveInlineAttachmentTranslateY(input: {
     if (boxHeight <= fontAscender) {
       return roundHalf(boxHeight / 2 - 0.36 * fontSize + 0.4);
     }
-    return roundHalf(boxHeight / 2 - 0.1 * fontSize - 0.2 * lineHeight + 3.25);
+    const clampedLineHeight = Math.max(lineHeight, fontSize + 8);
+    return roundHalf(boxHeight / 2 - 0.1 * fontSize - 0.2 * clampedLineHeight + 3.25);
   }
   return roundHalf(boxHeight / 2 - 0.36 * fontSize);
 }
@@ -209,6 +213,7 @@ export function resolveInlineChipMetrics(input: {
   fontSize: number;
   lineHeight: number;
   inlineCodeFontSize?: number;
+  standalone?: boolean;
 }): InlineChipMetrics {
   const chipFontSize = input.inlineCodeFontSize ?? Math.max(12, Math.floor(input.fontSize - 1.5));
   const textLayout = resolveInlineChipTextLayout(input.platform, chipFontSize);
@@ -218,6 +223,7 @@ export function resolveInlineChipMetrics(input: {
     fontSize: input.fontSize,
     lineHeight: input.lineHeight,
     boxHeight,
+    standalone: input.standalone,
   });
   return { textLayout, boxHeight, translateY };
 }
@@ -230,6 +236,7 @@ export function resolveInlineMentionMetrics(input: {
   platform: string;
   fontSize: number;
   lineHeight: number;
+  standalone?: boolean;
 }): InlineMentionMetrics {
   const chipFontSize = Math.max(12, Math.round(input.fontSize - 1));
   const textLayout = resolveInlineChipTextLayout(input.platform, chipFontSize);
@@ -243,6 +250,7 @@ export function resolveInlineMentionMetrics(input: {
     fontSize: input.fontSize,
     lineHeight: input.lineHeight,
     boxHeight,
+    standalone: input.standalone,
   });
   return { textLayout, avatarSize, iconSize, iconBoxSize, boxHeight, translateY };
 }

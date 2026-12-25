@@ -99,17 +99,7 @@ function appendRichInlineText(
   extra?: SegmentLayoutExtra,
 ): void {
   if (!text) return;
-  const mentionParts = splitMentionSegments(text);
-  const startLen = out.length;
-  const contExtra = continuationExtra(extra);
-  for (const part of mentionParts) {
-    const segExtra = out.length === startLen ? extra : contExtra;
-    if (part.kind === 'mention') {
-      pushSegment(out, part.text, 'mention', segExtra);
-    } else if (part.text) {
-      appendInlineSpans(out, parseInlineSpansCached(part.text), baseStyle, segExtra);
-    }
-  }
+  appendInlineSpans(out, parseInlineSpansCached(text), baseStyle, extra);
 }
 
 function appendInlineSpans(
@@ -133,7 +123,7 @@ function appendInlineSpans(
         break;
       }
       case 'bold': {
-        const nextStyle = baseStyle === 'body' ? 'bold' : baseStyle;
+        const nextStyle = baseStyle === 'italic' ? 'bold_italic' : baseStyle === 'body' ? 'bold' : baseStyle;
         if (span.children?.length) {
           appendInlineSpans(out, span.children, nextStyle, segExtra);
         } else {
@@ -142,7 +132,7 @@ function appendInlineSpans(
         break;
       }
       case 'italic': {
-        const nextStyle = baseStyle === 'body' ? 'italic' : baseStyle;
+        const nextStyle = baseStyle === 'bold' ? 'bold_italic' : baseStyle === 'body' ? 'italic' : baseStyle;
         if (span.children?.length) {
           appendInlineSpans(out, span.children, nextStyle, segExtra);
         } else {

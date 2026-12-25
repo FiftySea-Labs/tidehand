@@ -6,9 +6,15 @@ import test from 'node:test';
 const ROOT = resolve(import.meta.dirname, '../..');
 
 test('RichMessageContent opens external inline links via Linking.openURL rather than expo-web-browser', () => {
-  const src = readFileSync(resolve(ROOT, 'apps/mobile/src/components/RichMessageContent.tsx'), 'utf8');
-  assert.match(src, /openMobileExternalLink\(/);
-  assert.match(src, /Linking\.openURL\(url\)/);
-  assert.doesNotMatch(src, /expo-web-browser/);
-  assert.doesNotMatch(src, /openBrowserAsync/);
+  const inlineSrc = readFileSync(
+    resolve(ROOT, 'apps/mobile/src/components/rich-content/InlineMarkdownText.tsx'),
+    'utf8',
+  );
+  const richSrc = readFileSync(resolve(ROOT, 'apps/mobile/src/components/RichMessageContent.tsx'), 'utf8');
+  assert.match(inlineSrc, /openMobileExternalLink\(/);
+  assert.match(inlineSrc, /Linking\.openURL\(url\)/);
+  assert.doesNotMatch(inlineSrc, /expo-web-browser/);
+  assert.doesNotMatch(inlineSrc, /openBrowserAsync/);
+  assert.doesNotMatch(richSrc, /expo-web-browser/);
+  assert.doesNotMatch(richSrc, /openBrowserAsync/);
 });

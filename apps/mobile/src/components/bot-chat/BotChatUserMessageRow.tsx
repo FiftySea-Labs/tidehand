@@ -362,7 +362,6 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
     opacity: 0,
-    lineHeight: 22,
   },
   foldPill: {
     alignSelf: 'flex-end',

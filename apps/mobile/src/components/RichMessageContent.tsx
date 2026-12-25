@@ -141,13 +141,13 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                 <InlineMarkdownText
                   text={header}
                   fontSize={13}
-                  lineHeight={18}
+                  lineHeight={20}
                   color={theme.colors.text}
                   fontWeight="600"
                   selectable={props.selectable}
                   deferFavicons={props.isStreamingTail}
                   cacheInlineSpans={props.cacheInlineSpans}
-                  chipMaxWidth={layout.columnWidths[hIdx] ? Math.max(84, layout.columnWidths[hIdx] - 28) : undefined}
+                  chipMaxWidth={layout.columnWidths[hIdx] ? Math.max(48, layout.columnWidths[hIdx] - 28) : undefined}
                 />
               </View>
             ))}
@@ -174,13 +174,13 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                   <InlineMarkdownText
                     text={row[cIdx] ?? ''}
                     fontSize={13}
-                    lineHeight={18}
+                    lineHeight={20}
                     color={theme.colors.textSecondary}
                     tabularNums
                     selectable={props.selectable}
                     deferFavicons={props.isStreamingTail}
                     cacheInlineSpans={props.cacheInlineSpans}
-                    chipMaxWidth={layout.columnWidths[cIdx] ? Math.max(84, layout.columnWidths[cIdx] - 28) : undefined}
+                    chipMaxWidth={layout.columnWidths[cIdx] ? Math.max(48, layout.columnWidths[cIdx] - 28) : undefined}
                   />
                 </View>
               ))}

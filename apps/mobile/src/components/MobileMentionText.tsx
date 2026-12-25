@@ -80,6 +80,7 @@ export const InlineMentionPill = React.memo(function InlineMentionPill(props: {
   text: string;
   outerFontSize: number;
   outerLineHeight: number;
+  standalone?: boolean;
   maxWidth?: number;
 }) {
   const { theme } = useMobileTheme();
@@ -88,6 +89,7 @@ export const InlineMentionPill = React.memo(function InlineMentionPill(props: {
     platform: Platform.OS,
     fontSize: props.outerFontSize,
     lineHeight: props.outerLineHeight,
+    standalone: props.standalone,
   });
   const fileVisual =
     props.mentionKind === 'attachment'
@@ -163,6 +165,11 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
   const baseLineHeight =
     typeof props.style?.lineHeight === 'number' ? props.style.lineHeight : Math.max(24, Math.round(baseFontSize) + 10);
 
+  const isStandaloneMentionsOnly = useMemo(
+    () => segments.length > 0 && segments.every((seg) => seg.kind === 'mention' || seg.text.trim().length === 0),
+    [segments],
+  );
+
   // Keep intrinsic Yoga width inside auto-sized right-aligned user bubbles (avoiding 0px
   // collapse from percentage-width native views). Android attaches native ActionMode menus
   // directly onto this TextView; iOS users can also open `More ⋯ -> Select text` for partial copy.
@@ -186,6 +193,7 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
             text={seg.text}
             outerFontSize={baseFontSize}
             outerLineHeight={baseLineHeight}
+            standalone={isStandaloneMentionsOnly}
           />
         );
       })}

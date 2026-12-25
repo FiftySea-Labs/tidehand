@@ -86,11 +86,30 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
     return -1;
   }, [props.tailWordFade, spans]);
 
+  // Detect whether this `<Text>` contains any sibling non-chip text run. When a `<Text>`
+  // holds only inline chip attachment(s) (e.g. a table cell containing only `[file.ts](file.ts)`),
+  // iOS Fabric has no font run to shift via `RCTApplyBaselineOffset`, so `translateY` stays 0.
+  const isStandaloneChipsOnly = useMemo(() => {
+    if (spans.length === 0) return false;
+    return spans.every((span) => {
+      if (span.kind === 'mention') return true;
+      if (span.kind === 'link') {
+        const cleanLabel = stripOuterInlineMarkdown(span.label);
+        if (parseProjectWikiLinkUrl(span.url)) return false;
+        const classified = classifyInlineLink(span.url, cleanLabel);
+        return Boolean(classified && classified.style === 'chip');
+      }
+      if (span.kind === 'text') return span.text.trim().length === 0;
+      return false;
+    });
+  }, [spans]);
+
   const chipMetrics = resolveInlineChipMetrics({
     platform: Platform.OS,
     fontSize: props.fontSize,
     lineHeight: props.lineHeight,
     inlineCodeFontSize: textLayout.inlineCodeFontSize,
+    standalone: isStandaloneChipsOnly,
   });
   const linkIconMetrics = resolveInlineLinkIconMetrics({
     platform: Platform.OS,
@@ -220,6 +239,7 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
             text={span.text}
             outerFontSize={props.fontSize}
             outerLineHeight={props.lineHeight}
+            standalone={isStandaloneChipsOnly}
             maxWidth={effectiveChipMaxWidth}
           />
         );
@@ -236,7 +256,7 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
               color: theme.colors.codeText,
             }}
           >
-            {`\u202F${span.text}\u202F`}
+            {`\u202F\u2060${span.text}\u2060\u202F`}
           </Text>
         );
       }
