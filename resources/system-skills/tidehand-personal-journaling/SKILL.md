@@ -17,7 +17,7 @@ Use this Skill for personal reflection, daily diaries (`01-Daily/`), life notes,
 ## Evidence-Backed Periodic Reviews & Privacy Isolation (`privacyIsolated`)
 
 - Use `project_search` with explicit date filters (e.g., `date:2026-12`) to retrieve actual entries before drafting weekly, monthly, or annual reflections, citing specific entry dates for every pattern mentioned.
-- Keep `date`, `mood`, and `energy` YAML frontmatter consistent so the `01-Daily/` Calendar folder view (`defaultView: 'calendar'`, traversing nested `YYYY/YYYY-MM/` folders automatically) reflects every entry accurately and lets users open or create any day directly from the month grid.
+- Keep `date`, `mood`, and `energy` YAML frontmatter consistent so the `01-Daily/` Calendar folder view (`defaultView: 'calendar'`, traversing nested `YYYY/YYYY-MM/` folders automatically, with client-local per-folder view-mode and Month/Timeline preference memory across Desktop and Mobile) reflects every entry accurately and lets users open or create any day directly from the month grid or chronological timeline.
 - Personal Journal projects default to `privacyIsolated: true`, enforced by TideHand's 8-point fail-closed privacy fence:
   - Conversations inside a `privacyIsolated` project never feed BOT global memory reviews or idle extraction flushes.
   - Global BOT memory mutation tools (`propose_memory`, `forget_memory`) and global user profile updates (`app_settings_update({ section: "user_profile" })`) are disabled inside isolated project runs; store project-local reflections solely inside `.tidehand/memory/` via `project_memory_read`/`write`/`propose` or diary notes.

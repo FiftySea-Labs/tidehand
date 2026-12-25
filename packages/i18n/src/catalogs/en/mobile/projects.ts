@@ -368,6 +368,8 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.compileFormatDocx': 'Word (.docx)',
   'mobile.projects.compileFormatEpub': 'EPUB Ebook (.epub)',
   'mobile.projects.compileFailed': 'Compile export failed',
+  'mobile.projects.calendarModeMonth': 'Month',
+  'mobile.projects.calendarModeTimeline': 'Timeline',
   'mobile.projects.calendarOverdue': 'Overdue',
   'mobile.projects.calendarUndated': 'Undated',
   'mobile.projects.calendarTruncated': 'Showing the most recent {count} entries.',

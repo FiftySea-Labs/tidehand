@@ -1,3 +1,4 @@
+import { normalizeProjectFolderRelDir } from '@tidehand/composer-kit';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -28,6 +29,11 @@ import type {
   MobileProjectSearchFileHit,
 } from './projectClient';
 import { formatProjectAutomationCadence } from './projectConversationHelpers';
+import {
+  extractMobileProjectHostScope,
+  readMobileProjectFolderViewPref,
+  saveMobileProjectFolderViewPref,
+} from './projectFolderViewPrefs';
 import { isProjectImageExt } from './projectMediaClient';
 import { projectMobileViewStyles as styles } from './projectMobileViewStyles';
 
@@ -98,6 +104,7 @@ export function MobileProjectFileBrowser(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   projectId?: string;
+  hostId?: string;
   fenceKey?: string;
   relDir: string;
   dirData: MobileProjectDirResponse | null;
@@ -153,21 +160,30 @@ export function MobileProjectFileBrowser(props: {
   const { theme, language, dirData } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
-  const [viewMode, setViewMode] = useState<'list' | 'table' | 'gallery' | 'calendar'>('list');
+  const [viewModeOverride, setViewModeOverride] = useState<{
+    scopeKey: string;
+    mode: 'list' | 'table' | 'gallery' | 'calendar';
+  } | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [compileSheetOpen, setCompileSheetOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const insets = useSafeAreaInsets();
 
-  useEffect(() => {
-    if (props.defaultFolderView === 'calendar' && props.supportsV6) {
-      setViewMode('calendar');
-    } else if (props.defaultFolderView) {
-      setViewMode(props.defaultFolderView);
-    } else {
-      setViewMode('list');
-    }
-  }, [props.relDir, props.defaultFolderView, props.supportsV6]);
+  const hostScope = extractMobileProjectHostScope(props.hostId, props.fenceKey);
+  const folderScopeKey = props.projectId
+    ? `${hostScope}::${props.projectId}::${normalizeProjectFolderRelDir(props.relDir)}`
+    : '';
+  const savedFolderPref = props.projectId
+    ? readMobileProjectFolderViewPref(hostScope, props.projectId, props.relDir)
+    : null;
+  const viewMode: 'list' | 'table' | 'gallery' | 'calendar' =
+    viewModeOverride && viewModeOverride.scopeKey === folderScopeKey
+      ? viewModeOverride.mode
+      : savedFolderPref?.viewMode
+        ? savedFolderPref.viewMode
+        : props.defaultFolderView === 'calendar' && props.supportsV6
+          ? 'calendar'
+          : (props.defaultFolderView ?? 'list');
   const [filterBarWidth, setFilterBarWidth] = useState(0);
   const compactControls = filterBarWidth > 0 && filterBarWidth < 380;
   const parentDir = props.relDir.includes('/') ? props.relDir.slice(0, props.relDir.lastIndexOf('/')) : '';
@@ -209,7 +225,10 @@ export function MobileProjectFileBrowser(props: {
     if (availableModes.length <= 1) return;
     const curIdx = availableModes.findIndex(([m]) => m === activeMode);
     const next = availableModes[(curIdx + 1) % availableModes.length]![0];
-    setViewMode(next);
+    setViewModeOverride({ scopeKey: folderScopeKey, mode: next });
+    if (props.projectId) {
+      saveMobileProjectFolderViewPref(hostScope, props.projectId, props.relDir, { viewMode: next });
+    }
   };
   const activeModeIcon: ReiconName =
     activeMode === 'calendar'
@@ -578,6 +597,7 @@ export function MobileProjectFileBrowser(props: {
             <MobileProjectCalendarView
               theme={theme}
               language={language}
+              hostId={hostScope}
               projectId={props.projectId}
               relDir={props.relDir}
               dailyNotePathTemplate={props.dailyNotePathTemplate}

@@ -1,11 +1,16 @@
+import {
+  normalizeProjectFolderRelDir,
+  resolveEffectiveProjectCalendarMode,
+  type ProjectCalendarSubModePref,
+} from '@tidehand/composer-kit';
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { ProjectManifestV1, ProjectTimelineItem, ProjectTimelineListResult } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
-import { createKeyedEffect } from '../../ui/reactivity';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
+import { readDesktopProjectFolderViewPref, saveDesktopProjectFolderViewPref } from './editor/projectFolderViewPrefs';
 import type { ProjectActiveSelection } from './live-types';
 
 const CLOSED_STATUSES = new Set(['submitted', 'graded', 'published', 'final', 'done', 'archived', 'completed']);
@@ -76,6 +81,7 @@ function dotToneClass(item: ProjectTimelineItem, today: string): string {
 }
 
 export function ProjectFolderCalendarView(props: {
+  hostId?: string;
   projectId: string;
   relDir: string;
   manifest?: ProjectManifestV1;
@@ -87,17 +93,49 @@ export function ProjectFolderCalendarView(props: {
   const now = new Date();
   const [year, setYear] = createSignal(now.getFullYear());
   const [month, setMonth] = createSignal(now.getMonth());
-  const [selectedField, setSelectedField] = createSignal<string | undefined>();
-  const [subMode, setSubMode] = createSignal<'auto' | 'month' | 'timeline'>('auto');
   const [creatingDate, setCreatingDate] = createSignal<string | undefined>();
+  const [localOverride, setLocalOverride] = createSignal<{
+    scopeKey: string;
+    subMode?: ProjectCalendarSubModePref;
+    selectedField?: string;
+  }>();
 
-  createKeyedEffect(
-    () => props.relDir,
-    () => {
-      setSelectedField(undefined);
-      setSubMode('auto');
-    },
-  );
+  const hostId = () => props.hostId ?? 'local';
+  const scopeKey = createMemo(() => `${hostId()}::${props.projectId}::${normalizeProjectFolderRelDir(props.relDir)}`);
+  const savedPref = createMemo(() => {
+    void scopeKey();
+    return readDesktopProjectFolderViewPref(hostId(), props.projectId, props.relDir);
+  });
+  const selectedField = createMemo<string | undefined>(() => {
+    const ov = localOverride();
+    if (ov && ov.scopeKey === scopeKey() && ov.selectedField !== undefined) return ov.selectedField;
+    return savedPref()?.calendarDateField;
+  });
+  const subMode = createMemo<'auto' | ProjectCalendarSubModePref>(() => {
+    const ov = localOverride();
+    if (ov && ov.scopeKey === scopeKey() && ov.subMode) return ov.subMode;
+    return savedPref()?.calendarSubMode ?? 'auto';
+  });
+
+  function selectDateField(field: string) {
+    const key = scopeKey();
+    setLocalOverride((prev) => ({
+      ...(prev?.scopeKey === key ? prev : {}),
+      scopeKey: key,
+      selectedField: field,
+    }));
+    saveDesktopProjectFolderViewPref(hostId(), props.projectId, props.relDir, { calendarDateField: field });
+  }
+
+  function selectSubMode(next: ProjectCalendarSubModePref) {
+    const key = scopeKey();
+    setLocalOverride((prev) => ({
+      ...(prev?.scopeKey === key ? prev : {}),
+      scopeKey: key,
+      subMode: next,
+    }));
+    saveDesktopProjectFolderViewPref(hostId(), props.projectId, props.relDir, { calendarSubMode: next });
+  }
 
   const monthCells = createMemo(() => buildMonthGrid(year(), month()));
   const monthLabel = createMemo(() => `${year()}-${String(month() + 1).padStart(2, '0')}`);
@@ -122,11 +160,9 @@ export function ProjectFolderCalendarView(props: {
   const today = todayIso();
   const data = () => timelineQuery.data();
   const activeField = () => selectedField() ?? data()?.inferredDateField ?? 'date';
-  const effectiveMode = createMemo<'month' | 'timeline'>(() => {
-    if (subMode() === 'month') return 'month';
-    if (subMode() === 'timeline') return 'timeline';
-    return data()?.axisKind === 'narrative' ? 'timeline' : 'month';
-  });
+  const effectiveMode = createMemo<'month' | 'timeline'>(() =>
+    resolveEffectiveProjectCalendarMode(subMode(), data()?.axisKind),
+  );
 
   const fieldOptions = createMemo(() => {
     const fields = data()?.availableDateFields ?? ['date'];
@@ -242,7 +278,7 @@ export function ProjectFolderCalendarView(props: {
               variant="compact"
               value={activeField()}
               options={fieldOptions()}
-              onChange={(val) => setSelectedField(val)}
+              onChange={selectDateField}
               ariaLabel={t('desktop.projects.calendarFieldLabel')}
             />
           </Show>
@@ -251,14 +287,14 @@ export function ProjectFolderCalendarView(props: {
               <button
                 type="button"
                 class={['project-tab-btn', { 'is-active': effectiveMode() === 'month' }]}
-                onClick={() => setSubMode('month')}
+                onClick={() => selectSubMode('month')}
               >
                 {t('desktop.projects.calendarModeMonth')}
               </button>
               <button
                 type="button"
                 class={['project-tab-btn', { 'is-active': effectiveMode() === 'timeline' }]}
-                onClick={() => setSubMode('timeline')}
+                onClick={() => selectSubMode('timeline')}
               >
                 {t('desktop.projects.calendarModeTimeline')}
               </button>
