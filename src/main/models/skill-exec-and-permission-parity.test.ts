@@ -414,4 +414,47 @@ test('G8 & G6: Owner IM DM ask mode keeps native shell enabled and denial feedba
     formatPermissionDenialFeedback({ source: 'policy', denialCode: 'data_root_protected', toolName: 'Bash' }),
     /data_root_protected/,
   );
+
+  // Read-only gh / git config / public curl auto-allow in workspace_auto native CLI,
+  // while full environment dumps escalate to high-risk prompt-each-time with no sessionScopeKey.
+  const autoProfile: ToolExecutionProfile = {
+    mode: 'native_owner',
+    nonOwner: false,
+    allowNativeFileTools: true,
+    allowNativeFileWrites: true,
+    allowNativeShell: true,
+    allowNativeWeb: false,
+    workspacePath: '/tmp/ws-readonly-shell',
+    permissionPolicy: 'workspace_auto',
+    planMode: false,
+    denySensitivePaths: true,
+    requireHostApprovalForExternalWrite: true,
+    failClosedOnApproval: false,
+  };
+  for (const allowedCmd of [
+    'gh pr view 545',
+    'git config --get user.name',
+    'curl -s https://api.github.com/repos/FiftySea-Labs/tidehand',
+  ]) {
+    const decision = evaluateNativeToolDecision({
+      profile: autoProfile,
+      toolName: 'run_command',
+      isWrite: false,
+      isShell: true,
+      input: { command: allowedCmd },
+      command: allowedCmd,
+    });
+    assert.equal(decision.action, 'allow', `expected allow for: ${allowedCmd}`);
+  }
+  const envDecision = evaluateNativeToolDecision({
+    profile: autoProfile,
+    toolName: 'run_command',
+    isWrite: false,
+    isShell: true,
+    input: { command: 'printenv' },
+    command: 'printenv',
+  });
+  assert.equal(envDecision.action, 'ask');
+  assert.equal(envDecision.riskLevel, 'high');
+  assert.equal(envDecision.sessionScopeKey, undefined);
 });

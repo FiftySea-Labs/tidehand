@@ -894,6 +894,15 @@ export function evaluateNativeToolDecision(params: {
       };
     }
 
+    if (!trustedOwnerProfile && assessment.promptEachTime === true) {
+      return {
+        action: 'ask',
+        riskLevel: 'high',
+        reason: 'Full environment variable dump requires explicit owner confirmation each time.',
+        argumentSummary: summary,
+      };
+    }
+
     if (!trustedOwnerProfile && assessment.risk === 'dangerous_blocked') {
       const blockReasons = assessment.reasons;
       return {

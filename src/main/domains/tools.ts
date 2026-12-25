@@ -620,7 +620,11 @@ export function createTools(
       const approveShell = async (req: ShellApprovalRequest) => {
         const usesVault = req.vaultEnv.length > 0;
         const isUnsandboxed = !req.sandboxed;
-        const isDangerous = req.assessment.risk === 'dangerous_blocked' || req.allowNetwork || usesVault;
+        const isDangerous =
+          req.assessment.risk === 'dangerous_blocked' ||
+          req.assessment.promptEachTime === true ||
+          req.allowNetwork ||
+          usesVault;
         const isHighRiskShell = isDangerous || isUnsandboxed;
         const shellRiskLevel: 'low' | 'medium' | 'high' = isHighRiskShell
           ? 'high'

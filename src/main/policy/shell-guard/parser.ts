@@ -37,6 +37,12 @@ export interface ShellRiskAssessment {
    * Offline sandbox auto-allow under `workspace_auto` stays gated when true.
    */
   hasNetworkIntent?: boolean;
+  /**
+   * True when the command dumps sensitive runtime context (such as the full
+   * process environment via `env`/`printenv`/`export -p`) and must require
+   * explicit confirmation each time with zero session-remembering.
+   */
+  promptEachTime?: boolean;
 }
 
 export const SAFE_READONLY_BINS: ReadonlySet<string> = new Set([

@@ -529,6 +529,7 @@ export async function prepareShellExecution(params: {
     displayCwd,
   );
   const touchesSensitiveTarget =
+    assessment.promptEachTime === true ||
     SENSITIVE_SHELL_RE.test(command) ||
     touchesProjectProtectedPath ||
     shellReferencesDataRoot(
