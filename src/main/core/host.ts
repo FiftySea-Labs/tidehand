@@ -75,6 +75,7 @@ import {
   createBriefingDeliveredHandler,
   createHostRetentionPruner,
   createProjectHostDomainCallbacks,
+  createRemoteDomainCallbacks,
   createScheduleAutoPauseHandler,
   shouldEmitBotSessionsChangedForRunEvent,
   shouldEmitGroupSessionsChangedForRunEvent,
@@ -354,14 +355,11 @@ export function createCoreHost(
     redactionRegistry,
     onBrowserChanged: onChange,
     onBotDeleted: adapters.onBotDeleted,
-    onBotGroupsChanged: () => remoteHooks.botGroupsChanged?.(),
-    onGroupChatChanged: (id, sid) => remoteHooks.groupChatChanged?.(id, sid),
-    onSessionCompacted: (botId, sid) => remoteHooks.sessionCompacted?.(botId, sid),
+    ...createRemoteDomainCallbacks(remoteHooks),
     onSessionChanged: (botId, sid) => {
       onChange({ scopes: ['bot_sessions', 'messages'] });
       remoteHooks.sessionChanged?.(botId, sid);
     },
-    onSkillsHotReload: (skillId) => remoteHooks.skillsHotReload?.(skillId),
     onWorkspaceFilesChanged: () => onChange({ scopes: ['workspace_files'] }),
     ...createProjectHostDomainCallbacks({ remoteHooks, onProjectFsChanged: adapters.onProjectFsChanged, onChange }),
     registerProjectProposalRejectUndo: (proposalId, principalId) =>

@@ -40,13 +40,35 @@ export function resolveScheduleMode(rule: Pick<MobileScheduleSummary, 'mode' | '
   return 'flow';
 }
 
+export function resolveScheduleArchivedReasonKey(rule: Pick<MobileScheduleSummary, 'archivedReason' | 'endedReason'>) {
+  switch (rule.archivedReason ?? rule.endedReason) {
+    case 'completed_once':
+      return 'mobile.flows.scheduleReasonCompletedOnce' as const;
+    case 'end_time_reached':
+      return 'mobile.flows.scheduleReasonEndTimeReached' as const;
+    case 'max_runs_reached':
+      return 'mobile.flows.scheduleReasonMaxRunsReached' as const;
+    case 'completed_by_agent':
+      return 'mobile.flows.scheduleReasonCompletedByAgent' as const;
+    default:
+      return 'mobile.flows.scheduleReasonManualArchive' as const;
+  }
+}
+
 /**
  * Sorts schedules identically to Desktop `sortSchedulesForList`:
- * enabled first, then ascending `nextAt`, then paused at the bottom,
- * breaking ties alphabetically by rule name.
+ * terminal issues first, then active enabled (ascending `nextAt`), then paused,
+ * then archived (descending `archivedAt`), breaking ties alphabetically.
  */
 export function sortMobileSchedules(rules: readonly MobileScheduleSummary[]): MobileScheduleSummary[] {
   return [...rules].sort((a, b) => {
+    const aIssue = !a.archived && Boolean(a.terminalIssue) ? 1 : 0;
+    const bIssue = !b.archived && Boolean(b.terminalIssue) ? 1 : 0;
+    if (aIssue !== bIssue) return bIssue - aIssue;
+    if (Boolean(a.archived) !== Boolean(b.archived)) return a.archived ? 1 : -1;
+    if (a.archived && b.archived) {
+      return (b.archivedAt ?? b.endedAt ?? 0) - (a.archivedAt ?? a.endedAt ?? 0);
+    }
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
     if (a.enabled && b.enabled) {
       const aNext = typeof a.nextAt === 'number' && Number.isFinite(a.nextAt) ? a.nextAt : Number.MAX_SAFE_INTEGER;
@@ -130,6 +152,16 @@ export function resolveScheduleTargetMeta(
  * Maps latest occurrence / outcome to a calm semantic badge (only surfaced on issues).
  */
 export function resolveScheduleIssueBadge(rule: MobileScheduleSummary): ScheduleIssueBadge | null {
+  if (rule.archived) return null;
+  if (rule.terminalIssue) {
+    if (rule.terminalIssue.kind === 'failed') {
+      return { labelKey: 'mobile.flows.scheduleLastFailed', tone: 'danger' };
+    }
+    if (rule.terminalIssue.kind === 'missed') {
+      return { labelKey: 'mobile.flows.scheduleLastMissed', tone: 'warning' };
+    }
+    return { labelKey: 'mobile.flows.scheduleLastBlocked', tone: 'danger' };
+  }
   const occ = rule.lastOccurrence;
   if (occ) {
     if (occ.runStatus === 'failed') {
@@ -192,13 +224,14 @@ export function formatSchedulesEntrySummary(
   language: MobileLanguage,
   nowMs: number = Date.now(),
 ): string {
-  if (rules.length === 0) {
+  const active = rules.filter((r) => !r.archived);
+  if (active.length === 0) {
     return tMobile(language, 'mobile.flows.scheduleSummaryNone');
   }
-  const sorted = sortMobileSchedules(rules);
+  const sorted = sortMobileSchedules(active);
   const enabledRules = sorted.filter((r) => r.enabled);
   if (enabledRules.length === 0) {
-    return tMobile(language, 'mobile.flows.scheduleSummaryPausedOnly', { count: rules.length });
+    return tMobile(language, 'mobile.flows.scheduleSummaryPausedOnly', { count: active.length });
   }
   const soonest = enabledRules.find((r) => typeof r.nextAt === 'number' && Number.isFinite(r.nextAt));
   const nextLabel = soonest ? formatScheduleNextTime(soonest.nextAt, language, nowMs) : null;

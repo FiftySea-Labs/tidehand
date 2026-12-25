@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileBotSummary, MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
@@ -29,7 +29,6 @@ import {
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { createModalTransitionController } from '../features/ui/modalTransition';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { InlineModelPickerContent } from './BotModals';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
@@ -44,6 +43,12 @@ import {
   useScheduleExternalDelivery,
 } from './schedules/ScheduleExternalDeliverySection';
 import { ScheduleTimingFields, type ScheduleFrequency } from './schedules/ScheduleTimingFields';
+import {
+  buildInitialScheduleEditorDraft,
+  buildScheduleTimingPayload,
+} from '../features/schedules/scheduleEditorHydration';
+import { parseValidatedStopConditions, ScheduleStopConditionsSection } from './schedules/ScheduleStopConditionsSection';
+import { scheduleEditorStyles as styles } from './schedules/scheduleEditorStyles';
 
 const FREQUENCIES = [
   { id: 'weekdays' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.weekdays' as const },
@@ -64,6 +69,7 @@ export function ScheduleEditorModal(props: {
   visible: boolean;
   language: MobileLanguage;
   rule?: MobileScheduleSummary | null;
+  duplicateFrom?: MobileScheduleSummary | null;
   bots: readonly MobileBotSummary[];
   flows: readonly MobileFlowSummary[];
   sessions?: readonly MobileConversationItem[];
@@ -93,6 +99,8 @@ export function ScheduleEditorModal(props: {
   const [date, setDate] = useState('');
   const [cronExpr, setCronExpr] = useState('0 9 * * 1-5');
   const [timeZone, setTimeZone] = useState(resolveLocalTimeZone);
+  const [endAtText, setEndAtText] = useState('');
+  const [maxRunsText, setMaxRunsText] = useState('');
   const [catchUp, setCatchUp] = useState(false);
   const [silentByDefault, setSilentByDefault] = useState(false);
   const [modelOverride, setModelOverride] = useState<Record<string, unknown> | undefined>(undefined);
@@ -130,7 +138,9 @@ export function ScheduleEditorModal(props: {
   const expectedInitKey = props.visible
     ? props.rule
       ? `edit:${props.rule.id}`
-      : `new:${props.defaultTarget?.mode ?? ''}:${props.defaultTarget?.targetId ?? ''}:${props.defaultSessionId ?? ''}`
+      : props.duplicateFrom
+        ? `dup:${props.duplicateFrom.id}`
+        : `new:${props.defaultTarget?.mode ?? ''}:${props.defaultTarget?.targetId ?? ''}:${props.defaultSessionId ?? ''}`
     : null;
 
   useEffect(() => {
@@ -160,91 +170,91 @@ export function ScheduleEditorModal(props: {
     setSubView('form');
     setUploadedNamesByField({});
     setUploadingFieldName(null);
-    const tz = resolveLocalTimeZone();
+    const draft = buildInitialScheduleEditorDraft({
+      rule: props.rule,
+      duplicateFrom: props.duplicateFrom,
+      defaultTarget: props.defaultTarget,
+      defaultSessionId: props.defaultSessionId,
+      flows: props.flows,
+      creatableBots,
+      creatableFlows,
+      fallbackTimeZone: resolveLocalTimeZone(),
+      language: props.language,
+    });
+    setName(draft.name);
+    setMode(draft.mode);
+    setTargetId(draft.targetId);
+    setDeliveryMode(draft.deliveryMode);
+    setSessionId(draft.sessionId);
     if (props.rule) {
-      setName(props.rule.name);
-      setMode(props.rule.mode ?? 'flow');
-      setTargetId(props.rule.targetId ?? '');
-      const existingSess = props.rule.sessionId ?? '';
-      setDeliveryMode(existingSess ? 'conversation' : 'background');
-      setSessionId(existingSess);
       setInstruction(props.rule.instruction ?? '');
-      setFrequency((props.rule.frequency as ScheduleFrequency) || 'daily');
-      setTime(props.rule.time ?? '09:00');
-      setWeekday(String(props.rule.weekday ?? 1));
-      setDayOfMonth(String(props.rule.dayOfMonth ?? 1));
-      setMinute(String(props.rule.minute ?? 0));
-      setIntervalMinutes(String(props.rule.intervalMinutes ?? 120));
-      setDate(props.rule.date ?? '');
-      setCronExpr(props.rule.cronExpr ?? '0 9 * * 1-5');
-      setTimeZone(props.rule.timeZone ?? tz);
-      setCatchUp(props.rule.catchUp === true);
-      setSilentByDefault(props.rule.silentByDefault === true);
-      setModelOverride(props.rule.modelOverride);
-      const boundFlow = props.flows.find((f) => f.id === props.rule?.targetId);
-      setFlowInputs({
-        ...buildInitialFlowInputValues(boundFlow?.inputFields ?? []),
-        ...(props.rule.input ?? {}),
-      });
-      setFlowInputErrors({});
     } else {
-      const defMode = props.defaultTarget?.mode ?? (creatableFlows.length > 0 ? 'flow' : 'bot');
-      const requestedTarget = props.defaultTarget?.targetId;
-      const requestedValid =
-        requestedTarget &&
-        (defMode === 'flow'
-          ? creatableFlows.some((f) => f.id === requestedTarget)
-          : creatableBots.some((b) => b.id === requestedTarget));
-      const defTarget = requestedValid
-        ? requestedTarget
-        : defMode === 'flow'
-          ? (creatableFlows[0]?.id ?? '')
-          : (creatableBots[0]?.id ?? '');
-      const defSess = defMode === 'bot' ? (props.defaultSessionId ?? '') : '';
-      setName('');
-      setMode(defMode);
-      setTargetId(defTarget);
-      setDeliveryMode(defSess ? 'conversation' : 'background');
-      setSessionId(defSess);
-      setInstruction('');
-      setFrequency('weekdays');
-      setTime('09:00');
-      setWeekday('1');
-      setDayOfMonth('1');
-      setMinute('0');
-      setIntervalMinutes('120');
-      setDate(new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
-      setCronExpr('0 9 * * 1-5');
-      setTimeZone(tz);
-      setCatchUp(false);
-      setSilentByDefault(false);
-      setModelOverride(undefined);
-      const defFlow = defMode === 'flow' ? creatableFlows.find((f) => f.id === defTarget) : undefined;
-      setFlowInputs(buildInitialFlowInputValues(defFlow?.inputFields ?? []));
-      setFlowInputErrors({});
+      setInstruction(draft.instruction);
     }
+    setFrequency(draft.frequency);
+    setTime(draft.time);
+    setWeekday(draft.weekday);
+    setDayOfMonth(draft.dayOfMonth);
+    setMinute(draft.minute);
+    setIntervalMinutes(draft.intervalMinutes);
+    setDate(draft.date);
+    setCronExpr(draft.cronExpr);
+    setTimeZone(draft.timeZone);
+    setEndAtText(draft.endAtText);
+    setMaxRunsText(draft.maxRunsText);
+    setCatchUp(draft.catchUp);
+    setSilentByDefault(draft.silentByDefault);
+    setModelOverride(draft.modelOverride);
+    setFlowInputs(draft.flowInputs);
+    setFlowInputErrors({});
     setReadyInitKey(expectedInitKey);
-  }, [expectedInitKey, props.rule, props.defaultTarget, props.defaultSessionId, creatableBots, creatableFlows]);
+  }, [
+    expectedInitKey,
+    props.rule,
+    props.duplicateFrom,
+    props.defaultTarget,
+    props.defaultSessionId,
+    props.flows,
+    props.language,
+    creatableBots,
+    creatableFlows,
+  ]);
 
-  const timingPayload = useMemo(() => {
-    const out: Record<string, unknown> = { frequency, timeZone };
-    if (
-      frequency === 'daily' ||
-      frequency === 'weekdays' ||
-      frequency === 'weekly' ||
-      frequency === 'monthly' ||
-      frequency === 'once'
-    ) {
-      out.time = time.trim() || '09:00';
-    }
-    if (frequency === 'weekly') out.weekday = Number(weekday) || 1;
-    if (frequency === 'monthly') out.dayOfMonth = Number(dayOfMonth) || 1;
-    if (frequency === 'hourly') out.minute = Number(minute) || 0;
-    if (frequency === 'interval') out.intervalMinutes = Math.max(5, Number(intervalMinutes) || 60);
-    if (frequency === 'once') out.date = date.trim();
-    if (frequency === 'cron') out.cronExpr = cronExpr.trim();
-    return out;
-  }, [cronExpr, date, dayOfMonth, frequency, intervalMinutes, minute, time, timeZone, weekday]);
+  const timingPayload = useMemo(
+    () =>
+      buildScheduleTimingPayload({
+        frequency,
+        timeZone,
+        time,
+        weekday,
+        dayOfMonth,
+        minute,
+        intervalMinutes,
+        date,
+        cronExpr,
+        endAtText,
+        maxRunsText,
+        existingEndAt: props.rule?.endAt,
+        existingMaxRuns: props.rule?.maxRuns,
+        language: props.language,
+      }),
+    [
+      cronExpr,
+      date,
+      dayOfMonth,
+      endAtText,
+      frequency,
+      intervalMinutes,
+      maxRunsText,
+      minute,
+      props.language,
+      props.rule?.endAt,
+      props.rule?.maxRuns,
+      time,
+      timeZone,
+      weekday,
+    ],
+  );
 
   const humanSummary = useMemo(
     () =>
@@ -498,6 +508,18 @@ export function ScheduleEditorModal(props: {
 
   async function handleSave() {
     if (!canSubmit) return;
+    const stopCheck = parseValidatedStopConditions({
+      frequency,
+      endAtText,
+      maxRunsText,
+      existingEndAt: props.rule?.endAt,
+      existingMaxRuns: props.rule?.maxRuns,
+      language: props.language,
+    });
+    if (!stopCheck.ok) {
+      setErrorText(stopCheck.error);
+      return;
+    }
     let preparedFlowInput: Record<string, unknown> = sanitizeFallbackScheduleInput(props.rule?.input);
     if (mode === 'flow' && selectedFlow?.inputFields?.length) {
       const prepared = prepareScheduleFlowInputPayload(selectedFlow.inputFields, flowInputs);
@@ -997,6 +1019,15 @@ export function ScheduleEditorModal(props: {
               onChangeCatchUp={setCatchUp}
             />
 
+            <ScheduleStopConditionsSection
+              language={props.language}
+              visible={frequency !== 'once'}
+              endAtText={endAtText}
+              maxRunsText={maxRunsText}
+              onChangeEndAtText={setEndAtText}
+              onChangeMaxRunsText={setMaxRunsText}
+            />
+
             {/* Optional external IM push targets (progressive disclosure) */}
             <ScheduleExternalDeliverySection
               language={props.language}
@@ -1092,107 +1123,3 @@ export function ScheduleEditorModal(props: {
     </KeyboardAwareBottomSheet>
   );
 }
-
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  sheetHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  backBtn: {
-    paddingRight: 2,
-  },
-  errorBar: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-  },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  chip: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  targetChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  readonlyTargetCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  segTrack: {
-    flexDirection: 'row',
-    padding: 3,
-    borderRadius: 999,
-  },
-  segBtn: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  previewBox: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    padding: 12,
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  inlineStatusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 4,
-  },
-  primaryBtn: {
-    borderRadius: 999,
-    paddingVertical: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dangerBtn: {
-    borderRadius: 999,
-    paddingVertical: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});

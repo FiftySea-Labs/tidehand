@@ -46,10 +46,13 @@ export default function ScheduleDetailScreen() {
     listScheduleOccurrences,
     previewSchedule,
     saveSchedule,
+    archiveSchedule,
+    unarchiveSchedule,
     deleteSchedule,
   } = useRemoteActions();
 
   const [editingRule, setEditingRule] = useState<MobileScheduleSummary | null>(null);
+  const [duplicatingRule, setDuplicatingRule] = useState<MobileScheduleSummary | null>(null);
 
   const rule = useMemo(
     () => (Array.isArray(schedules) ? schedules.find((item) => item.id === scheduleId) : undefined),
@@ -182,7 +185,22 @@ export default function ScheduleDetailScreen() {
             isOnline={isOnline}
             onToggle={toggleSchedule}
             onTrialRun={(item) => triggerScheduleNow(item.id, item.version)}
-            onEdit={setEditingRule}
+            onEdit={(item) => {
+              setDuplicatingRule(null);
+              setEditingRule(item);
+            }}
+            onArchive={
+              hostCapabilities.has('schedule-archive-v1') ? (item) => archiveSchedule(item.id, item.version) : undefined
+            }
+            onUnarchive={
+              hostCapabilities.has('schedule-archive-v1')
+                ? (item) => unarchiveSchedule(item.id, item.version, false)
+                : undefined
+            }
+            onDuplicate={(item) => {
+              setEditingRule(null);
+              setDuplicatingRule(item);
+            }}
             onDelete={handleDelete}
             onRefreshWorkspace={refreshWorkspace}
           />
@@ -197,9 +215,10 @@ export default function ScheduleDetailScreen() {
       </View>
 
       <ScheduleEditorModal
-        visible={Boolean(editingRule)}
+        visible={Boolean(editingRule || duplicatingRule)}
         language={language}
         rule={editingRule}
+        duplicateFrom={duplicatingRule}
         bots={activeBots}
         flows={activeFlows}
         sessions={editorSessions}
@@ -209,9 +228,13 @@ export default function ScheduleDetailScreen() {
         onDelete={async (id, expectedVersion) => {
           await deleteSchedule(id, expectedVersion);
           setEditingRule(null);
+          setDuplicatingRule(null);
           exitAfterDelete();
         }}
-        onClose={() => setEditingRule(null)}
+        onClose={() => {
+          setEditingRule(null);
+          setDuplicatingRule(null);
+        }}
       />
     </SafeAreaView>
   );

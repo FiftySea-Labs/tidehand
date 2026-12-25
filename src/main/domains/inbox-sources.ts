@@ -45,6 +45,7 @@ import {
   buildFlowSwitchOfferItem,
   collectAutoPausedScheduleItems,
   collectGroupAndScheduleRunFailures,
+  collectTerminalIssueScheduleItems,
   extractRunGuardrailSignals,
   type AutoPausedScheduleRow,
 } from './inbox-group-and-flow-failures';
@@ -137,16 +138,6 @@ type ChannelRow = Item & {
   status?: string;
   errorCode?: string;
   updatedAt?: number;
-};
-
-type ScheduleOccurrenceRow = Item & {
-  scheduleId: string;
-  status: string;
-  trigger?: string;
-  reason?: string;
-  nominalLocal?: string;
-  scheduledForUtc?: number;
-  runId?: string;
 };
 
 type ScheduleRow = AutoPausedScheduleRow;
@@ -673,15 +664,21 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
       });
     }
 
-    // Auto-paused schedules (paused after consecutive unattended blocks) and recent missed/blocked occurrences
+    // Auto-paused schedules (paused after consecutive unattended blocks), active terminal-issue
+    // one-off/final schedules, and recent missed/blocked occurrences
     const scheduleMap = new Map(ctx.store.list<ScheduleRow>(STORE_TABLES.schedules).map((s) => [s.id, s]));
     items.push(...collectAutoPausedScheduleItems(ctx, scheduleMap.values()));
+
+    const terminalIssues = collectTerminalIssueScheduleItems(ctx, scheduleMap.values());
+    items.push(...terminalIssues.items);
+    const surfacedScheduleIssueIds = terminalIssues.scheduleIds;
 
     const cutoff = ctx.nowMs - 24 * 60 * 60_000;
     const latestBadOcc = collectUnrecoveredBadScheduleOccurrences(ctx.store, cutoff);
     for (const [scheduleId, occ] of latestBadOcc) {
+      if (surfacedScheduleIssueIds.has(scheduleId)) continue;
       const sched = scheduleMap.get(scheduleId);
-      if (!sched?.enabled) continue;
+      if (!sched?.enabled || sched.archived || sched.deleted) continue;
       const targetId = sched.targetId ?? scheduleId;
       const entity: InboxEntityRef =
         sched.mode === 'flow'

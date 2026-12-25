@@ -262,7 +262,8 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
       const storedMem = store.get<{ id: string; enabled: boolean }>('memories', proposeRes.memoryId);
       assert.equal(storedMem?.enabled, false);
 
-      // Under `ask` policy, propose_memory still stages a pending candidate without activating memory.
+      // Under `ask` policy, owner 1:1 propose_memory auto-persists by default (opt-out) with a reversible receipt,
+      // and stages a pending candidate when `writeMode` is explicitly set to `suggest_only`.
       const askBot = domains.handlers['bots.save']({
         name: 'Strict BOT',
         role: 'Asks before writing',
@@ -282,15 +283,26 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
       const askExec = { ...execCtx, run: askRun, prepared: askPrepared };
       const askPropose = (await domains.callTool(askExec, 'att-2b', 'tc-prop-ask', 'propose_memory', {
         text: 'User prefers tabs.',
+      })) as { saved: boolean; directApplied: boolean; pendingApproval: boolean; memoryId: string };
+      assert.equal(askPropose.saved, true);
+      assert.equal(askPropose.directApplied, true);
+      assert.equal(askPropose.pendingApproval, false);
+      assert.equal((domains.handlers['memory.list']({ botId: askBot.id }) as Array<unknown>).length, 1);
+
+      domains.handlers['memory.saveReviewSettings']({
+        botId: askBot.id,
+        writeMode: 'suggest_only',
+      });
+      const askSuggestOnly = (await domains.callTool(askExec, 'att-2c', 'tc-prop-ask-suggest', 'propose_memory', {
+        text: 'User prefers 2-space indentation in JSON.',
       })) as { proposed: boolean; candidateId: string; pendingApproval: boolean };
-      assert.equal(askPropose.proposed, true);
-      assert.equal(askPropose.pendingApproval, true);
+      assert.equal(askSuggestOnly.proposed, true);
+      assert.equal(askSuggestOnly.pendingApproval, true);
       const candidates = domains.handlers['memory.candidates']({ botId: askBot.id }) as Array<{
         id: string;
         status: string;
       }>;
-      assert.ok(candidates.some((c) => c.id === askPropose.candidateId && c.status === 'pending'));
-      assert.equal((domains.handlers['memory.list']({ botId: askBot.id }) as Array<unknown>).length, 0);
+      assert.ok(candidates.some((c) => c.id === askSuggestOnly.candidateId && c.status === 'pending'));
 
       // session_history_read returns the user message in that session.
       const readHist = (await domains.callTool(execCtx, 'att-2', 'tc-read-hist', 'tool_call', {

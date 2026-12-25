@@ -19,6 +19,12 @@ import {
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../diagnostics/redact';
+import { hasFlowExternalDirectoryBinding } from '../policy/flow-directory-scope';
+import { type CallerBotPrivilegeLike, inspectFlowStaticDelegationRisk } from '../policy/schedule-readiness';
+import { isShellAllowed } from '../policy/shell-policy';
+import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/approval-middleware';
+import type { Flows } from './flows';
+import type { BuiltinToolSpec } from './tool-registry';
 import {
   canAccessSession,
   getBotGrantMode,
@@ -29,6 +35,12 @@ import {
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import { type Frequency, nextPoint, readTiming, type TimePoint, type Timing } from '../schedules/calendar';
+import type {
+  ScheduleArchivedReason,
+  ScheduleEndedReason,
+  ScheduleTerminalIssue,
+} from '../../shared/schedule-lifecycle';
+import { resolveValidatedScheduleEndAt, resolveValidatedScheduleMaxRuns } from '../schedules/end-time-and-cleanup';
 import type { ScheduleOccurrence } from '../schedules/occurrence-history';
 import { isRunVisibleToPrincipal } from './bot-observability';
 import { type FlowPreRunGuard, normalizePreRunGuard } from './flow-guard';
@@ -67,8 +79,15 @@ export type ScheduleRuleRecord = Item &
     point?: TimePoint;
     endAt?: number;
     endedAt?: number;
-    endedReason?: 'end_time_reached' | 'completed_by_agent';
+    endedReason?: ScheduleEndedReason;
     endNoticePostedAt?: number;
+    archived?: boolean;
+    archivedAt?: number;
+    archivedReason?: ScheduleArchivedReason;
+    maxRuns?: number;
+    completedRuns?: number;
+    endingPendingDrain?: boolean;
+    terminalIssue?: ScheduleTerminalIssue;
   };
 
 export type ScheduleOccurrenceRecord = ScheduleOccurrence;
@@ -79,6 +98,104 @@ export function localTimeZone(): string {
   } catch {
     return 'UTC';
   }
+}
+
+export function evaluateHighRiskScheduleTarget(params: {
+  store: Store;
+  mode: 'bot' | 'flow';
+  callerBotId: string;
+  callerBotRecord?: CallerBotPrivilegeLike;
+  callerWorkspace?: string;
+  targetId: string;
+  targetFlow?: ReturnType<Flows['active']>;
+  flowInput?: Data;
+}): boolean {
+  if (params.mode === 'bot') return params.targetId !== params.callerBotId;
+  const flow = params.targetFlow;
+  if (!flow) return true;
+  const flowDelegationRisk = inspectFlowStaticDelegationRisk(params.store, flow, params.callerBotRecord);
+  const callerHasShell = isShellAllowed('bot', params.callerBotRecord);
+  const flowHasShell = isShellAllowed('flow', flow);
+  return (
+    flow.allowWorkspaceWrite === true ||
+    (flowHasShell && !callerHasShell) ||
+    flow.permissionPolicy === 'trusted' ||
+    hasFlowExternalDirectoryBinding(flow, params.callerWorkspace, params.flowInput) ||
+    flowDelegationRisk.hasCrossObjectBinding ||
+    flowDelegationRisk.escalatesPrivilege
+  );
+}
+
+export function resolveCallerBot(store: Store, botId: string) {
+  const record = store.get<
+    Item & {
+      name?: string;
+      workspacePath?: string;
+      permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+      allowShell?: boolean;
+    }
+  >(STORE_TABLES.bots, botId);
+  const workspacePath =
+    typeof record?.workspacePath === 'string' && record.workspacePath.trim() ? record.workspacePath.trim() : undefined;
+  return { record, workspacePath };
+}
+
+export function resolveScheduleMutationApproval(params: {
+  baseTier: BuiltinToolSpec['approvalTier'];
+  highRisk: boolean;
+  trustedAutoApprove: boolean;
+  directApply: boolean;
+  nonOwner: boolean;
+  isGroupChannel: boolean;
+  destinationOverride: string;
+  sensitiveReason: string;
+}) {
+  const decision = evaluateToolApprovalPolicy({
+    approvalTier: params.highRisk ? 'L3_destructive' : params.baseTier,
+    ctx: {
+      trustedAutoApprove: params.trustedAutoApprove,
+      directApplyAllowed: params.directApply,
+      nonOwnerRun: params.nonOwner,
+      isGroupChannel: params.isGroupChannel,
+    },
+    allowDirectApplyWithUndo: !params.highRisk,
+    destructive: params.highRisk,
+    ...(params.highRisk ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
+  });
+  return {
+    requiresApproval: decision.requiresApproval,
+    options: {
+      destinationOverride: params.destinationOverride,
+      sensitiveReason: params.sensitiveReason,
+      ...(params.highRisk ? fromApprovalDecision(decision) : {}),
+    },
+  };
+}
+
+export function resolveScheduleToolBounds(params: {
+  rawEndAt: unknown;
+  rawMaxRuns: unknown;
+  frequency: Frequency;
+  previous?: Pick<ScheduleRuleRecord, 'endAt' | 'endedAt' | 'endedReason' | 'archived' | 'maxRuns' | 'frequency'>;
+  nowMs: number;
+}): { endAt?: number; maxRuns?: number } {
+  const endAt = resolveValidatedScheduleEndAt({
+    rawEndAt: params.rawEndAt,
+    frequency: params.frequency,
+    previous: params.previous,
+    isAgentCaller: true,
+    nowMs: params.nowMs,
+  });
+  const maxRuns = resolveValidatedScheduleMaxRuns({
+    rawMaxRuns: params.rawMaxRuns,
+    frequency: params.frequency,
+    previous: params.previous,
+    isAgentCaller: true,
+  });
+  return {
+    ...(endAt !== undefined ? { endAt } : {}),
+    ...(maxRuns !== undefined ? { maxRuns } : {}),
+  };
 }
 
 export function resolveTimingWithDefaults(
@@ -211,6 +328,15 @@ export function summarizeRule(
     ...targetMeta,
     ...(rule.sessionId ? { sessionId: rule.sessionId } : {}),
     enabled: rule.enabled,
+    ...(rule.archived ? { archived: true } : {}),
+    ...(rule.archivedAt !== undefined ? { archivedAt: rule.archivedAt } : {}),
+    ...(rule.archivedReason ? { archivedReason: rule.archivedReason } : {}),
+    ...(rule.endAt !== undefined ? { endAt: rule.endAt } : {}),
+    ...(rule.endedAt !== undefined ? { endedAt: rule.endedAt } : {}),
+    ...(rule.endedReason ? { endedReason: rule.endedReason } : {}),
+    ...(rule.maxRuns !== undefined ? { maxRuns: rule.maxRuns } : {}),
+    ...(rule.completedRuns !== undefined ? { completedRuns: rule.completedRuns } : {}),
+    ...(rule.terminalIssue ? { terminalIssue: rule.terminalIssue } : {}),
     ...(rule.deleted ? { deleted: true } : {}),
     frequency: rule.frequency,
     time: rule.time,

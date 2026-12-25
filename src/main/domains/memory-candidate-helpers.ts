@@ -14,6 +14,8 @@ import {
   tokenizeForReaddGuard,
   type Candidate,
   type Memory,
+  type MemoryAutoUpdateMeta,
+  type MemorySourceKind,
   type MemoryWriteResult,
 } from './memory-model';
 
@@ -69,7 +71,12 @@ export function saveAutoSettledMemory(
     saveMemory: (
       input: Data,
       adoptedRefs: string[],
-      options: { forceEnabled?: boolean; actor: 'bot' },
+      options: {
+        forceEnabled?: boolean;
+        actor: 'bot';
+        sourceKind?: MemorySourceKind;
+        lastAutoUpdate?: MemoryAutoUpdateMeta;
+      },
     ) => MemoryWriteResult;
   },
   botId: string,
@@ -121,7 +128,16 @@ export function saveAutoSettledMemory(
         ...(input.until !== undefined ? { until: input.until } : {}),
       },
       validRefs,
-      { actor: 'bot' },
+      {
+        actor: 'bot',
+        sourceKind: target.sourceKind ?? 'auto_review',
+        lastAutoUpdate: {
+          at: deps.nowMs,
+          previousText: target.text,
+          previousVersion: target.version,
+          source: 'auto_review',
+        },
+      },
     );
     const { overflowed: _overflowed, ...memoryRow } = saved;
     return { memory: memoryRow, created: false, duplicate: false, beforeState: target };
@@ -134,7 +150,7 @@ export function saveAutoSettledMemory(
   const saved = deps.saveMemory(
     { botId, text: body, tier: 'searchable', ...(input.until !== undefined ? { until: input.until } : {}) },
     validRefs,
-    { actor: 'bot' },
+    { actor: 'bot', sourceKind: 'auto_review' },
   );
   const { overflowed: _overflowed, ...memoryRow } = saved;
   return { memory: memoryRow, created: true, duplicate: false };

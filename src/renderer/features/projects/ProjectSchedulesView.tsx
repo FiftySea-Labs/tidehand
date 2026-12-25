@@ -29,6 +29,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
   const [newGlob, setNewGlob] = createSignal('**/*.pdf');
   const [newPrompt, setNewPrompt] = createSignal('');
   const [inspectItem, setInspectItem] = createSignal<ProjectScheduleItem>();
+  const [showArchived, setShowArchived] = createSignal(false);
 
   const summary = createHostQuery<ProjectSchedulesSummary>(
     'projects.schedules.list',
@@ -50,8 +51,11 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     return Array.isArray(raw) ? raw : (raw?.events ?? []);
   };
 
+  const activeItems = createMemo(() => (summary.data()?.items ?? []).filter((i) => i.archived !== true));
+  const archivedItems = createMemo(() => (summary.data()?.items ?? []).filter((i) => i.archived === true));
+
   const filteredItems = createMemo(() => {
-    const items = summary.data()?.items ?? [];
+    const items = activeItems();
     const f = filter();
     if (f === 'failed') return items.filter((i) => i.hasFailure);
     if (f === 'schedule') return items.filter((i) => i.kind === 'schedule');
@@ -405,7 +409,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                         <span>{t('desktop.projects.runNow')}</span>
                       </button>
                     </Show>
-                    <Show when={props.canManage}>
+                    <Show when={props.canManage && !item.terminalIssue}>
                       <button
                         type="button"
                         class="project-ghost-btn"
@@ -426,6 +430,57 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
               );
             }}
           </For>
+        </Show>
+
+        <Show when={archivedItems().length > 0}>
+          <div style={{ 'margin-top': '8px' }}>
+            <button
+              type="button"
+              class="project-ghost-btn"
+              aria-expanded={showArchived() ? 'true' : 'false'}
+              onClick={() => setShowArchived((prev) => !prev)}
+            >
+              <Icon name={showArchived() ? 'down' : 'next'} size="xs" />
+              <span>{t('desktop.operations.scheduleArchivedCollapsed', { count: archivedItems().length })}</span>
+            </button>
+            <Collapse open={showArchived()}>
+              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px', 'margin-top': '6px' }}>
+                <For each={archivedItems()}>
+                  {(item) => {
+                    const reasonKey =
+                      item.archivedReason === 'completed_once'
+                        ? 'desktop.operations.scheduleReasonCompletedOnce'
+                        : item.archivedReason === 'end_time_reached'
+                          ? 'desktop.operations.scheduleReasonEndTimeReached'
+                          : item.archivedReason === 'max_runs_reached'
+                            ? 'desktop.operations.scheduleReasonMaxRunsReached'
+                            : item.archivedReason === 'completed_by_agent'
+                              ? 'desktop.operations.scheduleReasonCompletedByAgent'
+                              : 'desktop.operations.scheduleReasonManualArchive';
+                    return (
+                      <div
+                        class="project-schedule-row is-clickable"
+                        style={{ opacity: 0.78 }}
+                        onClick={() => {
+                          if (props.canManage) go(`schedules/${item.id}`);
+                          else setInspectItem(item);
+                        }}
+                      >
+                        <div class="project-schedule-main">
+                          <div class="project-schedule-main-top">
+                            <strong class="project-schedule-name">{item.name}</strong>
+                            <span class="project-conv-meta">
+                              {item.targetName} · {item.rhythmLabel} · {t(reasonKey)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </Collapse>
+          </div>
         </Show>
       </div>
 

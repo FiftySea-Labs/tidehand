@@ -15,6 +15,7 @@ import { formatMemoryReadPreview, recordRunMemoryReads } from '../bots/memory-re
 import type { readBotSessionHistory } from '../bots/session-history';
 import type { ControlActions } from '../control-actions';
 import type { Memories } from '../memory';
+import { resolveEffectiveWriteMode, type MemoryReviewWriteMode } from '../memory-reviews';
 import { defineBuiltinTool, parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
@@ -69,6 +70,10 @@ export const proposeMemorySchema = z.strictObject({
   text: z.string().trim().min(1).max(2000).describe('Preference or fact.'),
   targetMemoryId: z.string().trim().min(1).max(200).optional().describe('ID to update.'),
   until: z.string().trim().max(10).optional().describe('YYYY-MM-DD.'),
+  explicitUserRequest: z
+    .boolean()
+    .optional()
+    .describe('Set true ONLY when the user explicitly asked to remember/save this fact in the current turn.'),
 });
 
 export const forgetMemorySchema = z.strictObject({
@@ -309,6 +314,44 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     const targetProtectedFromDirectEdit =
       existingTarget?.botId === botId && (existingTarget.userEdited === true || existingTarget.pinned === true);
     const ownerPidForWrite = runPolicy && !isOwnerPolicy(runPolicy) ? runPolicy.id : undefined;
+    // Respect explicit per-BOT `writeMode` preference (`auto_searchable` | `suggest_only` | `off`).
+    const reviewPref = store.get<
+      Item & {
+        writeMode?: MemoryReviewWriteMode;
+        cadence?: 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'off';
+        eventDriven?: boolean;
+        enabled?: boolean;
+        version?: number;
+      }
+    >(STORE_TABLES.memory_review_settings, botId);
+    const effectiveWriteMode: MemoryReviewWriteMode = reviewPref
+      ? resolveEffectiveWriteMode({
+          writeMode: reviewPref.writeMode,
+          cadence: reviewPref.cadence,
+          eventDriven: reviewPref.eventDriven,
+          enabled: reviewPref.enabled === true,
+          version: reviewPref.version,
+        })
+      : 'auto_searchable';
+
+    if (!ownerPidForWrite && effectiveWriteMode === 'off' && parsed.explicitUserRequest !== true) {
+      intent();
+      return {
+        proposed: false,
+        saved: false,
+        skipped: true,
+        reason: 'memory_auto_record_off',
+      };
+    }
+
+    // Owner 1:1 interactive turns default to opt-out direct memory persistence (including under `ask` policy)
+    // unless the owner explicitly opted into `suggest_only`. Manually edited & pinned memories stay protected.
+    const ownerInteractiveDirectWrite =
+      execution.run.request.trigger === 'bot_message' &&
+      !isNonOwnerRun(execution.run, runPolicy) &&
+      !isExternalGroupChannel(execution.run) &&
+      !isNativeGroupChatRun(execution.run) &&
+      effectiveWriteMode !== 'suggest_only';
     // Scoped non-owner members (`member_isolated`, or `dedicated_only` on their own dedicated BOT)
     // persist directly into their isolated `ownerPrincipalId` memory slot rather than into Owner's candidate review queue.
     const memberPersonalDirectWrite = Boolean(
@@ -318,10 +361,26 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
           (runPolicy.capabilities.memoryAccess === 'dedicated_only' &&
             getBotGrantMode(runPolicy, botId) === 'dedicated')),
     );
-    const directApply = !targetProtectedFromDirectEdit && (ctx.directApplyAllowed || memberPersonalDirectWrite);
+    const directApply =
+      !targetProtectedFromDirectEdit &&
+      (ownerInteractiveDirectWrite ||
+        memberPersonalDirectWrite ||
+        (ctx.directApplyAllowed && effectiveWriteMode !== 'suggest_only'));
     intent();
     if (directApply) {
       const saved = memory.saveDirect(botId, parsed, sourceRefs, ownerPidForWrite);
+      if (saved.suppressed || !saved.memory) {
+        return {
+          proposed: false,
+          saved: false,
+          skipped: true,
+          reason: 'previously_rejected',
+        };
+      }
+      const prevText =
+        typeof saved.beforeSnapshot?.text === 'string' && saved.beforeSnapshot.text.trim()
+          ? saved.beforeSnapshot.text.trim().slice(0, 120)
+          : undefined;
       const controlAction = !saved.duplicate
         ? controlActions?.record({
             runId: execution.run.id,
@@ -336,7 +395,11 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
             summary: saved.created
               ? `Saved memory "${saved.memory.text.slice(0, 60)}"`
               : `Updated memory "${saved.memory.text.slice(0, 60)}"`,
-            summaryMeta: { op: saved.created ? 'created' : 'updated' },
+            summaryMeta: {
+              op: saved.created ? 'created' : 'updated',
+              source: 'auto_chat',
+              ...(prevText ? { previousText: prevText } : {}),
+            },
             ...(saved.beforeSnapshot ? { beforeSnapshot: saved.beforeSnapshot } : {}),
             afterSnapshot: {
               id: saved.memory.id,
@@ -348,6 +411,9 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
             afterVersion: saved.memory.version,
           })
         : undefined;
+      if (controlAction && !saved.created) {
+        memory.linkAutoUpdateControlAction(botId, saved.memory.id, controlAction.id);
+      }
       if (execution.prepared.metadata) {
         execution.prepared.metadata.memoryEpoch = memory.snapshot(botId).epoch;
       }

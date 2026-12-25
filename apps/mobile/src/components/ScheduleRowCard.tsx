@@ -4,6 +4,7 @@ import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileScheduleSummary } from '../features/flows/flowStore';
 import {
   formatScheduleNextTime,
+  resolveScheduleArchivedReasonKey,
   resolveScheduleIssueBadge,
   type ScheduleTargetResolution,
 } from '../features/schedules/schedulePresentation';
@@ -92,11 +93,21 @@ export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
 
   const timingParts = [
     humanLabel,
-    rule.enabled
-      ? nextLabel
-        ? `${translateMobile(language, 'scheduleNextRun')}: ${nextLabel}`
-        : null
-      : tMobile(language, 'common.state.paused'),
+    typeof rule.maxRuns === 'number'
+      ? tMobile(language, 'mobile.flows.scheduleRunsProgress', {
+          completed: rule.completedRuns ?? 0,
+          max: rule.maxRuns,
+        })
+      : null,
+    rule.archived
+      ? tMobile(language, resolveScheduleArchivedReasonKey(rule))
+      : rule.enabled
+        ? nextLabel
+          ? `${translateMobile(language, 'scheduleNextRun')}: ${nextLabel}`
+          : null
+        : rule.terminalIssue
+          ? null
+          : tMobile(language, 'common.state.paused'),
     !isSidebar && showTz ? rule.timeZone : null,
   ].filter(Boolean);
 
@@ -208,7 +219,7 @@ export const ScheduleRowCard = React.memo(function ScheduleRowCard(props: {
         </View>
       </View>
 
-      {allowToggle ? (
+      {allowToggle && !rule.archived && !rule.terminalIssue ? (
         <CompactSwitch
           testID={`schedule.toggle.${rule.id}`}
           size="sm"

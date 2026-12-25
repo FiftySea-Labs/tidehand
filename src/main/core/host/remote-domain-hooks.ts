@@ -42,6 +42,7 @@ export function shouldEmitGroupSessionsChangedForRunEvent(run: Pick<Run, 'reques
 
 export interface RemoteDomainHooks {
   botGroupsChanged?: () => void;
+  memoryChanged?: (botId: string, epoch: number) => void;
   groupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
   sessionCompacted?: (botId: string, sessionId: string) => void;
   sessionChanged?: (botId: string, sessionId: string) => void;
@@ -60,7 +61,11 @@ export function bindRemoteDomainHooks(
     bumpSyncRevision: () => void;
     eventBus: Pick<
       RemoteEventBus,
-      'emitSidebarChanged' | 'emitGroupSessionsChanged' | 'emitBotSessionsChanged' | 'emitProjectFsChanged'
+      | 'emitSidebarChanged'
+      | 'emitGroupSessionsChanged'
+      | 'emitBotSessionsChanged'
+      | 'emitProjectFsChanged'
+      | 'emitMemoryChanged'
     >;
     onSkillsChanged: (skillId: string) => void;
     onAclChanged?: (principalId: string) => void;
@@ -69,6 +74,9 @@ export function bindRemoteDomainHooks(
   hooks.botGroupsChanged = () => {
     deps.bumpSyncRevision();
     deps.eventBus.emitSidebarChanged();
+  };
+  hooks.memoryChanged = (botId, epoch) => {
+    deps.eventBus.emitMemoryChanged(botId, epoch);
   };
   hooks.groupChatChanged = (groupChatId, groupSessionId) => {
     deps.bumpSyncRevision();
@@ -92,6 +100,16 @@ export function bindRemoteDomainHooks(
   };
   hooks.aclChanged = (principalId) => {
     deps.onAclChanged?.(principalId);
+  };
+}
+
+export function createRemoteDomainCallbacks(remoteHooks: RemoteDomainHooks) {
+  return {
+    onBotGroupsChanged: () => remoteHooks.botGroupsChanged?.(),
+    onMemoryChanged: (botId: string, epoch: number) => remoteHooks.memoryChanged?.(botId, epoch),
+    onGroupChatChanged: (id: string, sid?: string) => remoteHooks.groupChatChanged?.(id, sid),
+    onSessionCompacted: (botId: string, sid: string) => remoteHooks.sessionCompacted?.(botId, sid),
+    onSkillsHotReload: (skillId: string) => remoteHooks.skillsHotReload?.(skillId),
   };
 }
 

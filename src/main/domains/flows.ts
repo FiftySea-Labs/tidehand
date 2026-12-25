@@ -123,6 +123,7 @@ export function createFlows(
     aclStore?: RemoteAclStore;
     createGroupSession?: GroupSessionCreator;
     onVersionChanged?: (flowId: string, newVersion: number, options?: { archived?: boolean }) => void;
+    onScheduleChanged?: (scheduleId: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
     hasChannelBridge?: () => boolean;
   },
@@ -248,18 +249,14 @@ export function createFlows(
     return { runId: run.id };
   }
   function changeStatus(input: Data, archived: boolean) {
-    return store.transaction(() => {
-      const flow = get(text(input.id ?? input.flowId, 'flowId', 200));
-      version(flow, input.expectedVersion);
-      const next = { ...flow, archived, version: flow.version + 1, updatedAt: Date.now() };
-      store.put<FlowVersion>(T.flow_definition_versions, {
-        id: next.id + ':' + next.version,
-        flowId: next.id,
-        definition: next,
-      });
-      const saved = store.put<Flow>(T.flows, next);
-      extras?.onVersionChanged?.(saved.id, saved.version, { archived });
-      return saved;
+    return flowPersist.persistFlowArchiveStatus({
+      store,
+      getFlow: get,
+      flowId: text(input.id ?? input.flowId, 'flowId', 200),
+      archived,
+      expectedVersion: input.expectedVersion,
+      onVersionChanged: extras?.onVersionChanged,
+      onScheduleChanged: extras?.onScheduleChanged,
     });
   }
 

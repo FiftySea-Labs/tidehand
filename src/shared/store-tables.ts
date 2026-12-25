@@ -199,7 +199,11 @@ export interface StoreTableRecordMap {
   memories: Item & { botId?: string; content?: string; tier?: string };
   memory_candidate_stage: Item & { botId?: string };
   memory_candidates: Item & { botId?: string; content?: string; status?: string };
+  memory_change_log: Item & { botId?: string; epoch?: number; memoryId?: string };
+  memory_curation_batches: Item & { botId?: string; status?: string; createdAt?: number };
+  memory_curation_state: Item & { botId?: string; enabled?: boolean };
   memory_epochs: Item & { epoch?: number };
+  memory_readd_guards: Item & { botId?: string; sourceMemoryId?: string; expiresAt?: number };
   memory_review_cursors: Item & { botId?: string };
   memory_review_settings: Item;
   memory_reviews: Item & { botId?: string; status?: string };

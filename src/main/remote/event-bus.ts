@@ -1072,6 +1072,29 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     return count;
   }
 
+  function emitMemoryChanged(botId: string, epoch: number): void {
+    if (devices.size === 0 || !botId) return;
+    const topic = `bot:${botId}:sessions` as RemoteTopic;
+    if (!hasTopicSubscriber(topic)) return;
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has(topic)) continue;
+      if (!state.capabilities?.has('memory-opt-out-v1') && !state.capabilities?.has('memory-lifecycle-v1')) continue;
+      const policy = resolvePolicyForDevice(deviceId);
+      if (policy && !isOwnerPolicy(policy)) {
+        const botMode = getBotGrantMode(policy, botId);
+        if (!isBotReadable(botMode) || policy.capabilities.memoryAccess === 'none') continue;
+        if (policy.capabilities.memoryAccess === 'dedicated_only' && botMode !== 'dedicated') continue;
+      }
+      deliverToDevice(deviceId, state, {
+        kind: 'topic.event',
+        topic,
+        seq: nextSyntheticSeq(state, topic),
+        type: 'memory.changed',
+        payload: { botId, epoch, ts: Date.now() },
+      });
+    }
+  }
+
   function emitScheduleSelfHealed(info: { scheduleId: string; botId: string; sessionId: string }): void {
     emitBotSessionsChanged(info.botId, info.sessionId);
     emitFlowsOverview('schedule.changed', { scheduleId: info.scheduleId });
@@ -1112,6 +1135,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitAttention,
     emitInboxChanged,
     emitBotSessionsChanged,
+    emitMemoryChanged,
     emitGroupSessionsChanged,
     emitProjectFsChanged,
     emitSidebarChanged,

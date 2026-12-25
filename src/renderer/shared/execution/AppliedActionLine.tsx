@@ -286,6 +286,24 @@ export function AppliedActionList(props: {
     const domain = () => resolveControlActionDomain(getItem().kind);
     const iconName = () => (getItem().undone ? 'undo' : domainIconName(domain()));
     const summaryText = () => formatControlActionSummary(getItem(), language());
+    const isMemorySave = () => getItem().kind === 'save_memory';
+    const isMemoryUpdate = () => isMemorySave() && getItem().summaryMeta?.op === 'updated';
+    const memoryPreviousText = () =>
+      isMemoryUpdate() && typeof getItem().summaryMeta?.previousText === 'string'
+        ? getItem().summaryMeta!.previousText!.trim()
+        : '';
+    const undoLabel = () =>
+      isMemorySave()
+        ? isMemoryUpdate()
+          ? t('desktop.execution.memoryRevert')
+          : t('desktop.execution.memoryDismiss')
+        : t('desktop.flows.undo');
+    const undoneLabel = () =>
+      isMemorySave()
+        ? isMemoryUpdate()
+          ? t('desktop.execution.memoryReverted')
+          : t('desktop.execution.memoryDismissed')
+        : t('desktop.execution.undone');
     const undoState = () => undoStates().get(getItem().id);
     const blockedByNewer = () => undoState()?.status === 'blocked_by_newer';
     const isRowPending = () => undoAction.pending() && pendingActionId() === getItem().id;
@@ -306,6 +324,9 @@ export function AppliedActionList(props: {
         </span>
         <span class={['applied-action-summary', { 'is-clamped': !single }]} title={summaryText()}>
           {summaryText()}
+          <Show when={memoryPreviousText() && !getItem().undone}>
+            <span class="muted"> · {t('desktop.execution.memoryPreviousPreview', { text: memoryPreviousText() })}</span>
+          </Show>
         </span>
         <div class="applied-action-controls">
           <Show when={navTarget()}>
@@ -315,7 +336,7 @@ export function AppliedActionList(props: {
               </button>
             )}
           </Show>
-          <Show when={getItem().kind === 'save_memory' && !getItem().undone && !props.disabled && remote.canManage()}>
+          <Show when={isMemorySave() && !getItem().undone && !props.disabled && remote.canManage()}>
             <button
               type="button"
               class="applied-action-link-btn"
@@ -325,10 +346,7 @@ export function AppliedActionList(props: {
               {t('desktop.execution.action.viewEdit')}
             </button>
           </Show>
-          <Show
-            when={!getItem().undone}
-            fallback={<span class="applied-action-status-text">{t('desktop.execution.undone')}</span>}
-          >
+          <Show when={!getItem().undone} fallback={<span class="applied-action-status-text">{undoneLabel()}</span>}>
             <Show when={!props.disabled}>
               <Show
                 when={!blockedByNewer()}
@@ -340,7 +358,7 @@ export function AppliedActionList(props: {
                     aria-disabled="true"
                     title={t('controlActions.undoBlockedByNewer')}
                   >
-                    {t('desktop.flows.undo')}
+                    {undoLabel()}
                   </button>
                 }
               >
@@ -351,7 +369,7 @@ export function AppliedActionList(props: {
                   aria-busy={isRowPending() ? 'true' : undefined}
                   onClick={() => handleUndo(getItem())}
                 >
-                  {t('desktop.flows.undo')}
+                  {undoLabel()}
                 </button>
               </Show>
             </Show>

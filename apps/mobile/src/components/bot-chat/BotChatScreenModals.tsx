@@ -198,6 +198,9 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
     setBotMemoryPinned,
     setBotMemoryExpiry,
     restoreRetiredBotMemory,
+    dismissBotMemory,
+    revertAutoUpdatedBotMemory,
+    ackAutoUpdatedBotMemory,
     curateBotMemoryNow,
     previewUndoMemoryCuration,
     undoMemoryCurationBatch,
@@ -717,10 +720,14 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
           onSaveMemory={saveBotMemory}
           onDeleteMemory={deleteBotMemory}
           memoryLifecycleSupported={hostCapabilities.has('memory-lifecycle-v1')}
+          memoryOptOutSupported={hostCapabilities.has('memory-opt-out-v1')}
           onSetMemoryTier={setBotMemoryTier}
           onSetMemoryPinned={setBotMemoryPinned}
           onSetMemoryExpiry={setBotMemoryExpiry}
           onRestoreRetiredMemory={restoreRetiredBotMemory}
+          onDismissMemory={dismissBotMemory}
+          onRevertAutoUpdate={revertAutoUpdatedBotMemory}
+          onAckAutoUpdate={ackAutoUpdatedBotMemory}
           onCurateMemoryNow={curateBotMemoryNow}
           onPreviewUndoCuration={previewUndoMemoryCuration}
           onUndoCurationBatch={undoMemoryCurationBatch}

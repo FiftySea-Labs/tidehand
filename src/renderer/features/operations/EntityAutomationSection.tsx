@@ -86,6 +86,7 @@ export function EntityAutomationSection(props: {
   const [creatingSchedule, setCreatingSchedule] = createSignal(false);
   const [editingSchedule, setEditingSchedule] = createSignal<Schedule>();
   const [expandedScheduleId, setExpandedScheduleId] = createSignal<string>();
+  const [showArchivedSchedules, setShowArchivedSchedules] = createSignal(false);
 
   const [creatingWebhook, setCreatingWebhook] = createSignal(false);
   const [confirmDeleteWebhook, setConfirmDeleteWebhook] = createSignal<InboundWebhookView>();
@@ -114,6 +115,8 @@ export function EntityAutomationSection(props: {
       return (rule.owner.kind === kind && rule.owner.id === id) || (rule.mode === kind && rule.targetId === id);
     });
   };
+  const activeRelatedSchedules = () => relatedSchedules().filter((rule) => rule.archived !== true);
+  const archivedRelatedSchedules = () => relatedSchedules().filter((rule) => rule.archived === true);
 
   const relatedWebhooks = () => {
     if (remote.isRemote()) return [];
@@ -466,7 +469,7 @@ export function EntityAutomationSection(props: {
               </Show>
             }
           >
-            <For each={relatedSchedules()}>
+            <For each={activeRelatedSchedules()}>
               {(rule) => {
                 const isOpen = () => expandedScheduleId() === rule.id;
                 return (
@@ -565,6 +568,60 @@ export function EntityAutomationSection(props: {
                 );
               }}
             </For>
+
+            <Show when={archivedRelatedSchedules().length > 0}>
+              <div class="entity-archived-schedules">
+                <button
+                  type="button"
+                  class="inspector-summary-link-row"
+                  aria-expanded={showArchivedSchedules() ? 'true' : 'false'}
+                  onClick={() => setShowArchivedSchedules((open) => !open)}
+                >
+                  <span class="inspector-group-label muted">
+                    <Icon name="archive" size="sm" />
+                    <span>
+                      {t('desktop.operations.scheduleArchivedCollapsed', {
+                        count: archivedRelatedSchedules().length,
+                      })}
+                    </span>
+                  </span>
+                  <Icon name={showArchivedSchedules() ? 'down' : 'next'} size="xs" />
+                </button>
+                <Show when={showArchivedSchedules()}>
+                  <For each={archivedRelatedSchedules()}>
+                    {(rule) => (
+                      <div class="inspector-group-row inspector-hover-row">
+                        <a class="inspector-group-label" href={href(`schedules/${rule.id}`)}>
+                          <Icon name="calendar" />
+                          <span class="entry-copy">
+                            <strong class="live-wrap muted">{rule.name}</strong>
+                            <span class="muted">
+                              {formatScheduleHuman(rule, language())}
+                              {rule.archivedAt ? ` · ${timestamp(rule.archivedAt, language(), rule.timeZone)}` : ''}
+                            </span>
+                          </span>
+                        </a>
+                        <div class="inspector-inline-actions">
+                          <Show when={!props.archived}>
+                            <div class="inspector-hover-actions">
+                              <button
+                                type="button"
+                                class="mini-icon-btn"
+                                title={t('desktop.operations.scheduleReschedule')}
+                                aria-label={t('desktop.operations.scheduleReschedule')}
+                                onClick={() => setEditingSchedule(rule)}
+                              >
+                                <Icon name="edit" size="sm" />
+                              </button>
+                            </div>
+                          </Show>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                </Show>
+              </div>
+            </Show>
 
             <For each={relatedWebhooks()}>
               {(item) => {

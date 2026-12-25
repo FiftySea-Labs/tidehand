@@ -167,6 +167,33 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
     [getActiveRpc],
   );
 
+  const dismissBotMemory = useCallback(
+    async (botId: string, id: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.dismiss', { botId, id, expectedVersion });
+    },
+    [getActiveRpc],
+  );
+
+  const revertAutoUpdatedBotMemory = useCallback(
+    async (botId: string, id: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.revertAutoUpdate', { botId, id, expectedVersion });
+    },
+    [getActiveRpc],
+  );
+
+  const ackAutoUpdatedBotMemory = useCallback(
+    async (botId: string, id: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.ackAutoUpdate', { botId, id, expectedVersion });
+    },
+    [getActiveRpc],
+  );
+
   const curateBotMemoryNow = useCallback(
     async (botId: string) => {
       const rpc = getActiveRpc();
@@ -759,6 +786,9 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       setBotMemoryPinned,
       setBotMemoryExpiry,
       restoreRetiredBotMemory,
+      dismissBotMemory,
+      revertAutoUpdatedBotMemory,
+      ackAutoUpdatedBotMemory,
       curateBotMemoryNow,
       previewUndoMemoryCuration,
       undoMemoryCurationBatch,
@@ -801,6 +831,9 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       setBotMemoryPinned,
       setBotMemoryExpiry,
       restoreRetiredBotMemory,
+      dismissBotMemory,
+      revertAutoUpdatedBotMemory,
+      ackAutoUpdatedBotMemory,
       curateBotMemoryNow,
       previewUndoMemoryCuration,
       undoMemoryCurationBatch,

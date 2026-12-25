@@ -10,6 +10,7 @@ import {
 } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { permissionPolicyRank } from '../../policy/trusted-policy';
+import { pauseFlowSchedulesOnArchive } from '../../schedules/schedule-settlement';
 import { revokeExecutorRulesOnTightening } from '../approval-rules';
 import { id, object, optionalText, read, version } from '../common';
 import { normalizeFlowAvatar, validateFlowDefinition } from './schema';
@@ -182,6 +183,32 @@ export function persistFlowSave(params: {
     }
   }
   return saved;
+}
+
+export function persistFlowArchiveStatus(params: {
+  store: Store;
+  getFlow: (id: string) => Flow;
+  flowId: string;
+  archived: boolean;
+  expectedVersion: unknown;
+  onVersionChanged?: (flowId: string, newVersion: number, options?: { archived?: boolean }) => void;
+  onScheduleChanged?: (scheduleId: string) => void;
+}): Flow {
+  return params.store.transaction(() => {
+    const flow = params.getFlow(params.flowId);
+    version(flow, params.expectedVersion);
+    const nowMs = Date.now();
+    const next: Flow = { ...flow, archived: params.archived, version: flow.version + 1, updatedAt: nowMs };
+    params.store.put<FlowVersion>(STORE_TABLES.flow_definition_versions, {
+      id: `${next.id}:${next.version}`,
+      flowId: next.id,
+      definition: next,
+    });
+    const saved = params.store.put<Flow>(STORE_TABLES.flows, next);
+    if (params.archived) pauseFlowSchedulesOnArchive(params.store, saved.id, nowMs, params.onScheduleChanged);
+    params.onVersionChanged?.(saved.id, saved.version, { archived: params.archived });
+    return saved;
+  });
 }
 
 export function readFlowSnapshot(store: Store, flowId: string, version: number): Flow {

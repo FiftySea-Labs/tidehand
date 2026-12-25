@@ -184,6 +184,13 @@ export function AppliedActionList(props: {
     const domain = resolveControlActionDomain(action.kind);
     const iconName = isLinkOnly ? 'settings' : resolveMobileControlActionIcon(domain, action.undone);
     const summaryText = formatControlActionSummary(action, props.language);
+    const isMemorySave = action.kind === 'save_memory';
+    const isMemoryUpdate = isMemorySave && action.summaryMeta?.op === 'updated';
+    const undoBtnLabel = isMemorySave
+      ? isMemoryUpdate
+        ? tMobile(props.language, 'mobile.bots.memoryRevertAutoUpdate')
+        : tMobile(props.language, 'mobile.bots.memoryDismissAuto')
+      : tMobile(props.language, 'mobile.bots.undo');
     const nav = !action.undone || isLinkOnly ? resolveNavigation(action) : null;
     const busy = pendingId === action.id;
 
@@ -251,9 +258,7 @@ export function AppliedActionList(props: {
               ]}
               hitSlop={6}
             >
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>
-                {tMobile(props.language, 'mobile.bots.undo')}
-              </Text>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{undoBtnLabel}</Text>
             </Pressable>
           ) : null}
 

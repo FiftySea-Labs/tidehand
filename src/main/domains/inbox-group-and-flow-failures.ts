@@ -378,9 +378,17 @@ export type AutoPausedScheduleRow = Item & {
   sessionId?: string;
   enabled?: boolean;
   deleted?: boolean;
+  archived?: boolean;
   autoPausedAt?: number;
   autoPausedReason?: string;
   consecutiveUnattendedBlocks?: number;
+  terminalIssue?: {
+    kind: 'failed' | 'missed' | 'blocked';
+    occurredAt: number;
+    occurrenceId?: string;
+    runId?: string;
+    reason?: string;
+  };
 };
 
 /**
@@ -393,7 +401,7 @@ export function collectAutoPausedScheduleItems(
 ): UnifiedInboxItem[] {
   const items: UnifiedInboxItem[] = [];
   for (const sched of schedules) {
-    if (sched.deleted || sched.enabled || typeof sched.autoPausedAt !== 'number') continue;
+    if (sched.deleted || sched.archived || sched.enabled || typeof sched.autoPausedAt !== 'number') continue;
     const targetId = sched.targetId ?? sched.id;
     if (sched.mode === 'flow' && !ctx.activeFlowIds.has(targetId)) continue;
     if (sched.mode !== 'flow' && !ctx.activeBotIds.has(targetId)) continue;
@@ -440,4 +448,57 @@ export function collectAutoPausedScheduleItems(
     });
   }
   return items;
+}
+
+/**
+ * Projects active one-off/final schedules with unresolved `terminalIssue` into
+ * `fix`-tier `schedule_or_watcher_paused` Unified Inbox cards.
+ */
+export function collectTerminalIssueScheduleItems(
+  ctx: InboxSourceContext,
+  schedules: Iterable<AutoPausedScheduleRow>,
+): { items: UnifiedInboxItem[]; scheduleIds: Set<string> } {
+  const items: UnifiedInboxItem[] = [];
+  const scheduleIds = new Set<string>();
+  for (const sched of schedules) {
+    if (sched.deleted || sched.archived || !sched.terminalIssue) continue;
+    const targetId = sched.targetId ?? sched.id;
+    if (sched.mode === 'flow' && !ctx.activeFlowIds.has(targetId)) continue;
+    if (sched.mode !== 'flow' && !ctx.activeBotIds.has(targetId)) continue;
+    const entity: InboxEntityRef =
+      sched.mode === 'flow'
+        ? { kind: 'flow', id: targetId, name: ctx.flowNames.get(targetId) ?? sched.name ?? targetId }
+        : {
+            kind: 'bot',
+            id: targetId,
+            name: ctx.botNames.get(targetId) ?? sched.name ?? targetId,
+            ...(sched.sessionId ? { sessionId: sched.sessionId } : {}),
+          };
+    const issue = sched.terminalIssue;
+    scheduleIds.add(sched.id);
+    items.push({
+      id: makeInboxItemId('schedule_or_watcher_paused', `schedule:${sched.id}`),
+      kind: 'schedule_or_watcher_paused',
+      group: 'fix',
+      ref: `schedule:${sched.id}`,
+      createdAt: issue.occurredAt,
+      updatedAt: issue.occurredAt,
+      fingerprint: `sched_issue:${sched.id}:${issue.kind}:${issue.occurredAt}`,
+      availability: 'all',
+      blocking: false,
+      batchActions: ['dismiss'],
+      entity,
+      title: clip(sched.name || `Scheduled run ${issue.kind}`),
+      summary: clip(`${issue.kind}${issue.reason ? ` · ${issue.reason}` : ''}`),
+      payload: {
+        kind: 'schedule',
+        scheduleId: sched.id,
+        ...(issue.occurrenceId ? { occurrenceId: issue.occurrenceId } : {}),
+        ...(issue.runId ? { runId: issue.runId } : {}),
+        status: issue.kind,
+        reason: issue.reason,
+      },
+    });
+  }
+  return { items, scheduleIds };
 }

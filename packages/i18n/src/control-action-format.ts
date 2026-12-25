@@ -17,6 +17,8 @@ export interface ControlActionSummaryMeta {
   fields?: string[];
   secondaryName?: string;
   enabled?: boolean;
+  previousText?: string;
+  source?: 'auto_chat' | 'auto_review';
 }
 
 export interface ControlActionFormattable {

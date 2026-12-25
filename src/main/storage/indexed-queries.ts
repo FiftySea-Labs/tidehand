@@ -359,6 +359,31 @@ export function queryControlActions(
   });
 }
 
+/** Queries the latest settled assistant message's `runId` for a BOT session using the session message index. */
+export function queryLatestAssistantRunIdForSession(
+  store: Store,
+  botId: string,
+  sessionId: string,
+): string | undefined {
+  const rows = executeIndexedQuery<Item & { runId?: string; seq?: number }>(store, {
+    scope: STORE_TABLES.messages,
+    where: [
+      { op: 'eq', path: 'botId', value: botId },
+      { op: 'eq', path: 'sessionId', value: sessionId },
+      { op: 'eq', path: 'role', value: 'assistant' },
+    ],
+    orderBy: [
+      { path: 'seq', dir: 'DESC' },
+      { path: 'createdAt', dir: 'DESC' },
+    ],
+    limit: 8,
+  });
+  for (const row of rows) {
+    if (typeof row.runId === 'string' && row.runId.trim()) return row.runId.trim();
+  }
+  return undefined;
+}
+
 /**
  * Queries attention records ordered descending by `createdAt`.
  * Guarantees that ALL `pending` items are always returned even when total history exceeds `limit`,
@@ -1054,28 +1079,4 @@ export function queryScheduleOccurrencesByStatusSince<
     const ts = Math.max(occ.actualStartedAt ?? 0, occ.scheduledForUtc ?? 0);
     return ts >= sinceUtc;
   });
-}
-
-/**
- * Returns the latest occurrence timestamp for one schedule in O(log N) using
- * `idx_records_schedule_occurrences_sched_ts`.
- */
-export function queryLatestScheduleOccurrenceTs(store: Store, scheduleId: string): number {
-  const db = getDb(store);
-  if (db) {
-    const row = prepareCached(
-      db,
-      `SELECT COALESCE(MAX(COALESCE(json_extract(body, '$.actualStartedAt'), json_extract(body, '$.scheduledForUtc'), 0)), 0) AS max_ts
-         FROM records
-         WHERE scope = 'schedule_occurrences'
-           AND json_extract(body, '$.scheduleId') = ?`,
-    ).get(scheduleId) as { max_ts?: number } | undefined;
-    return Number(row?.max_ts ?? 0);
-  }
-  return store
-    .list<Item & { scheduleId?: string; actualStartedAt?: number; scheduledForUtc?: number }>(
-      STORE_TABLES.schedule_occurrences,
-    )
-    .filter((o) => o.scheduleId === scheduleId)
-    .reduce((max, o) => Math.max(max, o.actualStartedAt ?? o.scheduledForUtc ?? 0), 0);
 }

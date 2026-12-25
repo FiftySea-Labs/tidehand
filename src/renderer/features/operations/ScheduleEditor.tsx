@@ -35,6 +35,7 @@ export function ScheduleEditor(props: {
   bots: Bot[];
   flows: Flow[];
   existing?: Schedule;
+  duplicateFrom?: Schedule;
   owner?: ObjectRef;
   defaultSessionId?: string;
   defaultDate?: string;
@@ -45,53 +46,56 @@ export function ScheduleEditor(props: {
   onDelete?: (rule: Schedule) => void;
 }) {
   const { t, language } = usePreferences();
+  const seed = props.existing ?? props.duplicateFrom;
   // Enforce strict owner === target: normalize legacy cross-owned schedules to their actual target.
-  const initialOwner: ObjectRef | undefined = props.existing
-    ? { kind: props.existing.mode, id: props.existing.targetId }
-    : props.owner;
-  const initialSessionId = props.existing ? (props.existing.sessionId ?? '') : (props.defaultSessionId ?? '');
-  const [name, setName] = createSignal(props.existing?.name ?? props.weeklyReport?.name ?? '');
+  const initialOwner: ObjectRef | undefined = seed ? { kind: seed.mode, id: seed.targetId } : props.owner;
+  const initialSessionId = seed ? (seed.sessionId ?? '') : (props.defaultSessionId ?? '');
+  const [name, setName] = createSignal(
+    props.existing?.name ??
+      (props.duplicateFrom
+        ? `${props.duplicateFrom.name}${t('desktop.operations.scheduleDuplicateSuffix')}`
+        : undefined) ??
+      props.weeklyReport?.name ??
+      '',
+  );
   const [ownerKey, setOwnerKey] = createSignal(initialOwner ? refKey(initialOwner) : '');
   const [deliveryMode, setDeliveryMode] = createSignal<'conversation' | 'background'>(
-    props.existing
-      ? props.existing.sessionId
-        ? 'conversation'
-        : 'background'
-      : initialSessionId
-        ? 'conversation'
-        : 'background',
+    seed ? (seed.sessionId ? 'conversation' : 'background') : initialSessionId ? 'conversation' : 'background',
   );
   const [sessionId, setSessionId] = createSignal(initialSessionId);
-  const [instruction, setInstruction] = createSignal(
-    props.existing?.instruction ?? props.weeklyReport?.instruction ?? '',
-  );
+  const [instruction, setInstruction] = createSignal(seed?.instruction ?? props.weeklyReport?.instruction ?? '');
   const [values, setValues] = createSignal<Record<string, string>>(
-    Object.fromEntries(Object.entries(props.existing?.input ?? {}).map(([key, value]) => [key, encodeInput(value)])),
+    Object.fromEntries(Object.entries(seed?.input ?? {}).map(([key, value]) => [key, encodeInput(value)])),
   );
   const [frequency, setFrequency] = createSignal<ScheduleFrequency>(
-    props.existing?.frequency ?? props.defaultFrequency ?? (props.defaultDate ? 'once' : 'weekdays'),
+    seed?.frequency ?? props.defaultFrequency ?? (props.defaultDate ? 'once' : 'weekdays'),
   );
-  const [date, setDate] = createSignal(props.existing?.date ?? props.defaultDate ?? todayLocal());
-  const [time, setTime] = createSignal(props.existing?.time ?? (props.weeklyReport ? '16:00' : '09:00'));
-  const [weekday, setWeekday] = createSignal(String(props.existing?.weekday ?? (props.weeklyReport ? 5 : 1)));
-  const [minute, setMinute] = createSignal(String(props.existing?.minute ?? 0));
-  const [dayOfMonth, setDayOfMonth] = createSignal(String(props.existing?.dayOfMonth ?? 1));
-  const [intervalMinutes, setIntervalMinutes] = createSignal(String(props.existing?.intervalMinutes ?? 120));
-  const [cronExpr, setCronExpr] = createSignal(props.existing?.cronExpr ?? '0 9 * * 1-5');
-  const [timeZone, setTimeZone] = createSignal(
-    props.existing?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  const [date, setDate] = createSignal(
+    props.duplicateFrom ? todayLocal() : (props.existing?.date ?? props.defaultDate ?? todayLocal()),
   );
-  const [enabled, setEnabled] = createSignal(props.existing?.enabled ?? true);
+  const [time, setTime] = createSignal(seed?.time ?? (props.weeklyReport ? '16:00' : '09:00'));
+  const [weekday, setWeekday] = createSignal(String(seed?.weekday ?? (props.weeklyReport ? 5 : 1)));
+  const [minute, setMinute] = createSignal(String(seed?.minute ?? 0));
+  const [dayOfMonth, setDayOfMonth] = createSignal(String(seed?.dayOfMonth ?? 1));
+  const [intervalMinutes, setIntervalMinutes] = createSignal(String(seed?.intervalMinutes ?? 120));
+  const [cronExpr, setCronExpr] = createSignal(seed?.cronExpr ?? '0 9 * * 1-5');
+  const [timeZone, setTimeZone] = createSignal(seed?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const [enabled, setEnabled] = createSignal(
+    props.existing?.archived || props.existing?.terminalIssue ? true : (props.existing?.enabled ?? true),
+  );
   const formatLocalDateTimeInput = (ms?: number): string => {
     if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
     const d = new Date(ms);
     const pad = (n: number) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
-  const [endAtLocal, setEndAtLocal] = createSignal(formatLocalDateTimeInput(props.existing?.endAt));
-  const [catchUp, setCatchUp] = createSignal(props.existing?.catchUp ?? false);
-  const [silentByDefault, setSilentByDefault] = createSignal(props.existing?.silentByDefault === true);
-  const initialChannelDelivery = normalizeScheduleChannelDelivery(props.existing?.channelDelivery);
+  const [endAtLocal, setEndAtLocal] = createSignal(
+    props.duplicateFrom ? '' : formatLocalDateTimeInput(props.existing?.endAt),
+  );
+  const [maxRunsText, setMaxRunsText] = createSignal(seed?.maxRuns !== undefined ? String(seed.maxRuns) : '');
+  const [catchUp, setCatchUp] = createSignal(seed?.catchUp ?? false);
+  const [silentByDefault, setSilentByDefault] = createSignal(seed?.silentByDefault === true);
+  const initialChannelDelivery = normalizeScheduleChannelDelivery(seed?.channelDelivery);
   const [channelDeliveryMode, setChannelDeliveryMode] = createSignal<'none' | 'bound_channel' | 'selected'>(
     initialChannelDelivery?.mode ?? 'none',
   );
@@ -302,6 +306,17 @@ export function ScheduleEditor(props: {
     if (activeChatSessions().some((session) => session.id === current)) return true;
     return current === existingBoundSessionId() && !sessionsLoaded();
   };
+  const parsedMaxRunsInput = () => {
+    if (frequency() === 'once') return { valid: true as const, value: undefined as number | null | undefined };
+    const clean = maxRunsText().trim();
+    if (!clean) {
+      return { valid: true as const, value: props.existing?.maxRuns !== undefined ? null : undefined };
+    }
+    if (!/^\d+$/.test(clean)) return { valid: false as const, value: undefined };
+    const num = Number.parseInt(clean, 10);
+    if (!Number.isInteger(num) || num < 1 || num > 1_000) return { valid: false as const, value: undefined };
+    return { valid: true as const, value: num };
+  };
   const ready = () =>
     !!name().trim() &&
     !!owner() &&
@@ -310,6 +325,7 @@ export function ScheduleEditor(props: {
     (!needsClock() || !!time()) &&
     (frequency() !== 'once' || !!date()) &&
     (frequency() !== 'cron' || cronExpr().trim().split(/\s+/).length === 5) &&
+    parsedMaxRunsInput().valid &&
     (mode() !== 'bot' || (!!instruction().trim() && hasValidConversationSelection()));
 
   function changeOwner(key: string) {
@@ -402,6 +418,7 @@ export function ScheduleEditor(props: {
                   : props.existing?.endAt !== undefined
                     ? null
                     : undefined,
+                maxRuns: parsedMaxRunsInput().value,
               }
             : {}),
           input: mode() === 'flow' ? gatherInputs(selectedFlow()?.inputFields ?? [], values()) : undefined,
@@ -413,6 +430,9 @@ export function ScheduleEditor(props: {
       }
       onSuccess={(result) => props.onSave(result as Schedule)}
     >
+      <Show when={props.existing?.archived}>
+        <p class="muted">{t('desktop.operations.scheduleArchivedNotice')}</p>
+      </Show>
       <Field label={t('desktop.base.name')} value={name()} onInput={setName} required />
       <Show when={!props.lockOwner}>
         <SelectField
@@ -652,15 +672,27 @@ export function ScheduleEditor(props: {
         }}
       />
       <Show when={frequency() !== 'once'}>
-        <Field
-          label={t('desktop.operations.scheduleEndAt')}
-          type="datetime-local"
-          value={endAtLocal()}
-          onInput={(value) => {
-            setEndAtLocal(value);
-            setPreview(undefined);
-          }}
-        />
+        <div class="field-grid">
+          <Field
+            label={t('desktop.operations.scheduleEndAt')}
+            type="datetime-local"
+            value={endAtLocal()}
+            onInput={(value) => {
+              setEndAtLocal(value);
+              setPreview(undefined);
+            }}
+          />
+          <Field
+            label={t('desktop.operations.scheduleMaxRuns')}
+            type="number"
+            placeholder={t('desktop.operations.scheduleMaxRunsPlaceholder')}
+            value={maxRunsText()}
+            onInput={(value) => {
+              setMaxRunsText(value);
+              setPreview(undefined);
+            }}
+          />
+        </div>
       </Show>
       <Action
         disabled={previewAction.pending() || !timeZone().trim()}
@@ -669,9 +701,14 @@ export function ScheduleEditor(props: {
             () => {
               const parsedEndAt =
                 frequency() !== 'once' && endAtLocal().trim() ? Date.parse(endAtLocal().trim()) : undefined;
+              const parsedMaxRuns =
+                frequency() !== 'once' && maxRunsText().trim() ? Number.parseInt(maxRunsText().trim(), 10) : undefined;
               return invoke<{ nextAt?: number; next: number[] }>('schedules.preview', {
                 ...timeData(),
                 ...(typeof parsedEndAt === 'number' && Number.isFinite(parsedEndAt) ? { endAt: parsedEndAt } : {}),
+                ...(typeof parsedMaxRuns === 'number' && Number.isInteger(parsedMaxRuns) && parsedMaxRuns > 0
+                  ? { maxRuns: parsedMaxRuns }
+                  : {}),
               });
             },
             (item) => setPreview(item.next ?? (item.nextAt ? [item.nextAt] : [])),

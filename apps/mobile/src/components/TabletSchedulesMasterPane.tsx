@@ -73,6 +73,7 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
   const sessionsByBot = useChatStore((s) => s.conversationsByBot);
   const { refreshWorkspace, toggleSchedule } = useRemoteActions();
 
+  const [archiveTab, setArchiveTab] = useState<'active' | 'archived'>('active');
   const [modeFilter, setModeFilter] = useState<ScheduleModeFilter>('all');
   const [refreshing, setRefreshing] = useState(false);
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -82,16 +83,19 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
 
   const safeSchedules = useMemo(() => (Array.isArray(schedules) ? schedules : []), [schedules]);
+  const activeSchedules = useMemo(() => safeSchedules.filter((s) => s.archived !== true), [safeSchedules]);
+  const archivedSchedules = useMemo(() => safeSchedules.filter((s) => s.archived === true), [safeSchedules]);
+  const scopedSchedules = archiveTab === 'archived' ? archivedSchedules : activeSchedules;
   const botsById = useMemo(() => new Map((Array.isArray(bots) ? bots : []).map((b) => [b.id, b])), [bots]);
   const flowsById = useMemo(() => new Map((Array.isArray(flows) ? flows : []).map((f) => [f.id, f])), [flows]);
 
-  const counts = useMemo(() => countSchedulesByMode(safeSchedules), [safeSchedules]);
+  const counts = useMemo(() => countSchedulesByMode(scopedSchedules), [scopedSchedules]);
   const rows = useMemo<ScheduleMasterRow[]>(() => {
-    return filterMobileSchedules(safeSchedules, modeFilter).map((rule) => ({
+    return filterMobileSchedules(scopedSchedules, modeFilter).map((rule) => ({
       rule,
       target: resolveScheduleTargetMeta(rule, botsById, flowsById, sessionsByBot),
     }));
-  }, [botsById, flowsById, modeFilter, safeSchedules, sessionsByBot]);
+  }, [botsById, flowsById, modeFilter, scopedSchedules, sessionsByBot]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -215,6 +219,42 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
             </Pressable>
           ) : null}
         </View>
+      </View>
+
+      <View style={styles.filterRow}>
+        {(
+          [
+            ['active', tMobile(language, 'mobile.flows.scheduleTabActive'), activeSchedules.length],
+            ['archived', tMobile(language, 'mobile.flows.scheduleTabArchived'), archivedSchedules.length],
+          ] as const
+        ).map(([key, label, count]) => {
+          const active = archiveTab === key;
+          return (
+            <Pressable
+              key={key}
+              testID={`tabletSchedules.tab.${key}`}
+              onPress={() => setArchiveTab(key)}
+              style={[
+                styles.filterPill,
+                {
+                  backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                  borderColor: active ? theme.colors.accent : 'transparent',
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: active ? theme.colors.accent : theme.colors.muted,
+                  fontSize: 12,
+                  fontWeight: active ? '600' : '500',
+                  fontVariant: ['tabular-nums'],
+                }}
+              >
+                {`${label} ${count}`}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       <View style={styles.filterRow}>

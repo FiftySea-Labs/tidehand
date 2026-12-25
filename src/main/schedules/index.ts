@@ -1,9 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  normalizeScheduleChannelDelivery,
-  resolveScheduleAutoSessionTitle,
-  type ScheduleChannelDelivery,
-} from '@tidehand/remote-protocol';
+import { resolveScheduleAutoSessionTitle, type ScheduleChannelDelivery } from '@tidehand/remote-protocol';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { hasActiveScheduleRun } from '../storage/indexed-queries';
 import {
@@ -19,12 +15,7 @@ import {
   type Store,
 } from '../../shared/host';
 import type { Runtime } from '../runtime/runs';
-import {
-  evaluateCheckScriptGuard,
-  evaluatePreRunGuard,
-  normalizePreRunGuard,
-  type FlowPreRunGuard,
-} from '../domains/flow-guard';
+import { evaluateCheckScriptGuard, evaluatePreRunGuard, type FlowPreRunGuard } from '../domains/flow-guard';
 import { isProjectAutomationConsentApproved } from '../domains/projects/manifest';
 import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import { extractPreservedParentOrigin } from '../policy/trusted-policy';
@@ -37,15 +28,26 @@ import {
 } from '../remote/acl';
 import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
 import {
+  archiveOrDrainScheduleRule,
+  canAutoArchiveScheduleRule,
   cleanupExpiredSchedules,
   collapseOfflineMissedSlots,
-  deactivateExpiredScheduleRule,
   hasScheduleReachedEnd,
-  resolveValidatedScheduleEndAt,
+  hasScheduleReachedMaxRuns,
+  migrateLegacySchedulesToArchive,
   STARTUP_MISFIRE_GRACE_MS,
   type ExpiredScheduleCleanupResult,
+  type ScheduleArchivedReason,
   type ScheduleEndedReason,
+  type ScheduleTerminalIssue,
 } from './end-time-and-cleanup';
+import { buildScheduleRuleDraft } from './schedule-draft';
+import {
+  archiveScheduleRuleManual,
+  markScheduleRuleTerminalIssue,
+  settleScheduledRun,
+  unarchiveScheduleRule,
+} from './schedule-settlement';
 
 export { collapseOfflineMissedSlots, STARTUP_MISFIRE_GRACE_MS };
 import {
@@ -83,6 +85,13 @@ type Rule = Item &
     endedAt?: number;
     endedReason?: ScheduleEndedReason;
     endNoticePostedAt?: number;
+    archived?: boolean;
+    archivedAt?: number;
+    archivedReason?: ScheduleArchivedReason;
+    maxRuns?: number;
+    completedRuns?: number;
+    endingPendingDrain?: boolean;
+    terminalIssue?: ScheduleTerminalIssue;
     consecutiveUnattendedBlocks?: number;
     autoPausedAt?: number;
     autoPausedReason?: string;
@@ -91,32 +100,9 @@ type Rule = Item &
 type Occurrence = ScheduleOccurrence;
 
 const tolerance = 90_000;
-const UNATTENDED_BLOCK_AUTO_PAUSE_THRESHOLD = 2;
 const oneDay = 86_400_000;
 const object = (value: unknown): Data | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Data) : undefined;
-
-function detectUnattendedBlockReason(run: Run): string | undefined {
-  const blocked = run.result?.unattendedBlocked;
-  if (blocked && typeof blocked === 'object') {
-    const rec = blocked as Record<string, unknown>;
-    const reason = typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : 'UNATTENDED_BLOCKED';
-    const toolName = typeof rec.toolName === 'string' && rec.toolName.trim() ? rec.toolName.trim() : undefined;
-    return toolName ? `${reason} (${toolName})` : reason;
-  }
-  if (blocked === true) return 'UNATTENDED_BLOCKED';
-  if (run.result?.mcpAuthRequired) return 'MCP_AUTH_REQUIRED';
-  if (run.result?.browserAuthRequired) return 'BROWSER_AUTH_REQUIRED';
-  if (
-    run.status === 'failed' &&
-    (run.error === 'MODEL_AUTH_REQUIRED' ||
-      run.error === 'MODEL_AUTH_FAILED' ||
-      run.error === 'UNATTENDED_APPROVAL_REQUIRED')
-  ) {
-    return run.error;
-  }
-  return undefined;
-}
 
 function identifier(value: unknown) {
   if (typeof value !== 'string' || !value || value.length > 180) throw new HostError('INVALID_INPUT');
@@ -156,8 +142,23 @@ export function createScheduler(
   function assertNotInCleanupBarrier() {
     if (cleanupBarrierActive) throw new HostError('RESOURCE_BUSY', { reason: 'SCHEDULE_CLEANUP_IN_PROGRESS' });
   }
-  function deactivateExpiredRule(rule: Rule, timestamp: number): Rule {
-    return deactivateExpiredScheduleRule(store, (id) => runtime.invalidateSchedule(id), rule, timestamp);
+  function archiveOrDrainRule(
+    rule: Rule,
+    timestamp: number,
+    reason: ScheduleEndedReason,
+    opts?: { exemptRunId?: string; summary?: string },
+  ) {
+    return archiveOrDrainScheduleRule(
+      store,
+      (id, exempt) => runtime.invalidateSchedule(id, exempt),
+      rule,
+      timestamp,
+      reason,
+      { inFlightCheckScripts, ...opts },
+    );
+  }
+  function markRuleTerminalIssue(rule: Rule, issue: ScheduleTerminalIssue): Rule {
+    return markScheduleRuleTerminalIssue(store, rule, issue);
   }
   function requireObject(ref: ObjectRef) {
     const resource = store.get(ref.kind === 'bot' ? 'bots' : 'flows', ref.id);
@@ -205,175 +206,16 @@ export function createScheduler(
     return store.put<Rule>(STORE_TABLES.schedules, { ...rule, point, nextAt: point?.at });
   }
   function draft(input: Data, id: string, version: number, previous?: Rule): Rule {
-    const timing = readTiming(input);
-    if (input.mode !== 'bot' && input.mode !== 'flow') throw new HostError('INVALID_INPUT');
-    const targetId = identifier(input.targetId);
-    const canonicalOwner: ObjectRef = { kind: input.mode, id: targetId };
-    requireObject(canonicalOwner);
-
-    // Enforce owner === target invariant while gracefully normalizing legacy cross-entity rules.
-    const rawOwner = object(input.owner);
-    let createdBy: ObjectRef | undefined = previous?.createdBy;
-    if (rawOwner) {
-      if (rawOwner.kind !== 'bot' && rawOwner.kind !== 'flow') throw new HostError('INVALID_INPUT');
-      const suppliedOwner: ObjectRef = { kind: rawOwner.kind, id: identifier(rawOwner.id) };
-      const matchesTarget = suppliedOwner.kind === canonicalOwner.kind && suppliedOwner.id === canonicalOwner.id;
-      if (!matchesTarget) {
-        const legacyUpdate =
-          Boolean(previous) && previous!.owner.kind === suppliedOwner.kind && previous!.owner.id === suppliedOwner.id;
-        const legacyBotOwnsFlow = input.mode === 'flow' && suppliedOwner.kind === 'bot';
-        if (!legacyUpdate && !legacyBotOwnsFlow) {
-          throw new HostError('INVALID_SCHEDULE_TARGET');
-        }
-        createdBy = createdBy ?? suppliedOwner;
-      }
-    }
-    const rawCreatedBy = object(input.createdBy);
-    if (rawCreatedBy && (rawCreatedBy.kind === 'bot' || rawCreatedBy.kind === 'flow')) {
-      createdBy = { kind: rawCreatedBy.kind, id: identifier(rawCreatedBy.id) };
-    }
-
-    const sessionId = input.mode === 'bot' && input.sessionId ? identifier(input.sessionId) : undefined;
-    if (sessionId) requireSession(targetId, sessionId);
-    const name = typeof input.name === 'string' ? input.name.trim().slice(0, 160) : '';
-    if (!name) throw new HostError('INVALID_INPUT');
-    const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : undefined;
-    if (input.mode === 'bot' && (!instruction || instruction.length > 16_000))
-      throw new HostError('MISSING_SCHEDULE_INSTRUCTION');
-    let selection = object(input.modelOverride) as ModelSelection | undefined;
-    if (selection && !['direct', 'modelRoute', 'providerRoute'].includes(String(selection.kind))) {
-      throw new HostError('INVALID_MODEL_SELECTION');
-    }
-    if (selection?.effort?.trim().toLowerCase() === 'persistent') {
-      selection = { ...selection, effort: 'xhigh' };
-    }
-    const preRunGuard =
-      input.mode === 'bot' && input.preRunGuard !== undefined
-        ? normalizePreRunGuard(input.preRunGuard)
-        : input.mode === 'bot'
-          ? previous?.preRunGuard
-          : undefined;
-    const silentByDefault =
-      input.mode === 'bot'
-        ? input.silentByDefault === undefined
-          ? previous?.silentByDefault
-          : input.silentByDefault === true
-        : undefined;
-    const urgent = input.urgent === undefined ? previous?.urgent : input.urgent === true;
-    const boundSession = sessionId
-      ? store.get<Item & { purpose?: string }>(STORE_TABLES.bot_sessions, sessionId)
-      : undefined;
-    const isBoundChannelSession = input.mode === 'bot' && boundSession?.purpose === 'channel';
-    const callerPrincipalId = resolveOriginPrincipalId(object(input.origin));
-    const isNonOwnerCaller = callerPrincipalId !== OWNER_PRINCIPAL_ID;
-    if (isNonOwnerCaller && input.channelDelivery !== undefined) {
-      throw new HostError('FORBIDDEN', { field: 'channelDelivery' });
-    }
-    if (isNonOwnerCaller && preRunGuard?.mode === 'check_script') {
-      throw new HostError('FORBIDDEN', { field: 'preRunGuard' });
-    }
-    let channelDelivery: ScheduleChannelDelivery | undefined;
-    if (input.channelDelivery === null) {
-      channelDelivery = { mode: 'none' };
-    } else if (input.channelDelivery !== undefined) {
-      const normalized = normalizeScheduleChannelDelivery(input.channelDelivery);
-      if (!normalized) throw new HostError('INVALID_INPUT', { field: 'channelDelivery' });
-      channelDelivery = normalized;
-    } else if (previous) {
-      channelDelivery = previous.channelDelivery;
-    } else {
-      channelDelivery = isBoundChannelSession ? { mode: 'bound_channel' } : { mode: 'none' };
-    }
-    if (channelDelivery?.mode === 'bound_channel' && !isBoundChannelSession) {
-      channelDelivery = { mode: 'none' };
-    }
-    if (channelDelivery?.mode === 'selected') {
-      const validIds = channelDelivery.channelIds.filter((channelId) => {
-        const ch = store.get<Item & { name?: string; status?: string }>(STORE_TABLES.channels, channelId);
-        return Boolean(ch && !(ch.status === 'idle' && ch.name === '__removed__'));
-      });
-      channelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
-    }
-    const enabled = input.enabled !== false;
-    const endAt = resolveValidatedScheduleEndAt({
-      rawEndAt: input.endAt,
-      frequency: timing.frequency,
-      previous,
-      isAgentCaller: false,
-      nowMs: now(),
-    });
-    const projectId =
-      typeof input.projectId === 'string' && input.projectId.trim()
-        ? input.projectId.trim().slice(0, 128)
-        : input.projectId === null
-          ? undefined
-          : previous?.projectId;
-    if (projectId && typeof input.projectId === 'string') {
-      const project = store.get<
-        Item & { archived?: boolean; leadBotId?: string; memberBotIds?: string[]; flowIds?: string[] }
-      >(STORE_TABLES.projects, projectId);
-      if (!project || project.archived) {
-        throw new HostError('PROJECT_NOT_FOUND', { projectId });
-      }
-      const boundTarget =
-        input.mode === 'bot'
-          ? project.leadBotId === targetId ||
-            (Array.isArray(project.memberBotIds) && project.memberBotIds.includes(targetId))
-          : Array.isArray(project.flowIds) && project.flowIds.includes(targetId);
-      if (!boundTarget) {
-        throw new HostError('FORBIDDEN', { reason: 'SCHEDULE_TARGET_NOT_BOUND_TO_PROJECT', projectId, targetId });
-      }
-    }
-    return {
+    return buildScheduleRuleDraft({
+      store,
+      input,
       id,
-      name,
       version,
-      owner: canonicalOwner,
-      ...(createdBy && (createdBy.kind !== canonicalOwner.kind || createdBy.id !== canonicalOwner.id)
-        ? { createdBy }
-        : {}),
-      mode: input.mode,
-      targetId,
-      ...(projectId ? { projectId } : {}),
-      sessionId,
-      instruction,
-      input: input.mode === 'flow' ? (object(input.input) ?? {}) : undefined,
-      enabled,
-      ...(!enabled && previous?.autoPausedAt !== undefined
-        ? {
-            autoPausedAt: previous.autoPausedAt,
-            ...(previous.autoPausedReason ? { autoPausedReason: previous.autoPausedReason } : {}),
-            ...(previous.consecutiveUnattendedBlocks !== undefined
-              ? { consecutiveUnattendedBlocks: previous.consecutiveUnattendedBlocks }
-              : {}),
-          }
-        : {}),
-      catchUp: input.catchUp === true && timing.frequency === 'once',
-      historyScope: input.historyScope === 'none' ? 'none' : 'recent',
-      ...(preRunGuard && preRunGuard.mode !== 'none' ? { preRunGuard } : {}),
-      ...(silentByDefault ? { silentByDefault: true } : {}),
-      ...(urgent ? { urgent: true } : {}),
-      ...(channelDelivery ? { channelDelivery } : {}),
-      ...(endAt !== undefined ? { endAt } : {}),
-      ...(previous
-        ? previous.ownerPrincipalId
-          ? { ownerPrincipalId: previous.ownerPrincipalId }
-          : {}
-        : typeof (input.origin as { principalId?: unknown } | undefined)?.principalId === 'string' &&
-            String((input.origin as { principalId: string }).principalId).trim() &&
-            String((input.origin as { principalId: string }).principalId).trim() !== OWNER_PRINCIPAL_ID
-          ? { ownerPrincipalId: String((input.origin as { principalId: string }).principalId).trim() }
-          : {}),
-      ...(!enabled && previous?.endedAt !== undefined
-        ? {
-            endedAt: previous.endedAt,
-            ...(previous.endedReason ? { endedReason: previous.endedReason } : {}),
-            ...(previous.endNoticePostedAt !== undefined ? { endNoticePostedAt: previous.endNoticePostedAt } : {}),
-          }
-        : {}),
-      modelOverride: selection,
-      ...timing,
-    };
+      nowMs: now(),
+      previous,
+      requireObject,
+      requireSession,
+    });
   }
   function request(
     rule: Rule,
@@ -524,7 +366,13 @@ export function createScheduler(
 
       store.transaction(() => {
         const latestRule = store.get<Rule>(STORE_TABLES.schedules, rule.id);
-        if (!latestRule || latestRule.deleted || !latestRule.enabled || latestRule.version !== rule.version) {
+        if (
+          !latestRule ||
+          latestRule.deleted ||
+          latestRule.archived ||
+          !latestRule.enabled ||
+          latestRule.version !== rule.version
+        ) {
           store.put(STORE_TABLES.schedule_occurrences, {
             ...occurrence,
             status: 'skipped',
@@ -533,11 +381,20 @@ export function createScheduler(
           return;
         }
         if (hasScheduleReachedEnd(latestRule, now())) {
-          deactivateExpiredRule(latestRule, now());
+          archiveOrDrainRule(latestRule, now(), 'end_time_reached');
           store.put(STORE_TABLES.schedule_occurrences, {
             ...occurrence,
             status: 'skipped',
             reason: 'SCHEDULE_ENDED',
+          });
+          return;
+        }
+        if (hasScheduleReachedMaxRuns(latestRule)) {
+          archiveOrDrainRule(latestRule, now(), 'max_runs_reached');
+          store.put(STORE_TABLES.schedule_occurrences, {
+            ...occurrence,
+            status: 'skipped',
+            reason: 'SCHEDULE_MAX_RUNS_REACHED',
           });
           return;
         }
@@ -550,6 +407,9 @@ export function createScheduler(
                 ? `PRE_GUARD_CHECK_SCRIPT: ${result.reason}`
                 : 'PRE_GUARD_NO_CHANGE',
           });
+          if (latestRule.frequency === 'once') {
+            archiveOrDrainRule(latestRule, now(), 'completed_once');
+          }
           return;
         }
         const unfinished = hasActiveScheduleRun(store, latestRule.id);
@@ -577,14 +437,29 @@ export function createScheduler(
           if (runtime.isBusy(runRequest)) throw new HostError('RESOURCE_BUSY');
           const run = runtime.runs.start(runRequest);
           store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, status: 'claimed', runId: run.id });
+          if (latestRule.frequency === 'once' || (latestRule.point === undefined && latestRule.nextAt === undefined)) {
+            const refreshed = store.get<Rule>(STORE_TABLES.schedules, latestRule.id);
+            if (refreshed && !refreshed.deleted && !refreshed.archived) {
+              store.put<Rule>(STORE_TABLES.schedules, { ...refreshed, endingPendingDrain: true });
+            }
+          }
         } catch (error) {
           if (!(error instanceof HostError)) throw error;
+          const status =
+            error.code === 'RESOURCE_BUSY' ? 'skipped' : error.code === 'READ_ONLY_UNVERIFIED' ? 'missed' : 'blocked';
           store.put(STORE_TABLES.schedule_occurrences, {
             ...occurrence,
-            status:
-              error.code === 'RESOURCE_BUSY' ? 'skipped' : error.code === 'READ_ONLY_UNVERIFIED' ? 'missed' : 'blocked',
+            status,
             reason: error.code,
           });
+          if (latestRule.frequency === 'once') {
+            markRuleTerminalIssue(latestRule, {
+              kind: status === 'missed' ? 'missed' : 'blocked',
+              occurredAt: now(),
+              occurrenceId: occurrence.id,
+              reason: error.code,
+            });
+          }
         }
       });
     } catch (error) {
@@ -592,6 +467,21 @@ export function createScheduler(
         'Schedule check_script execution failed',
         error instanceof HostError ? error.code : 'CHECK_SCRIPT_FAILED',
       );
+      if (rule.frequency === 'once') {
+        try {
+          const latest = store.get<Rule>(STORE_TABLES.schedules, rule.id);
+          if (latest && !latest.deleted && !latest.archived) {
+            markRuleTerminalIssue(latest, {
+              kind: 'failed',
+              occurredAt: now(),
+              occurrenceId: occurrence.id,
+              reason: error instanceof HostError ? error.code : 'CHECK_SCRIPT_FAILED',
+            });
+          }
+        } catch {
+          // Ignore store writes if database already closed during shutdown.
+        }
+      }
     } finally {
       activeCheckControllers.delete(controller);
     }
@@ -601,20 +491,24 @@ export function createScheduler(
     const pendingCheck = store.transaction((): PendingCheckScriptClaim | undefined => {
       const rule = store.get<Rule>(STORE_TABLES.schedules, ruleId);
       const point = rule?.point;
-      if (!rule?.enabled || rule.deleted) return undefined;
+      if (!rule?.enabled || rule.deleted || rule.archived) return undefined;
       if (hasScheduleReachedEnd(rule, timestamp)) {
-        deactivateExpiredRule(rule, timestamp);
+        archiveOrDrainRule(rule, timestamp, 'end_time_reached');
+        return undefined;
+      }
+      if (hasScheduleReachedMaxRuns(rule)) {
+        archiveOrDrainRule(rule, timestamp, 'max_runs_reached');
         return undefined;
       }
       if (!point || point.at > timestamp) return undefined;
       if (typeof rule.endAt === 'number' && point.at >= rule.endAt) {
-        deactivateExpiredRule(rule, timestamp);
+        archiveOrDrainRule(rule, timestamp, 'end_time_reached');
         return undefined;
       }
       const late = timestamp - point.at;
       const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
       const optInOnceCatchUp = rule.frequency === 'once' && rule.catchUp === true;
-      const withinStartupGrace = cold && rule.frequency !== 'once' && late > 0 && late <= coldGraceWindow;
+      const withinStartupGrace = cold && late > 0 && late <= coldGraceWindow;
       const missed = withinStartupGrace ? false : late > tolerance || (cold && late > 0);
       const catchUp = missed && optInOnceCatchUp && late <= oneDay;
 
@@ -656,8 +550,10 @@ export function createScheduler(
       }
 
       const rawNext = nextPoint(rule, point.at);
+      // Do NOT clear `boundedNext` prematurely for `maxRuns`: a skipped/busy/missed tick does not consume
+      // a completed run; `onRunSettled` archives and clears future points once `completedRuns >= maxRuns`.
       const boundedNext = typeof rule.endAt === 'number' && rawNext && rawNext.at >= rule.endAt ? undefined : rawNext;
-      savePoint(rule, boundedNext);
+      const savedAfterPoint = savePoint(rule, boundedNext);
       const key =
         point.scheduledForUtc === undefined ? `${rule.timeZone}:${point.nominalLocal}` : String(point.scheduledForUtc);
       const id = `${rule.id}:${key}`;
@@ -672,29 +568,64 @@ export function createScheduler(
       };
       if (point.scheduledForUtc === undefined) {
         store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, reason: 'DST_GAP' });
+        if (rule.frequency === 'once') {
+          markRuleTerminalIssue(savedAfterPoint, {
+            kind: 'missed',
+            occurredAt: timestamp,
+            occurrenceId: occurrence.id,
+            reason: 'DST_GAP',
+          });
+        }
         return undefined;
       }
       if (missed && !catchUp) {
         store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, status: 'missed', reason: 'APP_UNAVAILABLE' });
+        if (rule.frequency === 'once') {
+          markRuleTerminalIssue(savedAfterPoint, {
+            kind: 'missed',
+            occurredAt: timestamp,
+            occurrenceId: occurrence.id,
+            reason: 'APP_UNAVAILABLE',
+          });
+        }
         return undefined;
       }
       const unfinished = inFlightCheckScripts.has(rule.id) || hasActiveScheduleRun(store, rule.id);
       if (unfinished) {
         store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, reason: 'PREVIOUS_RUN_ACTIVE' });
+        if (rule.frequency === 'once') {
+          markRuleTerminalIssue(savedAfterPoint, {
+            kind: 'missed',
+            occurredAt: timestamp,
+            occurrenceId: occurrence.id,
+            reason: 'PREVIOUS_RUN_ACTIVE',
+          });
+        }
         return undefined;
       }
       // Fail-closed consent verification for project-materialized schedules before execution.
-      const ruleProjectMeta = rule as Rule & { projectId?: string; automationKey?: string };
+      const ruleProjectMeta = savedAfterPoint as Rule & { projectId?: string; automationKey?: string };
       if (
         ruleProjectMeta.projectId &&
         ruleProjectMeta.automationKey &&
         !isProjectAutomationConsentApproved(store, ruleProjectMeta.projectId, ruleProjectMeta.automationKey, 'schedule')
       ) {
         store.put(STORE_TABLES.schedules, {
-          ...rule,
+          ...savedAfterPoint,
           enabled: false,
           autoPausedReason: 'AUTOMATION_CONSENT_REQUIRED',
-          version: rule.version + 1,
+          ...(rule.frequency === 'once'
+            ? {
+                archived: false,
+                terminalIssue: {
+                  kind: 'blocked' as const,
+                  occurredAt: timestamp,
+                  occurrenceId: occurrence.id,
+                  reason: 'AUTOMATION_CONSENT_REQUIRED',
+                },
+              }
+            : {}),
+          version: savedAfterPoint.version + 1,
           updatedAt: now(),
         });
         store.put(STORE_TABLES.schedule_occurrences, {
@@ -725,6 +656,9 @@ export function createScheduler(
             status: 'skipped',
             reason: 'PRE_GUARD_NO_CHANGE',
           });
+          if (rule.frequency === 'once') {
+            archiveOrDrainRule(savedAfterPoint, timestamp, 'completed_once');
+          }
           return undefined;
         }
         if (evaluation.asyncRequired && rule.preRunGuard.mode === 'check_script' && rule.preRunGuard.script) {
@@ -739,7 +673,7 @@ export function createScheduler(
               reason: 'PRE_GUARD_CHECKING',
             });
             return {
-              rule,
+              rule: savedAfterPoint,
               occurrence,
               catchUp,
               workspacePath: bot?.workspacePath,
@@ -753,7 +687,7 @@ export function createScheduler(
       try {
         store.transaction(() => {
           const runRequest = request(
-            rule,
+            savedAfterPoint,
             `schedule:${id}`,
             occurrence,
             catchUp,
@@ -767,15 +701,31 @@ export function createScheduler(
           if (runtime.isBusy(runRequest)) throw new HostError('RESOURCE_BUSY');
           const run = runtime.runs.start(runRequest);
           store.put(STORE_TABLES.schedule_occurrences, { ...occurrence, status: 'claimed', runId: run.id });
+          if (rule.frequency === 'once' || boundedNext === undefined) {
+            const latest = store.get<Rule>(STORE_TABLES.schedules, rule.id);
+            if (latest && !latest.deleted && !latest.archived) {
+              store.put<Rule>(STORE_TABLES.schedules, { ...latest, endingPendingDrain: true });
+            }
+          }
         });
       } catch (error) {
         if (!(error instanceof HostError)) throw error;
+        const occStatus =
+          error.code === 'RESOURCE_BUSY' ? 'skipped' : error.code === 'READ_ONLY_UNVERIFIED' ? 'missed' : 'blocked';
         store.put(STORE_TABLES.schedule_occurrences, {
           ...occurrence,
-          status:
-            error.code === 'RESOURCE_BUSY' ? 'skipped' : error.code === 'READ_ONLY_UNVERIFIED' ? 'missed' : 'blocked',
+          status: occStatus,
           reason: error.code,
         });
+        if (rule.frequency === 'once') {
+          const latest = store.get<Rule>(STORE_TABLES.schedules, rule.id) ?? savedAfterPoint;
+          markRuleTerminalIssue(latest, {
+            kind: occStatus === 'missed' ? 'missed' : 'blocked',
+            occurredAt: timestamp,
+            occurrenceId: occurrence.id,
+            reason: error.code,
+          });
+        }
       }
       return undefined;
     });
@@ -790,16 +740,47 @@ export function createScheduler(
     }
   }
 
+  let legacyMigrated = false;
+
   function reconcile(cold = false) {
     const timestamp = now();
+    if (cold && !legacyMigrated) {
+      legacyMigrated = true;
+      migrateLegacySchedulesToArchive(store, timestamp);
+    }
     for (const rule of store.list<Rule>(STORE_TABLES.schedules)) {
-      if (rule.enabled && !rule.deleted && hasScheduleReachedEnd(rule, timestamp)) {
-        deactivateExpiredRule(rule, timestamp);
+      if (rule.deleted || rule.archived) continue;
+      if (rule.enabled && hasScheduleReachedEnd(rule, timestamp)) {
+        archiveOrDrainRule(rule, timestamp, 'end_time_reached');
+        continue;
+      }
+      if (rule.enabled && hasScheduleReachedMaxRuns(rule)) {
+        archiveOrDrainRule(rule, timestamp, 'max_runs_reached');
+        continue;
+      }
+      if (
+        rule.enabled &&
+        rule.endingPendingDrain === true &&
+        canAutoArchiveScheduleRule(store, rule, timestamp, { inFlightCheckScripts })
+      ) {
+        const reason: ScheduleEndedReason =
+          rule.frequency === 'once'
+            ? 'completed_once'
+            : hasScheduleReachedMaxRuns(rule)
+              ? 'max_runs_reached'
+              : 'end_time_reached';
+        archiveOrDrainRule(rule, timestamp, reason);
         continue;
       }
       for (let count = 0; count < 64; count++) {
         const currentRule = store.get<Rule>(STORE_TABLES.schedules, rule.id);
-        if (!currentRule?.enabled || currentRule.deleted || !currentRule.point || currentRule.point.at > timestamp)
+        if (
+          !currentRule?.enabled ||
+          currentRule.deleted ||
+          currentRule.archived ||
+          !currentRule.point ||
+          currentRule.point.at > timestamp
+        )
           break;
         claim(rule.id, timestamp, cold);
       }
@@ -814,7 +795,7 @@ export function createScheduler(
     const next = Math.min(
       ...store
         .list<Rule>(STORE_TABLES.schedules)
-        .filter((rule) => rule.enabled && !rule.deleted)
+        .filter((rule) => rule.enabled && !rule.deleted && !rule.archived)
         .map((rule) => Math.min(rule.nextAt ?? Infinity, rule.endAt ?? Infinity)),
     );
     const delay = Math.max(100, Math.min(Number.isFinite(next) ? next - now() : 30_000, 30_000));
@@ -856,9 +837,17 @@ export function createScheduler(
       const timing = readTiming(input);
       const endAt =
         typeof input.endAt === 'number' && Number.isFinite(input.endAt) && input.endAt > 0 ? input.endAt : undefined;
+      const maxRuns =
+        timing.frequency !== 'once' &&
+        typeof input.maxRuns === 'number' &&
+        Number.isInteger(input.maxRuns) &&
+        input.maxRuns > 0
+          ? input.maxRuns
+          : undefined;
+      const limit = maxRuns !== undefined ? Math.min(4, maxRuns) : 4;
       const next: number[] = [];
       let point = nextPoint(timing, now());
-      for (let i = 0; i < 12 && point && next.length < 4; i++) {
+      for (let i = 0; i < 12 && point && next.length < limit; i++) {
         if (point.scheduledForUtc !== undefined) {
           if (endAt !== undefined && point.scheduledForUtc >= endAt) break;
           next.push(point.scheduledForUtc);
@@ -897,6 +886,12 @@ export function createScheduler(
         const rawNext = rule.enabled ? nextPoint(rule, now()) : undefined;
         const next = typeof rule.endAt === 'number' && rawNext && rawNext.at >= rule.endAt ? undefined : rawNext;
         if (rule.enabled && rule.frequency === 'once' && !next) throw new HostError('SCHEDULE_DATE_PASSED');
+        if (rule.enabled && hasScheduleReachedMaxRuns(rule)) {
+          throw new HostError('SCHEDULE_MAX_RUNS_REACHED', {
+            maxRuns: rule.maxRuns,
+            completedRuns: rule.completedRuns ?? 0,
+          });
+        }
         let finalRule = rule;
         if (rule.mode === 'bot' && !rule.sessionId && input.autoCreateSession === true) {
           const ruleOwner = (rule as Rule & { ownerPrincipalId?: string }).ownerPrincipalId;
@@ -949,9 +944,21 @@ export function createScheduler(
       assertNotInCleanupBarrier();
       const rule = current(input);
       if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
-      if (rule.enabled === input.enabled) return rule;
+      if (rule.enabled === input.enabled && !rule.archived) return rule;
       if (input.enabled && typeof rule.endAt === 'number' && rule.endAt <= now()) {
         throw new HostError('SCHEDULE_END_TIME_PAST', { endAt: rule.endAt });
+      }
+      const nextCompletedRuns =
+        input.enabled && rule.archived === true && rule.archivedReason === 'max_runs_reached' ? 0 : rule.completedRuns;
+      if (input.enabled && hasScheduleReachedMaxRuns({ ...rule, completedRuns: nextCompletedRuns })) {
+        throw new HostError('SCHEDULE_MAX_RUNS_REACHED', {
+          maxRuns: rule.maxRuns,
+          completedRuns: nextCompletedRuns ?? 0,
+        });
+      }
+      const rawNext = input.enabled ? nextPoint(rule, now()) : undefined;
+      if (input.enabled && rule.frequency === 'once' && !rawNext) {
+        throw new HostError('SCHEDULE_DATE_PASSED');
       }
       const nextRule: Rule = {
         ...rule,
@@ -959,22 +966,48 @@ export function createScheduler(
         version: rule.version + 1,
         ...(input.enabled
           ? {
+              archived: undefined,
+              archivedAt: undefined,
+              archivedReason: undefined,
+              endingPendingDrain: undefined,
+              terminalIssue: undefined,
               consecutiveUnattendedBlocks: undefined,
               autoPausedAt: undefined,
               autoPausedReason: undefined,
               endedAt: undefined,
               endedReason: undefined,
               endNoticePostedAt: undefined,
+              ...(nextCompletedRuns !== undefined ? { completedRuns: nextCompletedRuns } : {}),
             }
           : {}),
       };
-      const rawNext = nextRule.enabled ? nextPoint(nextRule, now()) : undefined;
       const boundedNext =
         typeof nextRule.endAt === 'number' && rawNext && rawNext.at >= nextRule.endAt ? undefined : rawNext;
       const value = savePoint(nextRule, boundedNext);
       runtime.invalidateSchedule(rule.id);
       plan();
       return value;
+    },
+    'schedules.archive': (input) => {
+      assertNotInCleanupBarrier();
+      return archiveScheduleRuleManual({
+        store,
+        rule: current(input),
+        nowMs: now(),
+        invalidateSchedule: (id) => runtime.invalidateSchedule(id),
+        plan,
+      });
+    },
+    'schedules.unarchive': (input) => {
+      assertNotInCleanupBarrier();
+      return unarchiveScheduleRule({
+        store,
+        rule: current(input),
+        shouldEnable: input.enable === true,
+        nowMs: now(),
+        invalidateSchedule: (id) => runtime.invalidateSchedule(id),
+        plan,
+      });
     },
     'schedules.delete': (input) => {
       assertNotInCleanupBarrier();
@@ -1041,87 +1074,15 @@ export function createScheduler(
     },
   };
   function onRunSettled(run: Run): void {
-    const isTrial = run.request.trigger === 'schedule_trial';
-    if (run.request.trigger !== 'schedule' && !isTrial) return;
-    const scheduleId =
-      typeof run.request.origin?.scheduleId === 'string' && run.request.origin.scheduleId.trim()
-        ? run.request.origin.scheduleId.trim()
-        : undefined;
-    if (!scheduleId) return;
-
-    const blockReason = isTrial ? undefined : detectUnattendedBlockReason(run);
-    let recovered = false;
-    let autoPausedEvent:
-      | {
-          scheduleId: string;
-          scheduleName: string;
-          executor: ObjectRef;
-          sessionId?: string;
-          reason: string;
-          consecutiveBlocks: number;
-          autoPausedAt: number;
-        }
-      | undefined;
-
-    store.transaction(() => {
-      const rule = store.get<Rule>(STORE_TABLES.schedules, scheduleId);
-      if (!rule || rule.deleted || !rule.enabled) return;
-      if (blockReason) {
-        const nextCount = (rule.consecutiveUnattendedBlocks ?? 0) + 1;
-        if (nextCount >= UNATTENDED_BLOCK_AUTO_PAUSE_THRESHOLD) {
-          const pausedAt = now();
-          store.put<Rule>(STORE_TABLES.schedules, {
-            ...rule,
-            enabled: false,
-            version: rule.version + 1,
-            point: undefined,
-            nextAt: undefined,
-            consecutiveUnattendedBlocks: nextCount,
-            autoPausedAt: pausedAt,
-            autoPausedReason: blockReason,
-          });
-          autoPausedEvent = {
-            scheduleId: rule.id,
-            scheduleName: rule.name,
-            executor: { kind: rule.mode, id: rule.targetId },
-            ...(rule.sessionId ? { sessionId: rule.sessionId } : {}),
-            reason: blockReason,
-            consecutiveBlocks: nextCount,
-            autoPausedAt: pausedAt,
-          };
-        } else {
-          store.put<Rule>(STORE_TABLES.schedules, {
-            ...rule,
-            consecutiveUnattendedBlocks: nextCount,
-          });
-        }
-      } else if (run.status === 'succeeded' || run.status === 'partial') {
-        recovered = true;
-        if (
-          rule.consecutiveUnattendedBlocks !== undefined ||
-          rule.autoPausedAt !== undefined ||
-          rule.autoPausedReason !== undefined
-        ) {
-          store.put<Rule>(STORE_TABLES.schedules, {
-            ...rule,
-            consecutiveUnattendedBlocks: undefined,
-            autoPausedAt: undefined,
-            autoPausedReason: undefined,
-          });
-        }
-      }
+    settleScheduledRun({
+      store,
+      run,
+      nowMs: now(),
+      inFlightCheckScripts,
+      invalidateSchedule: (id, exempt) => runtime.invalidateSchedule(id, exempt),
+      plan,
+      onScheduleAutoPaused: options?.onScheduleAutoPaused,
     });
-
-    if (recovered) {
-      store.emitScopeChange?.('schedules', false);
-      store.emitScopeChange?.('schedule_occurrences', false);
-    }
-
-    if (autoPausedEvent) {
-      runtime.invalidateSchedule(autoPausedEvent.scheduleId);
-      plan();
-      options?.onScheduleAutoPaused?.(autoPausedEvent);
-    }
   }
 
   return {
@@ -1162,6 +1123,9 @@ export function createScheduler(
       } finally {
         cleanupBarrierActive = false;
       }
+    },
+    migrateLegacySchedules() {
+      return migrateLegacySchedulesToArchive(store, now());
     },
     async flushPendingChecks(): Promise<void> {
       while (pendingCheckTasks.size > 0) {

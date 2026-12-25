@@ -881,6 +881,8 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   deleteFlow: (flowId: string, expectedVersion: number) => Promise<void>;
   previewSchedule: (timing: Record<string, unknown>) => Promise<{ nextAt?: number; next: number[] }>;
   saveSchedule: (input: Record<string, unknown>) => Promise<MobileScheduleSummary | undefined>;
+  archiveSchedule: (id: string, expectedVersion: number) => Promise<void>;
+  unarchiveSchedule: (id: string, expectedVersion: number, enable?: boolean) => Promise<void>;
   deleteSchedule: (id: string, expectedVersion: number) => Promise<void>;
   checkScheduleReadiness: (target: {
     kind: 'bot' | 'flow';
@@ -919,6 +921,17 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     until: string | null,
   ) => Promise<MobileMemoryItem | undefined>;
   restoreRetiredBotMemory: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+  ) => Promise<MobileMemoryItem | undefined>;
+  dismissBotMemory: (botId: string, id: string, expectedVersion: number) => Promise<MobileMemoryItem | undefined>;
+  revertAutoUpdatedBotMemory: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+  ) => Promise<MobileMemoryItem | undefined>;
+  ackAutoUpdatedBotMemory: (
     botId: string,
     id: string,
     expectedVersion: number,

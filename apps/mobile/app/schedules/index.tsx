@@ -76,9 +76,12 @@ export default function SchedulesScreen() {
     triggerScheduleNow,
     previewSchedule,
     saveSchedule,
+    archiveSchedule,
+    unarchiveSchedule,
     deleteSchedule,
   } = useRemoteActions();
 
+  const [archiveTab, setArchiveTab] = useState<'active' | 'archived'>('active');
   const [modeFilter, setModeFilter] = useState<ScheduleModeFilter>(() =>
     params.mode === 'bot' || params.mode === 'flow' ? params.mode : 'all',
   );
@@ -90,6 +93,7 @@ export default function SchedulesScreen() {
   const [retainedAction, clearRetainedAction] = useRetainedModalValue(actionSchedule);
   const [showEditor, setShowEditor] = useState(false);
   const [editingRule, setEditingRule] = useState<MobileScheduleSummary | null>(null);
+  const [duplicatingRule, setDuplicatingRule] = useState<MobileScheduleSummary | null>(null);
 
   const actionTransitionRef = useRef(createModalTransitionController());
   useEffect(() => () => actionTransitionRef.current.cancel(), []);
@@ -109,20 +113,23 @@ export default function SchedulesScreen() {
   const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
 
   const safeSchedules = useMemo(() => (Array.isArray(schedules) ? schedules : []), [schedules]);
+  const activeSchedules = useMemo(() => safeSchedules.filter((s) => s.archived !== true), [safeSchedules]);
+  const archivedSchedules = useMemo(() => safeSchedules.filter((s) => s.archived === true), [safeSchedules]);
+  const scopedSchedules = archiveTab === 'archived' ? archivedSchedules : activeSchedules;
   const activeFlows = useMemo(() => (Array.isArray(flows) ? flows.filter((f) => !f.archived) : []), [flows]);
   const activeBots = useMemo(() => (Array.isArray(bots) ? bots.filter((b) => !b.archived) : []), [bots]);
 
   const botsById = useMemo(() => new Map((Array.isArray(bots) ? bots : []).map((b) => [b.id, b])), [bots]);
   const flowsById = useMemo(() => new Map((Array.isArray(flows) ? flows : []).map((f) => [f.id, f])), [flows]);
 
-  const counts = useMemo(() => countSchedulesByMode(safeSchedules), [safeSchedules]);
+  const counts = useMemo(() => countSchedulesByMode(scopedSchedules), [scopedSchedules]);
   const filteredRows = useMemo<ScheduleListRowData[]>(() => {
-    const sorted = filterMobileSchedules(safeSchedules, modeFilter);
+    const sorted = filterMobileSchedules(scopedSchedules, modeFilter);
     return sorted.map((rule) => ({
       rule,
       target: resolveScheduleTargetMeta(rule, botsById, flowsById, sessionsByBot),
     }));
-  }, [botsById, flowsById, modeFilter, safeSchedules, sessionsByBot]);
+  }, [botsById, flowsById, modeFilter, scopedSchedules, sessionsByBot]);
 
   const defaultCreateTarget = useMemo(() => {
     if (modeFilter === 'bot' && activeBots[0]) {
@@ -247,6 +254,46 @@ export default function SchedulesScreen() {
         <View style={styles.filterRow}>
           {(
             [
+              ['active', tMobile(language, 'mobile.flows.scheduleTabActive'), activeSchedules.length],
+              ['archived', tMobile(language, 'mobile.flows.scheduleTabArchived'), archivedSchedules.length],
+            ] as const
+          ).map(([key, label, count]) => {
+            const active = archiveTab === key;
+            return (
+              <Pressable
+                key={key}
+                testID={`schedules.tab.${key}`}
+                onPress={() => {
+                  if (Platform.OS === 'ios') {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  }
+                  setArchiveTab(key);
+                }}
+                style={[
+                  styles.filterPill,
+                  {
+                    backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                    borderColor: active ? theme.colors.accent : 'transparent',
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: active ? theme.colors.accent : theme.colors.muted,
+                    fontSize: 13,
+                    fontWeight: active ? '600' : '500',
+                    fontVariant: ['tabular-nums'],
+                  }}
+                >
+                  {`${label} ${count}`}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={styles.filterRow}>
+          {(
+            [
               ['all', tMobile(language, 'mobile.flows.scheduleFilterAll'), counts.all],
               ['bot', tMobile(language, 'mobile.flows.scheduleFilterBot'), counts.bot],
               ['flow', tMobile(language, 'mobile.flows.scheduleFilterFlow'), counts.flow],
@@ -294,6 +341,9 @@ export default function SchedulesScreen() {
       </View>
     ),
     [
+      activeSchedules.length,
+      archiveTab,
+      archivedSchedules.length,
       counts.all,
       counts.bot,
       counts.flow,
@@ -311,11 +361,13 @@ export default function SchedulesScreen() {
 
   const listEmpty = useMemo(() => {
     const emptyText =
-      modeFilter === 'bot'
-        ? tMobile(language, 'mobile.flows.scheduleEmptyBot')
-        : modeFilter === 'flow'
-          ? tMobile(language, 'mobile.flows.scheduleEmptyFlow')
-          : translateMobile(language, 'emptySchedules');
+      archiveTab === 'archived'
+        ? tMobile(language, 'mobile.flows.scheduleNoArchived')
+        : modeFilter === 'bot'
+          ? tMobile(language, 'mobile.flows.scheduleEmptyBot')
+          : modeFilter === 'flow'
+            ? tMobile(language, 'mobile.flows.scheduleEmptyFlow')
+            : translateMobile(language, 'emptySchedules');
     const createCtaLabel =
       modeFilter === 'bot'
         ? tMobile(language, 'mobile.flows.scheduleNewBot')
@@ -328,7 +380,7 @@ export default function SchedulesScreen() {
         <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, textAlign: 'center' }}>
           {emptyText}
         </Text>
-        {allowEditSchedules && (activeBots.length > 0 || activeFlows.length > 0) ? (
+        {archiveTab !== 'archived' && allowEditSchedules && (activeBots.length > 0 || activeFlows.length > 0) ? (
           <Pressable
             onPress={handleCreate}
             testID="schedules.emptyCreateButton"
@@ -343,6 +395,7 @@ export default function SchedulesScreen() {
     activeBots.length,
     activeFlows.length,
     allowEditSchedules,
+    archiveTab,
     handleCreate,
     language,
     modeFilter,
@@ -532,11 +585,60 @@ export default function SchedulesScreen() {
               </Pressable>
             ) : null}
 
+            {canEditScheduleRule(effectiveAcl, retainedAction, hostCapabilities) &&
+            hostCapabilities.has('schedule-archive-v1') ? (
+              <Pressable
+                onPress={() => {
+                  const rule = retainedAction;
+                  setActionSchedule(null);
+                  void (
+                    rule.archived
+                      ? unarchiveSchedule(rule.id, rule.version, false)
+                      : archiveSchedule(rule.id, rule.version)
+                  ).catch((err) => setErrorBanner(formatRemoteErrorMessage(err, language)));
+                }}
+                style={[
+                  styles.sheetRow,
+                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(
+                    language,
+                    retainedAction.archived ? 'mobile.flows.scheduleUnarchive' : 'mobile.flows.scheduleArchive',
+                  )}
+                </Text>
+                <Reicon name="archive" color={theme.colors.muted} size={15} boxSize={18} />
+              </Pressable>
+            ) : null}
+
             {canEditScheduleRule(effectiveAcl, retainedAction, hostCapabilities) ? (
               <Pressable
                 onPress={() => {
                   const rule = retainedAction;
                   setActionSchedule(null);
+                  setEditingRule(null);
+                  setDuplicatingRule(rule);
+                  actionTransitionRef.current.scheduleAfterDismiss(() => setShowEditor(true));
+                }}
+                style={[
+                  styles.sheetRow,
+                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.flows.scheduleDuplicate')}
+                </Text>
+                <Reicon name="copy" color={theme.colors.muted} size={15} boxSize={18} />
+              </Pressable>
+            ) : null}
+
+            {canEditScheduleRule(effectiveAcl, retainedAction, hostCapabilities) ? (
+              <Pressable
+                onPress={() => {
+                  const rule = retainedAction;
+                  setActionSchedule(null);
+                  setDuplicatingRule(null);
                   setEditingRule(rule);
                   actionTransitionRef.current.scheduleAfterDismiss(() => setShowEditor(true));
                 }}
@@ -591,17 +693,19 @@ export default function SchedulesScreen() {
         visible={showEditor}
         language={language}
         rule={editingRule}
+        duplicateFrom={duplicatingRule}
         bots={activeBots}
         flows={activeFlows}
         sessions={editorSessions}
         onLoadBotSessions={listBotConversations}
-        defaultTarget={editingRule ? undefined : defaultCreateTarget}
+        defaultTarget={editingRule || duplicatingRule ? undefined : defaultCreateTarget}
         onPreview={previewSchedule}
         onSave={saveSchedule}
         onDelete={deleteSchedule}
         onClose={() => {
           setShowEditor(false);
           setEditingRule(null);
+          setDuplicatingRule(null);
         }}
       />
     </SafeAreaView>

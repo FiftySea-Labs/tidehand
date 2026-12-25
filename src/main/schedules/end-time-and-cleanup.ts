@@ -1,18 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import { HostError, type Item, type Run, type Store } from '../../shared/host';
+import {
+  SCHEDULE_MAX_RUNS_MAX,
+  SCHEDULE_MAX_RUNS_MIN,
+  type ScheduleArchivedReason,
+  type ScheduleEndedReason,
+  type ScheduleLifecycleFields,
+  type ScheduleTerminalIssue,
+} from '../../shared/schedule-lifecycle';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
+  hasActiveScheduleRun,
   queryActiveRuns,
-  queryLatestScheduleOccurrenceTs,
   queryMaxSessionMessageSeq,
+  queryPendingAttentionRecords,
   queryScheduleOccurrencesByStatusSince,
 } from '../storage/indexed-queries';
 import { formatNominalLocal, nextPoint, type TimePoint, type Timing } from './calendar';
 import type { ScheduleOccurrence } from './occurrence-history';
 
-export type ScheduleEndedReason = 'end_time_reached' | 'completed_by_agent';
+export type { ScheduleArchivedReason, ScheduleEndedReason, ScheduleTerminalIssue };
+export { SCHEDULE_MAX_RUNS_MAX, SCHEDULE_MAX_RUNS_MIN };
 
-export interface ScheduleLifecycleRuleLike extends Item {
+export interface ScheduleLifecycleRuleLike extends Item, ScheduleLifecycleFields {
   version: number;
   name: string;
   mode: 'bot' | 'flow';
@@ -23,15 +33,11 @@ export interface ScheduleLifecycleRuleLike extends Item {
   deleted?: boolean;
   nextAt?: number;
   point?: { at: number; scheduledForUtc?: number; nominalLocal: string };
-  endAt?: number;
-  endedAt?: number;
-  endedReason?: ScheduleEndedReason;
-  endNoticePostedAt?: number;
   autoPausedAt?: number;
+  autoPausedReason?: string;
 }
 
 export const EXPIRED_SCHEDULE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const CLEANUP_MAX_RULES_PER_PASS = 50;
 const CLEANUP_MAX_ORPHAN_OCCURRENCES = 200;
 const ACTIVE_RUN_STATUSES = new Set([
   'queued',
@@ -48,20 +54,20 @@ const ACTIVE_RUN_STATUSES = new Set([
  * - Past `endAt` is rejected with `SCHEDULE_END_TIME_PAST`.
  * - `once` schedules silently ignore `endAt`.
  * - Agent callers may set `endAt` or shorten an existing `endAt`, but may NOT extend/remove
- *   `endAt`, convert a rule with `endAt` to `once`, or re-enable an ended rule.
+ *   `endAt`, convert a rule with `endAt` to `once`, or mutate/re-enable an ended/archived rule.
  */
 export function resolveValidatedScheduleEndAt(params: {
   rawEndAt: unknown;
   frequency: string;
-  previous?: Pick<ScheduleLifecycleRuleLike, 'endAt' | 'endedAt' | 'endedReason' | 'frequency'>;
+  previous?: Pick<ScheduleLifecycleRuleLike, 'endAt' | 'endedAt' | 'endedReason' | 'archived' | 'frequency'>;
   isAgentCaller: boolean;
   nowMs: number;
 }): number | undefined {
   const { rawEndAt, frequency, previous, isAgentCaller, nowMs } = params;
 
-  if (isAgentCaller && previous?.endedAt !== undefined) {
+  if (isAgentCaller && (previous?.endedAt !== undefined || previous?.archived === true)) {
     throw new HostError('SCHEDULE_ENDED_READONLY', {
-      reason: 'Only human UI actions may re-enable or extend an ended schedule.',
+      reason: 'Only human UI actions may re-enable or unarchive an ended schedule.',
     });
   }
 
@@ -109,6 +115,68 @@ export function resolveValidatedScheduleEndAt(params: {
   return normalized;
 }
 
+/**
+ * Validates optional `maxRuns` (1..1000) for recurring schedules with the same human-vs-agent ratchet:
+ * - `once` schedules silently ignore `maxRuns`.
+ * - Agents may set `maxRuns` or lower an existing `maxRuns`, but cannot increase or remove it.
+ */
+export function resolveValidatedScheduleMaxRuns(params: {
+  rawMaxRuns: unknown;
+  frequency: string;
+  previous?: Pick<ScheduleLifecycleRuleLike, 'maxRuns' | 'endedAt' | 'archived' | 'frequency'>;
+  isAgentCaller: boolean;
+}): number | undefined {
+  const { rawMaxRuns, frequency, previous, isAgentCaller } = params;
+
+  if (isAgentCaller && (previous?.endedAt !== undefined || previous?.archived === true)) {
+    throw new HostError('SCHEDULE_ENDED_READONLY', {
+      reason: 'Only human UI actions may re-enable or unarchive an ended schedule.',
+    });
+  }
+
+  if (frequency === 'once') {
+    if (isAgentCaller && previous?.maxRuns !== undefined) {
+      throw new HostError('FORBIDDEN', {
+        field: 'frequency',
+        reason: 'Agents cannot convert a schedule with maxRuns into frequency="once".',
+      });
+    }
+    return undefined;
+  }
+
+  if (rawMaxRuns === null) {
+    if (isAgentCaller && previous?.maxRuns !== undefined) {
+      throw new HostError('FORBIDDEN', {
+        field: 'maxRuns',
+        reason: 'Agents cannot remove maxRuns from an existing schedule.',
+      });
+    }
+    return undefined;
+  }
+
+  if (rawMaxRuns === undefined) {
+    return previous?.maxRuns;
+  }
+
+  if (
+    typeof rawMaxRuns !== 'number' ||
+    !Number.isInteger(rawMaxRuns) ||
+    rawMaxRuns < SCHEDULE_MAX_RUNS_MIN ||
+    rawMaxRuns > SCHEDULE_MAX_RUNS_MAX
+  ) {
+    throw new HostError('INVALID_INPUT', { field: 'maxRuns' });
+  }
+
+  if (isAgentCaller && previous?.maxRuns !== undefined && rawMaxRuns > previous.maxRuns) {
+    throw new HostError('FORBIDDEN', {
+      field: 'maxRuns',
+      reason: 'Agents may only lower maxRuns, not increase it.',
+    });
+  }
+
+  return rawMaxRuns;
+}
+
 export function hasScheduleReachedEnd(
   rule: Pick<ScheduleLifecycleRuleLike, 'endAt' | 'endedAt' | 'frequency'> | undefined,
   nowMs: number,
@@ -119,31 +187,139 @@ export function hasScheduleReachedEnd(
   return typeof rule.endAt === 'number' && nowMs >= rule.endAt;
 }
 
-export function deactivateExpiredScheduleRule<T extends ScheduleLifecycleRuleLike>(
+export function hasScheduleReachedMaxRuns(
+  rule: Pick<ScheduleLifecycleRuleLike, 'maxRuns' | 'completedRuns' | 'frequency'> | undefined,
+): boolean {
+  if (!rule || rule.frequency === 'once') return false;
+  return typeof rule.maxRuns === 'number' && rule.maxRuns > 0 && (rule.completedRuns ?? 0) >= rule.maxRuns;
+}
+
+/**
+ * Checks whether any pending/waiting attention request (approval, ask_user, handoff)
+ * belongs to an active run of this schedule rule.
+ */
+export function hasPendingScheduleAttention(store: Store, scheduleId: string, exemptRunId?: string): boolean {
+  const pending = queryPendingAttentionRecords<Item & { runId?: string; status: string; createdAt: number }>(store);
+  for (const att of pending) {
+    if (typeof att.runId !== 'string' || !att.runId || att.runId === exemptRunId) continue;
+    const run = store.get<Run>(STORE_TABLES.runs, att.runId);
+    if (run?.request.origin?.scheduleId === scheduleId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether any active run exists for `scheduleId`, optionally excluding `exemptRunId`
+ * (the run currently settling inside `onRunSettled`).
+ */
+export function hasOtherActiveScheduleRun(store: Store, scheduleId: string, exemptRunId?: string): boolean {
+  if (!exemptRunId) {
+    return hasActiveScheduleRun(store, scheduleId);
+  }
+  for (const run of queryActiveRuns(store)) {
+    if (run.id === exemptRunId) continue;
+    if (run.request.origin?.scheduleId === scheduleId && ACTIVE_RUN_STATUSES.has(run.status)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Unified auto-archive readiness gate:
+ * Ensures all triggers on the rule are exhausted, zero in-flight runs / check scripts /
+ * pending attention requests remain, and no unresolved terminal issue exists.
+ */
+export function canAutoArchiveScheduleRule(
   store: Store,
-  invalidateSchedule: (id: string) => void,
+  rule: ScheduleLifecycleRuleLike,
+  nowMs: number,
+  options?: {
+    inFlightCheckScripts?: ReadonlySet<string>;
+    exemptRunId?: string;
+    ignoreTerminalIssue?: boolean;
+  },
+): boolean {
+  if (rule.deleted || rule.archived) return false;
+  if (!options?.ignoreTerminalIssue && rule.terminalIssue) return false;
+  if (options?.inFlightCheckScripts?.has(rule.id)) return false;
+  if (hasOtherActiveScheduleRun(store, rule.id, options?.exemptRunId)) return false;
+  if (hasPendingScheduleAttention(store, rule.id)) return false;
+
+  const exhausted =
+    rule.frequency === 'once'
+      ? rule.point === undefined && rule.nextAt === undefined
+      : hasScheduleReachedEnd(rule, nowMs) ||
+        hasScheduleReachedMaxRuns(rule) ||
+        (rule.endingPendingDrain === true && rule.point === undefined && rule.nextAt === undefined);
+
+  return exhausted;
+}
+
+/**
+ * Atomically transitions an exhausted schedule into `archived: true` once all in-flight runs
+ * and pending approvals have drained. If an active run/check_script/attention is still open,
+ * clears future trigger points and sets `endingPendingDrain: true` without interrupting the
+ * active run.
+ */
+export function archiveOrDrainScheduleRule<T extends ScheduleLifecycleRuleLike>(
+  store: Store,
+  invalidateSchedule: (id: string, exemptRunId?: string) => void,
   rule: T,
   timestamp: number,
-): T {
+  reason: ScheduleEndedReason,
+  options?: {
+    inFlightCheckScripts?: ReadonlySet<string>;
+    exemptRunId?: string;
+    summary?: string;
+  },
+): { rule: T; archived: boolean; draining: boolean } {
+  const inFlight =
+    Boolean(options?.inFlightCheckScripts?.has(rule.id)) ||
+    hasOtherActiveScheduleRun(store, rule.id, options?.exemptRunId) ||
+    hasPendingScheduleAttention(store, rule.id);
+
+  if (inFlight) {
+    if (rule.point === undefined && rule.nextAt === undefined && rule.endingPendingDrain === true) {
+      return { rule, archived: false, draining: true };
+    }
+    const drainingRule: T = {
+      ...rule,
+      point: undefined,
+      nextAt: undefined,
+      endingPendingDrain: true,
+    };
+    const saved = store.put<T>(STORE_TABLES.schedules, drainingRule);
+    return { rule: saved, archived: false, draining: true };
+  }
+
   const nextRule: T = {
     ...rule,
     enabled: false,
+    archived: true,
+    archivedAt: timestamp,
+    archivedReason: reason,
     point: undefined,
     nextAt: undefined,
-    endedAt: timestamp,
-    endedReason: 'end_time_reached',
+    endingPendingDrain: undefined,
+    terminalIssue: undefined,
+    endedAt: rule.endedAt ?? timestamp,
+    endedReason: rule.endedReason ?? reason,
     version: rule.version + 1,
   };
   let saved!: T;
   store.transaction(() => {
-    const posted = postScheduleEndNoticeIfNeeded(store, nextRule, timestamp);
+    const posted =
+      reason === 'completed_once' ? false : postScheduleEndNoticeIfNeeded(store, nextRule, timestamp, options?.summary);
     saved = store.put<T>(STORE_TABLES.schedules, {
       ...nextRule,
       ...(posted ? { endNoticePostedAt: timestamp } : {}),
     });
   });
-  invalidateSchedule(saved.id);
-  return saved;
+  invalidateSchedule(saved.id, options?.exemptRunId);
+  return { rule: saved, archived: true, draining: false };
 }
 
 const OFFLINE_TOLERANCE_MS = 90_000;
@@ -218,7 +394,7 @@ export function collapseOfflineMissedSlots(
 
 /**
  * Posts an idempotent zero-LLM closure notice to the schedule's bound BOT session when
- * a temporary schedule reaches `endAt` or is completed via `schedule_complete`.
+ * a recurring schedule reaches `endAt`, reaches `maxRuns`, or is completed via `schedule_complete`.
  */
 export function postScheduleEndNoticeIfNeeded(
   store: Store,
@@ -239,8 +415,10 @@ export function postScheduleEndNoticeIfNeeded(
   const text =
     summary?.trim() ||
     (rule.endedReason === 'completed_by_agent'
-      ? `Scheduled task "${rule.name}" was marked complete and stopped.`
-      : `Scheduled task "${rule.name}" reached its end time and has been automatically deactivated.`);
+      ? `Scheduled task "${rule.name}" was marked complete and archived.`
+      : rule.endedReason === 'max_runs_reached'
+        ? `Scheduled task "${rule.name}" completed all ${rule.maxRuns ?? rule.completedRuns ?? ''} runs and has been archived.`
+        : `Scheduled task "${rule.name}" reached its end time and has been automatically archived.`);
 
   store.put(STORE_TABLES.messages, {
     id: randomUUID(),
@@ -268,8 +446,6 @@ export function collectUnrecoveredBadScheduleOccurrences(
   store: Store,
   cutoffMs: number,
 ): Map<string, ScheduleOccurrence> {
-  // Query only recent occurrences since `cutoffMs` using `idx_records_schedule_occurrences_status_ts`
-  // instead of scanning the full `schedule_occurrences` table.
   const recentOccurrences = queryScheduleOccurrencesByStatusSince<ScheduleOccurrence>(
     store,
     ['missed', 'blocked', 'claimed', 'skipped'],
@@ -292,8 +468,6 @@ export function collectUnrecoveredBadScheduleOccurrences(
     const ts = occ.actualStartedAt ?? occ.scheduledForUtc ?? 0;
     if (ts <= 0) continue;
 
-    // Healthy recovery signals: claimed run succeeded/partial (including manual schedule_trial!),
-    // or clean pre-run guard skip (`PRE_GUARD_NO_CHANGE`), excluding contention skips.
     const isHealthyClaimed =
       occ.status === 'claimed' &&
       typeof occ.runId === 'string' &&
@@ -328,6 +502,122 @@ export function collectUnrecoveredBadScheduleOccurrences(
   return latestBad;
 }
 
+/**
+ * Idempotent startup migration classifying pre-existing ended rules and stale completed
+ * one-shot schedules into explicit `archived` or `terminalIssue` states without data loss.
+ */
+export function migrateLegacySchedulesToArchive(
+  store: Store,
+  nowMs: number,
+): { archivedCount: number; issueCount: number; drainingCount: number } {
+  const rules = store.list<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules);
+  if (rules.length === 0) return { archivedCount: 0, issueCount: 0, drainingCount: 0 };
+
+  const activeRunScheduleIds = new Set<string>();
+  for (const run of queryActiveRuns(store)) {
+    const sid = run.request.origin?.scheduleId;
+    if (typeof sid === 'string' && ACTIVE_RUN_STATUSES.has(run.status)) {
+      activeRunScheduleIds.add(sid);
+    }
+  }
+
+  const occurrencesBySchedule = new Map<string, ScheduleOccurrence[]>();
+  for (const occ of store.list<ScheduleOccurrence>(STORE_TABLES.schedule_occurrences)) {
+    const bucket = occurrencesBySchedule.get(occ.scheduleId) ?? [];
+    bucket.push(occ);
+    occurrencesBySchedule.set(occ.scheduleId, bucket);
+  }
+
+  let archivedCount = 0;
+  let issueCount = 0;
+  let drainingCount = 0;
+
+  store.transaction(() => {
+    for (const rule of rules) {
+      if (rule.deleted || rule.archived) continue;
+
+      // Case A: Already ended recurring rule (from Wave 2B) -> archive in place.
+      if (typeof rule.endedAt === 'number' && !rule.enabled) {
+        const reason: ScheduleEndedReason = rule.endedReason ?? 'end_time_reached';
+        store.put<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules, {
+          ...rule,
+          archived: true,
+          archivedAt: rule.endedAt,
+          archivedReason: reason,
+          endingPendingDrain: undefined,
+          terminalIssue: undefined,
+          version: rule.version + 1,
+        });
+        archivedCount += 1;
+        continue;
+      }
+
+      // Case B: Legacy `once` schedule whose single fire slot already passed (`point === undefined`).
+      if (rule.frequency === 'once' && rule.enabled && rule.point === undefined && rule.nextAt === undefined) {
+        if (activeRunScheduleIds.has(rule.id) || hasPendingScheduleAttention(store, rule.id)) {
+          if (!rule.endingPendingDrain) {
+            store.put<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules, {
+              ...rule,
+              endingPendingDrain: true,
+            });
+            drainingCount += 1;
+          }
+          continue;
+        }
+
+        const occs = (occurrencesBySchedule.get(rule.id) ?? []).sort(
+          (a, b) => (b.actualStartedAt ?? b.scheduledForUtc ?? 0) - (a.actualStartedAt ?? a.scheduledForUtc ?? 0),
+        );
+        const latestOcc = occs[0];
+        const latestRun = latestOcc?.runId ? store.get<Run>(STORE_TABLES.runs, latestOcc.runId) : undefined;
+        const latestTs = latestRun?.endedAt ?? latestOcc?.actualStartedAt ?? latestOcc?.scheduledForUtc ?? nowMs;
+
+        const isIssue =
+          latestOcc?.status === 'missed' ||
+          latestOcc?.status === 'blocked' ||
+          latestRun?.status === 'failed' ||
+          latestRun?.status === 'cancelled';
+
+        if (isIssue) {
+          const kind: ScheduleTerminalIssue['kind'] =
+            latestOcc?.status === 'missed' ? 'missed' : latestOcc?.status === 'blocked' ? 'blocked' : 'failed';
+          store.put<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules, {
+            ...rule,
+            enabled: false,
+            archived: false,
+            endingPendingDrain: undefined,
+            terminalIssue: {
+              kind,
+              occurredAt: latestTs,
+              ...(latestOcc?.id ? { occurrenceId: latestOcc.id } : {}),
+              ...(latestOcc?.runId ? { runId: latestOcc.runId } : {}),
+              ...(latestRun?.error || latestOcc?.reason ? { reason: latestRun?.error ?? latestOcc?.reason } : {}),
+            },
+            version: rule.version + 1,
+          });
+          issueCount += 1;
+        } else if (latestOcc) {
+          store.put<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules, {
+            ...rule,
+            enabled: false,
+            archived: true,
+            archivedAt: latestTs,
+            archivedReason: 'completed_once',
+            endedAt: latestTs,
+            endedReason: 'completed_once',
+            endingPendingDrain: undefined,
+            terminalIssue: undefined,
+            version: rule.version + 1,
+          });
+          archivedCount += 1;
+        }
+      }
+    }
+  });
+
+  return { archivedCount, issueCount, drainingCount };
+}
+
 export interface ExpiredScheduleCleanupResult {
   deletedSchedules: number;
   deletedOrphanOccurrences: number;
@@ -335,10 +625,10 @@ export interface ExpiredScheduleCleanupResult {
 }
 
 /**
- * Bounded 7-day cleanup for ended recurring schedules and completed `once` schedules.
- * - Never deletes bound conversations or messages.
- * - Skips rules with active runs, in-flight `check_script`s, or unrecovered 24h failure alerts.
- * - Sweeps orphan `schedule_occurrences` and `schedule_digests` even when no new rules qualify.
+ * Permanent-archive retention maintenance:
+ * - Archived schedules and their occurrence history are preserved permanently (never auto-deleted).
+ * - Sweeps only orphan `schedule_occurrences` and `schedule_digests` belonging to user-deleted
+ *   or hard-deleted rules older than `retentionMs` (default 7 days).
  */
 export function cleanupExpiredSchedules(
   store: Store,
@@ -351,71 +641,19 @@ export function cleanupExpiredSchedules(
 ): ExpiredScheduleCleanupResult {
   const { nowMs } = options;
   const retentionMs = options.retentionMs ?? EXPIRED_SCHEDULE_RETENTION_MS;
-  const maxRules = options.maxRulesPerPass ?? CLEANUP_MAX_RULES_PER_PASS;
   const cutoff = nowMs - retentionMs;
 
-  const activeRunScheduleIds = new Set<string>();
-  for (const run of queryActiveRuns(store)) {
-    const sid = run.request.origin?.scheduleId;
-    if (typeof sid === 'string' && ACTIVE_RUN_STATUSES.has(run.status)) {
-      activeRunScheduleIds.add(sid);
-    }
-  }
-  const unrecoveredAlerts = collectUnrecoveredBadScheduleOccurrences(store, nowMs - 24 * 60 * 60_000);
-
-  const rules = store.list<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules);
-  const toDeleteRuleIds: string[] = [];
-
-  for (const rule of rules) {
-    if (rule.deleted || rule.enabled) continue;
-    if (activeRunScheduleIds.has(rule.id)) continue;
-    if (options.inFlightCheckScripts?.has(rule.id)) continue;
-    if (unrecoveredAlerts.has(rule.id)) continue;
-
-    let completedAt: number | undefined;
-    if (typeof rule.endedAt === 'number') {
-      completedAt = rule.endedAt;
-    } else if (rule.frequency === 'once' && rule.nextAt === undefined && rule.point === undefined) {
-      // Completed one-shot schedule: O(log N) lookup via idx_records_schedule_occurrences_sched_ts.
-      const lastOcc = queryLatestScheduleOccurrenceTs(store, rule.id);
-      if (lastOcc > 0) completedAt = lastOcc;
-    }
-
-    if (completedAt !== undefined && completedAt <= cutoff) {
-      toDeleteRuleIds.push(rule.id);
-      if (toDeleteRuleIds.length >= maxRules) break;
-    }
-  }
-
-  let deletedSchedules = 0;
-  if (toDeleteRuleIds.length > 0) {
-    store.transaction(() => {
-      for (const id of toDeleteRuleIds) {
-        const latest = store.get<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules, id);
-        if (!latest || latest.enabled || latest.deleted) continue;
-        store.put<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules, {
-          ...latest,
-          deleted: true,
-          enabled: false,
-          point: undefined,
-          nextAt: undefined,
-          version: latest.version + 1,
-        });
-        deletedSchedules += 1;
-      }
-    });
-  }
-
-  // Sweep orphan schedule_occurrences & schedule_digests belonging to hard-deleted or soft-deleted rules >7d.
-  const activeRuleIds = new Set(
+  // Retain all non-deleted rules (both active and archived).
+  const retainedRuleIds = new Set(
     store
       .list<ScheduleLifecycleRuleLike>(STORE_TABLES.schedules)
       .filter((r) => !r.deleted)
       .map((r) => r.id),
   );
+
   const orphanOccIds: string[] = [];
   for (const occ of store.list<ScheduleOccurrence>(STORE_TABLES.schedule_occurrences)) {
-    if (activeRuleIds.has(occ.scheduleId)) continue;
+    if (retainedRuleIds.has(occ.scheduleId)) continue;
     const ts = occ.actualStartedAt ?? occ.scheduledForUtc ?? 0;
     if (ts > 0 && ts <= cutoff) {
       orphanOccIds.push(occ.id);
@@ -438,7 +676,7 @@ export function cleanupExpiredSchedules(
     STORE_TABLES.schedule_digests,
   )) {
     const sid = typeof digestRow.scheduleId === 'string' ? digestRow.scheduleId : digestRow.id;
-    if (activeRuleIds.has(sid)) continue;
+    if (retainedRuleIds.has(sid)) continue;
     const ts = typeof digestRow.updatedAt === 'number' ? digestRow.updatedAt : 0;
     if (ts === 0 || ts <= cutoff) {
       orphanDigestIds.push(digestRow.id);
@@ -455,5 +693,5 @@ export function cleanupExpiredSchedules(
     });
   }
 
-  return { deletedSchedules, deletedOrphanOccurrences, deletedOrphanDigests };
+  return { deletedSchedules: 0, deletedOrphanOccurrences, deletedOrphanDigests };
 }

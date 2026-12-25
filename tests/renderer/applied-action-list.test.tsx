@@ -53,7 +53,7 @@ describe('AppliedActionList (Desktop L1 receipts)', () => {
     const row = view.container.querySelector('.applied-action-line.is-single');
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain('保存记忆「偏好早上九点同步」');
-    expect(row?.querySelector('.applied-action-undo-btn')?.textContent?.trim()).toBe('撤销');
+    expect(row?.querySelector('.applied-action-undo-btn')?.textContent?.trim()).toBe('驳回');
   });
 
   it('folds multi-change turns by default, expands into L1 rail, blocks older same-target undo, and keeps settings_link visible outside the fold', async () => {

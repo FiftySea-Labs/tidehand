@@ -410,6 +410,28 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
     [getActiveRpc],
   );
 
+  const archiveSchedule = useCallback(
+    async (id: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('schedules.archive', { id, expectedVersion });
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) setSchedules(overview.schedules);
+    },
+    [flowCtrlRef, getActiveRpc, setSchedules],
+  );
+
+  const unarchiveSchedule = useCallback(
+    async (id: string, expectedVersion: number, enable = false) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('schedules.unarchive', { id, expectedVersion, enable });
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) setSchedules(overview.schedules);
+    },
+    [flowCtrlRef, getActiveRpc, setSchedules],
+  );
+
   const deleteSchedule = useCallback(
     async (id: string, expectedVersion: number) => {
       const rpc = getActiveRpc();
@@ -445,6 +467,8 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       deleteFlow,
       previewSchedule,
       saveSchedule,
+      archiveSchedule,
+      unarchiveSchedule,
       deleteSchedule,
       checkScheduleReadiness,
     }),
@@ -471,6 +495,8 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       deleteFlow,
       previewSchedule,
       saveSchedule,
+      archiveSchedule,
+      unarchiveSchedule,
       deleteSchedule,
       checkScheduleReadiness,
     ],
