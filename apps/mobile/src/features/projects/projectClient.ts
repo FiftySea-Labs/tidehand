@@ -245,6 +245,16 @@ export interface MobileProjectScheduleItem {
   lastStatus: 'ok' | 'quiet' | 'fail' | 'running' | 'idle';
   lastSummary?: string;
   hasFailure: boolean;
+  archived?: boolean;
+  archivedAt?: number;
+  archivedReason?: 'completed_once' | 'end_time_reached' | 'max_runs_reached' | 'completed_by_agent' | 'manual';
+  terminalIssue?: {
+    kind: 'failed' | 'missed' | 'blocked';
+    occurredAt: number;
+    occurrenceId?: string;
+    runId?: string;
+    reason?: string;
+  };
 }
 
 export interface MobileProjectSchedulesSummary {

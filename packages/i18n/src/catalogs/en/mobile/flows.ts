@@ -196,6 +196,9 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.scheduleMaxRunsPlaceholder': 'Unlimited',
   'mobile.flows.scheduleRunsProgress': '{completed}/{max} runs',
   'mobile.flows.scheduleNoArchived': 'No archived schedules',
+  'mobile.flows.scheduleArchivedCollapsed': 'Archived ({count})',
+  'mobile.flows.scheduleArchivedNotice':
+    'This schedule is archived. Saving a future time or higher limit will automatically re-enable it.',
   'mobile.flows.scheduleArchivedToast': 'Schedule archived',
   'mobile.flows.scheduleUnarchivedToast': 'Schedule restored',
   'mobile.flows.scheduleReasonCompletedOnce': 'Completed',

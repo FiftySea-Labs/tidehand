@@ -17,6 +17,11 @@ import {
 } from '../../features/bots/bot-inspector-helpers';
 import type { MobileFollowUpRecord } from '../../features/bots/controlAndInsightsStore';
 import type { MobileScheduleSummary } from '../../features/flows/flowStore';
+import {
+  resolveScheduleArchivedReasonKey,
+  resolveScheduleIssueBadge,
+  sortMobileSchedules,
+} from '../../features/schedules/schedulePresentation';
 import { canToggleScheduleRule } from '../../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useHostSessionStore } from '../../stores/remoteStores';
@@ -82,7 +87,7 @@ export function BotInspectorActivityTab(props: {
         webhookCount: props.botWebhooks.length,
         activeWaits: props.activeWaits,
         openFollowUps: props.openFollowUps,
-        botSchedules: props.botSchedules,
+        botSchedules: sortMobileSchedules(props.botSchedules),
         canCreateSchedule: props.canCreateSchedule,
         hasViewAllSchedules,
         hasRecentRunsLink,
@@ -479,6 +484,12 @@ export function BotInspectorActivityTab(props: {
             props.language,
             rule.sessionId ? 'mobile.flows.scheduleDeliveryConversation' : 'mobile.flows.scheduleDeliveryBackground',
           );
+          const issue = resolveScheduleIssueBadge(rule);
+          const canSwitch =
+            !rule.archived &&
+            !rule.terminalIssue &&
+            (props.canManageSchedules || canToggleScheduleRule(useHostSessionStore.getState().effectiveAcl, rule)) &&
+            Boolean(props.onToggleSchedule);
           const handlePressRule = () => {
             if (props.onOpenScheduleDetail) {
               props.onClose();
@@ -493,7 +504,11 @@ export function BotInspectorActivityTab(props: {
               style={[
                 styles.memoryRow,
                 styles.rowBetween,
-                { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+                {
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.background,
+                  opacity: rule.archived ? 0.72 : 1,
+                },
               ]}
             >
               <Pressable
@@ -503,7 +518,7 @@ export function BotInspectorActivityTab(props: {
               >
                 <Text
                   style={{
-                    color: rule.enabled ? theme.colors.text : theme.colors.muted,
+                    color: rule.enabled && !rule.archived ? theme.colors.text : theme.colors.muted,
                     fontSize: 13.5,
                     fontWeight: '600',
                   }}
@@ -512,11 +527,16 @@ export function BotInspectorActivityTab(props: {
                   {rule.name}
                 </Text>
                 <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                  {`${formatRemoteScheduleHuman(rule, props.language)} · ${deliveryTag}`}
+                  {[
+                    formatRemoteScheduleHuman(rule, props.language),
+                    deliveryTag,
+                    rule.archived ? tMobile(props.language, resolveScheduleArchivedReasonKey(rule)) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </Text>
               </Pressable>
-              {(props.canManageSchedules || canToggleScheduleRule(useHostSessionStore.getState().effectiveAcl, rule)) &&
-              props.onToggleSchedule ? (
+              {canSwitch ? (
                 <CompactSwitch
                   size="sm"
                   accessibilityLabel={rule.name}
@@ -524,11 +544,23 @@ export function BotInspectorActivityTab(props: {
                   disabled={props.busy}
                   onValueChange={() => props.onToggleSchedule?.(rule)}
                 />
+              ) : rule.terminalIssue && issue ? (
+                <Text
+                  style={{
+                    color: issue.tone === 'danger' ? theme.colors.dangerFg : theme.colors.warningFg,
+                    fontSize: 12,
+                    fontWeight: '600',
+                  }}
+                >
+                  {tMobile(props.language, issue.labelKey)}
+                </Text>
               ) : (
                 <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                  {rule.enabled
-                    ? tMobile(props.language, 'mobile.bots.enabled')
-                    : tMobile(props.language, 'common.state.paused')}
+                  {rule.archived
+                    ? tMobile(props.language, 'mobile.flows.scheduleTabArchived')
+                    : rule.enabled
+                      ? tMobile(props.language, 'mobile.bots.enabled')
+                      : tMobile(props.language, 'common.state.paused')}
                 </Text>
               )}
             </View>

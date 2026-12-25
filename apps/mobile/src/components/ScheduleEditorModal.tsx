@@ -46,6 +46,7 @@ import { ScheduleTimingFields, type ScheduleFrequency } from './schedules/Schedu
 import {
   buildInitialScheduleEditorDraft,
   buildScheduleTimingPayload,
+  resolveMobileScheduleEnabledOnSave,
 } from '../features/schedules/scheduleEditorHydration';
 import { parseValidatedStopConditions, ScheduleStopConditionsSection } from './schedules/ScheduleStopConditionsSection';
 import { scheduleEditorStyles as styles } from './schedules/scheduleEditorStyles';
@@ -548,7 +549,7 @@ export function ScheduleEditorModal(props: {
         owner: { kind: mode, id: targetId },
         mode,
         targetId,
-        enabled: props.rule ? props.rule.enabled : true,
+        enabled: resolveMobileScheduleEnabledOnSave(props.rule),
         ...(frequency === 'once' ? { catchUp } : {}),
         ...(modelOverride ? { modelOverride } : {}),
         channelDelivery: channelDeliveryPayload,
@@ -670,8 +671,16 @@ export function ScheduleEditorModal(props: {
           <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
             <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
               {isEdit
-                ? tMobile(props.language, 'mobile.flows.editSchedule')
-                : tMobile(props.language, 'mobile.flows.newSchedule')}
+                ? tMobile(
+                    props.language,
+                    props.rule?.archived || props.rule?.terminalIssue
+                      ? 'mobile.flows.scheduleReschedule'
+                      : 'mobile.flows.editSchedule',
+                  )
+                : tMobile(
+                    props.language,
+                    props.duplicateFrom ? 'mobile.flows.scheduleDuplicate' : 'mobile.flows.newSchedule',
+                  )}
             </Text>
             <Pressable onPress={props.onClose} hitSlop={8}>
               <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -685,6 +694,11 @@ export function ScheduleEditorModal(props: {
           ) : null}
 
           <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }} style={{ maxHeight: 560 }}>
+            {props.rule?.archived ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 18 }}>
+                {tMobile(props.language, 'mobile.flows.scheduleArchivedNotice')}
+              </Text>
+            ) : null}
             {/* Quick presets */}
             <View style={styles.chipRow}>
               {(

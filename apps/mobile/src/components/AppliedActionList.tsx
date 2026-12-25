@@ -186,11 +186,20 @@ export function AppliedActionList(props: {
     const summaryText = formatControlActionSummary(action, props.language);
     const isMemorySave = action.kind === 'save_memory';
     const isMemoryUpdate = isMemorySave && action.summaryMeta?.op === 'updated';
+    const memoryPreviousText =
+      isMemoryUpdate && typeof action.summaryMeta?.previousText === 'string'
+        ? action.summaryMeta.previousText.trim()
+        : '';
     const undoBtnLabel = isMemorySave
       ? isMemoryUpdate
         ? tMobile(props.language, 'mobile.bots.memoryRevertAutoUpdate')
         : tMobile(props.language, 'mobile.bots.memoryDismissAuto')
       : tMobile(props.language, 'mobile.bots.undo');
+    const undoneBtnLabel = isMemorySave
+      ? isMemoryUpdate
+        ? tMobile(props.language, 'mobile.bots.memoryReverted')
+        : tMobile(props.language, 'mobile.bots.memoryDismissed')
+      : tMobile(props.language, 'mobile.bots.undone');
     const nav = !action.undone || isLinkOnly ? resolveNavigation(action) : null;
     const busy = pendingId === action.id;
 
@@ -204,20 +213,25 @@ export function AppliedActionList(props: {
             boxSize={18}
           />
         </View>
-        <Text
-          style={{
-            color: action.undone ? theme.colors.muted : theme.colors.textSecondary,
-            fontSize: 12.5,
-            lineHeight: 18,
-            flex: 1,
-            minWidth: 0,
-            textDecorationLine: action.undone ? 'line-through' : 'none',
-          }}
-          numberOfLines={2}
-          ellipsizeMode="tail"
-        >
-          {summaryText}
-        </Text>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text
+            style={{
+              color: action.undone ? theme.colors.muted : theme.colors.textSecondary,
+              fontSize: 12.5,
+              lineHeight: 18,
+              textDecorationLine: action.undone ? 'line-through' : 'none',
+            }}
+            numberOfLines={2}
+            ellipsizeMode="tail"
+          >
+            {summaryText}
+          </Text>
+          {memoryPreviousText && !action.undone ? (
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }} numberOfLines={1}>
+              {tMobile(props.language, 'mobile.bots.memoryAutoUpdatedPrevious', { text: memoryPreviousText })}
+            </Text>
+          ) : null}
+        </View>
 
         <View style={styles.rowControls}>
           {nav ? (
@@ -263,9 +277,7 @@ export function AppliedActionList(props: {
           ) : null}
 
           {!isLinkOnly && action.undone ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-              {tMobile(props.language, 'mobile.bots.undone')}
-            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{undoneBtnLabel}</Text>
           ) : null}
         </View>
       </View>

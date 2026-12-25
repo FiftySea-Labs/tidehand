@@ -451,6 +451,8 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryRevertAutoUpdate': 'Restore previous',
   'mobile.bots.memoryAckAutoUpdate': 'Got it',
   'mobile.bots.memoryDismissAuto': 'Dismiss',
+  'mobile.bots.memoryDismissed': 'Dismissed',
+  'mobile.bots.memoryReverted': 'Restored',
   'mobile.bots.memoryDismissedNotice': 'Memory dismissed and suppressed.',
   'mobile.bots.memoryRevertedNotice': 'Restored previous memory.',
   'mobile.bots.memorySourceAuto': 'Auto',

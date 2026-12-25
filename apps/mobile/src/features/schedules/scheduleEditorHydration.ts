@@ -2,10 +2,130 @@ import { buildInitialFlowInputValues, type MobileFlowSummary, type MobileSchedul
 import type { MobileBotSummary } from '../bots/botChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { ScheduleFrequency } from '../../components/schedules/ScheduleTimingFields';
-import {
-  formatEndAtForMobileInput,
-  parseValidatedStopConditions,
-} from '../../components/schedules/ScheduleStopConditionsSection';
+
+const INT_ONLY_RE = /^\d+$/;
+const LOCAL_DATE_TIME_RE = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
+
+/**
+ * Parses a user-entered stop date or date-time in the local timezone without UTC drift
+ * (`YYYY-MM-DD`, `YYYY-MM-DD HH:mm`, `YYYY/MM/DD HH:mm`, or ISO-8601 with explicit offset).
+ * Date-only inputs resolve to local `23:59` so the selected day remains inclusive.
+ */
+export function parseLocalEndAtInput(raw: string): number | null {
+  const clean = raw.trim();
+  if (!clean) return null;
+  const localMatch = LOCAL_DATE_TIME_RE.exec(clean);
+  if (localMatch) {
+    const year = Number.parseInt(localMatch[1]!, 10);
+    const month = Number.parseInt(localMatch[2]!, 10);
+    const day = Number.parseInt(localMatch[3]!, 10);
+    const hasTime = localMatch[4] !== undefined;
+    const hour = hasTime ? Number.parseInt(localMatch[4]!, 10) : 23;
+    const minute = hasTime ? Number.parseInt(localMatch[5]!, 10) : 59;
+    const second = localMatch[6] !== undefined ? Number.parseInt(localMatch[6], 10) : 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+      return null;
+    }
+    const dt = new Date(year, month - 1, day, hour, minute, second, 0);
+    if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) {
+      return null;
+    }
+    const ms = dt.getTime();
+    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : null;
+  }
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(clean)) {
+    const parsed = Date.parse(clean);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+  }
+  return null;
+}
+
+export function parseValidatedStopConditions(params: {
+  frequency: string;
+  endAtText: string;
+  maxRunsText: string;
+  existingEndAt?: number;
+  existingMaxRuns?: number;
+  language: MobileLanguage;
+}):
+  | {
+      ok: true;
+      endAt?: number | null;
+      maxRuns?: number | null;
+    }
+  | {
+      ok: false;
+      error: string;
+    } {
+  const { frequency, endAtText, maxRunsText, existingEndAt, existingMaxRuns, language } = params;
+  if (frequency === 'once') {
+    return { ok: true };
+  }
+
+  let endAt: number | null | undefined;
+  const cleanEnd = endAtText.trim();
+  if (cleanEnd) {
+    const parsed = parseLocalEndAtInput(cleanEnd);
+    if (parsed === null) {
+      return {
+        ok: false,
+        error: `${tMobile(language, 'mobile.flows.scheduleEndAt')}: ${tMobile(language, 'mobile.flows.scheduleEndAtPlaceholder')}`,
+      };
+    }
+    endAt = parsed;
+  } else if (existingEndAt !== undefined) {
+    endAt = null;
+  }
+
+  let maxRuns: number | null | undefined;
+  const cleanMax = maxRunsText.trim();
+  if (cleanMax) {
+    if (!INT_ONLY_RE.test(cleanMax)) {
+      return {
+        ok: false,
+        error: `${tMobile(language, 'mobile.flows.scheduleMaxRuns')}: 1–1000`,
+      };
+    }
+    const parsedMax = Number.parseInt(cleanMax, 10);
+    if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 1_000) {
+      return {
+        ok: false,
+        error: `${tMobile(language, 'mobile.flows.scheduleMaxRuns')}: 1–1000`,
+      };
+    }
+    maxRuns = parsedMax;
+  } else if (existingMaxRuns !== undefined) {
+    maxRuns = null;
+  }
+
+  return { ok: true, endAt, maxRuns };
+}
+
+export function formatEndAtForMobileInput(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * Resolves the `enabled` flag sent when saving from the Mobile schedule editor:
+ * rescheduling an archived or terminal-issue rule automatically re-enables it so the host
+ * clears `archived`/`terminalIssue` and resumes scheduling (matching Desktop `ScheduleEditor`).
+ */
+export function resolveMobileScheduleEnabledOnSave(
+  rule?: Pick<MobileScheduleSummary, 'enabled' | 'archived' | 'terminalIssue'> | null,
+): boolean {
+  if (!rule) return true;
+  if (rule.archived || rule.terminalIssue) return true;
+  return rule.enabled;
+}
+
+function tomorrowLocalIso(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 export interface MobileScheduleEditorDraft {
   name: string;
@@ -120,7 +240,7 @@ export function buildInitialScheduleEditorDraft(params: {
     dayOfMonth: String(dup?.dayOfMonth ?? 1),
     minute: String(dup?.minute ?? 0),
     intervalMinutes: String(dup?.intervalMinutes ?? 120),
-    date: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+    date: tomorrowLocalIso(),
     cronExpr: dup?.cronExpr ?? '0 9 * * 1-5',
     timeZone: dup?.timeZone ?? fallbackTimeZone,
     endAtText: '',

@@ -472,6 +472,14 @@ export function EntityAutomationSection(props: {
             <For each={activeRelatedSchedules()}>
               {(rule) => {
                 const isOpen = () => expandedScheduleId() === rule.id;
+                const issueLabelKey = () =>
+                  rule.terminalIssue?.kind === 'failed'
+                    ? ('desktop.operations.scheduleIssueFailed' as const)
+                    : rule.terminalIssue?.kind === 'missed'
+                      ? ('desktop.operations.scheduleIssueMissed' as const)
+                      : rule.terminalIssue?.kind === 'blocked'
+                        ? ('desktop.operations.scheduleIssueBlocked' as const)
+                        : undefined;
                 return (
                   <div class="entity-schedule-card">
                     <div class="inspector-group-row inspector-hover-row">
@@ -483,7 +491,10 @@ export function EntityAutomationSection(props: {
                         <Icon name="calendar" />
                         <span class="entry-copy">
                           <strong class="live-wrap">{rule.name}</strong>
-                          <span class="muted">{formatScheduleHuman(rule, language())}</span>
+                          <span class="muted">
+                            {formatScheduleHuman(rule, language())}
+                            <Show when={issueLabelKey()}>{(key) => ` · ${t(key())}`}</Show>
+                          </span>
                           <Show when={rule.enabled && rule.nextAt}>
                             <span class="muted entity-schedule-next">
                               {t('desktop.operations.next2')} {timestamp(rule.nextAt, language(), rule.timeZone)}
@@ -497,7 +508,11 @@ export function EntityAutomationSection(props: {
                             <button
                               type="button"
                               class="mini-icon-btn"
-                              title={t('desktop.operations.runTrialNow')}
+                              title={t(
+                                rule.terminalIssue
+                                  ? 'desktop.operations.scheduleRerunNow'
+                                  : 'desktop.operations.runTrialNow',
+                              )}
                               disabled={action.pending()}
                               onClick={() => runScheduleNow(rule)}
                             >
@@ -506,20 +521,24 @@ export function EntityAutomationSection(props: {
                             <button
                               type="button"
                               class="mini-icon-btn"
-                              title={t('desktop.base.edit')}
+                              title={t(
+                                rule.terminalIssue ? 'desktop.operations.scheduleReschedule' : 'desktop.base.edit',
+                              )}
                               onClick={() => setEditingSchedule(rule)}
                             >
                               <Icon name="edit" />
                             </button>
                           </div>
                         </Show>
-                        <SwitchControl
-                          size="sm"
-                          label={rule.name}
-                          checked={rule.enabled}
-                          disabled={props.archived || action.pending()}
-                          onChange={(checked) => toggleSchedule(rule, checked)}
-                        />
+                        <Show when={!rule.terminalIssue}>
+                          <SwitchControl
+                            size="sm"
+                            label={rule.name}
+                            checked={rule.enabled}
+                            disabled={props.archived || action.pending()}
+                            onChange={(checked) => toggleSchedule(rule, checked)}
+                          />
+                        </Show>
                       </div>
                     </div>
                     <Show when={isOpen()}>
@@ -802,7 +821,13 @@ export function EntityAutomationSection(props: {
 
       <Show when={editingSchedule()} keyed>
         {(rule) => (
-          <Modal title={t('desktop.base.edit')} class="modal-wide" onClose={() => setEditingSchedule(undefined)}>
+          <Modal
+            title={t(
+              rule.archived || rule.terminalIssue ? 'desktop.operations.scheduleReschedule' : 'desktop.base.edit',
+            )}
+            class="modal-wide"
+            onClose={() => setEditingSchedule(undefined)}
+          >
             <ScheduleEditor
               bots={bots.data() ?? []}
               flows={flows.data() ?? []}

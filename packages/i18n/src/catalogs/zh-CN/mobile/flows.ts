@@ -197,6 +197,8 @@ export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
   'mobile.flows.scheduleMaxRunsPlaceholder': '不限',
   'mobile.flows.scheduleRunsProgress': '已跑 {completed}/{max} 次',
   'mobile.flows.scheduleNoArchived': '暂无已归档定时任务',
+  'mobile.flows.scheduleArchivedCollapsed': '已归档（{count}）',
+  'mobile.flows.scheduleArchivedNotice': '该任务已归档，更新未来时间或放宽截止条件后保存将自动恢复启用。',
   'mobile.flows.scheduleArchivedToast': '已归档定时任务',
   'mobile.flows.scheduleUnarchivedToast': '已恢复定时任务',
   'mobile.flows.scheduleReasonCompletedOnce': '已完成',

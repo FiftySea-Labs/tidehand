@@ -153,11 +153,13 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
   );
 
   const emptyMessage =
-    modeFilter === 'bot'
-      ? tMobile(language, 'mobile.flows.scheduleEmptyBot')
-      : modeFilter === 'flow'
-        ? tMobile(language, 'mobile.flows.scheduleEmptyFlow')
-        : translateMobile(language, 'emptySchedules');
+    archiveTab === 'archived'
+      ? tMobile(language, 'mobile.flows.scheduleNoArchived')
+      : modeFilter === 'bot'
+        ? tMobile(language, 'mobile.flows.scheduleEmptyBot')
+        : modeFilter === 'flow'
+          ? tMobile(language, 'mobile.flows.scheduleEmptyFlow')
+          : translateMobile(language, 'emptySchedules');
 
   return (
     <View

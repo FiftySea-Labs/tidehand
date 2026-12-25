@@ -36,6 +36,7 @@ import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
 import { MobileScheduleReadinessBanner } from './schedules/MobileScheduleReadinessBanner';
 import { ScheduleDeliveryReceiptsRow } from './schedules/ScheduleExternalDeliverySection';
+import { formatEndAtForMobileInput } from './schedules/ScheduleStopConditionsSection';
 
 function occurrenceToneColor(
   occ: Pick<MobileScheduleHistoryItem, 'status' | 'runStatus'>,
@@ -259,7 +260,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
       <View style={styles.heroBlock}>
         <View style={styles.heroTitleRow}>
           <Text style={[styles.heroTitle, { color: theme.colors.text }]}>{rule.name}</Text>
-          {allowToggle ? (
+          {allowToggle && !rule.archived && !rule.terminalIssue ? (
             <CompactSwitch
               size="md"
               accessibilityLabel={rule.name}
@@ -287,23 +288,37 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
             style={[
               styles.statusDot,
               {
-                backgroundColor: !rule.enabled
+                backgroundColor: rule.archived
                   ? theme.colors.muted
                   : issue?.tone === 'danger'
                     ? theme.colors.danger
                     : issue?.tone === 'warning'
                       ? theme.colors.warning
-                      : theme.colors.success,
+                      : !rule.enabled
+                        ? theme.colors.muted
+                        : theme.colors.success,
               },
             ]}
           />
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontWeight: '500' }}>
-            {rule.archived
-              ? `${tMobile(language, 'mobile.flows.scheduleTabArchived')} · ${tMobile(language, resolveScheduleArchivedReasonKey(rule))}`
-              : rule.enabled
-                ? tMobile(language, 'mobile.bots.enabled')
-                : tMobile(language, 'common.state.paused')}
-          </Text>
+          {rule.terminalIssue && issue ? (
+            <Text
+              style={{
+                color: issue.tone === 'danger' ? theme.colors.dangerFg : theme.colors.warningFg,
+                fontSize: 13,
+                fontWeight: '600',
+              }}
+            >
+              {tMobile(language, issue.labelKey)}
+            </Text>
+          ) : (
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontWeight: '500' }}>
+              {rule.archived
+                ? `${tMobile(language, 'mobile.flows.scheduleTabArchived')} · ${tMobile(language, resolveScheduleArchivedReasonKey(rule))}`
+                : rule.enabled
+                  ? tMobile(language, 'mobile.bots.enabled')
+                  : tMobile(language, 'common.state.paused')}
+            </Text>
+          )}
           {typeof rule.maxRuns === 'number' ? (
             <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontVariant: ['tabular-nums'] }}>
               ·{' '}
@@ -313,7 +328,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
               })}
             </Text>
           ) : null}
-          {issue ? (
+          {issue && !rule.terminalIssue ? (
             <Text
               style={{
                 color: issue.tone === 'danger' ? theme.colors.dangerFg : theme.colors.warningFg,
@@ -505,36 +520,6 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
             },
           ]}
         >
-          {rule.frequency === 'once' && rule.catchUp ? (
-            <View
-              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(language, 'mobile.flows.scheduleCatchUp')}
-              </Text>
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
-                {tMobile(language, 'mobile.bots.enabled')}
-              </Text>
-            </View>
-          ) : null}
-
-          {rule.modelOverride ? (
-            <View
-              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(language, 'mobile.flows.scheduleModelOverride')}
-              </Text>
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }} numberOfLines={1}>
-                {typeof rule.modelOverride.modelId === 'string'
-                  ? rule.modelOverride.modelId
-                  : typeof rule.modelOverride.routeId === 'string'
-                    ? rule.modelOverride.routeId
-                    : String(rule.modelOverride.kind ?? '')}
-              </Text>
-            </View>
-          ) : null}
-
           {target.mode === 'bot' ? (
             <MobileBotAvatar bot={target.bot ?? { id: target.targetId }} size={40} />
           ) : (
@@ -620,6 +605,19 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                 {tMobile(language, 'mobile.flows.scheduleTimezone')}
               </Text>
               <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{rule.timeZone}</Text>
+            </View>
+          ) : null}
+
+          {typeof rule.endAt === 'number' && Number.isFinite(rule.endAt) && rule.endAt > 0 ? (
+            <View
+              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                {tMobile(language, 'mobile.flows.scheduleEndAt')}
+              </Text>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] }}>
+                {formatEndAtForMobileInput(rule.endAt)}
+              </Text>
             </View>
           ) : null}
 

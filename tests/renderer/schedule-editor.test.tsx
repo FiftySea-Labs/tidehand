@@ -107,4 +107,75 @@ describe('ScheduleEditor target BOT switching & auto-create conversation', () =>
     expect(savedPayloads[1]?.sessionId).toBe('sess-a');
     expect(savedPayloads[1]?.autoCreateSession).toBeUndefined();
   });
+
+  it('preserves modelOverride and defaults once date to local tomorrow when duplicating an archived schedule', async () => {
+    const savedPayloads: Array<Record<string, unknown>> = [];
+    const bots = [makeBot('bot-a', 'Alpha Bot')];
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const expectedTomorrow = [tomorrow.getFullYear(), tomorrow.getMonth() + 1, tomorrow.getDate()]
+      .map((part) => String(part).padStart(2, '0'))
+      .join('-');
+
+    view = renderWithProviders(
+      () => (
+        <ScheduleEditor
+          bots={bots}
+          flows={[]}
+          duplicateFrom={
+            {
+              id: 'sched-old',
+              version: 3,
+              name: 'One-off Release Check',
+              owner: { kind: 'bot', id: 'bot-a' },
+              mode: 'bot',
+              targetId: 'bot-a',
+              instruction: 'Verify checklist',
+              frequency: 'once',
+              date: '2026-12-20',
+              time: '09:00',
+              timeZone: 'Asia/Shanghai',
+              enabled: false,
+              archived: true,
+              modelOverride: { kind: 'direct', connectionId: 'conn-1', modelId: 'model-1' },
+            } as never
+          }
+          onSave={() => {}}
+        />
+      ),
+      {
+        handlers: {
+          'models.list': () => ({
+            connections: [{ id: 'conn-1', name: 'Fixture', models: [{ id: 'model-1', name: 'Fixture Model' }] }],
+            models: [{ connectionId: 'conn-1', modelId: 'model-1', name: 'Fixture Model' }],
+            routes: [],
+            modelRoutes: [],
+            providerRoutes: [],
+            defaultSelection: null,
+          }),
+          'conversations.list': () => [],
+          'schedules.save': (input) => {
+            savedPayloads.push((input ?? {}) as Record<string, unknown>);
+            return { id: 'sched-new', version: 1, ...(input ?? {}) };
+          },
+        },
+      },
+    );
+
+    await flushUi(5);
+    const submitBtn = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submitBtn.disabled).toBe(false);
+    submitBtn.click();
+    await flushUi(4);
+
+    expect(savedPayloads.length).toBe(1);
+    expect(savedPayloads[0]?.id).toBeUndefined();
+    expect(savedPayloads[0]?.date).toBe(expectedTomorrow);
+    expect(savedPayloads[0]?.enabled).toBe(true);
+    expect(savedPayloads[0]?.modelOverride).toEqual({
+      kind: 'direct',
+      connectionId: 'conn-1',
+      modelId: 'model-1',
+    });
+  });
 });
