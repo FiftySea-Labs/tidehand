@@ -18,7 +18,7 @@ const easProjectId = process.env.EAS_PROJECT_ID?.trim() || '';
 const easOwner = process.env.EAS_OWNER?.trim() || '';
 const easSlug = process.env.EAS_SLUG?.trim() || 'tidehand';
 const MOBILE_RELEASE_META = {
-  version: '0.1.19',
+  version: '0.1.20',
   iosVersion: '0.1.2',
 } as const;
 const targetPlatform =
@@ -74,7 +74,7 @@ export default {
     updates: updatesConfig,
     ios: {
       bundleIdentifier: BUNDLE_ID,
-      buildNumber: '98',
+      buildNumber: '99',
       supportsTablet: true,
       ...(appleTeamId ? { appleTeamId } : {}),
       entitlements: {
@@ -119,7 +119,7 @@ export default {
     },
     android: {
       package: ANDROID_PACKAGE,
-      versionCode: 62,
+      versionCode: 63,
       edgeToEdgeEnabled: true,
       softwareKeyboardLayoutMode: 'resize',
       ...(googleServicesFile ? { googleServicesFile } : {}),
