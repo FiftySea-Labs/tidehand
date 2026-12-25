@@ -36,6 +36,8 @@ import {
 } from '../policy/trusted-policy';
 import { principalSecurityDigest, type PrincipalAclPolicy } from '../remote/acl';
 import { buildAttentionPresentation } from '../runtime/attention-presenter';
+import type { PermissionAutoReviewer } from '../policy/auto-review-contract';
+import { createApprovalAutoReviewCoordinator } from './approval-auto-review';
 import { createToolReceiptWriter } from './receipts';
 import type { ToolApprovalOptions } from './types';
 
@@ -206,7 +208,9 @@ export function canDirectApplyControlAction(
 export interface ApprovalServiceDeps {
   store: Store;
   mcp: McpLookupPort;
+  dataRoot?: string;
   approvalRules?: ApprovalRulesPort;
+  getPermissionAutoReviewer?: () => PermissionAutoReviewer | undefined;
   resolveRunPolicy: (run: Run) => PrincipalAclPolicy | undefined;
   enforceLive: (execution: Execution) => void;
   onClearSessionHandoffApprovals?: (sessionId: string) => void;
@@ -218,7 +222,26 @@ export interface ApprovalServiceDeps {
  * re-verification, and attention card presentation for all tool approvals.
  */
 export function createApprovalService(deps: ApprovalServiceDeps) {
-  const { store, mcp, approvalRules, resolveRunPolicy, enforceLive, onClearSessionHandoffApprovals } = deps;
+  const {
+    store,
+    mcp,
+    dataRoot,
+    approvalRules,
+    getPermissionAutoReviewer,
+    resolveRunPolicy,
+    enforceLive,
+    onClearSessionHandoffApprovals,
+  } = deps;
+
+  const autoReview = createApprovalAutoReviewCoordinator({
+    store,
+    dataRoot,
+    getReviewer: getPermissionAutoReviewer,
+    resolveRunPolicy,
+    captureSnapshot: (run) => captureApprovalSecuritySnapshot(store, run, resolveRunPolicy),
+    hasPolicyTightened: (run, snapshot) => hasPolicyTightenedSince(store, run, snapshot, resolveRunPolicy),
+    enforceLive,
+  });
 
   // Ephemeral in-memory session-level and run-level pre-authorization buckets (cleared on host restart
   // and run settlement respectively). Destructive tools, high-risk shell commands, safety-floor actions,
@@ -270,6 +293,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
   function clearRunApprovals(runId: string): { cleared: number } {
     const removed = runApprovals.get(runId)?.size ?? 0;
     runApprovals.delete(runId);
+    autoReview.clearRun(runId);
     return { cleared: removed };
   }
 
@@ -393,6 +417,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
   function clearSessionApprovals(sessionId: string): { cleared: number } {
     const removed = sessionApprovals.get(`session:${sessionId}`)?.size ?? 0;
     sessionApprovals.delete(`session:${sessionId}`);
+    autoReview.clearSession(sessionId);
     onClearSessionHandoffApprovals?.(sessionId);
     return { cleared: removed };
   }
@@ -421,6 +446,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       }
       if (bucket.size === 0) sessionApprovals.delete(bucketKey);
     }
+    autoReview.clearExecutor(executor);
     return { cleared };
   }
 
@@ -822,29 +848,71 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       if (options?.redactText && (key === 'text' || key === 'value')) return '[REDACTED]';
       return /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '…' : value;
     });
+    const approvalType =
+      options?.approvalType ??
+      (local ? 'local_mcp_tool' : isBrowser ? 'controlled_browser' : isComputer ? 'computer_use' : 'object_action');
+    const destination =
+      options?.destinationOverride ??
+      local?.server.name ??
+      (isBrowser
+        ? 'Controlled Browser'
+        : isComputer
+          ? 'cua-driver (macOS Desktop)'
+          : typeof subject?.name === 'string'
+            ? subject.name
+            : undefined);
+
+    const reviewOutcome = await autoReview.maybeReview({
+      execution,
+      bucketKey: pre.bucketKey,
+      toolName: name,
+      approvalType,
+      destination,
+      argumentSummary: summary === '{}' ? undefined : summary.slice(0, 1200),
+      rawInput: options?.presenterRawInput ?? input,
+      rawReason: options?.sensitiveReason,
+      rawType: approvalType,
+      scopeKey: options?.sessionScopeKey,
+      isSafetyFloor: Boolean(options?.safetyFloorCategory),
+      nonBypassableOnTrustedUpgrade: pre.nonBypassableOnTrustedUpgrade,
+      destructive: options?.destructive === true,
+      riskLevel: pre.riskLevel,
+      signal: options?.signal,
+    });
+    if (reviewOutcome.kind === 'allow') {
+      options?.onApproved?.({ decision: 'allow', fromAutoReview: true });
+      return;
+    }
+    if (reviewOutcome.kind === 'block') {
+      throw new HostError('TOOL_APPROVAL_DENIED', {
+        source: 'policy',
+        autoReviewed: true,
+        ...(reviewOutcome.reason ? { reason: reviewOutcome.reason } : {}),
+      });
+    }
+
+    const autoReviewDetails: Data =
+      reviewOutcome.kind === 'ask'
+        ? {
+            ...(reviewOutcome.autoReviewReason ? { autoReviewReason: reviewOutcome.autoReviewReason } : {}),
+            ...(reviewOutcome.autoReviewUnavailableReason
+              ? { autoReviewUnavailableReason: reviewOutcome.autoReviewUnavailableReason }
+              : {}),
+          }
+        : {};
+
     const payload = buildApprovalPayload(execution, pre, {
       prefixDetails: {
-        type:
-          options?.approvalType ??
-          (local ? 'local_mcp_tool' : isBrowser ? 'controlled_browser' : isComputer ? 'computer_use' : 'object_action'),
+        type: approvalType,
         toolName: name,
         toolLabel: local?.tool.name ?? name,
-        destination:
-          options?.destinationOverride ??
-          local?.server.name ??
-          (isBrowser
-            ? 'Controlled Browser'
-            : isComputer
-              ? 'cua-driver (macOS Desktop)'
-              : typeof subject?.name === 'string'
-                ? subject.name
-                : undefined),
+        destination,
         argumentDigest: digest(input),
         argumentSummary: summary === '{}' ? undefined : summary.slice(0, 1200),
         target,
         ...(options?.safetyFloorCategory ? { safetyFloorCategory: options.safetyFloorCategory } : {}),
       },
-      suffixDetails: options?.extraDetails,
+      suffixDetails: { ...(options?.extraDetails ?? {}), ...autoReviewDetails },
       rawInput: options?.presenterRawInput ?? input,
       redactText: options?.redactText,
       scopeKey: options?.sessionScopeKey,
@@ -923,10 +991,52 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       details.input && typeof details.input === 'object' && !Array.isArray(details.input)
         ? (details.input as Data)
         : details;
+    const nativeType = typeof details.type === 'string' ? details.type : 'native_tool';
+    const reviewOutcome = await autoReview.maybeReview({
+      execution,
+      bucketKey: pre.bucketKey,
+      toolName: rawToolName,
+      approvalType: nativeType,
+      destination: typeof details.destination === 'string' ? details.destination : undefined,
+      argumentSummary: typeof details.argumentSummary === 'string' ? details.argumentSummary : undefined,
+      rawInput,
+      rawReason,
+      rawType: nativeType,
+      scopeKey,
+      isSafetyFloor,
+      nonBypassableOnTrustedUpgrade: pre.nonBypassableOnTrustedUpgrade,
+      destructive: isDestructive,
+      riskLevel: pre.riskLevel,
+      explicitFailClosed: details.failClosedOnApproval === true,
+      signal: options?.signal,
+    });
+    if (reviewOutcome.kind === 'allow') {
+      return { decision: 'allow', fromAutoReview: true };
+    }
+    if (reviewOutcome.kind === 'block') {
+      return {
+        decision: 'deny',
+        source: 'policy',
+        autoReviewed: true,
+        ...(reviewOutcome.reason ? { reason: reviewOutcome.reason } : {}),
+      };
+    }
+
+    const autoReviewDetails: Data =
+      reviewOutcome.kind === 'ask'
+        ? {
+            ...(reviewOutcome.autoReviewReason ? { autoReviewReason: reviewOutcome.autoReviewReason } : {}),
+            ...(reviewOutcome.autoReviewUnavailableReason
+              ? { autoReviewUnavailableReason: reviewOutcome.autoReviewUnavailableReason }
+              : {}),
+          }
+        : {};
+
     const payload = buildApprovalPayload(execution, pre, {
       prefixDetails: {
         ...details,
-        type: typeof details.type === 'string' ? details.type : 'native_tool',
+        ...autoReviewDetails,
+        type: nativeType,
         toolName: rawToolName,
         toolLabel: typeof details.toolLabel === 'string' ? details.toolLabel : rawToolName,
         argumentDigest: digest(rawInput),
@@ -981,5 +1091,6 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     clearRunApprovals,
     clearGroupSessionApprovals,
     clearExecutorSessionApprovals,
+    clearAutoReviewCache: autoReview.clearAll,
   };
 }

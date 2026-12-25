@@ -101,6 +101,10 @@ export const zhCNAttention = {
   'attention.reason.destructiveMcp': '该外部 MCP 工具被标记为破坏性或会修改远端数据。',
   'attention.reason.modelHandoff': '当前首选模型暂不可用，路由建议将必要上下文移交至备用模型继续。',
   'attention.reason.modelProviderSwitch': '目标模型属于不同供应商，确认后将必要上下文移交至新供应商继续。',
+  'attention.reason.autoReviewNoModel': '未配置可用于自动审查的辅助模型，该操作已转为人工确认。',
+  'attention.reason.autoReviewQuotaExhausted': '辅助审查模型额度已耗尽，该操作已转为人工确认。',
+  'attention.reason.autoReviewUnavailable': '自动审查未能在时限内完成，该操作已转为人工确认。',
+  'attention.reason.autoReviewAsk': '自动审查提示：{reason}',
 
   // Honest scope labels
   'attention.scope.editWorkspaceFiles': '编辑工作区文件',

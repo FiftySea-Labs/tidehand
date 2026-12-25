@@ -899,6 +899,7 @@ export function createCoreHost(
     onBehaviorChange(behavior) {
       reconcileRunPowerBlocker();
       domains.onBackgroundPreCompactionSettingChanged?.(behavior.backgroundPreCompaction === true);
+      domains.onAiAutoReviewSettingChanged?.(behavior.aiAutoReviewEnabled === true);
       domains.bindRuntimePorts?.({
         engineeringCapabilities: { ssh: behavior.sshEnabled !== false, android: false },
       });

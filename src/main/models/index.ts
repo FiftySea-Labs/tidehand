@@ -13,8 +13,10 @@ import {
 } from '../../shared/model-runtimes';
 import type { TrackProcess } from '../runtime/process-registry';
 import { redactInlineSecrets } from '../policy/redact';
+import type { PermissionAutoReviewer } from '../policy/auto-review-contract';
 import { createAcpPluginRuntime } from './acp-plugins';
 import { createAntigravity } from './antigravity';
+import { createAuxiliaryPermissionReviewer } from './auto-permission-reviewer';
 import { compactWithExecutionHarnessBridge } from './bridges/harness-router';
 import { runBoundedCatalogRefresh } from './catalog-sync';
 import { createChatGptSiwcService, type ChatGptSiwcOptions } from './chatgpt-siwc';
@@ -107,7 +109,10 @@ export function createModels(
     startRuntimeUpdateScheduler?: boolean;
     availability?: DispatchConnectionAvailability;
   } = {},
-): Models & { setAvailabilityProvider: (provider: DispatchConnectionAvailability | undefined) => void } {
+): Models & {
+  setAvailabilityProvider: (provider: DispatchConnectionAvailability | undefined) => void;
+  reviewPermissionAction: PermissionAutoReviewer;
+} {
   let availabilityProvider = options.availability;
   const processes = new ChildProcesses(options.trackProcess);
   const root = options.runtimeRoot ?? join(homedir(), 'Library', 'Application Support', 'TideHand', 'model-runtimes');
@@ -704,6 +709,14 @@ export function createModels(
     },
     probeColdStart: (opts) => coldStartProbe.run(opts),
     invalidateColdStartProbe: () => coldStartProbe.invalidate(),
+    reviewPermissionAction: createAuxiliaryPermissionReviewer({
+      store,
+      secrets,
+      runtimes,
+      oauth,
+      chatGptSiwc,
+      dataRoot,
+    }),
     async close() {
       runtimeUpdates?.close();
       for (const request of requests.values()) request.abort();

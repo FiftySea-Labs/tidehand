@@ -592,6 +592,9 @@ export function createClaude(
                     ...(decision.reason ? { reason: decision.reason } : {}),
                   });
                   const allowed = answer.decision === 'allow' || answer.approved === true;
+                  const deniedByAutoReview = !allowed && answer.autoReviewed === true;
+                  const denialReason =
+                    typeof answer.reason === 'string' && answer.reason.trim() ? answer.reason.trim() : undefined;
                   client.tell('can_use_tool_result', {
                     requestId,
                     behavior: allowed ? 'allow' : 'deny',
@@ -599,9 +602,10 @@ export function createClaude(
                       ? {}
                       : {
                           message: formatPermissionDenialFeedback({
-                            source: 'user',
-                            denialCode: 'user_denied',
+                            source: deniedByAutoReview ? 'policy' : 'user',
+                            denialCode: deniedByAutoReview ? 'policy_denied' : 'user_denied',
                             toolName,
+                            ...(denialReason ? { reason: denialReason } : {}),
                           }),
                         }),
                   });

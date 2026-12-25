@@ -272,6 +272,12 @@ export const zhCNDesktopSettingsGeneral: ExactTranslation<typeof enDesktopSettin
     '允许本机本人单聊自动发现 ~/.ssh/config 主机别名并通过 ssh_exec 执行远程命令（常规模式需审批，完全访问免打扰）。',
   'desktop.settingsGeneral.sshHostsSummary': '~/.ssh/config 发现 {configCount} 台 · 搭把手自管 {managedCount} 台',
   'desktop.settingsGeneral.sshHostsSummaryEmpty': '暂未在 ~/.ssh/config 或搭把手中发现 SSH 主机',
+  'desktop.settingsGeneral.aiAutoReviewLabel': 'AI 自动审查（工作区自动模式）',
+  'desktop.settingsGeneral.aiAutoReviewDesc':
+    '在「工作区自动」模式的本人单聊中，使用已配置的轻量辅助模型自动审查常规审批请求，减少中断。高风险命令、敏感凭据与安全底线仍需你亲自确认。',
+  'desktop.settingsGeneral.aiAutoReviewAuxReady': '已就绪 {count} 个辅助模型槽位。',
+  'desktop.settingsGeneral.aiAutoReviewAuxMissing': '尚未配置辅助模型——命中灰区时将自动降级为人工确认。',
+  'desktop.settingsGeneral.aiAutoReviewConfigureAux': '去配置辅助模型',
   'desktop.settingsGeneral.profileSection': '个人资料',
   'desktop.settingsGeneral.yourName': '你的称呼',
   'desktop.settingsGeneral.yourNamePlaceholder': '助手如何称呼你（可选）',

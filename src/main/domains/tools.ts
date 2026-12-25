@@ -192,7 +192,9 @@ export function createTools(
   const approvalService = createApprovalService({
     store,
     mcp,
+    dataRoot: extras?.dataRoot,
     approvalRules: extras?.approvalRules,
+    getPermissionAutoReviewer: extras?.getPermissionAutoReviewer,
     resolveRunPolicy,
     enforceLive,
     onClearSessionHandoffApprovals: clearSessionHandoffApprovals,
@@ -1160,6 +1162,7 @@ export function createTools(
     spillToolOutput,
     callTool,
     approveNativeTool: approvalService.approveNativeTool,
+    clearAutoReviewCache: approvalService.clearAutoReviewCache,
     consumeSubagentStepLimitFlag,
     settle,
     disposeTerminalsForSession: (sessionId: string) => terminalManager.disposeForSession(sessionId),

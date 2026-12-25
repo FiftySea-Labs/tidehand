@@ -286,6 +286,13 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
     'Allow owner 1:1 chats to discover ~/.ssh/config aliases and run remote commands via ssh_exec (requires approval unless Full access).',
   'desktop.settingsGeneral.sshHostsSummary': '{configCount} from ~/.ssh/config · {managedCount} saved in TideHand',
   'desktop.settingsGeneral.sshHostsSummaryEmpty': 'No hosts found in ~/.ssh/config or TideHand yet',
+  'desktop.settingsGeneral.aiAutoReviewLabel': 'AI Auto-Review (Workspace Auto)',
+  'desktop.settingsGeneral.aiAutoReviewDesc':
+    'Use your configured Auxiliary model to automatically review routine approval prompts in Workspace Auto mode for owner 1:1 chats. High-risk actions, credentials, and safety floors still require your confirmation.',
+  'desktop.settingsGeneral.aiAutoReviewAuxReady': '{count} auxiliary model slot(s) ready.',
+  'desktop.settingsGeneral.aiAutoReviewAuxMissing':
+    'No auxiliary model configured yet — prompts will fall back to manual confirmation.',
+  'desktop.settingsGeneral.aiAutoReviewConfigureAux': 'Configure auxiliary model',
   'desktop.settingsGeneral.profileSection': 'Profile',
   'desktop.settingsGeneral.yourName': 'Your name',
   'desktop.settingsGeneral.yourNamePlaceholder': 'How BOTs should address you (optional)',

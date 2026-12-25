@@ -1009,9 +1009,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   return { outcome: { outcome: 'cancelled' } };
                 }
                 const allowed = answer.decision === 'allow' || answer.approved === true;
+                const denialCode: ToolDenialCode = answer.autoReviewed === true ? 'policy_denied' : 'user_denied';
                 return allowed
                   ? selectAllowOption(resolvedParams)
-                  : selectRejectOption(resolvedParams, 'user_denied', requestedTool);
+                  : selectRejectOption(resolvedParams, denialCode, requestedTool);
               } catch {
                 if (localAbort.signal.aborted || options.signal.aborted) {
                   return { outcome: { outcome: 'cancelled' } };

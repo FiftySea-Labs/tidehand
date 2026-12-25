@@ -110,6 +110,13 @@ export const enAttention = {
     'Current model is unavailable; proposed handoff sends selected context to a fallback provider.',
   'attention.reason.modelProviderSwitch':
     'Target model uses a different provider; proposed handoff sends selected context to the new provider.',
+  'attention.reason.autoReviewNoModel':
+    'No auxiliary model is configured for auto-review, so this action needs your confirmation.',
+  'attention.reason.autoReviewQuotaExhausted':
+    'The auxiliary review model exhausted its quota, so this action needs your confirmation.',
+  'attention.reason.autoReviewUnavailable':
+    'Automatic review could not finish in time, so this action needs your confirmation.',
+  'attention.reason.autoReviewAsk': 'Auto-review: {reason}',
 
   // Honest scope labels
   'attention.scope.editWorkspaceFiles': 'Edit workspace files',
