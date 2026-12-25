@@ -440,14 +440,20 @@ test('inlineTextLayout computes platform-calibrated inline chip, mention, and li
     assert.ok(quoteTypo.lineHeight >= quoteTypo.fontSize + 8);
   }
 
-  // Link favicon/globe slot scales with outer fontSize and aligns cleanly on iOS & Android.
+  // Link favicon/globe slot scales with outer fontSize and centers vertically against CJK/Latin text.
   const iosBodyIcon = resolveInlineLinkIconMetrics({ platform: 'ios', fontSize: 15, lineHeight: 25 });
   assert.equal(iosBodyIcon.iconSize, 12);
   assert.equal(iosBodyIcon.boxSize, 13);
-  assert.equal(iosBodyIcon.translateY, 3.5);
+  assert.equal(iosBodyIcon.translateY, 1.5);
 
   const androidBodyIcon = resolveInlineLinkIconMetrics({ platform: 'android', fontSize: 15, lineHeight: 25 });
   assert.equal(androidBodyIcon.translateY, 1);
+
+  // Small inline streaming dot centers optically on text midline instead of hugging baseline.
+  assert.equal(
+    resolveInlineAttachmentTranslateY({ platform: 'ios', fontSize: 15, lineHeight: 25, boxHeight: 4.5 }),
+    -2.5,
+  );
 
   // Task checkbox vertical centering adapts smoothly to lineHeight.
   assert.equal(resolveTaskCheckboxTopMargin(24), 5);

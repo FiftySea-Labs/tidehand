@@ -188,6 +188,13 @@ export function resolveInlineAttachmentTranslateY(input: {
   const lineHeight = Math.max(fontSize, Number.isFinite(input.lineHeight) ? input.lineHeight : fontSize + 10);
   const boxHeight = Math.max(0, Number.isFinite(input.boxHeight) ? input.boxHeight : 0);
   if (input.platform === 'ios') {
+    // Compact inline attachments (<= font ascender, e.g. link favicons and streaming dots)
+    // do not expand the NSLayoutManager line ascender, so centering against CJK/Latin ink
+    // center uses direct baseline-to-center math instead of the tall-pill ascender bias.
+    const fontAscender = fontSize * 0.95;
+    if (boxHeight <= fontAscender) {
+      return roundHalf(boxHeight / 2 - 0.36 * fontSize + 0.4);
+    }
     return roundHalf(boxHeight / 2 - 0.1 * fontSize - 0.2 * lineHeight + 3.25);
   }
   return roundHalf(boxHeight / 2 - 0.36 * fontSize);
