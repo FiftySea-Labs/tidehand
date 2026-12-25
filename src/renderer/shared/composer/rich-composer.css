@@ -1,12 +1,15 @@
 /* Native contenteditable Rich Composer Editor & Atomic Inline Reference Chips */
 
 .rich-composer-editor {
+  --rich-composer-pad-top: 2px;
+  --rich-composer-pad-bottom: 0px;
+  --rich-composer-pad-x: 2px;
   position: relative;
   width: 100%;
   min-width: 0;
   min-height: 24px;
   max-height: 180px;
-  padding: 2px 2px 0;
+  padding: var(--rich-composer-pad-top) var(--rich-composer-pad-x) var(--rich-composer-pad-bottom);
   overflow-y: auto;
   background: transparent;
   color: var(--text);
@@ -34,9 +37,9 @@
 .rich-composer-editor.is-empty::before {
   content: attr(data-placeholder);
   position: absolute;
-  top: 2px;
-  left: 2px;
-  right: 2px;
+  top: var(--rich-composer-pad-top);
+  left: var(--rich-composer-pad-x);
+  right: var(--rich-composer-pad-x);
   color: var(--text-disabled);
   pointer-events: none;
   white-space: nowrap;
