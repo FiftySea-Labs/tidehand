@@ -3,11 +3,20 @@ import test from 'node:test';
 import { extractMobileA2uiCardSpec } from '../attention/attentionStore';
 import { parseInlineSpans } from './inlineMarkdownSpans';
 import {
+  resolveBlockquoteTypography,
   resolveBodyTextTypography,
+  resolveInlineAttachmentTranslateY,
+  resolveInlineChipMetrics,
+  resolveInlineChipSurface,
   resolveInlineChipTextLayout,
+  resolveInlineCodeBackground,
+  resolveInlineLinkIconMetrics,
   resolveInlineMarkdownTextLayout,
+  resolveInlineMentionMetrics,
   resolveListItemTypography,
   resolveListMarkerTextLayout,
+  resolveTaskCheckboxTopMargin,
+  resolveUserBubbleTypography,
 } from './inlineTextLayout';
 import { parseMermaidLite } from './mermaidLite';
 import { parseRichBlocks } from './richMarkdownBlocks';
@@ -398,4 +407,111 @@ test('parseRichBlocks handles indented fences, non-math $$/\\[ continuations, lo
       [1, 2],
     );
   }
+});
+
+test('inlineTextLayout computes platform-calibrated inline chip, mention, and link icon offsets across presets', () => {
+  // iOS body prose chip alignment matches empirical Fabric calibration (~6.5-7pt for default..xlarge).
+  const iosDefaultChip = resolveInlineChipMetrics({ platform: 'ios', fontSize: 15, lineHeight: 25 });
+  assert.equal(iosDefaultChip.translateY, 6.5);
+  assert.equal(iosDefaultChip.textLayout.fontSize, 13);
+  assert.equal(iosDefaultChip.textLayout.lineHeight, 16);
+
+  const iosXlargeChip = resolveInlineChipMetrics({ platform: 'ios', fontSize: 17, lineHeight: 27 });
+  assert.equal(iosXlargeChip.translateY, 7);
+
+  // Android uses baseline-to-visual-center math without iOS NSBaselineOffset bias.
+  const androidDefaultChip = resolveInlineChipMetrics({ platform: 'android', fontSize: 15, lineHeight: 25 });
+  assert.equal(androidDefaultChip.translateY, 4.5);
+  assert.equal(androidDefaultChip.textLayout.includeFontPadding, false);
+
+  // Mention pills scale avatar and offset cleanly across user bubble typography presets.
+  for (const base of [13, 14, 15, 16]) {
+    const userTypo = resolveUserBubbleTypography(base);
+    assert.deepEqual(userTypo, resolveBodyTextTypography(base));
+    const mention = resolveInlineMentionMetrics({
+      platform: 'ios',
+      fontSize: userTypo.fontSize,
+      lineHeight: userTypo.lineHeight,
+    });
+    assert.ok(mention.translateY >= 6 && mention.translateY <= 8);
+    assert.ok(mention.avatarSize >= 14 && mention.avatarSize <= 18);
+
+    const quoteTypo = resolveBlockquoteTypography(base);
+    assert.ok(quoteTypo.lineHeight >= quoteTypo.fontSize + 8);
+  }
+
+  // Link favicon/globe slot scales with outer fontSize and centers vertically against CJK/Latin text.
+  const iosBodyIcon = resolveInlineLinkIconMetrics({ platform: 'ios', fontSize: 15, lineHeight: 25 });
+  assert.equal(iosBodyIcon.iconSize, 12);
+  assert.equal(iosBodyIcon.boxSize, 13);
+  assert.equal(iosBodyIcon.translateY, 1.5);
+
+  const androidBodyIcon = resolveInlineLinkIconMetrics({ platform: 'android', fontSize: 15, lineHeight: 25 });
+  assert.equal(androidBodyIcon.translateY, 1);
+
+  // Standalone chip-only `<Text>` (e.g. a table cell containing only a file link chip) keeps translateY at 0.
+  assert.equal(
+    resolveInlineChipMetrics({ platform: 'ios', fontSize: 13, lineHeight: 20, standalone: true }).translateY,
+    0,
+  );
+  assert.equal(
+    resolveInlineMentionMetrics({ platform: 'ios', fontSize: 15, lineHeight: 25, standalone: true }).translateY,
+    0,
+  );
+
+  // Small inline streaming dot centers optically on text midline instead of hugging baseline.
+  assert.equal(
+    resolveInlineAttachmentTranslateY({ platform: 'ios', fontSize: 15, lineHeight: 25, boxHeight: 4.5 }),
+    -2.5,
+  );
+
+  // Task checkbox vertical centering adapts smoothly to lineHeight.
+  assert.equal(resolveTaskCheckboxTopMargin(24), 5);
+  assert.equal(resolveTaskCheckboxTopMargin(25), 5);
+  assert.equal(resolveTaskCheckboxTopMargin(27), 6);
+
+  // Invalid inputs clamp safely without returning NaN.
+  assert.equal(
+    Number.isFinite(
+      resolveInlineAttachmentTranslateY({ platform: 'ios', fontSize: Number.NaN, lineHeight: -5, boxHeight: -10 }),
+    ),
+    true,
+  );
+
+  // Light/dark theme surface helpers keep inline code and chips legible in both modes.
+  assert.equal(
+    resolveInlineCodeBackground({ scheme: 'light', colors: { quiet: '#f2f0ec', selected: '#ebe8e3' } }),
+    '#ebe8e3',
+  );
+  assert.equal(
+    resolveInlineCodeBackground({ scheme: 'dark', colors: { quiet: '#262422', selected: '#2d2a27' } }),
+    '#262422',
+  );
+  assert.deepEqual(
+    resolveInlineChipSurface({
+      scheme: 'dark',
+      colors: { surfaceL2: '#1e1d1b', raised: '#22201f', border: '#2f2c29', fieldBorder: '#3b3733' },
+    }),
+    { backgroundColor: '#22201f', borderColor: '#3b3733' },
+  );
+});
+
+test('parseInlineSpans parses links, inline code, and structured mentions nested inside emphasis spans', () => {
+  const spans = parseInlineSpans(
+    '请看 **加粗含 [README.md](README.md) 与 `config.ts`**、~~旧方案 [old.ts](old.ts)~~ 和 @[Chief](bot:bot-1)。',
+  );
+  const bold = spans.find((s) => s.kind === 'bold');
+  assert.ok(bold && bold.kind === 'bold' && bold.children && bold.children.length >= 4);
+  assert.ok(bold.children.some((c) => c.kind === 'link' && c.label === 'README.md' && c.url === 'README.md'));
+  assert.ok(bold.children.some((c) => c.kind === 'code' && c.text === 'config.ts'));
+
+  const strike = spans.find((s) => s.kind === 'strike');
+  assert.ok(strike && strike.kind === 'strike' && strike.children);
+  assert.ok(strike.children.some((c) => c.kind === 'link' && c.label === 'old.ts'));
+
+  const mention = spans.find((s) => s.kind === 'mention');
+  assert.ok(mention && mention.kind === 'mention');
+  assert.equal(mention.mentionKind, 'bot');
+  assert.equal(mention.id, 'bot-1');
+  assert.equal(mention.text, '@Chief');
 });

@@ -12,8 +12,13 @@ import {
 import { parseRichBlocksCached } from '../bots/richContentCache';
 import { buildQuotedMessagePrefix } from '../bots/bot-chat-helpers';
 
-test('sanitizeSelectedText strips object replacement chars, word joiners, list-marker tabs, and normalizes CRLF', () => {
+test('sanitizeSelectedText strips object replacement chars, paired inline-code padding sentinels, word joiners, list-marker tabs, and preserves standalone U+202F', () => {
   assert.equal(sanitizeSelectedText('hello\uFFFC \u2060world\r\nline 2\rline 3'), 'hello world\nline 2\nline 3');
+  assert.equal(sanitizeSelectedText('run \u202F\u2060pnpm test\u2060\u202F now'), 'run pnpm test now');
+  assert.equal(
+    sanitizeSelectedText('Total: 1\u202F000\u202F€ at 12:30\u202FPM'),
+    'Total: 1\u202F000\u202F€ at 12:30\u202FPM',
+  );
   assert.equal(
     sanitizeSelectedText('•\tFirst item\n1.\tSecond item\n\tindented code'),
     '• First item\n1. Second item\n\tindented code',
@@ -92,6 +97,33 @@ test('groupInlineSelectableMarkdownBlocks merges consecutive prose/headings/list
   assert.equal(canUseInlineNativeTextBlock(blocks[2]!), true);
   assert.equal(canUseInlineNativeTextBlock(blocks[3]!), false); // contains link/favicon chip
   assert.equal(canUseInlineNativeTextBlock(blocks[4]!), true);
+
+  // Links nested inside bold/strikethrough emphasis must also bypass plain UITextView runs so chips render.
+  const nestedBoldLinkBlocks = parseRichBlocksCached('Check **important [README.md](README.md)** now.');
+  assert.equal(canUseInlineNativeTextBlock(nestedBoldLinkBlocks[0]!), false);
+  const nestedProjected = selectableSegmentsToPlainText(
+    projectTextToSelectableSegments('Check **important [README.md](README.md)** now.'),
+  );
+  assert.equal(nestedProjected, 'Check important README.md now.');
+
+  // Mentions nested inside emphasis or inline code must project without leaking raw Markdown delimiters.
+  const boldMentionSegs = projectTextToSelectableSegments('**请 @[Chief](bot:bot-1) 核对**');
+  assert.equal(selectableSegmentsToPlainText(boldMentionSegs), '请 @Chief 核对');
+  assert.ok(boldMentionSegs.some((s) => s.style === 'mention' && s.text === '@Chief'));
+
+  const codeMentionSegs = projectTextToSelectableSegments('`@[Chief](bot:bot-1)`');
+  assert.equal(codeMentionSegs.length, 1);
+  assert.equal(codeMentionSegs[0]?.style, 'inline_code');
+  assert.equal(codeMentionSegs[0]?.text, '@[Chief](bot:bot-1)');
+
+  // Source code mode preserves literal U+202F characters intact.
+  const codeModeSegs = projectTextToSelectableSegments('const re = /\u202F/;', { mode: 'code' });
+  assert.equal(codeModeSegs[0]?.text, 'const re = /\u202F/;');
+
+  // Nested bold+italic emphasis composes cleanly to bold_italic.
+  const boldItalicSegs = projectTextToSelectableSegments('**bold _both_** and _italic **both2**_');
+  assert.ok(boldItalicSegs.some((s) => s.style === 'bold_italic' && s.text === 'both'));
+  assert.ok(boldItalicSegs.some((s) => s.style === 'bold_italic' && s.text === 'both2'));
 
   const grouped = groupInlineSelectableMarkdownBlocks(blocks, { enabled: true });
   assert.equal(grouped.length, 3);

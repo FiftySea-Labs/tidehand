@@ -1,5 +1,6 @@
 import React, { useEffect, useSyncExternalStore, type ReactNode } from 'react';
-import { ScrollView, Text, View, type ColorValue, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, Text, View, type ColorValue, type ViewStyle } from 'react-native';
+import { resolveInlineAttachmentTranslateY } from '../../features/bots/inlineTextLayout';
 import {
   ensureKatexFontsLoaded,
   getKatexFontsLoaded,
@@ -25,7 +26,7 @@ const INLINE_MATH_SCALE = 1.06;
 const DISPLAY_MATH_SCALE = 1.15;
 const SCRIPT_SCALES = [1, 0.7, 0.5] as const;
 const LINE_HEIGHT = 1.2;
-const SCRIPT_LINE_HEIGHT = 1.0;
+const SCRIPT_LINE_HEIGHT = 1.18;
 const RULE_THICKNESS = 0.05;
 const FUNCTION_APPLICATION = 0x2061;
 
@@ -753,6 +754,7 @@ export const MobileKatexMath = React.memo(function MobileKatexMath(props: {
   tex: string;
   displayMode: boolean;
   fontSize: number;
+  lineHeight?: number;
   color: ColorValue;
 }) {
   const fontsLoaded = useSyncExternalStore(subscribeKatexFontsLoaded, getKatexFontsLoaded, getKatexFontsLoaded);
@@ -795,7 +797,19 @@ export const MobileKatexMath = React.memo(function MobileKatexMath(props: {
   }
 
   const height = rowHeight(props.tree.children, context);
-  const shift = height / 2 - TEXT_DESCENT * props.fontSize - AXIS_HEIGHT * metrics(context).size;
+  const effectiveLineHeight = props.lineHeight ?? Math.max(24, Math.round(props.fontSize) + 10);
+  // Compensate for `Glyph`'s internal upward `-baselineCorrection` shift (~0.18 * fontSize)
+  // so inline KaTeX formulas center visually against surrounding CJK and Latin prose.
+  const iosMathGlyphCompensation = Math.round(props.fontSize * 0.22 * 2) / 2;
+  const shift =
+    Platform.OS === 'ios'
+      ? resolveInlineAttachmentTranslateY({
+          platform: 'ios',
+          fontSize: props.fontSize,
+          lineHeight: effectiveLineHeight,
+          boxHeight: height,
+        }) + iosMathGlyphCompensation
+      : height / 2 - TEXT_DESCENT * props.fontSize - AXIS_HEIGHT * metrics(context).size;
   return (
     <View
       collapsable={false}
@@ -803,7 +817,7 @@ export const MobileKatexMath = React.memo(function MobileKatexMath(props: {
       accessibilityLabel={props.tex}
       style={{
         transform: [{ translateY: shift }],
-        paddingHorizontal: props.fontSize * 0.08,
+        paddingHorizontal: Math.max(2, props.fontSize * 0.12),
       }}
     >
       <MathRow key={fontEpochKey} nodes={props.tree.children} context={context} />

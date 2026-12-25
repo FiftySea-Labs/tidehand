@@ -99,17 +99,7 @@ function appendRichInlineText(
   extra?: SegmentLayoutExtra,
 ): void {
   if (!text) return;
-  const mentionParts = splitMentionSegments(text);
-  const startLen = out.length;
-  const contExtra = continuationExtra(extra);
-  for (const part of mentionParts) {
-    const segExtra = out.length === startLen ? extra : contExtra;
-    if (part.kind === 'mention') {
-      pushSegment(out, part.text, 'mention', segExtra);
-    } else if (part.text) {
-      appendInlineSpans(out, parseInlineSpansCached(part.text), baseStyle, segExtra);
-    }
-  }
+  appendInlineSpans(out, parseInlineSpansCached(text), baseStyle, extra);
 }
 
 function appendInlineSpans(
@@ -123,23 +113,48 @@ function appendInlineSpans(
   for (const span of spans) {
     const segExtra = out.length === startLen ? extra : contExtra;
     switch (span.kind) {
-      case 'bold_italic':
-        pushSegment(out, span.text, baseStyle === 'body' ? 'bold_italic' : baseStyle, segExtra);
+      case 'bold_italic': {
+        const nextStyle = baseStyle === 'body' ? 'bold_italic' : baseStyle;
+        if (span.children?.length) {
+          appendInlineSpans(out, span.children, nextStyle, segExtra);
+        } else {
+          pushSegment(out, span.text, nextStyle, segExtra);
+        }
         break;
-      case 'bold':
-        pushSegment(out, span.text, baseStyle === 'body' ? 'bold' : baseStyle, segExtra);
+      }
+      case 'bold': {
+        const nextStyle = baseStyle === 'italic' ? 'bold_italic' : baseStyle === 'body' ? 'bold' : baseStyle;
+        if (span.children?.length) {
+          appendInlineSpans(out, span.children, nextStyle, segExtra);
+        } else {
+          pushSegment(out, span.text, nextStyle, segExtra);
+        }
         break;
-      case 'italic':
-        pushSegment(out, span.text, baseStyle === 'body' ? 'italic' : baseStyle, segExtra);
+      }
+      case 'italic': {
+        const nextStyle = baseStyle === 'bold' ? 'bold_italic' : baseStyle === 'body' ? 'italic' : baseStyle;
+        if (span.children?.length) {
+          appendInlineSpans(out, span.children, nextStyle, segExtra);
+        } else {
+          pushSegment(out, span.text, nextStyle, segExtra);
+        }
         break;
+      }
       case 'strike':
-        pushSegment(out, span.text, 'strike', segExtra);
+        if (span.children?.length) {
+          appendInlineSpans(out, span.children, 'strike', segExtra);
+        } else {
+          pushSegment(out, span.text, 'strike', segExtra);
+        }
         break;
       case 'code':
         pushSegment(out, span.text, 'inline_code', segExtra);
         break;
       case 'math':
         pushSegment(out, span.text, 'inline_code', segExtra);
+        break;
+      case 'mention':
+        pushSegment(out, span.text, 'mention', segExtra);
         break;
       case 'image': {
         const label = (span.alt || span.url || '').trim();
@@ -385,16 +400,26 @@ export function selectableSegmentsToPlainText(segments: readonly SelectableSegme
 
 // --- Phase 2: In-Place Stream Native Selection Grouping (iOS UITextView) ---
 
-function inlineSpansHaveComplexViews(text: string, hasPdfCitations: boolean): boolean {
-  if (hasPdfCitations && text.includes('[')) return true;
-  if (text.includes('@[')) return true;
-  const spans = parseInlineSpansCached(text);
+function spansContainComplexViews(spans: readonly InlineMarkdownSpan[]): boolean {
   for (const span of spans) {
-    if (span.kind === 'link' || span.kind === 'image' || span.kind === 'math') {
+    if (span.kind === 'link' || span.kind === 'image' || span.kind === 'math' || span.kind === 'mention') {
+      return true;
+    }
+    if (
+      (span.kind === 'bold' || span.kind === 'italic' || span.kind === 'bold_italic' || span.kind === 'strike') &&
+      span.children?.length &&
+      spansContainComplexViews(span.children)
+    ) {
       return true;
     }
   }
   return false;
+}
+
+function inlineSpansHaveComplexViews(text: string, hasPdfCitations: boolean): boolean {
+  if (hasPdfCitations && text.includes('[')) return true;
+  if (text.includes('@[')) return true;
+  return spansContainComplexViews(parseInlineSpansCached(text));
 }
 
 /**

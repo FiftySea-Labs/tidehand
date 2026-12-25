@@ -1,11 +1,14 @@
 /**
  * Strips Unicode Object Replacement Characters (`\uFFFC`) emitted by RN inline views
- * (favicons, file chips, mention pills) and Word Joiners (`\u2060`), and normalizes
- * CRLF line endings while preserving intentional alignment tabs inside projected segments.
+ * (favicons, file chips, mention pills), paired narrow non-breaking inline-code padding
+ * sentinels (`\u202F\u2060` / `\u2060\u202F`, preserving standalone `\u202F` in prose
+ * and source code), and Word Joiners (`\u2060`), and normalizes CRLF line endings
+ * while preserving intentional alignment tabs inside projected segments.
  */
 export function stripInvisibleTextArtifacts(raw: string | null | undefined): string {
   if (!raw) return '';
   return raw
+    .replace(/\u202F\u2060|\u2060\u202F/g, '')
     .replace(/\uFFFC/g, '')
     .replace(/\u2060/g, '')
     .replace(/\r\n?/g, '\n');

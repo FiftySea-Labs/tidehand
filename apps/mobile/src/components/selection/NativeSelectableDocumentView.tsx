@@ -10,6 +10,7 @@ import {
   type SelectableSelectionEvent,
   type SelectableThemePalette,
 } from 'tidehand-selectable-text';
+import { resolveInlineCodeBackground } from '../../features/bots/inlineTextLayout';
 import { sanitizeSelectedText } from '../../features/selection/sanitizeSelectedText';
 import { selectableSegmentsToPlainText } from '../../features/selection/selectableDocumentProjection';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -22,7 +23,7 @@ export function buildSelectableThemePalette(theme: MobileTheme): SelectableTheme
     muted: theme.colors.muted,
     accent: theme.colors.accent,
     codeText: theme.colors.codeText,
-    codeBg: theme.colors.quiet,
+    codeBg: resolveInlineCodeBackground(theme),
     quoteBorder: theme.colors.fieldBorder,
     selectionTint: theme.colors.accent,
   };

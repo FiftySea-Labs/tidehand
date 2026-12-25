@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Text, View, type TextStyle } from 'react-native';
+import { Platform, Text, View, type TextStyle } from 'react-native';
+import { resolveInlineAttachmentTranslateY } from '../../features/bots/inlineTextLayout';
 import Animated, {
   cancelAnimation,
   interpolateColor,
@@ -216,7 +217,12 @@ export const StreamingTailText = React.memo(function StreamingTailText(props: {
  * Fades out smoothly over 140ms on settle instead of snapping away, and renders static
  * under Reduce Motion.
  */
-export const StreamingTailDot = React.memo(function StreamingTailDot(props: { active: boolean; inline?: boolean }) {
+export const StreamingTailDot = React.memo(function StreamingTailDot(props: {
+  active: boolean;
+  inline?: boolean;
+  fontSize?: number;
+  lineHeight?: number;
+}) {
   const { theme } = useMobileTheme();
   const [visible, setVisible] = useState(props.active);
   const opacity = useSharedValue(props.active ? (theme.reduceMotion ? 0.65 : 0.4) : 0);
@@ -269,8 +275,7 @@ export const StreamingTailDot = React.memo(function StreamingTailDot(props: { ac
           height: 4.5,
           borderRadius: 2.25,
           backgroundColor: theme.colors.accent,
-          marginLeft: props.inline ? 5 : 6,
-          marginBottom: props.inline ? 1 : 0,
+          marginLeft: props.inline ? 0 : 6,
         },
         animStyle,
       ]}
@@ -278,8 +283,26 @@ export const StreamingTailDot = React.memo(function StreamingTailDot(props: { ac
   );
 
   if (props.inline) {
+    const outerFontSize = props.fontSize ?? theme.typography.base + 1;
+    const outerLineHeight = props.lineHeight ?? Math.max(24, Math.round(outerFontSize) + 10);
+    const dotTranslateY = resolveInlineAttachmentTranslateY({
+      platform: Platform.OS,
+      fontSize: outerFontSize,
+      lineHeight: outerLineHeight,
+      boxHeight: 4.5,
+    });
     return (
-      <View pointerEvents="none" style={{ justifyContent: 'center', alignItems: 'center' }}>
+      <View
+        collapsable={false}
+        pointerEvents="none"
+        style={{
+          paddingLeft: 5,
+          paddingRight: 1,
+          justifyContent: 'center',
+          alignItems: 'center',
+          transform: [{ translateY: dotTranslateY }],
+        }}
+      >
         {dot}
       </View>
     );

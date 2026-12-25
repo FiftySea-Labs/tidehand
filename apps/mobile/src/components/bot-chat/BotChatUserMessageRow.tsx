@@ -16,6 +16,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { executeMobileHandoffAction } from '../../features/actions/mobileActionExecutor';
 import type { MobileChatAttachment, MobileChatMessage } from '../../features/bots/botChatStore';
+import { resolveUserBubbleTypography } from '../../features/bots/inlineTextLayout';
 import { buildBotMessageActions } from '../../features/bots/messageActionBarModel';
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -62,6 +63,7 @@ export interface BotChatUserMessageRowProps {
 export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(props: BotChatUserMessageRowProps) {
   const { theme } = useMobileTheme();
   const { msg, language } = props;
+  const userTypography = resolveUserBubbleTypography(theme.typography.base);
   const [userExpanded, setUserExpanded] = useState(false);
   const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
 
@@ -186,7 +188,10 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
                           const count = e.nativeEvent.lines?.length ?? 0;
                           if (count > 0) setMeasuredUserLines(count);
                         }}
-                        style={[styles.measureText, { fontSize: theme.typography.base + 1 }]}
+                        style={[
+                          styles.measureText,
+                          { fontSize: userTypography.fontSize, lineHeight: userTypography.lineHeight },
+                        ]}
                       >
                         {plainUserText}
                       </Text>
@@ -195,7 +200,11 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
                       text={msg.text}
                       selectable={!isUserCollapsed && !isShareSelecting}
                       numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-                      style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+                      style={{
+                        color: theme.colors.text,
+                        fontSize: userTypography.fontSize,
+                        lineHeight: userTypography.lineHeight,
+                      }}
                     />
                   </View>
                   {canFoldUser && !isShareSelecting ? (
@@ -353,7 +362,6 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
     opacity: 0,
-    lineHeight: 22,
   },
   foldPill: {
     alignSelf: 'flex-end',
