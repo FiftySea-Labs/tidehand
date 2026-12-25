@@ -45,6 +45,7 @@ import {
   buildFlowSwitchOfferItem,
   collectAutoPausedScheduleItems,
   collectGroupAndScheduleRunFailures,
+  collectTerminalIssueScheduleItems,
   extractRunGuardrailSignals,
   type AutoPausedScheduleRow,
 } from './inbox-group-and-flow-failures';
@@ -137,16 +138,6 @@ type ChannelRow = Item & {
   status?: string;
   errorCode?: string;
   updatedAt?: number;
-};
-
-type ScheduleOccurrenceRow = Item & {
-  scheduleId: string;
-  status: string;
-  trigger?: string;
-  reason?: string;
-  nominalLocal?: string;
-  scheduledForUtc?: number;
-  runId?: string;
 };
 
 type ScheduleRow = AutoPausedScheduleRow;
@@ -678,47 +669,9 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
     const scheduleMap = new Map(ctx.store.list<ScheduleRow>(STORE_TABLES.schedules).map((s) => [s.id, s]));
     items.push(...collectAutoPausedScheduleItems(ctx, scheduleMap.values()));
 
-    const surfacedScheduleIssueIds = new Set<string>();
-    for (const sched of scheduleMap.values()) {
-      if (sched.deleted || sched.archived || !sched.terminalIssue) continue;
-      const targetId = sched.targetId ?? sched.id;
-      if (sched.mode === 'flow' && !ctx.activeFlowIds.has(targetId)) continue;
-      if (sched.mode !== 'flow' && !ctx.activeBotIds.has(targetId)) continue;
-      const entity: InboxEntityRef =
-        sched.mode === 'flow'
-          ? { kind: 'flow', id: targetId, name: ctx.flowNames.get(targetId) ?? sched.name ?? targetId }
-          : {
-              kind: 'bot',
-              id: targetId,
-              name: ctx.botNames.get(targetId) ?? sched.name ?? targetId,
-              ...(sched.sessionId ? { sessionId: sched.sessionId } : {}),
-            };
-      const issue = sched.terminalIssue;
-      surfacedScheduleIssueIds.add(sched.id);
-      items.push({
-        id: makeInboxItemId('schedule_or_watcher_paused', `schedule:${sched.id}`),
-        kind: 'schedule_or_watcher_paused',
-        group: 'fix',
-        ref: `schedule:${sched.id}`,
-        createdAt: issue.occurredAt,
-        updatedAt: issue.occurredAt,
-        fingerprint: `sched_issue:${sched.id}:${issue.kind}:${issue.occurredAt}`,
-        availability: 'all',
-        blocking: false,
-        batchActions: ['dismiss'],
-        entity,
-        title: clip(sched.name || `Scheduled run ${issue.kind}`),
-        summary: clip(`${issue.kind}${issue.reason ? ` · ${issue.reason}` : ''}`),
-        payload: {
-          kind: 'schedule',
-          scheduleId: sched.id,
-          ...(issue.occurrenceId ? { occurrenceId: issue.occurrenceId } : {}),
-          ...(issue.runId ? { runId: issue.runId } : {}),
-          status: issue.kind,
-          reason: issue.reason,
-        },
-      });
-    }
+    const terminalIssues = collectTerminalIssueScheduleItems(ctx, scheduleMap.values());
+    items.push(...terminalIssues.items);
+    const surfacedScheduleIssueIds = terminalIssues.scheduleIds;
 
     const cutoff = ctx.nowMs - 24 * 60 * 60_000;
     const latestBadOcc = collectUnrecoveredBadScheduleOccurrences(ctx.store, cutoff);

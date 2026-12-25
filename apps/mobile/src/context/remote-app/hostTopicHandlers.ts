@@ -897,6 +897,15 @@ export function bindActiveHostTopicEvents(params: {
       handleBotSessionsChangedTopicEvent(topicCtx, ev);
       return;
     }
+    if (ev.topic.startsWith('bot:') && ev.type === 'memory.changed') {
+      const payloadBotId =
+        typeof ev.payload.botId === 'string' && ev.payload.botId ? ev.payload.botId : (ev.topic.split(':')[1] ?? '');
+      const epoch = typeof ev.payload.epoch === 'number' ? ev.payload.epoch : 0;
+      if (payloadBotId) {
+        useChatStore.getState().bumpBotMemoryEpoch(payloadBotId, epoch);
+      }
+      return;
+    }
     if (ev.topic.startsWith('group:') && ev.type === 'group.sessions.changed') {
       handleGroupSessionsChangedTopicEvent(topicCtx, ev);
       return;

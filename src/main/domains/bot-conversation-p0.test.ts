@@ -513,8 +513,30 @@ test('P0-2: promotes propose_memory/ask_user/attach_file to direct within 12KB a
       text: 'Remember preference under ask policy',
     }) as { runId: string };
     await h.waitRun(sentAsk.runId);
-    assert.equal(askPropose.pendingApproval, true);
-    assert.equal(askPropose.directApplied, undefined);
+    assert.equal(askPropose.saved, true);
+    assert.equal(askPropose.directApplied, true);
+    assert.equal(askPropose.pendingApproval, false);
+
+    // Explicitly configuring `writeMode: 'suggest_only'` routes interactive proposals to approval queue.
+    h.domains.handlers['memory.saveReviewSettings']({
+      botId: askBot.id,
+      writeMode: 'suggest_only',
+    });
+    let askSuggestOnly: Data = {};
+    h.setModel(async (execution) => {
+      askSuggestOnly = (await execution.callTool('att-ask-2', 'c-mem-ask-2', 'propose_memory', {
+        text: 'Ask-policy suggest-only candidate.',
+      })) as Data;
+      return { text: 'Staged.' };
+    });
+    const sentAskSuggest = h.domains.handlers['conversations.send']({
+      botId: askBot.id,
+      requestId: 'req-p02-ask-suggest',
+      text: 'Remember suggest-only preference',
+    }) as { runId: string };
+    await h.waitRun(sentAskSuggest.runId);
+    assert.equal(askSuggestOnly.pendingApproval, true);
+    assert.equal(askSuggestOnly.directApplied, undefined);
   } finally {
     await h.cleanup();
   }

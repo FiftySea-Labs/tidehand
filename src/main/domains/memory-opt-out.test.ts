@@ -395,3 +395,152 @@ test('background memory_review auto-settles medium confidence under ask policy a
   )?.lastAssistantMessageAt;
   assert.equal(afterLastAssistantAt, beforeLastAssistantAt);
 });
+
+test('member_isolated user_reject guard does not poison owner scope, same-source guard survives >90d unrelated manual save, and propose_memory respects writeMode', async () => {
+  const baseMs = Date.parse('2026-12-25T10:00:00Z');
+  const h = setupMemoryOptOutHarness(baseMs);
+  h.memory.setReaddGuardHooks({
+    matches: (botId, candidateText, nowMs, sourceRefs, ownerPrincipalId) =>
+      h.curation.matchesReaddGuard(botId, candidateText, nowMs ?? baseMs, undefined, sourceRefs, ownerPrincipalId),
+    record: (botId, sourceMemoryId, rawText, reason, nowMs, sourceMessageIds, ownerPrincipalId) =>
+      h.curation.addReaddGuard(
+        botId,
+        sourceMemoryId,
+        rawText,
+        reason,
+        nowMs,
+        undefined,
+        sourceMessageIds,
+        ownerPrincipalId,
+      ),
+    clearMatching: (botId, rawText, nowMs, ownerPrincipalId) =>
+      h.curation.clearMatchingReaddGuards(botId, rawText, nowMs ?? baseMs, ownerPrincipalId),
+  });
+
+  // 1. P0-3: Non-owner member dismisses their own memory -> suppresses member's own repeat saveDirect
+  //    but MUST NOT suppress Owner's saveDirect on the same text.
+  h.store.put(STORE_TABLES.messages, {
+    id: 'msg_m1',
+    botId: 'bot_1',
+    sessionId: 'sess_1',
+    seq: 10,
+    role: 'user',
+    text: 'Always format SQL keywords in uppercase.',
+    createdAt: baseMs - 5_000,
+  });
+  h.store.put(STORE_TABLES.messages, {
+    id: 'msg_m2',
+    botId: 'bot_1',
+    sessionId: 'sess_1',
+    seq: 11,
+    role: 'user',
+    text: 'Uppercase SQL keywords please.',
+    createdAt: baseMs - 1_000,
+  });
+  const memberSaved = h.memory.saveDirect(
+    'bot_1',
+    { text: 'Always format SQL keywords in uppercase.' },
+    ['msg_m1'],
+    'member_alice',
+  );
+  assert.ok(memberSaved.memory);
+  h.memory.handlers['memory.dismiss']({
+    botId: 'bot_1',
+    id: memberSaved.memory!.id,
+    expectedVersion: memberSaved.memory!.version,
+  });
+
+  const memberRetry = h.memory.saveDirect(
+    'bot_1',
+    { text: 'Always format SQL keywords in uppercase.' },
+    ['msg_m2'],
+    'member_alice',
+  );
+  assert.equal(memberRetry.suppressed, true);
+
+  const ownerSave = h.memory.saveDirect('bot_1', { text: 'Always format SQL keywords in uppercase.' }, ['msg_u1']);
+  assert.ok(ownerSave.memory);
+  assert.equal(ownerSave.suppressed, undefined);
+
+  // 2. P0-4: Same-source user_reject guard survives >90 days even after an unrelated manual memory save.
+  h.memory.handlers['memory.dismiss']({
+    botId: 'bot_1',
+    id: ownerSave.memory!.id,
+    expectedVersion: ownerSave.memory!.version,
+  });
+  h.setNow(baseMs + 95 * 86_400_000);
+  // Saving an unrelated manual memory calls clearMatchingReaddGuards -> must NOT prune permanent same-source guard.
+  h.memory.handlers['memory.save']({
+    botId: 'bot_1',
+    text: 'Unrelated manual note about deployment.',
+  });
+  const sameSourceAfter95d = h.memory.saveDirect('bot_1', { text: 'Always format SQL keywords in uppercase.' }, [
+    'msg_u1',
+  ]);
+  assert.equal(sameSourceAfter95d.suppressed, true);
+
+  // 3. P0-5: propose_memory respects explicit writeMode: 'suggest_only' and 'off' (with explicitUserRequest override).
+  const execution = {
+    run: {
+      id: 'run_chat_wm',
+      request: {
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot_1' },
+        target: { sessionId: 'sess_1' },
+        origin: {},
+      },
+    } as unknown as Run,
+    prepared: {
+      metadata: { userMessageId: 'msg_u1', historyIds: ['msg_u1'] },
+    },
+  } as unknown as Execution;
+
+  h.reviews.handlers['memory.saveReviewSettings']({ botId: 'bot_1', writeMode: 'suggest_only' });
+  const suggestRes = (await executeMemoryOrHistoryTool({
+    store: h.store,
+    execution,
+    ctx: { directApplyAllowed: true, permissionPolicy: 'workspace_auto' } as never,
+    name: PROPOSE_MEMORY_SPEC.name,
+    input: { text: 'Prefer pnpm over npm.' },
+    intent: () => {},
+    approve: async () => {},
+    countConfirmedProposalsInRun: () => 0,
+    memory: h.memory,
+    bots: () => h.bots,
+    controlActions: h.controlActions,
+  })) as Data;
+  assert.equal(suggestRes.pendingApproval, true);
+  assert.equal(suggestRes.proposed, true);
+
+  h.reviews.handlers['memory.saveReviewSettings']({ botId: 'bot_1', writeMode: 'off', expectedVersion: 1 });
+  const offRes = (await executeMemoryOrHistoryTool({
+    store: h.store,
+    execution,
+    ctx: { directApplyAllowed: true, permissionPolicy: 'workspace_auto' } as never,
+    name: PROPOSE_MEMORY_SPEC.name,
+    input: { text: 'Prefer dark theme in IDE.' },
+    intent: () => {},
+    approve: async () => {},
+    countConfirmedProposalsInRun: () => 0,
+    memory: h.memory,
+    bots: () => h.bots,
+    controlActions: h.controlActions,
+  })) as Data;
+  assert.equal(offRes.saved, false);
+  assert.equal(offRes.reason, 'memory_auto_record_off');
+
+  const offExplicitRes = (await executeMemoryOrHistoryTool({
+    store: h.store,
+    execution,
+    ctx: { directApplyAllowed: true, permissionPolicy: 'workspace_auto' } as never,
+    name: PROPOSE_MEMORY_SPEC.name,
+    input: { text: 'Prefer dark theme in IDE.', explicitUserRequest: true },
+    intent: () => {},
+    approve: async () => {},
+    countConfirmedProposalsInRun: () => 0,
+    memory: h.memory,
+    bots: () => h.bots,
+    controlActions: h.controlActions,
+  })) as Data;
+  assert.equal(offExplicitRes.saved, true);
+});

@@ -311,6 +311,8 @@ export type MemoryReaddGuardReason =
 
 export type MemoryReaddGuard = Item & {
   botId: string;
+  /** Optional principal scope (`undefined` / `'owner'` for host owner; member ID for isolated shared members). */
+  ownerPrincipalId?: string;
   sourceMemoryId: string;
   batchId?: string;
   normalizedText: string;

@@ -48,7 +48,7 @@ Two recurring friction points affected unattended automations and long-term BOT 
     - Run an idempotent startup migration (`migrateLegacySchedulesToArchive`) to classify previously completed `once` rules and already-ended rules into `archived` or `terminalIssue`.
 - **RPC, Agent Tools & Remote Protocol**:
   - Advertise `schedule-archive-v1` in `BASE_REMOTE_GATEWAY_CAPABILITIES` and Desktop remote client capabilities.
-  - Add `schedules.archive` and `schedules.unarchive` host RPCs (and `remote.scheduleArchive` / `remote.scheduleUnarchive` or direct contract mapping with ACL enforcement).
+  - Add `schedules.archive` and `schedules.unarchive` host & remote capability RPCs (`schedule-archive-v1`) with ACL enforcement.
   - Support `maxRuns` in `schedules.save`, `schedules.preview`, `schedule_create`, `schedule_update`, and `schedule_list` (`includeArchived?: boolean`, default `false`).
   - Editing and saving an archived or `terminalIssue` schedule with a valid future time/cleared limit automatically unarchives and re-enables it.
 - **Desktop & Mobile UI**:

@@ -1079,6 +1079,12 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has(topic)) continue;
       if (!state.capabilities?.has('memory-opt-out-v1') && !state.capabilities?.has('memory-lifecycle-v1')) continue;
+      const policy = resolvePolicyForDevice(deviceId);
+      if (policy && !isOwnerPolicy(policy)) {
+        const botMode = getBotGrantMode(policy, botId);
+        if (!isBotReadable(botMode) || policy.capabilities.memoryAccess === 'none') continue;
+        if (policy.capabilities.memoryAccess === 'dedicated_only' && botMode !== 'dedicated') continue;
+      }
       deliverToDevice(deviceId, state, {
         kind: 'topic.event',
         topic,

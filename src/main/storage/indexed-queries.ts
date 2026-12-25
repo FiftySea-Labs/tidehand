@@ -359,6 +359,31 @@ export function queryControlActions(
   });
 }
 
+/** Queries the latest settled assistant message's `runId` for a BOT session using the session message index. */
+export function queryLatestAssistantRunIdForSession(
+  store: Store,
+  botId: string,
+  sessionId: string,
+): string | undefined {
+  const rows = executeIndexedQuery<Item & { runId?: string; seq?: number }>(store, {
+    scope: STORE_TABLES.messages,
+    where: [
+      { op: 'eq', path: 'botId', value: botId },
+      { op: 'eq', path: 'sessionId', value: sessionId },
+      { op: 'eq', path: 'role', value: 'assistant' },
+    ],
+    orderBy: [
+      { path: 'seq', dir: 'DESC' },
+      { path: 'createdAt', dir: 'DESC' },
+    ],
+    limit: 8,
+  });
+  for (const row of rows) {
+    if (typeof row.runId === 'string' && row.runId.trim()) return row.runId.trim();
+  }
+  return undefined;
+}
+
 /**
  * Queries attention records ordered descending by `createdAt`.
  * Guarantees that ALL `pending` items are always returned even when total history exceeds `limit`,

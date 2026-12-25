@@ -5,6 +5,7 @@ import { formatScheduleHuman } from '../../../shared/schedule-human';
 import { buildSchedulesIcs } from '../../../shared/schedule-ics';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import { go, href } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, KeyValues, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -88,6 +89,9 @@ export function DesktopSchedules(props: {
   onNew: () => void;
 }) {
   const { t, language } = usePreferences();
+  const remote = useRemoteContext();
+  const archiveSupported = () =>
+    !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('schedule-archive-v1'));
   const list = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
   const rules = () => {
     const listRules = list.data()?.rules;
@@ -496,7 +500,7 @@ export function DesktopSchedules(props: {
                                     <Icon name="copy" size="sm" />
                                   </button>
                                 </Show>
-                                <Show when={!item.archived && Boolean(item.terminalIssue)}>
+                                <Show when={archiveSupported() && !item.archived && Boolean(item.terminalIssue)}>
                                   <button
                                     type="button"
                                     class="mini-icon-btn"
@@ -598,6 +602,9 @@ function ScheduleDetail(props: {
   onDuplicate: (rule: Schedule) => void;
 }) {
   const { t, language } = usePreferences();
+  const remote = useRemoteContext();
+  const archiveSupported = () =>
+    !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('schedule-archive-v1'));
   const [editing, setEditing] = createSignal(false);
   const occurrences = createHostQuery<Occurrence[]>(
     'schedules.occurrences',
@@ -659,11 +666,13 @@ function ScheduleDetail(props: {
             <Show
               when={!props.rule.archived}
               fallback={
-                <CommandButton
-                  action="schedules.unarchive"
-                  label={t('desktop.operations.scheduleUnarchive')}
-                  input={() => ({ ...input(), enable: false })}
-                />
+                <Show when={archiveSupported()}>
+                  <CommandButton
+                    action="schedules.unarchive"
+                    label={t('desktop.operations.scheduleUnarchive')}
+                    input={() => ({ ...input(), enable: false })}
+                  />
+                </Show>
               }
             >
               <Show when={!props.rule.terminalIssue}>
@@ -673,7 +682,13 @@ function ScheduleDetail(props: {
                   input={() => ({ ...input(), enabled: !props.rule.enabled })}
                 />
               </Show>
-              <CommandButton action="schedules.archive" label={t('desktop.operations.scheduleArchive')} input={input} />
+              <Show when={archiveSupported()}>
+                <CommandButton
+                  action="schedules.archive"
+                  label={t('desktop.operations.scheduleArchive')}
+                  input={input}
+                />
+              </Show>
             </Show>
             <CommandButton
               action="schedules.delete"

@@ -15,6 +15,7 @@ import { formatMemoryReadPreview, recordRunMemoryReads } from '../bots/memory-re
 import type { readBotSessionHistory } from '../bots/session-history';
 import type { ControlActions } from '../control-actions';
 import type { Memories } from '../memory';
+import { resolveEffectiveWriteMode, type MemoryReviewWriteMode } from '../memory-reviews';
 import { defineBuiltinTool, parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
@@ -313,13 +314,44 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     const targetProtectedFromDirectEdit =
       existingTarget?.botId === botId && (existingTarget.userEdited === true || existingTarget.pinned === true);
     const ownerPidForWrite = runPolicy && !isOwnerPolicy(runPolicy) ? runPolicy.id : undefined;
-    // Owner 1:1 interactive turns default to opt-out direct memory persistence even under `ask` policy
-    // (memories are strictly internal and reversible with one-click Dismiss/Revert).
-    // Manually edited and pinned memories remain protected and route through confirmation proposals.
+    // Respect explicit per-BOT `writeMode` preference (`auto_searchable` | `suggest_only` | `off`).
+    const reviewPref = store.get<
+      Item & {
+        writeMode?: MemoryReviewWriteMode;
+        cadence?: 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'off';
+        eventDriven?: boolean;
+        enabled?: boolean;
+        version?: number;
+      }
+    >(STORE_TABLES.memory_review_settings, botId);
+    const effectiveWriteMode: MemoryReviewWriteMode = reviewPref
+      ? resolveEffectiveWriteMode({
+          writeMode: reviewPref.writeMode,
+          cadence: reviewPref.cadence,
+          eventDriven: reviewPref.eventDriven,
+          enabled: reviewPref.enabled === true,
+          version: reviewPref.version,
+        })
+      : 'auto_searchable';
+
+    if (!ownerPidForWrite && effectiveWriteMode === 'off' && parsed.explicitUserRequest !== true) {
+      intent();
+      return {
+        proposed: false,
+        saved: false,
+        skipped: true,
+        reason: 'memory_auto_record_off',
+      };
+    }
+
+    // Owner 1:1 interactive turns default to opt-out direct memory persistence (including under `ask` policy)
+    // unless the owner explicitly opted into `suggest_only`. Manually edited & pinned memories stay protected.
     const ownerInteractiveDirectWrite =
+      execution.run.request.trigger === 'bot_message' &&
       !isNonOwnerRun(execution.run, runPolicy) &&
       !isExternalGroupChannel(execution.run) &&
-      !isNativeGroupChatRun(execution.run);
+      !isNativeGroupChatRun(execution.run) &&
+      effectiveWriteMode !== 'suggest_only';
     // Scoped non-owner members (`member_isolated`, or `dedicated_only` on their own dedicated BOT)
     // persist directly into their isolated `ownerPrincipalId` memory slot rather than into Owner's candidate review queue.
     const memberPersonalDirectWrite = Boolean(
@@ -331,7 +363,9 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     );
     const directApply =
       !targetProtectedFromDirectEdit &&
-      (ctx.directApplyAllowed || ownerInteractiveDirectWrite || memberPersonalDirectWrite);
+      (ownerInteractiveDirectWrite ||
+        memberPersonalDirectWrite ||
+        (ctx.directApplyAllowed && effectiveWriteMode !== 'suggest_only'));
     intent();
     if (directApply) {
       const saved = memory.saveDirect(botId, parsed, sourceRefs, ownerPidForWrite);

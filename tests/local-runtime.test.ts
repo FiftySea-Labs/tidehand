@@ -359,7 +359,7 @@ test('makes one opt-in missed occurrence read-only and leaves unverified destina
     catchUp: true,
   };
   const first = (await scheduler.handlers['schedules.save'](config)) as { id: string };
-  time += 120_000;
+  time += 420_000;
   scheduler.reconcile(true);
   scheduler.reconcile(true);
   runtime.resume();
@@ -369,9 +369,9 @@ test('makes one opt-in missed occurrence read-only and leaves unverified destina
   assert.equal(result.request.origin?.readOnlyCatchUp, true);
   assert.equal(store.list('schedule_occurrences').length, 1);
 
-  const second = (await scheduler.handlers['schedules.save']({ ...config, time: '07:13' })) as { id: string };
+  const second = (await scheduler.handlers['schedules.save']({ ...config, time: '07:18' })) as { id: string };
   trusted = false;
-  time += 120_000;
+  time += 420_000;
   scheduler.reconcile(true);
   const missed = store.list('schedule_occurrences').find((item) => item.scheduleId === second.id);
   assert.equal(missed?.status, 'missed');

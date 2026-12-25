@@ -527,8 +527,10 @@ export interface ChatStoreState {
   queuedBySession: Record<string, RemoteQueuedSessionRun[]>;
   groupSessionsByChat: Record<string, MobileGroupSession[]>;
   groupMessagesBySession: Record<string, MobileGroupMessage[]>;
+  memoryEpochByBot: Record<string, number>;
   setSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
-  patch: (partial: Partial<Omit<ChatStoreState, 'patch' | 'setSessionMessages'>>) => void;
+  bumpBotMemoryEpoch: (botId: string, epoch: number) => void;
+  patch: (partial: Partial<Omit<ChatStoreState, 'patch' | 'setSessionMessages' | 'bumpBotMemoryEpoch'>>) => void;
 }
 
 export const useChatStore = create<ChatStoreState>((set) => ({
@@ -538,6 +540,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
   queuedBySession: {},
   groupSessionsByChat: {},
   groupMessagesBySession: {},
+  memoryEpochByBot: {},
   setSessionMessages: (sessionId, incoming) =>
     set((state) => {
       const prev = state.messagesBySession[sessionId];
@@ -547,6 +550,19 @@ export const useChatStore = create<ChatStoreState>((set) => ({
         messagesBySession: {
           ...state.messagesBySession,
           [sessionId]: projected,
+        },
+      };
+    }),
+  bumpBotMemoryEpoch: (botId, epoch) =>
+    set((state) => {
+      if (!botId) return state;
+      const prev = state.memoryEpochByBot[botId] ?? 0;
+      const next = Number.isFinite(epoch) && epoch > prev ? epoch : prev + 1;
+      if (next === prev) return state;
+      return {
+        memoryEpochByBot: {
+          ...state.memoryEpochByBot,
+          [botId]: next,
         },
       };
     }),
@@ -980,6 +996,7 @@ export function resetAllRemoteStores(): void {
     queuedBySession: {},
     groupSessionsByChat: {},
     groupMessagesBySession: {},
+    memoryEpochByBot: {},
   });
   useRunStreamStore.setState({
     activeRuns: {},

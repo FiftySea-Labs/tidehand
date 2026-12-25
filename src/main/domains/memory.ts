@@ -42,6 +42,14 @@ import {
   type MemoryWriteResult,
 } from './memory-model';
 import { hasSimilarActiveOrPendingMemory, saveAutoSettledMemory } from './memory-candidate-helpers';
+import {
+  ackAutoUpdateOp,
+  dismissMemoryOp,
+  revertAutoUpdateOp,
+  undoDirectMemorySaveOp,
+  type MemoryOptOutDeps,
+  type MemoryOptOutReaddGuardHooks,
+} from './memory-opt-out-ops';
 import { planEssentialOverflow } from './memory-overflow';
 import {
   deleteMemoryVectorIndex,
@@ -65,18 +73,7 @@ export {
 };
 import { createUserProfileOps } from './user-profile';
 type Epoch = Item & { value: number };
-export interface MemoryReaddGuardHooks {
-  matches?(botId: string, candidateText: string, nowMs?: number, sourceRefs?: readonly string[]): unknown;
-  record?(
-    botId: string,
-    sourceMemoryId: string,
-    rawText: string,
-    reason: 'user_delete' | 'user_revoke' | 'user_reject' | 'candidate_reject',
-    nowMs: number,
-    sourceMessageIds?: readonly string[],
-  ): void;
-  clearMatching?(botId: string, rawText: string, nowMs?: number): void;
-}
+export type MemoryReaddGuardHooks = MemoryOptOutReaddGuardHooks;
 
 export function createMemory(
   store: Store,
@@ -124,27 +121,6 @@ export function createMemory(
       notify();
     }
     return next;
-  }
-
-  function markLinkedMemoryControlActionsUndone(
-    botId: string,
-    memoryId: string,
-    nowMs: number,
-    specificActionId?: string,
-  ): void {
-    const actions = store.list<
-      Item & { botId?: string; kind?: string; targetId?: string; undone?: boolean; version?: number }
-    >(T.control_actions);
-    for (const act of actions) {
-      if (act.undone || act.botId !== botId || act.kind !== 'save_memory') continue;
-      if (specificActionId ? act.id !== specificActionId : act.targetId !== memoryId) continue;
-      store.put(T.control_actions, {
-        ...act,
-        undone: true,
-        undoneAt: nowMs,
-        version: (act.version ?? 1) + 1,
-      });
-    }
   }
 
   function appendChangeLog(params: {
@@ -433,7 +409,7 @@ export function createMemory(
       );
 
       if (actor === 'user') {
-        readdGuardHooks?.clearMatching?.(botId, body, nowMs);
+        readdGuardHooks?.clearMatching?.(botId, body, nowMs, ownerMeta.ownerPrincipalId);
       }
 
       return overflowed.length > 0 ? { ...saved, overflowed } : saved;
@@ -794,7 +770,7 @@ export function createMemory(
           },
           { op: 'restored', actor: 'user', before: row, nowMs },
         );
-        readdGuardHooks?.clearMatching?.(botId, saved.text, nowMs);
+        readdGuardHooks?.clearMatching?.(botId, saved.text, nowMs, saved.ownerPrincipalId);
         return overflowed.length > 0 ? { ...saved, overflowed } : saved;
       }),
     'memory.revisions': (input) => {
@@ -931,7 +907,7 @@ export function createMemory(
           before: row,
           nowMs,
         });
-        readdGuardHooks?.record?.(botId, row.id, row.text, 'user_delete', nowMs);
+        readdGuardHooks?.record?.(botId, row.id, row.text, 'user_delete', nowMs, row.sourceRefs, row.ownerPrincipalId);
         return { id: row.id };
       }),
     'memory.candidates': (input) => {
@@ -987,113 +963,9 @@ export function createMemory(
         readdGuardHooks?.record?.(item.botId, item.id, item.text, 'user_reject', nowMs, item.sourceRefs);
         return rejected;
       }),
-    'memory.dismiss': (input) =>
-      store.transaction(() => {
-        const nowMs = clock();
-        const botId = text(input.botId, 'botId', 200);
-        getBots().active(botId);
-        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
-        version(row, input.expectedVersion);
-        if (effectiveStatus(row) === 'retired' && row.retiredReason === 'rejected_by_user') {
-          return row;
-        }
-        const saved = saveRevision(
-          {
-            ...row,
-            status: 'retired',
-            enabled: false,
-            pinned: undefined,
-            pinnedAt: undefined,
-            lastAutoUpdate: undefined,
-            retiredAt: nowMs,
-            retiredReason: 'rejected_by_user',
-            retiredNote: undefined,
-            version: row.version + 1,
-            updatedAt: nowMs,
-          },
-          { op: 'retired', actor: 'user', before: row, nowMs },
-        );
-        readdGuardHooks?.record?.(botId, row.id, row.text, 'user_reject', nowMs, row.sourceRefs);
-        markLinkedMemoryControlActionsUndone(botId, row.id, nowMs);
-        return saved;
-      }),
-    'memory.revertAutoUpdate': (input) =>
-      store.transaction(() => {
-        const nowMs = clock();
-        const localToday = localDateString(nowMs);
-        const botId = text(input.botId, 'botId', 200);
-        getBots().active(botId);
-        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
-        version(row, input.expectedVersion);
-        const autoMeta = row.lastAutoUpdate;
-        if (!autoMeta) {
-          throw new HostError('MEMORY_NOT_AUTO_UPDATED', { id: row.id });
-        }
-        const prevRevision = store.get<MemoryRevision>(T.memory_revisions, `${row.id}:${autoMeta.previousVersion}`);
-        const restoredText = prevRevision?.text ?? autoMeta.previousText;
-        const restoredStatus: MemoryStatus = prevRevision ? effectiveStatus(prevRevision) : 'active';
-        let restoredTier = effectiveTier({ tier: prevRevision?.tier ?? row.tier });
-        let restoredPinned =
-          prevRevision?.pinned === true && restoredStatus === 'active' && restoredTier === 'essential';
-        let overflowed: MemoryOverflowNotice[] = [];
-
-        if (restoredStatus === 'active' && restoredTier === 'essential') {
-          const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
-            incoming: { id: row.id, text: restoredText, pinned: restoredPinned },
-            localToday,
-          });
-          if (plan.pinnedCapExceeded) restoredPinned = false;
-          if (plan.incomingFitsEssential) {
-            if (plan.victims.length > 0) {
-              overflowed = applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
-            }
-          } else {
-            restoredTier = 'searchable';
-            restoredPinned = false;
-          }
-        }
-
-        const rejectedText = row.text;
-        const rejectedSources = row.sourceRefs;
-        const saved = saveRevision(
-          {
-            ...row,
-            version: row.version + 1,
-            text: restoredText,
-            tier: restoredTier,
-            status: restoredStatus,
-            enabled: restoredStatus === 'active',
-            pinned: restoredPinned ? true : undefined,
-            pinnedAt: restoredPinned ? (prevRevision?.pinnedAt ?? nowMs) : undefined,
-            until: prevRevision?.until,
-            sourceRefs: prevRevision?.sourceRefs ?? row.sourceRefs,
-            lastAutoUpdate: undefined,
-            updatedAt: nowMs,
-          },
-          { op: 'restored', actor: 'user', before: row, nowMs },
-        );
-        if (rejectedText && rejectedText.trim() !== restoredText.trim()) {
-          readdGuardHooks?.record?.(botId, row.id, rejectedText, 'user_reject', nowMs, rejectedSources);
-        }
-        markLinkedMemoryControlActionsUndone(botId, row.id, nowMs, autoMeta.controlActionId);
-        return overflowed.length > 0 ? { ...saved, overflowed } : saved;
-      }),
-    'memory.ackAutoUpdate': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        getBots().active(botId);
-        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
-        version(row, input.expectedVersion);
-        if (!row.lastAutoUpdate || row.lastAutoUpdate.acknowledged === true) return row;
-        const updated: Memory = {
-          ...row,
-          lastAutoUpdate: { ...row.lastAutoUpdate, acknowledged: true },
-          version: row.version + 1,
-        };
-        store.put<Memory>(T.memories, updated);
-        return updated;
-      }),
+    'memory.dismiss': (input) => dismissMemoryOp(optOutDeps, input),
+    'memory.revertAutoUpdate': (input) => revertAutoUpdateOp(optOutDeps, input),
+    'memory.ackAutoUpdate': (input) => ackAutoUpdateOp(optOutDeps, input),
   };
 
   /**
@@ -1199,14 +1071,13 @@ export function createMemory(
       const validRefs = refs(botId, [...sourceRefs]);
       const normalized = body.trim().toLowerCase();
       const scopeOwner = ownerPrincipalId?.trim() || 'owner';
+      const guardOwner = scopeOwner === 'owner' ? undefined : scopeOwner;
       const originPatch = scopeOwner !== 'owner' ? { origin: { principalId: scopeOwner } } : {};
 
-      if (scopeOwner === 'owner') {
-        if (input.explicitUserRequest === true) {
-          readdGuardHooks?.clearMatching?.(botId, body, nowMs);
-        } else if (readdGuardHooks?.matches?.(botId, body, nowMs, validRefs)) {
-          return { created: false, duplicate: false, suppressed: true };
-        }
+      if (input.explicitUserRequest === true) {
+        readdGuardHooks?.clearMatching?.(botId, body, nowMs, guardOwner);
+      } else if (readdGuardHooks?.matches?.(botId, body, nowMs, validRefs, guardOwner)) {
+        return { created: false, duplicate: false, suppressed: true };
       }
 
       const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
@@ -1280,90 +1151,20 @@ export function createMemory(
     });
   }
 
-  /**
-   * Reverts a direct-applied `save_memory` control action with optimistic version
-   * verification: retires a newly created memory as `rejected_by_user` with a `user_reject`
-   * suppression guard, or restores the previous revision while suppressing the rejected update.
-   */
+  const optOutDeps: MemoryOptOutDeps = {
+    store,
+    clock,
+    assertBotActive: (bid) => getBots().active(bid),
+    getMemory: get,
+    activeEssentialRows,
+    applyOverflowVictims,
+    currentEpoch,
+    saveRevision,
+    getReaddGuardHooks: () => readdGuardHooks,
+  };
+
   function undoDirectSave(botId: string, memoryId: string, expectedVersion: number, beforeSnapshot?: Data) {
-    return store.transaction(() => {
-      const nowMs = clock();
-      const localToday = localDateString(nowMs);
-      getBots().active(botId);
-      const row = get(botId, text(memoryId, 'memoryId', 200));
-      version(row, expectedVersion);
-      if (beforeSnapshot && typeof beforeSnapshot.version === 'number') {
-        const prevRevision = store.get<MemoryRevision>(T.memory_revisions, `${row.id}:${beforeSnapshot.version}`);
-        const restoredText =
-          prevRevision?.text ?? (typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : row.text);
-        const restoredEnabled =
-          prevRevision?.enabled ?? (typeof beforeSnapshot.enabled === 'boolean' ? beforeSnapshot.enabled : true);
-        const restoredStatus: MemoryStatus = prevRevision
-          ? effectiveStatus(prevRevision)
-          : restoredEnabled
-            ? 'active'
-            : 'paused';
-        let restoredTier = effectiveTier({
-          tier:
-            prevRevision?.tier ??
-            (beforeSnapshot.tier === 'essential' || beforeSnapshot.tier === 'searchable'
-              ? beforeSnapshot.tier
-              : row.tier),
-        });
-        if (restoredStatus === 'active' && restoredTier === 'essential') {
-          const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
-            incoming: { id: row.id, text: restoredText, pinned: false },
-            localToday,
-          });
-          if (plan.incomingFitsEssential) {
-            if (plan.victims.length > 0) {
-              applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
-            }
-          } else {
-            restoredTier = 'searchable';
-          }
-        }
-        const rejectedNewText = row.text;
-        const rejectedSources = row.sourceRefs;
-        const restored = saveRevision(
-          {
-            ...row,
-            version: row.version + 1,
-            text: restoredText,
-            tier: restoredTier,
-            status: restoredStatus,
-            enabled: restoredStatus === 'active',
-            sourceRefs: prevRevision?.sourceRefs ?? row.sourceRefs,
-            lastAutoUpdate: undefined,
-            updatedAt: nowMs,
-          },
-          { op: 'restored', actor: 'user', before: row, nowMs },
-        );
-        if (rejectedNewText && rejectedNewText.trim() !== restoredText.trim()) {
-          readdGuardHooks?.record?.(botId, row.id, rejectedNewText, 'user_reject', nowMs, rejectedSources);
-        }
-        return restored;
-      }
-      if (effectiveStatus(row) !== 'active') return row;
-      const dismissed = saveRevision(
-        {
-          ...row,
-          status: 'retired',
-          enabled: false,
-          pinned: undefined,
-          pinnedAt: undefined,
-          lastAutoUpdate: undefined,
-          retiredAt: nowMs,
-          retiredReason: 'rejected_by_user',
-          version: row.version + 1,
-          updatedAt: nowMs,
-        },
-        { op: 'retired', actor: 'user', before: row, nowMs },
-      );
-      readdGuardHooks?.record?.(botId, row.id, row.text, 'user_reject', nowMs, row.sourceRefs);
-      return dismissed;
-    });
+    return undoDirectMemorySaveOp(optOutDeps, botId, memoryId, expectedVersion, beforeSnapshot);
   }
 
   /**
@@ -1389,7 +1190,7 @@ export function createMemory(
         },
         { op: 'paused', actor: 'bot', before: row, nowMs },
       );
-      readdGuardHooks?.record?.(botId, row.id, row.text, 'user_revoke', nowMs);
+      readdGuardHooks?.record?.(botId, row.id, row.text, 'user_revoke', nowMs, row.sourceRefs, row.ownerPrincipalId);
       return { forgotten: true, memoryId: saved.id, version: saved.version };
     });
   }

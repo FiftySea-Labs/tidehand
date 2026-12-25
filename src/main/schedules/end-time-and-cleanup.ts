@@ -246,7 +246,7 @@ export function canAutoArchiveScheduleRule(
   if (!options?.ignoreTerminalIssue && rule.terminalIssue) return false;
   if (options?.inFlightCheckScripts?.has(rule.id)) return false;
   if (hasOtherActiveScheduleRun(store, rule.id, options?.exemptRunId)) return false;
-  if (hasPendingScheduleAttention(store, rule.id, options?.exemptRunId)) return false;
+  if (hasPendingScheduleAttention(store, rule.id)) return false;
 
   const exhausted =
     rule.frequency === 'once'
@@ -279,7 +279,7 @@ export function archiveOrDrainScheduleRule<T extends ScheduleLifecycleRuleLike>(
   const inFlight =
     Boolean(options?.inFlightCheckScripts?.has(rule.id)) ||
     hasOtherActiveScheduleRun(store, rule.id, options?.exemptRunId) ||
-    hasPendingScheduleAttention(store, rule.id, options?.exemptRunId);
+    hasPendingScheduleAttention(store, rule.id);
 
   if (inFlight) {
     if (rule.point === undefined && rule.nextAt === undefined && rule.endingPendingDrain === true) {

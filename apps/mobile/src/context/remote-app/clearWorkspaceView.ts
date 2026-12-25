@@ -105,6 +105,7 @@ export function resetActiveWorkspaceView(refs: ClearWorkspaceViewRefs, options?:
     messagesBySession: {},
     hasMoreBySession: {},
     queuedBySession: {},
+    memoryEpochByBot: {},
   });
   useFlowStore.getState().patch({
     flows: [],

@@ -1,6 +1,6 @@
 import type { Item, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { queryActiveRuns } from '../storage/indexed-queries';
+import { queryActiveRuns, queryLatestAssistantRunIdForSession } from '../storage/indexed-queries';
 import type { ControlActions } from './control-actions';
 import type { AutoSettledMemoryEntry } from './memory-reviews';
 import type { Memories } from './memory';
@@ -75,24 +75,7 @@ export function createAutoReviewReceiptAttacher(deps: {
   }
 
   function findLatestSettledAssistantRunId(botId: string, sessionId: string): string | undefined {
-    let latestRunId: string | undefined;
-    let latestSeq = -1;
-    for (const msg of deps.store.list<StoredMessageLike>(STORE_TABLES.messages)) {
-      if (
-        msg.botId === botId &&
-        msg.sessionId === sessionId &&
-        msg.role === 'assistant' &&
-        typeof msg.runId === 'string' &&
-        msg.runId
-      ) {
-        const seq = typeof msg.seq === 'number' ? msg.seq : (msg.createdAt ?? 0);
-        if (seq >= latestSeq) {
-          latestSeq = seq;
-          latestRunId = msg.runId;
-        }
-      }
-    }
-    return latestRunId;
+    return queryLatestAssistantRunIdForSession(deps.store, botId, sessionId);
   }
 
   function attachEntriesToSession(botId: string, sessionId: string, entries: readonly AutoSettledMemoryEntry[]): void {

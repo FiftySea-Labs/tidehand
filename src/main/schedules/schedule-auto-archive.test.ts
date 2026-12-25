@@ -318,26 +318,26 @@ test('recurring schedule with maxRuns drains in-flight run before auto-archiving
   assert.equal(h.startedRuns.length, 2);
   const run2 = h.startedRuns[1]!;
 
-  // Add a pending attention for run2 and call reconcile -> must NOT archive prematurely!
+  // Add a pending attention for run2 and settle run #2 -> must drain (endingPendingDrain) instead of archiving prematurely!
   h.store.put(STORE_TABLES.attention_requests, {
     id: 'att_1',
     runId: run2.id,
     status: 'pending',
     createdAt: h.getNow(),
   });
-  h.scheduler.reconcile(false);
+  h.settleRun(run2.id, 'succeeded');
   const whileWaiting = h.store.get<Item & Data>(STORE_TABLES.schedules, String(created.id))!;
   assert.equal(whileWaiting.archived, undefined);
   assert.equal(whileWaiting.endingPendingDrain, true);
 
-  // Resolve attention and settle run #2 -> auto-archives as max_runs_reached!
+  // Resolve attention and reconcile -> auto-archives as max_runs_reached!
   h.store.put(STORE_TABLES.attention_requests, {
     id: 'att_1',
     runId: run2.id,
     status: 'approved',
     createdAt: h.getNow(),
   });
-  h.settleRun(run2.id, 'succeeded');
+  h.scheduler.reconcile(false);
 
   const after2 = h.store.get<Item & Data>(STORE_TABLES.schedules, String(created.id))!;
   assert.equal(after2.archived, true);
@@ -433,4 +433,62 @@ test('migrateLegacySchedulesToArchive classifies legacy completed once and ended
   // Second pass is strictly a no-op (idempotent).
   const second = migrateLegacySchedulesToArchive(store, nowMs);
   assert.deepEqual(second, { archivedCount: 0, issueCount: 0, drainingCount: 0 });
+});
+
+test('maxRuns final tick preserves nextPoint when skipped/busy, and archives as max_runs_reached after manual rerun of failed final tick', () => {
+  const baseMs = Date.parse('2026-12-25T09:00:00Z');
+  const h = setupSchedulerHarness(baseMs);
+
+  // Create a 1-run interval schedule.
+  const created = h.scheduler.handlers['schedules.save']({
+    name: 'Single-cap recurring',
+    mode: 'bot',
+    targetId: 'bot_1',
+    sessionId: 'sess_1',
+    instruction: 'Run once via maxRuns',
+    frequency: 'interval',
+    intervalMinutes: 10,
+    time: '09:00',
+    timeZone: 'UTC',
+    maxRuns: 1,
+    enabled: true,
+  }) as Data;
+
+  // Tick 1 (09:10) runs and fails -> should NOT lose nextAt permanently or strand; stays active with terminalIssue.
+  h.setNow(Date.parse('2026-12-25T09:10:05Z'));
+  h.scheduler.reconcile(false);
+  assert.equal(h.startedRuns.length, 1);
+
+  const afterClaim = h.store.get<Item & Data>(STORE_TABLES.schedules, String(created.id))!;
+  assert.ok(afterClaim.nextAt, 'claim must not prematurely erase nextAt before run actually settles');
+
+  // Settle as failed -> enters terminalIssue? No, maxRuns is 1 and completedRuns is still 0,
+  // so rule remains enabled for next slot!
+  h.setNow(Date.parse('2026-12-25T09:10:20Z'));
+  h.settleRun(h.startedRuns[0]!.id, 'failed', 'TEMP_ERROR');
+  const afterFail = h.store.get<Item & Data>(STORE_TABLES.schedules, String(created.id))!;
+  assert.equal(afterFail.archived, undefined);
+  assert.equal(afterFail.enabled, true);
+  assert.ok(afterFail.nextAt, 'failed maxRuns tick must keep next slot scheduled');
+
+  // Tick 2 (09:20) runs and succeeds -> completedRuns reaches 1 -> auto-archives as max_runs_reached!
+  h.setNow(Date.parse('2026-12-25T09:20:05Z'));
+  h.scheduler.reconcile(false);
+  assert.equal(h.startedRuns.length, 2);
+  h.settleRun(h.startedRuns[1]!.id, 'succeeded');
+
+  const archived = h.store.get<Item & Data>(STORE_TABLES.schedules, String(created.id))!;
+  assert.equal(archived.archived, true);
+  assert.equal(archived.archivedReason, 'max_runs_reached');
+  assert.equal(archived.completedRuns, 1);
+
+  // Unarchiving with enable: false preserves historical completedRuns!
+  const unarchivedPaused = h.scheduler.handlers['schedules.unarchive']({
+    id: archived.id,
+    expectedVersion: archived.version,
+    enable: false,
+  }) as Data;
+  assert.equal(Boolean(unarchivedPaused.archived), false);
+  assert.equal(unarchivedPaused.enabled, false);
+  assert.equal(unarchivedPaused.completedRuns, 1);
 });

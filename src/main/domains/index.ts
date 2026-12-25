@@ -414,6 +414,7 @@ export function createDomains(
       onVersionChanged: (flowId, newVersion, opts) => {
         flowRetrospectiveRef?.onFlowVersionChanged(flowId, newVersion, opts);
       },
+      onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
       getCapabilityProbes,
       hasChannelBridge: () => Boolean(bridges.channel),
     },
@@ -423,13 +424,7 @@ export function createDomains(
     ...(options.now ? { now: options.now } : {}),
   });
   memory.setLatestUndoableBatchReader((botId) => curation.latestUndoableBatch(botId));
-  memory.setReaddGuardHooks({
-    matches: (botId, candidateText, nowMs, sourceRefs) =>
-      curation.matchesReaddGuard(botId, candidateText, nowMs ?? Date.now(), undefined, sourceRefs),
-    record: (botId, sourceMemoryId, rawText, reason, nowMs, sourceMessageIds) =>
-      curation.addReaddGuard(botId, sourceMemoryId, rawText, reason, nowMs, undefined, sourceMessageIds),
-    clearMatching: (botId, rawText, nowMs) => curation.clearMatchingReaddGuards(botId, rawText, nowMs),
-  });
+  memory.setReaddGuardHooks(curation.toMemoryReaddGuardHooks());
   const reviews = createReviews(store, runs, bots, memory, {
     isReaddBlocked: (botId, candidateText, sourceRefs) =>
       Boolean(curation.matchesReaddGuard(botId, candidateText, Date.now(), undefined, sourceRefs)),

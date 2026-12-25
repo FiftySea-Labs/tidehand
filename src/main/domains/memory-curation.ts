@@ -33,13 +33,7 @@ import {
   type MemoryUndoPreview,
   type MemoryUndoResult,
 } from './memory-model';
-import {
-  addBotReaddGuard,
-  clearBotMatchingReaddGuards,
-  matchesBotReaddGuard,
-  putReviewAutoSettleBatch,
-  removeBotReaddGuardsBySource,
-} from './memory-curation-helpers';
+import { createBotReaddGuardAdapter } from './memory-curation-helpers';
 import { parseCurationJson, type ParsedCurationOp } from './memory-curation-parser';
 import { planEssentialOverflow } from './memory-overflow';
 import { STORE_TABLES as T } from '../../shared/store-tables';
@@ -173,32 +167,14 @@ export function createMemoryCuration(
       .map(normalizeMemoryRecord);
   }
 
-  const matchesReaddGuard = (
-    botId: string,
-    candidateText: string,
-    nowMs: number,
-    exemptMemoryIds?: ReadonlySet<string>,
-    sourceRefs?: readonly string[],
-  ) => matchesBotReaddGuard(store, botId, candidateText, nowMs, exemptMemoryIds, sourceRefs);
-
-  const addReaddGuard = (
-    botId: string,
-    sourceMemoryId: string,
-    rawText: string,
-    reason: MemoryReaddGuard['reason'],
-    nowMs: number,
-    batchId?: string,
-    sourceMessageIds?: readonly string[],
-  ) => addBotReaddGuard(store, botId, sourceMemoryId, rawText, reason, nowMs, batchId, sourceMessageIds);
-
-  const clearMatchingReaddGuards = (botId: string, rawText: string, nowMs = clock()) =>
-    clearBotMatchingReaddGuards(store, botId, rawText, nowMs);
-
-  const removeReaddGuardsBySource = (botId: string, sourceMemoryId: string) =>
-    removeBotReaddGuardsBySource(store, botId, sourceMemoryId);
-
-  const recordReviewAutoSettleBatch = (params: Parameters<typeof putReviewAutoSettleBatch>[2]) =>
-    putReviewAutoSettleBatch(store, CURATION_MAX_ITEMS_SHOWN, params);
+  const {
+    matchesReaddGuard,
+    addReaddGuard,
+    clearMatchingReaddGuards,
+    removeReaddGuardsBySource,
+    recordReviewAutoSettleBatch,
+    toMemoryReaddGuardHooks,
+  } = createBotReaddGuardAdapter(store, clock, CURATION_MAX_ITEMS_SHOWN);
 
   /**
    * Stage A: Deterministic zero-LLM expiry sweep for a single BOT.
@@ -1354,6 +1330,7 @@ export function createMemoryCuration(
     clearMatchingReaddGuards,
     removeReaddGuardsBySource,
     recordReviewAutoSettleBatch,
+    toMemoryReaddGuardHooks,
   };
 }
 

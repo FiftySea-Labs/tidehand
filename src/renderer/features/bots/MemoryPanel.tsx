@@ -171,6 +171,40 @@ export function MemoryPanel(props: { bot: Bot }) {
     }
   }
 
+  async function dismissAutoMemory(memory: Memory) {
+    const targetBotId = props.bot.id;
+    try {
+      const dismissed = await invoke<Memory>('memory.dismiss', {
+        botId: targetBotId,
+        id: memory.id,
+        expectedVersion: memory.version,
+      });
+      refreshHostViews();
+      toast.info(t('desktop.bots.memoryDismissedToast'), {
+        id: `memory-dismiss-${targetBotId}-${memory.id}`,
+        duration: DELETE_UNDO_MS,
+        dismissible: true,
+        action: {
+          label: t('common.action.undo'),
+          accent: true,
+          onClick: () => {
+            void runRowAction(
+              () =>
+                invoke('memory.restoreRetired', {
+                  botId: targetBotId,
+                  id: dismissed.id,
+                  expectedVersion: dismissed.version,
+                }),
+              t('desktop.execution.memoryReads.resumedNotice'),
+            );
+          },
+        },
+      });
+    } catch (err) {
+      toast.error(formatError(err).message);
+    }
+  }
+
   function scheduleDelete(memory: Memory) {
     if (pendingDeletes.has(memory.id)) return;
     const targetBotId = props.bot.id;
@@ -570,20 +604,7 @@ export function MemoryPanel(props: { bot: Bot }) {
                       t('desktop.execution.memoryReads.resumedNotice'),
                     )
                   }
-                  onDismissAuto={
-                    optOutSupported()
-                      ? () =>
-                          void runRowAction(
-                            () =>
-                              invoke('memory.dismiss', {
-                                botId: props.bot.id,
-                                id: memory.id,
-                                expectedVersion: memory.version,
-                              }),
-                            t('desktop.bots.memoryDismissedToast'),
-                          )
-                      : undefined
-                  }
+                  onDismissAuto={optOutSupported() ? () => void dismissAutoMemory(memory) : undefined}
                   onRevertAutoUpdate={
                     optOutSupported()
                       ? () =>
@@ -716,15 +737,7 @@ export function MemoryPanel(props: { bot: Bot }) {
                       onClick={() => {
                         const target = mem();
                         setRowMenu(undefined);
-                        void runRowAction(
-                          () =>
-                            invoke('memory.dismiss', {
-                              botId: props.bot.id,
-                              id: target.id,
-                              expectedVersion: target.version,
-                            }),
-                          t('desktop.bots.memoryDismissedToast'),
-                        );
+                        void dismissAutoMemory(target);
                       }}
                     >
                       <Icon name="close" size="sm" />

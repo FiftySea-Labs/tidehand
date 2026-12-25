@@ -27,6 +27,7 @@ import type { MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { createModalTransitionController } from '../features/ui/modalTransition';
 import { tMobile, type MobileLanguage } from '../i18n';
+import { useChatStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { BotInspectorActivityTab } from './bot-inspector/BotInspectorActivityTab';
 import { BotInspectorOverviewTab, type BotInspectorActionRow } from './bot-inspector/BotInspectorOverviewTab';
@@ -195,6 +196,7 @@ export function BotInspectorModal(props: {
 
   const bot = props.bot;
   const botId = bot?.id;
+  const memoryEpoch = useChatStore((s) => (botId ? (s.memoryEpochByBot[botId] ?? 0) : 0));
   const memoryReqSeqRef = useRef(0);
   const memoryReviewReqSeqRef = useRef(0);
   const proactiveReqSeqRef = useRef(0);
@@ -264,6 +266,26 @@ export function BotInspectorModal(props: {
     },
     [memoryFilter, props.language, props.onLoadMemory],
   );
+
+  useEffect(() => {
+    if (!props.visible || tab !== 'memory' || !botId || memoryEpoch <= 0) return;
+    fetchMemories(botId, memoryQuery);
+    if (props.canReviewMemoryCandidates && props.onLoadCandidates) {
+      void props
+        .onLoadCandidates(botId)
+        .then(setMemoryCandidates)
+        .catch(() => {});
+    }
+  }, [
+    botId,
+    fetchMemories,
+    memoryEpoch,
+    memoryQuery,
+    props.canReviewMemoryCandidates,
+    props.onLoadCandidates,
+    props.visible,
+    tab,
+  ]);
 
   useEffect(() => {
     if (!props.visible || !botId) {

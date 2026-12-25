@@ -11,17 +11,10 @@ import {
   type Store,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { hasFlowExternalDirectoryBinding } from '../policy/flow-directory-scope';
-import {
-  type CallerBotPrivilegeLike,
-  evaluateScheduleReadiness,
-  inspectFlowStaticDelegationRisk,
-} from '../policy/schedule-readiness';
-import { isShellAllowed } from '../policy/shell-policy';
+import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import { nextPoint } from '../schedules/calendar';
-import { resolveValidatedScheduleEndAt, resolveValidatedScheduleMaxRuns } from '../schedules/end-time-and-cleanup';
 import { listUnifiedScheduleOccurrences } from '../schedules/occurrence-history';
 import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/approval-middleware';
 import type { Flows } from './flows';
@@ -32,6 +25,7 @@ import {
   assertWritableRule,
   canNonOwnerMutateSchedules,
   canNonOwnerToggleRule,
+  evaluateHighRiskScheduleTarget,
   formatOccurrenceWithRun,
   getActiveRule,
   isCrossObjectScheduleRule,
@@ -40,9 +34,12 @@ import {
   optionalTimingFields,
   ownsSchedule,
   previewNextRuns,
+  resolveCallerBot,
   resolveRequestedExternalChannels,
   resolveRequestedSchedulePreRunGuard,
+  resolveScheduleMutationApproval,
   resolveScheduleRule,
+  resolveScheduleToolBounds,
   resolveTargetMeta,
   resolveTimingWithDefaults,
   selectNonOwnerScheduleSpecs,
@@ -156,78 +153,6 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
     ];
   }
   return [];
-}
-
-function evaluateHighRiskScheduleTarget(params: {
-  store: Store;
-  mode: 'bot' | 'flow';
-  callerBotId: string;
-  callerBotRecord?: CallerBotPrivilegeLike;
-  callerWorkspace?: string;
-  targetId: string;
-  targetFlow?: ReturnType<Flows['active']>;
-  flowInput?: Data;
-}): boolean {
-  if (params.mode === 'bot') return params.targetId !== params.callerBotId;
-  const flow = params.targetFlow;
-  if (!flow) return true;
-  const flowDelegationRisk = inspectFlowStaticDelegationRisk(params.store, flow, params.callerBotRecord);
-  const callerHasShell = isShellAllowed('bot', params.callerBotRecord);
-  const flowHasShell = isShellAllowed('flow', flow);
-  return (
-    flow.allowWorkspaceWrite === true ||
-    (flowHasShell && !callerHasShell) ||
-    flow.permissionPolicy === 'trusted' ||
-    hasFlowExternalDirectoryBinding(flow, params.callerWorkspace, params.flowInput) ||
-    flowDelegationRisk.hasCrossObjectBinding ||
-    flowDelegationRisk.escalatesPrivilege
-  );
-}
-
-function resolveCallerBot(store: Store, botId: string) {
-  const record = store.get<
-    Item & {
-      name?: string;
-      workspacePath?: string;
-      permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
-      allowShell?: boolean;
-    }
-  >(STORE_TABLES.bots, botId);
-  const workspacePath =
-    typeof record?.workspacePath === 'string' && record.workspacePath.trim() ? record.workspacePath.trim() : undefined;
-  return { record, workspacePath };
-}
-
-function resolveScheduleMutationApproval(params: {
-  baseTier: BuiltinToolSpec['approvalTier'];
-  highRisk: boolean;
-  trustedAutoApprove: boolean;
-  directApply: boolean;
-  nonOwner: boolean;
-  isGroupChannel: boolean;
-  destinationOverride: string;
-  sensitiveReason: string;
-}) {
-  const decision = evaluateToolApprovalPolicy({
-    approvalTier: params.highRisk ? 'L3_destructive' : params.baseTier,
-    ctx: {
-      trustedAutoApprove: params.trustedAutoApprove,
-      directApplyAllowed: params.directApply,
-      nonOwnerRun: params.nonOwner,
-      isGroupChannel: params.isGroupChannel,
-    },
-    allowDirectApplyWithUndo: !params.highRisk,
-    destructive: params.highRisk,
-    ...(params.highRisk ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
-  });
-  return {
-    requiresApproval: decision.requiresApproval,
-    options: {
-      destinationOverride: params.destinationOverride,
-      sensitiveReason: params.sensitiveReason,
-      ...(params.highRisk ? fromApprovalDecision(decision) : {}),
-    },
-  };
 }
 
 export async function executeScheduleTool(
@@ -530,16 +455,11 @@ export async function executeScheduleTool(
     }
 
     const commitNow = Date.now();
-    const resolvedEndAt = resolveValidatedScheduleEndAt({
+    const { endAt: resolvedEndAt, maxRuns: resolvedMaxRuns } = resolveScheduleToolBounds({
       rawEndAt: input.endAt,
-      frequency: timing.frequency,
-      isAgentCaller: true,
-      nowMs: commitNow,
-    });
-    const resolvedMaxRuns = resolveValidatedScheduleMaxRuns({
       rawMaxRuns: input.maxRuns,
       frequency: timing.frequency,
-      isAgentCaller: true,
+      nowMs: commitNow,
     });
     const rawPoint = enabled ? nextPoint(timing, commitNow) : undefined;
     const point = typeof resolvedEndAt === 'number' && rawPoint && rawPoint.at >= resolvedEndAt ? undefined : rawPoint;
@@ -797,18 +717,12 @@ export async function executeScheduleTool(
     }
 
     const commitNow = Date.now();
-    const nextEndAt = resolveValidatedScheduleEndAt({
+    const { endAt: nextEndAt, maxRuns: nextMaxRuns } = resolveScheduleToolBounds({
       rawEndAt: input.endAt,
-      frequency: mergedTiming.frequency,
-      previous: latest,
-      isAgentCaller: true,
-      nowMs: commitNow,
-    });
-    const nextMaxRuns = resolveValidatedScheduleMaxRuns({
       rawMaxRuns: input.maxRuns,
       frequency: mergedTiming.frequency,
       previous: latest,
-      isAgentCaller: true,
+      nowMs: commitNow,
     });
     const rawPoint = latest.enabled ? nextPoint(mergedTiming, commitNow) : undefined;
     const point = typeof nextEndAt === 'number' && rawPoint && rawPoint.at >= nextEndAt ? undefined : rawPoint;

@@ -306,6 +306,17 @@ export function ScheduleEditor(props: {
     if (activeChatSessions().some((session) => session.id === current)) return true;
     return current === existingBoundSessionId() && !sessionsLoaded();
   };
+  const parsedMaxRunsInput = () => {
+    if (frequency() === 'once') return { valid: true as const, value: undefined as number | null | undefined };
+    const clean = maxRunsText().trim();
+    if (!clean) {
+      return { valid: true as const, value: props.existing?.maxRuns !== undefined ? null : undefined };
+    }
+    if (!/^\d+$/.test(clean)) return { valid: false as const, value: undefined };
+    const num = Number.parseInt(clean, 10);
+    if (!Number.isInteger(num) || num < 1 || num > 1_000) return { valid: false as const, value: undefined };
+    return { valid: true as const, value: num };
+  };
   const ready = () =>
     !!name().trim() &&
     !!owner() &&
@@ -314,6 +325,7 @@ export function ScheduleEditor(props: {
     (!needsClock() || !!time()) &&
     (frequency() !== 'once' || !!date()) &&
     (frequency() !== 'cron' || cronExpr().trim().split(/\s+/).length === 5) &&
+    parsedMaxRunsInput().valid &&
     (mode() !== 'bot' || (!!instruction().trim() && hasValidConversationSelection()));
 
   function changeOwner(key: string) {
@@ -406,11 +418,7 @@ export function ScheduleEditor(props: {
                   : props.existing?.endAt !== undefined
                     ? null
                     : undefined,
-                maxRuns: maxRunsText().trim()
-                  ? Number.parseInt(maxRunsText().trim(), 10)
-                  : props.existing?.maxRuns !== undefined
-                    ? null
-                    : undefined,
+                maxRuns: parsedMaxRunsInput().value,
               }
             : {}),
           input: mode() === 'flow' ? gatherInputs(selectedFlow()?.inputFields ?? [], values()) : undefined,
