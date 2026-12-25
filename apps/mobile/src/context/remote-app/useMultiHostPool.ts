@@ -19,6 +19,7 @@ import {
 import { evaluateIncomingRelayEndpoint, parseRelayEndpointTopicEvent } from '@tidehand/remote-client';
 import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
 import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
+import { clearMobileProjectFolderViewPrefsForHost } from '../../features/projects/projectFolderViewPrefs';
 import { getSharedProjectOfflineQueue } from '../../features/projects/projectOfflineQueueRuntime';
 import { mobileToast } from '../../components/toast';
 import { createAttentionController, type MobileAttentionItem } from '../../features/attention/attentionStore';
@@ -865,6 +866,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           useAttentionStore.getState().syncUnifiedInbox(revokedHostId, null, activeHostRef.current?.hostId);
           clearAttachmentThumbnailCache(revokedHostId);
           clearPinnedProjectFileCache(revokedHostId);
+          clearMobileProjectFolderViewPrefsForHost(revokedHostId);
           void dismissDeliveredNotificationsForHost(revokedHostId).catch(() => {
             // Best-effort notification cleanup on revocation.
           });

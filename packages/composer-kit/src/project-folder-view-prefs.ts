@@ -95,6 +95,32 @@ function sanitizePreferenceEntry(raw: unknown): ProjectFolderViewPreference | nu
   };
 }
 
+interface ParsedBucketCacheEntry {
+  raw: string | null;
+  bucket: Record<string, ProjectFolderViewPreference>;
+}
+
+const parsedBucketCache = new WeakMap<SyncKeyValueStorageLike, Map<string, ParsedBucketCacheEntry>>();
+
+function readCachedBucket(
+  storage: SyncKeyValueStorageLike,
+  storageKey: string,
+): Record<string, ProjectFolderViewPreference> {
+  const raw = storage.getItem(storageKey);
+  let byKey = parsedBucketCache.get(storage);
+  const cached = byKey?.get(storageKey);
+  if (cached && cached.raw === raw) {
+    return cached.bucket;
+  }
+  const bucket = parseProjectFolderViewPrefsBucket(raw);
+  if (!byKey) {
+    byKey = new Map();
+    parsedBucketCache.set(storage, byKey);
+  }
+  byKey.set(storageKey, { raw, bucket });
+  return bucket;
+}
+
 export function parseProjectFolderViewPrefsBucket(
   raw: string | null | undefined,
 ): Record<string, ProjectFolderViewPreference> {
@@ -105,7 +131,7 @@ export function parseProjectFolderViewPrefsBucket(
     if (!parsed.entries || typeof parsed.entries !== 'object' || Array.isArray(parsed.entries)) return {};
     const out: Record<string, ProjectFolderViewPreference> = {};
     for (const [k, v] of Object.entries(parsed.entries)) {
-      if (!k || !k.includes('::')) continue;
+      if (!k?.includes('::')) continue;
       const sanitized = sanitizePreferenceEntry(v);
       if (sanitized) out[k] = sanitized;
     }
@@ -148,9 +174,7 @@ export function readProjectFolderViewPref(
 ): ProjectFolderViewPreference | null {
   if (!storage || !projectId.trim()) return null;
   try {
-    const raw = storage.getItem(getProjectFolderViewPrefsStorageKey(hostId));
-    if (!raw) return null;
-    const entries = parseProjectFolderViewPrefsBucket(raw);
+    const entries = readCachedBucket(storage, getProjectFolderViewPrefsStorageKey(hostId));
     return entries[makeProjectFolderViewEntryKey(projectId, relDir)] ?? null;
   } catch {
     return null;
@@ -194,7 +218,14 @@ export function patchProjectFolderViewPref(
     };
     entries[entryKey] = nextEntry;
     const pruned = pruneBucketToMaxEntries(entries, options?.maxEntries ?? MAX_PROJECT_FOLDER_VIEW_PREFS_PER_HOST);
-    storage.setItem(storageKey, serializeProjectFolderViewPrefsBucket(pruned));
+    const serialized = serializeProjectFolderViewPrefsBucket(pruned);
+    storage.setItem(storageKey, serialized);
+    let byKey = parsedBucketCache.get(storage);
+    if (!byKey) {
+      byKey = new Map();
+      parsedBucketCache.set(storage, byKey);
+    }
+    byKey.set(storageKey, { raw: serialized, bucket: pruned });
     return nextEntry;
   } catch {
     return null;
@@ -206,8 +237,10 @@ export function clearProjectFolderViewPrefsForHost(
   hostId: string | undefined,
 ): void {
   if (!storage) return;
+  const storageKey = getProjectFolderViewPrefsStorageKey(hostId);
+  parsedBucketCache.get(storage)?.delete(storageKey);
   try {
-    storage.removeItem(getProjectFolderViewPrefsStorageKey(hostId));
+    storage.removeItem(storageKey);
   } catch {
     // Ignore storage removal errors.
   }

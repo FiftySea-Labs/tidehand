@@ -60,11 +60,11 @@ export interface ProjectFolderViewPreference {
 ### 3.3 Platform Adapters
 
 1. **Desktop (`src/renderer/features/projects/editor/projectFolderViewPrefs.ts`)**:
-   - Wraps `@tidehand/composer-kit` over `window.localStorage`.
+   - Wraps `@tidehand/composer-kit` over `window.localStorage` (backed by a raw-string-keyed parsed-bucket cache and a reactive invalidation epoch signal so clearing a host immediately drops mounted overrides).
    - Wired into `src/renderer/app/App.tsx` host-revocation / unpair / ACL-change cleanup alongside `clearProjectDraftsForHost`.
 2. **Mobile (`apps/mobile/src/features/projects/projectFolderViewPrefs.ts`)**:
-   - Wraps `@tidehand/composer-kit` over `getSharedMobilePrefsStorage()` (`tidehand.prefs.v1` MMKV) with synchronous `getItemSync` reads, immediate write-through mirror, and async `setItem` / `removeItem` persistence.
-   - Wired into `apps/mobile/src/context/remote-app/useHostLifecycleActions.ts` on host unpair and revocation.
+   - Wraps `@tidehand/composer-kit` over `getSharedMobilePrefsStorage()` (`tidehand.prefs.v1` MMKV) with synchronous `getItemSync` reads, immediate write-through mirror, parsed-bucket caching, and `useSyncExternalStore` invalidation epoch on host cleanup.
+   - Wired into both `apps/mobile/src/context/remote-app/useHostLifecycleActions.ts` (user unpair and local cache clear) and `apps/mobile/src/context/remote-app/useMultiHostPool.ts` (`onHostRevoked` server-initiated revocation).
 
 ## 4. Interaction & Resolution Rules
 

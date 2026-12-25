@@ -10,7 +10,11 @@ import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
-import { readDesktopProjectFolderViewPref, saveDesktopProjectFolderViewPref } from './editor/projectFolderViewPrefs';
+import {
+  getDesktopProjectFolderViewPrefsEpoch,
+  readDesktopProjectFolderViewPref,
+  saveDesktopProjectFolderViewPref,
+} from './editor/projectFolderViewPrefs';
 import type { ProjectActiveSelection } from './live-types';
 
 const CLOSED_STATUSES = new Set(['submitted', 'graded', 'published', 'final', 'done', 'archived', 'completed']);
@@ -96,6 +100,7 @@ export function ProjectFolderCalendarView(props: {
   const [creatingDate, setCreatingDate] = createSignal<string | undefined>();
   const [localOverride, setLocalOverride] = createSignal<{
     scopeKey: string;
+    epoch: number;
     subMode?: ProjectCalendarSubModePref;
     selectedField?: string;
   }>();
@@ -104,24 +109,31 @@ export function ProjectFolderCalendarView(props: {
   const scopeKey = createMemo(() => `${hostId()}::${props.projectId}::${normalizeProjectFolderRelDir(props.relDir)}`);
   const savedPref = createMemo(() => {
     void scopeKey();
+    void getDesktopProjectFolderViewPrefsEpoch();
     return readDesktopProjectFolderViewPref(hostId(), props.projectId, props.relDir);
   });
   const selectedField = createMemo<string | undefined>(() => {
     const ov = localOverride();
-    if (ov && ov.scopeKey === scopeKey() && ov.selectedField !== undefined) return ov.selectedField;
+    const epoch = getDesktopProjectFolderViewPrefsEpoch();
+    if (ov && ov.scopeKey === scopeKey() && ov.epoch === epoch && ov.selectedField !== undefined) {
+      return ov.selectedField;
+    }
     return savedPref()?.calendarDateField;
   });
   const subMode = createMemo<'auto' | ProjectCalendarSubModePref>(() => {
     const ov = localOverride();
-    if (ov && ov.scopeKey === scopeKey() && ov.subMode) return ov.subMode;
+    const epoch = getDesktopProjectFolderViewPrefsEpoch();
+    if (ov && ov.scopeKey === scopeKey() && ov.epoch === epoch && ov.subMode) return ov.subMode;
     return savedPref()?.calendarSubMode ?? 'auto';
   });
 
   function selectDateField(field: string) {
     const key = scopeKey();
+    const epoch = getDesktopProjectFolderViewPrefsEpoch();
     setLocalOverride((prev) => ({
-      ...(prev?.scopeKey === key ? prev : {}),
+      ...(prev?.scopeKey === key && prev.epoch === epoch ? prev : {}),
       scopeKey: key,
+      epoch,
       selectedField: field,
     }));
     saveDesktopProjectFolderViewPref(hostId(), props.projectId, props.relDir, { calendarDateField: field });
@@ -129,9 +141,11 @@ export function ProjectFolderCalendarView(props: {
 
   function selectSubMode(next: ProjectCalendarSubModePref) {
     const key = scopeKey();
+    const epoch = getDesktopProjectFolderViewPrefsEpoch();
     setLocalOverride((prev) => ({
-      ...(prev?.scopeKey === key ? prev : {}),
+      ...(prev?.scopeKey === key && prev.epoch === epoch ? prev : {}),
       scopeKey: key,
+      epoch,
       subMode: next,
     }));
     saveDesktopProjectFolderViewPref(hostId(), props.projectId, props.relDir, { calendarSubMode: next });

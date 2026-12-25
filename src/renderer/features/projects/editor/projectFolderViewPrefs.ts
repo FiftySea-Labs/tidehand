@@ -46,11 +46,18 @@ export function saveDesktopProjectFolderViewPref(
   return patchProjectFolderViewPref(storage, hostId, projectId, relDir, patch);
 }
 
+const [desktopPrefsEpoch, setDesktopPrefsEpoch] = createSignal(0);
+
+export function getDesktopProjectFolderViewPrefsEpoch(): number {
+  return desktopPrefsEpoch();
+}
+
 export function clearDesktopProjectFolderViewPrefsForHost(
   hostId: string | undefined,
   storage: SyncKeyValueStorageLike | null = getDesktopLocalStorage(),
 ): void {
   clearProjectFolderViewPrefsForHost(storage, hostId);
+  setDesktopPrefsEpoch((v) => v + 1);
 }
 
 /**
@@ -74,27 +81,30 @@ export function useDesktopProjectFolderViewMode(params: {
       ? `${params.hostId()}::${params.projectId()}::${normalizeProjectFolderRelDir(params.selection().relPath)}`
       : undefined,
   );
-  const [userPick, setUserPick] = createSignal<{ scopeKey: string; mode: ProjectFolderViewMode }>();
+  const [userPick, setUserPick] = createSignal<{ scopeKey: string; epoch: number; mode: ProjectFolderViewMode }>();
   const [smartPick, setSmartPick] = createSignal<{ scopeKey: string; mode: ProjectFolderViewMode }>();
 
   const savedViewMode = createMemo<ProjectFolderViewMode | undefined>(() => {
+    void desktopPrefsEpoch();
     if (!scopeKey()) return undefined;
     return readDesktopProjectFolderViewPref(params.hostId(), params.projectId(), params.selection().relPath)?.viewMode;
   });
 
-  // Compute smart default at most once per opened directory when no saved/user mode exists.
+  // Compute smart default at most once per opened directory when no saved/user/manifest mode exists.
   createEffect(
     () => ({
       key: scopeKey(),
+      epoch: desktopPrefsEpoch(),
       relPath: params.selection().relPath,
       manifest: params.manifest(),
       data: params.dirData(),
       saved: savedViewMode(),
       picked: userPick(),
     }),
-    ({ key, relPath, manifest, data, saved, picked }) => {
+    ({ key, epoch, relPath, manifest, data, saved, picked }) => {
       if (!key || !data || saved) return;
-      if (picked && picked.scopeKey === key) return;
+      if (picked && picked.scopeKey === key && picked.epoch === epoch) return;
+      if (resolveManifestDefaultFolderView(manifest, relPath)) return;
       const curSmart = untrack(() => smartPick());
       if (curSmart && curSmart.scopeKey === key) return;
       if (normalizeProjectFolderRelDir(data.relDir) !== normalizeProjectFolderRelDir(relPath)) {
@@ -108,19 +118,22 @@ export function useDesktopProjectFolderViewMode(params: {
   const folderMode = createMemo<ProjectFolderViewMode>(() => {
     const key = scopeKey();
     if (!key) return 'list';
+    const epoch = desktopPrefsEpoch();
     const picked = userPick();
-    if (picked && picked.scopeKey === key) return picked.mode;
+    if (picked && picked.scopeKey === key && picked.epoch === epoch) return picked.mode;
     const saved = savedViewMode();
     if (saved) return saved;
+    const manifestDefault = resolveManifestDefaultFolderView(params.manifest(), params.selection().relPath);
+    if (manifestDefault) return manifestDefault;
     const smart = smartPick();
     if (smart && smart.scopeKey === key) return smart.mode;
-    return resolveManifestDefaultFolderView(params.manifest(), params.selection().relPath) ?? 'list';
+    return 'list';
   });
 
   const setFolderMode = (mode: ProjectFolderViewMode) => {
     const key = scopeKey();
     if (!key) return;
-    setUserPick({ scopeKey: key, mode });
+    setUserPick({ scopeKey: key, epoch: untrack(() => desktopPrefsEpoch()), mode });
     saveDesktopProjectFolderViewPref(params.hostId(), params.projectId(), params.selection().relPath, {
       viewMode: mode,
     });

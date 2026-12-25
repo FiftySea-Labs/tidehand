@@ -263,4 +263,128 @@ describe('Desktop project folder view memory', () => {
     expect(readDesktopProjectFolderViewPref('local', 'proj-1', '04-Chapters')?.calendarSubMode).toBe('month');
     view.unmount();
   });
+
+  it('honors manifest.defaultView over smartPick even when dirData arrives before manifest, and invalidates mounted overrides on host clear', async () => {
+    const imageExts = new Set(['.png', '.jpg']);
+    let disposeRoot: (() => void) | undefined;
+    let folderMode!: () => string;
+    let setFolderMode!: (m: 'list' | 'table' | 'gallery' | 'calendar') => void;
+    let setManifest!: (m: ProjectManifestV1 | undefined) => void;
+
+    createRoot((dispose) => {
+      disposeRoot = dispose;
+      const [hostId] = createSignal('remote-1');
+      const [projectId] = createSignal('proj-1');
+      const [selection] = createSignal<ProjectActiveSelection>({ kind: 'dir', relPath: '01-Daily' });
+      const [manifest, _setManifest] = createSignal<ProjectManifestV1 | undefined>(undefined);
+      const [dirData] = createSignal<ProjectListDirResponse | undefined>({
+        relDir: '01-Daily',
+        entries: [
+          {
+            relPath: '01-Daily/a.md',
+            name: 'a.md',
+            kind: 'file',
+            ext: '.md',
+            size: 10,
+            mtimeMs: 1,
+            tier: 'editable',
+            editable: true,
+            aiReadOnly: false,
+            frontmatter: { status: 'draft' },
+          },
+          {
+            relPath: '01-Daily/b.md',
+            name: 'b.md',
+            kind: 'file',
+            ext: '.md',
+            size: 10,
+            mtimeMs: 2,
+            tier: 'editable',
+            editable: true,
+            aiReadOnly: false,
+            frontmatter: { status: 'done' },
+          },
+        ],
+        pinnedEntries: [],
+        aiReadOnlyDir: false,
+        truncated: false,
+      });
+      setManifest = _setManifest;
+
+      const controller = useDesktopProjectFolderViewMode({
+        hostId,
+        projectId,
+        selection,
+        manifest,
+        dirData,
+        imageExts,
+      });
+      folderMode = controller.folderMode;
+      setFolderMode = controller.setFolderMode;
+    });
+
+    await flushUi(1);
+    // Before manifest arrives, smart heuristic picks 'table' (>=2 frontmatter files).
+    expect(folderMode()).toBe('table');
+
+    // Once manifest arrives declaring defaultView: 'calendar', manifest MUST beat smartPick.
+    setManifest({
+      schemaVersion: 1,
+      propertySchemas: {
+        '01-Daily': { fields: [{ key: 'date', type: 'date' }], defaultView: 'calendar' },
+      },
+    });
+    await flushUi(1);
+    expect(folderMode()).toBe('calendar');
+
+    // Explicit user override beats manifest, and clearing host immediately drops the mounted override.
+    setFolderMode('list');
+    await flushUi(1);
+    expect(folderMode()).toBe('list');
+    clearDesktopProjectFolderViewPrefsForHost('remote-1');
+    await flushUi(1);
+    expect(folderMode()).toBe('calendar');
+    disposeRoot?.();
+  });
+
+  it('persists selected calendarDateField across remount and resets mounted override on host clear', async () => {
+    saveDesktopProjectFolderViewPref('remote-1', 'proj-1', '01-Daily', {
+      viewMode: 'calendar',
+      calendarSubMode: 'timeline',
+      calendarDateField: 'due',
+    });
+
+    const view = renderWithProviders(
+      () => (
+        <ProjectFolderCalendarView
+          hostId="remote-1"
+          projectId="proj-1"
+          relDir="01-Daily"
+          canWrite={true}
+          onSelectEntry={vi.fn()}
+          onMutated={vi.fn()}
+        />
+      ),
+      {
+        language: 'zh-CN',
+        handlers: {
+          'projects.files.listTimeline': (input) => {
+            const field = (input as { dateField?: string } | undefined)?.dateField ?? 'date';
+            return makeTimelineResult({ inferredDateField: field });
+          },
+        },
+      },
+    );
+    await flushUi(3);
+
+    const callsBeforeClear = view.bridge.calls.filter((c) => c.action === 'projects.files.listTimeline');
+    expect(callsBeforeClear.some((c) => (c.input as { dateField?: string })?.dateField === 'due')).toBe(true);
+    expect(view.container.querySelector('.project-timeline-rail')).not.toBeNull();
+
+    // Clearing the host invalidates saved prefs & mounted overrides immediately -> returns to default Month grid.
+    clearDesktopProjectFolderViewPrefsForHost('remote-1');
+    await flushUi(3);
+    expect(view.container.querySelector('.project-calendar-grid')).not.toBeNull();
+    view.unmount();
+  });
 });

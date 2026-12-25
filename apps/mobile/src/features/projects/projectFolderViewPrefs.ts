@@ -7,6 +7,7 @@
 
 import {
   clearProjectFolderViewPrefsForHost,
+  normalizeProjectFolderRelDir,
   patchProjectFolderViewPref,
   readProjectFolderViewPref,
   type ProjectFolderViewPreference,
@@ -17,6 +18,36 @@ import type { MobileKeyValueStorage } from '../../transport/mmkvStorage';
 
 const memoryMirror = new Map<string, string>();
 let defaultAdapter: SyncKeyValueStorageLike | null = null;
+let mobilePrefsEpoch = 0;
+const mobilePrefsListeners = new Set<() => void>();
+
+function bumpMobilePrefsEpoch(): void {
+  mobilePrefsEpoch += 1;
+  for (const listener of mobilePrefsListeners) listener();
+}
+
+export function getMobileProjectFolderViewPrefsEpoch(): number {
+  return mobilePrefsEpoch;
+}
+
+export function subscribeMobileProjectFolderViewPrefs(listener: () => void): () => void {
+  mobilePrefsListeners.add(listener);
+  return () => {
+    mobilePrefsListeners.delete(listener);
+  };
+}
+
+/**
+ * Guards timeline results against stale responses from a previous directory
+ * while navigating between calendar-mode folders.
+ */
+export function resolveCurrentMobileTimelineData<T extends { relDir: string }>(
+  data: T | null,
+  relDir: string,
+): T | null {
+  if (!data) return null;
+  return normalizeProjectFolderRelDir(data.relDir) === normalizeProjectFolderRelDir(relDir) ? data : null;
+}
 
 function resolveSharedMobilePrefsBacking(): Pick<
   MobileKeyValueStorage,
@@ -124,4 +155,5 @@ export function clearMobileProjectFolderViewPrefsForHost(
   storage: SyncKeyValueStorageLike = getDefaultMobileFolderViewStorage(),
 ): void {
   clearProjectFolderViewPrefsForHost(storage, hostId);
+  bumpMobilePrefsEpoch();
 }

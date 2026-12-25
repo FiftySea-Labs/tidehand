@@ -3,12 +3,18 @@ import {
   resolveEffectiveProjectCalendarMode,
   type ProjectCalendarSubModePref,
 } from '@tidehand/composer-kit';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
-import { readMobileProjectFolderViewPref, saveMobileProjectFolderViewPref } from './projectFolderViewPrefs';
+import {
+  getMobileProjectFolderViewPrefsEpoch,
+  readMobileProjectFolderViewPref,
+  resolveCurrentMobileTimelineData,
+  saveMobileProjectFolderViewPref,
+  subscribeMobileProjectFolderViewPrefs,
+} from './projectFolderViewPrefs';
 import type { MobileProjectTimelineItem, MobileProjectTimelineListResult } from './projectV6Client';
 
 const CLOSED_STATUSES = new Set(['submitted', 'graded', 'published', 'final', 'done', 'archived', 'completed']);
@@ -93,23 +99,35 @@ export function MobileProjectCalendarView(props: {
   const [selectedIso, setSelectedIso] = useState<string | null>(null);
   const [localOverride, setLocalOverride] = useState<{
     scopeKey: string;
+    epoch: number;
     subMode?: ProjectCalendarSubModePref;
     selectedField?: string;
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<MobileProjectTimelineListResult | null>(null);
+  const prefsEpoch = useSyncExternalStore(subscribeMobileProjectFolderViewPrefs, getMobileProjectFolderViewPrefsEpoch);
 
   const folderScopeKey = `${hostScope}::${projectId}::${normalizeProjectFolderRelDir(relDir)}`;
-  const savedPref = readMobileProjectFolderViewPref(hostScope, projectId, relDir);
+  const savedPref = useMemo(
+    () => readMobileProjectFolderViewPref(hostScope, projectId, relDir),
+    [hostScope, projectId, relDir, prefsEpoch],
+  );
   const subMode: 'auto' | ProjectCalendarSubModePref =
-    localOverride && localOverride.scopeKey === folderScopeKey && localOverride.subMode
+    localOverride &&
+    localOverride.scopeKey === folderScopeKey &&
+    localOverride.epoch === prefsEpoch &&
+    localOverride.subMode
       ? localOverride.subMode
       : (savedPref?.calendarSubMode ?? 'auto');
   const selectedField: string | undefined =
-    localOverride && localOverride.scopeKey === folderScopeKey && localOverride.selectedField !== undefined
+    localOverride &&
+    localOverride.scopeKey === folderScopeKey &&
+    localOverride.epoch === prefsEpoch &&
+    localOverride.selectedField !== undefined
       ? localOverride.selectedField
       : savedPref?.calendarDateField;
-  const effectiveMode = resolveEffectiveProjectCalendarMode(subMode, data?.axisKind);
+  const currentData = useMemo(() => resolveCurrentMobileTimelineData(data, relDir), [data, relDir]);
+  const effectiveMode = resolveEffectiveProjectCalendarMode(subMode, currentData?.axisKind);
 
   const cells = useMemo(() => buildCompactMonthDays(year, month), [year, month]);
   const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
@@ -119,12 +137,14 @@ export function MobileProjectCalendarView(props: {
 
   useEffect(() => {
     setSelectedIso(null);
+    setData(null);
   }, [folderScopeKey]);
 
   const handleSelectField = (field: string) => {
     setLocalOverride((prev) => ({
-      ...(prev && prev.scopeKey === folderScopeKey ? prev : {}),
+      ...(prev && prev.scopeKey === folderScopeKey && prev.epoch === prefsEpoch ? prev : {}),
       scopeKey: folderScopeKey,
+      epoch: prefsEpoch,
       selectedField: field,
     }));
     saveMobileProjectFolderViewPref(hostScope, projectId, relDir, { calendarDateField: field });
@@ -132,8 +152,9 @@ export function MobileProjectCalendarView(props: {
 
   const handleSelectSubMode = (next: ProjectCalendarSubModePref) => {
     setLocalOverride((prev) => ({
-      ...(prev && prev.scopeKey === folderScopeKey ? prev : {}),
+      ...(prev && prev.scopeKey === folderScopeKey && prev.epoch === prefsEpoch ? prev : {}),
       scopeKey: folderScopeKey,
+      epoch: prefsEpoch,
       subMode: next,
     }));
     saveMobileProjectFolderViewPref(hostScope, projectId, relDir, { calendarSubMode: next });
@@ -165,21 +186,21 @@ export function MobileProjectCalendarView(props: {
 
   const itemsByIso = useMemo(() => {
     const map = new Map<string, MobileProjectTimelineItem[]>();
-    for (const item of data?.items ?? []) {
+    for (const item of currentData?.items ?? []) {
       if (!item.resolvedDate || !/^\d{4}-\d{2}-\d{2}$/.test(item.resolvedDate)) continue;
       const list = map.get(item.resolvedDate) ?? [];
       list.push(item);
       map.set(item.resolvedDate, list);
     }
     return map;
-  }, [data]);
+  }, [currentData]);
 
   const visibleItems = useMemo(() => {
-    const all = data?.items ?? [];
+    const all = currentData?.items ?? [];
     if (effectiveMode === 'timeline') return all;
     if (selectedIso) return itemsByIso.get(selectedIso) ?? [];
     return all.filter((item) => item.resolvedDate?.startsWith(monthPrefix) || !item.resolvedDate);
-  }, [data, effectiveMode, selectedIso, itemsByIso, monthPrefix]);
+  }, [currentData, effectiveMode, selectedIso, itemsByIso, monthPrefix]);
 
   const shiftMonth = (delta: number) => {
     const next = new Date(year, month + delta, 1);
@@ -209,7 +230,7 @@ export function MobileProjectCalendarView(props: {
     'mobile.projects.calendarWeekdaySat',
   ] as const;
 
-  if (loading && !data) {
+  if (loading && !currentData) {
     return (
       <View style={styles.centerPad}>
         <ActivityIndicator color={c.muted} />
@@ -217,19 +238,22 @@ export function MobileProjectCalendarView(props: {
     );
   }
 
+  const showModeSwitch = Boolean(currentData && currentData.axisKind !== 'narrative');
+  const showFieldPicker = (currentData?.availableDateFields.length ?? 0) > 1;
+
   return (
     <View style={styles.container}>
-      {(data?.availableDateFields.length ?? 0) > 1 || data?.axisKind !== 'narrative' ? (
+      {showFieldPicker || showModeSwitch ? (
         <View style={styles.toolbarRow}>
-          {(data?.availableDateFields.length ?? 0) > 1 ? (
+          {showFieldPicker ? (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               style={styles.fieldScroll}
               contentContainerStyle={styles.fieldRow}
             >
-              {(data?.availableDateFields ?? []).map((field) => {
-                const active = (selectedField ?? data?.inferredDateField) === field;
+              {(currentData?.availableDateFields ?? []).map((field) => {
+                const active = (selectedField ?? currentData?.inferredDateField) === field;
                 return (
                   <Pressable
                     key={field}
@@ -247,7 +271,7 @@ export function MobileProjectCalendarView(props: {
           ) : (
             <View style={styles.fieldScroll} />
           )}
-          {data?.axisKind !== 'narrative' ? (
+          {showModeSwitch ? (
             <View style={[styles.modeSwitch, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
               {(
                 [
@@ -280,7 +304,7 @@ export function MobileProjectCalendarView(props: {
         </View>
       ) : null}
 
-      {data?.axisKind === 'iso_date' && effectiveMode === 'month' ? (
+      {currentData?.axisKind === 'iso_date' && effectiveMode === 'month' ? (
         <View style={[styles.monthBlock, { borderBottomColor: c.border }]}>
           <View style={styles.monthHeader}>
             <Pressable onPress={() => shiftMonth(-1)} hitSlop={10}>
@@ -383,9 +407,9 @@ export function MobileProjectCalendarView(props: {
           })}
         </View>
       )}
-      {data?.truncated ? (
+      {currentData?.truncated ? (
         <Text style={[styles.truncatedNote, { color: c.muted }]}>
-          {t('mobile.projects.calendarTruncated', { count: data.items.length.toLocaleString() })}
+          {t('mobile.projects.calendarTruncated', { count: currentData.items.length.toLocaleString() })}
         </Text>
       ) : null}
     </View>

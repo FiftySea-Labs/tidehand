@@ -157,3 +157,25 @@ test('resolveEffectiveProjectCalendarMode honors explicit choice on iso_date and
   assert.equal(resolveEffectiveProjectCalendarMode('auto', 'narrative'), 'timeline');
   assert.equal(resolveEffectiveProjectCalendarMode('month', 'narrative'), 'timeline');
 });
+
+test('parsed-bucket cache stays coherent across writes, clears, and external raw storage mutations', () => {
+  const storage = createMemoryStorage();
+  patchProjectFolderViewPref(storage, 'local', 'proj-1', '01-Daily', { viewMode: 'calendar' }, { nowMs: 100 });
+  const first = readProjectFolderViewPref(storage, 'local', 'proj-1', '01-Daily');
+  const second = readProjectFolderViewPref(storage, 'local', 'proj-1', '01-Daily');
+  assert.equal(first, second); // Reuses parsed bucket entry without re-parsing JSON.
+
+  // External raw mutation invalidates cached bucket immediately.
+  const key = getProjectFolderViewPrefsStorageKey('local');
+  storage.setItem(
+    key,
+    JSON.stringify({
+      version: 1,
+      entries: { 'proj-1::01-Daily': { viewMode: 'table', updatedAt: 200 } },
+    }),
+  );
+  assert.equal(readProjectFolderViewPref(storage, 'local', 'proj-1', '01-Daily')?.viewMode, 'table');
+
+  clearProjectFolderViewPrefsForHost(storage, 'local');
+  assert.equal(readProjectFolderViewPref(storage, 'local', 'proj-1', '01-Daily'), null);
+});
