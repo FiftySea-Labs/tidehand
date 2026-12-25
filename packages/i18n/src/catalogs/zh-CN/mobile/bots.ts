@@ -489,7 +489,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.upgradeHostToElevatePrivilege': '请升级 Mac 端搭把手后，再远程提高权限。',
   'mobile.bots.enableTrustedTitle': '开启完全访问模式？',
   'mobile.bots.enableTrustedMessageBot':
-    '完全访问模式允许该助手在 Mac 主机上自动免确认读写非钥匙串本机路径与工作区外文件、无沙箱运行终端与后台进程、使用已启用工具与截屏，并立即放行当前符合条件的挂起审批。系统钥匙串、TideHand 内部数据库与权限提升仍受严格保护；外部群聊、原生多助手群聊与非本人运行不会继承完全访问。',
+    '完全访问模式允许该助手在本机本人单聊与仅本人独享的私有群聊中自动免确认读写非钥匙串本机路径与工作区外文件、无沙箱运行终端与后台进程及使用已启用工具（桌面控制与截屏仅限单聊），并立即放行当前符合条件的挂起审批。系统钥匙串、TideHand 内部数据库与权限提升仍受严格保护；共享群聊、外部群聊与非本人运行不会继承完全访问。',
   'mobile.bots.enableTrustedMessageFlow':
     '完全访问模式允许该流程在 Mac 主机上自动免确认读写非钥匙串本机路径与工作区外文件、无沙箱运行终端与后台进程、使用已启用工具与截屏，并立即放行当前符合条件的挂起审批。系统钥匙串、TideHand 内部数据库、流程显式审批节点与权限提升仍受严格保护。',
   'mobile.bots.enableTrustedConfirm': '开启完全访问',
@@ -499,7 +499,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.enableWorkspaceWriteMessage': '开启后该流程可在 Mac 主机工作区内新建和修改文件。',
   'mobile.bots.trustAndAllow': '始终允许（切到完全访问）',
   'mobile.bots.groupTrustedDowngradeNotice':
-    '群聊安全保护：为防多助手上下文互相影响，群聊内成员不继承完全访问免确认，写操作与敏感工具统一走审批。',
+    '权限说明：仅本人独享的私有群直接继承成员助手各自权限（桌面控制与截屏仍受保护）；一旦共享给他人，写操作与敏感工具将自动降级为统一审批。',
   'mobile.bots.rewindRestoreFilesToggle': '同时回滚工作区文件变更',
   'mobile.bots.rewindRestoreFilesHint': '{count} 个文件将恢复到该消息之前的状态。',
   'mobile.bots.rewindConflictDefaultOffHint': '检测到该节点后工作区文件已被修改，默认关闭文件回滚以防覆盖本地改动。',

@@ -1066,7 +1066,7 @@ export function createFlows(
     }
 
     const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
-    const effectiveAllowWorkspaceWrite = resolveFlowEffectiveWorkspaceWrite(flow, run, callerPolicy);
+    const effectiveAllowWorkspaceWrite = resolveFlowEffectiveWorkspaceWrite(flow, run, callerPolicy, store);
     beginFlowProjectTurnChanges(store, turnChanges, flow, run.id, effectiveAllowWorkspaceWrite);
     const runOutputDir = !flow.workspacePath ? allocateFlowRunOutputDir(dataRoot, run.id) : undefined;
 

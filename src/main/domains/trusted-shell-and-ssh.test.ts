@@ -178,7 +178,7 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
 
-    // 4. Native multi-BOT group chat on trusted BOT -> NEVER inherits trusted unsandboxed bypass (B-47c).
+    // 4a. Owner-exclusive private native multi-BOT group chat on trusted BOT inherits trusted unsandboxed bypass.
     const peerBot = domains.handlers['bots.save']!({
       name: 'Peer Bot',
       role: 'Helper',
@@ -196,7 +196,7 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
       trigger: 'group_message',
       executor: { kind: 'bot', id: trustedBot.id },
       target: { groupChatId: nativeGroup.id, groupSessionId: nativeGroupSession.id, sessionId: nativeGroupSession.id },
-      origin: { isGroupChat: true, groupChatId: nativeGroup.id },
+      origin: { isGroupChat: true, groupChatId: nativeGroup.id, groupSessionId: nativeGroupSession.id },
     });
     const nativeGroupPrepared = await domains.prepare(nativeGroupRun);
     const nativeGroupApprovals: Data[] = [];
@@ -204,22 +204,61 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
       nativeGroupApprovals.push(details);
       return { decision: 'allow' };
     });
-    const resNativeGroup = (await domains.callTool(nativeGroupExec, 'att-4', 'c-ngrp', 'run_shell', {
+    const resPrivateNativeGroup = (await domains.callTool(nativeGroupExec, 'att-4', 'c-ngrp-priv', 'run_shell', {
       command: 'printf "SOCK=%s\\n" "$SSH_AUTH_SOCK"',
     })) as Data;
-    assert.equal(String(resNativeGroup.stdout).trim(), 'SOCK=');
-    if (process.platform === 'darwin') {
-      assert.equal(resNativeGroup.sandboxed, true);
-      assert.equal(resNativeGroup.sandboxEngine, 'macos-seatbelt');
-    }
-    const beforeMutateApprovals = nativeGroupApprovals.length;
-    await domains.callTool(nativeGroupExec, 'att-4', 'c-ngrp-mut', 'run_shell', {
-      command: 'touch native-group-write.txt',
+    assert.equal(String(resPrivateNativeGroup.stdout).trim(), 'SOCK=/tmp/test-tidehand-agent.sock');
+    assert.equal(resPrivateNativeGroup.sandboxed, false);
+    const beforePrivateMutateApprovals = nativeGroupApprovals.length;
+    await domains.callTool(nativeGroupExec, 'att-4', 'c-ngrp-priv-mut', 'run_shell', {
+      command: 'touch private-native-group-write.txt',
     });
     assert.equal(
       nativeGroupApprovals.length,
+      beforePrivateMutateApprovals,
+      'Mutating shell in owner-exclusive private native group should inherit trusted auto-allow',
+    );
+
+    // 4b. Once shared with any non-owner ACL principal, native multi-BOT group chat immediately revokes trusted bypass.
+    store.put('remote_principals', {
+      id: 'member-ops-1',
+      version: 1,
+      displayName: 'Shared Member',
+      preset: 'family',
+      bots: { defaultMode: 'none', grants: { [trustedBot.id]: 'chat_shared' } },
+      groups: { defaultMode: 'none', grants: { [nativeGroup.id]: 'chat_shared' } },
+      flows: { defaultMode: 'none', grants: {} },
+      capabilities: { approvalAuthority: 'none', memoryAccess: 'none' },
+    });
+    const sharedGroupRun = runtime.runs.start({
+      requestId: 'req-shared-native-group-trusted',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: trustedBot.id },
+      target: { groupChatId: nativeGroup.id, groupSessionId: nativeGroupSession.id, sessionId: nativeGroupSession.id },
+      origin: { isGroupChat: true, groupChatId: nativeGroup.id, groupSessionId: nativeGroupSession.id },
+    });
+    const sharedGroupPrepared = await domains.prepare(sharedGroupRun);
+    const sharedGroupApprovals: Data[] = [];
+    const sharedGroupExec = makeFakeExecution(sharedGroupRun, sharedGroupPrepared, async (_kind, details) => {
+      sharedGroupApprovals.push(details);
+      return { decision: 'allow' };
+    });
+    const resSharedNativeGroup = (await domains.callTool(sharedGroupExec, 'att-4b', 'c-ngrp', 'run_shell', {
+      command: 'printf "SOCK=%s\\n" "$SSH_AUTH_SOCK"',
+    })) as Data;
+    assert.equal(String(resSharedNativeGroup.stdout).trim(), 'SOCK=');
+    if (process.platform === 'darwin') {
+      assert.equal(resSharedNativeGroup.sandboxed, true);
+      assert.equal(resSharedNativeGroup.sandboxEngine, 'macos-seatbelt');
+    }
+    const beforeMutateApprovals = sharedGroupApprovals.length;
+    await domains.callTool(sharedGroupExec, 'att-4b', 'c-ngrp-mut', 'run_shell', {
+      command: 'touch native-group-write.txt',
+    });
+    assert.equal(
+      sharedGroupApprovals.length,
       beforeMutateApprovals + 1,
-      'Mutating shell in native group must require approval',
+      'Mutating shell in shared native group must require approval',
     );
   } finally {
     if (prevAuthSock === undefined) delete process.env.SSH_AUTH_SOCK;

@@ -55,7 +55,11 @@ export function isTrustedUpgradeEligibleApprovalDetails(details: Record<string, 
   if (details.osPermission && typeof details.osPermission === 'object') return false;
   if (details.secretHandoff === true || details.ephemeralPrivacy === true) return false;
   if (details.workspaceSkillTrustEligible === true) return false;
-  if (details.groupChatId || details.rootGroupChatId) return false;
+  if (details.groupChatId || details.rootGroupChatId) {
+    if (details.privateOwnerGroup !== true) return false;
+    const toolName = typeof details.toolName === 'string' ? details.toolName.trim().toLowerCase() : '';
+    if (toolName.startsWith('cua_')) return false;
+  }
   if (details.approvalRoute === 'owner_dm_only' || details.ownerDmOnly === true || details.requesterOnly === true) {
     return false;
   }

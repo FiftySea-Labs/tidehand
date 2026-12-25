@@ -30,7 +30,13 @@ import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
+  isTrustedOwnerBypass,
+} from './trusted-policy';
 import type { Vault } from './vault';
 import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
 import { resolveExecutorWorkspace } from './workspace-tools';
@@ -142,10 +148,9 @@ export function redactShellOutput(text: string, secrets?: readonly RedactableVau
 }
 
 export function buildSanitizedEnv(workspacePath: string, options?: { preserveSshAgent?: boolean }): NodeJS.ProcessEnv {
-  const basePath =
-    process.env.PATH && process.env.PATH.trim()
-      ? process.env.PATH
-      : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+  const basePath = process.env.PATH?.trim()
+    ? process.env.PATH
+    : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
   const sshAuthSock =
     options?.preserveSshAgent && typeof process.env.SSH_AUTH_SOCK === 'string' && process.env.SSH_AUTH_SOCK.trim()
       ? process.env.SSH_AUTH_SOCK
@@ -342,7 +347,7 @@ export function matchesProjectProtectedShellPath(
       const lowerDir = clean.toLowerCase();
       return (
         command.replace(/\\/g, '/').toLowerCase().includes(lowerDir) ||
-        Boolean(displayCwd && displayCwd.replace(/\\/g, '/').toLowerCase().includes(lowerDir))
+        Boolean(displayCwd?.replace(/\\/g, '/').toLowerCase().includes(lowerDir))
       );
     }),
   );
@@ -392,11 +397,15 @@ export async function prepareShellExecution(params: {
   }
   const assessment = assessShellCommand(command, realWorkspace);
   const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+  const privateOwnerGroup = isNativeGroupChat
+    ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
+    : false;
   const shellAccess = resolveEffectiveShellAccess(principalPolicy);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat,
+    privateOwnerGroup,
     allowNonOwnerTrusted: isNonOwnerTrustedAllowed(principalPolicy),
   });
   const allowNetwork = trustedOwnerBypass ? true : params.allowNetwork === true;
@@ -515,6 +524,7 @@ export async function prepareShellExecution(params: {
     nonOwnerRun: nonOwner,
     isGroupChannel,
     isNativeGroupChat,
+    privateOwnerGroup,
     planMode: execution.prepared.metadata?.planMode === true,
     osOfflineSandboxActive,
     allowNetwork,

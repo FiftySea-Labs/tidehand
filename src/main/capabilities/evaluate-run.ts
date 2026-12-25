@@ -5,6 +5,7 @@ import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
   isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
   isTrustedOwnerBypass,
 } from '../policy/trusted-policy';
 import { hasWorkspaceReadAccess, resolveExecutorWorkspace } from '../policy/workspace-scope';
@@ -139,10 +140,12 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
 
   const ws = resolveExecutorWorkspace(store, run, principalPolicy, probes?.dataRoot, params.runOutputDir);
   const permissionPolicy: ExecutorPermissionPolicy = ws.policy;
+  const privateOwnerGroup = isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, run, principalPolicy) : false;
   const trustedEffective = isTrustedOwnerBypass(permissionPolicy, {
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat,
+    privateOwnerGroup,
     allowNonOwnerTrusted: isNonOwnerTrustedAllowed(principalPolicy),
   });
 
@@ -187,6 +190,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
       params.runDirectoryPaths ?? [],
       params.runReadFilePaths ?? [],
       principalPolicy,
+      store,
     ),
     hasWorkspaceWrite: ws.allowWorkspaceWrite && !isReadOnlyRun,
     hasRunOutputDir: Boolean(params.runOutputDir),

@@ -16,6 +16,8 @@ export interface SandboxedWorkspaceShellAutoCheck {
   readonly nonOwnerRun: boolean;
   readonly isGroupChannel: boolean;
   readonly isNativeGroupChat: boolean;
+  /** True ONLY when the native group chat is verified owner-exclusive (unshared & uncontaminated). */
+  readonly privateOwnerGroup?: boolean;
   readonly planMode?: boolean;
   /** True ONLY when an OS-level offline workspace sandbox is verifiably active. */
   readonly osOfflineSandboxActive: boolean;
@@ -34,7 +36,9 @@ export interface SandboxedWorkspaceShellAutoCheck {
  */
 export function canAutoAllowSandboxedWorkspaceShell(p: SandboxedWorkspaceShellAutoCheck): boolean {
   if (p.permissionPolicy !== 'workspace_auto') return false;
-  if (p.nonOwnerRun || p.isGroupChannel || p.isNativeGroupChat || p.planMode) return false;
+  if (p.nonOwnerRun || p.isGroupChannel || (p.isNativeGroupChat && p.privateOwnerGroup !== true) || p.planMode) {
+    return false;
+  }
   if (!p.osOfflineSandboxActive) return false;
   if (p.allowNetwork || p.hasVaultEnv) return false;
   if (p.touchesOutsideWorkspace || p.touchesSensitiveTarget) return false;

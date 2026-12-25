@@ -11,7 +11,7 @@ import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from '../fs-async-guard';
 import { isWorkspaceSkillConfigPath } from '../skill-files';
 import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
-import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun, resolveTrustedOwnerBypass } from '../trusted-policy';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
 import {
   isPathInExcludedSubdir,
@@ -114,11 +114,11 @@ export async function executeWorkspaceWrite(
   const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realWorkspace, parsed.path);
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-    isGroupChannel,
-    nonOwnerRun: nonOwner,
-    isNativeGroupChat: isNativeGroupChatRun(execution.run),
-    allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
+  const trustedOwnerBypass = resolveTrustedOwnerBypass({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
   });
   const lexicallyInsideWorkspace = within(realWorkspace, candidate);
 

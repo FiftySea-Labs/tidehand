@@ -67,6 +67,13 @@ export interface ToolExecutionProfile {
   nonOwner: boolean;
   isGroupChannel?: boolean;
   isNativeGroupChat?: boolean;
+  privateOwnerGroup?: boolean;
+  /**
+   * Live TOCTOU re-evaluator attached to owner-exclusive private native group runs.
+   * Returns false as soon as the group is shared with any non-owner principal or
+   * otherwise loses private-owner eligibility mid-run.
+   */
+  isPrivateOwnerGroupStillValid?: () => boolean;
   allowNativeFileTools: boolean;
   allowNativeFileWrites?: boolean;
   allowNativeShell: boolean;
@@ -116,19 +123,56 @@ export const NATIVE_REDUNDANT_FILE_TOOLS = new Set([
 export const NATIVE_REDUNDANT_SHELL_TOOLS = new Set(['run_shell']);
 
 /**
+ * Returns true when an execution profile started under owner-exclusive private
+ * native group inheritance (`privateOwnerGroup === true`) and live host state
+ * reports that the group has since lost private-owner eligibility (TOCTOU).
+ */
+export function isPrivateOwnerGroupRevoked(profile?: ToolExecutionProfile): boolean {
+  return Boolean(
+    profile?.isNativeGroupChat === true &&
+      profile.privateOwnerGroup === true &&
+      typeof profile.isPrivateOwnerGroupStillValid === 'function' &&
+      profile.isPrivateOwnerGroupStillValid() !== true,
+  );
+}
+
+/**
+ * Returns a live fail-closed view of `profile`: if a private native group chat
+ * was shared mid-run, immediately downgrades the profile to `host_controlled_strict`
+ * with all native file/shell privileges disabled.
+ */
+export function resolveLiveExecutionProfile(profile?: ToolExecutionProfile): ToolExecutionProfile | undefined {
+  if (!profile) return undefined;
+  if (!isPrivateOwnerGroupRevoked(profile)) return profile;
+  return {
+    ...profile,
+    mode: 'host_controlled_strict',
+    privateOwnerGroup: false,
+    allowNativeFileTools: false,
+    allowNativeFileWrites: false,
+    allowNativeShell: false,
+    denySensitivePaths: true,
+    requireHostApprovalForExternalWrite: true,
+    failClosedOnApproval: true,
+  };
+}
+
+/**
  * Returns true when an execution profile represents a genuine Owner `trusted`
- * run (covering both interactive `native_owner` chats and owner
- * `native_confined_workspace` runs such as schedules, Flows, and owner IM DMs,
- * while strictly excluding `host_controlled_strict` and non-owner runs).
+ * run (covering interactive `native_owner` chats, verified owner-exclusive
+ * private native group chats, and owner `native_confined_workspace` runs such
+ * as schedules, Flows, and owner IM DMs, while strictly excluding
+ * `host_controlled_strict` and non-owner runs).
  */
 export function isTrustedOwnerExecutionProfile(profile?: ToolExecutionProfile): boolean {
+  const live = resolveLiveExecutionProfile(profile);
   return Boolean(
-    profile &&
-      profile.mode !== 'host_controlled_strict' &&
-      !profile.nonOwner &&
-      !profile.isGroupChannel &&
-      !profile.isNativeGroupChat &&
-      profile.permissionPolicy === 'trusted',
+    live &&
+      live.mode !== 'host_controlled_strict' &&
+      !live.nonOwner &&
+      !live.isGroupChannel &&
+      (!live.isNativeGroupChat || live.privateOwnerGroup === true) &&
+      live.permissionPolicy === 'trusted',
   );
 }
 
@@ -197,6 +241,8 @@ export function resolveExecutionProfile(params: {
   run: Run;
   prepared: PreparedRun;
   nonOwner: boolean;
+  privateOwnerGroup?: boolean;
+  isPrivateOwnerGroupStillValid?: () => boolean;
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
   ownBotSandboxPath?: string;
@@ -228,6 +274,8 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.isGroupChat === true ||
     Boolean(run.request.target.groupChatId) ||
     run.request.trigger === 'group_message';
+  const privateOwnerGroup =
+    isNativeGroupChat && !effectiveNonOwner && !isGroupChannel && params.privateOwnerGroup === true;
   const isInternalMetaRun =
     run.request.trigger === 'memory_review' ||
     run.request.trigger === 'memory_curation' ||
@@ -245,7 +293,14 @@ export function resolveExecutionProfile(params: {
 
   const allowNativeFileWrites = !planMode && (run.request.executor.kind === 'bot' || meta.allowWorkspaceWrite === true);
 
-  if (effectiveNonOwner || isGroupChannel || isNativeGroupChat || isInternalMetaRun || forcedStrict || !workspacePath) {
+  if (
+    effectiveNonOwner ||
+    isGroupChannel ||
+    (isNativeGroupChat && !privateOwnerGroup) ||
+    isInternalMetaRun ||
+    forcedStrict ||
+    !workspacePath
+  ) {
     // Interactive sync owner 1:1 ephemeral subagents bubble approvals up to the parent session
     // via attention-lineage; async/unattended subagents still fail closed via `shouldFailClosedOnApproval`.
     const isSyncOwnerSubagent =
@@ -259,6 +314,7 @@ export function resolveExecutionProfile(params: {
       nonOwner: effectiveNonOwner,
       isGroupChannel,
       isNativeGroupChat,
+      privateOwnerGroup: false,
       allowNativeFileTools: false,
       allowNativeFileWrites: false,
       allowNativeShell: false,
@@ -364,6 +420,15 @@ export function resolveExecutionProfile(params: {
   return {
     mode: 'native_owner',
     nonOwner: false,
+    ...(isNativeGroupChat
+      ? {
+          isNativeGroupChat: true,
+          privateOwnerGroup,
+          ...(privateOwnerGroup && params.isPrivateOwnerGroupStillValid
+            ? { isPrivateOwnerGroupStillValid: params.isPrivateOwnerGroupStillValid }
+            : {}),
+        }
+      : {}),
     allowNativeFileTools: true,
     allowNativeFileWrites,
     allowNativeShell: botAllowShell && !planMode,
@@ -400,7 +465,6 @@ export function evaluateNativeToolDecision(params: {
   platform?: NodeJS.Platform;
 }): NativeToolDecision {
   const {
-    profile,
     toolName,
     isWrite,
     isShell,
@@ -412,6 +476,7 @@ export function evaluateNativeToolDecision(params: {
     osOfflineSandboxActive,
     platform,
   } = params;
+  const profile = resolveLiveExecutionProfile(params.profile) ?? params.profile;
 
   if (profile.mode === 'host_controlled_strict' || !profile.allowNativeFileTools || !profile.workspacePath) {
     return { action: 'deny', reason: 'Native CLI tools are disabled in host_controlled_strict mode.' };
@@ -700,6 +765,7 @@ export function evaluateNativeToolDecision(params: {
           nonOwnerRun: profile.nonOwner,
           isGroupChannel: profile.isGroupChannel === true,
           isNativeGroupChat: profile.isNativeGroupChat === true,
+          privateOwnerGroup: profile.privateOwnerGroup === true,
           planMode: profile.planMode,
           osOfflineSandboxActive: osOfflineSandboxActive === true,
           allowNetwork: false,

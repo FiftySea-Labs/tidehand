@@ -30,7 +30,7 @@ import {
 } from '../../shared/host';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { isSensitivePath } from '../policy/sensitive-paths';
-import { isNativeGroupChatRun, isTrustedOwnerBypass, type TrustedSafetyFloorCategory } from '../policy/trusted-policy';
+import { resolveTrustedOwnerBypass, type TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   isLexicallySensitiveExternalPath,
   isLexicallyWithinAuthorizedScope,
@@ -579,10 +579,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         if (!within(realWs, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }
 
-      const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-        isGroupChannel: isExternalGroupChannel(execution.run),
-        nonOwnerRun,
-        isNativeGroupChat: isNativeGroupChatRun(execution.run),
+      const trustedOwnerBypass = resolveTrustedOwnerBypass({
+        store,
+        run: execution.run,
+        policy: ws.policy,
+        principalPolicy,
       });
       let externalUnboundSource = false;
       let preApprovedExternalSource = false;
@@ -650,6 +651,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
             dataRoot,
             runReadFilePaths,
             execution.signal,
+            { store },
           );
           if (trustedTarget) {
             matchedRoot = trustedTarget.matchedRoot;

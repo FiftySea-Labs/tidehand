@@ -497,7 +497,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.upgradeHostToElevatePrivilege': 'Upgrade TideHand on your Mac host to elevate permissions remotely.',
   'mobile.bots.enableTrustedTitle': 'Enable Full access?',
   'mobile.bots.enableTrustedMessageBot':
-    'Full access allows this BOT to read and write non-Keychain host paths, run unsandboxed shell and background terminals, use enabled tools and screen capture automatically on your Mac, and approves eligible pending requests. macOS Keychains, TideHand internal storage, and privilege escalation remain strictly protected; external groups, native multi-BOT group chats, and non-owner runs never inherit Full access.',
+    'Full access allows this BOT to read and write non-Keychain host paths, run unsandboxed shell and background terminals, and use enabled tools automatically in owner 1:1 chats and private owner-only group chats (with screen capture and desktop control auto-approval limited to 1:1 chats), and approves eligible pending requests. macOS Keychains, TideHand internal storage, and privilege escalation remain strictly protected; shared group chats, external groups, and non-owner runs never inherit Full access.',
   'mobile.bots.enableTrustedMessageFlow':
     'Full access allows this Flow to read and write non-Keychain host paths, run unsandboxed shell and background terminals, use enabled tools and screen capture automatically on your Mac, and approves eligible pending requests. macOS Keychains, TideHand internal storage, explicit Flow approval steps, and privilege escalation remain strictly protected.',
   'mobile.bots.enableTrustedConfirm': 'Enable Full access',
@@ -509,7 +509,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
     'Allows this Flow to create and modify files inside its workspace on your Mac host.',
   'mobile.bots.trustAndAllow': 'Always allow (Full access)',
   'mobile.bots.groupTrustedDowngradeNotice':
-    'Group safety: Members do not inherit Full access auto-approval inside group chats; write and sensitive tools still require approval.',
+    "Permissions: Private owner-only group chats inherit each member's permission policy (desktop control and screen capture stay protected); once shared with others, writes and sensitive tools automatically require approval.",
   'mobile.bots.rewindRestoreFilesToggle': 'Also revert workspace file changes',
   'mobile.bots.rewindRestoreFilesHint': '{count} file(s) will be restored to their state before this message.',
   'mobile.bots.rewindConflictDefaultOffHint':

@@ -29,7 +29,7 @@ import {
   resolveTrustedExternalReadTarget,
   type ReadGrantRow,
 } from './path-policy';
-import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun, resolveTrustedOwnerBypass } from '../trusted-policy';
 import {
   formatPreApprovalReadTarget,
   isAbsolutePathOutsideRoots,
@@ -75,10 +75,11 @@ export async function executeListFiles(
     : [];
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-    isGroupChannel,
-    nonOwnerRun: nonOwner,
-    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+  const trustedOwnerBypass = resolveTrustedOwnerBypass({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
   });
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
@@ -138,6 +139,7 @@ export async function executeListFiles(
           dataRoot,
           runReadFilePaths,
           execution.signal,
+          { store },
         );
         if (!trustedTarget) throw error;
         resolvedDir = trustedTarget;
@@ -431,10 +433,11 @@ export async function executeSearchFiles(
     : [];
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-    isGroupChannel,
-    nonOwnerRun: nonOwner,
-    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+  const trustedOwnerBypass = resolveTrustedOwnerBypass({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
   });
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
@@ -493,6 +496,7 @@ export async function executeSearchFiles(
           dataRoot,
           runReadFilePaths,
           execution.signal,
+          { store },
         );
         if (!trustedTarget) throw error;
         resolvedTarget = trustedTarget;

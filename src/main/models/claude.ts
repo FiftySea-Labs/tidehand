@@ -36,7 +36,7 @@ import {
   isClaudeOfflineSandboxActive,
 } from './claude-policy';
 import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
-import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
+import { evaluateNativeToolDecision, isPrivateOwnerGroupRevoked, trustedSshAgentEnv } from './execution-profile';
 import { encodeToolWireName } from './tool-wire-names';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
 import { classifyNativeToolEffect } from './runtime-events';
@@ -501,6 +501,20 @@ export function createClaude(
               const toolInput = record(event.input);
               const profile = input.executionProfile;
               void (async () => {
+                if (isPrivateOwnerGroupRevoked(profile)) {
+                  client.tell('can_use_tool_result', {
+                    requestId,
+                    behavior: 'deny',
+                    message: 'Group sharing changed mid-run; native tool access revoked.',
+                  });
+                  stopRequested = true;
+                  toolPreparing.clear();
+                  void client.call('stop').catch(() => {});
+                  complete.reject(
+                    new HostError('TOOL_POLICY_TIGHTENED', { toolName, reason: 'group_sharing_changed' }),
+                  );
+                  return;
+                }
                 if (
                   disallowedNativeLower.has(toolName.trim().toLowerCase()) ||
                   isExternalMcpToolSuppressed(

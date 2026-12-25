@@ -141,6 +141,7 @@ import {
   isNativeGroupChatRun,
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
   isTrustedOwnerBypass,
 } from '../trusted-policy';
 import { WEB_FETCH_SPEC } from '../web-fetch';
@@ -628,12 +629,15 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       }
     }
     if (allowHostMcpAndCua) {
+      const isNativeGroupChat = isNativeGroupChatRun(run);
+      const privateOwnerGroup = isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, run, policy) : false;
       const trustedFlowOptOut =
         run.request.executor.kind === 'flow' &&
         isTrustedOwnerBypass(ws.policy, {
           isGroupChannel,
           nonOwnerRun: nonOwner,
-          isNativeGroupChat: isNativeGroupChatRun(run),
+          isNativeGroupChat,
+          privateOwnerGroup,
           allowNonOwnerTrusted: policy?.capabilities.allowTrustedMode === true,
         });
       if (computer && capSnapshot.byId.computer_use.ready && !isReadOnlyRun && !subagentPolicy) {
@@ -645,7 +649,6 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         }
       }
       const isFlowExecutor = run.request.executor.kind === 'flow';
-      const isNativeGroupChat = isNativeGroupChatRun(run);
       const authorizedMcp = mcp.listTools().filter(
         (item) =>
           !isMcpServerOptedOut(run.request.executor, item.server.id) &&
@@ -657,6 +660,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
               nonOwnerRun: nonOwner,
               isGroupChannel,
               isNativeGroupChat,
+              privateOwnerGroup,
               serverTrustReadOnlyHint: item.server.trustReadOnlyHint === true,
               toolName: item.tool.name,
               annotations: item.tool.annotations,
@@ -761,12 +765,14 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
             const matchedTool = ownerServer.tools.find((tool) => tool.qualifiedName === missing.toolName);
             const label = matchedTool ? `"${matchedTool.name}" from "${ownerServer.name}"` : `"${ownerServer.name}"`;
             const flowWs = resolveExecutorWorkspace(store, run, policy, extras?.dataRoot, runOutputDir);
+            const isNativeGroupChat = isNativeGroupChatRun(run);
             const needsExplicitFlowGrant =
               run.request.executor.kind === 'flow' &&
               !isTrustedOwnerBypass(flowWs.policy, {
                 isGroupChannel,
                 nonOwnerRun: nonOwner,
-                isNativeGroupChat: isNativeGroupChatRun(run),
+                isNativeGroupChat,
+                privateOwnerGroup: isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, run, policy) : false,
                 allowNonOwnerTrusted: policy?.capabilities.allowTrustedMode === true,
               }) &&
               ownerServer.enabled &&

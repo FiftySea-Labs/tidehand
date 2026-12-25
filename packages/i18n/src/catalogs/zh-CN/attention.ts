@@ -174,7 +174,7 @@ export const zhCNAttention = {
   'attention.ui.switchTrusted': '始终允许（切到完全访问）',
   'attention.ui.switchTrustedConfirmTitle': '确认开启完全访问模式？',
   'attention.ui.switchTrustedConfirmBody':
-    '完全访问模式在本机本人单聊与定时任务下自动免确认执行工具操作（含读写本机非钥匙串开发路径与工作区外文件、无沙箱终端与后台进程、已启用 MCP、内置浏览器、桌面控制与截屏）。系统钥匙串、TideHand 内部数据库与权限提升仍受严格保护；外部群聊、原生多助手群聊与非本人触发不会继承完全访问。',
+    '完全访问模式在本机本人单聊、仅本人独享的私有群聊与定时任务下自动免确认执行工具操作（含读写本机非钥匙串开发路径与工作区外文件、无沙箱终端与后台进程、已启用 MCP、内置浏览器，以及单聊中的桌面控制与截屏）。系统钥匙串、TideHand 内部数据库与权限提升仍受严格保护；共享群聊、外部群聊与非本人触发不会继承完全访问。',
   'attention.ui.switchTrustedConfirmAction': '开启完全访问并允许',
   'attention.ui.switchFlowTrusted': '始终允许（将流程设为完全访问）',
   'attention.ui.switchFlowTrustedConfirmTitle': '确认将此流程设为完全访问模式？',

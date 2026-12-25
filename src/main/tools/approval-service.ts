@@ -27,6 +27,7 @@ import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
   isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
   isTrustedOwnerBypass,
   isUnattendedFailClosedRun,
   normalizeExecutorPermissionPolicy,
@@ -104,6 +105,7 @@ export interface ApprovalSecuritySnapshot {
   allowWorkspaceWrite: boolean;
   workspacePath: string;
   planMode: boolean;
+  privateOwnerGroup: boolean;
   aclSecurityDigest: string | undefined;
 }
 
@@ -128,12 +130,15 @@ export function captureApprovalSecuritySnapshot(
   const entity = readExecutorRecord(store, run.request.executor);
   const runPolicy = resolveRunPolicy(run);
   const effectivePolicy = resolveEffectiveExecutorPolicy(kind, entity?.permissionPolicy, run.request.origin);
+  const isNativeGroupChat = isNativeGroupChatRun(run);
+  const privateOwnerGroup = isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, run, runPolicy) : false;
   const trustedOwnerFlow =
     kind === 'flow' &&
     isTrustedOwnerBypass(effectivePolicy, {
       isGroupChannel: isExternalGroupChannel(run),
       nonOwnerRun: isNonOwnerRun(run, runPolicy),
-      isNativeGroupChat: isNativeGroupChatRun(run),
+      isNativeGroupChat,
+      privateOwnerGroup,
       allowNonOwnerTrusted: runPolicy?.capabilities.allowTrustedMode === true,
     });
   return {
@@ -146,6 +151,7 @@ export function captureApprovalSecuritySnapshot(
     allowWorkspaceWrite: kind === 'flow' ? entity?.allowWorkspaceWrite === true || trustedOwnerFlow : true,
     workspacePath: entity?.workspacePath ?? '',
     planMode: readRunPlanMode(store, run),
+    privateOwnerGroup,
     aclSecurityDigest: principalSecurityDigest(runPolicy),
   };
 }
@@ -167,6 +173,7 @@ export function hasPolicyTightenedSince(
   if (snapshot.allowWorkspaceWrite && !current.allowWorkspaceWrite) return true;
   if (snapshot.workspacePath !== current.workspacePath) return true;
   if (!snapshot.planMode && current.planMode) return true;
+  if (snapshot.privateOwnerGroup && !current.privateOwnerGroup) return true;
   if (snapshot.aclSecurityDigest !== current.aclSecurityDigest) return true;
   return false;
 }
@@ -628,7 +635,10 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     },
   ): Data {
     const { run } = execution;
-    const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
+    const isNativeGroupChat = isNativeGroupChatRun(run);
+    const privateOwnerGroup = isNativeGroupChat
+      ? isPrivateOwnerNativeGroupChat(store, run, resolveRunPolicy(run))
+      : false;
     const executorBot =
       run.request.executor.kind === 'bot'
         ? store.get<Item & { name?: string }>(STORE_TABLES.bots, run.request.executor.id)
@@ -660,7 +670,13 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       ...(executorBot?.name ? { botId: executorBot.id, botName: executorBot.name } : {}),
       ...(executorFlow ? { flowId: executorFlow.id, ...(flowName ? { flowName } : {}) } : {}),
       ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-      ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
+      ...(isNativeGroupChat && groupChatId
+        ? {
+            groupChatId,
+            ...(groupChatName ? { groupChatName } : {}),
+            ...(privateOwnerGroup ? { privateOwnerGroup: true } : {}),
+          }
+        : {}),
       ...(run.request.origin?.scheduleId ? { scheduleId: run.request.origin.scheduleId } : {}),
       ...(resolveHasEnabledSchedule(run) ? { hasEnabledSchedule: true } : {}),
       riskLevel: pre.riskLevel,

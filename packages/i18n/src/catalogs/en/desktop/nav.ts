@@ -121,7 +121,7 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.filterByGroup': 'Filter by group',
   'desktop.nav.collapsedGroupUnread': '{count} unread',
   'desktop.nav.groupTrustedDowngradeNotice':
-    'Group safety: Members do not inherit Full access auto-approval inside group chats; write and sensitive tools still require approval.',
+    "Permissions: Private owner-only group chats inherit each member's permission policy (desktop control and screen capture stay protected); once shared with others, writes and sensitive tools automatically require approval.",
   'desktop.nav.turnOrder': 'Turn order',
   'desktop.nav.dispatchParallel': 'Parallel',
   'desktop.nav.dispatchSequential': 'Sequential handoff',

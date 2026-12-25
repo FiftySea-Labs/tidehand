@@ -16,6 +16,7 @@ import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
   isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
   isTrustedOwnerBypass,
   permissionPolicyRank,
   resolveEffectiveExecutorPolicy,
@@ -44,6 +45,7 @@ export type CapabilityStamps = {
   allowWorkspaceWrite: boolean;
   planMode: boolean;
   archived: boolean;
+  privateOwnerGroup: boolean;
   shellAllowed: boolean;
   browserEnabled: boolean;
   browserProfileDigest: string;
@@ -114,12 +116,15 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
         ? store.get<Item & { planMode?: boolean }>(STORE_TABLES.bot_sessions, sessionId)?.planMode === true
         : false;
     const runPolicy = resolveRunPolicy(run);
+    const isNativeGroupChat = isNativeGroupChatRun(run);
+    const privateOwnerGroup = isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, run, runPolicy) : false;
     const trustedOwnerFlow =
       executorKind === 'flow' &&
       isTrustedOwnerBypass(permissionPolicy, {
         isGroupChannel: isExternalGroupChannel(run),
         nonOwnerRun: isNonOwnerRun(run, runPolicy),
-        isNativeGroupChat: isNativeGroupChatRun(run),
+        isNativeGroupChat,
+        privateOwnerGroup,
         allowNonOwnerTrusted: runPolicy?.capabilities.allowTrustedMode === true,
       });
     return {
@@ -128,6 +133,7 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
       allowWorkspaceWrite: executorKind === 'flow' ? entity?.allowWorkspaceWrite === true || trustedOwnerFlow : true,
       planMode,
       archived: !entity || entity.archived === true,
+      privateOwnerGroup,
       shellAllowed: isShellAllowed(executorKind, entity),
       browserEnabled: browser?.isEnabled() === true,
       browserProfileDigest: digest(normalizeBrowserProfileBinding(entity?.browserProfile) ?? { mode: 'default' }),
@@ -184,6 +190,9 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
     }
     if (stamped.allowWorkspaceWrite === true && !current.allowWorkspaceWrite) {
       throw new HostError('TOOL_POLICY_TIGHTENED', { ...details, reason: 'workspace_write_revoked' });
+    }
+    if (stamped.privateOwnerGroup === true && !current.privateOwnerGroup) {
+      throw new HostError('TOOL_POLICY_TIGHTENED', { ...details, reason: 'group_sharing_changed' });
     }
     if (stamped.planMode === false && current.planMode === true) {
       const spec = targetName

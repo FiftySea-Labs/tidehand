@@ -17,6 +17,7 @@ import {
   isNativeGroupChatRun,
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
   isTrustedOwnerBypass,
   normalizeExecutorPermissionPolicy,
   resolveEffectiveExecutorPolicy,
@@ -398,6 +399,7 @@ export function resolveExecutorWorkspace(
       isGroupChannel: false,
       nonOwnerRun: isNonOwner,
       isNativeGroupChat,
+      privateOwnerGroup: isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, run, principalPolicy) : false,
       allowNonOwnerTrusted: principalPolicy?.capabilities?.allowTrustedMode === true,
     });
   const projectReadOnlyForNonOwner = Boolean(
@@ -475,14 +477,17 @@ export function resolveFlowEffectiveWorkspaceWrite(
   flow: { workspacePath?: string; allowWorkspaceWrite?: boolean; permissionPolicy?: ExecutorPermissionPolicy },
   run: Run,
   principalPolicy?: WorkspacePrincipalPolicy,
+  store?: Store,
 ): boolean {
   if (!flow.workspacePath) return false;
   if (flow.allowWorkspaceWrite === true) return true;
   const effectivePolicy = resolveEffectiveExecutorPolicy('flow', flow.permissionPolicy, run.request.origin);
+  const isNativeGroupChat = isNativeGroupChatRun(run);
   return isTrustedOwnerBypass(effectivePolicy, {
     isGroupChannel: isExternalGroupChannel(run),
     nonOwnerRun: isNonOwnerRun(run, principalPolicy),
-    isNativeGroupChat: isNativeGroupChatRun(run),
+    isNativeGroupChat,
+    privateOwnerGroup: isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, run, principalPolicy) : false,
     allowNonOwnerTrusted: principalPolicy?.capabilities?.allowTrustedMode === true,
   });
 }
@@ -494,14 +499,17 @@ export function hasWorkspaceReadAccess(
   runDirs: readonly string[],
   runReadFilePaths: readonly string[] = [],
   principalPolicy?: WorkspacePrincipalPolicy,
+  store?: Store,
 ): boolean {
   if (isNonOwnerChannelOrigin(run.request.origin)) return false;
   if (hasReadGrant || runDirs.length > 0 || runReadFilePaths.length > 0) return true;
+  const isNativeGroupChat = isNativeGroupChatRun(run);
   if (
     isTrustedOwnerBypass(ws.policy, {
       isGroupChannel: isExternalGroupChannel(run),
       nonOwnerRun: isNonOwnerRun(run, principalPolicy),
-      isNativeGroupChat: isNativeGroupChatRun(run),
+      isNativeGroupChat,
+      privateOwnerGroup: isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, run, principalPolicy) : false,
       allowNonOwnerTrusted: principalPolicy?.capabilities?.allowTrustedMode === true,
     })
   ) {

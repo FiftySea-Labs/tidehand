@@ -120,6 +120,10 @@ test('isTrustedUpgradeEligibleApprovalDetails blocks hard security floors, hando
     ['workspace skill trust eligible flag', { workspaceSkillTrustEligible: true }],
     ['native group chat id', { groupChatId: 'grp-1' }],
     ['root group chat id', { rootGroupChatId: 'grp-root' }],
+    [
+      'private native group chat desktop control (cua_*)',
+      { groupChatId: 'grp-1', privateOwnerGroup: true, toolName: 'cua_click' },
+    ],
     ['owner_dm_only approval route', { approvalRoute: 'owner_dm_only' }],
     ['ownerDmOnly flag', { ownerDmOnly: true }],
     ['requesterOnly flag', { requesterOnly: true }],
@@ -133,6 +137,18 @@ test('isTrustedUpgradeEligibleApprovalDetails blocks hard security floors, hando
   for (const [label, details] of blockedCases) {
     assert.equal(isTrustedUpgradeEligibleApprovalDetails(details), false, `expected blocked: ${label}`);
   }
+
+  assert.equal(
+    isTrustedUpgradeEligibleApprovalDetails({
+      type: 'controlled_shell',
+      toolName: 'run_shell',
+      groupChatId: 'grp-1',
+      privateOwnerGroup: true,
+      riskLevel: 'medium',
+    }),
+    true,
+    'private owner native group non-CUA approval should be eligible for trusted upgrade',
+  );
 
   for (const blockedType of NON_TRUSTED_UPGRADEABLE_APPROVAL_TYPES) {
     assert.equal(

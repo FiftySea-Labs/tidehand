@@ -1,5 +1,7 @@
 import { NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS } from '@tidehand/remote-protocol';
-import type { Data, ExecutorPermissionPolicy, Run } from '../../shared/host';
+import type { Data, ExecutorPermissionPolicy, Item, Run, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { hasNonOwnerGroupSessionUserMessage } from '../storage/indexed-queries';
 import { isInteractiveBotMessage, isInteractiveDelegationCall, isUnattendedFailClosedRun } from './run-origin';
 
 export { isInteractiveBotMessage, isInteractiveDelegationCall, isUnattendedFailClosedRun };
@@ -79,6 +81,7 @@ export const PRESERVED_PARENT_ORIGIN_FIELDS = [
   'isGroupChat',
   'groupChatId',
   'groupChatName',
+  'groupSessionId',
   'unattended',
   'readOnlyOnly',
   'maxPermissionPolicyRank',
@@ -191,10 +194,188 @@ export function requiresConfirmationUnderTrusted(category: TrustedSafetyFloorCat
   return TRUSTED_SAFETY_FLOOR_CATEGORIES.includes(category);
 }
 
+type StoredPrincipalLike = Item & {
+  preset?: string;
+  groups?: {
+    defaultMode?: string;
+    grants?: Record<string, string>;
+  };
+  projects?: {
+    defaultMode?: string;
+    grants?: Record<string, string>;
+    scopes?: Record<string, { conversationMode?: string }>;
+  };
+};
+
+type StoredGroupChatLike = Item & {
+  archived?: boolean;
+};
+
+type StoredGroupSessionLike = Item & {
+  groupChatId?: string;
+  projectId?: string;
+  ownerPrincipalId?: string;
+  rolloverFromSessionId?: string;
+  handoffSummary?: string;
+  archived?: boolean;
+};
+
+type StoredProjectLike = Item & {
+  archived?: boolean;
+  groupChatIds?: string[];
+};
+
+const MAX_GROUP_ROLLOVER_CHAIN_HOPS = 16;
+
+const REMOTE_PRINCIPALS_SCOPE = 'remote_principals';
+const VALID_GROUP_GRANT_MODES = new Set(['none', 'read_only', 'chat_isolated', 'chat_shared']);
+const VALID_PROJECT_GRANT_MODES = new Set(['none', 'view_only', 'collaborate', 'manage']);
+
+function resolveNativeGroupChatId(run: Run): string | undefined {
+  const targetId =
+    typeof run.request.target?.groupChatId === 'string' && run.request.target.groupChatId.trim()
+      ? run.request.target.groupChatId.trim()
+      : undefined;
+  if (targetId) return targetId;
+  const originId =
+    typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
+      ? run.request.origin.groupChatId.trim()
+      : undefined;
+  return originId;
+}
+
+function resolveNativeGroupSessionId(run: Run): string | undefined {
+  const targetId =
+    typeof run.request.target?.groupSessionId === 'string' && run.request.target.groupSessionId.trim()
+      ? run.request.target.groupSessionId.trim()
+      : undefined;
+  if (targetId) return targetId;
+  const originId =
+    typeof run.request.origin?.groupSessionId === 'string' && run.request.origin.groupSessionId.trim()
+      ? run.request.origin.groupSessionId.trim()
+      : undefined;
+  return originId;
+}
+
+function effectiveNonOwnerGroupGrantMode(principal: StoredPrincipalLike, groupChatId: string): string {
+  const explicit = principal.groups?.grants?.[groupChatId];
+  if (explicit && VALID_GROUP_GRANT_MODES.has(explicit)) return explicit;
+  const fallback = principal.groups?.defaultMode;
+  if (fallback && VALID_GROUP_GRANT_MODES.has(fallback)) return fallback;
+  return 'none';
+}
+
+function effectiveNonOwnerProjectGrantMode(principal: StoredPrincipalLike, projectId: string): string {
+  const explicit = principal.projects?.grants?.[projectId];
+  if (explicit && VALID_PROJECT_GRANT_MODES.has(explicit)) return explicit;
+  const fallback = principal.projects?.defaultMode;
+  if (fallback && VALID_PROJECT_GRANT_MODES.has(fallback)) return fallback;
+  return 'none';
+}
+
+/**
+ * Single authoritative, live-evaluated predicate for whether a native multi-BOT
+ * group chat run is strictly owner-exclusive (private to the local host owner).
+ *
+ * Fail-closed invariants:
+ * 1. Must be a native multi-BOT group chat run (never an external IM channel).
+ * 2. Must be initiated by the local host owner (`principalId === 'owner'`).
+ * 3. Must reference an active (non-archived) `groupChatId` and valid `groupSessionId`
+ *    owned by `'owner'`.
+ * 4. Zero non-owner ACL principals in `remote_principals` may hold any read/write
+ *    grant on `groupChatId` (explicitly or via `groups.defaultMode`), nor shared
+ *    project conversation access to a Project linked to `groupChatId`.
+ * 5. The target group session must contain zero historical user messages authored
+ *    by any non-owner principal (preventing residual cross-user context contamination
+ *    even after sharing is revoked; starting a fresh session restores eligibility).
+ */
+export function isPrivateOwnerNativeGroupChat(
+  store: Store | undefined,
+  run: Run,
+  principalPolicy?: PolicyPrincipalLike,
+): boolean {
+  if (!store) return false;
+  if (!isNativeGroupChatRun(run)) return false;
+  if (isExternalGroupChannel(run) || run.request.origin?.kind === 'channel') return false;
+  if (isNonOwnerRun(run, principalPolicy)) return false;
+  const rawPrincipalId =
+    typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
+      ? run.request.origin.principalId.trim()
+      : 'owner';
+  if (rawPrincipalId !== 'owner') return false;
+
+  const groupChatId = resolveNativeGroupChatId(run);
+  const groupSessionId = resolveNativeGroupSessionId(run);
+  if (!groupChatId || !groupSessionId) return false;
+
+  const groupChat = store.get<StoredGroupChatLike>(STORE_TABLES.group_chats, groupChatId);
+  if (!groupChat || groupChat.archived === true) return false;
+
+  const session = store.get<StoredGroupSessionLike>(STORE_TABLES.group_sessions, groupSessionId);
+  if (!session || session.groupChatId !== groupChatId || session.archived === true) return false;
+  if (session.ownerPrincipalId && session.ownerPrincipalId !== 'owner') return false;
+
+  const linkedProjectIds = new Set<string>();
+  if (typeof session.projectId === 'string' && session.projectId.trim()) {
+    linkedProjectIds.add(session.projectId.trim());
+  }
+  for (const project of store.list<StoredProjectLike>(STORE_TABLES.projects)) {
+    if (!project.archived && Array.isArray(project.groupChatIds) && project.groupChatIds.includes(groupChatId)) {
+      linkedProjectIds.add(project.id);
+    }
+  }
+
+  for (const principal of store.list<StoredPrincipalLike>(REMOTE_PRINCIPALS_SCOPE)) {
+    if (principal.id === 'owner' && principal.preset === 'owner') continue;
+    if (effectiveNonOwnerGroupGrantMode(principal, groupChatId) !== 'none') {
+      return false;
+    }
+    for (const projectId of linkedProjectIds) {
+      if (
+        effectiveNonOwnerProjectGrantMode(principal, projectId) !== 'none' &&
+        principal.projects?.scopes?.[projectId]?.conversationMode === 'shared'
+      ) {
+        return false;
+      }
+    }
+  }
+
+  if (hasNonOwnerGroupSessionUserMessage(store, groupChatId, groupSessionId)) {
+    return false;
+  }
+
+  // Trace bounded rollover lineage when this session carries rolled-over summary context
+  // from an earlier group session so historical non-owner content cannot survive rollover.
+  let ancestorId =
+    typeof session.rolloverFromSessionId === 'string' && session.rolloverFromSessionId.trim()
+      ? session.rolloverFromSessionId.trim()
+      : undefined;
+  const visitedSessionIds = new Set<string>([groupSessionId]);
+  let hops = 0;
+  while (ancestorId) {
+    if (visitedSessionIds.has(ancestorId) || hops >= MAX_GROUP_ROLLOVER_CHAIN_HOPS) {
+      return false;
+    }
+    visitedSessionIds.add(ancestorId);
+    hops += 1;
+    const ancestor = store.get<StoredGroupSessionLike>(STORE_TABLES.group_sessions, ancestorId);
+    if (!ancestor || ancestor.groupChatId !== groupChatId) return false;
+    if (ancestor.ownerPrincipalId && ancestor.ownerPrincipalId !== 'owner') return false;
+    if (hasNonOwnerGroupSessionUserMessage(store, groupChatId, ancestorId)) return false;
+    ancestorId =
+      typeof ancestor.rolloverFromSessionId === 'string' && ancestor.rolloverFromSessionId.trim()
+        ? ancestor.rolloverFromSessionId.trim()
+        : undefined;
+  }
+
+  return true;
+}
+
 /**
  * Single source of truth for whether a run qualifies for `trusted` default-allow
- * auto-approval. External IM groups, native multi-BOT groups, and non-owner runs
- * are strictly excluded.
+ * auto-approval. External IM groups and non-owner runs are strictly excluded;
+ * native multi-BOT groups are excluded unless explicitly verified as an
+ * owner-exclusive private group (`privateOwnerGroup === true`).
  */
 export function isTrustedOwnerBypass(
   policy: ExecutorPermissionPolicy,
@@ -202,13 +383,40 @@ export function isTrustedOwnerBypass(
     isGroupChannel: boolean;
     nonOwnerRun: boolean;
     isNativeGroupChat?: boolean;
+    privateOwnerGroup?: boolean;
     allowNonOwnerTrusted?: boolean;
   },
 ): boolean {
   if (policy !== 'trusted') return false;
-  if (context.isGroupChannel || context.isNativeGroupChat === true) return false;
+  if (context.isGroupChannel) return false;
+  if (context.isNativeGroupChat === true && context.privateOwnerGroup !== true) return false;
   if (context.nonOwnerRun && context.allowNonOwnerTrusted !== true) return false;
   return true;
+}
+
+/**
+ * Live host-side convenience resolver that computes `isTrustedOwnerBypass` using
+ * authoritative live private-group checks against `store`.
+ */
+export function resolveTrustedOwnerBypass(params: {
+  store?: Store;
+  run: Run;
+  policy: ExecutorPermissionPolicy;
+  principalPolicy?: PolicyPrincipalLike & { readonly capabilities?: { readonly allowTrustedMode?: boolean } };
+}): boolean {
+  const isNativeGroupChat = isNativeGroupChatRun(params.run);
+  const nonOwnerRun = isNonOwnerRun(params.run, params.principalPolicy);
+  const isGroupChannel = isExternalGroupChannel(params.run);
+  const privateOwnerGroup = isNativeGroupChat
+    ? isPrivateOwnerNativeGroupChat(params.store, params.run, params.principalPolicy)
+    : false;
+  return isTrustedOwnerBypass(params.policy, {
+    isGroupChannel,
+    nonOwnerRun,
+    isNativeGroupChat,
+    privateOwnerGroup,
+    allowNonOwnerTrusted: params.principalPolicy?.capabilities?.allowTrustedMode === true,
+  });
 }
 
 /**

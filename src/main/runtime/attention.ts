@@ -6,8 +6,10 @@ import {
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isComputerToolName } from '../integrations/computer-use';
 import {
   isNonOwnerChannelOrigin,
+  isPrivateOwnerNativeGroupChat,
   isUnattendedFailClosedRun,
   resolveEffectiveExecutorPolicy,
 } from '../policy/trusted-policy';
@@ -421,7 +423,13 @@ export function createAttention(
       if (run?.status !== 'waiting_approval') continue;
       if (run.request.executor.kind !== kind || run.request.executor.id !== executorId) continue;
       if (kind === 'bot') {
-        if (run.request.trigger !== 'bot_message' && run.request.trigger !== 'object_call') continue;
+        if (
+          run.request.trigger !== 'bot_message' &&
+          run.request.trigger !== 'object_call' &&
+          run.request.trigger !== 'group_message'
+        ) {
+          continue;
+        }
       } else if (run.request.trigger !== 'flow_manual' && run.request.trigger !== 'object_call') {
         continue;
       }
@@ -429,15 +437,23 @@ export function createAttention(
       // Honor parent-Flow policy caps (`origin.maxPermissionPolicyRank`): never auto-settle
       // pending approvals when upgrading to `trusted` still clamps below `trusted`.
       if (resolveEffectiveExecutorPolicy(kind, 'trusted', run.request.origin) !== 'trusted') continue;
-      // Never auto-settle group or non-owner runs.
+      // Never auto-settle external groups, shared native groups, or non-owner runs.
       const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-      const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+      const isNativeGroupChat =
+        run.request.trigger === 'group_message' ||
+        run.request.origin?.isGroupChat === true ||
+        Boolean(run.request.target.groupChatId);
       const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
       const principalId =
         typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
           ? run.request.origin.principalId.trim()
           : 'owner';
-      if (isGroupChannel || isNativeGroupChat || isNonOwnerChannel || principalId !== 'owner') continue;
+      if (isGroupChannel || isNonOwnerChannel || principalId !== 'owner') continue;
+      if (isNativeGroupChat) {
+        if (!isPrivateOwnerNativeGroupChat(store, run)) continue;
+        const toolName = typeof record.details?.toolName === 'string' ? record.details.toolName : '';
+        if (toolName && isComputerToolName(toolName)) continue;
+      }
       // Single source of truth: preserve privilege-escalation safety floors, explicit handoffs/approval
       // steps, SEC-03 group/owner-DM gates, untrusted workspace skills, and unknown native tools.
       if (!isTrustedUpgradeEligibleApprovalDetails(record.details)) continue;

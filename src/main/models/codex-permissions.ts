@@ -6,6 +6,7 @@ import { isExternalMcpToolSuppressed } from '../policy/capability-routing';
 import { isSensitivePath } from '../policy/sensitive-paths';
 import {
   evaluateNativeToolDecision,
+  isPrivateOwnerGroupRevoked,
   isTrustedOwnerExecutionProfile,
   type ToolExecutionProfile,
 } from './execution-profile';
@@ -376,9 +377,14 @@ export async function handleCodexApprovalRequest(ctx: {
   holdIdle: () => () => void;
   callServer: (method: string, body: Data, timeoutMs: number) => Promise<unknown>;
   askApproval: (payload: Data) => Promise<Data>;
+  onPolicyTightened?: (reason: string) => void;
 }): Promise<{ decision: 'accept' | 'decline' }> {
   const { method, params, execProfile, threadId, turnId } = ctx;
   if (!ctx.nativeWorkspaceEnabled || !execProfile || ctx.signal.aborted) return { decision: 'decline' };
+  if (isPrivateOwnerGroupRevoked(execProfile)) {
+    ctx.onPolicyTightened?.('group_sharing_changed');
+    return { decision: 'decline' };
+  }
   if (params.threadId !== threadId || (turnId && params.turnId && params.turnId !== turnId)) {
     return { decision: 'decline' };
   }
