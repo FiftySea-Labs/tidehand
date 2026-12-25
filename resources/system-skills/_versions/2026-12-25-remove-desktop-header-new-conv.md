@@ -1,0 +1,5 @@
+# 2026-12-25 · Remove Exposed Desktop Top-Header New Conversation Button
+
+- Removed the exposed circular `squarePen` "New conversation" button rendered beside the centered `SessionPopover` / `GroupSessionPopover` title pill on Desktop 1:1 BOT (`BotPage`) and Multi-BOT Group Chat (`GroupChatPage`) top headers, keeping the Desktop conversation header calm and symmetrically centered on the title pill.
+- Preserved all existing Desktop "New conversation" entry points (`SessionPopover` / `GroupSessionPopover` internal `New` button, customizable `Mod+Shift+O` shortcut, `⌘K` search, sidebar/inspector `EntityActionMenu`, composer `+` / `/new` / `/clear`, queued-message split `runs.splitQueuedToNewSession`, Quick Mini Dock `OverlayMiniDock`, and `ProjectChatPane`), per-session draft isolation, and Return toast recovery, while leaving Mobile (`apps/mobile/**`) completely unchanged.
+- Synchronized `AGENTS.md`, `resources/system-skills/tidehand-bot-orchestrator/SKILL.md`, and `src/main/capabilities/product-catalog.ts`.

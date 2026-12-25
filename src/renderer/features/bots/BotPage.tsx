@@ -47,7 +47,7 @@ import { BOT_REFRESH_SCOPES, reportFocusedBotConversation, type BotPageProps } f
 import { createBotOlderPagesReclaim, hasNonCollapsedWindowSelection } from './page/older-pages-reclaim';
 import { createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createBotConversationQueries } from './page/remote-bot-open';
-import { BotHeaderSessionCluster } from './page/BotHeaderSessionCluster';
+import { SessionPopover } from './SessionPopover';
 import { JumpToBottomPill } from './page/JumpToBottomPill';
 import { useBotConversationCommands } from './page/useBotConversationCommands';
 import { useBotPageShortcutsAndDeepLinks } from './page/useBotPageShortcutsAndDeepLinks';
@@ -828,20 +828,22 @@ export function BotPage(props: BotPageProps) {
           }
           mark={<Avatar bot={props.bot} size="small" state={derived.botLiveState()} alive hoverWake />}
           headerCenter={
-            <BotHeaderSessionCluster
+            <SessionPopover
+              triggerVariant="titlePill"
+              titleLabel={props.bot.name}
+              sessionTitle={session()?.title}
+              sessionTitleSource={session()?.titleSource}
+              titleNaming={session()?.titleNaming}
+              canCreate={canCreateSession()}
+              mark={<Avatar bot={props.bot} size="small" state={derived.botLiveState()} alive hoverWake />}
               bot={props.bot}
-              session={session()}
               sessions={sessions.data() ?? []}
               projects={props.projects}
               selected={selected()}
               draftSessionId={draft().trim() ? selected() : undefined}
-              canCreate={canCreateSession()}
               canSplit={split.canSplit()}
               secondarySessionId={split.splitActive() ? split.secondarySessionId() : undefined}
-              newConvTooltip={quickNew.formatNewConvTooltip()}
-              mark={<Avatar bot={props.bot} size="small" state={derived.botLiveState()} alive hoverWake />}
               onSelect={quickNew.selectSession}
-              onQuickNew={() => quickNew.startQuickNew()}
               onOpenSplit={split.openSplitSession}
               onStopSession={(sid) => {
                 const targetRun = findStoppableSessionRun(runs.data() ?? [], props.bot.id, sid);

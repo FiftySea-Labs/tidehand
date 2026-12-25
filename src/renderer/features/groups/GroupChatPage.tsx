@@ -14,7 +14,7 @@ import {
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canCreateGroupSessionForHost } from '../../app/remote-privilege-gates';
-import { formatShortcutDisplay, matchesAppShortcut, resolveShortcutChord } from '../../app/shortcuts';
+import { matchesAppShortcut } from '../../app/shortcuts';
 import { useForegroundAutoMarkRead } from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
@@ -573,12 +573,6 @@ export function GroupChatPage(props: {
   const canCreateSession = createMemo(
     () => !readOnly() && canCreateGroupSessionForHost(remote.activeHost(), props.groupChat),
   );
-  const newConvTooltip = createMemo(() => {
-    const chord = resolveShortcutChord('newConversation');
-    return chord
-      ? `${t('desktop.base.newConversation')} (${formatShortcutDisplay(chord, t)})`
-      : t('desktop.base.newConversation');
-  });
   const onGroupShortcutKeyDown = (event: KeyboardEvent) => {
     if (document.body.dataset.shortcutRecording === 'true') return;
     if (matchesAppShortcut(event, 'newConversation') && !document.querySelector('dialog[open]') && canCreateSession()) {
@@ -655,35 +649,21 @@ export function GroupChatPage(props: {
       inspectorSubtitle={t('desktop.nav.botsInGroup', { count: memberBots().length })}
       mark={<GroupAvatar members={memberBots()} size="small" />}
       headerCenter={
-        <div class="header-session-cluster">
-          <GroupSessionPopover
-            triggerVariant="titlePill"
-            titleLabel={`${props.groupChat.name} · ${memberBots().length}`}
-            sessionTitle={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.title}
-            sessionTitleSource={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.titleSource}
-            titleNaming={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.titleNaming}
-            mark={<GroupAvatar members={memberBots()} size="small" />}
-            groupChat={props.groupChat}
-            sessions={sessions.data() ?? []}
-            projectNamesById={projectNamesById()}
-            selected={selectedSessionId()}
-            readOnly={!canCreateSession()}
-            onSelect={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
-            onCreate={createSession}
-          />
-          <Show when={canCreateSession()}>
-            <button
-              type="button"
-              class="icon-button outlined session-quick-new-btn"
-              data-testid="group-header-new-conversation"
-              aria-label={t('desktop.base.newConversation')}
-              title={newConvTooltip()}
-              onClick={createSession}
-            >
-              <Icon name="squarePen" size="md" />
-            </button>
-          </Show>
-        </div>
+        <GroupSessionPopover
+          triggerVariant="titlePill"
+          titleLabel={`${props.groupChat.name} · ${memberBots().length}`}
+          sessionTitle={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.title}
+          sessionTitleSource={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.titleSource}
+          titleNaming={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.titleNaming}
+          mark={<GroupAvatar members={memberBots()} size="small" />}
+          groupChat={props.groupChat}
+          sessions={sessions.data() ?? []}
+          projectNamesById={projectNamesById()}
+          selected={selectedSessionId()}
+          readOnly={!canCreateSession()}
+          onSelect={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
+          onCreate={createSession}
+        />
       }
       scrollStageRef={(el) => navGuide.bindStage(el)}
       scrollRef={bindScrollRef}
