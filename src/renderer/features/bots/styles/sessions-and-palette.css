@@ -9,21 +9,6 @@
     transform: translateY(0) scale(1);
   }
 }
-.header-session-cluster {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  -webkit-app-region: no-drag;
-}
-.session-quick-new-btn {
-  width: 34px;
-  height: 34px;
-  flex: none;
-  border-radius: 999px;
-}
 @keyframes sessionTitleNamingShimmer {
   0%,
   100% {

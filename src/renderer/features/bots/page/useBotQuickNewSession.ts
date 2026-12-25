@@ -2,7 +2,6 @@ import type { Accessor, Setter } from 'solid-js';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
 import { invoke, refreshHostScopes } from '../../../app/host';
 import { go } from '../../../app/navigation';
-import { formatShortcutDisplay, resolveShortcutChord } from '../../../app/shortcuts';
 import { clearDraftCropRegion } from '../../../shared/execution/annotation-crop-store';
 import { toast, type ToastTone } from '../../../ui/toast';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
@@ -190,13 +189,6 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
     );
   }
 
-  function formatNewConvTooltip(): string {
-    const chord = resolveShortcutChord('newConversation');
-    return chord
-      ? `${opts.t('desktop.base.newConversation')} (${formatShortcutDisplay(chord, opts.t)})`
-      : opts.t('desktop.base.newConversation');
-  }
-
   function removeStagedAttachment(attachmentId: string) {
     clearDraftCropRegion(attachmentId);
     opts.setStagedAttachments((list) => list.filter((item) => item.id !== attachmentId));
@@ -225,7 +217,6 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
     selectSession,
     startQuickNew,
     splitQueuedToNewSession,
-    formatNewConvTooltip,
     removeStagedAttachment,
     saveDraftAnnotations,
   };
