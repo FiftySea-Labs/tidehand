@@ -57,14 +57,18 @@ export async function executeComputerUseTool(params: {
       ? await computer.inspectToolCallAsync(name, input)
       : computer.inspectToolCall(name, input);
   const highRiskCua = inspection.sensitive || inspection.frontmostUnverified === true;
+  // Native multi-BOT group chats never auto-approve Computer Use (`cua_*`) even
+  // when a member BOT inherits Full access in a private owner group, preventing
+  // concurrent or sequential group turns from silently hijacking desktop focus.
+  const cuaCtx: ToolExecutionContext = ctx.isNativeGroupChat ? { ...ctx, trustedAutoApprove: false } : ctx;
   const cuaDecision = evaluateToolApprovalPolicy({
     approvalTier: highRiskCua ? 'L3_destructive' : inspection.readOnly ? 'L1_policy' : 'L2_confirm',
-    ctx,
+    ctx: cuaCtx,
     destructive: highRiskCua,
     policyAllowsAuto: inspection.readOnly && !inspection.frontmostUnverified && ctx.permissionPolicy !== 'ask',
   });
   const requiresApproval =
-    cuaDecision.requiresApproval || (!ctx.trustedAutoApprove && inspection.frontmostUnverified === true);
+    cuaDecision.requiresApproval || (!cuaCtx.trustedAutoApprove && inspection.frontmostUnverified === true);
   if (requiresApproval) {
     const canRememberCuaApp =
       !highRiskCua && typeof inspection.targetApp === 'string' && inspection.targetApp.trim().length > 0;

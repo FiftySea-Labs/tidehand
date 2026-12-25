@@ -183,7 +183,7 @@ export const enAttention = {
   'attention.ui.switchTrusted': 'Always allow (Switch to Full access)',
   'attention.ui.switchTrustedConfirmTitle': 'Enable Full access?',
   'attention.ui.switchTrustedConfirmBody':
-    'Full access runs local tools automatically for owner 1:1 chats and schedules—including non-Keychain host paths outside the workspace, unsandboxed shell and background terminals, enabled MCP apps, built-in browser, desktop control, and screen capture—without routine prompts. macOS Keychains, TideHand internal storage, and privilege escalation remain strictly protected; external groups, native multi-BOT group chats, and non-owner runs never inherit Full access.',
+    'Full access runs local tools automatically for owner 1:1 chats, private owner-only group chats, and schedules—including non-Keychain host paths outside the workspace, unsandboxed shell and background terminals, enabled MCP apps, built-in browser, and (in 1:1 chats) desktop control and screen capture—without routine prompts. macOS Keychains, TideHand internal storage, and privilege escalation remain strictly protected; shared group chats, external groups, and non-owner runs never inherit Full access.',
   'attention.ui.switchTrustedConfirmAction': 'Enable Full access & Allow',
   'attention.ui.switchFlowTrusted': 'Always allow (Switch Flow to Full access)',
   'attention.ui.switchFlowTrustedConfirmTitle': 'Enable Full access for this Flow?',

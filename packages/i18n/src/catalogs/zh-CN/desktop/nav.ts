@@ -122,7 +122,7 @@ export const zhCNDesktopNav: ExactTranslation<typeof enDesktopNav> = {
   'desktop.nav.filterByGroup': '按分组筛选',
   'desktop.nav.collapsedGroupUnread': '{count} 条未读',
   'desktop.nav.groupTrustedDowngradeNotice':
-    '群聊安全保护：为防多助手上下文互相影响，群聊内成员不继承完全访问免确认，写操作与敏感工具统一走审批。',
+    '权限说明：仅本人独享的私有群直接继承成员助手各自权限（桌面控制与截屏仍受保护）；一旦共享给他人，写操作与敏感工具将自动降级为统一审批。',
   'desktop.nav.turnOrder': '发言顺序',
   'desktop.nav.dispatchParallel': '并行回复',
   'desktop.nav.dispatchSequential': '按序接力',

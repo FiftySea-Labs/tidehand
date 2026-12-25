@@ -30,7 +30,13 @@ import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
+  isTrustedOwnerBypass,
+} from './trusted-policy';
 import type { Vault } from './vault';
 import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
 import { resolveExecutorWorkspace } from './workspace-tools';
@@ -392,11 +398,15 @@ export async function prepareShellExecution(params: {
   }
   const assessment = assessShellCommand(command, realWorkspace);
   const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+  const privateOwnerGroup = isNativeGroupChat
+    ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
+    : false;
   const shellAccess = resolveEffectiveShellAccess(principalPolicy);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat,
+    privateOwnerGroup,
     allowNonOwnerTrusted: isNonOwnerTrustedAllowed(principalPolicy),
   });
   const allowNetwork = trustedOwnerBypass ? true : params.allowNetwork === true;
@@ -515,6 +525,7 @@ export async function prepareShellExecution(params: {
     nonOwnerRun: nonOwner,
     isGroupChannel,
     isNativeGroupChat,
+    privateOwnerGroup,
     planMode: execution.prepared.metadata?.planMode === true,
     osOfflineSandboxActive,
     allowNetwork,

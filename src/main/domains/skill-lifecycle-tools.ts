@@ -30,7 +30,12 @@ import {
 } from '../../shared/host';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { isSensitivePath } from '../policy/sensitive-paths';
-import { isNativeGroupChatRun, isTrustedOwnerBypass, type TrustedSafetyFloorCategory } from '../policy/trusted-policy';
+import {
+  isNativeGroupChatRun,
+  isPrivateOwnerNativeGroupChat,
+  isTrustedOwnerBypass,
+  type TrustedSafetyFloorCategory,
+} from '../policy/trusted-policy';
 import {
   isLexicallySensitiveExternalPath,
   isLexicallyWithinAuthorizedScope,
@@ -579,10 +584,14 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         if (!within(realWs, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }
 
+      const isNativeGroupChat = isNativeGroupChatRun(execution.run);
       const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
         isGroupChannel: isExternalGroupChannel(execution.run),
         nonOwnerRun,
-        isNativeGroupChat: isNativeGroupChatRun(execution.run),
+        isNativeGroupChat,
+        privateOwnerGroup: isNativeGroupChat
+          ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
+          : false,
       });
       let externalUnboundSource = false;
       let preApprovedExternalSource = false;

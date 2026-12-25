@@ -46,7 +46,13 @@ import {
   terminalStopSchema,
   terminalWriteSchema,
 } from './terminal-tool-specs';
-import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
+  isTrustedOwnerBypass,
+} from './trusted-policy';
 import type { Vault } from './vault';
 import type { RedactableVaultSecret } from './vault-redactor';
 
@@ -802,10 +808,14 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
   async function write(ctx: TerminalBaseContext): Promise<Data> {
     const { store, execution, input, intent, approveShell, principalPolicy, dataRoot } = ctx;
     const access = assertShellAccessAndWorkspace(store, execution, TERMINAL_WRITE_SPEC.name, principalPolicy, dataRoot);
+    const isNativeGroupChat = isNativeGroupChatRun(execution.run);
     const currentTrustedOwnerBypass = isTrustedOwnerBypass(access.ws.policy, {
       isGroupChannel: access.isGroupChannel,
       nonOwnerRun: access.nonOwner,
-      isNativeGroupChat: isNativeGroupChatRun(execution.run),
+      isNativeGroupChat,
+      privateOwnerGroup: isNativeGroupChat
+        ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
+        : false,
       allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
     });
     const parsed = parseToolArguments(

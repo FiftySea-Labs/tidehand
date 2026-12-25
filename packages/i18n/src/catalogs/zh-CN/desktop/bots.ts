@@ -239,7 +239,7 @@ export const zhCNDesktopBots: ExactTranslation<typeof enDesktopBots> = {
   'desktop.bots.truncateResend': '截断后续并重发',
   'desktop.bots.trusted': '完全访问',
   'desktop.bots.trustedModeAllowsThisBot':
-    '完全访问模式在本机本人单聊与定时任务下自动免确认执行工具操作（含读写本机非钥匙串开发路径与工作区外文件、无沙箱宿主直跑终端与后台进程、支持联网与本机 SSH、已启用 MCP、内置浏览器操作、桌面控制与截屏、外部 IM 发消息与对象管理）。系统钥匙串、TideHand 内部数据库与权限提升仍受严格保护；外部群聊、原生多助手群聊与非本人触发不会继承完全访问。',
+    '完全访问模式在本机本人单聊、仅本人独享的私有群聊与定时任务下自动免确认执行工具操作（含读写本机非钥匙串开发路径与工作区外文件、无沙箱宿主直跑终端与后台进程、支持联网与本机 SSH、已启用 MCP、内置浏览器操作、外部 IM 发消息与对象管理，以及单聊中的桌面控制与截屏）。系统钥匙串、TideHand 内部数据库与权限提升仍受严格保护；共享群聊、外部群聊与非本人触发不会继承完全访问。',
   'desktop.bots.versions': '版本',
   'desktop.bots.viewDetails': '查看详情',
   'desktop.bots.voiceDictationSpace': '语音听写（⌥Space）',

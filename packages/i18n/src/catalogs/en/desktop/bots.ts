@@ -247,7 +247,7 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.truncateResend': 'Truncate & resend',
   'desktop.bots.trusted': 'Full access',
   'desktop.bots.trustedModeAllowsThisBot':
-    'Full access runs tools automatically without asking in owner 1:1 chats and schedules—including reading and writing non-Keychain host paths outside the workspace, unsandboxed shell and background terminals (with network and SSH agent access), controlled SSH, enabled MCP tools, built-in browser actions, desktop control and screen capture, outbound IM messages, and object management. macOS Keychains, TideHand internal storage, and privilege escalation remain strictly protected; external groups, native multi-BOT group chats, and non-owner runs never inherit Full access.',
+    'Full access runs tools automatically without asking in owner 1:1 chats, private owner-only group chats, and schedules—including reading and writing non-Keychain host paths outside the workspace, unsandboxed shell and background terminals (with network and SSH agent access), controlled SSH, enabled MCP tools, built-in browser actions, outbound IM messages, object management, and (in 1:1 chats) desktop control and screen capture. macOS Keychains, TideHand internal storage, and privilege escalation remain strictly protected; shared group chats, external groups, and non-owner runs never inherit Full access.',
   'desktop.bots.versions': 'Versions',
   'desktop.bots.viewDetails': 'View details',
   'desktop.bots.voiceDictationSpace': 'Voice dictation (⌥Space)',

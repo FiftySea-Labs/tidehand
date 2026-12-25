@@ -29,7 +29,13 @@ import {
   resolveTrustedExternalReadTarget,
   type ReadGrantRow,
 } from './path-policy';
-import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
+  isTrustedOwnerBypass,
+} from '../trusted-policy';
 import {
   formatPreApprovalReadTarget,
   isAbsolutePathOutsideRoots,
@@ -75,10 +81,15 @@ export async function executeListFiles(
     : [];
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
+  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+  const privateOwnerGroup = isNativeGroupChat
+    ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
+    : false;
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel,
     nonOwnerRun: nonOwner,
-    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    isNativeGroupChat,
+    privateOwnerGroup,
   });
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
@@ -138,6 +149,7 @@ export async function executeListFiles(
           dataRoot,
           runReadFilePaths,
           execution.signal,
+          { privateOwnerGroup },
         );
         if (!trustedTarget) throw error;
         resolvedDir = trustedTarget;
@@ -431,10 +443,15 @@ export async function executeSearchFiles(
     : [];
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
+  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+  const privateOwnerGroup = isNativeGroupChat
+    ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
+    : false;
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel,
     nonOwnerRun: nonOwner,
-    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    isNativeGroupChat,
+    privateOwnerGroup,
   });
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
@@ -493,6 +510,7 @@ export async function executeSearchFiles(
           dataRoot,
           runReadFilePaths,
           execution.signal,
+          { privateOwnerGroup },
         );
         if (!trustedTarget) throw error;
         resolvedTarget = trustedTarget;

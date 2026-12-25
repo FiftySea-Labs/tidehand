@@ -98,7 +98,12 @@ import {
   toolCallSchema,
 } from './tool-registry';
 import { createToolResultCache, READ_TOOL_RESULT_SPEC } from './tool-result-cache';
-import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  resolveTrustedOwnerBypass,
+} from './trusted-policy';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC } from './web-search';
 import {
@@ -235,12 +240,7 @@ export function createTools(
     const allowHostMcpAndCua = !isGroupChannel && allowBrowser;
     const workspace = resolveExecutorWorkspace(store, run, principalPolicy, extras?.dataRoot);
     const permissionPolicy = workspace.policy;
-    const trustedAutoApprove = isTrustedOwnerBypass(permissionPolicy, {
-      isGroupChannel,
-      nonOwnerRun,
-      isNativeGroupChat,
-      allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
-    });
+    const trustedAutoApprove = resolveTrustedOwnerBypass({ store, run, policy: permissionPolicy, principalPolicy });
     const directApplyAllowed = canDirectApplyControlAction(run, permissionPolicy, nonOwnerRun);
     return {
       run,

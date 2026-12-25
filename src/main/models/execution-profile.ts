@@ -67,6 +67,7 @@ export interface ToolExecutionProfile {
   nonOwner: boolean;
   isGroupChannel?: boolean;
   isNativeGroupChat?: boolean;
+  privateOwnerGroup?: boolean;
   allowNativeFileTools: boolean;
   allowNativeFileWrites?: boolean;
   allowNativeShell: boolean;
@@ -127,7 +128,7 @@ export function isTrustedOwnerExecutionProfile(profile?: ToolExecutionProfile): 
       profile.mode !== 'host_controlled_strict' &&
       !profile.nonOwner &&
       !profile.isGroupChannel &&
-      !profile.isNativeGroupChat &&
+      (!profile.isNativeGroupChat || profile.privateOwnerGroup === true) &&
       profile.permissionPolicy === 'trusted',
   );
 }
@@ -197,6 +198,7 @@ export function resolveExecutionProfile(params: {
   run: Run;
   prepared: PreparedRun;
   nonOwner: boolean;
+  privateOwnerGroup?: boolean;
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
   ownBotSandboxPath?: string;
@@ -228,6 +230,8 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.isGroupChat === true ||
     Boolean(run.request.target.groupChatId) ||
     run.request.trigger === 'group_message';
+  const privateOwnerGroup =
+    isNativeGroupChat && !effectiveNonOwner && !isGroupChannel && params.privateOwnerGroup === true;
   const isInternalMetaRun =
     run.request.trigger === 'memory_review' ||
     run.request.trigger === 'memory_curation' ||
@@ -245,7 +249,14 @@ export function resolveExecutionProfile(params: {
 
   const allowNativeFileWrites = !planMode && (run.request.executor.kind === 'bot' || meta.allowWorkspaceWrite === true);
 
-  if (effectiveNonOwner || isGroupChannel || isNativeGroupChat || isInternalMetaRun || forcedStrict || !workspacePath) {
+  if (
+    effectiveNonOwner ||
+    isGroupChannel ||
+    (isNativeGroupChat && !privateOwnerGroup) ||
+    isInternalMetaRun ||
+    forcedStrict ||
+    !workspacePath
+  ) {
     // Interactive sync owner 1:1 ephemeral subagents bubble approvals up to the parent session
     // via attention-lineage; async/unattended subagents still fail closed via `shouldFailClosedOnApproval`.
     const isSyncOwnerSubagent =
@@ -259,6 +270,7 @@ export function resolveExecutionProfile(params: {
       nonOwner: effectiveNonOwner,
       isGroupChannel,
       isNativeGroupChat,
+      privateOwnerGroup: false,
       allowNativeFileTools: false,
       allowNativeFileWrites: false,
       allowNativeShell: false,
@@ -364,6 +376,7 @@ export function resolveExecutionProfile(params: {
   return {
     mode: 'native_owner',
     nonOwner: false,
+    ...(isNativeGroupChat ? { isNativeGroupChat: true, privateOwnerGroup } : {}),
     allowNativeFileTools: true,
     allowNativeFileWrites,
     allowNativeShell: botAllowShell && !planMode,
@@ -700,6 +713,7 @@ export function evaluateNativeToolDecision(params: {
           nonOwnerRun: profile.nonOwner,
           isGroupChannel: profile.isGroupChannel === true,
           isNativeGroupChat: profile.isNativeGroupChat === true,
+          privateOwnerGroup: profile.privateOwnerGroup === true,
           planMode: profile.planMode,
           osOfflineSandboxActive: osOfflineSandboxActive === true,
           allowNetwork: false,

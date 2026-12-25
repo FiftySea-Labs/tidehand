@@ -128,9 +128,9 @@ export const zhCNDesktopExecution: ExactTranslation<typeof enDesktopExecution> =
   'desktop.execution.tokenIsStoredInThe': '令牌仅保存在本机加密保险库并由宿主注入，模型不可见。',
   'desktop.execution.total': '总计',
   'desktop.execution.trustedModeAllowsThisBot':
-    '完全访问模式在本机本人单聊与定时任务下自动免确认执行工具操作（含读写本机非钥匙串开发路径与工作区外文件、无沙箱宿主直跑终端与后台进程、支持联网与本机 SSH、已启用 MCP、内置浏览器操作、桌面控制与截屏、外部 IM 发消息与对象管理）。系统钥匙串、TideHand 内部数据库与权限提升仍受严格保护；外部群聊、原生多助手群聊与非本人触发不会继承完全访问。',
+    '完全访问模式在本机本人单聊、仅本人独享的私有群聊与定时任务下自动免确认执行工具操作（含读写本机非钥匙串开发路径与工作区外文件、无沙箱宿主直跑终端与后台进程、支持联网与本机 SSH、已启用 MCP、内置浏览器操作、外部 IM 发消息与对象管理，以及单聊中的桌面控制与截屏）。系统钥匙串、TideHand 内部数据库与权限提升仍受严格保护；共享群聊、外部群聊与非本人触发不会继承完全访问。',
   'desktop.execution.trustedModeAllowsThisFlow':
-    '完全访问模式在本机本人运行的流程下自动免确认执行工具操作（含读写本机非钥匙串开发路径与工作区外文件、无沙箱宿主直跑终端与后台进程、已启用 MCP、内置浏览器操作、桌面控制与截屏，适合无人值守定时运行）。系统钥匙串、TideHand 内部数据库、流程显式审批节点与权限提升仍受严格保护；外部群聊、原生多助手群聊与非本人触发不会继承完全访问。',
+    '完全访问模式在本机本人运行的流程下自动免确认执行工具操作（含读写本机非钥匙串开发路径与工作区外文件、无沙箱宿主直跑终端与后台进程、已启用 MCP、内置浏览器操作、桌面控制与截屏，适合无人值守定时运行）。系统钥匙串、TideHand 内部数据库、流程显式审批节点与权限提升仍受严格保护；共享群聊、外部群聊与非本人触发不会继承完全访问。',
   'desktop.execution.workspaceAutoElevationAllowsThisBot':
     '将该助手切换为「工作区自动」后，工作区内文件操作与沙箱命令将不再逐步询问。请确认此次远程权限提升。',
   'desktop.execution.workspaceAutoElevationAllowsThisFlow':

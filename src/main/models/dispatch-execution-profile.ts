@@ -2,6 +2,7 @@ import type { PreparedRun, Run, Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { readProjectImmutableDirsSync } from '../policy/project-scope';
+import { isPrivateOwnerNativeGroupChat } from '../policy/trusted-policy';
 import { resolveExecutorWorkspace } from '../policy/workspace-scope';
 import { collectVerifiedGrantedDirs, resolveExecutionProfile, type ToolExecutionProfile } from './execution-profile';
 
@@ -50,10 +51,17 @@ export function resolveDispatchExecutionProfile(params: {
       return { rootPath: p.rootPath, ...(immutableDirs.length > 0 ? { immutableDirs } : {}) };
     });
 
+  const privateOwnerGroup = isPrivateOwnerNativeGroupChat(
+    store,
+    run,
+    isEffectiveNonOwner ? { id: 'non-owner' } : undefined,
+  );
+
   return resolveExecutionProfile({
     run,
     prepared,
     nonOwner: isEffectiveNonOwner,
+    privateOwnerGroup,
     ...(mergedReadOnlyDirs.length ? { readOnlyDirs: mergedReadOnlyDirs } : {}),
     ...(grantedWritableDirs.length ? { writableDirs: grantedWritableDirs } : {}),
     ...(!isEffectiveNonOwner && effectiveWs.ownBotSandboxPath

@@ -36,6 +36,7 @@ import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
   isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
   isTrustedOwnerBypass,
   resolveNonOwnerAclPolicy,
 } from './trusted-policy';
@@ -842,10 +843,14 @@ function resolveWorkspaceSaveTarget(
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
 
+  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel: isExternalGroupChannel(execution.run),
     nonOwnerRun: isNonOwnerRun(execution.run, deps.principalPolicy),
-    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    isNativeGroupChat,
+    privateOwnerGroup: isNativeGroupChat
+      ? isPrivateOwnerNativeGroupChat(deps.store, execution.run, deps.principalPolicy)
+      : false,
   });
   const requiresSkillApproval =
     (isWorkspaceSkillConfigPath(relPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) && !trustedOwnerBypass;

@@ -325,13 +325,22 @@ export async function resolveTrustedExternalReadTarget(
   dataRoot: string | undefined,
   runReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
-  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean },
+  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean; privateOwnerGroup?: boolean },
 ): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!isAbsolute(requested)) return undefined;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(run);
   const isNativeGroupChat = isNativeGroupChatRun(run);
-  if (!isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner, isNativeGroupChat })) return undefined;
+  if (
+    !isTrustedOwnerBypass(ws.policy, {
+      isGroupChannel,
+      nonOwnerRun: nonOwner,
+      isNativeGroupChat,
+      privateOwnerGroup: options?.privateOwnerGroup === true,
+    })
+  ) {
+    return undefined;
+  }
   let realPath: string;
   try {
     realPath = await withFsTimeout(() => safeRealpath(resolve(requested)), {
