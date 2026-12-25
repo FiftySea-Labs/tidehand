@@ -280,6 +280,41 @@ export function queryGroupSessionMessages<
   });
 }
 
+const HAS_NON_OWNER_GROUP_SESSION_USER_MSG_SQL = `SELECT 1 AS found FROM records
+  WHERE scope = 'group_messages'
+    AND json_extract(body, '$.groupChatId') = ?
+    AND json_extract(body, '$.groupSessionId') = ?
+    AND json_extract(body, '$.sender.kind') = 'user'
+    AND COALESCE(TRIM(json_extract(body, '$.sender.principalId')), '') NOT IN ('', 'owner')
+  LIMIT 1`;
+
+/**
+ * Returns true if the given group session contains at least one user message
+ * authored by a non-owner principal. Uses an indexed SQLite `LIMIT 1` query
+ * without JSON-parsing message bodies on hot policy paths.
+ */
+export function hasNonOwnerGroupSessionUserMessage(store: Store, groupChatId: string, groupSessionId: string): boolean {
+  const db = getDb(store);
+  if (db) {
+    const row = prepareCached(db, HAS_NON_OWNER_GROUP_SESSION_USER_MSG_SQL).get(groupChatId, groupSessionId);
+    return row !== undefined;
+  }
+  return queryGroupSessionMessages<
+    Item & {
+      groupChatId: string;
+      groupSessionId: string;
+      seq: number;
+      sender?: { kind?: string; principalId?: string };
+    }
+  >(store, groupChatId, groupSessionId).some(
+    (message) =>
+      message.sender?.kind === 'user' &&
+      typeof message.sender.principalId === 'string' &&
+      message.sender.principalId.trim() !== '' &&
+      message.sender.principalId.trim() !== 'owner',
+  );
+}
+
 /** Queries run history for a single Flow using `idx_records_runs_executor_created`. */
 export function queryFlowHistory(store: Store, flowId: string, beforeRun: Run | undefined, limit: number): Run[] {
   const where: QueryPredicate[] = [

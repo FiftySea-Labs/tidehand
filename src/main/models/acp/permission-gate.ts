@@ -9,7 +9,9 @@ import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath, resolveTargetPathFailClosed } from '../acp-sandbox';
 import {
   evaluateNativeToolDecision,
+  isPrivateOwnerGroupRevoked,
   isTrustedOwnerExecutionProfile,
+  resolveLiveExecutionProfile,
   type NativeToolDecision,
   type ToolExecutionProfile,
 } from '../execution-profile';
@@ -653,11 +655,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
       kind === 'write' ||
       hasMutating ||
       !isExplicitReadOnlyKind;
-    const trustedOwner = isTrustedOwnerExecutionProfile(options.executionProfile);
-    const allowedReadFiles = !isWrite ? options.executionProfile?.allowedReadFiles : undefined;
-    const allowedDataRootDirs = options.executionProfile?.ownBotSandboxPath
-      ? [options.executionProfile.ownBotSandboxPath]
-      : undefined;
+    const liveProfile = resolveLiveExecutionProfile(options.executionProfile);
+    const trustedOwner = isTrustedOwnerExecutionProfile(liveProfile);
+    const allowedReadFiles = !isWrite ? liveProfile?.allowedReadFiles : undefined;
+    const allowedDataRootDirs = liveProfile?.ownBotSandboxPath ? [liveProfile.ownBotSandboxPath] : undefined;
     for (const target of paths) {
       const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
       if (!resolvedTarget) return false;
@@ -818,7 +819,12 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               }
               return selectRejectOption(resolvedParams, 'native_web_denied', requestedTool);
             }
-            if (options.executionProfile) {
+            if (isPrivateOwnerGroupRevoked(options.executionProfile)) {
+              localAbort.abort();
+              return selectRejectOption(resolvedParams, 'group_sharing_changed', requestedTool);
+            }
+            const liveExecProfile = resolveLiveExecutionProfile(options.executionProfile);
+            if (liveExecProfile) {
               // Fail closed on missing or ambiguous `kind` (e.g., `undefined` or `'other'`).
               const isWrite =
                 !isShell &&
@@ -829,7 +835,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   hasMutatingFields ||
                   !isExplicitReadOnlyKind);
 
-              if ((isWrite || isShell) && !options.executionProfile.allowNativeFileTools) {
+              if ((isWrite || isShell) && !liveExecProfile.allowNativeFileTools) {
                 return selectRejectOption(resolvedParams, 'native_file_tools_disabled', requestedTool);
               }
 
@@ -858,7 +864,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 let strictest: NativeToolDecision | undefined;
                 for (const candidateCmd of commandCandidates) {
                   const candidateDecision = evaluateNativeToolDecision({
-                    profile: options.executionProfile,
+                    profile: liveExecProfile,
                     toolName: requestedTool,
                     isWrite,
                     isShell,
@@ -875,7 +881,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               } else {
                 const candidateCmd = commandCandidates[0];
                 decision = evaluateNativeToolDecision({
-                  profile: options.executionProfile,
+                  profile: liveExecProfile,
                   toolName: requestedTool,
                   isWrite,
                   isShell,

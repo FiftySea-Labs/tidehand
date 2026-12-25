@@ -660,6 +660,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
               nonOwnerRun: nonOwner,
               isGroupChannel,
               isNativeGroupChat,
+              privateOwnerGroup,
               serverTrustReadOnlyHint: item.server.trustReadOnlyHint === true,
               toolName: item.tool.name,
               annotations: item.tool.annotations,

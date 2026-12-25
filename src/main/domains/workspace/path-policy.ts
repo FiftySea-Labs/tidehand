@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { HostError, type Execution, type Run } from '../../../shared/host';
+import { HostError, type Execution, type Run, type Store } from '../../../shared/host';
 import { isSensitiveCredentialPath, isZeroFloorProtectedPath, resolveRealOrParent } from '../../policy/sensitive-paths';
 import {
   hasWorkspaceReadAccess,
@@ -18,6 +18,7 @@ import {
   isNativeGroupChatRun,
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
   isTrustedOwnerBypass,
 } from '../trusted-policy';
 export { hasWorkspaceReadAccess, resolveExecutorWorkspace, type WorkspacePolicyInfo };
@@ -325,18 +326,25 @@ export async function resolveTrustedExternalReadTarget(
   dataRoot: string | undefined,
   runReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
-  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean; privateOwnerGroup?: boolean },
+  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean; privateOwnerGroup?: boolean; store?: Store },
 ): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!isAbsolute(requested)) return undefined;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(run);
   const isNativeGroupChat = isNativeGroupChatRun(run);
+  const privateOwnerGroup =
+    options?.privateOwnerGroup !== undefined
+      ? options.privateOwnerGroup === true
+      : isNativeGroupChat && options?.store
+        ? isPrivateOwnerNativeGroupChat(options.store, run, principalPolicy)
+        : false;
   if (
     !isTrustedOwnerBypass(ws.policy, {
       isGroupChannel,
       nonOwnerRun: nonOwner,
       isNativeGroupChat,
-      privateOwnerGroup: options?.privateOwnerGroup === true,
+      privateOwnerGroup,
+      allowNonOwnerTrusted: principalPolicy?.capabilities?.allowTrustedMode === true,
     })
   ) {
     return undefined;

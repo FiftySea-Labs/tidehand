@@ -574,6 +574,10 @@ export function createCodex(
                 holdIdle: () => complete.hold(),
                 callServer: (m, b, t) => client.call(m, b, t),
                 askApproval: (payload) => (input.askApproval ?? input.ask)(payload),
+                onPolicyTightened: (reason) => {
+                  interrupt();
+                  complete.reject(new HostError('TOOL_POLICY_TIGHTENED', { reason }));
+                },
               });
             }
             if (method === 'item/tool/call') {

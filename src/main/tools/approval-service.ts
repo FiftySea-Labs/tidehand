@@ -635,7 +635,10 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     },
   ): Data {
     const { run } = execution;
-    const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
+    const isNativeGroupChat = isNativeGroupChatRun(run);
+    const privateOwnerGroup = isNativeGroupChat
+      ? isPrivateOwnerNativeGroupChat(store, run, resolveRunPolicy(run))
+      : false;
     const executorBot =
       run.request.executor.kind === 'bot'
         ? store.get<Item & { name?: string }>(STORE_TABLES.bots, run.request.executor.id)
@@ -667,7 +670,13 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       ...(executorBot?.name ? { botId: executorBot.id, botName: executorBot.name } : {}),
       ...(executorFlow ? { flowId: executorFlow.id, ...(flowName ? { flowName } : {}) } : {}),
       ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-      ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
+      ...(isNativeGroupChat && groupChatId
+        ? {
+            groupChatId,
+            ...(groupChatName ? { groupChatName } : {}),
+            ...(privateOwnerGroup ? { privateOwnerGroup: true } : {}),
+          }
+        : {}),
       ...(run.request.origin?.scheduleId ? { scheduleId: run.request.origin.scheduleId } : {}),
       ...(resolveHasEnabledSchedule(run) ? { hasEnabledSchedule: true } : {}),
       riskLevel: pre.riskLevel,

@@ -1,7 +1,7 @@
 import { NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS } from '@tidehand/remote-protocol';
 import type { Data, ExecutorPermissionPolicy, Item, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { queryGroupSessionMessages } from '../storage/indexed-queries';
+import { hasNonOwnerGroupSessionUserMessage } from '../storage/indexed-queries';
 import { isInteractiveBotMessage, isInteractiveDelegationCall, isUnattendedFailClosedRun } from './run-origin';
 
 export { isInteractiveBotMessage, isInteractiveDelegationCall, isUnattendedFailClosedRun };
@@ -215,23 +215,17 @@ type StoredGroupSessionLike = Item & {
   groupChatId?: string;
   projectId?: string;
   ownerPrincipalId?: string;
+  rolloverFromSessionId?: string;
+  handoffSummary?: string;
   archived?: boolean;
-};
-
-type StoredGroupMessageLike = Item & {
-  groupChatId: string;
-  groupSessionId: string;
-  seq: number;
-  sender?: {
-    kind?: string;
-    principalId?: string;
-  };
 };
 
 type StoredProjectLike = Item & {
   archived?: boolean;
   groupChatIds?: string[];
 };
+
+const MAX_GROUP_ROLLOVER_CHAIN_HOPS = 16;
 
 const REMOTE_PRINCIPALS_SCOPE = 'remote_principals';
 const VALID_GROUP_GRANT_MODES = new Set(['none', 'read_only', 'chat_isolated', 'chat_shared']);
@@ -318,7 +312,7 @@ export function isPrivateOwnerNativeGroupChat(
   if (!groupChat || groupChat.archived === true) return false;
 
   const session = store.get<StoredGroupSessionLike>(STORE_TABLES.group_sessions, groupSessionId);
-  if (!session || session.groupChatId !== groupChatId) return false;
+  if (!session || session.groupChatId !== groupChatId || session.archived === true) return false;
   if (session.ownerPrincipalId && session.ownerPrincipalId !== 'owner') return false;
 
   const linkedProjectIds = new Set<string>();
@@ -346,15 +340,32 @@ export function isPrivateOwnerNativeGroupChat(
     }
   }
 
-  for (const message of queryGroupSessionMessages<StoredGroupMessageLike>(store, groupChatId, groupSessionId)) {
-    if (
-      message.sender?.kind === 'user' &&
-      typeof message.sender.principalId === 'string' &&
-      message.sender.principalId.trim() !== '' &&
-      message.sender.principalId.trim() !== 'owner'
-    ) {
+  if (hasNonOwnerGroupSessionUserMessage(store, groupChatId, groupSessionId)) {
+    return false;
+  }
+
+  // Trace bounded rollover lineage when this session carries rolled-over summary context
+  // from an earlier group session so historical non-owner content cannot survive rollover.
+  let ancestorId =
+    typeof session.rolloverFromSessionId === 'string' && session.rolloverFromSessionId.trim()
+      ? session.rolloverFromSessionId.trim()
+      : undefined;
+  const visitedSessionIds = new Set<string>([groupSessionId]);
+  let hops = 0;
+  while (ancestorId) {
+    if (visitedSessionIds.has(ancestorId) || hops >= MAX_GROUP_ROLLOVER_CHAIN_HOPS) {
       return false;
     }
+    visitedSessionIds.add(ancestorId);
+    hops += 1;
+    const ancestor = store.get<StoredGroupSessionLike>(STORE_TABLES.group_sessions, ancestorId);
+    if (!ancestor || ancestor.groupChatId !== groupChatId) return false;
+    if (ancestor.ownerPrincipalId && ancestor.ownerPrincipalId !== 'owner') return false;
+    if (hasNonOwnerGroupSessionUserMessage(store, groupChatId, ancestorId)) return false;
+    ancestorId =
+      typeof ancestor.rolloverFromSessionId === 'string' && ancestor.rolloverFromSessionId.trim()
+        ? ancestor.rolloverFromSessionId.trim()
+        : undefined;
   }
 
   return true;

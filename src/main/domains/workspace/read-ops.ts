@@ -10,13 +10,7 @@ import { extractPdfText } from '../pdf-extract';
 import { validateImageBuffer } from '../image-validation';
 import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
-import {
-  isExternalGroupChannel,
-  isNativeGroupChatRun,
-  isNonOwnerRun,
-  isPrivateOwnerNativeGroupChat,
-  isTrustedOwnerBypass,
-} from '../trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun, resolveTrustedOwnerBypass } from '../trusted-policy';
 import { isSensitiveWorkspacePath } from '../turn-changes';
 import { recordProjectToolFileReference } from '../projects/lifecycle';
 import {
@@ -339,16 +333,11 @@ export async function executeReadFile(
   let isAttachmentRead = false;
   let isCodexSystemSkillRead = false;
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
-  const privateOwnerGroup = isNativeGroupChat
-    ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
-    : false;
-  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-    isGroupChannel,
-    nonOwnerRun: nonOwner,
-    isNativeGroupChat,
-    privateOwnerGroup,
-    allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
+  const trustedOwnerBypass = resolveTrustedOwnerBypass({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
   });
   const preMatchedAttachment =
     isGroupChannel && (await matchesTrustedFilePathWithoutProbingInput(input.path, runReadFilePaths, execution.signal))
@@ -393,7 +382,7 @@ export async function executeReadFile(
             dataRoot,
             runReadFilePaths,
             execution.signal,
-            { allowSafeSshConfig: true, trustedOwnerBypass, privateOwnerGroup },
+            { allowSafeSshConfig: true, trustedOwnerBypass, store },
           );
           if (trustedTarget) {
             target = trustedTarget;
@@ -575,15 +564,11 @@ export async function executeReadImage(
     }
   } else {
     const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
-    const isNativeGroupChat = isNativeGroupChatRun(execution.run);
-    const privateOwnerGroup = isNativeGroupChat
-      ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
-      : false;
-    const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-      isGroupChannel,
-      nonOwnerRun: nonOwner,
-      isNativeGroupChat,
-      privateOwnerGroup,
+    const trustedOwnerBypass = resolveTrustedOwnerBypass({
+      store,
+      run: execution.run,
+      policy: ws.policy,
+      principalPolicy,
     });
     const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
     const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
@@ -604,7 +589,7 @@ export async function executeReadImage(
           dataRoot,
           runReadFilePaths,
           execution.signal,
-          { trustedOwnerBypass, privateOwnerGroup },
+          { trustedOwnerBypass, store },
         );
         if (!trustedTarget) throw error;
         scoped = trustedTarget;

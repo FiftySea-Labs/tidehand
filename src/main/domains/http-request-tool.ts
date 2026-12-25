@@ -11,13 +11,7 @@ import {
   parseToolArguments,
   type BuiltinToolSpec,
 } from './tool-registry';
-import {
-  isExternalGroupChannel,
-  isNativeGroupChatRun,
-  isNonOwnerRun,
-  isPrivateOwnerNativeGroupChat,
-  isTrustedOwnerBypass,
-} from './trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun, resolveTrustedOwnerBypass } from './trusted-policy';
 import type { Vault } from './vault';
 import { redactHeaderRecord, redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
 import { resolveExecutorWorkspace } from './workspace-tools';
@@ -394,13 +388,11 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
   }
 
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
-  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
-  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-    isGroupChannel,
-    nonOwnerRun: nonOwner,
-    isNativeGroupChat,
-    privateOwnerGroup: isNativeGroupChat ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy) : false,
-    allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
+  const trustedOwnerBypass = resolveTrustedOwnerBypass({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
   });
   const mustApprove = isGroupChannel ? true : (isMutating || usesVault) && !trustedOwnerBypass;
 

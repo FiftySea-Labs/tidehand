@@ -42,6 +42,7 @@ export interface ToolExecutionContext {
   readonly nonOwnerRun: boolean;
   readonly isGroupChannel: boolean;
   readonly isNativeGroupChat: boolean;
+  readonly privateOwnerGroup?: boolean;
   readonly isReadOnlyHeartbeat: boolean;
   readonly allowHostMcpAndCua: boolean;
   readonly workspace: ResolvedWorkspace;

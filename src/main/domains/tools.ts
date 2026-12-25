@@ -22,7 +22,7 @@ import { clearSessionHandoffApprovals } from '../models/dispatch';
 import { isOutboundMcpToolBlocked } from '../policy/run-origin';
 import { isReadOnlySafeMcpTool } from '../policy/tool-risk';
 import { resolveEffectiveRunPolicy, type PrincipalAclPolicy } from '../remote/acl';
-import { canDirectApplyControlAction, createApprovalService } from '../tools/approval-service';
+import { createApprovalService } from '../tools/approval-service';
 import { recordSessionFileHistory } from './session-file-history';
 import { executeControlledBrowserTool } from './tools/browser-runner';
 import { executeComputerUseTool } from './tools/computer-runner';
@@ -98,12 +98,6 @@ import {
   toolCallSchema,
 } from './tool-registry';
 import { createToolResultCache, READ_TOOL_RESULT_SPEC } from './tool-result-cache';
-import {
-  isExternalGroupChannel,
-  isNativeGroupChatRun,
-  isNonOwnerRun,
-  resolveTrustedOwnerBypass,
-} from './trusted-policy';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC } from './web-search';
 import {
@@ -115,11 +109,11 @@ import {
   LIST_FILES_SPEC,
   READ_FILE_SPEC,
   READ_IMAGE_SPEC,
-  resolveExecutorWorkspace,
   SEARCH_FILES_SPEC,
 } from './workspace-tools';
 import { clearRunMemoryReads } from './bots/memory-read-collector';
 import { dispatchDomainBuiltinTool } from './tools/dispatch-domain-tools';
+import { buildToolExecutionContext } from './tools/execution-context';
 import { assembleRunTools } from './tools/register-tools';
 import {
   crossTools,
@@ -229,33 +223,8 @@ export function createTools(
     },
   });
   const subagentStepLimiter = new SubagentStepLimiter();
-  const buildExecutionContext = (execution: Execution): ToolExecutionContext => {
-    const run = execution.run;
-    const principalPolicy = resolveRunPolicy(run);
-    const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
-    const isGroupChannel = isExternalGroupChannel(run);
-    const isNativeGroupChat = isNativeGroupChatRun(run);
-    const isReadOnlyHeartbeat = run.request.origin?.readOnlyOnly === true;
-    const allowBrowser = !nonOwnerRun || principalPolicy?.capabilities.allowHostMcpAndCua === true;
-    const allowHostMcpAndCua = !isGroupChannel && allowBrowser;
-    const workspace = resolveExecutorWorkspace(store, run, principalPolicy, extras?.dataRoot);
-    const permissionPolicy = workspace.policy;
-    const trustedAutoApprove = resolveTrustedOwnerBypass({ store, run, policy: permissionPolicy, principalPolicy });
-    const directApplyAllowed = canDirectApplyControlAction(run, permissionPolicy, nonOwnerRun);
-    return {
-      run,
-      principalPolicy,
-      nonOwnerRun,
-      isGroupChannel,
-      isNativeGroupChat,
-      isReadOnlyHeartbeat,
-      allowHostMcpAndCua,
-      workspace,
-      permissionPolicy,
-      trustedAutoApprove,
-      directApplyAllowed,
-    };
-  };
+  const buildExecutionContext = (execution: Execution): ToolExecutionContext =>
+    buildToolExecutionContext({ store, execution, resolveRunPolicy, dataRoot: extras?.dataRoot });
 
   const assertTerminalUiAccess = (input: Data) => {
     const { policy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);

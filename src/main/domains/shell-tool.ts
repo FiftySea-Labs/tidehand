@@ -148,10 +148,9 @@ export function redactShellOutput(text: string, secrets?: readonly RedactableVau
 }
 
 export function buildSanitizedEnv(workspacePath: string, options?: { preserveSshAgent?: boolean }): NodeJS.ProcessEnv {
-  const basePath =
-    process.env.PATH && process.env.PATH.trim()
-      ? process.env.PATH
-      : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+  const basePath = process.env.PATH?.trim()
+    ? process.env.PATH
+    : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
   const sshAuthSock =
     options?.preserveSshAgent && typeof process.env.SSH_AUTH_SOCK === 'string' && process.env.SSH_AUTH_SOCK.trim()
       ? process.env.SSH_AUTH_SOCK
@@ -348,7 +347,7 @@ export function matchesProjectProtectedShellPath(
       const lowerDir = clean.toLowerCase();
       return (
         command.replace(/\\/g, '/').toLowerCase().includes(lowerDir) ||
-        Boolean(displayCwd && displayCwd.replace(/\\/g, '/').toLowerCase().includes(lowerDir))
+        Boolean(displayCwd?.replace(/\\/g, '/').toLowerCase().includes(lowerDir))
       );
     }),
   );

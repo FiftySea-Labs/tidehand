@@ -34,10 +34,8 @@ import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import {
   isExternalGroupChannel,
-  isNativeGroupChatRun,
   isNonOwnerRun,
-  isPrivateOwnerNativeGroupChat,
-  isTrustedOwnerBypass,
+  resolveTrustedOwnerBypass,
   resolveNonOwnerAclPolicy,
 } from './trusted-policy';
 import type { TurnChanges } from './turn-changes';
@@ -843,14 +841,11 @@ function resolveWorkspaceSaveTarget(
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
 
-  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
-  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-    isGroupChannel: isExternalGroupChannel(execution.run),
-    nonOwnerRun: isNonOwnerRun(execution.run, deps.principalPolicy),
-    isNativeGroupChat,
-    privateOwnerGroup: isNativeGroupChat
-      ? isPrivateOwnerNativeGroupChat(deps.store, execution.run, deps.principalPolicy)
-      : false,
+  const trustedOwnerBypass = resolveTrustedOwnerBypass({
+    store: deps.store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy: deps.principalPolicy,
   });
   const requiresSkillApproval =
     (isWorkspaceSkillConfigPath(relPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) && !trustedOwnerBypass;

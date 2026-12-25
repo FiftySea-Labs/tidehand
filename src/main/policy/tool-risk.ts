@@ -58,13 +58,16 @@ export function isFlowTrustedReadOnlyMcpExempt(params: {
   readonly nonOwnerRun: boolean;
   readonly isGroupChannel: boolean;
   readonly isNativeGroupChat: boolean;
+  readonly privateOwnerGroup?: boolean;
   readonly serverTrustReadOnlyHint?: boolean;
   readonly toolName: string;
   readonly annotations?: ToolAnnotations;
   readonly riskEscalated?: boolean;
 }): boolean {
   if (params.policy !== 'workspace_auto') return false;
-  if (params.nonOwnerRun || params.isGroupChannel || params.isNativeGroupChat) return false;
+  if (params.nonOwnerRun || params.isGroupChannel || (params.isNativeGroupChat && params.privateOwnerGroup !== true)) {
+    return false;
+  }
   if (params.serverTrustReadOnlyHint !== true || params.riskEscalated === true) return false;
   return isReadOnlySafeMcpTool(params.toolName, params.annotations);
 }

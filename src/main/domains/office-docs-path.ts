@@ -215,6 +215,7 @@ export async function resolveReadableDocPath(
         dataRoot,
         runReadFilePaths,
         execution.signal,
+        { store },
       );
       if (trustedTarget) {
         matchedRoot = trustedTarget.matchedRoot;
