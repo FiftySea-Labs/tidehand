@@ -14,7 +14,6 @@ const BOTS: Bot[] = [
     name: '主持',
     role: 'Lead coordinator',
     archived: false,
-    createdAt: 1,
     updatedAt: 1,
   },
   {
@@ -23,7 +22,6 @@ const BOTS: Bot[] = [
     name: '前端',
     role: 'UI specialist',
     archived: false,
-    createdAt: 1,
     updatedAt: 1,
   },
 ];
@@ -100,6 +98,7 @@ describe('Simplified Group Chat settings & BOT-to-BOT @mention relay UI', () => 
       groupChatId: 'gchat-1',
       groupSessionId: 'gsess-1',
       triggerMessageId: 'gmsg-1',
+      originPrincipalId: 'owner',
       status: 'running',
       dispatchMode: 'parallel',
       targetBotIds: ['bot-lead', 'bot-peer'],

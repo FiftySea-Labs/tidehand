@@ -111,9 +111,10 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
           normalizeDefaultResponder(input.defaultResponder, 'lead');
         }
         const defaultResponder = 'lead' as const;
-        const allowHandoff = Object.hasOwn(input, 'allowHandoff')
-          ? input.allowHandoff === true
-          : (previous?.allowHandoff ?? true);
+        const allowHandoff =
+          input.allowHandoff !== undefined && input.allowHandoff !== null
+            ? input.allowHandoff === true
+            : (previous?.allowHandoff ?? true);
         if (Object.hasOwn(input, 'dispatchMode')) {
           normalizeGroupDispatchMode(input.dispatchMode, 'parallel');
         }
@@ -262,7 +263,8 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
           normalizeDefaultResponder(input.defaultResponder, 'lead');
         }
         const defaultResponder = 'lead' as const;
-        const allowHandoff = Object.hasOwn(input, 'allowHandoff') ? input.allowHandoff === true : true;
+        const allowHandoff =
+          input.allowHandoff !== undefined && input.allowHandoff !== null ? input.allowHandoff === true : true;
         if (Object.hasOwn(input, 'dispatchMode')) {
           normalizeGroupDispatchMode(input.dispatchMode, 'parallel');
         }

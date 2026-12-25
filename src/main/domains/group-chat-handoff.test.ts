@@ -162,12 +162,14 @@ test('parseBotReplyMentions strips code blocks, inline code, blockquotes, links,
     '```ts',
     '@Frontend @Backend',
     '```',
-    '~~~markdown',
-    '@Frontend',
-    '~~~',
+    '1. Indented list fence:',
+    '    ~~~markdown',
+    '    @Frontend',
+    '    ~~~',
     'Inline `@Frontend` and ``@Backend`` should also be ignored.',
     '> @Frontend said something earlier in a quote.',
-    'Link URL [profile](https://example.com/@Frontend) and email dev@Backend.com ignored.',
+    'Link URL [profile](https://example.com/@Frontend), titled link [docs](https://example.com/@Frontend "User profile"), bare URL https://x.com/@Frontend, autolink <https://x.com/@Frontend>, and email dev@Backend.com ignored.',
+    'Paths packages/@Frontend/Button.tsx, scoped package @Frontend/core, and escaped \\@Frontend ignored.',
     'Broadcast @all @everyone @所有人 and self @Lead and ambiguous @Helper ignored.',
     `Real mentions: @Backend please check API, then ${formatBotMentionToken(members[1]!)} verify UI, and @Backend again.`,
   ].join('\n');
@@ -356,6 +358,7 @@ test('One-time legacy migration upgrades existing group chats once and preserves
         defaultResponder: 'mentions_only',
         dispatchMode: 'sequential',
         allowHandoff: false,
+        maxHops: 1,
         archived: false,
         createdAt: 1000,
         updatedAt: 1000,
@@ -389,10 +392,27 @@ test('One-time legacy migration upgrades existing group chats once and preserves
   const migratedSession = h.store.get<GroupSession>(GROUP_SESSIONS_TABLE, legacySessionId)!;
   equal(migratedSession.botCursors.bot_1!.harnessEpoch, 3, 'Migration must bump session harnessEpoch');
 
+  // Passing explicit `allowHandoff: undefined` (as Electron IPC structured clone can produce)
+  // during unrelated edits MUST preserve existing `allowHandoff: true` without bumping session epochs.
+  const epochBeforeRename = h.store.get<GroupSession>(GROUP_SESSIONS_TABLE, legacySessionId)!.botCursors.bot_1!
+    .harnessEpoch;
+  const renamed = await h.invoke<GroupChat>('groupChats.save', {
+    id: legacyGroupId,
+    expectedVersion: migrated.version,
+    name: 'Legacy Group Renamed',
+    allowHandoff: undefined,
+  });
+  equal(renamed.allowHandoff, true, 'allowHandoff: undefined must preserve existing allowHandoff: true');
+  equal(
+    h.store.get<GroupSession>(GROUP_SESSIONS_TABLE, legacySessionId)!.botCursors.bot_1!.harnessEpoch,
+    epochBeforeRename,
+    'Unrelated rename with allowHandoff: undefined must not bust prompt cache epochs',
+  );
+
   // User explicitly disables allowHandoff after migration -> re-initializing domains must NOT overwrite it.
   const optedOut = await h.invoke<GroupChat>('groupChats.save', {
     id: legacyGroupId,
-    expectedVersion: migrated.version,
+    expectedVersion: renamed.version,
     allowHandoff: false,
   });
   equal(optedOut.allowHandoff, false);
@@ -544,19 +564,22 @@ test('Atomic cancelRound, post-commit error isolation, and single-hop retry inva
   await hCancel.completeRun(sentCancel.runIds[0]!, '@CancelB late mention');
   equal(hCancel.startedRuns.length, 1, 'Cancelled round must never dispatch subsequent @mention hops');
 
-  // 2. Post-commit error isolation: next-hop start error never rolls back committed reply.
+  // 2. Post-commit error isolation & zero-orphan partial multi-target failure:
+  // When Lead mentions @IsoB and @IsoC in parallel and the 2nd runs.start throws,
+  // @IsoB's already-started run MUST still be committed to GroupRound so cancelRound cancels it cleanly.
   let starts = 0;
   const hIso = createHandoffTestHarness({
     onStartRun: () => {
       starts += 1;
-      if (starts === 2) throw new HostError('BOT_BUSY', { reason: 'Simulated start failure' });
+      if (starts === 3) throw new HostError('BOT_BUSY', { reason: 'Simulated second-target start failure' });
     },
   });
   const iA = await hIso.createBot('IsoA');
   const iB = await hIso.createBot('IsoB');
+  const iC = await hIso.createBot('IsoC');
   const gcIso = await hIso.invoke<GroupChat>('groupChats.save', {
     name: 'Iso Room',
-    memberBotIds: [iA.id, iB.id],
+    memberBotIds: [iA.id, iB.id, iC.id],
     leadBotId: iA.id,
   });
   const sentIso = await hIso.invoke<{ groupSessionId: string; roundId: string; runIds: string[] }>('groupChats.send', {
@@ -564,10 +587,18 @@ test('Atomic cancelRound, post-commit error isolation, and single-hop retry inva
     requestId: 'iso-mention-1',
     text: 'Test isolation',
   });
-  await hIso.completeRun(sentIso.runIds[0]!, 'Committed reply mentioning @IsoB.');
+  await hIso.completeRun(sentIso.runIds[0]!, 'Committed reply mentioning @IsoB and @IsoC.');
   const isoMsgs = hIso.listMessages(gcIso.id, sentIso.groupSessionId);
   equal(isoMsgs.length, 2);
-  equal(isoMsgs[1]!.text, 'Committed reply mentioning @IsoB.');
+  equal(isoMsgs[1]!.text, 'Committed reply mentioning @IsoB and @IsoC.');
+  const isoRound = hIso.store.get<GroupRound>(GROUP_ROUNDS_TABLE, sentIso.roundId)!;
+  equal(isoRound.status, 'running');
+  equal(isoRound.activeRunIds.length, 1, 'First started sibling run must be tracked on GroupRound');
+  equal(isoRound.hopCount, 2);
+  deepEqual(isoRound.botTurnCounts, { [iA.id]: 1, [iB.id]: 1 });
+  const cancelledIso = await hIso.invoke<GroupRound>('groupChats.cancelRound', { roundId: sentIso.roundId });
+  equal(cancelledIso.status, 'cancelled');
+  equal(hIso.store.get<Run>('runs', isoRound.activeRunIds[0]!)!.status, 'cancelled');
 
   // 3. Single-hop retry on a failed @mention relay preserves fromBotId, hopIndex, maxHops, and prior-hop visibility.
   const hRetry = createHandoffTestHarness();

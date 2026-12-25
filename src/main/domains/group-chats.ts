@@ -96,7 +96,7 @@ export function createGroupChats(
     store.transaction(() => {
       for (const gc of store.list<GroupChat>(GROUP_CHATS_TABLE)) {
         const nextMaxHops =
-          typeof gc.maxHops === 'number' && Number.isFinite(gc.maxHops)
+          typeof gc.maxHops === 'number' && Number.isFinite(gc.maxHops) && gc.maxHops >= 2
             ? normalizeGroupMaxHops(gc.maxHops, GROUP_HANDOFF_DEFAULT_MAX_HOPS)
             : GROUP_HANDOFF_DEFAULT_MAX_HOPS;
         const needsUpdate =

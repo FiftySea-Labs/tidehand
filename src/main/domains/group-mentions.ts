@@ -153,12 +153,13 @@ export function parseGroupMentions(rawText: string, members: readonly Mentionabl
 
 /**
  * Strips Markdown regions where `@Name` tokens should never trigger a BOT-to-BOT wakeup:
- * fenced code blocks (```` ``` ```` / `~~~`), blockquote lines (`> ...`), inline code spans
- * (`` `...` ``), and Markdown link destinations (`](...)`). Replaces stripped spans with
- * spaces so character indices stay aligned with the source string.
+ * fenced code blocks (```` ``` ```` / `~~~`, including list-indented fences), blockquote lines
+ * (`> ...`), inline code spans (`` `...` ``), Markdown link destinations (with optional title),
+ * and bare/autolinked HTTP(S) URLs. Replaces stripped spans with spaces so character indices
+ * stay aligned with the source string.
  */
 export function stripMarkdownForMentionScan(rawText: string): string {
-  // 1. Strip fenced code blocks and blockquote lines line-by-line.
+  // 1. Strip fenced code blocks (including indented blocks under lists) and blockquote lines line-by-line.
   const lines = rawText.split('\n');
   let activeFenceChar: '`' | '~' | null = null;
   let activeFenceLen = 0;
@@ -166,7 +167,7 @@ export function stripMarkdownForMentionScan(rawText: string): string {
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx]!;
     if (activeFenceChar) {
-      const closeMatch = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
       lines[idx] = ' '.repeat(line.length);
       if (closeMatch && closeMatch[1]![0] === activeFenceChar && closeMatch[1]!.length >= activeFenceLen) {
         activeFenceChar = null;
@@ -175,7 +176,7 @@ export function stripMarkdownForMentionScan(rawText: string): string {
       continue;
     }
 
-    const openMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    const openMatch = line.match(/^\s*(`{3,}|~{3,})/);
     if (openMatch) {
       const fence = openMatch[1]!;
       const fenceChar = fence[0] as '`' | '~';
@@ -227,11 +228,15 @@ export function stripMarkdownForMentionScan(rawText: string): string {
   }
   out = inlineCleaned;
 
-  // 3. Strip Markdown link destinations `](...)` (excluding structured wire mention tokens `@[Name](bot:<id>)`).
+  // 3. Strip Markdown link destinations `](url)` / `](url "title")` (excluding structured wire mention tokens).
   out = out.replace(
-    /\]\((?!bot:|file:|dir:|attachment:|skill:|flow:|session:|all\))([^)\s]+(?:\([^)\s]*\)[^)\s]*)*)\)/g,
+    /\]\((?!bot:|file:|dir:|attachment:|skill:|flow:|session:|all\))([^)\s]+(?:\([^)\s]*\)[^)\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\)/g,
     (match) => ' '.repeat(match.length),
   );
+
+  // 4. Strip angle-bracket autolinks `<https://...>` and bare HTTP(S) URLs `https://...` so `@handle` inside URLs never triggers.
+  out = out.replace(/<https?:\/\/[^>\s]+>/gi, (match) => ' '.repeat(match.length));
+  out = out.replace(/https?:\/\/[^\s<>()]+/gi, (match) => ' '.repeat(match.length));
 
   return out;
 }
@@ -277,11 +282,12 @@ export function parseBotReplyMentions(
   }
   const uniqueNames = [...byFoldedName.entries()].sort((a, b) => b[0].length - a[0].length);
 
-  // 3. Scan remaining `@` tokens (skipping emails and `@all` broadcasts).
+  // 3. Scan remaining `@` tokens (skipping emails, paths, escaped `\@`, scoped npm packages, and `@all` broadcasts).
   const lowerStripped = stripped.toLocaleLowerCase();
   for (let idx = 0; idx < stripped.length; idx += 1) {
     if (stripped[idx] !== '@') continue;
-    if (isWordBeforeAt(stripped[idx - 1])) continue;
+    const prevChar = stripped[idx - 1];
+    if (isWordBeforeAt(prevChar) || prevChar === '/' || prevChar === '\\') continue;
 
     const after = lowerStripped.slice(idx + 1);
     for (const [foldedName, group] of uniqueNames) {
@@ -289,6 +295,10 @@ export function parseBotReplyMentions(
       const nextChar = stripped[idx + 1 + foldedName.length];
       const asciiEnd = /[A-Za-z0-9]$/.test(foldedName);
       if (isContinuationAfterName(nextChar, asciiEnd)) continue;
+      // Skip scoped npm/package identifiers like `@Frontend/core` or `@Scope/pkg`.
+      if (asciiEnd && nextChar === '/' && /[A-Za-z0-9._-]/.test(stripped[idx + 2 + foldedName.length] ?? '')) {
+        continue;
+      }
 
       if (group.length === 1 && group[0]!.id !== selfBotId) {
         matchesWithIndex.push({ index: idx, botId: group[0]!.id });

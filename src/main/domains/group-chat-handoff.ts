@@ -15,6 +15,7 @@ import {
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import { normalizeGenericUsage } from '../usage/normalize';
+import { queryGroupSessionMessages } from '../storage/indexed-queries';
 import { classifyBillingKind, estimateRunCost, resolveModelTariff } from '../usage/pricing';
 import { aggregateRunUsageReceipts } from '../usage/receipts';
 import type { Bot } from './bots';
@@ -364,15 +365,9 @@ export function dispatchNextGroupHandoffHop(params: {
         pendingBotIds: [],
         updatedAt: nowMs,
       });
-      const alreadyEmitted = store
-        .list<GroupMessage>(GROUP_MESSAGES_TABLE)
-        .some(
-          (m) =>
-            m.groupChatId === groupChatId &&
-            m.groupSessionId === groupSessionId &&
-            m.roundId === groupRoundId &&
-            m.systemEvent === 'round_capped',
-        );
+      const alreadyEmitted = queryGroupSessionMessages<GroupMessage>(store, groupChatId, groupSessionId).some(
+        (m) => m.roundId === groupRoundId && m.systemEvent === 'round_capped',
+      );
       if (!alreadyEmitted) {
         const freshSess = store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId) ?? session;
         writeSystemMessage(freshSess, reasonText, {
@@ -418,48 +413,61 @@ export function dispatchNextGroupHandoffHop(params: {
     const nextRunBotIds: Record<string, string> = {};
     const nextVisited = [...(round.visitedBotIds ?? [])];
     const nextTargets = [...round.targetBotIds];
+    let nextHopCount = currentHop;
 
     for (let idx = 0; idx < targetsToDispatch.length; idx += 1) {
       const nextBotId = targetsToDispatch[idx]!;
-      const nextHopIndex = currentHop + idx + 1;
-      const nextRun = runs.start({
-        requestId: `group-hop:${groupRoundId}:${nextHopIndex}:${nextBotId}`,
-        trigger: 'group_message',
-        executor: { kind: 'bot', id: nextBotId },
-        target: {
-          sessionId: session.id,
-          groupChatId: groupChat.id,
-          groupSessionId: session.id,
-          groupRoundId: round.id,
-        },
-        input: {
-          text: originalPromptText,
-          messageId: settledMessage.id,
-          originalUserMessageId: round.triggerMessageId,
-          routingReason: 'handoff',
-          fromBotId: settledBotId,
-          hopIndex: nextHopIndex,
-          maxHops: roundMaxHops,
-          includePriorRoundHops: true,
-          ...(contextRefs?.length ? { contextRefs } : {}),
-          ...(replyPreview ? { replyPreview } : {}),
-        },
-        ...(inputRefs?.length ? { inputRefs } : {}),
-        origin: {
-          ...(settledRun.request.origin ?? {}),
-          principalId,
-          isGroupChat: true,
-          groupChatId: groupChat.id,
-          groupChatName: groupChat.name,
-          groupSessionId: session.id,
-          groupRoundId: round.id,
-        },
-      });
-      startedRunIds.push(nextRun.id);
-      nextRunBotIds[nextRun.id] = nextBotId;
-      nextVisited.push(nextBotId);
-      botTurnCounts[nextBotId] = (botTurnCounts[nextBotId] ?? 0) + 1;
-      if (!nextTargets.includes(nextBotId)) nextTargets.push(nextBotId);
+      const candidateHopIndex = nextHopCount + 1;
+      try {
+        const nextRun = runs.start({
+          requestId: `group-hop:${groupRoundId}:${candidateHopIndex}:${nextBotId}`,
+          trigger: 'group_message',
+          executor: { kind: 'bot', id: nextBotId },
+          target: {
+            sessionId: session.id,
+            groupChatId: groupChat.id,
+            groupSessionId: session.id,
+            groupRoundId: round.id,
+          },
+          input: {
+            text: originalPromptText,
+            messageId: settledMessage.id,
+            originalUserMessageId: round.triggerMessageId,
+            routingReason: 'handoff',
+            fromBotId: settledBotId,
+            hopIndex: candidateHopIndex,
+            maxHops: roundMaxHops,
+            includePriorRoundHops: true,
+            ...(contextRefs?.length ? { contextRefs } : {}),
+            ...(replyPreview ? { replyPreview } : {}),
+          },
+          ...(inputRefs?.length ? { inputRefs } : {}),
+          origin: {
+            ...(settledRun.request.origin ?? {}),
+            principalId,
+            isGroupChat: true,
+            groupChatId: groupChat.id,
+            groupChatName: groupChat.name,
+            groupSessionId: session.id,
+            groupRoundId: round.id,
+          },
+        });
+        startedRunIds.push(nextRun.id);
+        nextRunBotIds[nextRun.id] = nextBotId;
+        nextVisited.push(nextBotId);
+        botTurnCounts[nextBotId] = (botTurnCounts[nextBotId] ?? 0) + 1;
+        nextHopCount = candidateHopIndex;
+        if (!nextTargets.includes(nextBotId)) nextTargets.push(nextBotId);
+      } catch {
+        // Isolate per-target start failures so already-started sibling runs are still
+        // recorded on the round and remain cancellable & bounded by hop/turn limits.
+      }
+    }
+
+    if (startedRunIds.length === 0) {
+      refreshRoundState(groupRoundId);
+      onGroupChanged?.(groupChatId, groupSessionId);
+      return;
     }
 
     const latestRound = store.get<GroupRound>(GROUP_ROUNDS_TABLE, groupRoundId) ?? round;
@@ -476,7 +484,7 @@ export function dispatchNextGroupHandoffHop(params: {
       pendingBotIds: [],
       visitedBotIds: nextVisited,
       botTurnCounts,
-      hopCount: currentHop + targetsToDispatch.length,
+      hopCount: nextHopCount,
       maxHops: roundMaxHops,
       updatedAt: nowMs,
     });

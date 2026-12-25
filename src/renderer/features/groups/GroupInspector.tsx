@@ -95,15 +95,6 @@ export function GroupInspector(props: {
     );
   }
 
-  function toggleArchive() {
-    if (!props.canManage) return;
-    const act = props.groupChat.archived ? 'groupChats.restore' : 'groupChats.archive';
-    void action.execute(
-      () => invoke(act, { groupChatId: props.groupChat.id, expectedVersion: props.groupChat.version }),
-      () => refreshHostViews(),
-    );
-  }
-
   return (
     <>
       <InspectorTabs

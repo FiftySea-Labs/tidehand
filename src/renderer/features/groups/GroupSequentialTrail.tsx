@@ -21,7 +21,7 @@ export function GroupSequentialTrail(props: {
 
   const visible = createMemo(() => {
     const round = props.round;
-    if (!round || round.status !== 'running' || round.cancelled) return false;
+    if (round?.status !== 'running' || round.cancelled) return false;
     return (round.hopCount ?? 0) > 1 || (round.pendingBotIds?.length ?? 0) > 0;
   });
 

@@ -14,15 +14,15 @@ TideHand's native Multi-BOT Group Chats use a single calm, predictable routing m
 
 ## Anti-False-Positive & Safety Invariants
 
-1. **Markdown Noise Stripping (`parseBotReplyMentions`)**:
-   - Before scanning a BOT's reply for `@Name` or `@[Name](bot:<id>)`, the parser strips fenced code blocks (` ``` ` / `~~~`), inline code spans (`` `...` ``), Markdown blockquote lines (`> ...`), Markdown link destinations (`](...)`), and email prefixes (`foo@bar`).
+1. **Markdown & URL Noise Stripping (`parseBotReplyMentions`)**:
+   - Before scanning a BOT's reply for `@Name` or `@[Name](bot:<id>)`, the parser strips fenced code blocks (` ``` ` / `~~~`, including list-indented fences), inline code spans (`` `...` ``), Markdown blockquote lines (`> ...`), Markdown link destinations (including titled links `](url "title")`), bare/autolinked HTTP(S) URLs, path/escaped prefixes (`/@`, `\@`), scoped package names (`@Scope/pkg`), and email prefixes (`foo@bar`).
    - `@all` / `@everyone` / `@所有人` / `@全体` in assistant replies are ignored (reserved strictly for human messages).
    - Self-mentions and ambiguous colliding member names are ignored rather than guessing.
 2. **Prior-Hop Visibility & Prompt Cache Stability**:
    - Woken BOTs run with `includePriorRoundHops: true`, receiving both the original user request and all settled prior-hop BOT replies from the same `roundId` in `<group_transcript>`.
    - Concise `@mention` collaboration guidance lives in the `context` tier of `assembleGroupSystemContext`, and `groupChats.save` bumps session epochs whenever `allowHandoff` or `maxHops` changes.
 3. **Transaction Safety & Atomic Cancellation**:
-   - Settled BOT replies and delivery cursors commit before next-hop wakeup runs post-commit (`store.afterCommit`) inside strict `try/catch` isolation.
+   - Settled BOT replies and delivery cursors commit before next-hop wakeup runs post-commit (`store.afterCommit`) inside strict per-target and outer `try/catch` isolation so partial multi-target start failures still commit all started runs onto `GroupRound` and never leave uncancellable orphan runs.
    - `groupChats.cancelRound` atomically sets `round.cancelled = true` before cancelling active runs; failed, cancelled, or `NO_REPLY` turns never wake next hops.
 4. **Per-Hop ACL & Quota Re-Verification**:
    - Every BOT-to-BOT wakeup re-verifies Confused-Deputy ACL (`eligibleMembersForPrincipal(groupChat, callerPolicy, true)`) so non-owners can never indirectly wake unauthorized private BOTs.
