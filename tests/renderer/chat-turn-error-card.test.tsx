@@ -225,7 +225,7 @@ describe('ChatTurnErrorCard', () => {
     );
     await flushUi();
 
-    expect(view.container.textContent).toContain('内部应用数据目录');
+    expect(view.container.textContent).toContain('受保护的内部应用数据');
     const toggleBtn = view.container.querySelector('button.chat-error-disclosure-btn') as HTMLButtonElement;
     toggleBtn.click();
     await flushUi();

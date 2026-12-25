@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
 import type { Data, Execution, Item, ObjectRef, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { collectVerifiedGrantedDirs } from '../policy/granted-dirs';
 import { getExecutorSecurityEpochs } from '../policy/approval-epochs';
 import {
   isEligibleForAiAutoReview,
-  scrubAutoReviewText,
-  scrubAutoReviewValue,
+  scrubAutoReviewTextDetailed,
+  scrubAutoReviewValueDetailed,
   type AutoReviewDecision,
   type PermissionAutoReviewer,
 } from '../policy/auto-review-contract';
 import { buildAutoReviewUserIntent, type HostMessageLike } from '../policy/auto-review-intent';
+import { isRunInPrivacyIsolatedProject } from '../policy/project-privacy';
 import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
 import {
   isExternalGroupChannel,
@@ -101,7 +103,6 @@ function readSessionInfo(
 ): {
   sessionId?: string;
   planMode: boolean;
-  projectId?: string;
   privacyIsolated: boolean;
 } {
   const { run } = execution;
@@ -114,45 +115,28 @@ function readSessionInfo(
     typeof execution.prepared.metadata?.projectId === 'string' && execution.prepared.metadata.projectId.trim()
       ? execution.prepared.metadata.projectId.trim()
       : undefined;
-  const projectId =
-    session?.projectId ?? metadataProjectId ?? readExecutorWorkspaceInfo(store, run.request.executor).projectId;
-  const project = projectId
-    ? store.get<Item & { privacyIsolated?: boolean }>(STORE_TABLES.projects, projectId)
-    : undefined;
+  const privacyIsolated = isRunInPrivacyIsolatedProject(store, run, metadataProjectId ?? session?.projectId);
   return {
     sessionId,
     planMode: session?.planMode === true,
-    projectId,
-    privacyIsolated: project?.privacyIsolated === true,
+    privacyIsolated,
   };
 }
 
-function collectGrantedDirectories(
+function collectVerifiedRootsSnapshot(
   store: Store,
   executor: ObjectRef,
-): { readOnlyRoots: string[]; writableRoots: string[] } {
-  const grants = store.list<
-    Item & {
-      executor?: ObjectRef;
-      toolName?: string;
-      resourcePath?: string;
-      access?: string;
-      expiresAt?: number;
-      revokedAt?: number;
-    }
-  >(STORE_TABLES.grants);
-  const now = Date.now();
-  const readOnlyRoots: string[] = [];
-  const writableRoots: string[] = [];
-  for (const grant of grants) {
-    if (grant.revokedAt) continue;
-    if (typeof grant.expiresAt === 'number' && grant.expiresAt <= now) continue;
-    if (grant.executor?.kind !== executor.kind || grant.executor?.id !== executor.id) continue;
-    if (typeof grant.resourcePath !== 'string' || !grant.resourcePath.trim()) continue;
-    if (grant.access === 'write') writableRoots.push(grant.resourcePath.trim());
-    else readOnlyRoots.push(grant.resourcePath.trim());
-  }
-  return { readOnlyRoots, writableRoots };
+  workspacePath: string | undefined,
+  dataRoot: string | undefined,
+): { readOnlyRoots: string[]; writableRoots: string[]; managedSkillRoots: string[]; rootsDigest: string } {
+  const { readOnlyDirs, writableDirs } = collectVerifiedGrantedDirs(store, executor, Date.now(), workspacePath);
+  const managedSkillRoots = [...collectActiveManagedSkillDirs(store, executor, dataRoot)].sort();
+  const readOnlyRoots = [...readOnlyDirs].sort();
+  const writableRoots = [...writableDirs].sort();
+  const rootsDigest = createHash('sha256')
+    .update(JSON.stringify({ readOnlyRoots, writableRoots, managedSkillRoots }))
+    .digest('hex');
+  return { readOnlyRoots, writableRoots, managedSkillRoots, rootsDigest };
 }
 
 function readHostUserIntent(store: Store, run: Run, sessionId: string | undefined) {
@@ -254,22 +238,40 @@ export function createApprovalAutoReviewCoordinator(deps: ApprovalAutoReviewDeps
     });
     if (!eligible) return { kind: 'skipped' };
 
+    // Scrub action payload and fail closed if ANY field would be truncated, sliced, or depth-folded:
+    // the auxiliary reviewer must never auto-approve an action it could not inspect in full.
+    const scrubbedInputResult = scrubAutoReviewValueDetailed(input.rawInput);
+    const scrubbedSummaryResult = input.argumentSummary
+      ? scrubAutoReviewTextDetailed(input.argumentSummary)
+      : undefined;
+    if (scrubbedInputResult.truncated || scrubbedSummaryResult?.truncated) {
+      return { kind: 'skipped' };
+    }
+
     const preReviewSnapshot = deps.captureSnapshot(run);
     const userIntent = readHostUserIntent(deps.store, run, sessionInfo.sessionId);
     const epochs = getExecutorSecurityEpochs(deps.store, run.request.executor);
-    const scrubbedInput = scrubAutoReviewValue(input.rawInput);
+    const preRoots = collectVerifiedRootsSnapshot(
+      deps.store,
+      run.request.executor,
+      execInfo.workspacePath,
+      deps.dataRoot,
+    );
+
+    // Compute cache digest locally over the COMPLETE, UNTRUNCATED raw payload so two distinct
+    // inputs can never collide in the auto-review cache.
     const actionDigest = createHash('sha256')
       .update(
         JSON.stringify({
           toolName: input.toolName,
           approvalType: input.approvalType,
           destination: input.destination ?? '',
-          argumentSummary: input.argumentSummary ? scrubAutoReviewText(input.argumentSummary) : '',
-          scrubbedInput,
+          argumentSummary: input.argumentSummary ?? '',
+          rawInput: input.rawInput,
         }),
       )
       .digest('hex');
-    const securityFingerprint = `${epochs.allEpoch}:${epochs.shellEpoch}:${preReviewSnapshot?.policyRank ?? -1}:${preReviewSnapshot?.workspacePath ?? ''}:${preReviewSnapshot?.planMode ? 1 : 0}:${preReviewSnapshot?.aclSecurityDigest ?? ''}`;
+    const securityFingerprint = `${epochs.allEpoch}:${epochs.shellEpoch}:${preReviewSnapshot?.policyRank ?? -1}:${preReviewSnapshot?.workspacePath ?? ''}:${preReviewSnapshot?.planMode ? 1 : 0}:${preReviewSnapshot?.aclSecurityDigest ?? ''}:${preRoots.rootsDigest}`;
     const cacheKey = `${input.bucketKey}|${userIntent.intentHash}|${securityFingerprint}|${actionDigest}`;
 
     const cached = cache.get(cacheKey);
@@ -280,8 +282,6 @@ export function createApprovalAutoReviewCoordinator(deps: ApprovalAutoReviewDeps
       }
     }
 
-    const { readOnlyRoots, writableRoots } = collectGrantedDirectories(deps.store, run.request.executor);
-    const managedSkillRoots = collectActiveManagedSkillDirs(deps.store, run.request.executor, deps.dataRoot);
     const reviewSignal =
       input.signal && input.signal !== input.execution.signal
         ? AbortSignal.any([input.execution.signal, input.signal])
@@ -299,14 +299,14 @@ export function createApprovalAutoReviewCoordinator(deps: ApprovalAutoReviewDeps
             toolName: input.toolName,
             approvalType: input.approvalType,
             ...(input.destination ? { destination: input.destination } : {}),
-            ...(input.argumentSummary ? { argumentSummary: input.argumentSummary } : {}),
-            inputPreview: scrubbedInput,
+            ...(scrubbedSummaryResult?.value ? { argumentSummary: scrubbedSummaryResult.value } : {}),
+            inputPreview: scrubbedInputResult.value,
             ...(input.rawReason ? { reasonCode: input.rawReason } : {}),
           },
           ...(execInfo.workspacePath ? { workspaceRoot: execInfo.workspacePath } : {}),
-          ...(writableRoots.length ? { writableRoots } : {}),
-          ...(readOnlyRoots.length ? { readOnlyReferenceRoots: readOnlyRoots } : {}),
-          ...(managedSkillRoots.length ? { managedSkillRoots } : {}),
+          ...(preRoots.writableRoots.length ? { writableRoots: preRoots.writableRoots } : {}),
+          ...(preRoots.readOnlyRoots.length ? { readOnlyReferenceRoots: preRoots.readOnlyRoots } : {}),
+          ...(preRoots.managedSkillRoots.length ? { managedSkillRoots: preRoots.managedSkillRoots } : {}),
           platform: process.platform,
           ...(sessionInfo.privacyIsolated ? { privacyIsolated: true } : {}),
         },
@@ -322,14 +322,26 @@ export function createApprovalAutoReviewCoordinator(deps: ApprovalAutoReviewDeps
     deps.enforceLive(input.execution);
 
     // Post-review TOCTOU guard: discard `allow` if policy tightened, setting toggled off,
-    // or the owner sent a new message while auxiliary review was in flight.
+    // authorized directories/skills changed, or the owner sent a new message while review was in flight.
     if (decision.verdict === 'allow') {
       const postIntent = readHostUserIntent(deps.store, run, sessionInfo.sessionId);
       const stillEnabled = isAiAutoReviewSettingEnabled(deps.store);
       const policyTightened = deps.hasPolicyTightened(run, preReviewSnapshot);
       const epochsAfter = getExecutorSecurityEpochs(deps.store, run.request.executor);
       const epochChanged = epochsAfter.allEpoch !== epochs.allEpoch || epochsAfter.shellEpoch !== epochs.shellEpoch;
-      if (!stillEnabled || policyTightened || epochChanged || postIntent.intentHash !== userIntent.intentHash) {
+      const postRoots = collectVerifiedRootsSnapshot(
+        deps.store,
+        run.request.executor,
+        execInfo.workspacePath,
+        deps.dataRoot,
+      );
+      if (
+        !stillEnabled ||
+        policyTightened ||
+        epochChanged ||
+        postRoots.rootsDigest !== preRoots.rootsDigest ||
+        postIntent.intentHash !== userIntent.intentHash
+      ) {
         return { kind: 'ask' };
       }
       putCache(cacheKey, { executor: run.request.executor, bucketKey: input.bucketKey, decision });

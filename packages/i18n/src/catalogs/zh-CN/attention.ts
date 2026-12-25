@@ -65,6 +65,9 @@ export const zhCNAttention = {
 
   // Blocking / risk reasons
   'attention.reason.shellDangerous': '命令命中高风险规则，请逐字核对命令内容后再允许。',
+  'attention.reason.sensitiveCredentialPrompt':
+    '涉及敏感开发凭据路径（.env、.ssh、.aws 或 CLI 登录态），每次均需本人明确确认。',
+  'attention.reason.envDumpConfirm': '该命令会导出完整进程环境变量，可能泄露注入的令牌，每次均需本人明确确认。',
   'attention.reason.shellNetwork': '该命令请求访问外部网络。',
   'attention.reason.shellVaultEnv': '将以纯内存环境变量方式向该命令注入加密密钥库凭据（不落盘）。',
   'attention.reason.vaultHttpInjection': '将向目标 HTTPS 域名请求头注入加密密钥库凭据。',

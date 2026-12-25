@@ -65,6 +65,10 @@ export const enAttention = {
 
   // Blocking / risk reasons
   'attention.reason.shellDangerous': 'Command matches high-risk patterns. Review carefully before allowing.',
+  'attention.reason.sensitiveCredentialPrompt':
+    'Touches a sensitive credential path (.env, .ssh, .aws, or CLI auth). Requires explicit confirmation each time.',
+  'attention.reason.envDumpConfirm':
+    'Dumps full process environment variables and may expose injected tokens. Requires explicit confirmation each time.',
   'attention.reason.shellNetwork': 'Requests external network access during command execution.',
   'attention.reason.shellVaultEnv':
     'Injects encrypted Vault credentials into the command environment (in-memory only).',

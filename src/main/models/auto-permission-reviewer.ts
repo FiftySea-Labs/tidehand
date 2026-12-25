@@ -27,18 +27,19 @@ export interface AuxiliaryPermissionReviewerDeps {
   readonly dataRoot?: string;
 }
 
+const LOCAL_LOOPBACK_PRESETS = new Set(['ollama', 'lmstudio', 'magpie', 'llamacpp', 'vllm']);
+
 function isLoopbackConnection(connection: Connection): boolean {
-  if (connection.presetId === 'ollama' || connection.presetId === 'lmstudio' || connection.presetId === 'magpie') {
-    return true;
-  }
   const rawUrl = typeof connection.baseUrl === 'string' ? connection.baseUrl.trim() : '';
-  if (!rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
-  } catch {
-    return false;
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
   }
+  return typeof connection.presetId === 'string' && LOCAL_LOOPBACK_PRESETS.has(connection.presetId);
 }
 
 function isQuotaOrBillingError(err: unknown): boolean {

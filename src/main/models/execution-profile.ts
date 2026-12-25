@@ -853,8 +853,7 @@ export function evaluateNativeToolDecision(params: {
           return {
             action: 'ask',
             riskLevel: 'high',
-            reason:
-              'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME: command references a sensitive credential path or file and requires explicit confirmation each time.',
+            reason: 'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME',
             argumentSummary: cmd.slice(0, 240) || toolName,
           };
         }
@@ -898,7 +897,7 @@ export function evaluateNativeToolDecision(params: {
       return {
         action: 'ask',
         riskLevel: 'high',
-        reason: 'Full environment variable dump requires explicit owner confirmation each time.',
+        reason: 'ENV_DUMP_CONFIRM',
         argumentSummary: summary,
       };
     }
@@ -1012,8 +1011,7 @@ export function evaluateNativeToolDecision(params: {
     return {
       action: 'ask',
       riskLevel: 'high',
-      reason:
-        'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME: access to a sensitive credential path requires explicit confirmation each time.',
+      reason: 'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME',
       argumentSummary: summary,
     };
   }

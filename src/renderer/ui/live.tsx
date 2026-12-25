@@ -384,6 +384,7 @@ export function SwitchControl(props: {
 export function SwitchField(props: {
   label: string;
   description?: string;
+  descriptionAction?: JSX.Element;
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
@@ -394,6 +395,9 @@ export function SwitchField(props: {
         <span>{props.label}</span>
         <Show when={props.description}>
           <small class="muted">{props.description}</small>
+        </Show>
+        <Show when={props.descriptionAction}>
+          <div style={{ 'margin-top': '4px' }}>{props.descriptionAction}</div>
         </Show>
       </div>
       <SwitchControl label={props.label} checked={props.checked} disabled={props.disabled} onChange={props.onChange} />

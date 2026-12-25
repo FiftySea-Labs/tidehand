@@ -158,7 +158,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_TOOL_DENIED_HEADLESS_CHROME':
     'Launching headless Chrome directly from shell is blocked. Use the built-in browser or preview tools instead.',
   'errors.host.MODEL_TOOL_DENIED_DATA_ROOT':
-    'Blocked a native tool call that referenced TideHand’s internal app data directory (such as databases, credentials, or managed skill storage). Retry so the model can use built-in controlled tools instead.',
+    'Blocked a native tool call that targeted TideHand’s protected internal app data (such as internal databases, encrypted vault, or restricted storage). Retry so the model can use built-in controlled tools instead.',
   'errors.host.MODEL_TOOL_DENIED_KEYCHAIN':
     'Blocked an attempt to access the system Keychain under TideHand’s security policy.',
   'errors.host.MODEL_TOOL_DENIED_RUNTIME_TOKEN':

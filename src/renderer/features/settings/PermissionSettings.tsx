@@ -379,15 +379,17 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
                 <SwitchField
                   label={t('desktop.settingsGeneral.aiAutoReviewLabel')}
                   description={aiAutoReviewDescription()}
+                  descriptionAction={
+                    <Show when={!modelDirectory.loading() && configuredAuxiliaryCount() === 0}>
+                      <a class="text-link" href={href('settings/models/routes?target=routes.subagentAuxiliary')}>
+                        {t('desktop.settingsGeneral.aiAutoReviewConfigureAux')}
+                      </a>
+                    </Show>
+                  }
                   checked={current().behavior?.aiAutoReviewEnabled === true}
                   disabled={privacyAction.pending()}
                   onChange={(checked) => toggleAiAutoReview(checked)}
                 />
-                <Show when={!modelDirectory.loading() && configuredAuxiliaryCount() === 0}>
-                  <a class="text-link" href={href('settings/models/routes?target=routes.subagentAuxiliary')}>
-                    {t('desktop.settingsGeneral.aiAutoReviewConfigureAux')}
-                  </a>
-                </Show>
               </div>
             </div>
           )}

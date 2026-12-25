@@ -92,6 +92,7 @@ const HIGH_ENTROPY_RE = /[A-Za-z0-9_+=-]{32,}/g;
 const NON_AUTO_REVIEWABLE_TYPES = new Set(['browser_handoff', 'model_handoff', 'secret_handoff']);
 const NON_AUTO_REVIEWABLE_REASONS = new Set([
   'SENSITIVE_PATH_CONFIRM',
+  'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME',
   'ENV_DUMP_CONFIRM',
   'BROWSER_HANDOFF_REQUEST',
   'SECRET_HANDOFF_REQUEST',
@@ -105,10 +106,14 @@ function redactHighEntropy(text: string): string {
 }
 
 /**
- * Layered secret redaction applied to all text before sending to an auxiliary
- * permission-review model.
+ * Layered secret redaction applied to text before sending to an auxiliary
+ * permission-review model, reporting whether truncation occurred so callers can
+ * fail closed instead of asking an auxiliary model to approve unseen action content.
  */
-export function scrubAutoReviewText(text: string, maxChars = MAX_ACTION_FIELD_CHARS): string {
+export function scrubAutoReviewTextDetailed(
+  text: string,
+  maxChars = MAX_ACTION_FIELD_CHARS,
+): { value: string; truncated: boolean } {
   const scrubbed = redactHighEntropy(
     redactText(text)
       .replace(TRUNCATED_PRIVATE_KEY_RE, '[REDACTED:private-key]')
@@ -116,41 +121,63 @@ export function scrubAutoReviewText(text: string, maxChars = MAX_ACTION_FIELD_CH
       .replace(CREDENTIAL_FLAG_RE, '$1$2$3[REDACTED]')
       .replace(CREDENTIAL_HEADER_RE, '$1$2[REDACTED]'),
   ).trim();
-  if (scrubbed.length <= maxChars) return scrubbed;
+  if (scrubbed.length <= maxChars) return { value: scrubbed, truncated: false };
   const marker = '…[truncated]…';
   const remaining = Math.max(0, maxChars - marker.length);
   const head = Math.ceil(remaining * 0.75);
   const tail = remaining - head;
-  return `${scrubbed.slice(0, head)}${marker}${tail > 0 ? scrubbed.slice(-tail) : ''}`;
+  return {
+    value: `${scrubbed.slice(0, head)}${marker}${tail > 0 ? scrubbed.slice(-tail) : ''}`,
+    truncated: true,
+  };
+}
+
+export function scrubAutoReviewText(text: string, maxChars = MAX_ACTION_FIELD_CHARS): string {
+  return scrubAutoReviewTextDetailed(text, maxChars).value;
 }
 
 /**
  * Recursively scrubs secret keys, CLI credential flags, PEM keys, URL userinfo,
- * and high-entropy tokens from structured tool arguments prior to review.
+ * and high-entropy tokens from structured tool arguments prior to review, tracking
+ * whether any string truncation, array/object slicing, or depth folding occurred.
  */
-export function scrubAutoReviewValue(value: unknown, depth = 0): unknown {
-  if (value === null || value === undefined) return value;
-  if (depth > 6) return '[nested]';
-  if (typeof value === 'string') return scrubAutoReviewText(value, 600);
+export function scrubAutoReviewValueDetailed(value: unknown, depth = 0): { value: unknown; truncated: boolean } {
+  if (value === null || value === undefined) return { value, truncated: false };
+  if (depth > 6) return { value: '[nested]', truncated: true };
+  if (typeof value === 'string') return scrubAutoReviewTextDetailed(value, 600);
   if (Array.isArray(value)) {
-    return value.slice(0, 24).map((item, idx) => {
+    let truncated = value.length > 24;
+    const items = value.slice(0, 24).map((item, idx) => {
       const prev = idx > 0 ? value[idx - 1] : undefined;
       if (typeof prev === 'string' && CREDENTIAL_FLAG_ONLY_RE.test(prev)) {
         return '[REDACTED]';
       }
-      return scrubAutoReviewValue(item, depth + 1);
+      const child = scrubAutoReviewValueDetailed(item, depth + 1);
+      if (child.truncated) truncated = true;
+      return child.value;
     });
+    return { value: items, truncated };
   }
   if (typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).slice(0, 32);
+    const allEntries = Object.entries(value as Record<string, unknown>);
+    let truncated = allEntries.length > 32;
     const out: Record<string, unknown> = {};
-    for (const [k, v] of entries) {
-      out[k] =
-        CREDENTIAL_KEY_RE.test(k) && v !== null && v !== undefined ? '[REDACTED]' : scrubAutoReviewValue(v, depth + 1);
+    for (const [k, v] of allEntries.slice(0, 32)) {
+      if (CREDENTIAL_KEY_RE.test(k) && v !== null && v !== undefined) {
+        out[k] = '[REDACTED]';
+      } else {
+        const child = scrubAutoReviewValueDetailed(v, depth + 1);
+        if (child.truncated) truncated = true;
+        out[k] = child.value;
+      }
     }
-    return out;
+    return { value: out, truncated };
   }
-  return value;
+  return { value, truncated: false };
+}
+
+export function scrubAutoReviewValue(value: unknown, depth = 0): unknown {
+  return scrubAutoReviewValueDetailed(value, depth).value;
 }
 
 /**

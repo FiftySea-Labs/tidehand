@@ -19,6 +19,16 @@ export function mapAttentionReasonCode(code: string | undefined, chatType?: stri
         'attention.reason.shellDangerous',
         'Command matches high-risk patterns. Review carefully before allowing.',
       );
+    case 'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME':
+      return loc(
+        'attention.reason.sensitiveCredentialPrompt',
+        'Touches a sensitive credential path (.env, .ssh, .aws, or CLI auth). Requires explicit confirmation each time.',
+      );
+    case 'ENV_DUMP_CONFIRM':
+      return loc(
+        'attention.reason.envDumpConfirm',
+        'Dumps full process environment variables and may expose injected tokens. Requires explicit confirmation each time.',
+      );
     case 'SHELL_NETWORK_ACCESS_REVIEW':
       return loc('attention.reason.shellNetwork', 'Requests external network access during command execution.');
     case 'SHELL_VAULT_ENV_REVIEW':

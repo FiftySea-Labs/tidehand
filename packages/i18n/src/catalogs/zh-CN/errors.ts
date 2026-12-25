@@ -144,7 +144,7 @@ export const zhCNErrors: ExactTranslation<typeof enErrors> = {
   'errors.host.MODEL_TOOL_DENIED_HEADLESS_CHROME':
     '已拦截通过命令行直接启动无头 Chrome 浏览器，请改用内置浏览器或预览工具继续。',
   'errors.host.MODEL_TOOL_DENIED_DATA_ROOT':
-    '模型尝试通过本机工具访问搭把手内部应用数据目录（如数据库、凭据或托管技能目录），已按安全策略拦截。可点击重试让模型改用内置受控工具（如读取技能或工作区工具）继续。',
+    '模型尝试通过本机工具访问搭把手受保护的内部应用数据（如内部数据库、密钥库或受限数据目录），已按安全策略拦截。可点击重试让模型改用内置受控工具继续。',
   'errors.host.MODEL_TOOL_DENIED_KEYCHAIN': '模型尝试访问系统钥匙串（Keychain），已按安全策略拦截。',
   'errors.host.MODEL_TOOL_DENIED_RUNTIME_TOKEN': '模型尝试访问受保护的运行时登录令牌，已按安全策略拦截。',
   'errors.host.MODEL_TOOL_DENIED_SENSITIVE_PATH':

@@ -336,3 +336,97 @@ test('workspace avatars keep V2 choices but discard references from older offlin
   assert.deepEqual(restored?.flows[0]?.avatar, { kind: 'preset', id: 'sequence', tone: 'cobalt' });
   assert.equal(JSON.stringify(restored).includes(image.assetId), false);
 });
+
+test('sanitizeInboxSnapshotForCache preserves attention presentation risk reasons while stripping raw commands and arguments', () => {
+  const sanitized = sanitizeInboxSnapshotForCache({
+    schemaVersion: UNIFIED_INBOX_SCHEMA_VERSION,
+    revision: 7,
+    generatedAt: 5000,
+    counts: { decide: 1, fix: 0, suggest: 0, actionable: 1, totalPending: 1, unread: 0 },
+    items: [
+      {
+        id: 'attention_approval:att-env',
+        kind: 'attention_approval',
+        group: 'decide',
+        ref: 'att-env',
+        createdAt: 4000,
+        updatedAt: 4000,
+        fingerprint: 'att-env:1',
+        availability: 'all',
+        blocking: true,
+        batchActions: [],
+        entity: { kind: 'bot', id: 'bot-1', name: 'Printer Helper' },
+        title: 'Run terminal command',
+        summary: 'printenv',
+        payload: {
+          attention: {
+            id: 'att-env',
+            version: 1,
+            runId: 'run-1',
+            kind: 'approval',
+            status: 'pending',
+            createdAt: 4000,
+            details: {
+              type: 'controlled_shell',
+              toolName: 'run_shell',
+              command: 'printenv && echo secret-token',
+              reason: 'ENV_DUMP_CONFIRM',
+              presentation: {
+                schemaVersion: 1,
+                category: 'shell',
+                icon: 'terminal',
+                intentTitle: { key: 'attention.intent.runShell', fallback: 'Run terminal command' },
+                targetLabel: '.',
+                actorLabel: 'Printer Helper',
+                risk: {
+                  level: 'high',
+                  destructive: true,
+                  reasons: [
+                    {
+                      key: 'attention.reason.envDumpConfirm',
+                      fallback:
+                        'Dumps full process environment variables and may expose injected tokens. Requires explicit confirmation each time.',
+                    },
+                  ],
+                },
+                preview: {
+                  kind: 'shell',
+                  command: 'printenv && echo secret-token',
+                  directory: '.',
+                  sandboxed: true,
+                  allowNetwork: false,
+                },
+                technical: {
+                  toolName: 'run_shell',
+                  rawArguments: '{"command":"printenv && echo secret-token"}',
+                  truncated: false,
+                },
+                capabilities: {
+                  requireStrongConfirm: true,
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+    unreadConversations: [],
+    resolved: [],
+  });
+
+  assert.ok(sanitized);
+  const cachedAtt = sanitized.items[0]?.payload?.attention as { details?: Record<string, unknown> } | undefined;
+  assert.ok(cachedAtt?.details);
+  assert.equal('command' in cachedAtt.details, false);
+  const pres = cachedAtt.details.presentation as Record<string, unknown> | undefined;
+  assert.ok(pres, 'privacy-safe presentation metadata must survive offline cache sanitization');
+  assert.equal(pres.schemaVersion, 1);
+  assert.equal((pres.risk as { level?: string }).level, 'high');
+  assert.equal(
+    (pres.risk as { reasons?: Array<{ key?: string }> }).reasons?.[0]?.key,
+    'attention.reason.envDumpConfirm',
+  );
+  assert.equal((pres.capabilities as { requireStrongConfirm?: boolean }).requireStrongConfirm, true);
+  assert.equal('rawArguments' in ((pres.technical as Record<string, unknown>) ?? {}), false);
+  assert.equal(JSON.stringify(sanitized).includes('secret-token'), false);
+});

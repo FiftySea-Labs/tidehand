@@ -653,13 +653,15 @@ export function createTools(
             sensitiveReason:
               req.assessment.risk === 'dangerous_blocked'
                 ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
-                : usesVault
-                  ? 'SHELL_VAULT_ENV_REVIEW'
-                  : req.allowNetwork
-                    ? 'SHELL_NETWORK_ACCESS_REVIEW'
-                    : !req.sandboxed
-                      ? 'SHELL_UNSANDBOXED_REVIEW'
-                      : 'TOOL_APPROVAL_REQUIRED',
+                : req.assessment.promptEachTime === true
+                  ? 'ENV_DUMP_CONFIRM'
+                  : usesVault
+                    ? 'SHELL_VAULT_ENV_REVIEW'
+                    : req.allowNetwork
+                      ? 'SHELL_NETWORK_ACCESS_REVIEW'
+                      : !req.sandboxed
+                        ? 'SHELL_UNSANDBOXED_REVIEW'
+                        : 'TOOL_APPROVAL_REQUIRED',
             sessionScopeKey: isHighRiskShell ? undefined : req.assessment.prefixKey,
             sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
             extraDetails: {

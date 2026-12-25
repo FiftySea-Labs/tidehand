@@ -31,7 +31,7 @@ export function collectBotPromptDirectoryGrants(
     if (!dir) continue;
     if (grant.toolName === 'write_file' && grant.access === 'write' && !grant.ruleId && !grant.purpose) {
       writeSet.add(dir);
-    } else if (grant.toolName === 'read_file') {
+    } else if (grant.toolName === 'read_file' && !grant.ruleId && !grant.purpose) {
       readSet.add(dir);
     }
   }

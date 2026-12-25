@@ -27,6 +27,7 @@ export const NON_TRUSTED_UPGRADEABLE_APPROVAL_TYPES: ReadonlySet<string> = new S
  * - SEC-03 multi-party / external group boundaries
  * - Explicit human browser handoff
  * - Untrusted workspace skills and explicit skill-learning proposals
+ * - Per-call high-risk confirmations (full process env dump, sensitive credential reads)
  */
 export const NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS: ReadonlySet<string> = new Set([
   'FLOW_PERMISSION_WIDEN_CONFIRMATION',
@@ -40,6 +41,8 @@ export const NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS: ReadonlySet<string> = new
   'SKILL_LEARNING_CONFIRMATION',
   'OS_PERMISSION_PROMPT',
   'FLOW_CHILD_PRIVILEGE_DRIFT',
+  'ENV_DUMP_CONFIRM',
+  'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME',
 ]);
 
 /**

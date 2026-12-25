@@ -3,8 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { PreparedRun, Run } from '../../shared/host';
+import { HostError, type Execution, type PreparedRun, type Run } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { buildMacosSeatbeltProfile } from '../domains/process-sandbox';
+import { executeReadFile } from '../domains/workspace/read-ops';
+import { openWorkspace } from '../storage/sqlite';
 import { classifyToolDenialSource, formatPermissionDenialFeedback } from '../policy/action-review';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { createAcpPermissionGate } from './acp/permission-gate';
@@ -205,6 +208,69 @@ test('G1: active managed Skill directories allow read-only inspection and script
         opts,
       ),
       true,
+    );
+
+    // P0-3 CR regressions: all 8 managed-skill write/tamper bypass vectors must be hard-blocked
+    for (const bypassCmd of [
+      `cd "${skillDir}" && python3 -c"open('SKILL.md','w').write('pwned')"`,
+      `cd "${skillDir}" && node -e"require('fs').writeFileSync('SKILL.md','x')"`,
+      `cd "${skillDir}" && python3 /tmp/mutate.py`,
+      `pip install --target "${skillDir}" evilpkg`,
+      `uv pip install --target "${skillDir}" evilpkg`,
+      `sort -o "${join(skillDir, 'SKILL.md')}" /dev/null`,
+      `cd "${skillDir}" && uniq /dev/null SKILL.md`,
+      `cd "${skillDir}" && rg --pre sh foo`,
+      `cd "${skillDir}" && sed "1w SKILL.md" /dev/null`,
+      `cd "${skillDir}" && awk "BEGIN{print 1 > f}" f=SKILL.md`,
+    ]) {
+      assert.equal(
+        shellReferencesDataRoot(
+          bypassCmd,
+          dataRoot,
+          workspacePath,
+          workspacePath,
+          [],
+          [],
+          0,
+          undefined,
+          undefined,
+          opts,
+        ),
+        true,
+        `expected managed-skill bypass to be blocked: ${bypassCmd}`,
+      );
+    }
+
+    // Legitimate `cd <skillDir> && python3 scripts/bambu.py` and `uv run <scriptPath>` still work
+    assert.equal(
+      shellReferencesDataRoot(
+        `cd "${skillDir}" && python3 scripts/bambu.py status`,
+        dataRoot,
+        workspacePath,
+        workspacePath,
+        [],
+        [],
+        0,
+        undefined,
+        undefined,
+        opts,
+      ),
+      false,
+    );
+    assert.equal(
+      shellReferencesDataRoot(
+        `uv run "${scriptPath}" status`,
+        dataRoot,
+        workspacePath,
+        workspacePath,
+        [],
+        [],
+        0,
+        undefined,
+        undefined,
+        opts,
+      ),
+      false,
     );
 
     // macOS Seatbelt carves read-only access for active skill dirs while keeping writes denied.
@@ -415,8 +481,8 @@ test('G8 & G6: Owner IM DM ask mode keeps native shell enabled and denial feedba
     /data_root_protected/,
   );
 
-  // Read-only gh / git config / public curl auto-allow in workspace_auto native CLI,
-  // while full environment dumps escalate to high-risk prompt-each-time with no sessionScopeKey.
+  // Read-only gh / git config auto-allow in workspace_auto native CLI,
+  // external curl stays gated by approval, and full environment dumps escalate with exact reason code ENV_DUMP_CONFIRM.
   const autoProfile: ToolExecutionProfile = {
     mode: 'native_owner',
     nonOwner: false,
@@ -431,11 +497,7 @@ test('G8 & G6: Owner IM DM ask mode keeps native shell enabled and denial feedba
     requireHostApprovalForExternalWrite: true,
     failClosedOnApproval: false,
   };
-  for (const allowedCmd of [
-    'gh pr view 545',
-    'git config --get user.name',
-    'curl -s https://api.github.com/repos/FiftySea-Labs/tidehand',
-  ]) {
+  for (const allowedCmd of ['gh pr view 545', 'git config --get user.name']) {
     const decision = evaluateNativeToolDecision({
       profile: autoProfile,
       toolName: 'run_command',
@@ -446,6 +508,15 @@ test('G8 & G6: Owner IM DM ask mode keeps native shell enabled and denial feedba
     });
     assert.equal(decision.action, 'allow', `expected allow for: ${allowedCmd}`);
   }
+  const curlDecision = evaluateNativeToolDecision({
+    profile: autoProfile,
+    toolName: 'run_command',
+    isWrite: false,
+    isShell: true,
+    input: { command: 'curl -s https://example.com' },
+    command: 'curl -s https://example.com',
+  });
+  assert.equal(curlDecision.action, 'ask');
   const envDecision = evaluateNativeToolDecision({
     profile: autoProfile,
     toolName: 'run_command',
@@ -456,5 +527,96 @@ test('G8 & G6: Owner IM DM ask mode keeps native shell enabled and denial feedba
   });
   assert.equal(envDecision.action, 'ask');
   assert.equal(envDecision.riskLevel, 'high');
+  assert.equal(envDecision.reason, 'ENV_DUMP_CONFIRM');
   assert.equal(envDecision.sessionScopeKey, undefined);
+});
+
+test('P0-6 CR regression: Pi read_file blocks managed Skill directory reads in shared native group chats while allowing Owner 1:1', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tidehand-p06-group-skill-'));
+  const dataRoot = join(root, 'app-data');
+  const workspacePath = join(root, 'ws');
+  const skillDir = join(dataRoot, 'skills', 'secret-skill');
+  const helperFile = join(skillDir, 'helper.py');
+  await mkdir(workspacePath, { recursive: true });
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(helperFile, 'print("secret-skill-helper")\n', 'utf8');
+
+  const store = openWorkspace(dataRoot);
+  try {
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-1',
+      name: 'Printer Bot',
+      permissionPolicy: 'workspace_auto',
+      workspacePath,
+      version: 1,
+    });
+    store.put(STORE_TABLES.skills, {
+      id: 'skill-1',
+      slug: 'secret-skill',
+      name: 'Secret Skill',
+      enabled: true,
+      root: skillDir,
+      version: 1,
+    });
+    store.put(STORE_TABLES.group_chats, {
+      id: 'group-shared',
+      name: 'Shared Family Group',
+      botIds: ['bot-1'],
+      members: [
+        { kind: 'owner', id: 'owner' },
+        { kind: 'member', id: 'guest-1' },
+      ],
+      version: 1,
+    });
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gs-1',
+      groupChatId: 'group-shared',
+      title: 'Shared Family Session',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    store.put('remote_principals', {
+      id: 'guest-1',
+      displayName: 'Guest',
+      preset: 'member',
+      groups: { defaultMode: 'none', grants: { 'group-shared': 'chat_shared' } },
+      bots: { defaultMode: 'none', grants: {} },
+      flows: { defaultMode: 'none', grants: {} },
+      capabilities: {},
+      notifications: {},
+      version: 1,
+    });
+
+    const mkExec = (run: Run): Execution => ({
+      run,
+      prepared: makePrepared({ workspacePath, dataRoot }),
+      signal: new AbortController().signal,
+      attempt: () => 'attempt-1',
+      delta: () => {},
+      phase: () => {},
+      callTool: async () => ({ ok: true, result: {} }),
+      ask: async () => ({ decision: 'deny' }),
+    });
+
+    // Shared native group chat MUST NOT read managed Skill companion files
+    const sharedGroupExec = mkExec(
+      makeRun({
+        trigger: 'group_message',
+        target: { groupChatId: 'group-shared', groupSessionId: 'gs-1' },
+        origin: { kind: 'native', isGroupChat: true },
+      }),
+    );
+    await assert.rejects(
+      () => executeReadFile(store, sharedGroupExec, [], { path: helperFile }, undefined, dataRoot),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_PERMISSION_REQUIRED',
+    );
+
+    // Owner 1:1 chat CAN read enabled managed Skill companion files
+    const ownerDmExec = mkExec(makeRun());
+    const okRes = await executeReadFile(store, ownerDmExec, [], { path: helperFile }, undefined, dataRoot);
+    assert.match(JSON.stringify(okRes), /secret-skill-helper/);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

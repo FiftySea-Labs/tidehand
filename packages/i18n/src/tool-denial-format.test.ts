@@ -22,7 +22,7 @@ test('formatHostError maps every ToolDenialCode to actionable bilingual copy', (
   const dataRootZh = formatHostError('MODEL_TOOL_DENIED', 'zh-CN', {
     toolDenial: { code: 'data_root_protected', toolName: 'run_command' },
   });
-  assert.match(dataRootZh.message, /内部应用数据目录/);
+  assert.match(dataRootZh.message, /受保护的内部应用数据/);
 
   const shellOffZh = formatHostError('MODEL_TOOL_DENIED', 'zh-CN', {
     toolDenial: { code: 'shell_disabled', toolName: 'run_command' },
@@ -40,7 +40,7 @@ test('formatHostError falls back to parsing legacy ACP_PERMISSION_REJECTED proto
     reason: 'ACP_PERMISSION_REJECTED',
     protocolMessage: 'ACP_PERMISSION_REJECTED: run_command (data_root_protected)',
   });
-  assert.match(fromLegacyDataRoot.message, /内部应用数据目录/);
+  assert.match(fromLegacyDataRoot.message, /受保护的内部应用数据/);
 
   const fromLegacyPolicy = formatHostError('MODEL_TOOL_DENIED', 'en', {
     reason: 'ACP_PERMISSION_REJECTED',

@@ -371,8 +371,160 @@ test('createAuxiliaryPermissionReviewer respects role-defaults.auxiliary, privac
     assert.equal(updated.behavior.aiAutoReviewEnabled, true);
     const reverted = coreSettings.updateBehavior({ aiAutoReviewEnabled: false }, updated.version);
     assert.equal(reverted.behavior.aiAutoReviewEnabled, false);
+
+    // 5. P0-5 CR regression: remote Ollama URL MUST NOT bypass privacyIsolated loopback fence
+    store.put(STORE_TABLES.model_connections, {
+      id: 'conn-remote-ollama',
+      name: 'Remote Ollama',
+      kind: 'pi',
+      presetId: 'ollama',
+      baseUrl: 'https://remote-ollama.example.com/v1',
+      protocol: 'openai-completions',
+      enabled: true,
+      acceptTasks: true,
+      identityEpoch: 1,
+      authStatus: 'passed',
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      version: 1,
+    });
+    store.put(STORE_TABLES.models, {
+      id: 'conn-remote-ollama:llama3',
+      connectionId: 'conn-remote-ollama',
+      modelId: 'llama3',
+      name: 'Llama 3',
+      identityEpoch: 1,
+      available: true,
+      verified: true,
+      efforts: [],
+      tools: true,
+    });
+    store.put(STORE_TABLES.model_settings, {
+      id: 'role-defaults',
+      version: 3,
+      auxiliary: [{ kind: 'direct', connectionId: 'conn-remote-ollama', modelId: 'llama3' }],
+    });
+    runtimeBehavior = 'allow';
+    const callsBeforeRemoteOllama = runtimeCallCount;
+    const remoteOllamaIsolated = await reviewer(
+      { ...baseReq, privacyIsolated: true },
+      { signal: new AbortController().signal },
+    );
+    assert.equal(remoteOllamaIsolated.verdict, 'ask');
+    assert.equal(remoteOllamaIsolated.unavailableReason, 'no_available_model');
+    assert.equal(runtimeCallCount, callsBeforeRemoteOllama);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-4 & P0-5 CR regressions: truncation fails closed without cache collision, revoked grants excluded, and Flow privacyIsolated detected', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-auto-review-'));
+  const revokedDir = mkdtempSync(join(tmpdir(), 'tidehand-revoked-dir-'));
+  const store = openWorkspace(dir);
+  try {
+    store.put(STORE_TABLES.settings, {
+      id: 'desktop',
+      version: 1,
+      behavior: { aiAutoReviewEnabled: true },
+    });
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-1',
+      name: 'Bot',
+      permissionPolicy: 'workspace_auto',
+      workspacePath: dir,
+      version: 1,
+    });
+    store.put(STORE_TABLES.flows, {
+      id: 'flow-priv',
+      name: 'Private Flow',
+      permissionPolicy: 'workspace_auto',
+      workspacePath: dir,
+      version: 1,
+    });
+    store.put(STORE_TABLES.projects, {
+      id: 'proj-priv',
+      name: 'Journal',
+      rootPath: dir,
+      privacyIsolated: true,
+      flowIds: ['flow-priv'],
+      botIds: [],
+      version: 1,
+    });
+    store.put(STORE_TABLES.grants, {
+      id: 'grant-revoked',
+      executor: { kind: 'bot', id: 'bot-1' },
+      toolName: 'write_file',
+      access: 'write',
+      resourcePath: revokedDir,
+      revoked: true,
+    });
+
+    let reviewCalls = 0;
+    let lastCapturedWritableRoots: readonly string[] | undefined;
+    let lastCapturedPrivacy: boolean | undefined;
+    const reviewer: PermissionAutoReviewer = async (req) => {
+      reviewCalls += 1;
+      lastCapturedWritableRoots = req.writableRoots;
+      lastCapturedPrivacy = req.privacyIsolated;
+      return { verdict: 'allow' };
+    };
+    const askedPayloads: Data[] = [];
+    const service = createApprovalService({
+      store,
+      mcp: { find: () => undefined },
+      dataRoot: dir,
+      getPermissionAutoReviewer: () => reviewer,
+      resolveRunPolicy: () => undefined,
+      enforceLive: () => {},
+    });
+
+    const botExec = makeExecution(makeBotRun(), async (_k, d) => {
+      askedPayloads.push(d);
+      return { decision: 'allow' };
+    });
+
+    // 1. >600 char command truncates -> must fail closed directly to human approval (zero AI calls, zero cache poisoning)
+    const head = 'echo ' + 'a'.repeat(460);
+    const tail = ' ' + 'b'.repeat(200);
+    const longHarmless = `${head} harmless_mid ${tail}`;
+    const longMalicious = `${head} && rm -rf ~/Documents ${tail}`;
+    await service.approve(botExec, 'run_shell', { command: longHarmless }, undefined, {
+      approvalType: 'controlled_shell',
+      riskLevel: 'medium',
+    });
+    await service.approve(botExec, 'run_shell', { command: longMalicious }, undefined, {
+      approvalType: 'controlled_shell',
+      riskLevel: 'medium',
+    });
+    assert.equal(reviewCalls, 0);
+    assert.equal(askedPayloads.length, 2);
+
+    // 2. Revoked grant (`revoked: true`) MUST NOT be passed in writableRoots to AI reviewer
+    await service.approve(botExec, 'run_shell', { command: 'npm run build' }, undefined, {
+      approvalType: 'controlled_shell',
+      riskLevel: 'medium',
+    });
+    assert.equal(reviewCalls, 1);
+    assert.equal(lastCapturedWritableRoots?.includes(revokedDir) ?? false, false);
+
+    // 3. Flow bound via project.flowIds detects privacyIsolated=true
+    const flowExec = makeExecution(
+      makeBotRun({ trigger: 'flow_manual', executor: { kind: 'flow', id: 'flow-priv' }, target: {} }),
+      async (_k, d) => {
+        askedPayloads.push(d);
+        return { decision: 'allow' };
+      },
+    );
+    await service.approve(flowExec, 'run_shell', { command: 'npm test' }, undefined, {
+      approvalType: 'controlled_shell',
+      riskLevel: 'medium',
+    });
+    assert.equal(lastCapturedPrivacy, true);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(revokedDir, { recursive: true, force: true });
   }
 });

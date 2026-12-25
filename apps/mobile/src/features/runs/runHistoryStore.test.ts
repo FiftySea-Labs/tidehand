@@ -224,9 +224,9 @@ test('summarizeMobileRunExcerpt formats structured MODEL_TOOL_DENIED toolDenial 
   const zhExcerpt = summarizeMobileRunExcerpt(deniedRun, 'zh-CN');
   const enExcerpt = summarizeMobileRunExcerpt(deniedRun, 'en');
   assert.equal(zhExcerpt.tone, 'danger');
-  assert.match(zhExcerpt.text, /内部应用数据目录/);
+  assert.match(zhExcerpt.text, /受保护的内部应用数据/);
   assert.equal(enExcerpt.tone, 'danger');
-  assert.match(enExcerpt.text, /internal app data directory/i);
+  assert.match(enExcerpt.text, /protected internal app data/i);
 });
 
 test('BotInspectorActivityTab sections expose Recent Runs link when enabled', () => {

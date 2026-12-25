@@ -592,9 +592,21 @@ export function createClaude(
                     ...(decision.reason ? { reason: decision.reason } : {}),
                   });
                   const allowed = answer.decision === 'allow' || answer.approved === true;
-                  const deniedByAutoReview = !allowed && answer.autoReviewed === true;
                   const denialReason =
                     typeof answer.reason === 'string' && answer.reason.trim() ? answer.reason.trim() : undefined;
+                  const isUnattended = !allowed && answer.unattended === true;
+                  const isPolicyTightened = !allowed && denialReason === 'TOOL_POLICY_TIGHTENED';
+                  const deniedByAutoReview = !allowed && answer.autoReviewed === true;
+                  const denialSource = isUnattended
+                    ? 'system'
+                    : isPolicyTightened || deniedByAutoReview
+                      ? 'policy'
+                      : 'user';
+                  const denialCode = isUnattended
+                    ? 'approval_unavailable'
+                    : isPolicyTightened || deniedByAutoReview
+                      ? 'policy_denied'
+                      : 'user_denied';
                   client.tell('can_use_tool_result', {
                     requestId,
                     behavior: allowed ? 'allow' : 'deny',
@@ -602,10 +614,10 @@ export function createClaude(
                       ? {}
                       : {
                           message: formatPermissionDenialFeedback({
-                            source: deniedByAutoReview ? 'policy' : 'user',
-                            denialCode: deniedByAutoReview ? 'policy_denied' : 'user_denied',
+                            source: denialSource,
+                            denialCode,
                             toolName,
-                            ...(denialReason ? { reason: denialReason } : {}),
+                            ...(denialReason && !isPolicyTightened ? { reason: denialReason } : {}),
                           }),
                         }),
                   });

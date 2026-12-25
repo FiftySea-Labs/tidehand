@@ -7,10 +7,10 @@ import {
   isOutputRedirOp,
   isSegmentSeparator,
   NESTED_SHELL_BINS,
-  SAFE_READONLY_BINS,
   tokenizeShell,
   unwrapCommand,
 } from './shell-guard/parser';
+import { isSafeReadonlyAwk, isSafeReadonlyBinWithArgs, isSafeReadonlySed } from './shell-guard/readonly-rules';
 
 const TIDEHAND_DB_RE = /\b(?:tidehand\.db|workspace\.sqlite|state\.sqlite)(?:-wal|-shm)?\b/i;
 
@@ -39,8 +39,6 @@ const SKILL_EXEC_INTERPRETER_BINS: ReadonlySet<string> = new Set([
   'deno',
   'bun',
   'uv',
-  'pip',
-  'pip3',
   'ruby',
   'perl',
   'bash',
@@ -467,12 +465,54 @@ export function shellReferencesDataRoot(
 
   const isSafeConsumerForAllowedReadOnly = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
     if (!bin) return false;
-    if (SAFE_READONLY_BINS.has(bin)) return true;
+    if (isSafeReadonlyBinWithArgs(bin, expandedArgs)) return true;
     if (COPY_STYLE_BINS.has(bin)) return isAllowedCopyStyleConsumer(bin, expandedArgs, baseDir);
     if (bin === 'dd') return isAllowedDdConsumer(expandedArgs, baseDir);
     if (bin === 'unzip') return isAllowedUnzipConsumer(expandedArgs, baseDir);
     if (bin === 'tar') return isAllowedTarConsumer(expandedArgs, baseDir);
     return false;
+  };
+
+  const isSafeSkillInterpreterInvocation = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
+    let scanArgs = expandedArgs;
+    if (bin === 'uv') {
+      // Only allow `uv run <script-inside-skill-dir> ...`, rejecting `uv pip install --target` etc.
+      if (expandedArgs[0] !== 'run') return false;
+      scanArgs = expandedArgs.slice(1);
+    }
+    if (NESTED_SHELL_BINS.has(bin)) {
+      // Nested shells invoking a `-c` command were already recursively verified above.
+      const hasInlineC = scanArgs.some((arg) => arg === '-c' || /^-[A-Za-z]*c$/u.test(arg));
+      if (hasInlineC) return true;
+    }
+    for (const arg of scanArgs) {
+      if (arg === '-') return false;
+      if (
+        arg === '-c' ||
+        arg.startsWith('-c') ||
+        arg === '-e' ||
+        arg.startsWith('-e') ||
+        arg === '-E' ||
+        arg.startsWith('-E') ||
+        arg === '-p' ||
+        arg.startsWith('-p') ||
+        arg === '-m' ||
+        arg.startsWith('-m') ||
+        arg === '--eval' ||
+        arg.startsWith('--eval=') ||
+        arg === '--print' ||
+        arg.startsWith('--print=') ||
+        arg === '-i' ||
+        /^-[A-Za-z]*i/u.test(arg)
+      ) {
+        return false;
+      }
+    }
+    // Require the actual script entry operand (first non-flag token) to live strictly inside `allowedSkillExecDirs`
+    // so `cd <skillDir> && python3 /tmp/mutate.py` cannot execute an external script against the skill directory.
+    const scriptEntry = scanArgs.find((arg) => arg.length > 0 && !arg.startsWith('-'));
+    if (!scriptEntry) return false;
+    return classifyPath(scriptEntry, baseDir) === 'allowed_skill_exec';
   };
 
   const isSafeConsumerForAllowedSkillExec = (
@@ -485,26 +525,10 @@ export function shellReferencesDataRoot(
     if (SKILL_MUTATING_BINS.has(bin)) return false;
     if (isSafeConsumerForAllowedReadOnly(bin, expandedArgs, baseDir)) return true;
     if (bin === 'cd') return true;
-    if (bin === 'sed' || bin === 'awk') {
-      const hasInPlace = expandedArgs.some((arg) => arg === '-i' || /^-[a-zA-Z]*i/.test(arg) || arg === '--in-place');
-      return !hasInPlace;
-    }
-    if (bin === 'perl') {
-      const hasInPlace = expandedArgs.some(
-        (arg) => arg === '-i' || /^-[a-zA-Z]*i/.test(arg) || arg === '-e' || arg === '-E',
-      );
-      return !hasInPlace;
-    }
+    if (bin === 'sed') return isSafeReadonlySed(expandedArgs);
+    if (bin === 'awk') return isSafeReadonlyAwk(expandedArgs);
     if (SKILL_EXEC_INTERPRETER_BINS.has(bin)) {
-      if (!NESTED_SHELL_BINS.has(bin)) {
-        // Require script-file or module invocation rather than arbitrary inline `-c`/`-e`/`--eval` strings
-        // when referencing or executing inside a read-only managed skill directory.
-        const hasInlineCodeFlag = expandedArgs.some(
-          (arg) => arg === '-c' || arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print',
-        );
-        if (hasInlineCodeFlag) return false;
-      }
-      return true;
+      return isSafeSkillInterpreterInvocation(bin, expandedArgs, baseDir);
     }
     if (rawCmdToken) {
       const expandedBin = expandHomeAndVars(rawCmdToken, home, shellVars);

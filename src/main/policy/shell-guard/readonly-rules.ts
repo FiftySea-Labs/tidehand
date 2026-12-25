@@ -13,23 +13,6 @@ const SAFE_GH_READONLY_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = n
   ['auth', new Set(['status'])],
 ]);
 
-const SAFE_CURL_SHORT_FLAGS = new Set(['s', 'S', 'f', 'i', 'I', 'v', 'g', '4', '6']);
-const SAFE_CURL_VALUE_SHORT_FLAGS = new Set(['m']);
-const SAFE_CURL_LONG_FLAGS = new Set([
-  '--silent',
-  '--show-error',
-  '--fail',
-  '--include',
-  '--head',
-  '--verbose',
-  '--globoff',
-  '--ipv4',
-  '--ipv6',
-  '--http1.1',
-  '--http2',
-]);
-const SAFE_CURL_VALUE_LONG_FLAGS = new Set(['--max-time', '--connect-timeout']);
-
 const DANGEROUS_GIT_LONG_OPTS = [
   '--output',
   '--ext-diff',
@@ -100,6 +83,7 @@ function isInternalHostForm(rawTarget: string): boolean {
   const host = extractFetchHost(rawTarget);
   if (!host) return true;
   if (
+    !host.includes('.') ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host === '0.0.0.0' ||
@@ -215,78 +199,18 @@ export function isSafeReadonlyGh(args: readonly string[]): boolean {
 }
 
 /**
- * Returns true strictly for pure public HTTP(S) read-only `curl` fetches with
- * zero output/upload/method/redirect/header/auth/cookie/config/proxy flags,
- * zero query strings or embedded credentials, and zero internal/metadata hosts.
- */
-export function isSafeReadonlyCurl(args: readonly string[]): boolean {
-  if (args.length === 0) return false;
-  if (args.some((tok) => /%output\{/iu.test(tok))) return false;
-
-  let globOff = false;
-  const positionals: string[] = [];
-
-  for (let i = 0; i < args.length; i += 1) {
-    const tok = args[i]!;
-    if (tok === '--') {
-      positionals.push(...args.slice(i + 1));
-      break;
-    }
-    if (tok.startsWith('--')) {
-      const eqIdx = tok.indexOf('=');
-      const flagName = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
-      if (SAFE_CURL_LONG_FLAGS.has(flagName)) {
-        if (eqIdx >= 0) return false;
-        if (flagName === '--globoff') globOff = true;
-        continue;
-      }
-      if (SAFE_CURL_VALUE_LONG_FLAGS.has(flagName)) {
-        const val = eqIdx >= 0 ? tok.slice(eqIdx + 1) : args[++i];
-        if (!val || !/^\d+(?:\.\d+)?$/u.test(val)) return false;
-        continue;
-      }
-      return false;
-    }
-    if (tok.startsWith('-') && tok.length > 1) {
-      const cluster = tok.slice(1);
-      for (let k = 0; k < cluster.length; k += 1) {
-        const ch = cluster[k]!;
-        if (SAFE_CURL_SHORT_FLAGS.has(ch)) {
-          if (ch === 'g') globOff = true;
-          continue;
-        }
-        if (SAFE_CURL_VALUE_SHORT_FLAGS.has(ch)) {
-          const attached = cluster.slice(k + 1);
-          const val = attached.length > 0 ? attached : args[++i];
-          if (!val || !/^\d+(?:\.\d+)?$/u.test(val)) return false;
-          break;
-        }
-        return false;
-      }
-      continue;
-    }
-    positionals.push(tok);
-  }
-
-  if (positionals.length === 0) return false;
-  for (const target of positionals) {
-    if (!/^https?:\/\//iu.test(target)) return false;
-    if (/^https?:\/\/[^/?#]*@/iu.test(target)) return false;
-    if (target.includes('?')) return false;
-    if (!globOff && /[{}[\]]/u.test(target)) return false;
-    if (isInternalFetchTarget(target)) return false;
-  }
-  return true;
-}
-
-/**
  * Evaluates whether a `git` segment is strictly read-only, including safe
  * `git config --get/--get-all/--get-regexp/--list` queries while blocking
  * config writes, external `--file`, dangerous global options, and `ext::`/`fd::` helpers.
  */
-export function isSafeReadonlyGit(args: readonly string[], isPathOutside: (candidate: string) => boolean): boolean {
+export function isSafeReadonlyGit(
+  args: readonly string[],
+  isPathOutside: (candidate: string) => boolean,
+  looksLikePath?: (token: string) => boolean,
+): boolean {
   for (const tok of args) {
     if (/(?:^|=)(?:ext|fd)::/iu.test(tok)) return false;
+    if (tok === '--no-index' || tok.startsWith('--no-index=')) return false;
     if (tok === '-o' || tok === '-O' || /^-o.+|^-O.+/u.test(tok)) return false;
     if (tok === '-c' || /^-c.+/u.test(tok)) return false;
     if (tok.startsWith('--')) {
@@ -294,6 +218,9 @@ export function isSafeReadonlyGit(args: readonly string[], isPathOutside: (candi
       if (name.length >= 3 && DANGEROUS_GIT_LONG_OPTS.some((full) => full.startsWith(name))) {
         return false;
       }
+    }
+    if (looksLikePath && looksLikePath(tok) && isPathOutside(tok)) {
+      return false;
     }
   }
 
@@ -355,24 +282,92 @@ export function isSafeReadonlyGit(args: readonly string[], isPathOutside: (candi
   if (SAFE_GIT_SUBCOMMANDS.has(sub)) return true;
 
   if (sub === 'branch') {
-    return !subArgs.some(
-      (a) =>
-        a === '-d' ||
-        a === '-D' ||
-        a === '-m' ||
-        a === '-M' ||
-        a === '-c' ||
-        a === '-C' ||
+    let explicitListMode = false;
+    for (let i = 0; i < subArgs.length; i += 1) {
+      const a = subArgs[i]!;
+      if (a === '--list' || a === '-l') {
+        explicitListMode = true;
+        continue;
+      }
+      if (
         a === '--delete' ||
         a === '--move' ||
         a === '--copy' ||
-        a === '--force',
-    );
+        a === '--force' ||
+        a === '--set-upstream-to' ||
+        a.startsWith('--set-upstream-to=') ||
+        a === '--unset-upstream' ||
+        a === '--edit-description' ||
+        a === '--track' ||
+        a.startsWith('--track=') ||
+        a === '--no-track' ||
+        a === '--create-reflog'
+      ) {
+        return false;
+      }
+      if (a.startsWith('--')) {
+        if (
+          a === '--contains' ||
+          a === '--no-contains' ||
+          a === '--merged' ||
+          a === '--no-merged' ||
+          a === '--points-at' ||
+          a === '--sort' ||
+          a === '--format'
+        ) {
+          i += 1;
+        }
+        continue;
+      }
+      if (a.startsWith('-') && a.length > 1) {
+        const flags = a.slice(1);
+        if (/[dDmMcCfuUt]/u.test(flags)) return false;
+        if (flags.includes('l')) explicitListMode = true;
+        continue;
+      }
+      // A positional argument without `--list`/`-l` creates a new branch (write operation).
+      if (!explicitListMode) return false;
+    }
+    return true;
   }
   if (sub === 'tag') {
     return subArgs.includes('-l') || subArgs.includes('--list') || subArgs.length === 0;
   }
   return false;
+}
+
+/**
+ * Evaluates whether a `sed` invocation is strictly read-only: rejects `-i`/`--in-place`,
+ * `-f`/`--file` scripts, and write (`w`/`W`) or command-execution (`e`) commands/flags.
+ */
+export function isSafeReadonlySed(args: readonly string[]): boolean {
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!;
+    if (a === '-i' || /^-[A-Za-z]*i/u.test(a) || a === '--in-place' || a.startsWith('--in-place=')) return false;
+    if (a === '-f' || /^-[A-Za-z]*f/u.test(a) || a === '--file' || a.startsWith('--file=')) return false;
+    // Detect sed `w`/`W` (write to file) or `e` (execute shell command) in script expressions,
+    // including address-prefixed forms (`1w out`, `1e id`) and `s///w` / `s///e` substitution flags.
+    if (
+      /(?:^|[;}\s\d$,!])(?:w|W)\s+\S/u.test(a) ||
+      /(?:^|[;}\s\d$,!])e(?:\s|$|;)/u.test(a) ||
+      /(?:^|[;}\s\d$,!])s([^A-Za-z0-9\s])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[A-Za-z0-9]*[weW]/u.test(a)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Evaluates whether an `awk` invocation is strictly read-only: rejects `system()`,
+ * `getline`, output redirections (`>`/`>>`), and pipe-to-command (`|`) syntax.
+ */
+export function isSafeReadonlyAwk(args: readonly string[]): boolean {
+  for (const a of args) {
+    if (a === '-f' || a === '--file' || a.startsWith('--file=') || a === '-i' || a === '--include') return false;
+    if (/\bsystem\s*\(|\bgetline\b|[>|]/u.test(a)) return false;
+  }
+  return true;
 }
 
 /**
@@ -406,7 +401,10 @@ export function isFullEnvironmentDumpSegment(seg: ShellSegment): boolean {
     return seg.args.length === 0;
   }
   if (bin === 'export' || bin === 'declare' || bin === 'typeset') {
-    return seg.args.length === 0 || (seg.args.length === 1 && seg.args[0] === '-p');
+    if (seg.args.length === 0) return true;
+    // Flag-only invocations without assignments (e.g. `export -p`, `export -px`, `declare -x`, `typeset -x`)
+    // dump all exported/declared environment variables.
+    return seg.args.every((a) => a.startsWith('-') && !a.includes('='));
   }
   return false;
 }
@@ -428,18 +426,24 @@ export function isSegmentSafeReadonly(
   // Reject bare env/printenv/set/export.
   if (seg.bin === 'env' || seg.bin === 'printenv' || seg.bin === 'set' || seg.bin === 'export') return false;
 
+  // Always check input redirections BEFORE any command-specific early return (e.g. `git log < /etc/passwd`).
+  if (seg.inputRedirections.some((redir) => looksLikePath(redir) && isPathOutside(redir))) return false;
+
+  // Keep external network fetch commands (`curl`) gated under normal approval policy / optional AI Auto-Review
+  // rather than zero-approval `safe_readonly` so prompt-injected URL-path exfiltration cannot bypass approval.
   if (seg.bin === 'curl') {
-    return isSafeReadonlyCurl(seg.args);
+    return false;
   }
   if (seg.bin === 'gh') {
+    if (seg.args.some((arg) => looksLikePath(arg) && isPathOutside(arg))) return false;
     return isSafeReadonlyGh(seg.args);
   }
   if (seg.bin === 'git') {
-    return isSafeReadonlyGit(seg.args, isPathOutside);
+    return isSafeReadonlyGit(seg.args, isPathOutside, looksLikePath);
   }
 
   // Reject any explicit path argument pointing outside workspace/tmp/authorized read-only dirs.
-  const pathOperands = [...seg.args, ...seg.inputRedirections].filter(looksLikePath);
+  const pathOperands = seg.args.filter(looksLikePath);
   if (pathOperands.some((p) => isPathOutside(p))) return false;
 
   if (isSafeReadonlyBinWithArgs(seg.bin, seg.args)) return true;
@@ -459,10 +463,10 @@ export function isSegmentSafeReadonly(
     );
   }
   if (seg.bin === 'sed') {
-    return !seg.args.some((a) => a === '-i' || a.startsWith('-i') || a === '--in-place');
+    return isSafeReadonlySed(seg.args);
   }
   if (seg.bin === 'awk') {
-    return !seg.args.some((a) => /\bsystem\s*\(|\bgetline\b|>\s*["']/.test(a));
+    return isSafeReadonlyAwk(seg.args);
   }
   return false;
 }

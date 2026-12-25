@@ -441,7 +441,7 @@ test('buildRunErrorDetail preserves sanitized toolDenial and delegation summarie
 
   // Delegation summary & wakeup include readable explanation and sanitized toolDenial tag.
   const summary = formatDelegationSystemErrorSummary('MODEL_TOOL_DENIED', detail);
-  assert.match(summary, /internal app data directory/i);
+  assert.match(summary, /protected internal app data/i);
   assert.match(summary, /run_command \(data_root_protected\) ×2/);
 
   const wakeup = formatChildRunFailureForWakeup({

@@ -12,7 +12,13 @@ import { extractPdfText } from '../pdf-extract';
 import { validateImageBuffer } from '../image-validation';
 import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun, resolveTrustedOwnerBypass } from '../trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
+  resolveTrustedOwnerBypass,
+} from '../trusted-policy';
 import { isSensitiveWorkspacePath } from '../turn-changes';
 import { recordProjectToolFileReference } from '../projects/lifecycle';
 import {
@@ -341,8 +347,14 @@ export async function executeReadFile(
     policy: ws.policy,
     principalPolicy,
   });
-  const allowedSkillDirs =
-    !nonOwner && !isGroupChannel ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot) : [];
+  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+  const privateOwnerGroup = isNativeGroupChat
+    ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
+    : false;
+  const ownerSkillEligible = !nonOwner && !isGroupChannel && (!isNativeGroupChat || privateOwnerGroup);
+  const allowedSkillDirs = ownerSkillEligible
+    ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
+    : [];
   const allowedDataRootReadDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...allowedSkillDirs];
   const preMatchedAttachment =
     isGroupChannel && (await matchesTrustedFilePathWithoutProbingInput(input.path, runReadFilePaths, execution.signal))
@@ -392,9 +404,9 @@ export async function executeReadFile(
           if (trustedTarget) {
             target = trustedTarget;
           } else {
-            // Allow Owner runs to read companion files inside enabled managed Skill directories.
+            // SEC-03: Allow Owner non-group (or private-owner-only group) runs to read companion files inside enabled managed Skill directories.
             const matchedSkillDir =
-              !nonOwner && !isGroupChannel && isAbsolute(input.path) && allowedSkillDirs.length > 0
+              ownerSkillEligible && isAbsolute(input.path) && allowedSkillDirs.length > 0
                 ? allowedSkillDirs.find((dir) => isWithinWorkspace(input.path, dir))
                 : undefined;
             if (matchedSkillDir) {

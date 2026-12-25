@@ -37,11 +37,88 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function sanitizeLocalizedTextForCache(value: unknown): Record<string, unknown> | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const key = typeof value.key === 'string' ? value.key.slice(0, 120) : '';
+  const fallback = typeof value.fallback === 'string' ? value.fallback.slice(0, 240) : '';
+  if (!key && !fallback) return undefined;
+  const out: Record<string, unknown> = { key, fallback };
+  if (isPlainRecord(value.params)) {
+    const safeParams: Record<string, string | number> = {};
+    let count = 0;
+    for (const [pk, pv] of Object.entries(value.params)) {
+      if (count >= 6) break;
+      if (SENSITIVE_PAYLOAD_KEYS.has(pk.toLowerCase())) continue;
+      if (typeof pv === 'string') {
+        safeParams[pk] = pv.slice(0, 120);
+        count += 1;
+      } else if (typeof pv === 'number' && Number.isFinite(pv)) {
+        safeParams[pk] = pv;
+        count += 1;
+      }
+    }
+    if (count > 0) out.params = safeParams;
+  }
+  return out;
+}
+
+/**
+ * Preserves privacy-safe semantic presentation metadata (intent, risk level,
+ * localized risk/auto-review rationale reasons, strong-confirm capability) while
+ * omitting raw commands, arguments, diffs, and message contents from offline cache.
+ */
+function sanitizeAttentionPresentationForCache(value: unknown): Record<string, unknown> | undefined {
+  if (!isPlainRecord(value) || value.schemaVersion !== 1) return undefined;
+  if (typeof value.category !== 'string' || !value.category.trim()) return undefined;
+  const intentTitle = sanitizeLocalizedTextForCache(value.intentTitle);
+  if (!intentTitle) return undefined;
+  const rawRisk = isPlainRecord(value.risk) ? value.risk : undefined;
+  const rawReasons = Array.isArray(rawRisk?.reasons) ? rawRisk.reasons : [];
+  const reasons = rawReasons
+    .slice(0, 4)
+    .map((entry) => sanitizeLocalizedTextForCache(entry))
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry));
+  const rawTech = isPlainRecord(value.technical) ? value.technical : undefined;
+  const rawCaps = isPlainRecord(value.capabilities) ? value.capabilities : undefined;
+  const safeCapabilities: Record<string, unknown> = {};
+  if (typeof rawCaps?.requireStrongConfirm === 'boolean') {
+    safeCapabilities.requireStrongConfirm = rawCaps.requireStrongConfirm;
+  }
+  const allowOnceLabel = sanitizeLocalizedTextForCache(rawCaps?.allowOnceLabel);
+  if (allowOnceLabel) safeCapabilities.allowOnceLabel = allowOnceLabel;
+  const denyLabel = sanitizeLocalizedTextForCache(rawCaps?.denyLabel);
+  if (denyLabel) safeCapabilities.denyLabel = denyLabel;
+  return {
+    schemaVersion: 1,
+    category: value.category.slice(0, 48),
+    ...(typeof value.icon === 'string' ? { icon: value.icon.slice(0, 32) } : {}),
+    intentTitle,
+    ...(typeof value.targetLabel === 'string' ? { targetLabel: value.targetLabel.slice(0, 120) } : {}),
+    ...(typeof value.actorLabel === 'string' ? { actorLabel: value.actorLabel.slice(0, 80) } : {}),
+    risk: {
+      level: rawRisk?.level === 'high' || rawRisk?.level === 'medium' ? rawRisk.level : 'low',
+      destructive: rawRisk?.destructive === true,
+      reasons,
+    },
+    preview: { kind: 'key_value', rows: [] },
+    technical: {
+      toolName: typeof rawTech?.toolName === 'string' ? rawTech.toolName.slice(0, 80) : 'action',
+      truncated: rawTech?.truncated === true,
+    },
+    capabilities: safeCapabilities,
+  };
+}
+
 function sanitizeInboxPayload(payload: Record<string, unknown>, depth = 0): Record<string, unknown> {
   if (depth > 2) return {};
   const out: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(payload)) {
     if (SENSITIVE_PAYLOAD_KEYS.has(key.toLowerCase())) continue;
+    if (key === 'presentation' && isPlainRecord(val)) {
+      const safePres = sanitizeAttentionPresentationForCache(val);
+      if (safePres) out[key] = safePres;
+      continue;
+    }
     if (typeof val === 'string') {
       out[key] = val.slice(0, 240);
     } else if (typeof val === 'number' || typeof val === 'boolean' || val === null) {
