@@ -23,6 +23,12 @@ export const VIDEO_PREVIEW_CAPABILITY = 'video-preview-v1';
 /** Capability advertised when host & client support temporary schedule `endAt` expiration & completion. */
 export const SCHEDULE_END_TIME_CAPABILITY = 'schedule-end-time-v1';
 
+/** Capability advertised when host & client support schedule auto-archiving, `maxRuns`, and manual archive/unarchive. */
+export const SCHEDULE_ARCHIVE_CAPABILITY = 'schedule-archive-v1';
+
+/** Capability advertised when host & client support opt-out automatic memory dismissal, single-item rollback, and suppression. */
+export const MEMORY_OPT_OUT_CAPABILITY = 'memory-opt-out-v1';
+
 /** Capability advertised when host & client support run-scoped approvals (`rememberForRun`). */
 export const APPROVAL_RUN_SCOPE_CAPABILITY = 'approval-run-scope-v1';
 

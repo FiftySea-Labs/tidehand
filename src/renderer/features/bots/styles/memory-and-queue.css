@@ -91,6 +91,51 @@
   gap: 4px;
   margin-bottom: 8px;
 }
+
+.memory-auto-update-rail {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--status-info);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.memory-auto-update-prev {
+  color: var(--muted);
+  text-decoration: line-through;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memory-auto-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.memory-auto-update-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.memory-auto-update-btn:hover {
+  color: var(--text);
+}
+.memory-auto-update-btn.is-revert {
+  color: var(--status-info);
+}
+.memory-meta-item.is-auto-updated {
+  color: var(--status-info);
+  font-weight: 500;
+}
 .memory-budget-row {
   display: flex;
   align-items: center;

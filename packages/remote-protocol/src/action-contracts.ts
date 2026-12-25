@@ -477,6 +477,15 @@ const REMOTE_ACTION_SPECS = {
   'memory.reviewSettings': capRead('memory-lifecycle-v1'),
   'memory.saveReviewSettings': capWrite('memory-lifecycle-v1'),
 
+  // Opt-out automatic memory single-item dismiss, auto-update rollback & notice ack (memory-opt-out-v1)
+  'memory.dismiss': capWrite('memory-opt-out-v1'),
+  'memory.revertAutoUpdate': capWrite('memory-opt-out-v1'),
+  'memory.ackAutoUpdate': capWrite('memory-opt-out-v1'),
+
+  // Schedule auto-archiving & manual archive/unarchive (schedule-archive-v1)
+  'schedules.archive': capWrite('schedule-archive-v1'),
+  'schedules.unarchive': capWrite('schedule-archive-v1'),
+
   // Unified Inbox expansion & flat batch processing (unified-inbox-v1)
   'inbox.snapshot': capRead('unified-inbox-v1', { coalescable: true, timeoutMs: 12_000 }),
   'inbox.dismiss': capWrite('unified-inbox-v1'),

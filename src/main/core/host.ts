@@ -355,6 +355,7 @@ export function createCoreHost(
     onBrowserChanged: onChange,
     onBotDeleted: adapters.onBotDeleted,
     onBotGroupsChanged: () => remoteHooks.botGroupsChanged?.(),
+    onMemoryChanged: (botId, epoch) => remoteEventBusRef?.emitMemoryChanged(botId, epoch),
     onGroupChatChanged: (id, sid) => remoteHooks.groupChatChanged?.(id, sid),
     onSessionCompacted: (botId, sid) => remoteHooks.sessionCompacted?.(botId, sid),
     onSessionChanged: (botId, sid) => {
@@ -1101,6 +1102,7 @@ export function createCoreHost(
     hostLog.info('Host resuming', { cold, alsoResumeNetwork });
     if (cold) {
       runtime.recover();
+      scheduler.migrateLegacySchedules?.();
       retentionPruner.start();
       domains.startIdleSessionSweep?.();
     }

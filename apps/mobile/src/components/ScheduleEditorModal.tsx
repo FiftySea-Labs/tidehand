@@ -64,6 +64,7 @@ export function ScheduleEditorModal(props: {
   visible: boolean;
   language: MobileLanguage;
   rule?: MobileScheduleSummary | null;
+  duplicateFrom?: MobileScheduleSummary | null;
   bots: readonly MobileBotSummary[];
   flows: readonly MobileFlowSummary[];
   sessions?: readonly MobileConversationItem[];
@@ -93,6 +94,8 @@ export function ScheduleEditorModal(props: {
   const [date, setDate] = useState('');
   const [cronExpr, setCronExpr] = useState('0 9 * * 1-5');
   const [timeZone, setTimeZone] = useState(resolveLocalTimeZone);
+  const [endAtText, setEndAtText] = useState('');
+  const [maxRunsText, setMaxRunsText] = useState('');
   const [catchUp, setCatchUp] = useState(false);
   const [silentByDefault, setSilentByDefault] = useState(false);
   const [modelOverride, setModelOverride] = useState<Record<string, unknown> | undefined>(undefined);
@@ -130,7 +133,9 @@ export function ScheduleEditorModal(props: {
   const expectedInitKey = props.visible
     ? props.rule
       ? `edit:${props.rule.id}`
-      : `new:${props.defaultTarget?.mode ?? ''}:${props.defaultTarget?.targetId ?? ''}:${props.defaultSessionId ?? ''}`
+      : props.duplicateFrom
+        ? `dup:${props.duplicateFrom.id}`
+        : `new:${props.defaultTarget?.mode ?? ''}:${props.defaultTarget?.targetId ?? ''}:${props.defaultSessionId ?? ''}`
     : null;
 
   useEffect(() => {
@@ -178,6 +183,16 @@ export function ScheduleEditorModal(props: {
       setDate(props.rule.date ?? '');
       setCronExpr(props.rule.cronExpr ?? '0 9 * * 1-5');
       setTimeZone(props.rule.timeZone ?? tz);
+      if (typeof props.rule.endAt === 'number' && Number.isFinite(props.rule.endAt)) {
+        const d = new Date(props.rule.endAt);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        setEndAtText(
+          `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`,
+        );
+      } else {
+        setEndAtText('');
+      }
+      setMaxRunsText(typeof props.rule.maxRuns === 'number' ? String(props.rule.maxRuns) : '');
       setCatchUp(props.rule.catchUp === true);
       setSilentByDefault(props.rule.silentByDefault === true);
       setModelOverride(props.rule.modelOverride);
@@ -188,8 +203,11 @@ export function ScheduleEditorModal(props: {
       });
       setFlowInputErrors({});
     } else {
-      const defMode = props.defaultTarget?.mode ?? (creatableFlows.length > 0 ? 'flow' : 'bot');
-      const requestedTarget = props.defaultTarget?.targetId;
+      const dup = props.duplicateFrom;
+      const defMode = dup
+        ? (dup.mode ?? (dup.owner?.kind === 'bot' ? 'bot' : 'flow'))
+        : (props.defaultTarget?.mode ?? (creatableFlows.length > 0 ? 'flow' : 'bot'));
+      const requestedTarget = dup ? (dup.targetId ?? dup.owner?.id) : props.defaultTarget?.targetId;
       const requestedValid =
         requestedTarget &&
         (defMode === 'flow'
@@ -200,31 +218,45 @@ export function ScheduleEditorModal(props: {
         : defMode === 'flow'
           ? (creatableFlows[0]?.id ?? '')
           : (creatableBots[0]?.id ?? '');
-      const defSess = defMode === 'bot' ? (props.defaultSessionId ?? '') : '';
-      setName('');
+      const defSess = defMode === 'bot' ? (dup?.sessionId ?? props.defaultSessionId ?? '') : '';
+      setName(dup ? `${dup.name}${tMobile(props.language, 'mobile.flows.scheduleDuplicateSuffix')}` : '');
       setMode(defMode);
       setTargetId(defTarget);
       setDeliveryMode(defSess ? 'conversation' : 'background');
       setSessionId(defSess);
-      setInstruction('');
-      setFrequency('weekdays');
-      setTime('09:00');
-      setWeekday('1');
-      setDayOfMonth('1');
-      setMinute('0');
-      setIntervalMinutes('120');
+      setInstruction(dup?.instruction ?? '');
+      setFrequency((dup?.frequency as ScheduleFrequency) || 'weekdays');
+      setTime(dup?.time ?? '09:00');
+      setWeekday(String(dup?.weekday ?? 1));
+      setDayOfMonth(String(dup?.dayOfMonth ?? 1));
+      setMinute(String(dup?.minute ?? 0));
+      setIntervalMinutes(String(dup?.intervalMinutes ?? 120));
       setDate(new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
-      setCronExpr('0 9 * * 1-5');
-      setTimeZone(tz);
-      setCatchUp(false);
-      setSilentByDefault(false);
-      setModelOverride(undefined);
+      setCronExpr(dup?.cronExpr ?? '0 9 * * 1-5');
+      setTimeZone(dup?.timeZone ?? tz);
+      setEndAtText('');
+      setMaxRunsText(typeof dup?.maxRuns === 'number' ? String(dup.maxRuns) : '');
+      setCatchUp(dup?.catchUp === true);
+      setSilentByDefault(dup?.silentByDefault === true);
+      setModelOverride(dup?.modelOverride);
       const defFlow = defMode === 'flow' ? creatableFlows.find((f) => f.id === defTarget) : undefined;
-      setFlowInputs(buildInitialFlowInputValues(defFlow?.inputFields ?? []));
+      setFlowInputs({
+        ...buildInitialFlowInputValues(defFlow?.inputFields ?? []),
+        ...(dup?.input ?? {}),
+      });
       setFlowInputErrors({});
     }
     setReadyInitKey(expectedInitKey);
-  }, [expectedInitKey, props.rule, props.defaultTarget, props.defaultSessionId, creatableBots, creatableFlows]);
+  }, [
+    expectedInitKey,
+    props.rule,
+    props.duplicateFrom,
+    props.defaultTarget,
+    props.defaultSessionId,
+    props.language,
+    creatableBots,
+    creatableFlows,
+  ]);
 
   const timingPayload = useMemo(() => {
     const out: Record<string, unknown> = { frequency, timeZone };
@@ -243,8 +275,38 @@ export function ScheduleEditorModal(props: {
     if (frequency === 'interval') out.intervalMinutes = Math.max(5, Number(intervalMinutes) || 60);
     if (frequency === 'once') out.date = date.trim();
     if (frequency === 'cron') out.cronExpr = cronExpr.trim();
+    if (frequency !== 'once') {
+      const cleanEnd = endAtText.trim();
+      if (cleanEnd) {
+        const parsed = Date.parse(cleanEnd.replace(' ', 'T'));
+        if (Number.isFinite(parsed) && parsed > 0) out.endAt = parsed;
+      } else if (props.rule?.endAt !== undefined) {
+        out.endAt = null;
+      }
+      const cleanMax = maxRunsText.trim();
+      if (cleanMax) {
+        const parsedMax = Number.parseInt(cleanMax, 10);
+        if (Number.isInteger(parsedMax) && parsedMax > 0) out.maxRuns = parsedMax;
+      } else if (props.rule?.maxRuns !== undefined) {
+        out.maxRuns = null;
+      }
+    }
     return out;
-  }, [cronExpr, date, dayOfMonth, frequency, intervalMinutes, minute, time, timeZone, weekday]);
+  }, [
+    cronExpr,
+    date,
+    dayOfMonth,
+    endAtText,
+    frequency,
+    intervalMinutes,
+    maxRunsText,
+    minute,
+    props.rule?.endAt,
+    props.rule?.maxRuns,
+    time,
+    timeZone,
+    weekday,
+  ]);
 
   const humanSummary = useMemo(
     () =>
@@ -996,6 +1058,52 @@ export function ScheduleEditorModal(props: {
               onChangeCronExpr={setCronExpr}
               onChangeCatchUp={setCatchUp}
             />
+
+            {frequency !== 'once' ? (
+              <View style={{ gap: 10 }}>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.flows.scheduleEndAt')}
+                  </Text>
+                  <TextInput
+                    value={endAtText}
+                    onChangeText={setEndAtText}
+                    placeholder={tMobile(props.language, 'mobile.flows.scheduleEndAtPlaceholder')}
+                    placeholderTextColor={theme.colors.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                        color: theme.colors.text,
+                      },
+                    ]}
+                  />
+                </View>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.flows.scheduleMaxRuns')}
+                  </Text>
+                  <TextInput
+                    value={maxRunsText}
+                    onChangeText={setMaxRunsText}
+                    keyboardType="number-pad"
+                    placeholder={tMobile(props.language, 'mobile.flows.scheduleMaxRunsPlaceholder')}
+                    placeholderTextColor={theme.colors.muted}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                        color: theme.colors.text,
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
+            ) : null}
 
             {/* Optional external IM push targets (progressive disclosure) */}
             <ScheduleExternalDeliverySection

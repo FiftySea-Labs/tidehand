@@ -204,8 +204,18 @@ export interface Memory {
   pinnedAt?: number;
   until?: string;
   userEdited?: boolean;
+  sourceKind?: 'manual' | 'auto_chat' | 'auto_review';
+  lastAutoUpdate?: {
+    at: number;
+    previousText: string;
+    previousVersion: number;
+    source: 'auto_chat' | 'auto_review';
+    batchId?: string;
+    controlActionId?: string;
+    acknowledged?: boolean;
+  };
   retiredAt?: number;
-  retiredReason?: 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'user';
+  retiredReason?: 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'rejected_by_user' | 'user';
   retiredNote?: string;
   retiredBatchId?: string;
   createdAt?: number;

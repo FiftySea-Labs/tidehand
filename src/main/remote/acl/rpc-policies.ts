@@ -784,6 +784,9 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'memory.setPinned',
       'memory.setExpiry',
       'memory.restoreRetired',
+      'memory.dismiss',
+      'memory.revertAutoUpdate',
+      'memory.ackAutoUpdate',
       'memory.undoCurationBatch',
       'memory.saveCurationSettings',
     ],
@@ -887,6 +890,8 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       },
     },
     'schedules.setEnabled': { kind: 'custom', evaluate: evalScheduleWrite },
+    'schedules.archive': { kind: 'custom', evaluate: evalScheduleWrite },
+    'schedules.unarchive': { kind: 'custom', evaluate: evalScheduleWrite },
     'schedules.runNow': { kind: 'custom', evaluate: evalScheduleWrite },
     'conversations.askSideQuestion': {
       kind: 'custom',

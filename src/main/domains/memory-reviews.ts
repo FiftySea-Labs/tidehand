@@ -162,13 +162,20 @@ function localTime(now: number, timezone: string) {
   };
 }
 
+export interface AutoSettledMemoryEntry {
+  memory: Memory;
+  created: boolean;
+  beforeState?: Memory;
+  sourceRefs: string[];
+}
+
 export function createReviews(
   store: Store,
   runs: Runs,
   bots: Bots,
   memories: Memories,
   options?: {
-    isReaddBlocked?: (botId: string, candidateText: string) => boolean;
+    isReaddBlocked?: (botId: string, candidateText: string, sourceRefs?: readonly string[]) => boolean;
     recordAutoSettleBatch?: (params: {
       botId: string;
       runId?: string;
@@ -183,6 +190,7 @@ export function createReviews(
       updatedCount: number;
       nowMs: number;
     }) => unknown;
+    onAutoSettledMemories?: (info: { botId: string; entries: AutoSettledMemoryEntry[] }) => void;
     onReviewSucceeded?: (info: { botId: string; sessionIds: string[] }) => void;
     now?: () => number;
     idleFlushDelayMs?: number;
@@ -620,7 +628,7 @@ export function createReviews(
       return { queued: false, skipReason: 'cooldown' };
     }
 
-    const willRouteToInbox = writeMode === 'suggest_only' || bot.permissionPolicy === 'ask';
+    const willRouteToInbox = writeMode === 'suggest_only';
     if (willRouteToInbox && countActivePendingCandidates(botId, now) >= MEMORY_PENDING_CANDIDATES_SOFT_CAP) {
       return { queued: false, skipReason: 'pending_cap_reached' };
     }
@@ -885,7 +893,10 @@ export function createReviews(
     if (containsSecretCredential(rawProposalText)) {
       return { proposed: false, skipped: true, reason: 'secret_forbidden' };
     }
-    if (options?.isReaddBlocked?.(review.botId, rawProposalText)) {
+    const rawSourceRefs = Array.isArray(input.sourceRefs)
+      ? input.sourceRefs.filter((v): v is string => typeof v === 'string')
+      : undefined;
+    if (options?.isReaddBlocked?.(review.botId, rawProposalText, rawSourceRefs)) {
       return { proposed: false, skipped: true, reason: 'recently_retired' };
     }
     const hasTarget = typeof input.targetMemoryId === 'string' && input.targetMemoryId.trim().length > 0;
@@ -931,8 +942,9 @@ export function createReviews(
     const localToday =
       typeof prepared?.metadata?.localDate === 'string' ? prepared.metadata.localDate : localDateString(nowMs);
     const bot = store.get<Item & { permissionPolicy?: string; archived?: boolean }>(STORE_TABLES.bots, review.botId);
-    const canAutoSettleMode =
-      success && writeMode === 'auto_searchable' && Boolean(bot && !bot.archived) && bot?.permissionPolicy !== 'ask';
+    // Default opt-out mode auto-settles non-protected proposals into `searchable` tier across all
+    // permission policies (`ask`, `workspace_auto`, `trusted`); `userEdited` and `pinned` targets remain protected.
+    const canAutoSettleMode = success && writeMode === 'auto_searchable' && Boolean(bot && !bot.archived);
 
     const stagedItems = store
       .list<Staged>(STORE_TABLES.memory_candidate_stage)
@@ -946,10 +958,10 @@ export function createReviews(
       for (const item of stagedItems) {
         // Re-check re-add guard at settle time so memories rejected or deleted while
         // the background LLM was finishing are neither auto-settled nor re-queued.
-        if (options?.isReaddBlocked?.(review.botId, item.text)) {
+        if (options?.isReaddBlocked?.(review.botId, item.text, item.sourceRefs)) {
           continue;
         }
-        let eligibleForAuto = canAutoSettleMode && item.confidence !== 'medium';
+        let eligibleForAuto = canAutoSettleMode;
         if (eligibleForAuto && item.targetMemoryId) {
           const targetRaw = store.get<Memory>(STORE_TABLES.memories, item.targetMemoryId);
           const target = targetRaw ? normalizeMemoryRecord(targetRaw) : undefined;
@@ -976,6 +988,7 @@ export function createReviews(
       }
     }
 
+    const settledReceiptEntries: AutoSettledMemoryEntry[] = [];
     if (success && autoSettleQueue.length > 0) {
       store.transaction(() => {
         const baseMemoryEpoch = memories.snapshot(review.botId).epoch;
@@ -999,6 +1012,12 @@ export function createReviews(
               item.sourceRefs,
             );
             if (res.duplicate) continue;
+            settledReceiptEntries.push({
+              memory: res.memory,
+              created: res.created,
+              ...(res.beforeState ? { beforeState: res.beforeState } : {}),
+              sourceRefs: [...item.sourceRefs],
+            });
             afterVersions[res.memory.id] = res.memory.version;
             if (res.created) {
               createdMemoryIds.push(res.memory.id);
@@ -1047,6 +1066,13 @@ export function createReviews(
           });
         }
       });
+    }
+    if (settledReceiptEntries.length > 0 && options?.onAutoSettledMemories) {
+      try {
+        options.onAutoSettledMemories({ botId: review.botId, entries: settledReceiptEntries });
+      } catch {
+        // Inline receipt attachment is best-effort and must never fail review settlement.
+      }
     }
 
     for (const item of inboxQueue) {

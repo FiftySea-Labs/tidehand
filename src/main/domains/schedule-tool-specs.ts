@@ -45,6 +45,13 @@ export const scheduleCreateSchema = z.strictObject({
     .positive()
     .optional()
     .describe('Optional epoch ms expiration time for temporary recurring schedules.'),
+  maxRuns: z
+    .number()
+    .int()
+    .min(1)
+    .max(1_000)
+    .optional()
+    .describe('Optional maximum completed runs (1..1000) for recurring schedules before auto-archiving.'),
   enabled: z.boolean().optional(),
 });
 
@@ -60,6 +67,7 @@ export const scheduleListSchema = z.strictObject({
   botId: scheduleIdString.optional().describe('Optional target BOT ID filter (mode="bot", BOT only).'),
   flowId: scheduleIdString.optional().describe('Optional target Flow ID filter (mode="flow", BOT only).'),
   includeDisabled: z.boolean().optional().describe('Include paused/disabled schedules (default true).'),
+  includeArchived: z.boolean().optional().describe('Include archived completed/expired schedules (default false).'),
   includeDeleted: z
     .boolean()
     .optional()
@@ -120,6 +128,13 @@ export const scheduleUpdateSchema = z.strictObject({
     .positive()
     .optional()
     .describe('Optional epoch ms expiration time; agents may only shorten an existing endAt.'),
+  maxRuns: z
+    .number()
+    .int()
+    .min(1)
+    .max(1_000)
+    .optional()
+    .describe('Optional maximum completed runs (1..1000); agents may only lower an existing maxRuns.'),
 });
 
 export const scheduleCompleteSchema = z.strictObject({

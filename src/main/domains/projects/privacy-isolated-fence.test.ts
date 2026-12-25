@@ -355,7 +355,7 @@ describe('Project privacyIsolated 7-point anti-leakage fence', () => {
             execution: diaryExec,
             ctx: { directApplyAllowed: true } as never,
             name: FORGET_MEMORY_SPEC.name,
-            input: { memoryId: savedMem.memory.id },
+            input: { memoryId: savedMem.memory!.id },
             intent: () => {},
             approve: async () => {},
             countConfirmedProposalsInRun: () => 0,

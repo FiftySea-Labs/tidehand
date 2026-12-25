@@ -1,6 +1,11 @@
 import type { ScheduleChannelDelivery, ScheduleChannelDeliveryReceipt } from '@tidehand/remote-protocol';
 import type { Data, ModelSelection, ObjectRef } from '../../../shared/host';
 import type { ScheduleFrequency } from '../../../shared/schedule-human';
+import type {
+  ScheduleArchivedReason,
+  ScheduleEndedReason,
+  ScheduleTerminalIssue,
+} from '../../../shared/schedule-lifecycle';
 
 export interface Schedule {
   id: string;
@@ -25,7 +30,15 @@ export interface Schedule {
   nextAt?: number;
   endAt?: number;
   endedAt?: number;
-  endedReason?: 'end_time_reached' | 'completed_by_agent';
+  endedReason?: ScheduleEndedReason;
+  archived?: boolean;
+  archivedAt?: number;
+  archivedReason?: ScheduleArchivedReason;
+  maxRuns?: number;
+  completedRuns?: number;
+  terminalIssue?: ScheduleTerminalIssue;
+  autoPausedAt?: number;
+  autoPausedReason?: string;
   catchUp?: boolean;
   silentByDefault?: boolean;
   channelDelivery?: ScheduleChannelDelivery;

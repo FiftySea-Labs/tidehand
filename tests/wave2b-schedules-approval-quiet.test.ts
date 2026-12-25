@@ -193,11 +193,13 @@ describe('Wave 2B: temporary schedule endAt, schedule_complete, 7d cleanup & rec
         assert.equal(compRes.endedReason, 'completed_by_agent');
         assert.equal(store.get<{ enabled: boolean }>('schedules', saved2.id)?.enabled, false);
 
-        // 6. 7-day auto-cleanup removes expired schedule rules while preserving conversations and messages.
+        // 6. Archived schedule rules and their conversations/messages are preserved permanently (never auto-deleted after 7d).
         const eightDaysLater = clock + 8 * 24 * 60 * 60_000;
         const cleanRes = cleanupExpiredSchedules(store, { nowMs: eightDaysLater });
-        assert.equal(cleanRes.deletedSchedules, 2);
-        assert.equal(store.get<{ deleted?: boolean }>('schedules', saved.id)?.deleted, true);
+        assert.equal(cleanRes.deletedSchedules, 0);
+        const archivedRule = store.get<{ archived?: boolean; deleted?: boolean }>('schedules', saved.id);
+        assert.equal(archivedRule?.archived, true);
+        assert.equal(archivedRule?.deleted, undefined);
         assert.ok(store.get('bot_sessions', 'sess-1'), 'Bound session must be preserved');
         assert.equal(store.list('messages').length, 2, 'Messages must never be deleted by schedule cleanup');
       } finally {

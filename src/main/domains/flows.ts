@@ -251,13 +251,38 @@ export function createFlows(
     return store.transaction(() => {
       const flow = get(text(input.id ?? input.flowId, 'flowId', 200));
       version(flow, input.expectedVersion);
-      const next = { ...flow, archived, version: flow.version + 1, updatedAt: Date.now() };
+      const nowMs = Date.now();
+      const next = { ...flow, archived, version: flow.version + 1, updatedAt: nowMs };
       store.put<FlowVersion>(T.flow_definition_versions, {
         id: next.id + ':' + next.version,
         flowId: next.id,
         definition: next,
       });
       const saved = store.put<Flow>(T.flows, next);
+      if (archived) {
+        for (const sched of store.list<
+          Item & {
+            mode?: string;
+            targetId?: string;
+            enabled?: boolean;
+            deleted?: boolean;
+            archived?: boolean;
+            version?: number;
+          }
+        >(T.schedules)) {
+          if (sched.deleted || sched.archived || !sched.enabled) continue;
+          if (sched.mode !== 'flow' || sched.targetId !== saved.id) continue;
+          store.put(T.schedules, {
+            ...sched,
+            enabled: false,
+            point: undefined,
+            nextAt: undefined,
+            autoPausedAt: nowMs,
+            autoPausedReason: 'FLOW_ARCHIVED',
+            version: (sched.version ?? 1) + 1,
+          });
+        }
+      }
       extras?.onVersionChanged?.(saved.id, saved.version, { archived });
       return saved;
     });

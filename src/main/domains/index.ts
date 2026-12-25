@@ -39,6 +39,7 @@ import { createFlowBuilderService, prepareFlowBuilderRun } from './flow-builder'
 import { executeDagFlowWithStreamBridge } from './flow-dag-stream-bridge';
 import { createMemory } from './memory';
 import { createMemoryCuration } from './memory-curation';
+import { createAutoReviewReceiptAttacher } from './memory-review-receipts';
 import { createFollowUps } from './follow-ups';
 import { createReviews } from './memory-reviews';
 import { createSkills } from './skills';
@@ -103,6 +104,7 @@ export interface CreateDomainsOptions {
   onWorkspaceFilesChanged?: () => void;
   onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
   onAclChanged?: (principalId: string) => void;
+  onMemoryChanged?: (botId: string, epoch: number) => void;
   registerProjectProposalRejectUndo?: (proposalId: string, principalId: string) => string;
   trashItem?: (targetPath: string) => Promise<void>;
   redactionRegistry?: SecretRedactionRegistry;
@@ -270,7 +272,17 @@ export function createDomains(
     redactionRegistry: options.redactionRegistry,
     dataRoot: root,
   });
-  const memory = createMemory(store, () => bots, { now: options.now, semanticIndexer: semantic.indexer });
+  const memory = createMemory(store, () => bots, {
+    now: options.now,
+    semanticIndexer: semantic.indexer,
+    onMemoryChanged: options.onMemoryChanged,
+  });
+  let controlActionsRef: ReturnType<typeof createControlActions> | undefined;
+  const autoReviewReceipts = createAutoReviewReceiptAttacher({
+    store,
+    getControlActions: () => controlActionsRef,
+    memories: memory,
+  });
   const attachments = createAttachments(store, root, (owner) => {
     if (owner.kind === 'bot') bots.active(owner.id);
     else flows.active(owner.id);
@@ -313,6 +325,7 @@ export function createDomains(
       getCompactionSummarizer: () => bridges.compactionSummarizer,
       getUserProfile: () => memory.getUserProfile(),
       onTurnSettled: (botId, sessionId, meta) => {
+        autoReviewReceipts.flushSession(botId, sessionId);
         void sessionTitle.scheduleBotTitleRefinement(botId, sessionId);
         const settledSession = store.get<{ id: string; projectId?: string }>(STORE_TABLES.bot_sessions, sessionId);
         if (!isSessionInPrivacyIsolatedProject(store, settledSession)) {
@@ -333,6 +346,7 @@ export function createDomains(
       },
       onProactiveSettle: (run, settleOptions) => proactive?.settleRun(run, settleOptions) ?? {},
       onBotDeleted: (botId) => {
+        autoReviewReceipts.clearBot(botId);
         reviews.cancelIdleFlush(botId);
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);
@@ -410,14 +424,17 @@ export function createDomains(
   });
   memory.setLatestUndoableBatchReader((botId) => curation.latestUndoableBatch(botId));
   memory.setReaddGuardHooks({
-    matches: (botId, candidateText, nowMs) => curation.matchesReaddGuard(botId, candidateText, nowMs ?? Date.now()),
-    record: (botId, sourceMemoryId, rawText, reason, nowMs) =>
-      curation.addReaddGuard(botId, sourceMemoryId, rawText, reason, nowMs),
+    matches: (botId, candidateText, nowMs, sourceRefs) =>
+      curation.matchesReaddGuard(botId, candidateText, nowMs ?? Date.now(), undefined, sourceRefs),
+    record: (botId, sourceMemoryId, rawText, reason, nowMs, sourceMessageIds) =>
+      curation.addReaddGuard(botId, sourceMemoryId, rawText, reason, nowMs, undefined, sourceMessageIds),
     clearMatching: (botId, rawText, nowMs) => curation.clearMatchingReaddGuards(botId, rawText, nowMs),
   });
   const reviews = createReviews(store, runs, bots, memory, {
-    isReaddBlocked: (botId, candidateText) => Boolean(curation.matchesReaddGuard(botId, candidateText, Date.now())),
+    isReaddBlocked: (botId, candidateText, sourceRefs) =>
+      Boolean(curation.matchesReaddGuard(botId, candidateText, Date.now(), undefined, sourceRefs)),
     recordAutoSettleBatch: (params) => curation.recordReviewAutoSettleBatch(params),
+    onAutoSettledMemories: (info) => autoReviewReceipts.onAutoSettled(info),
     onReviewSucceeded: (info) => {
       skillLearningSuggestionsRef?.onMemoryReviewSettled(info);
     },
@@ -553,6 +570,7 @@ export function createDomains(
       onScheduleChanged: (scheduleId, exemptRunId) => bridges.scheduleChange?.(scheduleId, exemptRunId),
     }),
   );
+  controlActionsRef = controlActions;
   const vault = createVault(store, secrets, options?.redactionRegistry);
   const tools = createTools(store, runs, mcp, calls, reviews, browser, computer, {
     memory,

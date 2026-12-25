@@ -579,6 +579,18 @@ export interface ProjectScheduleItem {
   lastRunId?: string;
   lastRanAt?: number;
   hasFailure: boolean;
+  archived?: boolean;
+  archivedAt?: number;
+  archivedReason?: 'completed_once' | 'end_time_reached' | 'max_runs_reached' | 'completed_by_agent' | 'manual';
+  maxRuns?: number;
+  completedRuns?: number;
+  terminalIssue?: {
+    kind: 'failed' | 'missed' | 'blocked';
+    occurredAt: number;
+    occurrenceId?: string;
+    runId?: string;
+    reason?: string;
+  };
 }
 
 export interface ProjectSchedulesSummary {

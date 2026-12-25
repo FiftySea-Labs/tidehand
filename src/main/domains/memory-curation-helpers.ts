@@ -4,8 +4,11 @@ import {
   MEMORY_CURATION_BATCHES_TABLE,
   MEMORY_READD_GUARD_TTL_MS,
   MEMORY_READD_GUARDS_TABLE,
+  MEMORY_READD_SOURCE_SIMILARITY_THRESHOLD,
+  MEMORY_USER_REJECT_GUARD_TTL_MS,
   normalizeTextForMatch,
   readdSimilarityMatch,
+  readdSimilarityMatchWithThreshold,
   tokenizeForReaddGuard,
   toPublicCurationBatch,
   type Memory,
@@ -15,19 +18,36 @@ import {
   type MemoryReaddGuard,
 } from './memory-model';
 
+const MAX_GUARD_SOURCE_MESSAGE_IDS = 40;
+
 export function matchesBotReaddGuard(
   store: Store,
   botId: string,
   candidateText: string,
   nowMs: number,
   exemptMemoryIds?: ReadonlySet<string>,
+  sourceRefs?: readonly string[],
 ): MemoryReaddGuard | undefined {
-  const guards = store
-    .list<MemoryReaddGuard>(MEMORY_READD_GUARDS_TABLE)
-    .filter((guard) => guard.botId === botId && guard.expiresAt > nowMs);
+  const guards = store.list<MemoryReaddGuard>(MEMORY_READD_GUARDS_TABLE).filter((guard) => guard.botId === botId);
+  const candidateSourceSet = sourceRefs && sourceRefs.length > 0 ? new Set(sourceRefs) : undefined;
   for (const guard of guards) {
     if (exemptMemoryIds?.has(guard.sourceMemoryId)) continue;
-    if (readdSimilarityMatch(candidateText, guard.normalizedText, guard.tokens)) {
+    // Permanent same-source suppression: never re-extract a rejected fact from the same message exchange.
+    if (
+      guard.reason === 'user_reject' &&
+      candidateSourceSet &&
+      Array.isArray(guard.sourceMessageIds) &&
+      guard.sourceMessageIds.some((msgId) => candidateSourceSet.has(msgId)) &&
+      readdSimilarityMatchWithThreshold(
+        candidateText,
+        guard.normalizedText,
+        guard.tokens,
+        MEMORY_READD_SOURCE_SIMILARITY_THRESHOLD,
+      )
+    ) {
+      return guard;
+    }
+    if (guard.expiresAt > nowMs && readdSimilarityMatch(candidateText, guard.normalizedText, guard.tokens)) {
       return guard;
     }
   }
@@ -42,20 +62,30 @@ export function addBotReaddGuard(
   reason: MemoryReaddGuard['reason'],
   nowMs: number,
   batchId?: string,
+  sourceMessageIds?: readonly string[],
 ): MemoryReaddGuard | undefined {
   const normalizedText = normalizeTextForMatch(rawText).slice(0, 500);
   if (!normalizedText) return undefined;
   const tokens = tokenizeForReaddGuard(normalizedText);
+  const ttlMs = reason === 'user_reject' ? MEMORY_USER_REJECT_GUARD_TTL_MS : MEMORY_READD_GUARD_TTL_MS;
+  const cleanSources =
+    Array.isArray(sourceMessageIds) && sourceMessageIds.length > 0
+      ? [...new Set(sourceMessageIds.filter((s) => typeof s === 'string' && s.trim().length > 0))].slice(
+          0,
+          MAX_GUARD_SOURCE_MESSAGE_IDS,
+        )
+      : undefined;
   const guard: MemoryReaddGuard = {
     id: id(),
     botId,
     sourceMemoryId,
     ...(batchId ? { batchId } : {}),
+    ...(cleanSources && cleanSources.length > 0 ? { sourceMessageIds: cleanSources } : {}),
     normalizedText,
     tokens,
     reason,
     createdAt: nowMs,
-    expiresAt: nowMs + MEMORY_READD_GUARD_TTL_MS,
+    expiresAt: nowMs + ttlMs,
   };
   return store.put<MemoryReaddGuard>(MEMORY_READD_GUARDS_TABLE, guard);
 }

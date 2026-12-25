@@ -19,6 +19,7 @@ import {
   buildScheduleTargetHref,
   formatScheduleNextTime,
   formatScheduleOccurrenceSubtitle,
+  resolveScheduleArchivedReasonKey,
   resolveScheduleIssueBadge,
   resolveScheduleOccurrenceTone,
   type ScheduleTargetResolution,
@@ -61,6 +62,9 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
   onToggle: (rule: MobileScheduleSummary) => Promise<void>;
   onTrialRun: (rule: MobileScheduleSummary) => Promise<{ runId?: string; sessionId?: string } | undefined>;
   onEdit: (rule: MobileScheduleSummary) => void;
+  onArchive?: (rule: MobileScheduleSummary) => Promise<void>;
+  onUnarchive?: (rule: MobileScheduleSummary) => Promise<void>;
+  onDuplicate?: (rule: MobileScheduleSummary) => void;
   onDelete: (rule: MobileScheduleSummary) => Promise<void>;
   onRefreshWorkspace?: () => Promise<void>;
 }) {
@@ -80,6 +84,9 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
     onToggle,
     onTrialRun,
     onEdit,
+    onArchive,
+    onUnarchive,
+    onDuplicate,
     onDelete,
     onRefreshWorkspace,
   } = props;
@@ -291,8 +298,21 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
             ]}
           />
           <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontWeight: '500' }}>
-            {rule.enabled ? tMobile(language, 'mobile.bots.enabled') : tMobile(language, 'common.state.paused')}
+            {rule.archived
+              ? `${tMobile(language, 'mobile.flows.scheduleTabArchived')} · ${tMobile(language, resolveScheduleArchivedReasonKey(rule))}`
+              : rule.enabled
+                ? tMobile(language, 'mobile.bots.enabled')
+                : tMobile(language, 'common.state.paused')}
           </Text>
+          {typeof rule.maxRuns === 'number' ? (
+            <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontVariant: ['tabular-nums'] }}>
+              ·{' '}
+              {tMobile(language, 'mobile.flows.scheduleRunsProgress', {
+                completed: rule.completedRuns ?? 0,
+                max: rule.maxRuns,
+              })}
+            </Text>
+          ) : null}
           {issue ? (
             <Text
               style={{
@@ -324,7 +344,26 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
               >
                 <Reicon name="play" color={theme.colors.onCtaNeutral} size={14} boxSize={16} />
                 <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13.5, fontWeight: '600' }}>
-                  {translateMobile(language, 'scheduleTrialNow')}
+                  {rule.terminalIssue
+                    ? tMobile(language, 'mobile.flows.scheduleRerunNow')
+                    : translateMobile(language, 'scheduleTrialNow')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {allowEdit && rule.archived && onDuplicate ? (
+              <Pressable
+                onPress={() => onDuplicate(rule)}
+                testID="scheduleDetail.duplicateButton"
+                style={({ pressed }) => [
+                  styles.secondaryBtn,
+                  {
+                    backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.flows.scheduleDuplicate')}
                 </Text>
               </Pressable>
             ) : null}
@@ -341,7 +380,51 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                 ]}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
-                  {tMobile(language, 'common.action.edit')}
+                  {rule.archived || rule.terminalIssue
+                    ? tMobile(language, 'mobile.flows.scheduleReschedule')
+                    : tMobile(language, 'common.action.edit')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {allowEdit && !rule.archived && onArchive ? (
+              <Pressable
+                onPress={() =>
+                  void onArchive(rule)
+                    .then(() => setNotice({ text: tMobile(language, 'mobile.flows.scheduleArchivedToast') }))
+                    .catch((err) => setErrorText(formatRemoteErrorMessage(err, language)))
+                }
+                testID="scheduleDetail.archiveButton"
+                style={({ pressed }) => [
+                  styles.secondaryBtn,
+                  {
+                    backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.flows.scheduleArchive')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {allowEdit && rule.archived && onUnarchive ? (
+              <Pressable
+                onPress={() =>
+                  void onUnarchive(rule)
+                    .then(() => setNotice({ text: tMobile(language, 'mobile.flows.scheduleUnarchivedToast') }))
+                    .catch((err) => setErrorText(formatRemoteErrorMessage(err, language)))
+                }
+                testID="scheduleDetail.unarchiveButton"
+                style={({ pressed }) => [
+                  styles.secondaryBtn,
+                  {
+                    backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.flows.scheduleUnarchive')}
                 </Text>
               </Pressable>
             ) : null}

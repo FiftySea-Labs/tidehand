@@ -182,11 +182,12 @@ export function restoreBotLifecycleControlAction(deps: {
       : [];
     for (const sid of disabledIds) {
       const rule = store.get<ScheduleRuleLike & Partial<Timing>>(STORE_TABLES.schedules, sid);
-      if (!rule || rule.deleted || rule.enabled) continue;
+      if (!rule || rule.deleted || rule.enabled || (rule as { archived?: boolean }).archived === true) continue;
       const point =
-        typeof rule.kind === 'string' && typeof rule.timezone === 'string'
+        typeof rule.frequency === 'string' && typeof rule.timeZone === 'string'
           ? nextPoint(rule as ScheduleRuleLike & Timing, Date.now())
           : undefined;
+      if (rule.frequency === 'once' && !point) continue;
       store.put<ScheduleRuleLike>(STORE_TABLES.schedules, {
         ...rule,
         enabled: true,

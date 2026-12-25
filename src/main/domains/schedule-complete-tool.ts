@@ -31,22 +31,30 @@ export function executeScheduleComplete(params: {
     });
   }
 
-  if (typeof existing.endedAt === 'number' && !existing.enabled) {
+  if ((existing.archived === true || typeof existing.endedAt === 'number') && !existing.enabled) {
     return {
       completed: true,
       alreadyEnded: true,
+      archived: true,
       scheduleId: existing.id,
       version: existing.version,
-      endedAt: existing.endedAt,
+      endedAt: existing.endedAt ?? existing.archivedAt,
       endedReason: existing.endedReason ?? 'completed_by_agent',
+      archivedAt: existing.archivedAt ?? existing.endedAt,
+      archivedReason: existing.archivedReason ?? existing.endedReason ?? 'completed_by_agent',
     };
   }
 
   const nextRule: ScheduleRuleRecord = {
     ...existing,
     enabled: false,
+    archived: true,
+    archivedAt: nowMs,
+    archivedReason: 'completed_by_agent',
     point: undefined,
     nextAt: undefined,
+    endingPendingDrain: undefined,
+    terminalIssue: undefined,
     endedAt: nowMs,
     endedReason: 'completed_by_agent',
     version: existing.version + 1,
@@ -65,10 +73,13 @@ export function executeScheduleComplete(params: {
   onScheduleChanged?.(saved.id, exemptRunId);
   return {
     completed: true,
+    archived: true,
     scheduleId: saved.id,
     version: saved.version,
     name: saved.name,
     endedAt: saved.endedAt,
     endedReason: saved.endedReason,
+    archivedAt: saved.archivedAt,
+    archivedReason: saved.archivedReason,
   };
 }

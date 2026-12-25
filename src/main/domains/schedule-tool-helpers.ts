@@ -29,6 +29,11 @@ import {
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import { type Frequency, nextPoint, readTiming, type TimePoint, type Timing } from '../schedules/calendar';
+import type {
+  ScheduleArchivedReason,
+  ScheduleEndedReason,
+  ScheduleTerminalIssue,
+} from '../../shared/schedule-lifecycle';
 import type { ScheduleOccurrence } from '../schedules/occurrence-history';
 import { isRunVisibleToPrincipal } from './bot-observability';
 import { type FlowPreRunGuard, normalizePreRunGuard } from './flow-guard';
@@ -67,8 +72,15 @@ export type ScheduleRuleRecord = Item &
     point?: TimePoint;
     endAt?: number;
     endedAt?: number;
-    endedReason?: 'end_time_reached' | 'completed_by_agent';
+    endedReason?: ScheduleEndedReason;
     endNoticePostedAt?: number;
+    archived?: boolean;
+    archivedAt?: number;
+    archivedReason?: ScheduleArchivedReason;
+    maxRuns?: number;
+    completedRuns?: number;
+    endingPendingDrain?: boolean;
+    terminalIssue?: ScheduleTerminalIssue;
   };
 
 export type ScheduleOccurrenceRecord = ScheduleOccurrence;
@@ -211,6 +223,15 @@ export function summarizeRule(
     ...targetMeta,
     ...(rule.sessionId ? { sessionId: rule.sessionId } : {}),
     enabled: rule.enabled,
+    ...(rule.archived ? { archived: true } : {}),
+    ...(rule.archivedAt !== undefined ? { archivedAt: rule.archivedAt } : {}),
+    ...(rule.archivedReason ? { archivedReason: rule.archivedReason } : {}),
+    ...(rule.endAt !== undefined ? { endAt: rule.endAt } : {}),
+    ...(rule.endedAt !== undefined ? { endedAt: rule.endedAt } : {}),
+    ...(rule.endedReason ? { endedReason: rule.endedReason } : {}),
+    ...(rule.maxRuns !== undefined ? { maxRuns: rule.maxRuns } : {}),
+    ...(rule.completedRuns !== undefined ? { completedRuns: rule.completedRuns } : {}),
+    ...(rule.terminalIssue ? { terminalIssue: rule.terminalIssue } : {}),
     ...(rule.deleted ? { deleted: true } : {}),
     frequency: rule.frequency,
     time: rule.time,

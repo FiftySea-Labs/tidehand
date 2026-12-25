@@ -1147,7 +1147,7 @@ test('Track 3 CR2 (P0-1, P0-2, P1-3): session_history_read redacts memory steps 
         directApplyAllowed: false,
       },
       name: 'forget_memory',
-      input: { memoryId: savedMem.memory.id, reason: 'no longer needed' },
+      input: { memoryId: savedMem.memory!.id, reason: 'no longer needed' },
       intent: () => {},
       approve: async (_exec, _name, _inp, _target, opts) => {
         capturedApproveOptions = opts as unknown as Record<string, unknown>;

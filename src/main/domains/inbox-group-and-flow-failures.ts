@@ -378,9 +378,17 @@ export type AutoPausedScheduleRow = Item & {
   sessionId?: string;
   enabled?: boolean;
   deleted?: boolean;
+  archived?: boolean;
   autoPausedAt?: number;
   autoPausedReason?: string;
   consecutiveUnattendedBlocks?: number;
+  terminalIssue?: {
+    kind: 'failed' | 'missed' | 'blocked';
+    occurredAt: number;
+    occurrenceId?: string;
+    runId?: string;
+    reason?: string;
+  };
 };
 
 /**
@@ -393,7 +401,7 @@ export function collectAutoPausedScheduleItems(
 ): UnifiedInboxItem[] {
   const items: UnifiedInboxItem[] = [];
   for (const sched of schedules) {
-    if (sched.deleted || sched.enabled || typeof sched.autoPausedAt !== 'number') continue;
+    if (sched.deleted || sched.archived || sched.enabled || typeof sched.autoPausedAt !== 'number') continue;
     const targetId = sched.targetId ?? sched.id;
     if (sched.mode === 'flow' && !ctx.activeFlowIds.has(targetId)) continue;
     if (sched.mode !== 'flow' && !ctx.activeBotIds.has(targetId)) continue;

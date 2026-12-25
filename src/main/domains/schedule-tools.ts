@@ -21,7 +21,7 @@ import { isShellAllowed } from '../policy/shell-policy';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import { nextPoint } from '../schedules/calendar';
-import { resolveValidatedScheduleEndAt } from '../schedules/end-time-and-cleanup';
+import { resolveValidatedScheduleEndAt, resolveValidatedScheduleMaxRuns } from '../schedules/end-time-and-cleanup';
 import { listUnifiedScheduleOccurrences } from '../schedules/occurrence-history';
 import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/approval-middleware';
 import type { Flows } from './flows';
@@ -293,6 +293,7 @@ export async function executeScheduleTool(
     const modeFilter = input.mode ?? 'all';
     const scope = isSelfOnlyRun ? 'self' : (input.scope ?? (filterBotId || filterFlowId ? 'all' : 'self'));
     const includeDisabled = input.includeDisabled !== false;
+    const includeArchived = input.includeArchived === true;
     const includeDeleted = input.includeDeleted === true;
     const allOccurrences = listUnifiedScheduleOccurrences(store, undefined, { principalPolicy });
     const latestBySchedule = new Map<string, ScheduleOccurrenceRecord>();
@@ -304,7 +305,11 @@ export async function executeScheduleTool(
     const rules = store
       .list<ScheduleRuleRecord>(STORE_TABLES.schedules)
       .filter((rule) => includeDeleted || !rule.deleted)
-      .filter((rule) => includeDisabled || rule.enabled || (includeDeleted && rule.deleted))
+      .filter((rule) => includeArchived || !rule.archived || (includeDeleted && rule.deleted))
+      .filter(
+        (rule) =>
+          includeDisabled || rule.enabled || (includeArchived && rule.archived) || (includeDeleted && rule.deleted),
+      )
       .filter((rule) => scope === 'all' || ownsSchedule(run, rule))
       .filter((rule) => modeFilter === 'all' || rule.mode === modeFilter)
       .filter((rule) => !filterBotId || (rule.mode === 'bot' && rule.targetId === filterBotId))
@@ -531,6 +536,11 @@ export async function executeScheduleTool(
       isAgentCaller: true,
       nowMs: commitNow,
     });
+    const resolvedMaxRuns = resolveValidatedScheduleMaxRuns({
+      rawMaxRuns: input.maxRuns,
+      frequency: timing.frequency,
+      isAgentCaller: true,
+    });
     const rawPoint = enabled ? nextPoint(timing, commitNow) : undefined;
     const point = typeof resolvedEndAt === 'number' && rawPoint && rawPoint.at >= resolvedEndAt ? undefined : rawPoint;
     if (enabled && timing.frequency === 'once' && !point) {
@@ -559,6 +569,7 @@ export async function executeScheduleTool(
       ...(requestedGuard.preRunGuard ? { preRunGuard: requestedGuard.preRunGuard } : {}),
       ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
       ...(resolvedEndAt !== undefined ? { endAt: resolvedEndAt } : {}),
+      ...(resolvedMaxRuns !== undefined ? { maxRuns: resolvedMaxRuns } : {}),
       channelDelivery,
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
       ...timing,
@@ -793,6 +804,12 @@ export async function executeScheduleTool(
       isAgentCaller: true,
       nowMs: commitNow,
     });
+    const nextMaxRuns = resolveValidatedScheduleMaxRuns({
+      rawMaxRuns: input.maxRuns,
+      frequency: mergedTiming.frequency,
+      previous: latest,
+      isAgentCaller: true,
+    });
     const rawPoint = latest.enabled ? nextPoint(mergedTiming, commitNow) : undefined;
     const point = typeof nextEndAt === 'number' && rawPoint && rawPoint.at >= nextEndAt ? undefined : rawPoint;
     if (latest.enabled && mergedTiming.frequency === 'once' && !point) {
@@ -823,6 +840,10 @@ export async function executeScheduleTool(
       ...(nextChannelDelivery ? { channelDelivery: nextChannelDelivery } : {}),
       ...(latest.modelOverride ? { modelOverride: latest.modelOverride } : {}),
       ...(nextEndAt !== undefined ? { endAt: nextEndAt } : {}),
+      ...(nextMaxRuns !== undefined ? { maxRuns: nextMaxRuns } : {}),
+      ...(latest.completedRuns !== undefined && mergedTiming.frequency !== 'once'
+        ? { completedRuns: latest.completedRuns }
+        : {}),
       ...mergedTiming,
       point,
       nextAt: point?.at,
@@ -971,7 +992,9 @@ export async function executeScheduleTool(
 
     const latest = getActiveRule(store, input.scheduleId);
     if (latest.version !== existing.version) throw new HostError('TOOL_TARGET_CHANGED');
-    if (input.enabled && latest.endedAt !== undefined) throw new HostError('SCHEDULE_ENDED_READONLY');
+    if (input.enabled && (latest.endedAt !== undefined || latest.archived === true)) {
+      throw new HostError('SCHEDULE_ENDED_READONLY');
+    }
 
     const point = input.enabled ? nextPoint(latest, Date.now()) : undefined;
     if (input.enabled && latest.frequency === 'once' && !point) {

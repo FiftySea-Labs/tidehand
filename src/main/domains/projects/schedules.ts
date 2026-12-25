@@ -25,6 +25,18 @@ interface ScheduleRow extends Item {
   intervalMinutes?: number;
   nextAt?: number;
   autoPausedReason?: string;
+  archived?: boolean;
+  archivedAt?: number;
+  archivedReason?: 'completed_once' | 'end_time_reached' | 'max_runs_reached' | 'completed_by_agent' | 'manual';
+  maxRuns?: number;
+  completedRuns?: number;
+  terminalIssue?: {
+    kind: 'failed' | 'missed' | 'blocked';
+    occurredAt: number;
+    occurrenceId?: string;
+    runId?: string;
+    reason?: string;
+  };
 }
 
 interface OccurrenceRow extends Item {
@@ -190,25 +202,35 @@ export function listProjectSchedules(
     const latestRun = latest?.runId ? store.get<Run>(STORE_TABLES.runs, latest.runId) : undefined;
     const latestDot = latest ? classifyOccurrenceDot(latest, latestRun) : 'empty';
     const lastStatus: ProjectScheduleItem['lastStatus'] = latestDot === 'empty' ? 'idle' : latestDot;
-    const hasFailure = lastStatus === 'fail' || Boolean(rule.autoPausedReason);
+    const isArchived = rule.archived === true;
+    const hasFailure =
+      !isArchived && (Boolean(rule.terminalIssue) || lastStatus === 'fail' || Boolean(rule.autoPausedReason));
 
     items.push({
       id: rule.id,
       ...(typeof rule.version === 'number' ? { version: rule.version } : {}),
       kind: 'schedule',
       name: rule.name || targetId,
-      enabled: rule.enabled === true,
+      enabled: rule.enabled === true && !isArchived,
       targetKind: mode,
       targetId,
       targetName: mode === 'bot' ? (botNames.get(targetId) ?? targetId) : (flowNames.get(targetId) ?? targetId),
       rhythmLabel: formatScheduleRhythm(rule),
-      ...(typeof rule.nextAt === 'number' && rule.enabled ? { nextAt: rule.nextAt } : {}),
+      ...(typeof rule.nextAt === 'number' && rule.enabled && !isArchived ? { nextAt: rule.nextAt } : {}),
       recentDots: dotsChronological,
       lastStatus,
-      lastSummary: latest ? summarizeOccurrence(latest, latestRun) : rule.autoPausedReason,
+      lastSummary: latest
+        ? summarizeOccurrence(latest, latestRun)
+        : (rule.terminalIssue?.reason ?? rule.autoPausedReason),
       ...(latest?.runId ? { lastRunId: latest.runId } : {}),
       ...(latest ? { lastRanAt: occurrenceTimestamp(latest) || undefined } : {}),
       hasFailure,
+      ...(isArchived ? { archived: true } : {}),
+      ...(typeof rule.archivedAt === 'number' ? { archivedAt: rule.archivedAt } : {}),
+      ...(rule.archivedReason ? { archivedReason: rule.archivedReason } : {}),
+      ...(typeof rule.maxRuns === 'number' ? { maxRuns: rule.maxRuns } : {}),
+      ...(typeof rule.completedRuns === 'number' ? { completedRuns: rule.completedRuns } : {}),
+      ...(!isArchived && rule.terminalIssue ? { terminalIssue: rule.terminalIssue } : {}),
     });
   }
 
@@ -259,8 +281,11 @@ export function listProjectSchedules(
     });
   }
 
-  // Sort failures first, then enabled schedules by earliest next run, then disabled items.
+  // Sort failures first, then active enabled schedules, then active paused, then archived.
   items.sort((a, b) => {
+    const aArch = a.archived === true ? 1 : 0;
+    const bArch = b.archived === true ? 1 : 0;
+    if (aArch !== bArch) return aArch - bArch;
     if (a.hasFailure !== b.hasFailure) return a.hasFailure ? -1 : 1;
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
     if (a.nextAt !== undefined && b.nextAt !== undefined) return a.nextAt - b.nextAt;
@@ -269,9 +294,10 @@ export function listProjectSchedules(
     return a.name.localeCompare(b.name);
   });
 
-  const enabledCount = items.filter((item) => item.enabled).length;
-  const failedCount = items.filter((item) => item.hasFailure).length;
-  const upcoming = items
+  const activeItems = items.filter((item) => item.archived !== true);
+  const enabledCount = activeItems.filter((item) => item.enabled).length;
+  const failedCount = activeItems.filter((item) => item.hasFailure).length;
+  const upcoming = activeItems
     .map((item) => item.nextAt)
     .filter((ts): ts is number => typeof ts === 'number' && ts > 0)
     .sort((a, b) => a - b)[0];

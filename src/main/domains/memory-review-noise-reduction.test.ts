@@ -161,22 +161,22 @@ test('auto_searchable settles high-confidence review items to searchable with on
     assert.ok(autoSaved, 'high-confidence memory should be auto-saved');
     assert.equal(autoSaved.tier, 'searchable');
 
-    // Verify only medium-confidence and userEdited-update went to pending candidates.
+    // Under default opt-out mode, both high- and medium-confidence non-protected items auto-settle to searchable,
+    // while updates targeting userEdited memories stay protected in pending candidates.
     const pendingCands = memories.handlers['memory.candidates']({ botId: bot.id }) as Candidate[];
-    assert.equal(pendingCands.length, 2);
-    assert.ok(pendingCands.some((c) => c.text.includes('weekly digest')));
+    assert.equal(pendingCands.length, 1);
     assert.ok(pendingCands.some((c) => c.targetMemoryId === userEdited.id));
 
-    // Verify undoable batch exists and one-click undo retires the auto-saved item + adds re-add guard.
+    // Verify undoable batch exists and one-click undo retires the auto-saved items + adds re-add guards.
     const budget = memories.handlers['memory.budget']({ botId: bot.id }) as {
       latestUndoableBatch?: { id: string; trigger: string; counts: { added?: number } } | null;
     };
     assert.equal(budget.latestUndoableBatch?.trigger, 'review_auto_settle');
-    assert.equal(budget.latestUndoableBatch?.counts.added, 1);
+    assert.equal(budget.latestUndoableBatch?.counts.added, 2);
 
     const undoRes = curation.undoCurationBatch(bot.id, budget.latestUndoableBatch!.id, 'strict');
     assert.equal(undoRes.ok, true);
-    assert.equal(undoRes.restoredCount, 1);
+    assert.equal(undoRes.restoredCount, 2);
 
     const activeAfterUndo = memories.handlers['memory.list']({ botId: bot.id }) as Array<{ id: string }>;
     assert.ok(!activeAfterUndo.some((m) => m.id === autoSaved.id), 'undone auto-saved memory should be retired');
@@ -417,8 +417,8 @@ test('CR regressions: essential overflow self-demotes, paused/pinned/ask stay pr
     const ue1 = memories.handlers['memory.save']({ botId: bot.id, text: `R1 ${bigRule}`, tier: 'essential' }) as Memory;
     memories.handlers['memory.save']({ botId: bot.id, text: `R2 ${bigRule}`, tier: 'essential' });
     memories.handlers['memory.save']({ botId: bot.id, text: `R3 ${bigRule}`, tier: 'essential' });
-    const aiEssential = memories.saveDirect(bot.id, { text: 'Short AI essential note' }, [msgIds[0]!]).memory;
-    const aiPinned = memories.saveDirect(bot.id, { text: 'Pinned AI memory' }, [msgIds[1]!]).memory;
+    const aiEssential = memories.saveDirect(bot.id, { text: 'Short AI essential note' }, [msgIds[0]!]).memory!;
+    const aiPinned = memories.saveDirect(bot.id, { text: 'Pinned AI memory' }, [msgIds[1]!]).memory!;
     memories.handlers['memory.setPinned']({
       botId: bot.id,
       id: aiPinned.id,
@@ -580,8 +580,9 @@ test('CR regressions: essential overflow self-demotes, paused/pinned/ask stay pr
       confidence: 'high',
     });
     reviews.settle(store.put<Run>('runs', { ...askRun, status: 'succeeded' }), askPrep);
-    assert.equal((memories.handlers['memory.list']({ botId: askBot.id }) as Memory[]).length, 0);
-    assert.equal((memories.handlers['memory.candidates']({ botId: askBot.id }) as Candidate[]).length, 1);
+    // Under opt-out mode, `ask`-policy owner BOTs also auto-settle non-protected memories into searchable tier.
+    assert.equal((memories.handlers['memory.list']({ botId: askBot.id }) as Memory[]).length, 1);
+    assert.equal((memories.handlers['memory.candidates']({ botId: askBot.id }) as Candidate[]).length, 0);
 
     // Daily auto-settle cap check: seed a batch with 8 added items today -> next event review returns daily_cap_reached.
     const capBot = bots.handlers['bots.save']({

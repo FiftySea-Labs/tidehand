@@ -18,16 +18,31 @@ export const MEMORY_CURATION_STATE_TABLE = 'memory_curation_state';
 
 export const MEMORY_CHANGE_LOG_MAX_PER_BOT = 200;
 export const MEMORY_READD_GUARD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Cross-session suppression TTL when the user explicitly dismisses/rejects an auto-generated memory (90 days). */
+export const MEMORY_USER_REJECT_GUARD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 export const MEMORY_CANDIDATE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const MEMORY_READD_SIMILARITY_THRESHOLD = 0.8;
+/** Lower similarity threshold applied strictly when candidate cites the same rejected source message(s). */
+export const MEMORY_READD_SOURCE_SIMILARITY_THRESHOLD = 0.55;
 export const MEMORY_READD_MIN_SHARED_TOKENS = 2;
 
 export type MemoryStatus = 'active' | 'paused' | 'retired';
+export type MemorySourceKind = 'manual' | 'auto_chat' | 'auto_review';
 export type MemoryDemoteReason = 'overflow' | 'curation' | 'user';
-export type MemoryRetireReason = 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'user';
+export type MemoryRetireReason = 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'rejected_by_user' | 'user';
 export type MemoryCurationCadence = 'daily' | 'weekly' | 'off';
 export type MemoryCurationTrigger = 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy' | 'review_auto_settle';
 export type MemoryCurationBatchStatus = 'applied' | 'undone' | 'partially_undone' | 'no_op' | 'failed';
+
+export interface MemoryAutoUpdateMeta {
+  at: number;
+  previousText: string;
+  previousVersion: number;
+  source: 'auto_chat' | 'auto_review';
+  batchId?: string;
+  controlActionId?: string;
+  acknowledged?: boolean;
+}
 
 export type GlobalUserProfileRecord = Item & {
   id: 'owner';
@@ -47,6 +62,8 @@ export type Memory = Item & {
   ownerPrincipalId?: string;
   visibility?: 'private' | 'shared';
   userEdited?: boolean;
+  sourceKind?: MemorySourceKind;
+  lastAutoUpdate?: MemoryAutoUpdateMeta;
   pinned?: boolean;
   pinnedAt?: number;
   until?: string;
@@ -284,13 +301,23 @@ export type MemoryCurationBatchPublicView = Omit<
   undoable: boolean;
 };
 
+export type MemoryReaddGuardReason =
+  | 'user_delete'
+  | 'user_revoke'
+  | 'user_reject'
+  | 'candidate_reject'
+  | 'curation_retire'
+  | 'curation_merge';
+
 export type MemoryReaddGuard = Item & {
   botId: string;
   sourceMemoryId: string;
   batchId?: string;
   normalizedText: string;
   tokens: string[];
-  reason: 'user_delete' | 'user_revoke' | 'candidate_reject' | 'curation_retire' | 'curation_merge';
+  /** Originating conversation message IDs so re-extraction from the same exchange is permanently suppressed. */
+  sourceMessageIds?: string[];
+  reason: MemoryReaddGuardReason;
   createdAt: number;
   expiresAt: number;
 };
@@ -532,14 +559,11 @@ export function tokenizeForReaddGuard(value: string): string[] {
   return [...tokens];
 }
 
-/**
- * Containment-based similarity check preventing recently retired or deleted facts
- * from being silently resurrected by automated background reviews or merges.
- */
-export function readdSimilarityMatch(
+export function readdSimilarityMatchWithThreshold(
   candidateText: string,
   guardNormalizedText: string,
   guardTokens: readonly string[],
+  threshold: number,
 ): boolean {
   const normalized = normalizeTextForMatch(candidateText);
   if (!normalized || !guardNormalizedText) return false;
@@ -555,7 +579,24 @@ export function readdSimilarityMatch(
   }
   if (shared < MEMORY_READD_MIN_SHARED_TOKENS) return false;
   const containment = shared / Math.min(candidateTokens.size, guardSet.size);
-  return containment >= MEMORY_READD_SIMILARITY_THRESHOLD;
+  return containment >= threshold;
+}
+
+/**
+ * Containment-based similarity check preventing recently retired or deleted facts
+ * from being silently resurrected by automated background reviews or merges.
+ */
+export function readdSimilarityMatch(
+  candidateText: string,
+  guardNormalizedText: string,
+  guardTokens: readonly string[],
+): boolean {
+  return readdSimilarityMatchWithThreshold(
+    candidateText,
+    guardNormalizedText,
+    guardTokens,
+    MEMORY_READD_SIMILARITY_THRESHOLD,
+  );
 }
 
 export function toPublicCurationBatch(batch: MemoryCurationBatch): MemoryCurationBatchPublicView {

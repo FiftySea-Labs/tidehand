@@ -115,7 +115,17 @@ export interface MobileMemoryItem {
   status?: 'active' | 'paused' | 'retired';
   pinned?: boolean;
   until?: string;
-  retiredReason?: 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'user';
+  sourceKind?: 'manual' | 'auto_chat' | 'auto_review';
+  lastAutoUpdate?: {
+    at: number;
+    previousText: string;
+    previousVersion: number;
+    source: 'auto_chat' | 'auto_review';
+    batchId?: string;
+    controlActionId?: string;
+    acknowledged?: boolean;
+  };
+  retiredReason?: 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'rejected_by_user' | 'user';
   retiredNote?: string;
   overflowed?: Array<{ id: string; textPreview: string; until?: string }>;
   updatedAt: number;

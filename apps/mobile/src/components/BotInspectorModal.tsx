@@ -104,6 +104,10 @@ export function BotInspectorModal(props: {
     input: { writeMode: MobileMemoryReviewWriteMode; expectedVersion?: number },
   ) => Promise<MobileMemoryReviewSettings>;
   onLoadCandidates?: (botId: string) => Promise<MobileMemoryCandidate[]>;
+  memoryOptOutSupported?: boolean;
+  onDismissMemory?: (botId: string, id: string, expectedVersion: number) => Promise<unknown>;
+  onRevertAutoUpdate?: (botId: string, id: string, expectedVersion: number) => Promise<unknown>;
+  onAckAutoUpdate?: (botId: string, id: string, expectedVersion: number) => Promise<unknown>;
   onApproveCandidate?: (
     botId: string,
     candidateId: string,
@@ -743,6 +747,7 @@ export function BotInspectorModal(props: {
           canWriteMemory={props.canWriteMemory}
           canReviewMemoryCandidates={props.canReviewMemoryCandidates}
           memoryLifecycleSupported={props.memoryLifecycleSupported}
+          memoryOptOutSupported={props.memoryOptOutSupported}
           onQueryChange={handleMemoryQueryChange}
           onFilterChange={(next) => {
             setMemoryFilter(next);
@@ -763,6 +768,9 @@ export function BotInspectorModal(props: {
           onRun={(task, successText) => void run(task, successText)}
           onSaveMemory={props.onSaveMemory}
           onDeleteMemory={props.onDeleteMemory}
+          onDismissMemory={props.onDismissMemory}
+          onRevertAutoUpdate={props.onRevertAutoUpdate}
+          onAckAutoUpdate={props.onAckAutoUpdate}
           onApproveCandidate={props.onApproveCandidate}
           onRejectCandidate={props.onRejectCandidate}
           onSetMemoryTier={props.onSetMemoryTier}

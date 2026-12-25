@@ -566,8 +566,9 @@ test('R5-20: scheduler cold startup catches up recurring tasks within STARTUP_MI
       catchUp: true,
     })) as { id: string };
 
-    // Cold start 3 minutes after 07:35 UTC (inside 5-min recurring grace window).
-    nowMs = Date.UTC(2026, 10, 27, 7, 38);
+    // Cold start 10 minutes after 07:35 UTC (beyond 5-min cold-start grace window):
+    // onceNoCatchUp marks missed (and stays active with terminalIssue), while onceWithCatchUp runs read-only catch-up.
+    nowMs = Date.UTC(2026, 10, 27, 7, 45);
     scheduler.reconcile(true);
 
     const occOnceStrict = store

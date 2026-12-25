@@ -69,6 +69,8 @@ export function MemoryPanel(props: { bot: Bot }) {
   const remote = useRemoteContext();
   const lifecycleSupported = () =>
     !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('memory-lifecycle-v1'));
+  const optOutSupported = () =>
+    !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('memory-opt-out-v1'));
   const [query, setQuery] = createSignal('');
   const [debouncedQuery, setDebouncedQuery] = createSignal('');
   const [filter, setFilter] = createSignal<MemoryFilter>('active');
@@ -568,6 +570,46 @@ export function MemoryPanel(props: { bot: Bot }) {
                       t('desktop.execution.memoryReads.resumedNotice'),
                     )
                   }
+                  onDismissAuto={
+                    optOutSupported()
+                      ? () =>
+                          void runRowAction(
+                            () =>
+                              invoke('memory.dismiss', {
+                                botId: props.bot.id,
+                                id: memory.id,
+                                expectedVersion: memory.version,
+                              }),
+                            t('desktop.bots.memoryDismissedToast'),
+                          )
+                      : undefined
+                  }
+                  onRevertAutoUpdate={
+                    optOutSupported()
+                      ? () =>
+                          void runRowAction(
+                            () =>
+                              invoke('memory.revertAutoUpdate', {
+                                botId: props.bot.id,
+                                id: memory.id,
+                                expectedVersion: memory.version,
+                              }),
+                            t('desktop.bots.memoryRevertedToast'),
+                          )
+                      : undefined
+                  }
+                  onAckAutoUpdate={
+                    optOutSupported()
+                      ? () =>
+                          void runRowAction(() =>
+                            invoke('memory.ackAutoUpdate', {
+                              botId: props.bot.id,
+                              id: memory.id,
+                              expectedVersion: memory.version,
+                            }),
+                          )
+                      : undefined
+                  }
                   onOpenMenu={(anchorEl) =>
                     setRowMenu((prev) => (prev?.memory.id === memory.id ? undefined : { memory, anchorEl }))
                   }
@@ -643,6 +685,52 @@ export function MemoryPanel(props: { bot: Bot }) {
                     <Icon name="edit" size="sm" />
                     <span>{t('desktop.base.edit')}</span>
                   </button>
+                  <Show when={optOutSupported() && mem().lastAutoUpdate && mem().lastAutoUpdate?.acknowledged !== true}>
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        const target = mem();
+                        setRowMenu(undefined);
+                        void runRowAction(
+                          () =>
+                            invoke('memory.revertAutoUpdate', {
+                              botId: props.bot.id,
+                              id: target.id,
+                              expectedVersion: target.version,
+                            }),
+                          t('desktop.bots.memoryRevertedToast'),
+                        );
+                      }}
+                    >
+                      <Icon name="undo" size="sm" />
+                      <span>{t('desktop.bots.memoryRevertAutoUpdate')}</span>
+                    </button>
+                  </Show>
+                  <Show
+                    when={optOutSupported() && (mem().sourceKind === 'auto_chat' || mem().sourceKind === 'auto_review')}
+                  >
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        const target = mem();
+                        setRowMenu(undefined);
+                        void runRowAction(
+                          () =>
+                            invoke('memory.dismiss', {
+                              botId: props.bot.id,
+                              id: target.id,
+                              expectedVersion: target.version,
+                            }),
+                          t('desktop.bots.memoryDismissedToast'),
+                        );
+                      }}
+                    >
+                      <Icon name="close" size="sm" />
+                      <span>{t('desktop.bots.memoryDismissAuto')}</span>
+                    </button>
+                  </Show>
                   <Show when={lifecycleSupported()}>
                     <button
                       type="button"

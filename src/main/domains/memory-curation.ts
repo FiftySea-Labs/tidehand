@@ -178,7 +178,8 @@ export function createMemoryCuration(
     candidateText: string,
     nowMs: number,
     exemptMemoryIds?: ReadonlySet<string>,
-  ) => matchesBotReaddGuard(store, botId, candidateText, nowMs, exemptMemoryIds);
+    sourceRefs?: readonly string[],
+  ) => matchesBotReaddGuard(store, botId, candidateText, nowMs, exemptMemoryIds, sourceRefs);
 
   const addReaddGuard = (
     botId: string,
@@ -187,7 +188,8 @@ export function createMemoryCuration(
     reason: MemoryReaddGuard['reason'],
     nowMs: number,
     batchId?: string,
-  ) => addBotReaddGuard(store, botId, sourceMemoryId, rawText, reason, nowMs, batchId);
+    sourceMessageIds?: readonly string[],
+  ) => addBotReaddGuard(store, botId, sourceMemoryId, rawText, reason, nowMs, batchId, sourceMessageIds);
 
   const clearMatchingReaddGuards = (botId: string, rawText: string, nowMs = clock()) =>
     clearBotMatchingReaddGuards(store, botId, rawText, nowMs);
@@ -1103,8 +1105,9 @@ export function createMemoryCuration(
               enabled: false,
               pinned: undefined,
               pinnedAt: undefined,
+              lastAutoUpdate: undefined,
               retiredAt: nowMs,
-              retiredReason: 'user',
+              retiredReason: 'rejected_by_user',
               retiredNote: 'Undone auto-settled review batch',
               retiredBatchId: batch.id,
               version: current.version + 1,
@@ -1112,7 +1115,7 @@ export function createMemoryCuration(
             },
             { op: 'batch_undone', actor: 'curation_undo', batchId: batch.id, nowMs },
           );
-          addReaddGuard(botId, current.id, current.text, 'user_revoke', nowMs);
+          addReaddGuard(botId, current.id, current.text, 'user_reject', nowMs, undefined, current.sourceRefs);
           continue;
         }
 
@@ -1131,10 +1134,14 @@ export function createMemoryCuration(
             id: current.id,
             version: current.version + 1,
             until: restoredUntil,
+            lastAutoUpdate: undefined,
             updatedAt: nowMs,
           },
           { op: 'batch_undone', actor: 'curation_undo', batchId: batch.id, nowMs },
         );
+        if (batch.trigger === 'review_auto_settle' && current.text !== beforeRow.text) {
+          addReaddGuard(botId, current.id, current.text, 'user_reject', nowMs, undefined, current.sourceRefs);
+        }
       }
 
       // Enforce 6 KB pinned cap & 8 KB essential budget without ever failing undo.
