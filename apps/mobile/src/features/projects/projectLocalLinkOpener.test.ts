@@ -35,13 +35,13 @@ test('openProjectLocalLink opens a file:// project link in-app via folderLabel f
   let openedRelPath = '';
   const handled = await openProjectLocalLink({
     rawPath:
-      'file:///Users/alice/Library/Mobile%20Documents/com~apple~CloudDocs/%E5%88%9B%E5%AE%A2/%E9%A1%B9%E7%9B%AE/Playmobil%E8%BD%A6%E8%BD%AE%E5%8D%A1%E6%89%A3%E8%BF%98%E5%8E%9F/README.md',
+      'file:///Users/alice/Library/Mobile%20Documents/com~apple~CloudDocs/%E7%AC%94%E8%AE%B0/%E6%96%B9%E6%A1%88%E8%AE%BE%E8%AE%A1/%E6%A0%B7%E4%BE%8B/README.md',
     projectId: 'prj-1',
-    folderLabel: '创客',
+    folderLabel: '笔记',
     isOnline: true,
     supportsV2: true,
     readProjectFile: async (_pid, relPath) => makeFileResult(relPath),
-    listProjectDir: async (_inp) => makeDirResult(''),
+    listProjectDir: async () => makeDirResult(''),
     listProjectConversations: async () => [],
     listProjectBacklinks: async () => [],
     onOpenedFile: ({ file }) => {
@@ -53,21 +53,28 @@ test('openProjectLocalLink opens a file:// project link in-app via folderLabel f
   });
 
   assert.equal(handled, true);
-  assert.equal(openedRelPath, '项目/Playmobil车轮卡扣还原/README.md');
+  assert.equal(openedRelPath, '方案设计/样例/README.md');
 });
 
-test('openProjectLocalLink opens explicit or extensionless directories in the folder browser', async () => {
+test('openProjectLocalLink opens dotted directories when host readProjectFile throws INVALID_FIELD and preserves dir query opts', async () => {
   let openedDir = '';
+  let capturedListInput: Record<string, unknown> | null = null;
   const handled = await openProjectLocalLink({
-    rawPath: '/Users/alice/CloudDocs/创客/项目/Playmobil车轮卡扣还原',
+    rawPath: '/Users/alice/CloudDocs/笔记/releases/v1.0',
     projectId: 'prj-1',
-    folderLabel: '创客',
+    folderLabel: '笔记',
     isOnline: true,
     supportsV2: true,
+    dirFilter: 'md',
+    dirSort: 'recent',
+    includeFrontmatter: true,
     readProjectFile: async () => {
-      throw new Error('FILE_NOT_FOUND');
+      throw new Error('INVALID_FIELD');
     },
-    listProjectDir: async ({ relDir }) => makeDirResult(relDir ?? ''),
+    listProjectDir: async (input) => {
+      capturedListInput = input as unknown as Record<string, unknown>;
+      return makeDirResult(input.relDir ?? '');
+    },
     listProjectConversations: async () => [],
     listProjectBacklinks: async () => [],
     onOpenedFile: () => {
@@ -79,15 +86,22 @@ test('openProjectLocalLink opens explicit or extensionless directories in the fo
   });
 
   assert.equal(handled, true);
-  assert.equal(openedDir, '项目/Playmobil车轮卡扣还原');
+  assert.equal(openedDir, 'releases/v1.0');
+  assert.deepEqual(capturedListInput, {
+    projectId: 'prj-1',
+    relDir: 'releases/v1.0',
+    filter: 'md',
+    sort: 'recent',
+    includeFrontmatter: true,
+  });
 });
 
 test('openProjectLocalLink returns false cleanly for external or missing paths', async () => {
   let readCalls = 0;
   const external = await openProjectLocalLink({
-    rawPath: '/Users/alice/Library/Application Support/TideHand/workspace/bots/bot-1/.venv-bambu/bin/python',
+    rawPath: '/Users/alice/Library/Application Support/TideHand/workspace/bots/bot-1/.venv/bin/python',
     projectId: 'prj-1',
-    folderLabel: '创客',
+    folderLabel: '笔记',
     isOnline: true,
     supportsV2: true,
     readProjectFile: async () => {
@@ -104,9 +118,9 @@ test('openProjectLocalLink returns false cleanly for external or missing paths',
   assert.equal(readCalls, 0);
 
   const missing = await openProjectLocalLink({
-    rawPath: '项目/nonexistent.stl',
+    rawPath: '方案设计/nonexistent.stl',
     projectId: 'prj-1',
-    folderLabel: '创客',
+    folderLabel: '笔记',
     isOnline: true,
     supportsV2: true,
     readProjectFile: async () => {

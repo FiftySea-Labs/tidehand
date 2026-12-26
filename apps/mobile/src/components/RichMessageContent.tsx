@@ -61,7 +61,12 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
   isCopied: boolean;
   isStreamingTail?: boolean;
   cacheInlineSpans?: boolean;
+  copiedLinkKey?: string | null;
   onCopy: (key: string, text: string) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenInternalRoute?: (internalRoute: string) => void;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenWikiLink?: (target: string) => void;
 }) {
   const { theme } = useMobileTheme();
   const [containerWidth, setContainerWidth] = useState(0);
@@ -147,6 +152,13 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                   selectable={props.selectable}
                   deferFavicons={props.isStreamingTail}
                   cacheInlineSpans={props.cacheInlineSpans}
+                  blockKey={`${props.blockKey}-h-${hIdx}`}
+                  copiedKey={props.copiedLinkKey}
+                  onCopyPath={props.onCopy}
+                  onOpenLocalPath={props.onOpenLocalPath}
+                  onOpenInternalRoute={props.onOpenInternalRoute}
+                  onOpenPdfCitation={props.onOpenPdfCitation}
+                  onOpenWikiLink={props.onOpenWikiLink}
                   chipMaxWidth={layout.columnWidths[hIdx] ? Math.max(48, layout.columnWidths[hIdx] - 28) : undefined}
                 />
               </View>
@@ -180,6 +192,13 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                     selectable={props.selectable}
                     deferFavicons={props.isStreamingTail}
                     cacheInlineSpans={props.cacheInlineSpans}
+                    blockKey={`${props.blockKey}-r${rIdx}-c${cIdx}`}
+                    copiedKey={props.copiedLinkKey}
+                    onCopyPath={props.onCopy}
+                    onOpenLocalPath={props.onOpenLocalPath}
+                    onOpenInternalRoute={props.onOpenInternalRoute}
+                    onOpenPdfCitation={props.onOpenPdfCitation}
+                    onOpenWikiLink={props.onOpenWikiLink}
                     chipMaxWidth={layout.columnWidths[cIdx] ? Math.max(48, layout.columnWidths[cIdx] - 28) : undefined}
                   />
                 </View>
@@ -464,7 +483,12 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
           isCopied={isCopied}
           isStreamingTail={showDot}
           cacheInlineSpans={cacheInlineSpans}
+          copiedLinkKey={copiedLinkKey}
           onCopy={onCopyText}
+          onOpenLocalPath={props.onOpenLocalPath}
+          onOpenInternalRoute={props.onOpenInternalRoute}
+          onOpenPdfCitation={props.onOpenPdfCitation}
+          onOpenWikiLink={props.onOpenWikiLink}
         />
       );
     }
@@ -846,7 +870,9 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                   ? `list-${bIdx}-`
                   : block.kind === 'paragraph'
                     ? `para-${bIdx}-`
-                    : '';
+                    : block.kind === 'table'
+                      ? `table-${bIdx}-`
+                      : '';
           const blockCopiedLinkKey = copiedKey && linkPrefix && copiedKey.startsWith(linkPrefix) ? copiedKey : null;
           return (
             <RichBlockItem

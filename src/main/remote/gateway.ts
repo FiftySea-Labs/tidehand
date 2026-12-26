@@ -51,6 +51,7 @@ import { evaluateRemoteGuardrail, type RemotePrivilegeElevationChange } from './
 import { createAccessRevisionTracker, type AccessRevisionTracker } from './peer-access-revision';
 import { persistPrivilegeElevationAlert } from './privilege-notification';
 import { projectRemoteResult } from './projector';
+import { rewriteRemotePayloadProjectLinks } from './project-link-rewrite';
 import type { RemotePushService } from './push';
 import { createRemoteTransferManager, type RemoteTransferManager } from './transfer';
 
@@ -840,7 +841,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           projectionOptions = { grantedToolNames };
         }
       }
-      let projected = projectRemoteResult(action, scoped, projectionOptions);
+      const rewrittenScoped = rewriteRemotePayloadProjectLinks(deps.store, policy, action, sanitizedInput, scoped);
+      let projected = projectRemoteResult(action, rewrittenScoped, projectionOptions);
       let encodedBytes: number | undefined;
       if (
         action === 'conversations.page' &&

@@ -11,6 +11,7 @@ import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { openWorkspace } from '../../storage/sqlite';
 import { executeAttachFile } from '../attach-file-tool';
 import { ensureDefaultBotWorkspace } from '../bot-workspace';
+import { listProjectDir, readProjectFile } from './files';
 import { createProjectsDomain } from './index';
 
 function makeRun(params: {
@@ -53,12 +54,12 @@ test('projects.notifyRunSettled indexes externally written project files and bro
       onProjectFsChanged: (ev) => fsEvents.push(ev),
     });
 
-    const botId = 'bot_maker_sync';
+    const botId = 'bot_studio_sync';
     const botWs = ensureDefaultBotWorkspace(dataRoot, botId).path;
     store.put(STORE_TABLES.bots, {
       id: botId,
       version: 1,
-      name: 'Maker Bot',
+      name: 'Studio Bot',
       workspacePath: botWs,
       permissionPolicy: 'trusted',
       createdAt: Date.now(),
@@ -66,26 +67,26 @@ test('projects.notifyRunSettled indexes externally written project files and bro
     });
 
     const created = projects.createProject({
-      name: 'Maker',
+      name: 'Studio',
       rootPath: projectDir,
       leadBotId: botId,
     });
-    const sessionId = 'sess-maker-1';
+    const sessionId = 'sess-studio-1';
     store.put(STORE_TABLES.bot_sessions, {
       id: sessionId,
       version: 1,
       botId,
       projectId: created.id,
-      title: 'Clip reconstruction',
+      title: 'Part reconstruction',
       createdAt: Date.now(),
       updatedAt: Date.now(),
     });
 
     // Simulate an ACP/CLI run writing a brand-new file directly to disk while no FSWatcher is active.
-    mkdirSync(join(projectDir, 'projects', 'clip'), { recursive: true });
+    mkdirSync(join(projectDir, 'projects', 'sample-part'), { recursive: true });
     writeFileSync(
-      join(projectDir, 'projects', 'clip', 'README.md'),
-      '# Playmobil Axle Clip\n\nReconstructed 30280230 part.',
+      join(projectDir, 'projects', 'sample-part', 'README.md'),
+      '# Sample Part Spec\n\nReconstructed item-1001 assembly.',
       'utf8',
     );
 
@@ -109,7 +110,7 @@ test('projects.notifyRunSettled indexes externally written project files and bro
     // Poll briefly until the 15ms debounced incremental indexer writes the newly created file record.
     let indexedRow: unknown;
     for (let i = 0; i < 40; i += 1) {
-      indexedRow = store.get(STORE_TABLES.project_file_index, `${created.id}:projects/clip/README.md`);
+      indexedRow = store.get(STORE_TABLES.project_file_index, `${created.id}:projects/sample-part/README.md`);
       if (indexedRow) break;
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
@@ -119,13 +120,24 @@ test('projects.notifyRunSettled indexes externally written project files and bro
     );
     const searchRes = projects.indexer.search({
       project: created,
-      query: '30280230',
+      query: 'item-1001',
       limit: 10,
     });
     assert.ok(
-      searchRes.files.some((hit) => hit.relPath === 'projects/clip/README.md'),
+      searchRes.files.some((hit) => hit.relPath === 'projects/sample-part/README.md'),
       `expected newly created file to be searchable after run settle, got: ${JSON.stringify(searchRes)}`,
     );
+
+    // Real dotted directory readProjectFile throws INVALID_FIELD -> listProjectDir succeeds (P1-2 contract)
+    mkdirSync(join(projectDir, 'releases', 'v1.0'), { recursive: true });
+    writeFileSync(join(projectDir, 'releases', 'v1.0', 'notes.md'), '# Release v1.0', 'utf8');
+    assert.throws(
+      () => readProjectFile(created, 'releases/v1.0'),
+      (err: unknown) => err instanceof Error && /INVALID_FIELD/.test(err.message),
+    );
+    const listedDotted = listProjectDir(created, { relDir: 'releases/v1.0' });
+    assert.equal(listedDotted.relDir, 'releases/v1.0');
+    assert.ok(listedDotted.entries.some((e) => e.name === 'notes.md'));
 
     // Internal reflection triggers and unstarted cancelled runs must NOT emit spurious refreshes.
     const countBefore = fsEvents.length;
@@ -156,12 +168,12 @@ test('executeAttachFile records project file reference on project session and de
     const ownerPolicy = aclStore.resolvePolicy(OWNER_PRINCIPAL_ID);
     const projects = createProjectsDomain(store, { dataRoot });
 
-    const botId = 'bot_maker_ref';
+    const botId = 'bot_studio_ref';
     const botWs = ensureDefaultBotWorkspace(dataRoot, botId).path;
     store.put(STORE_TABLES.bots, {
       id: botId,
       version: 1,
-      name: 'Maker Bot',
+      name: 'Studio Bot',
       workspacePath: botWs,
       permissionPolicy: 'trusted',
       createdAt: Date.now(),
@@ -169,7 +181,7 @@ test('executeAttachFile records project file reference on project session and de
     });
 
     const project = projects.createProject({
-      name: 'Maker',
+      name: 'Studio',
       rootPath: projectDir,
       leadBotId: botId,
     });
@@ -185,8 +197,8 @@ test('executeAttachFile records project file reference on project session and de
     });
 
     mkdirSync(join(projectDir, 'export'), { recursive: true });
-    const stlPath = join(projectDir, 'export', 'clip.stl');
-    writeFileSync(stlPath, 'solid clip\nendsolid clip\n', 'utf8');
+    const stlPath = join(projectDir, 'export', 'part.stl');
+    writeFileSync(stlPath, 'solid part\nendsolid part\n', 'utf8');
 
     const run = makeRun({ id: 'run-attach-1', botId, sessionId, status: 'running', startedAt: Date.now() });
     const prepared: PreparedRun = {
@@ -212,7 +224,7 @@ test('executeAttachFile records project file reference on project session and de
       store,
       execution,
       activeGrants: [],
-      rawInput: { path: 'export/clip.stl', caption: 'Clip STL' },
+      rawInput: { path: 'export/part.stl', caption: 'Part STL' },
       principalPolicy: ownerPolicy,
       dataRoot,
       stageRunAttachment: (_r, params): AttachmentMeta => ({
@@ -229,8 +241,8 @@ test('executeAttachFile records project file reference on project session and de
 
     const updatedSession = store.get<StoredSessionRecord>(STORE_TABLES.bot_sessions, sessionId);
     assert.ok(
-      updatedSession?.referencedRelPaths?.includes('export/clip.stl'),
-      `expected export/clip.stl in referencedRelPaths, got ${JSON.stringify(updatedSession?.referencedRelPaths)}`,
+      updatedSession?.referencedRelPaths?.includes('export/part.stl'),
+      `expected export/part.stl in referencedRelPaths, got ${JSON.stringify(updatedSession?.referencedRelPaths)}`,
     );
 
     projects.closeWatchers();

@@ -88,7 +88,8 @@ const GITHUB_RESERVED_OWNERS = new Set([
   'trending',
 ]);
 const HASH_LINE_RE = /^#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i;
-const COLON_LINE_RE = /^(.*?):(\d+(?:-\d+)?)$/;
+const COLON_LINE_RE = /^(.*?):(\d+(?::\d+)?(?:-\d+(?::\d+)?)?)$/;
+const UNSAFE_LOCAL_PATH_CHARS_RE = /[\u0000-\u001f\u007f\s<>"'`|?*\\]/;
 
 const DOC_EXTENSIONS = new Set(['md', 'mdx', 'txt', 'rst', 'adoc', 'doc', 'docx', 'rtf', 'org']);
 
@@ -295,7 +296,7 @@ function extractLocalFileRef(
   }
 
   const charCheckTarget = isWindowsDrive ? basePath.slice(2) : basePath;
-  if (!basePath || basePath.includes('..') || !/^[A-Za-z0-9._/@~-]+$/.test(charCheckTarget)) {
+  if (!basePath || basePath.includes('..') || UNSAFE_LOCAL_PATH_CHARS_RE.test(charCheckTarget)) {
     return null;
   }
 

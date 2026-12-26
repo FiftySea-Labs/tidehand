@@ -8,7 +8,7 @@ export interface ResolvedProjectFileLink {
 }
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:\//;
-const COLON_LINE_RE = /:(\d+)(?::\d+)?$/;
+const COLON_LINE_RE = /:(\d+)(?::\d+)?(?:-\d+(?::\d+)?)?$/;
 const HASH_LINE_RE = /#L(\d+)(?:-L?\d+)?$/i;
 const BLOCKED_SEGMENTS = new Set(['.tidehand', '.git']);
 
@@ -26,6 +26,11 @@ function normalizeSlashes(value: string): string {
 
 function stripTrailingSlashes(value: string): string {
   return value.replace(/\/+$/, '');
+}
+
+/** Normalizes macOS `/private/var`, `/private/tmp`, `/private/etc` aliases for prefix comparison. */
+function normalizeMacPrivateAlias(posixPath: string): string {
+  return posixPath.replace(/^\/private(\/(?:var|tmp|etc)(?:\/|$))/i, '$1');
 }
 
 function validateAndNormalizeRelPath(rawRel: string): string | null {
@@ -85,7 +90,6 @@ export function resolveProjectFileLinkCandidate(params: {
       if (Number.isInteger(n) && n >= 1) lineNumber = n;
       raw = raw.slice(0, hashMatch.index);
     }
-    raw = safeDecode(raw);
   }
 
   raw = normalizeSlashes(raw);
@@ -109,6 +113,20 @@ export function resolveProjectFileLinkCandidate(params: {
   const trimmed = stripTrailingSlashes(raw);
   if (!trimmed) return null;
 
+  // Explicit project-relative sentinel (`file:///__tidehand_project__/...`) emitted by the
+  // remote projector for spaced/special-character project paths without leaking host root paths.
+  const REMOTE_PROJECT_SENTINEL = '/__tidehand_project__';
+  if (trimmed === REMOTE_PROJECT_SENTINEL || trimmed.startsWith(`${REMOTE_PROJECT_SENTINEL}/`)) {
+    const tail = trimmed === REMOTE_PROJECT_SENTINEL ? '' : trimmed.slice(REMOTE_PROJECT_SENTINEL.length + 1);
+    const relPath = validateAndNormalizeRelPath(tail);
+    if (relPath === null) return null;
+    return {
+      relPath,
+      isExplicitDir: isExplicitDir || relPath === '',
+      ...(lineNumber !== undefined ? { lineNumber } : {}),
+    };
+  }
+
   const isAbsoluteOrHome = trimmed.startsWith('/') || trimmed.startsWith('~/') || WINDOWS_DRIVE_RE.test(trimmed);
 
   // 1. Relative path: normalize directly against project root.
@@ -127,8 +145,10 @@ export function resolveProjectFileLinkCandidate(params: {
   if (rootRaw) {
     const normRoot = stripTrailingSlashes(normalizeSlashes(rootRaw));
     if (normRoot) {
-      const lowerTrimmed = trimmed.toLowerCase();
-      const lowerRoot = normRoot.toLowerCase();
+      const cmpTrimmed = normalizeMacPrivateAlias(trimmed);
+      const cmpRoot = normalizeMacPrivateAlias(normRoot);
+      const lowerTrimmed = cmpTrimmed.toLowerCase();
+      const lowerRoot = cmpRoot.toLowerCase();
       if (lowerTrimmed === lowerRoot) {
         return {
           relPath: '',
@@ -137,7 +157,7 @@ export function resolveProjectFileLinkCandidate(params: {
         };
       }
       if (lowerTrimmed.startsWith(`${lowerRoot}/`)) {
-        const tail = trimmed.slice(normRoot.length + 1);
+        const tail = cmpTrimmed.slice(cmpRoot.length + 1);
         const relPath = validateAndNormalizeRelPath(tail);
         if (relPath === null) return null;
         return {

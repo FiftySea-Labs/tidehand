@@ -626,16 +626,28 @@ export function ProjectPage(props: {
     });
     if (!candidate) return false;
 
+    const applyProjectSelection = (next: ProjectActiveSelection) => {
+      const apply = () => {
+        setTopTab('home');
+        setFileStageDirty(false);
+        props.onCollapseGlobalSidebar?.();
+        setSelection(next);
+        if (chatMode() === 'full') setChatMode('split');
+      };
+      if (next.relPath !== selection()?.relPath || next.kind !== selection()?.kind) {
+        runWithUnsavedGuard(apply);
+      } else {
+        apply();
+      }
+    };
+
     const tryOpenDir = async (relDir: string): Promise<boolean> => {
       try {
         const res = await invoke<ProjectListDirResponse>('projects.files.listDir', {
           projectId: prj.id,
           relDir,
         });
-        setTopTab('home');
-        props.onCollapseGlobalSidebar?.();
-        setSelection({ kind: 'dir', relPath: res.relDir ?? relDir });
-        if (chatMode() === 'full') setChatMode('split');
+        applyProjectSelection({ kind: 'dir', relPath: res.relDir ?? relDir });
         return true;
       } catch {
         return false;
@@ -652,15 +664,15 @@ export function ProjectPage(props: {
         relPath: candidate.relPath,
       });
       const resolvedRel = typeof res?.relPath === 'string' && res.relPath ? res.relPath : candidate.relPath;
-      setTopTab('home');
-      props.onCollapseGlobalSidebar?.();
-      setSelection({ kind: 'file', relPath: resolvedRel });
-      if (chatMode() === 'full') setChatMode('split');
+      applyProjectSelection({ kind: 'file', relPath: resolvedRel });
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err ?? '');
       const lastSeg = candidate.relPath.split('/').pop() ?? '';
-      if (/INVALID_DIRECTORY|EISDIR|IS_A_DIRECTORY|NOT_A_FILE/i.test(msg) || (lastSeg && !lastSeg.includes('.'))) {
+      if (
+        /INVALID_FIELD|Path is not a file|INVALID_DIRECTORY|EISDIR|IS_A_DIRECTORY|NOT_A_FILE/i.test(msg) ||
+        (lastSeg && !lastSeg.includes('.'))
+      ) {
         return tryOpenDir(candidate.relPath);
       }
       return false;

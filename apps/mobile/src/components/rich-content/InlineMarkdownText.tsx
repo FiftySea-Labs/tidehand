@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Linking, Platform, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
@@ -406,10 +406,11 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
             <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
           );
         return (
-          <Text key={spanKey} onPress={handleLinkPress}>
-            <View
+          <Text key={spanKey}>
+            <Pressable
               collapsable={false}
-              pointerEvents="none"
+              accessibilityRole="link"
+              onPress={handleLinkPress}
               style={[
                 styles.inlineChipWrap,
                 {
@@ -460,7 +461,7 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
                   ) : null}
                 </Text>
               </View>
-            </View>
+            </Pressable>
           </Text>
         );
       }

@@ -14,7 +14,16 @@ export interface OpenProjectLocalLinkParams {
   isOnline: boolean;
   supportsV2: boolean;
   readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
-  listProjectDir: (input: { projectId: string; relDir?: string }) => Promise<MobileProjectDirResponse>;
+  listProjectDir: (input: {
+    projectId: string;
+    relDir?: string;
+    filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+    sort?: 'name' | 'recent';
+    includeFrontmatter?: boolean;
+  }) => Promise<MobileProjectDirResponse>;
+  dirFilter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+  dirSort?: 'name' | 'recent';
+  includeFrontmatter?: boolean;
   listProjectConversations: (input: {
     projectId: string;
     relPath?: string;
@@ -30,7 +39,7 @@ export interface OpenProjectLocalLinkParams {
 
 function isDirectoryReadError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /INVALID_DIRECTORY|EISDIR|IS_A_DIRECTORY|NOT_A_FILE/i.test(msg);
+  return /INVALID_FIELD|Path is not a file|INVALID_DIRECTORY|EISDIR|IS_A_DIRECTORY|NOT_A_FILE/i.test(msg);
 }
 
 /**
@@ -53,7 +62,13 @@ export async function openProjectLocalLink(params: OpenProjectLocalLinkParams): 
 
   const tryOpenDir = async (relDir: string): Promise<boolean> => {
     try {
-      const dir = await params.listProjectDir({ projectId, relDir });
+      const dir = await params.listProjectDir({
+        projectId,
+        relDir,
+        ...(params.dirFilter ? { filter: params.dirFilter } : {}),
+        ...(params.dirSort ? { sort: params.dirSort } : {}),
+        ...(params.includeFrontmatter ? { includeFrontmatter: true } : {}),
+      });
       params.onOpenedDir(dir.relDir ?? relDir, dir);
       return true;
     } catch {
