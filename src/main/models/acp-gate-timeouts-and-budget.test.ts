@@ -6,11 +6,18 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Data, type ToolDefinition } from '../../shared/host';
 import { isControlledBridgeTool } from './acp-bridge';
-import { AcpSessionPool, createAcpPermissionGate, createAcpToolBridge, executeAcpTurn } from './acp';
+import {
+  AcpSessionPool,
+  AcpUpdateTranslator,
+  createAcpPermissionGate,
+  createAcpToolBridge,
+  executeAcpTurn,
+  resolveAcpPromptIdleTimeoutMs,
+} from './acp';
 import { projectToolsWithinBudget, serializedEagerBytes } from './acp/mcp-tool-projection';
 import { ANTIGRAVITY_TOOL_CALL_DEADLINE_MS, createAntigravity } from './antigravity';
 import { ANTIGRAVITY_TOKEN_FILE, antigravityProfiles } from './antigravity-profile';
-import { ChildProcesses, completion, ProtocolClient } from './process';
+import { ChildProcesses, completion, DEFAULT_IDLE_TIMEOUT_MS, ProtocolClient } from './process';
 import type { Connection, RuntimeInput } from './types';
 
 function makePermOptions() {
@@ -1315,4 +1322,123 @@ test('completion() safely handles maxTimeout <= 0 and ignores hold release while
     bridge.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('interactive ACP turns disable idle kill timeout, unattended/probe runs retain DEFAULT_IDLE_TIMEOUT_MS, and native ACP tools hold idle timer cleanly', async () => {
+  // 1. Policy resolver: interactive turns return null; probes and unattended runs retain DEFAULT_IDLE_TIMEOUT_MS.
+  assert.equal(resolveAcpPromptIdleTimeoutMs({}), null);
+  assert.equal(resolveAcpPromptIdleTimeoutMs({ probe: false, failClosedOnApproval: false }), null);
+  assert.equal(resolveAcpPromptIdleTimeoutMs({ probe: true, failClosedOnApproval: false }), DEFAULT_IDLE_TIMEOUT_MS);
+  assert.equal(resolveAcpPromptIdleTimeoutMs({ probe: false, failClosedOnApproval: true }), DEFAULT_IDLE_TIMEOUT_MS);
+
+  // 2. completion(..., null) never fires idle timeout even across quiet intervals, while honoring signal abort & maxTimeout.
+  {
+    const controller = new AbortController();
+    let stopped = 0;
+    const c = completion<string>(
+      controller.signal,
+      () => {
+        stopped += 1;
+      },
+      null,
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    c.touch();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(stopped, 0);
+    c.resolve('interactive-ok');
+    assert.equal(await c.promise, 'interactive-ok');
+    c.clear();
+  }
+  {
+    const controller = new AbortController();
+    let stopped = 0;
+    const c = completion<string>(
+      controller.signal,
+      () => {
+        stopped += 1;
+      },
+      null,
+      50,
+    );
+    await assert.rejects(
+      c.promise,
+      (err: unknown) =>
+        err instanceof HostError && err.code === 'MODEL_PROTOCOL_TIMEOUT' && err.details?.timeoutKind === 'total',
+    );
+    assert.equal(stopped, 1);
+    c.clear();
+  }
+  {
+    const controller = new AbortController();
+    let stopped = 0;
+    const c = completion<string>(
+      controller.signal,
+      () => {
+        stopped += 1;
+        c.reject(new HostError('EXECUTION_CANCELLED'));
+      },
+      null,
+    );
+    controller.abort();
+    await assert.rejects(c.promise, { code: 'EXECUTION_CANCELLED' });
+    assert.equal(stopped, 1);
+    c.clear();
+  }
+
+  // 3. AcpUpdateTranslator holds idle timer for non-bridged native tools and releases on completion & finish().
+  const holdStarts: string[] = [];
+  const holdEnds: string[] = [];
+  const fakeBridge = {
+    exposedNames: new Set(['tidehand_0']),
+    consumeBackfillResult: () => undefined,
+  } as unknown as NonNullable<ConstructorParameters<typeof AcpUpdateTranslator>[1]>['bridge'];
+  const translator = new AcpUpdateTranslator(
+    {
+      onAccepted: () => {},
+      onDelta: () => {},
+      onReasoningDelta: () => {},
+      onNativeToolHoldStart: (id) => holdStarts.push(id),
+      onNativeToolHoldEnd: (id) => holdEnds.push(id),
+      onUsage: () => {},
+      onLoopDetected: () => {},
+    },
+    { bridge: fakeBridge },
+  );
+  // Native non-bridged tool -> acquires and releases hold cleanly.
+  translator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'native-shell-1',
+    title: 'run_command',
+    kind: 'execute',
+    rawInput: { command: 'blender --background' },
+  });
+  assert.deepEqual(holdStarts, ['native-shell-1']);
+  translator.handle({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'native-shell-1',
+    status: 'completed',
+    content: 'rendered',
+  });
+  assert.deepEqual(holdEnds, ['native-shell-1']);
+
+  // Bridged TideHand MCP tool -> must NOT double-hold (already held by bridge.callTool).
+  translator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'bridged-1',
+    title: 'mcp__tidehand__tidehand_0',
+    kind: 'other',
+  });
+  assert.deepEqual(holdStarts, ['native-shell-1']);
+
+  // Unsettled native tool when turn ends -> finish() guarantees hold release.
+  translator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'native-dangling-2',
+    title: 'run_command',
+    kind: 'execute',
+  });
+  assert.deepEqual(holdStarts, ['native-shell-1', 'native-dangling-2']);
+  translator.finish();
+  assert.deepEqual(holdEnds, ['native-shell-1', 'native-dangling-2']);
 });
