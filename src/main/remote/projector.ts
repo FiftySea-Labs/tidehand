@@ -523,6 +523,9 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
   if (run.errorDetail !== undefined) out.errorDetail = sanitizeGenericValue(run.errorDetail);
   if (run.errorDismissed === true) out.errorDismissed = true;
   if (run.modelRetryAt !== undefined) out.modelRetryAt = run.modelRetryAt;
+  if (Array.isArray(run.wrapUpNudges) && run.wrapUpNudges.length > 0) {
+    out.wrapUpNudges = sanitizeGenericValue(run.wrapUpNudges);
+  }
   if (run.needsVerification !== undefined) out.needsVerification = run.needsVerification;
   if (run.actualModel !== undefined) out.actualModel = sanitizeGenericValue(run.actualModel);
   if (run.switchOffer !== undefined) out.switchOffer = sanitizeGenericValue(run.switchOffer);

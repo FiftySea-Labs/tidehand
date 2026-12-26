@@ -65,6 +65,12 @@ export const browserTabsSchema = z.strictObject({
     .default('list')
     .describe('Tab management operation (default "list").'),
   tabId: z.string().trim().min(1).max(120).optional().describe('Target tab ID for select/close/navigation.'),
+  tabIds: z
+    .array(z.string().trim().min(1).max(120))
+    .min(1)
+    .max(40)
+    .optional()
+    .describe('Target tab IDs for batch action="close".'),
   url: z.string().trim().min(1).max(4096).optional().describe('Optional URL for action="new".'),
 });
 
@@ -180,7 +186,7 @@ export const BROWSER_ACT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   domain: 'browser',
   description: 'Interact with browser page via ref or selector.',
   guidance:
-    'Prefer snapshot ref (r<rev>:e<N>) over CSS selector. For password/payment/captcha walls, call browser_handoff instead of entering credentials.',
+    'Prefer snapshot ref (r<rev>:e<N>) over CSS selector. For password/payment/captcha walls, call browser_handoff instead of entering credentials; avoid repeating wait more than twice on challenge pages.',
   searchAlias: 'click type fill press select scroll hover wait interact browser',
   schema: browserActSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -215,7 +221,7 @@ export const BROWSER_TABS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_tabs',
   domain: 'browser',
   description:
-    'List, switch, create, close, reload, or navigate back/forward across tabs in the current browser profile.',
+    'List, switch, create, close (single tabId or batch tabIds), reload, or navigate back/forward across tabs in the current browser profile.',
   searchAlias: 'tabs back forward reload switch close browser',
   schema: browserTabsSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

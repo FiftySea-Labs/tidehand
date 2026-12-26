@@ -2,6 +2,8 @@ import { HostError, type Data, type Run, type Store, type ToolDefinition } from 
 import type { OutputLimitDetails } from '../../shared/models/output-limit';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { isPostIntentToolError } from '../../shared/tool-errors';
+import { createLogger, getLogContext } from '../diagnostics/logger';
+import { unwrapDeferredToolCall } from '../tools/redaction';
 import {
   appendWrapUpNoticeToToolOutput,
   EffectTracker,
@@ -18,7 +20,14 @@ import {
   type AuxiliaryToolLoopReviewerDeps,
 } from './tool-loop-reviewer';
 import { TurnStallWatchdog, type TurnStallSnapshot } from './turn-stall-watchdog';
-import { WrapUpNudgeController, type WrapUpNudgeOptions } from './wrap-up-nudge';
+import {
+  WrapUpNudgeController,
+  type WrapUpNudgeDecision,
+  type WrapUpNudgeOptions,
+  type WrapUpWaveCall,
+} from './wrap-up-nudge';
+
+const wrapUpLogger = createLogger('models:wrap-up', { stream: 'runtime' });
 
 export interface AttemptGuardsOptions {
   readonly baseSignal: AbortSignal;
@@ -48,6 +57,7 @@ export interface AttemptGuards {
   readonly signal: AbortSignal;
   readonly abortError: () => HostError | undefined;
   readonly outputLimitDetails: () => OutputLimitDetails | undefined;
+  readonly wrapUpNudges: () => readonly WrapUpNudgeDecision[];
   readonly effectSummary: () => EffectSummary;
   noteActivity(eventType: string): void;
   onAssistantText(text: string): void;
@@ -109,32 +119,6 @@ interface ScopeLoopState {
   waveCoalescedBursts: number;
 }
 
-function unwrapDeferredToolCall(toolName: string, input: Data): { name: string; input: Data } {
-  if (toolName !== 'tool_call') return { name: toolName, input };
-  const nestedName =
-    typeof input.name === 'string' && input.name.trim()
-      ? input.name.trim()
-      : typeof input.tool === 'string' && input.tool.trim()
-        ? input.tool.trim()
-        : undefined;
-  if (!nestedName) return { name: toolName, input };
-  const rawArgs = input.arguments ?? input.args;
-  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
-    return { name: nestedName, input: rawArgs as Data };
-  }
-  if (typeof rawArgs === 'string') {
-    try {
-      const parsed = JSON.parse(rawArgs);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { name: nestedName, input: parsed as Data };
-      }
-    } catch {
-      return { name: nestedName, input: { rawArguments: rawArgs } };
-    }
-  }
-  return { name: nestedName, input: {} };
-}
-
 function serializeToolOutputForGuard(output: unknown): string | null {
   if (output === undefined || output === null) return '';
   if (typeof output === 'string') {
@@ -169,10 +153,25 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Cross-harness Soft/Final wrap-up wave tracking (non-Pi harnesses; Pi owns its proxy controller).
+  const activeLogContext = getLogContext();
+  const deliveredWrapUpNudges: WrapUpNudgeDecision[] = [];
   const wrapUpEnabled = options.enableCrossHarnessWrapUp ?? harnessKind !== 'pi';
-  const wrapUpController = wrapUpEnabled ? new WrapUpNudgeController(options.wrapUpOptions) : undefined;
-  let currentWaveBridgedIds: string[] = [];
-  let currentWaveNativeIds: string[] = [];
+  const wrapUpController = wrapUpEnabled
+    ? new WrapUpNudgeController({
+        ...options.wrapUpOptions,
+        onNudge: (decision) => {
+          deliveredWrapUpNudges.push(decision);
+          wrapUpLogger.info(
+            'Injected runtime pacing advisory',
+            { ...decision, harness: harnessKind, modelId: options.modelId },
+            activeLogContext,
+          );
+          options.wrapUpOptions?.onNudge?.(decision);
+        },
+      })
+    : undefined;
+  let currentWaveBridgedCalls: Array<{ callId: string; toolName: string; input: Data; isError?: boolean }> = [];
+  let currentWaveNativeCalls: Array<{ callId: string; toolName: string; input?: Data; isError?: boolean }> = [];
   let wrapUpSteerInFlight = false;
 
   const clearDrainTimer = () => {
@@ -403,7 +402,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     }
   };
 
-  const trySteerWrapUp = (tier: 'soft' | 'final', note: string): void => {
+  const trySteerWrapUp = (decision: WrapUpNudgeDecision, note: string): void => {
     if (!options.onWrapUpSteer || !wrapUpController || wrapUpSteerInFlight) return;
     wrapUpSteerInFlight = true;
     try {
@@ -412,7 +411,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
         void (result as Promise<boolean>)
           .then(
             (accepted) => {
-              if (accepted !== false) wrapUpController.markTierDelivered(tier);
+              if (accepted !== false) wrapUpController.markTierDelivered(decision.tier, undefined, decision);
             },
             () => {
               // Best-effort steer failure leaves tier pending for a subsequent wave.
@@ -422,7 +421,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
             wrapUpSteerInFlight = false;
           });
       } else {
-        if (result !== false) wrapUpController.markTierDelivered(tier);
+        if (result !== false) wrapUpController.markTierDelivered(decision.tier, undefined, decision);
         wrapUpSteerInFlight = false;
       }
     } catch {
@@ -432,29 +431,30 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
 
   const flushCompletedWave = (tailOutput?: unknown, tailCanDecorate = false): unknown => {
     if (!wrapUpController || allActiveCallIds.size > 0) return tailOutput;
-    const waveIds = [...currentWaveBridgedIds, ...currentWaveNativeIds];
-    currentWaveBridgedIds = [];
-    currentWaveNativeIds = [];
-    if (triggeredError || waveIds.length === 0) return tailOutput;
+    const waveCalls: WrapUpWaveCall[] = [...currentWaveBridgedCalls, ...currentWaveNativeCalls];
+    currentWaveBridgedCalls = [];
+    currentWaveNativeCalls = [];
+    if (triggeredError || waveCalls.length === 0) return tailOutput;
 
     // Always advance wave/call progress unconditionally so waves without an immediate
-    // delivery channel (e.g. non-steer ACP or JSON/error waves) still count toward budget.
-    const pendingTier = wrapUpController.recordWaveProgress(waveIds.length);
-    if (!pendingTier) return tailOutput;
+    // delivery channel (e.g. non-steer ACP or JSON/error waves) still count toward pacing.
+    const pendingTier = wrapUpController.recordWaveProgress(waveCalls);
+    const pendingDecision = pendingTier ? wrapUpController.pendingDecision() : null;
+    if (!pendingTier || !pendingDecision) return tailOutput;
 
     const note = wrapUpController.noteForTier(pendingTier);
-    const tailCallId = waveIds[waveIds.length - 1]!;
+    const tailCallId = waveCalls[waveCalls.length - 1]!.callId;
     if (tailCanDecorate) {
       const decorated = appendWrapUpNoticeToToolOutput(tailOutput, note);
       if (decorated.applied) {
-        wrapUpController.markTierDelivered(pendingTier, tailCallId);
+        wrapUpController.markTierDelivered(pendingTier, tailCallId, pendingDecision);
         return decorated.value;
       }
     }
 
     const canSteer = Boolean(options.onWrapUpSteer) && (options.canWrapUpSteer ? options.canWrapUpSteer() : true);
     if (canSteer) {
-      trySteerWrapUp(pendingTier, note);
+      trySteerWrapUp(pendingDecision, note);
     }
     return tailOutput;
   };
@@ -463,6 +463,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     signal,
     abortError: () => triggeredError,
     outputLimitDetails: () => observedOutputLimit,
+    wrapUpNudges: () => [...deliveredWrapUpNudges],
     effectSummary: () => effectTracker.summary(),
     noteActivity(eventType: string) {
       watchdog.noteActivity(eventType);
@@ -485,11 +486,11 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
           options.readOnlySafeMcpTools,
         );
       effectTracker.start(callId, resolvedEffect, { deferCommitUntilFinish: true });
-      if (wrapUpController) {
-        currentWaveBridgedIds.push(callId);
-      }
       const unwrapped = unwrapDeferredToolCall(toolName, input);
-      recordToolStartInScope(ROOT_SCOPE_ID, callId, unwrapped.name, unwrapped.input);
+      if (wrapUpController) {
+        currentWaveBridgedCalls.push({ callId, toolName: unwrapped.effectiveName, input: unwrapped.effectiveInput });
+      }
+      recordToolStartInScope(ROOT_SCOPE_ID, callId, unwrapped.effectiveName, unwrapped.effectiveInput);
     },
     onToolFinish(
       callId: string,
@@ -497,6 +498,14 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       isError: boolean,
       finishOptions?: { readonly unexecuted?: boolean },
     ): unknown {
+      if (wrapUpController && isError) {
+        for (let i = currentWaveBridgedCalls.length - 1; i >= 0; i -= 1) {
+          if (currentWaveBridgedCalls[i]!.callId === callId) {
+            currentWaveBridgedCalls[i]!.isError = true;
+            break;
+          }
+        }
+      }
       effectTracker.finish(callId, finishOptions);
       recordToolFinishInScope(ROOT_SCOPE_ID, callId, output, isError);
       return flushCompletedWave(output, !isError);
@@ -517,6 +526,11 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       if (event.kind === 'output_limit') {
         if (event.details) observedOutputLimit = event.details;
         watchdog.noteActivity('output_limit');
+        return;
+      }
+      if (event.kind === 'wrap_up_nudge') {
+        deliveredWrapUpNudges.push(event.decision);
+        watchdog.noteActivity('wrap_up_nudge');
         return;
       }
       if (event.kind === 'assistant_turn_start') {
@@ -560,7 +574,11 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
         nativeCallScopeById.set(event.callId, scopeId);
         effectTracker.start(event.callId, event.effectClass);
         if (wrapUpController && scopeId === NATIVE_ROOT_SCOPE_ID) {
-          currentWaveNativeIds.push(event.callId);
+          currentWaveNativeCalls.push({
+            callId: event.callId,
+            toolName: event.toolName,
+            ...(event.input ? { input: event.input } : {}),
+          });
         }
         recordToolStartInScope(scopeId, event.callId, event.toolName, event.input ?? {}, event.effectClass);
         return;
@@ -577,6 +595,14 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
           return;
         }
         nativeCallScopeById.delete(event.callId);
+        if (wrapUpController && recordedScopeId === NATIVE_ROOT_SCOPE_ID && event.isError === true) {
+          for (let i = currentWaveNativeCalls.length - 1; i >= 0; i -= 1) {
+            if (currentWaveNativeCalls[i]!.callId === event.callId) {
+              currentWaveNativeCalls[i]!.isError = true;
+              break;
+            }
+          }
+        }
         effectTracker.finish(event.callId);
         recordToolFinishInScope(recordedScopeId, event.callId, event.output, event.isError === true);
         flushCompletedWave(undefined, false);
@@ -591,8 +617,8 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       bridgedCallIds.clear();
       nativeBridgedCallIds.clear();
       nativeCallScopeById.clear();
-      currentWaveBridgedIds = [];
-      currentWaveNativeIds = [];
+      currentWaveBridgedCalls = [];
+      currentWaveNativeCalls = [];
       for (const state of scopes.values()) {
         state.activeCallIds.clear();
         state.callBatchById.clear();

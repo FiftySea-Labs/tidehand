@@ -378,4 +378,9 @@ export const zhCNDesktopOperations: ExactTranslation<typeof enDesktopOperations>
   'desktop.operations.calendarTimeEveryHours': '每{count}时',
   'desktop.operations.calendarTimeEveryMinutes': '每{count}分',
   'desktop.operations.calendarTimeMulti': '多时段',
+  'desktop.operations.pacingAdvisory': '节奏提醒',
+  'desktop.operations.pacingAdvisoryEntry':
+    '{tier} · {effectiveWaves}/{rawWaves} 有效波 · {effectiveCalls} 次有效调用 · {elapsed}',
+  'desktop.operations.pacingTierSoft': '软提醒',
+  'desktop.operations.pacingTierFinal': '收尾提醒',
 };

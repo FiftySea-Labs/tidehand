@@ -362,15 +362,32 @@ export async function executeRunPipeline(ctx: RunPipelineContext, run: Run, item
           const startedAt = wasUnstarted && phase === 'accepted' ? now() : currentRun.startedAt;
           const isWaitingStatus = status === 'waiting_approval' || status === 'waiting_input';
           const preserveStatus = status === 'cancelling' || isWaitingStatus || activeAskCount > 0;
-          const transition = preserveStatus
-            ? wasUnstarted && phase === 'accepted'
-              ? { startedAt }
-              : {}
-            : phase === 'send_intent'
-              ? { status: 'dispatching' as const }
-              : phase === 'accepted'
-                ? { status: 'running' as const, startedAt }
-                : {};
+          const incomingNudges = Array.isArray(evidence.wrapUpNudges)
+            ? (evidence.wrapUpNudges as NonNullable<Run['wrapUpNudges']>)
+            : [];
+          const mergedNudges =
+            incomingNudges.length > 0
+              ? [...(currentRun.wrapUpNudges ?? []), ...incomingNudges]
+                  .filter((item, idx, arr) => {
+                    const key = `${item.tier}:${item.rawWaves}:${item.elapsedMs}`;
+                    return (
+                      arr.findIndex((other) => `${other.tier}:${other.rawWaves}:${other.elapsedMs}` === key) === idx
+                    );
+                  })
+                  .slice(-8)
+              : undefined;
+          const transition: Partial<Run> = {
+            ...(preserveStatus
+              ? wasUnstarted && phase === 'accepted'
+                ? { startedAt }
+                : {}
+              : phase === 'send_intent'
+                ? { status: 'dispatching' as const }
+                : phase === 'accepted'
+                  ? { status: 'running' as const, startedAt }
+                  : {}),
+            ...(mergedNudges && mergedNudges.length > 0 ? { wrapUpNudges: mergedNudges } : {}),
+          };
           checkpoints.update(run.id, 'attempt_phase', transition, {
             attemptId: id,
             phase,

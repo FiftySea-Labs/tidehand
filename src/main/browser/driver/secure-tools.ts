@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { HostError, type Data } from '../../../shared/host';
+import { redactText } from '../../diagnostics/redact';
 import type { BrowserLaneManager } from '../lanes';
 import {
   detectPageSignals,
@@ -280,7 +281,15 @@ export async function executeBrowserEvaluate(
         timeoutMs: err.timeoutMs,
       });
     }
-    throw err;
+    if (err instanceof HostError) throw err;
+    const rawMsg = err instanceof Error ? err.message : String(err ?? 'JavaScript evaluation failed');
+    const firstLine = rawMsg.split(/\r?\n/u)[0]?.trim() || 'JavaScript evaluation failed';
+    const isSyntaxError = /SyntaxError/i.test(firstLine);
+    throw new HostError('BROWSER_ACTION_FAILED', {
+      action: 'evaluate',
+      reason: redactText(firstLine, { maxLength: 240 }),
+      ...(isSyntaxError ? { hint: 'Pass a single JS expression or an IIFE such as (() => { ... })().' } : {}),
+    });
   }
   const postUrl = page.url();
   const postTitle = await page.title().catch(() => '');

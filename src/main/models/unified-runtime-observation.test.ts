@@ -468,9 +468,11 @@ test('AC-6: Cross-harness Soft/Final wrap-up attaches safely without mutating co
     wrapUpOptions: {
       softWaves: 2,
       softCalls: 99,
+      softMinElapsedMs: 0,
       softElapsedMs: 999_999,
       finalWaves: 4,
       finalCalls: 99,
+      finalMinElapsedMs: 0,
       finalElapsedMs: 999_999,
       now: () => 0,
     },
@@ -497,7 +499,7 @@ test('AC-6: Cross-harness Soft/Final wrap-up attaches safely without mutating co
   guards.onToolStart('b2a', 'browser_read', { url: 'https://b.test' }, 'readonly');
   guards.onToolStart('b2b', 'browser_read', { url: 'https://c.test' }, 'readonly');
   assert.equal(guards.onToolFinish('b2a', 'res-2a', false), 'res-2a');
-  assert.match(String(guards.onToolFinish('b2b', 'res-2b', false)), /Runtime budget notice:/);
+  assert.match(String(guards.onToolFinish('b2b', 'res-2b', false)), /Runtime pacing advisory:/);
   assert.equal(steered.length, 0, 'bridged wave embeds notice in tool return rather than steering');
 
   // Wave 3 (pure native) & Wave 4 (pure native): Wave 4 crosses Final and triggers one steer.
@@ -520,7 +522,7 @@ test('AC-6: Cross-harness Soft/Final wrap-up attaches safely without mutating co
   });
   guards.onRuntimeEvent({ kind: 'native_tool_end', callId: 'n4', output: 'ok4', isError: false });
   assert.equal(steered.length, 1);
-  assert.match(steered[0]!, /Runtime budget notice \(final\)/);
+  assert.match(steered[0]!, /Runtime pacing advisory \(wrap-up\)/);
   guards.dispose();
 });
 
@@ -782,9 +784,11 @@ test('CR follow-up: effort=none disables thinking, wrap-up counts non-steer wave
     wrapUpOptions: {
       softWaves: 2,
       softCalls: 99,
+      softMinElapsedMs: 0,
       softElapsedMs: 999_999,
       finalWaves: 10,
       finalCalls: 99,
+      finalMinElapsedMs: 0,
       finalElapsedMs: 999_999,
       now: () => 0,
     },
@@ -806,16 +810,18 @@ test('CR follow-up: effort=none disables thinking, wrap-up counts non-steer wave
     runtimeNotice?: string;
   };
   assert.equal(decorated.content, 'hello');
-  assert.match(String(decorated.runtimeNotice), /Runtime budget notice:/);
+  assert.match(String(decorated.runtimeNotice), /Runtime pacing advisory:/);
   waveGuards.dispose();
 
   // 3. P1-5: WrapUpNudge preserves valid JSON when applied to a ContinuationCompactor JSON stub.
   const stubCtrl = new WrapUpNudgeController({
     softWaves: 1,
     softCalls: 1,
+    softMinElapsedMs: 0,
     softElapsedMs: 999_999,
     finalWaves: 10,
     finalCalls: 10,
+    finalMinElapsedMs: 0,
     finalElapsedMs: 999_999,
     now: () => 0,
   });
@@ -836,7 +842,7 @@ test('CR follow-up: effort=none disables thinking, wrap-up counts non-steer wave
   };
   assert.equal(parsedStub.compactedInContinuation, true);
   assert.equal(parsedStub.resultId, 'res_123');
-  assert.match(String(parsedStub.runtimeNotice), /Runtime budget notice:/);
+  assert.match(String(parsedStub.runtimeNotice), /Runtime pacing advisory:/);
 
   // 4. P1-3: completion() idleTimer skips system sleep drift (> timeout + 30s) and re-arms instead of rejecting.
   const origDateNow = Date.now;

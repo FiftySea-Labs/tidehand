@@ -65,4 +65,8 @@ export const enMobileRuns = defineMessages('mobile.runs', {
   'mobile.runs.statusWaitingApproval': 'Waiting approval',
   'mobile.runs.statusWaitingInput': 'Waiting input',
   'mobile.runs.yesterdayAt': 'Yesterday {time}',
+  'mobile.runs.pacingAdvisory': 'Pacing advisory',
+  'mobile.runs.pacingAdvisoryEntry': '{tier} · {effectiveWaves}/{rawWaves} waves · {effectiveCalls} calls · {elapsed}',
+  'mobile.runs.pacingTierSoft': 'Soft',
+  'mobile.runs.pacingTierFinal': 'Wrap-up',
 });

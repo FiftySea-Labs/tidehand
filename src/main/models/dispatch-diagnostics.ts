@@ -12,6 +12,7 @@ import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../contex
 import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
 import { HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
 import type { ToolExecutionProfile } from './execution-profile';
+import type { WrapUpNudgeDecision } from './wrap-up-nudge';
 import {
   isClaudeCompactionThrashingMessage,
   isContextOverflowErrorMessage,
@@ -326,4 +327,38 @@ export function resolveRuntimeSystemSegments(
   const fullMatch = matchSegmentsToSystemContent(prepared.systemSegments, actual);
   if (fullMatch) return fullMatch;
   return matchSegmentsToSystemContent(filterMinimizedHandoffSystemSegments(prepared.systemSegments), actual);
+}
+
+export function withWrapUpNudges<T extends Data>(
+  payload: T,
+  nudges: readonly WrapUpNudgeDecision[],
+): T & { wrapUpNudges?: readonly WrapUpNudgeDecision[] } {
+  return nudges.length > 0 ? { ...payload, wrapUpNudges: nudges } : payload;
+}
+
+export const NON_COOLDOWN_REJECT_CODES = new Set([
+  'MODEL_CONTENT_FILTERED',
+  'MODEL_CONTEXT_OVERFLOW',
+  'MODEL_IMAGES_UNSUPPORTED',
+]);
+
+export function resolveDispatchSessionIsolation(
+  origin: Data | undefined,
+  executorKind: string,
+  prepared: Pick<PreparedRun, 'sessionMode' | 'sessionRef' | 'metadata'>,
+  isNonOwnerChannel: boolean,
+): { nonOwnerOrigin: boolean; isGroupChannel: boolean; isolatedPrincipalSession: boolean; isOwned: boolean } {
+  const nonOwnerOrigin =
+    (typeof origin?.principalId === 'string' &&
+      origin.principalId.trim().length > 0 &&
+      origin.principalId.trim() !== 'owner') ||
+    isNonOwnerChannel;
+  const isGroupChannel = origin?.kind === 'channel' && origin?.chatType === 'group';
+  const isolatedPrincipalSession = nonOwnerOrigin || isGroupChannel || prepared.metadata?.nonOwner === true;
+  const isOwned =
+    !isolatedPrincipalSession &&
+    executorKind === 'bot' &&
+    prepared.sessionMode !== 'new_ephemeral' &&
+    Boolean(prepared.sessionRef);
+  return { nonOwnerOrigin, isGroupChannel, isolatedPrincipalSession, isOwned };
 }

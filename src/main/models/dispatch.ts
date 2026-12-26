@@ -20,7 +20,10 @@ import {
   isDeterministicReadOnlySafeCutoffCode,
   isMidTurnAutoFallbackEligibleCode,
   listSessionHandoffApprovals,
+  NON_COOLDOWN_REJECT_CODES,
   pickDispatchDiagnosticDetails,
+  resolveDispatchSessionIsolation,
+  withWrapUpNudges,
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
 import { createAttemptGuards, isProvenPreExecutionToolError } from './attempt-guards';
@@ -114,12 +117,6 @@ export {
 } from './dispatch-diagnostics';
 export { buildEmergencyOverflowMessages, resolvePromptCacheKey };
 
-const NON_COOLDOWN_REJECT_CODES = new Set([
-  'MODEL_CONTENT_FILTERED',
-  'MODEL_CONTEXT_OVERFLOW',
-  'MODEL_IMAGES_UNSUPPORTED',
-]);
-
 export async function dispatch(
   store: Store,
   secrets: Secrets,
@@ -135,18 +132,12 @@ export async function dispatch(
     run.request.modelOverride ?? prepared.selection ?? defaultSelection(store, run.request.executor.kind);
   if (!configured) throw new HostError('MODEL_SELECTION_REQUIRED');
   const { hostedRole, selection } = resolveHostedRoleSelection(store, configured, execution);
-  const nonOwnerOrigin =
-    (typeof run.request.origin?.principalId === 'string' &&
-      run.request.origin.principalId.trim().length > 0 &&
-      run.request.origin.principalId.trim() !== 'owner') ||
-    isNonOwnerChannelOrigin(run.request.origin);
-  const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-  const isolatedPrincipalSession = nonOwnerOrigin || isGroupChannel || prepared.metadata?.nonOwner === true;
-  const isOwned =
-    !isolatedPrincipalSession &&
-    run.request.executor.kind === 'bot' &&
-    prepared.sessionMode !== 'new_ephemeral' &&
-    !!prepared.sessionRef;
+  const { nonOwnerOrigin, isGroupChannel, isolatedPrincipalSession, isOwned } = resolveDispatchSessionIsolation(
+    run.request.origin,
+    run.request.executor.kind,
+    prepared,
+    isNonOwnerChannelOrigin(run.request.origin),
+  );
   const sessionId = isOwned ? computeHarnessSessionKey(run.request.executor.id, prepared.sessionRef!) : undefined;
   const rawSessionId = run.request.target.sessionId ?? prepared.sessionRef;
   const previous = sessionId ? store.get<OwnedSession>(TABLE.session, sessionId) : undefined;
@@ -864,7 +855,11 @@ export async function dispatch(
       });
       if (attemptGuards.abortError()) throw attemptGuards.abortError()!;
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
-      execution.phase(attemptId, 'terminal', { accepted, output, effect });
+      execution.phase(
+        attemptId,
+        'terminal',
+        withWrapUpNudges({ accepted, output, effect }, attemptGuards.wrapUpNudges()),
+      );
       attachDispatchedWarmSnapshot({
         sessionId,
         run,
@@ -907,11 +902,13 @@ export async function dispatch(
       if (response.nativeCompactions?.length) data.nativeCompactions = response.nativeCompactions;
       return { text: response.text, data: Object.keys(data).length ? data : undefined };
     } catch (rawError) {
+      const phaseWithNudges = (phase: 'terminal' | 'unknown', data: Data) =>
+        execution.phase(attemptId, phase, withWrapUpNudges(data, attemptGuards.wrapUpNudges()));
       const error = attemptGuards.abortError() ?? rawError;
       const code = failureCode(error);
       const outcome = error instanceof RunError ? error.outcome : undefined;
       if (outcome === 'cancelled' || (!sent && execution.signal.aborted)) {
-        execution.phase(attemptId, 'terminal', { cancelled: true, accepted, output, effect });
+        phaseWithNudges('terminal', { cancelled: true, accepted, output, effect });
         throw new HostError('EXECUTION_CANCELLED');
       }
       const diagDetails = pickDiagnosticDetails(error);
@@ -1081,7 +1078,7 @@ export async function dispatch(
           failedCandidate: candidate,
           failedConnection: connection,
         };
-        execution.phase(attemptId, 'terminal', {
+        phaseWithNudges('terminal', {
           code: effectiveCode,
           accepted,
           output,
@@ -1118,7 +1115,7 @@ export async function dispatch(
           failedCandidate: candidate,
           failedConnection: connection,
         };
-        execution.phase(attemptId, 'terminal', {
+        phaseWithNudges('terminal', {
           code: effectiveCode,
           accepted,
           output,
@@ -1138,16 +1135,16 @@ export async function dispatch(
           if (fallback.continued) continue;
           if (tryScheduleStepRelay()) continue;
           switchOffer = offerSwitch(fallback.blockedReason);
-          execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+          phaseWithNudges('terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
           throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
         }
         if (tryScheduleStepRelay()) continue;
-        execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+        phaseWithNudges('unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
         throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
       }
       if (effectSummary.inFlightNonReadOnlyCount > 0 || priorConfirmedExternalMutation) {
-        execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+        phaseWithNudges('unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
         throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
       }
       if (
@@ -1167,13 +1164,13 @@ export async function dispatch(
           observedLimit && !effectiveDiagDetails?.outputLimit
             ? { ...(effectiveDiagDetails ?? {}), outputLimit: observedLimit }
             : effectiveDiagDetails;
-        execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect });
+        phaseWithNudges('terminal', { code: effectiveCode, accepted, output, effect });
         const failedDetails =
           mergedDiag || switchOffer ? { ...(mergedDiag ?? {}), ...(switchOffer ? { switchOffer } : {}) } : undefined;
         throw new HostError(effectiveCode, failedDetails);
       }
       if (tryScheduleStepRelay()) continue;
-      execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });
+      phaseWithNudges('unknown', { code, accepted, output, effect, ...extraDetails });
       throw new HostError('EXECUTION_UNKNOWN', { code, ...extraDetails });
     } finally {
       attemptGuards.dispose();

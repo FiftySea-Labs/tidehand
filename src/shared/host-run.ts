@@ -13,6 +13,16 @@ import type {
 } from './host-primitives';
 import type { RunStepSubagentMeta } from './subagents';
 
+export type RunWrapUpNudge = {
+  tier: 'soft' | 'final';
+  reason: 'elapsed' | 'effective_waves_and_elapsed' | 'effective_calls_and_elapsed' | 'hard_wave_cap' | 'hard_call_cap';
+  effectiveWaves: number;
+  rawWaves: number;
+  effectiveCalls: number;
+  rawCalls: number;
+  elapsedMs: number;
+};
+
 export type RunStep = {
   id: string;
   kind: 'tool' | 'child_run' | 'memory';
@@ -62,6 +72,8 @@ export type Run = Item & {
   errorDetail?: RunErrorDetail;
   errorDismissed?: boolean;
   modelRetryAt?: number;
+  /** Runtime pacing advisories injected during extended multi-wave runs. */
+  wrapUpNudges?: RunWrapUpNudge[];
   /** Ephemeral live indicator while a slow streaming tool call is still generating parameters. */
   toolPreparing?: ToolPreparingProgress;
   needsVerification?: boolean;

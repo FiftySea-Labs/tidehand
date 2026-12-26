@@ -139,6 +139,20 @@ export function RunAuditDrawer(props: {
     return parts.join(' · ');
   };
 
+  const pacingItems = () => {
+    const nudges = props.run.wrapUpNudges;
+    if (!Array.isArray(nudges) || nudges.length === 0) return [];
+    return nudges.map((n) =>
+      t('desktop.operations.pacingAdvisoryEntry', {
+        tier: n.tier === 'final' ? t('desktop.operations.pacingTierFinal') : t('desktop.operations.pacingTierSoft'),
+        effectiveWaves: n.effectiveWaves,
+        rawWaves: n.rawWaves,
+        effectiveCalls: n.effectiveCalls,
+        elapsed: formatDurationMs(n.elapsedMs),
+      }),
+    );
+  };
+
   const inputJson = () => redactJsonForDisplay(props.run.request.input);
   const errorLogs = createMemo(() => props.logs.filter((rec) => rec.level === 'error' || rec.level === 'warn'));
   const visibleLogs = createMemo(() => (props.logFilter === 'errors' ? errorLogs() : props.logs));
@@ -148,6 +162,7 @@ export function RunAuditDrawer(props: {
     if (routingText()) parts.push(t('desktop.operations.routing'));
     if (usageText()) parts.push(t('desktop.operations.usage'));
     else if (timingText()) parts.push(t('desktop.operations.latency'));
+    if (pacingItems().length > 0) parts.push(t('desktop.operations.pacingAdvisory'));
     if (props.logs.length > 0) parts.push(t('desktop.operations.correlatedRuntimeLogs', { count: props.logs.length }));
     return parts.join(' · ');
   };
@@ -221,6 +236,16 @@ export function RunAuditDrawer(props: {
               <div class="run-audit-metric">
                 <span class="muted">{t('desktop.operations.earliestQuotaReset')}</span>
                 <strong>{timestamp(props.run.modelRetryAt, language())}</strong>
+              </div>
+            </Show>
+            <Show when={pacingItems().length > 0}>
+              <div class="run-audit-metric" data-testid="run-audit-pacing" style={{ 'grid-column': '1 / -1' }}>
+                <span class="muted">{t('desktop.operations.pacingAdvisory')}</span>
+                <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+                  <For each={pacingItems()}>
+                    {(item) => <strong style={{ 'font-variant-numeric': 'tabular-nums' }}>{item}</strong>}
+                  </For>
+                </div>
               </div>
             </Show>
           </div>
