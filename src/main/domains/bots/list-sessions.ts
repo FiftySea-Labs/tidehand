@@ -1,5 +1,5 @@
 import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
-import type { Data, Item, Run, Store } from '../../../shared/host';
+import { isSupersededSteerRun, type Data, type Item, type Run, type Store } from '../../../shared/host';
 import { isSessionVisibleForActiveProject } from '../../policy/project-privacy';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { queryBotSessions, queryPendingAttentionRecords, queryRunsForBot } from '../../storage/indexed-queries';
@@ -64,10 +64,10 @@ export function listBotConversations(
         const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
         pendingAttentionCount += Math.max(mapped, waitingFallback);
       }
-      const latestRun = sRuns[0];
+      const latestRun = sRuns.find((r) => !isSupersededSteerRun(r));
       const principalLastReadAt = resolveSessionReadCursor(row, callerPrincipalId);
       const hasRecentError =
-        Boolean(latestRun && latestRun.status === 'failed') &&
+        Boolean(latestRun && (latestRun.status === 'failed' || latestRun.status === 'interrupted')) &&
         (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
       const hasUnreadMessage =
         typeof row.lastAssistantMessageAt === 'number' && row.lastAssistantMessageAt > principalLastReadAt;

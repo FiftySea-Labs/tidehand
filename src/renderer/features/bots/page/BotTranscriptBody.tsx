@@ -6,7 +6,7 @@ import {
   normalizeMessageTriggerMeta,
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import type { ControlActionRecord, Run } from '../../../../shared/host';
+import { isFailedDisplayRun, type ControlActionRecord, type Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
 import { createHostAction, HostFailure, invoke, refreshHostScopes } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
@@ -799,8 +799,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
 
         <Show
           when={
-            props.latestRun?.error &&
-            !props.latestRun?.errorDismissed &&
+            isFailedDisplayRun(props.latestRun) &&
             !props.inProgress &&
             props.dismissedFailedRunId !== props.latestRun?.id
           }

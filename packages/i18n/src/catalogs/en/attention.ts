@@ -77,6 +77,8 @@ export const enAttention = {
   'attention.reason.httpMutatingRequest': 'Sends a write/mutating HTTP request to an external API.',
   'attention.reason.vaultCredentialsList': 'Vault credentials: {names}',
   'attention.reason.shellUnsandboxed': 'Runs outside workspace sandbox isolation.',
+  'attention.reason.shellTargetedWriteUnlock':
+    'Approving unlocks write access to targeted Skill/BOT directory: {dirs}.',
   'attention.reason.groupChatMutation': 'Triggered from a group chat. Host owner confirmation is required.',
   'attention.reason.oauthPage': 'Target page is an OAuth sign-in or authorization page.',
   'attention.reason.localhostAccess': 'Requests access to a local service on this machine (localhost).',

@@ -534,6 +534,27 @@ export function resolveExecutionProfile(params: {
 }
 
 /**
+ * Returns true when an eligible Owner non-strict execution profile may mutate active
+ * managed Skill directories and the BOT's own sandbox under normal permission policy
+ * (`trusted` auto-allows; `ask` / `workspace_auto` prompt interactively).
+ * Always false for non-owner, external group, shared native group, Plan Mode,
+ * read-only Flows (`allowNativeFileWrites === false`), fail-closed unattended runs,
+ * and `host_controlled_strict`.
+ */
+export function canMutateOwnerSkillAndSandbox(profile: ToolExecutionProfile | undefined): boolean {
+  if (!profile) return false;
+  return (
+    profile.mode !== 'host_controlled_strict' &&
+    !profile.nonOwner &&
+    !profile.isGroupChannel &&
+    (!profile.isNativeGroupChat || profile.privateOwnerGroup === true) &&
+    !profile.planMode &&
+    !profile.failClosedOnApproval &&
+    profile.allowNativeFileWrites !== false
+  );
+}
+
+/**
  * Evaluates a native CLI tool invocation (Claude `PreToolUse` / `canUseTool`
  * or Codex `requestApproval`) against TideHand's unified security and permission policy.
  */
@@ -612,19 +633,37 @@ export function evaluateNativeToolDecision(params: {
     ...(effectiveAllowedDataRootDirs ?? []),
   ];
   const effectiveAllowedSkillDirs = profile.allowedSkillDirs?.length ? profile.allowedSkillDirs : undefined;
-  const dataRootShellOptions = effectiveAllowedSkillDirs
-    ? { allowedSkillExecDirs: effectiveAllowedSkillDirs }
-    : undefined;
+  // Precision Owner permission boundary: for eligible Owner non-strict runs (never non-owner,
+  // external group, shared group, Plan Mode, or fail-closed unattended runs), active managed Skill
+  // directories and the BOT's own sandbox are NOT hard-denied under `data_root_protected` or
+  // `readonly_dir_protected`; instead they follow normal policy (`trusted` auto-allows, `ask` /
+  // `workspace_auto` prompt interactively), while zero-floor DB/vault/token/sibling-BOT/symlink
+  // protections stay strictly hard-denied across every tier.
+  const canMutateOwnerSkillAndSandboxFlag = canMutateOwnerSkillAndSandbox(profile);
+  const dataRootShellOptions =
+    effectiveAllowedSkillDirs || (canMutateOwnerSkillAndSandboxFlag && profile.ownBotSandboxPath)
+      ? {
+          ...(effectiveAllowedSkillDirs ? { allowedSkillExecDirs: effectiveAllowedSkillDirs } : {}),
+          ...(canMutateOwnerSkillAndSandboxFlag && effectiveAllowedSkillDirs ? { allowSkillMutations: true } : {}),
+          ...(canMutateOwnerSkillAndSandboxFlag && profile.ownBotSandboxPath
+            ? { writableOwnSandboxDirs: [profile.ownBotSandboxPath] }
+            : {}),
+        }
+      : undefined;
   const effectiveReadAllowedDataRootDirs = [
     ...(effectiveAllowedDataRootDirs ?? []),
     ...(effectiveAllowedSkillDirs ?? []),
+  ];
+  const effectiveWriteAllowedDataRootDirs = [
+    ...(effectiveAllowedDataRootDirs ?? []),
+    ...(canMutateOwnerSkillAndSandboxFlag && effectiveAllowedSkillDirs ? effectiveAllowedSkillDirs : []),
   ];
   // Owner `trusted` profiles span both `native_owner` and `native_confined_workspace`
   // (owner Flows, schedules, owner IM DMs), while preserving `host_controlled_strict`
   // isolation, Plan Mode, and zero-floor hard denials (`dataRoot`, Keychains, runtime tokens).
   const trustedOwnerProfile = isTrustedOwnerExecutionProfile(profile);
   const paths = extractPathsFromToolInput(input, cwd);
-  if (isWrite && effectiveAllowedSkillDirs?.length) {
+  if (isWrite && effectiveAllowedSkillDirs?.length && !canMutateOwnerSkillAndSandboxFlag) {
     for (const target of paths) {
       if (isWithinAnyDir(target, effectiveAllowedSkillDirs)) {
         return {
@@ -644,7 +683,9 @@ export function evaluateNativeToolDecision(params: {
         ? effectiveReadAllowedDataRootDirs.length
           ? effectiveReadAllowedDataRootDirs
           : undefined
-        : effectiveAllowedDataRootDirs;
+        : effectiveWriteAllowedDataRootDirs.length
+          ? effectiveWriteAllowedDataRootDirs
+          : undefined;
     for (const target of paths) {
       const verdict = evaluateSensitivePathReview({
         targetPath: target,
@@ -712,6 +753,55 @@ export function evaluateNativeToolDecision(params: {
   const rawCmd = (command ?? (typeof input.command === 'string' ? input.command : '')).trim();
   const effectiveShellCwd = typeof input.cwd === 'string' && input.cwd.trim() ? resolve(cwd, input.cwd.trim()) : cwd;
 
+  const checkShellDataRootDenial = (targetCmd: string): NativeToolDecision | undefined => {
+    if (
+      !shellReferencesDataRoot(
+        targetCmd,
+        effectiveDataRoot,
+        effectiveShellCwd,
+        cwd,
+        profile.allowedReadFiles,
+        effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
+        0,
+        undefined,
+        undefined,
+        dataRootShellOptions,
+      )
+    ) {
+      return undefined;
+    }
+    const skillReadOnlyBlocked =
+      Boolean(effectiveAllowedSkillDirs?.length) &&
+      !canMutateOwnerSkillAndSandboxFlag &&
+      !shellReferencesDataRoot(
+        targetCmd,
+        effectiveDataRoot,
+        effectiveShellCwd,
+        cwd,
+        profile.allowedReadFiles,
+        effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
+        0,
+        undefined,
+        undefined,
+        {
+          ...(dataRootShellOptions ?? {}),
+          allowedSkillExecDirs: effectiveAllowedSkillDirs,
+          allowSkillMutations: true,
+        },
+      );
+    return skillReadOnlyBlocked
+      ? {
+          action: 'deny',
+          denialCode: 'readonly_dir_protected',
+          reason: 'MANAGED_SKILL_READ_ONLY: managed Skill directory is read-only for this run.',
+        }
+      : {
+          action: 'deny',
+          denialCode: 'data_root_protected',
+          reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.',
+        };
+  };
+
   if (isUnknownTool) {
     if (rawCmd.length > 0) {
       if (!profile.computerUseEnabled) {
@@ -747,26 +837,8 @@ export function evaluateNativeToolDecision(params: {
             reason: 'SENSITIVE_PATH_BLOCKED: command references macOS Keychains.',
           };
         }
-        if (
-          shellReferencesDataRoot(
-            rawCmd,
-            effectiveDataRoot,
-            effectiveShellCwd,
-            cwd,
-            profile.allowedReadFiles,
-            effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
-            0,
-            undefined,
-            undefined,
-            dataRootShellOptions,
-          )
-        ) {
-          return {
-            action: 'deny',
-            denialCode: 'data_root_protected',
-            reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.',
-          };
-        }
+        const dataRootDenial = checkShellDataRootDenial(rawCmd);
+        if (dataRootDenial) return dataRootDenial;
       }
     }
     if (trustedOwnerProfile) {
@@ -829,25 +901,8 @@ export function evaluateNativeToolDecision(params: {
           reason: 'SENSITIVE_PATH_BLOCKED: command references macOS Keychains.',
         };
       }
-      const touchesDataRoot = shellReferencesDataRoot(
-        cmd,
-        effectiveDataRoot,
-        effectiveShellCwd,
-        cwd,
-        profile.allowedReadFiles,
-        effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
-        0,
-        undefined,
-        undefined,
-        dataRootShellOptions,
-      );
-      if (touchesDataRoot) {
-        return {
-          action: 'deny',
-          denialCode: 'data_root_protected',
-          reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.',
-        };
-      }
+      const dataRootDenial = checkShellDataRootDenial(cmd);
+      if (dataRootDenial) return dataRootDenial;
       if (!trustedOwnerProfile && (SENSITIVE_SHELL_RE.test(cmd) || requiresSensitivePathPrompt)) {
         if (canPromptEachTimeForDevSensitivePath(profile)) {
           return {

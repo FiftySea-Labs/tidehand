@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -31,6 +31,7 @@ import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan 
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
+import { shouldFailClosedOnApproval } from '../policy/run-origin';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -425,21 +426,39 @@ export async function prepareShellExecution(params: {
   // Under Owner 1:1 `trusted` mode, or when a non-owner is explicitly granted `shellAccess: 'unsandboxed'`,
   // run directly in the host environment without process sandboxing.
   // Enabling `allowTrustedMode` alone NEVER disables `macos-seatbelt` when `shellAccess === 'sandboxed'`.
-  const dataRootGuardOptions = allowedSkillDirs.length ? { allowedSkillExecDirs: allowedSkillDirs } : undefined;
+  const canMutateOwnerSkillAndSandbox =
+    isOwnerSkillEligible &&
+    execution.prepared.metadata?.planMode !== true &&
+    !shouldFailClosedOnApproval(execution.run) &&
+    ws.allowWorkspaceWrite !== false;
+  const dataRootGuardOptions =
+    allowedSkillDirs.length || (canMutateOwnerSkillAndSandbox && ws.ownBotSandboxPath)
+      ? {
+          ...(allowedSkillDirs.length ? { allowedSkillExecDirs: allowedSkillDirs } : {}),
+          ...(canMutateOwnerSkillAndSandbox && allowedSkillDirs.length ? { allowSkillMutations: true } : {}),
+          ...(canMutateOwnerSkillAndSandbox && ws.ownBotSandboxPath
+            ? { writableOwnSandboxDirs: [ws.ownBotSandboxPath] }
+            : {}),
+        }
+      : undefined;
+  const readonlyDataRootGuardOptions = allowedSkillDirs.length ? { allowedSkillExecDirs: allowedSkillDirs } : undefined;
   const secondaryReadDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
   const seatbeltExtraReadDirs = [...(secondaryReadDirs ?? []), ...allowedSkillDirs];
   const skipProcessSandbox = (!nonOwner && trustedOwnerBypass) || (nonOwner && shellAccess === 'unsandboxed');
-  const plan: SandboxedSpawnPlan = skipProcessSandbox
-    ? { command: shellBin, args: shellArgs, sandboxed: false, engine: 'none' }
-    : wrapWithProcessSandbox(shellBin, shellArgs, {
-        workspacePath: realWorkspace,
-        ...(seatbeltExtraReadDirs.length ? { extraReadDirs: seatbeltExtraReadDirs } : {}),
-        ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
-        ...(ws.immutableDirs?.length ? { immutableDirs: ws.immutableDirs } : {}),
-        ...(ws.excludedSubdirs?.length ? { excludedSubdirs: ws.excludedSubdirs } : {}),
-        allowNetwork,
-        dataRoot,
-      });
+  const buildSandboxPlan = (ownerApprovedWriteDirs?: readonly string[]): SandboxedSpawnPlan =>
+    skipProcessSandbox
+      ? { command: shellBin, args: shellArgs, sandboxed: false, engine: 'none' }
+      : wrapWithProcessSandbox(shellBin, shellArgs, {
+          workspacePath: realWorkspace,
+          ...(seatbeltExtraReadDirs.length ? { extraReadDirs: seatbeltExtraReadDirs } : {}),
+          ...(ownerApprovedWriteDirs?.length ? { ownerApprovedDataRootWriteDirs: ownerApprovedWriteDirs } : {}),
+          ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
+          ...(ws.immutableDirs?.length ? { immutableDirs: ws.immutableDirs } : {}),
+          ...(ws.excludedSubdirs?.length ? { excludedSubdirs: ws.excludedSubdirs } : {}),
+          allowNetwork,
+          dataRoot,
+        });
+  let plan: SandboxedSpawnPlan = buildSandboxPlan();
 
   // Fail closed when a non-owner holds `shellAccess === 'sandboxed'` on a host without a verified Seatbelt sandbox.
   if (nonOwner && shellAccess === 'sandboxed' && (!plan.sandboxed || plan.engine !== 'macos-seatbelt')) {
@@ -461,10 +480,10 @@ export async function prepareShellExecution(params: {
       reason: 'Shell commands cannot access macOS Keychains.',
     });
   }
-  // Keep `ws.ownBotSandboxPath` strictly in `allowedDataRootReadDirs` (`secondaryReadDirs`), NEVER in
-  // `ownWorkspacePath`: this guarantees arbitrary interpreters (`python3 -c`, `node -e`) and `ln -s`
-  // cannot pivot out of `<dataRoot>/bots/<botId>` into `<dataRoot>/tidehand.db` or sibling BOTs,
-  // while pure read-only shell commands (`cat`, `ls`, `head`, `rg`, `cp`) remain seamlessly allowed.
+  // Keep zero-floor hard-denies (`tidehand.db*`, `workspace.sqlite*`, `vault/`, sibling BOTs,
+  // `ln` symlinks, `..` traversal escapes) strictly enforced even in unsandboxed `trusted` mode,
+  // while permitting eligible Owner runs to operate inside their own BOT sandbox and active
+  // managed Skill directories under normal permission policy.
   if (
     !plan.sandboxed &&
     shellReferencesDataRoot(
@@ -542,7 +561,7 @@ export async function prepareShellExecution(params: {
       0,
       undefined,
       undefined,
-      dataRootGuardOptions,
+      readonlyDataRootGuardOptions,
     ) ||
     shellTouchesWorkspaceSkillPath(command, realCwd) ||
     shellTouchesWorkspaceSkillPath(displayCwd);
@@ -580,6 +599,63 @@ export async function prepareShellExecution(params: {
             vaultEnvBindings.length > 0 ||
             !plan.sandboxed ||
             (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
+
+  // Once an eligible Owner interactive run requires explicit approval (`mustApprove === true`)
+  // for a non-readonly command, identify the exact Skill dir(s) or own BOT sandbox targeted by
+  // this command (never unrelated enabled skills), unlock Seatbelt write access strictly for those
+  // directories when sandboxed, and surface them in the approval reasons shown to the user across
+  // all platforms (macOS, Linux, Windows).
+  if (
+    mustApprove &&
+    canMutateOwnerSkillAndSandbox &&
+    assessment.risk !== 'safe_readonly' &&
+    seatbeltExtraReadDirs.length > 0 &&
+    !shellReferencesDataRoot(
+      command,
+      dataRoot,
+      realCwd,
+      realWorkspace,
+      runReadFilePaths,
+      secondaryReadDirs,
+      0,
+      undefined,
+      undefined,
+      dataRootGuardOptions,
+    )
+  ) {
+    const targetedApprovedWriteDirs = seatbeltExtraReadDirs.filter((dir) => {
+      if (within(dir, realCwd)) return true;
+      const isOwnSandbox = Boolean(ws.ownBotSandboxPath && dir === ws.ownBotSandboxPath);
+      const reducedReadDirs = secondaryReadDirs?.filter((d) => d !== dir);
+      const reducedSkillDirs = allowedSkillDirs.filter((d) => d !== dir);
+      const reducedOpts =
+        reducedSkillDirs.length || (!isOwnSandbox && ws.ownBotSandboxPath)
+          ? {
+              ...(reducedSkillDirs.length ? { allowedSkillExecDirs: reducedSkillDirs, allowSkillMutations: true } : {}),
+              ...(!isOwnSandbox && ws.ownBotSandboxPath ? { writableOwnSandboxDirs: [ws.ownBotSandboxPath] } : {}),
+            }
+          : undefined;
+      return shellReferencesDataRoot(
+        command,
+        dataRoot,
+        realCwd,
+        realWorkspace,
+        runReadFilePaths,
+        reducedReadDirs?.length ? reducedReadDirs : undefined,
+        0,
+        undefined,
+        undefined,
+        reducedOpts,
+      );
+    });
+    if (targetedApprovedWriteDirs.length > 0) {
+      if (plan.sandboxed) {
+        plan = buildSandboxPlan(targetedApprovedWriteDirs);
+      }
+      const dirLabels = targetedApprovedWriteDirs.map((dir) => basename(dir) || dir).join(', ');
+      assessment.reasons.push(`Approving unlocks write access to targeted Skill/BOT directory: ${dirLabels}.`);
+    }
+  }
 
   return {
     command,

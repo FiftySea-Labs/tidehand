@@ -9,6 +9,8 @@ import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { shellReferencesKeychain, trackShellCwdAfterPayload } from '../policy/keychain-shell-guard';
 import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assessShellCommand } from '../policy/shell-guard';
+import { shouldFailClosedOnApproval } from '../policy/run-origin';
+import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import {
   assertShellAccessAndWorkspace,
@@ -46,7 +48,13 @@ import {
   terminalStopSchema,
   terminalWriteSchema,
 } from './terminal-tool-specs';
-import { isExternalGroupChannel, isNonOwnerRun, resolveTrustedOwnerBypass } from './trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
+  resolveTrustedOwnerBypass,
+} from './trusted-policy';
 import type { Vault } from './vault';
 import type { RedactableVaultSecret } from './vault-redactor';
 
@@ -171,6 +179,8 @@ interface TerminalSession {
   dataRoot?: string;
   runReadFilePaths?: string[];
   ownBotSandboxPath?: string;
+  allowedSkillDirs?: string[];
+  canMutateOwnerSkillAndSandbox?: boolean;
   protectedImmutableDirs?: string[];
   sandboxed: boolean;
   sandboxEngine: 'macos-seatbelt' | 'none';
@@ -664,6 +674,25 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       dataRoot,
       runReadFilePaths,
       ...(access.ws.ownBotSandboxPath ? { ownBotSandboxPath: access.ws.ownBotSandboxPath } : {}),
+      ...(() => {
+        const privateOwnerGroup = isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy);
+        const ownerSkillEligible =
+          !isNonOwnerRun(execution.run, principalPolicy) &&
+          !isExternalGroupChannel(execution.run) &&
+          (!isNativeGroupChatRun(execution.run) || privateOwnerGroup);
+        const skillDirs = ownerSkillEligible
+          ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
+          : [];
+        const canMutate =
+          ownerSkillEligible &&
+          execution.prepared.metadata?.planMode !== true &&
+          !shouldFailClosedOnApproval(execution.run) &&
+          access.ws.allowWorkspaceWrite !== false;
+        return {
+          ...(skillDirs.length > 0 ? { allowedSkillDirs: skillDirs } : {}),
+          ...(canMutate ? { canMutateOwnerSkillAndSandbox: true } : {}),
+        };
+      })(),
       protectedImmutableDirs: [
         ...(access.ws.immutableDirs ?? []),
         ...(access.ws.secondaryWorkspaces ?? []).flatMap((sec) => sec.immutableDirs ?? []),
@@ -842,6 +871,18 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       });
     }
     const secondaryReadDirs = session.ownBotSandboxPath ? [session.ownBotSandboxPath] : undefined;
+    const terminalDataRootGuardOptions =
+      session.allowedSkillDirs?.length || (session.canMutateOwnerSkillAndSandbox && session.ownBotSandboxPath)
+        ? {
+            ...(session.allowedSkillDirs?.length ? { allowedSkillExecDirs: session.allowedSkillDirs } : {}),
+            ...(session.canMutateOwnerSkillAndSandbox && session.allowedSkillDirs?.length
+              ? { allowSkillMutations: true }
+              : {}),
+            ...(session.canMutateOwnerSkillAndSandbox && session.ownBotSandboxPath
+              ? { writableOwnSandboxDirs: [session.ownBotSandboxPath] }
+              : {}),
+          }
+        : undefined;
     const refsDataRoot = payloads.some((p) =>
       shellReferencesDataRoot(
         p,
@@ -850,6 +891,10 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
         session.realWorkspace,
         session.runReadFilePaths,
         secondaryReadDirs,
+        0,
+        undefined,
+        undefined,
+        terminalDataRootGuardOptions,
       ),
     );
     if (refsDataRoot) {

@@ -25,6 +25,12 @@ export function resolveSandboxTempDir(): string {
 export interface ProcessSandboxOptions {
   workspacePath: string;
   extraWritableRoots?: readonly string[];
+  /**
+   * Host-verified Owner-owned directories inside `dataRoot` (such as active managed Skill dirs
+   * or the BOT's own sandbox) explicitly unlocked for write access ONLY after interactive Owner
+   * approval (`mustApprove === true`). Never populated for auto-allowed or non-owner runs.
+   */
+  ownerApprovedDataRootWriteDirs?: readonly string[];
   extraReadDirs?: readonly string[];
   extraReadFilePaths?: readonly string[];
   immutableDirs?: readonly string[];
@@ -313,11 +319,49 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
       // Fail-closed: refuse extra writable root that traverses a symlink inside a writable area.
     }
   }
-  const writableCandidates = [...baseWriteRoots, ...safeExtraWritableRoots];
+  const safeOwnerApprovedDataRootWrites: string[] = [];
+  if (options.dataRoot && options.ownerApprovedDataRootWriteDirs?.length) {
+    const dataRootRealForWrites = resolveRealOrParent(options.dataRoot);
+    for (const candidate of options.ownerApprovedDataRootWriteDirs) {
+      if (typeof candidate !== 'string' || !candidate.trim() || !isAbsolute(candidate)) continue;
+      try {
+        const safe = resolveWriteAreaSafePath(candidate, [
+          options.workspacePath,
+          ...safeExtraWritableRoots,
+          ...safeOwnerApprovedDataRootWrites,
+        ]);
+        const safeReal = resolveRealOrParent(safe);
+        if (
+          safeReal === dataRootRealForWrites ||
+          !isPathInside(dataRootRealForWrites, safeReal) ||
+          isSensitiveCredentialPath(safeReal) ||
+          isSensitiveWorkspacePath(safeReal)
+        ) {
+          continue;
+        }
+        const relToDataRoot = relative(dataRootRealForWrites, safeReal).replace(/\\/g, '/').toLowerCase();
+        if (
+          !relToDataRoot ||
+          relToDataRoot.startsWith('vault') ||
+          relToDataRoot.includes('tidehand.db') ||
+          relToDataRoot.includes('workspace.sqlite') ||
+          relToDataRoot.includes('state.sqlite')
+        ) {
+          continue;
+        }
+        safeOwnerApprovedDataRootWrites.push(safe);
+      } catch {
+        // Fail-closed on symlink traversal inside writable roots.
+      }
+    }
+  }
+  const writableCandidates = [...baseWriteRoots, ...safeExtraWritableRoots, ...safeOwnerApprovedDataRootWrites];
   const writableReal = unique(writableCandidates.flatMap(expandPathVariants));
   const allowedWriteSubpaths = writableReal.map((p) => `(subpath ${sbplString(p)})`).join(' ');
 
-  const protectedRootVariants = unique([options.workspacePath, ...safeExtraWritableRoots].flatMap(expandPathVariants));
+  const protectedRootVariants = unique(
+    [options.workspacePath, ...safeExtraWritableRoots, ...safeOwnerApprovedDataRootWrites].flatMap(expandPathVariants),
+  );
   // Protect `.env`, `.env.*`, and `.npmrc` via root literal/subpath rules across every writable root,
   // and emit root literal/subpath rules for existing `.git/hooks` and `.git/config` alongside the
   // unconditional case-insensitive regex rules below (which always block `.git/hooks`, `.git/config`,
@@ -382,7 +426,12 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const carvedReadFiles: string[] = [];
   const carvedTraversalAncestors: string[] = [];
   if (options.dataRoot && dataRootReal) {
-    const allowedInsideDataRoot = [options.workspacePath, ...safeExtraWritableRoots, ...(options.extraReadDirs ?? [])];
+    const allowedInsideDataRoot = [
+      options.workspacePath,
+      ...safeExtraWritableRoots,
+      ...safeOwnerApprovedDataRootWrites,
+      ...(options.extraReadDirs ?? []),
+    ];
     for (const candidate of allowedInsideDataRoot) {
       const candidateReal = resolveRealOrParent(candidate);
       if (candidateReal !== dataRootReal && isPathInside(dataRootReal, candidateReal)) {

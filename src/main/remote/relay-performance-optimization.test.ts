@@ -892,15 +892,53 @@ test('conversations.openBot exposes latestFailedRun when newest session run fail
   assert.equal(v1.latestFailedRun.error, 'MODEL_DUPLICATE_DISPATCH');
   assert.equal(v1.latestFailedRun.reasoning, 'Attempting to delegate to peer BOT');
 
-  // Once a newer succeeded run lands in the same session, latestFailedRun must be null.
+  // Newer cancelled steer placeholder runs (both current `steeredIntoRunId` and legacy `error: 'STEERED_INTO_ACTIVE'`)
+  // must NEVER mask a real failed active run or surface as a false failure.
+  runs = [
+    ...runs,
+    {
+      id: 'run-steered-legacy',
+      status: 'cancelled',
+      createdAt: 250,
+      endedAt: 251,
+      error: 'STEERED_INTO_ACTIVE',
+      text: '',
+      request: { executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's1' } },
+    },
+    {
+      id: 'run-steered-new',
+      status: 'cancelled',
+      createdAt: 260,
+      endedAt: 261,
+      steeredIntoRunId: 'run-failed-1',
+      text: '',
+      request: { executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's1' } },
+    },
+  ];
+  const afterSteered = await gateway.dispatchInvoke(device, 'conversations.openBot', { botId: 'bot-1' });
+  assert.equal(afterSteered.ok, true);
+  const vSteered = afterSteered.value as { latestFailedRun: { id: string; error: string } | null };
+  assert.equal(vSteered.latestFailedRun?.id, 'run-failed-1');
+
+  // Once a newer succeeded run lands in the same session, latestFailedRun must be null even if a
+  // newer steered placeholder run was created during that succeeded run.
   runs = [
     ...runs,
     {
       id: 'run-ok-2',
       status: 'succeeded',
       createdAt: 300,
-      endedAt: 310,
+      endedAt: 340,
       text: 'Recovered reply',
+      request: { executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's1' } },
+    },
+    {
+      id: 'run-steered-during-ok',
+      status: 'cancelled',
+      createdAt: 310,
+      endedAt: 312,
+      error: 'STEERED_INTO_ACTIVE',
+      text: '',
       request: { executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's1' } },
     },
   ];

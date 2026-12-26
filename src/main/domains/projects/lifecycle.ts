@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
-import type { Item, Run, Store } from '../../../shared/host';
+import { isSupersededSteerRun, type Item, type Run, type Store } from '../../../shared/host';
 import {
   PROJECT_HANDOFF_MAX_BYTES,
   type ProjectConversationSummary,
@@ -594,10 +594,10 @@ export function listProjectConversations(
       const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
       pendingAttentionCount += Math.max(mapped, waitingFallback);
     }
-    const latestRun = sRuns[0];
+    const latestRun = sRuns.find((r) => !isSupersededSteerRun(r));
     const principalLastReadAt = resolveSessionReadCursor(session, callerPrincipalId);
     const hasRecentError =
-      Boolean(latestRun && latestRun.status === 'failed') &&
+      Boolean(latestRun && (latestRun.status === 'failed' || latestRun.status === 'interrupted')) &&
       (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
     const hasUnreadMessage =
       typeof session.lastAssistantMessageAt === 'number' && session.lastAssistantMessageAt > principalLastReadAt;

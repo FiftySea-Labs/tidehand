@@ -455,7 +455,7 @@ export function buildAttentionPresentation(
     if (Array.isArray(details.shellReasons)) {
       for (const r of details.shellReasons.slice(0, 2)) {
         if (typeof r === 'string' && r.trim()) {
-          pushReason(literalText(r.trim()));
+          pushReason(mapAttentionReasonCode(r.trim()) ?? literalText(r.trim()));
         }
       }
     }

@@ -971,8 +971,14 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                 update(
                   id,
                   'settled',
-                  { status: 'cancelled', endedAt: now(), editLockedAt: undefined, error: 'STEERED_INTO_ACTIVE' },
-                  { status: 'cancelled' },
+                  {
+                    status: 'cancelled',
+                    endedAt: now(),
+                    editLockedAt: undefined,
+                    error: undefined,
+                    steeredIntoRunId: targetActiveRunId,
+                  },
+                  { status: 'cancelled', steeredIntoRunId: targetActiveRunId },
                 );
                 const msgId = latestQueued.request.input?.messageId;
                 if (typeof msgId === 'string') {

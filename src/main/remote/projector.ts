@@ -535,6 +535,9 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
   if (Array.isArray(run.steeredInputs) && run.steeredInputs.length > 0) {
     out.steeredInputs = sanitizeGenericValue(run.steeredInputs);
   }
+  if (typeof run.steeredIntoRunId === 'string' && run.steeredIntoRunId.length > 0) {
+    out.steeredIntoRunId = run.steeredIntoRunId;
+  }
 
   const isFailedDetail = options.includeFailedDetail === true && (status === 'failed' || status === 'interrupted');
   if (isActive || isFailedDetail) {

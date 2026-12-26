@@ -1,6 +1,6 @@
 import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
 import { type ActiveEntityRunInput, collectActiveEntityRunsFromList } from '../../../shared/active-entity-runs';
-import type { HostResponse, Run } from '../../../shared/host';
+import { isFailedDisplayRun, isSupersededSteerRun, type HostResponse, type Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isOwnerPolicy, isRunWaitingOnlyOnDelegatedApproval } from '../acl';
 import { projectRemoteResult } from '../projector';
@@ -187,6 +187,9 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       const sessionRuns = visibleScopedRuns
         .filter((r) => {
           if (!r || typeof r !== 'object') return false;
+          if (isSupersededSteerRun(r as { status?: unknown; error?: unknown; steeredIntoRunId?: unknown })) {
+            return false;
+          }
           const req = (r as { request?: { target?: { sessionId?: unknown } } }).request;
           return req?.target?.sessionId === activeSessionId;
         })
@@ -195,9 +198,10 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
           const tb = Number((b as { createdAt?: unknown }).createdAt ?? 0);
           return tb - ta;
         });
-      const newest = sessionRuns[0] as { status?: unknown; error?: unknown; errorDismissed?: unknown } | undefined;
-      if (!newest || newest.errorDismissed === true) return null;
-      if ((newest.status === 'failed' || newest.status === 'interrupted') && typeof newest.error === 'string') {
+      const newest = sessionRuns[0] as
+        | { status?: unknown; error?: unknown; errorDismissed?: unknown; steeredIntoRunId?: unknown }
+        | undefined;
+      if (isFailedDisplayRun(newest)) {
         return newest;
       }
       return null;
