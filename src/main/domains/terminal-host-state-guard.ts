@@ -65,6 +65,7 @@ export function assertTerminalStdinHostStateGuards(params: {
     ...(runReadFilePaths?.length ? { allowedReadFiles: runReadFilePaths } : {}),
     ...(secondaryReadDirs.length ? { allowedReadDirs: secondaryReadDirs } : {}),
     ...(terminalWritableDirs.length ? { allowedWritableDirs: terminalWritableDirs } : {}),
+    ...(migratedLegacyReadAliases.length ? { migratedLegacyReadAliases } : {}),
   };
 
   const interactiveTrustedTerminal = currentTrustedOwnerBypass && Boolean(canMutateOwnerSkillAndSandbox);

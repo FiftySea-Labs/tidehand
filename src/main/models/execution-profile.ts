@@ -659,6 +659,7 @@ export function evaluateNativeToolDecision(params: {
     ...(profile.allowedReadFiles?.length ? { allowedReadFiles: profile.allowedReadFiles } : {}),
     ...(effectiveAllowedDataRootReadDirs.length ? { allowedReadDirs: effectiveAllowedDataRootReadDirs } : {}),
     ...(hostStateWritableDirs.length ? { allowedWritableDirs: hostStateWritableDirs } : {}),
+    ...(migratedLegacyReadAliases.length ? { migratedLegacyReadAliases } : {}),
   };
   const effectiveReadAllowedDataRootDirs = [
     ...(effectiveAllowedDataRootDirs ?? []),
