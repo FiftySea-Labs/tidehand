@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { HostError, type Data } from '../../shared/host';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { redactText } from '../diagnostics/redact';
@@ -10,8 +10,10 @@ import {
   isContextOverflowErrorMessage,
   isQuotaExhaustedErrorMessage,
   record,
+  str,
   type RuntimeInput,
 } from './types';
+import type { WrapUpWaveCall } from './wrap-up-nudge';
 
 export interface SummarizedProxyError {
   errorName?: string;
@@ -406,4 +408,78 @@ export function classifyPiProxyHttpError(params: {
       ...(sanitizedErrorText ? { protocolMessage: redactText(sanitizedErrorText, { maxLength: 512 }) } : {}),
     },
   };
+}
+
+export function collectAssistantCallNames(params: {
+  protocol: string;
+  upstreamMessages: readonly Data[];
+  upstreamResponsesItems: readonly Data[];
+  canonId: (rawId: string) => string;
+}): Map<string, string> {
+  const { protocol, upstreamMessages, upstreamResponsesItems, canonId } = params;
+  const callNames = new Map<string, string>();
+  for (const message of upstreamMessages) {
+    if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
+      for (const call of message.tool_calls) {
+        const rec = record(call);
+        const callId = str(rec.id);
+        const fnName = str(record(rec.function).name);
+        if (callId && fnName) callNames.set(callId, fnName);
+      }
+    }
+    if (protocol === 'anthropic-messages' && message.role === 'assistant' && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        const rec = record(block);
+        if (rec.type === 'tool_use') {
+          const callId = str(rec.id);
+          const fnName = str(rec.name);
+          if (callId && fnName) callNames.set(callId, fnName);
+        }
+      }
+    }
+  }
+  for (const item of upstreamResponsesItems) {
+    if (item.type === 'function_call') {
+      const rawCallId = str(item.call_id) ?? str(item.id);
+      const fnName = str(item.name);
+      if (rawCallId && fnName) {
+        callNames.set(rawCallId, fnName);
+        const canonical = canonId(rawCallId);
+        if (canonical !== rawCallId) callNames.set(canonical, fnName);
+      }
+    }
+  }
+  return callNames;
+}
+
+export function resolvePiWrapUpWaveCalls(
+  newToolIds: readonly string[],
+  completedToolMetaById: ReadonlyMap<string, WrapUpWaveCall>,
+  assistantCallNameById: ReadonlyMap<string, string>,
+  canonId: (rawId: string) => string,
+): WrapUpWaveCall[] {
+  return newToolIds.map((callId) => {
+    const recorded = completedToolMetaById.get(callId) ?? completedToolMetaById.get(canonId(callId));
+    if (recorded) return { ...recorded, callId };
+    const fallbackName = assistantCallNameById.get(callId) ?? assistantCallNameById.get(canonId(callId));
+    return { callId, ...(fallbackName ? { toolName: fallbackName } : {}) };
+  });
+}
+
+export function writeIsolatedCompactError(response: ServerResponse, error: unknown): void {
+  const code = error instanceof HostError ? error.code : 'MODEL_ENDPOINT_FAILED';
+  if (!response.headersSent) {
+    const status =
+      code === 'MODEL_TOOL_DENIED'
+        ? 403
+        : code === 'MODEL_FRAME_TOO_LARGE'
+          ? 413
+          : code === 'INVALID_MODEL_DESTINATION'
+            ? 400
+            : 502;
+    response.writeHead(status, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: { message: 'Mid-turn compaction request rejected', code } }));
+  } else {
+    response.destroy();
+  }
 }

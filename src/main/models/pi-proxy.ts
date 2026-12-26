@@ -16,6 +16,9 @@ import {
   applyWrapUpNudgeToGeminiContinuation,
   applyWrapUpNudgeToResponsesContinuation,
   WrapUpNudgeController,
+  type WrapUpNudgeDecision,
+  type WrapUpNudgeOptions,
+  type WrapUpWaveCall,
 } from './wrap-up-nudge';
 import { safeJsonStringify } from '../../shared/json-surrogate-sanitizer';
 import {
@@ -38,16 +41,19 @@ import {
 import {
   applyMidTurnCompactionToInput,
   classifyPiProxyHttpError,
+  collectAssistantCallNames,
   collectUnmatchedContinuationTools,
   extractProxyAction,
   extractToolMessageText,
   readProxyJsonBody,
   resolveModelActionMatcher,
   resolvePiToolBindings,
+  resolvePiWrapUpWaveCalls,
   SAFE_GEMINI_MODEL_ID,
   sanitizeLocalValidationError,
   sanitizeProxyQuery,
   summarizeProxyError,
+  writeIsolatedCompactError,
   type PiToolBinding,
 } from './pi-proxy-helpers';
 import { dispatchPiProxyUpstreamWithRetry, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
@@ -74,6 +80,8 @@ export interface PiProxyOptions {
   holdIdle?: () => () => void;
   transientRetryDelayMs?: (attempt: number) => number;
   nativeAutoCompactionEnabled?: boolean;
+  wrapUpOptions?: WrapUpNudgeOptions;
+  onWrapUpNudge?: (decision: WrapUpNudgeDecision) => void;
 }
 
 export interface PiProxyErrorDetail {
@@ -91,6 +99,7 @@ const MAX_TOTAL_LOCAL_TOOL_RECOVERIES = 6;
 const IN_FLIGHT_TERMINATED_DRAIN_MS = 500;
 const LOCAL_TOOL_ERROR_RE = /\b(not found|unknown tool|does not exist|invalid tool|no such tool)\b/iu;
 const piProxyLogger = createLogger('models:pi-proxy', { stream: 'runtime' });
+const wrapUpLogger = createLogger('models:wrap-up', { stream: 'runtime' });
 
 export { normalizePiToolCallId, resolvePiToolBindings, type PiToolBinding };
 
@@ -114,7 +123,18 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     nativeAutoCompactionEnabled: options.nativeAutoCompactionEnabled,
     spillToCache: input.spillToolOutput,
   });
-  const wrapUpNudge = new WrapUpNudgeController();
+  const wrapUpNudge = new WrapUpNudgeController({
+    ...options.wrapUpOptions,
+    onNudge: (decision) => {
+      wrapUpLogger.info(
+        'Injected runtime pacing advisory',
+        { ...decision, harness: 'pi', modelId: input.modelId },
+        activeLogContext,
+      );
+      options.wrapUpOptions?.onNudge?.(decision);
+      options.onWrapUpNudge?.(decision);
+    },
+  });
   // Never pass the 2 MiB loopback IPC frame limit as the upstream image budget for non-SIWC models:
   // images are base64-encoded inside the proxy only when forwarding upstream (default 12 MiB trigger).
   let mediaBudget = defaultInlineMediaBudget(input.modelId, isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : undefined);
@@ -135,6 +155,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let accepted = false;
   let rejectionProven = false;
   const completedTools = new Set<string>();
+  const completedToolMetaById = new Map<string, WrapUpWaveCall>();
   const relayRecords: StepRelayToolRecord[] = [];
   let lastStepEmittedServerToolUse = false;
   const recoveredToolCalls = new Set<string>();
@@ -182,23 +203,6 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       midTurnStateWaiters.add(onChange);
       timer = setTimeout(done, timeoutMs);
     });
-  };
-  const writeIsolatedCompactError = (response: ServerResponse, error: unknown) => {
-    const code = error instanceof HostError ? error.code : 'MODEL_ENDPOINT_FAILED';
-    if (!response.headersSent) {
-      const status =
-        code === 'MODEL_TOOL_DENIED'
-          ? 403
-          : code === 'MODEL_FRAME_TOO_LARGE'
-            ? 413
-            : code === 'INVALID_MODEL_DESTINATION'
-              ? 400
-              : 502;
-      response.writeHead(status, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ error: { message: 'Mid-turn compaction request rejected', code } }));
-    } else {
-      response.destroy();
-    }
   };
   const forwardIsolatedMidTurnCompact = async (
     content: Data,
@@ -394,6 +398,14 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         ? input.isMutatingTool(tool.name, toolInput)
         : resolveToolEffectClass(tool, tool.name, toolInput, input.tools) === 'external_mutation';
       const unwrapped = unwrapDeferredToolCall(tool.name, toolInput);
+      const waveCallMeta: WrapUpWaveCall = {
+        callId: canonicalId,
+        toolName: unwrapped.effectiveName,
+        input: unwrapped.effectiveInput,
+        isError: toolCallFailed,
+      };
+      completedToolMetaById.set(id, waveCallMeta);
+      if (canonicalId !== id) completedToolMetaById.set(canonicalId, waveCallMeta);
       const askQs = unwrapped.effectiveName === 'ask_user' ? unwrapped.effectiveInput.questions : undefined;
       const isSecretAsk = Array.isArray(askQs) && askQs.some((q) => record(q).isSecret === true);
       relayRecords.push({
@@ -469,38 +481,12 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         : [];
     if (declared.some((name) => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
     const canonId = (rawId: string) => normalizePiToolCallId(rawId, protocol);
-    const assistantCallNameById = new Map<string, string>();
-    for (const message of upstreamMessages) {
-      if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
-        for (const call of message.tool_calls) {
-          const rec = record(call);
-          const callId = str(rec.id);
-          const fnName = str(record(rec.function).name);
-          if (callId && fnName) assistantCallNameById.set(callId, fnName);
-        }
-      }
-      if (protocol === 'anthropic-messages' && message.role === 'assistant' && Array.isArray(message.content)) {
-        for (const block of message.content) {
-          const rec = record(block);
-          if (rec.type === 'tool_use') {
-            const callId = str(rec.id);
-            const fnName = str(rec.name);
-            if (callId && fnName) assistantCallNameById.set(callId, fnName);
-          }
-        }
-      }
-    }
-    for (const item of upstreamResponsesItems) {
-      if (item.type === 'function_call') {
-        const rawCallId = str(item.call_id) ?? str(item.id);
-        const fnName = str(item.name);
-        if (rawCallId && fnName) {
-          assistantCallNameById.set(rawCallId, fnName);
-          const canonical = canonId(rawCallId);
-          if (canonical !== rawCallId) assistantCallNameById.set(canonical, fnName);
-        }
-      }
-    }
+    const assistantCallNameById = collectAssistantCallNames({
+      protocol,
+      upstreamMessages,
+      upstreamResponsesItems,
+      canonId,
+    });
     if (isGeminiProtocol) {
       collectGeminiCallNames(upstreamGeminiContents, assistantCallNameById);
     }
@@ -764,7 +750,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     try {
       for (const callId of newToolIds) includedTools.add(callId);
       if (newToolIds.length > 0) {
-        wrapUpNudge.observeWave(newToolIds);
+        wrapUpNudge.observeWave(
+          resolvePiWrapUpWaveCalls(newToolIds, completedToolMetaById, assistantCallNameById, canonId),
+        );
       }
       if (canRecoverLocalToolError) {
         consecutiveLocalRecoveries = nextConsecutiveLocalRecoveries;

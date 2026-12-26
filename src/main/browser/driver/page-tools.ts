@@ -596,6 +596,43 @@ export async function executeBrowserTabs(
     return { tabId: tid, url: page.url(), title: await page.title().catch(() => '') };
   }
   if (action === 'close') {
+    const rawBatchIds = Array.isArray(input.tabIds)
+      ? input.tabIds.filter((idVal): idVal is string => typeof idVal === 'string' && idVal.trim().length > 0)
+      : [];
+    if (rawBatchIds.length > 0) {
+      const targetIds = new Set<string>(rawBatchIds.map((idVal) => idVal.trim()));
+      if (typeof input.tabId === 'string' && input.tabId.trim()) {
+        targetIds.add(input.tabId.trim());
+      }
+      const closedTabIds: string[] = [];
+      const notFoundTabIds: string[] = [];
+      const failedTabIds: string[] = [];
+      for (const tid of targetIds) {
+        const page = sess.pagesById.get(tid);
+        if (!page || page.isClosed()) {
+          notFoundTabIds.push(tid);
+          continue;
+        }
+        try {
+          await page.close();
+          closedTabIds.push(tid);
+        } catch {
+          failedTabIds.push(tid);
+        }
+      }
+      let remainingCount = 0;
+      for (const page of sess.pagesById.values()) {
+        if (!page.isClosed()) remainingCount += 1;
+      }
+      return {
+        closed: closedTabIds.length > 0,
+        action: 'close',
+        closedTabIds,
+        ...(notFoundTabIds.length > 0 ? { notFoundTabIds } : {}),
+        ...(failedTabIds.length > 0 ? { failedTabIds } : {}),
+        remainingCount,
+      };
+    }
     const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
     await page.close();
     return { closed: true, tabId };

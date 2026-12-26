@@ -320,6 +320,9 @@ export function createPi(
           onActivity: () => activeComplete?.touch(),
           holdIdle: () => (activeComplete ? activeComplete.hold() : () => {}),
           nativeAutoCompactionEnabled: enableAutoCompaction,
+          onWrapUpNudge: (decision) => {
+            input.onEvent?.({ kind: 'wrap_up_nudge', decision });
+          },
         });
         let rpc: ProtocolClient | undefined;
         try {

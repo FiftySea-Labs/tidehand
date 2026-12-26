@@ -1,6 +1,7 @@
 import type { Data } from '../../shared/host';
 import type { OutputLimitDetails } from '../../shared/models/output-limit';
 import type { ToolEffectClass } from './tool-effect';
+import type { WrapUpNudgeDecision } from './wrap-up-nudge';
 
 export type RuntimeHarnessKind = 'pi' | 'codex' | 'claude' | 'acp';
 
@@ -54,6 +55,10 @@ export type RuntimeObservationEvent =
   | {
       readonly kind: 'output_limit';
       readonly details?: OutputLimitDetails;
+    }
+  | {
+      readonly kind: 'wrap_up_nudge';
+      readonly decision: WrapUpNudgeDecision;
     }
   | {
       readonly kind: 'tool_preparing';

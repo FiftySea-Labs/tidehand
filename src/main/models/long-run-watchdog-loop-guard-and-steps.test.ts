@@ -388,9 +388,11 @@ test('AC-4: WrapUpNudgeController locks Soft and Final notes onto triggering wav
   const nudge = new WrapUpNudgeController({
     softWaves: 2,
     softCalls: 99,
+    softMinElapsedMs: 0,
     softElapsedMs: 999_999,
     finalWaves: 4,
     finalCalls: 99,
+    finalMinElapsedMs: 0,
     finalElapsedMs: 999_999,
     now: () => now,
   });
@@ -411,8 +413,8 @@ test('AC-4: WrapUpNudgeController locks Soft and Final notes onto triggering wav
     nudge,
   );
   assert.equal(chatOut[0]!.content, 'r1');
-  assert.match(String(chatOut[1]!.content), /Runtime budget notice:/);
-  assert.match(String(chatOut[2]!.content), /Runtime budget notice \(final\)/);
+  assert.match(String(chatOut[1]!.content), /Runtime pacing advisory:/);
+  assert.match(String(chatOut[2]!.content), /Runtime pacing advisory \(wrap-up\)/);
 
   const respOut = applyWrapUpNudgeToResponsesContinuation(
     [
@@ -422,7 +424,7 @@ test('AC-4: WrapUpNudgeController locks Soft and Final notes onto triggering wav
     nudge,
   );
   assert.equal(respOut[0]!.output, 'r1');
-  assert.match(String(respOut[1]!.output), /Runtime budget notice:/);
+  assert.match(String(respOut[1]!.output), /Runtime pacing advisory:/);
 
   const anthOut = applyWrapUpNudgeToAnthropicContinuation(
     [
@@ -438,7 +440,7 @@ test('AC-4: WrapUpNudgeController locks Soft and Final notes onto triggering wav
   );
   const blocks = anthOut[0]!.content as Array<{ content: string }>;
   assert.equal(blocks[0]!.content, 'r1');
-  assert.match(blocks[1]!.content, /Runtime budget notice \(final\)/);
+  assert.match(blocks[1]!.content, /Runtime pacing advisory \(wrap-up\)/);
 });
 
 test('AC-10: runs.listAllSteps reconstructs >120 chronological steps from run_events and projects safely over Remote RPC', async () => {
@@ -633,9 +635,11 @@ test('CR hardening: AttemptGuards unwraps deferred tool_call, tracks wave batchI
     const nudge = new WrapUpNudgeController({
       softWaves: 1,
       softCalls: 1,
+      softMinElapsedMs: 0,
       softElapsedMs: 999_999,
       finalWaves: 10,
       finalCalls: 10,
+      finalMinElapsedMs: 0,
       finalElapsedMs: 999_999,
       now: () => 0,
     });
@@ -647,7 +651,7 @@ test('CR hardening: AttemptGuards unwraps deferred tool_call, tracks wave batchI
     const respBlocks = respArray[0]!.output as Array<{ type: string; text: string }>;
     assert.equal(respBlocks.length, 2);
     assert.equal(respBlocks[1]!.type, 'input_text');
-    assert.match(respBlocks[1]!.text, /Runtime budget notice:/);
+    assert.match(respBlocks[1]!.text, /Runtime pacing advisory:/);
 
     const geminiOut = applyWrapUpNudgeToGeminiContinuation(
       [
@@ -662,7 +666,7 @@ test('CR hardening: AttemptGuards unwraps deferred tool_call, tracks wave batchI
       functionResponse: { response: { content: string; runtimeNotice?: string } };
     }>;
     assert.equal(geminiParts[0]!.functionResponse.response.content, 'article');
-    assert.match(String(geminiParts[0]!.functionResponse.response.runtimeNotice), /Runtime budget notice:/);
+    assert.match(String(geminiParts[0]!.functionResponse.response.runtimeNotice), /Runtime pacing advisory:/);
 
     // 6. Store-backed interaction pause keeps watchdog paused while run.status === 'waiting_approval'.
     store.put<Run>(STORE_TABLES.runs, {

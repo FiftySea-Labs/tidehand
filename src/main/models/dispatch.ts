@@ -20,7 +20,10 @@ import {
   isDeterministicReadOnlySafeCutoffCode,
   isMidTurnAutoFallbackEligibleCode,
   listSessionHandoffApprovals,
+  NON_COOLDOWN_REJECT_CODES,
   pickDispatchDiagnosticDetails,
+  resolveDispatchSessionIsolation,
+  withWrapUpNudges,
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
 import { createAttemptGuards, isProvenPreExecutionToolError } from './attempt-guards';
@@ -114,12 +117,6 @@ export {
 } from './dispatch-diagnostics';
 export { buildEmergencyOverflowMessages, resolvePromptCacheKey };
 
-const NON_COOLDOWN_REJECT_CODES = new Set([
-  'MODEL_CONTENT_FILTERED',
-  'MODEL_CONTEXT_OVERFLOW',
-  'MODEL_IMAGES_UNSUPPORTED',
-]);
-
 export async function dispatch(
   store: Store,
   secrets: Secrets,
@@ -135,18 +132,12 @@ export async function dispatch(
     run.request.modelOverride ?? prepared.selection ?? defaultSelection(store, run.request.executor.kind);
   if (!configured) throw new HostError('MODEL_SELECTION_REQUIRED');
   const { hostedRole, selection } = resolveHostedRoleSelection(store, configured, execution);
-  const nonOwnerOrigin =
-    (typeof run.request.origin?.principalId === 'string' &&
-      run.request.origin.principalId.trim().length > 0 &&
-      run.request.origin.principalId.trim() !== 'owner') ||
-    isNonOwnerChannelOrigin(run.request.origin);
-  const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-  const isolatedPrincipalSession = nonOwnerOrigin || isGroupChannel || prepared.metadata?.nonOwner === true;
-  const isOwned =
-    !isolatedPrincipalSession &&
-    run.request.executor.kind === 'bot' &&
-    prepared.sessionMode !== 'new_ephemeral' &&
-    !!prepared.sessionRef;
+  const { nonOwnerOrigin, isGroupChannel, isolatedPrincipalSession, isOwned } = resolveDispatchSessionIsolation(
+    run.request.origin,
+    run.request.executor.kind,
+    prepared,
+    isNonOwnerChannelOrigin(run.request.origin),
+  );
   const sessionId = isOwned ? computeHarnessSessionKey(run.request.executor.id, prepared.sessionRef!) : undefined;
   const rawSessionId = run.request.target.sessionId ?? prepared.sessionRef;
   const previous = sessionId ? store.get<OwnedSession>(TABLE.session, sessionId) : undefined;
@@ -864,7 +855,11 @@ export async function dispatch(
       });
       if (attemptGuards.abortError()) throw attemptGuards.abortError()!;
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
-      execution.phase(attemptId, 'terminal', { accepted, output, effect });
+      execution.phase(
+        attemptId,
+        'terminal',
+        withWrapUpNudges({ accepted, output, effect }, attemptGuards.wrapUpNudges()),
+      );
       attachDispatchedWarmSnapshot({
         sessionId,
         run,
@@ -1167,7 +1162,11 @@ export async function dispatch(
           observedLimit && !effectiveDiagDetails?.outputLimit
             ? { ...(effectiveDiagDetails ?? {}), outputLimit: observedLimit }
             : effectiveDiagDetails;
-        execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect });
+        execution.phase(
+          attemptId,
+          'terminal',
+          withWrapUpNudges({ code: effectiveCode, accepted, output, effect }, attemptGuards.wrapUpNudges()),
+        );
         const failedDetails =
           mergedDiag || switchOffer ? { ...(mergedDiag ?? {}), ...(switchOffer ? { switchOffer } : {}) } : undefined;
         throw new HostError(effectiveCode, failedDetails);
