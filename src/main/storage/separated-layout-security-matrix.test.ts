@@ -705,12 +705,13 @@ test('Post-migration legacy path alias allows read-only probes on own migrated B
       ownBotSandboxPath: realBotA,
     });
 
-    // 2. Real compound ACP probe from pre-migration conversation history (ls, find, if [...], [[...]])
+    // 2. Real compound ACP probes from pre-migration conversation history (ls, find, if [...], [[...]], stale .venv/bin/python)
     for (const allowedProbe of [
       `ls -laR "${realProject}" && echo "=== TOOLS ===" && which python3 uv; ls -la "${legacyBotA}/" 2>/dev/null || true; [ -d "${legacyActiveSkill}" ] || true`,
       `find "${legacyBotA}" -maxdepth 2 2>/dev/null || true`,
       `if [ -d "${legacyBotA}" ]; then ls -la "${legacyBotA}"; fi`,
       `[[ -d "${legacyBotA}" ]] && ls -la "${legacyBotA}" || true`,
+      `find "sub" -maxdepth 4 -ls; echo "---TOOLS---"; which uv python3 2>&1; ls -la "${legacyBotA}/" 2>&1; "${legacyBotA}/.venv-bambu/bin/python" -c "import trimesh, manifold3d, numpy; print('venv-bambu OK')" 2>&1`,
     ]) {
       assert.equal(
         evaluateNativeToolDecision({
@@ -795,7 +796,7 @@ test('Post-migration legacy path alias allows read-only probes on own migrated B
     });
     assert.equal(prep.mustApprove, false);
 
-    // 5. Mutations & dangerous find flags into legacy `<dataRoot>/bots/<ownId>` or `<dataRoot>/skills/<active>` MUST stay hard-denied
+    // 5. Mutations, traversal, & dangerous find/uv flags into legacy `<dataRoot>/bots/<ownId>` or `<dataRoot>/skills/<active>` MUST stay hard-denied
     for (const mutatingCmd of [
       `mkdir -p "${legacyBotA}"`,
       `echo x > "${join(legacyBotA, 'stale.txt')}"`,
@@ -803,6 +804,10 @@ test('Post-migration legacy path alias allows read-only probes on own migrated B
       `touch "${join(legacyActiveSkill, 'hack.txt')}"`,
       `find "${legacyBotA}" -delete`,
       `find "${legacyBotA}" -exec sh -c "id" {} \\;`,
+      `uv venv "${join(legacyBotA, '.venv')}"`,
+      `cat "${legacyBotA}/../bot-b/secret.txt"`,
+      `"${legacyBotA}/.venv-bambu/bin/python" -c "open('${join(dataRoot, 'vault', 'secret.enc')}').read()"`,
+      `"${legacyBotA}/.venv-bambu/bin/python" -c "open('${join(botBDir, 'secret.txt')}').read()"`,
     ]) {
       assert.equal(
         evaluateNativeToolDecision({

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { isSensitiveCredentialPath, normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
@@ -47,6 +48,24 @@ const FIND_MUTATING_OR_EXEC_FLAGS: ReadonlySet<string> = new Set([
   '-fprintf',
   '-fls',
 ]);
+const LEGACY_ALIAS_MUTATE_BINS: ReadonlySet<string> = new Set([
+  'mkdir',
+  'touch',
+  'ln',
+  'tee',
+  'cp',
+  'mv',
+  'install',
+  'rsync',
+  'dd',
+  'tar',
+  'unzip',
+  'rm',
+  'rmdir',
+  'chmod',
+  'chown',
+  'truncate',
+]);
 const VAR_DECL_BINS: ReadonlySet<string> = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
 const PIPELINE_EXEC_BINS: ReadonlySet<string> = new Set(['xargs', 'eval', 'source', '.']);
 const SHELL_VAR_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
@@ -64,6 +83,14 @@ export interface HostStateGuardOptions {
   readonly allowedReadDirs?: readonly string[];
   /** Optional writable directories under `dataRoot` (only relevant for non-separated test/legacy layouts). */
   readonly allowedWritableDirs?: readonly string[];
+  /**
+   * Optional pre-migration `<dataRoot>/{bots,skills}/<own>` aliases derived strictly for the
+   * current Owner run's own migrated BOT sandbox and active managed skills. When an alias no
+   * longer exists on disk, Owner interactive `trusted` allows non-mutating probes (including
+   * stale `.venv/bin/python` checks from pre-migration transcripts) to hit clean OS ENOENT
+   * instead of aborting ACP runs with `data_root_protected`.
+   */
+  readonly migratedLegacyReadAliases?: readonly string[];
 }
 
 function isWithinDir(candidate: string, dirPath: string): boolean {
@@ -184,6 +211,102 @@ export function shellReferencesOwnerTrustedForbiddenTarget(
         return true;
       }
       scrubbed = scrubbed.replace(new RegExp(escaped, 'gi'), '__TIDEHAND_AUTHORIZED_ATTACHMENT__');
+    }
+  }
+
+  // For pre-migration legacy aliases that no longer exist on disk (`!existsSync`), allow
+  // Owner interactive `trusted` non-mutating probes (including stale `.venv/bin/python` calls
+  // remembered from pre-migration transcripts) to reach the OS and fail cleanly with ENOENT
+  // rather than aborting ACP turns with `data_root_protected` — while still hard-blocking any
+  // traversal (`..`), output redirection, creation/mutation command, or sibling/DB target.
+  if (options?.migratedLegacyReadAliases?.length) {
+    const aliasVariants: string[] = [];
+    for (const aliasDir of options.migratedLegacyReadAliases) {
+      const trimmed = aliasDir?.trim();
+      if (!trimmed) continue;
+      const resolved = resolveRealOrParent(trimmed);
+      if (existsSync(trimmed) || existsSync(resolved)) continue;
+      aliasVariants.push(trimmed.replace(/[\\/]+$/, ''));
+      const cleanResolved = resolved.replace(/[\\/]+$/, '');
+      if (cleanResolved !== trimmed.replace(/[\\/]+$/, '')) aliasVariants.push(cleanResolved);
+    }
+    if (aliasVariants.length > 0) {
+      aliasVariants.sort((a, b) => b.length - a.length);
+      const cmpVariants = aliasVariants.map((v) => normalizePathForCompare(v));
+      const matchesAliasWord = (rawWord: string): { matched: boolean; hasTraversal: boolean } => {
+        const cmp = normalizePathForCompare(rawWord);
+        for (const variant of cmpVariants) {
+          const idx = cmp.indexOf(variant);
+          if (idx < 0) continue;
+          const tail = cmp.slice(idx + variant.length);
+          if (tail === '' || tail.startsWith('/') || tail.startsWith('\\')) {
+            const hasTraversal = /(?:^|[\\/])\.\.(?:$|[\\/])/.test(tail);
+            return { matched: true, hasTraversal };
+          }
+        }
+        return { matched: false, hasTraversal: false };
+      };
+
+      const { tokens } = tokenizeShell(scrubbed);
+      let segWords: string[] = [];
+      let segOutRedirs: string[] = [];
+      let pendingRedir: 'out' | 'in' | null = null;
+      const checkLegacySegment = (): boolean => {
+        if (segWords.length === 0 && segOutRedirs.length === 0) return false;
+        for (const redir of segOutRedirs) {
+          if (matchesAliasWord(redir).matched) return true;
+        }
+        let touchedAlias = false;
+        for (const word of segWords) {
+          const hit = matchesAliasWord(word);
+          if (hit.matched) {
+            if (hit.hasTraversal) return true;
+            touchedAlias = true;
+          }
+        }
+        if (touchedAlias) {
+          const { bin, args } = unwrapCommand(segWords);
+          if (LEGACY_ALIAS_MUTATE_BINS.has(bin)) return true;
+          if (bin === 'find' && args.some((a) => FIND_MUTATING_OR_EXEC_FLAGS.has(a.toLowerCase()))) return true;
+          if (bin === 'uv' && (args[0] === 'venv' || args[0] === 'init')) return true;
+        }
+        segWords = [];
+        segOutRedirs = [];
+        pendingRedir = null;
+        return false;
+      };
+      for (const tok of tokens) {
+        if (tok.kind === 'op') {
+          if (isSegmentSeparator(tok.value)) {
+            if (checkLegacySegment()) return true;
+          } else if (isOutputRedirOp(tok.value)) {
+            pendingRedir = 'out';
+          } else if (isInputRedirOp(tok.value)) {
+            pendingRedir = 'in';
+          } else {
+            pendingRedir = null;
+          }
+          continue;
+        }
+        if (pendingRedir === 'out') {
+          segOutRedirs.push(tok.value);
+          pendingRedir = null;
+        } else if (pendingRedir === 'in') {
+          pendingRedir = null;
+        } else {
+          segWords.push(tok.value);
+        }
+      }
+      if (checkLegacySegment()) return true;
+
+      for (const variant of aliasVariants) {
+        const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        scrubbed = scrubbed.replace(new RegExp(`${escaped}(?:[\\\\/][^\\s'"\`;|&()<>\\n\\r]*)*`, 'gi'), (fullMatch) => {
+          const tail = fullMatch.slice(variant.length);
+          if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(tail)) return fullMatch;
+          return '__TIDEHAND_MIGRATED_LEGACY_ALIAS__';
+        });
+      }
     }
   }
 

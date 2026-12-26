@@ -450,6 +450,7 @@ export async function prepareShellExecution(params: {
     ...(runReadFilePaths?.length ? { allowedReadFiles: runReadFilePaths } : {}),
     ...(secondaryReadDirs.length ? { allowedReadDirs: secondaryReadDirs } : {}),
     ...(hostStateWritableDirs.length ? { allowedWritableDirs: hostStateWritableDirs } : {}),
+    ...(migratedLegacyReadAliases.length ? { migratedLegacyReadAliases } : {}),
   };
   const readonlyHostStateGuardOptions = {
     ...(runReadFilePaths?.length ? { allowedReadFiles: runReadFilePaths } : {}),
