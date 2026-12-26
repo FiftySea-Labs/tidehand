@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isPairingSafeDirectUrl, normalizeDirectEndpointHint } from '@tidehand/remote-protocol';
 import { HostError, type Data } from '../../shared/host';
 import { modelProtocol, providerPreset } from '../../shared/provider-presets';
@@ -15,6 +15,7 @@ import { registerModelNetworkFetch } from '../models/proxy-env';
 import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
 import { registerFfmpegVideoTranscoderIfAvailable } from '../platform/ffmpeg-video-transcoder';
 import { getActiveVideoTranscoder } from '../platform/video-transcoder';
+import { registerStorageLayout } from '../policy/storage-layout';
 import type { PushDeliveryMode, RelayMode } from '../remote/devices';
 import { startControlSocket, type ControlSocketHandle } from './control-socket';
 import { createFileSecretBackend } from './file-secrets';
@@ -26,6 +27,7 @@ const serverLog = createLogger('server');
 
 export interface HeadlessServerOptions {
   dataDir?: string;
+  assetsDir?: string;
   host?: string;
   port?: number;
   publicUrl?: string;
@@ -116,16 +118,40 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
   const modelTransport = createModelOutboundTransport();
   registerModelNetworkFetch(modelTransport.fetch);
 
-  const dataDir = options.dataDir ?? resolveDefaultServerDataDir();
+  const dataDir = resolve(options.dataDir ?? resolveDefaultServerDataDir());
   const workspaceDir = join(dataDir, 'workspace');
+  const rawAssetsDir = options.assetsDir?.trim() || process.env.TIDEHAND_USER_ASSETS_DIR?.trim();
+  if (rawAssetsDir && !isAbsolute(rawAssetsDir)) {
+    throw new HostError('INVALID_DIRECTORY', {
+      field: 'assetsDir',
+      reason: 'User assets directory must be an absolute path.',
+    });
+  }
+  const assetsDir = rawAssetsDir ? resolve(rawAssetsDir) : join(dataDir, 'assets');
+  const relFromWs = relative(workspaceDir, assetsDir);
+  const relWsFromAssets = relative(assetsDir, workspaceDir);
+  if (
+    relFromWs === '' ||
+    (!relFromWs.startsWith('..') && !isAbsolute(relFromWs)) ||
+    relWsFromAssets === '' ||
+    (!relWsFromAssets.startsWith('..') && !isAbsolute(relWsFromAssets))
+  ) {
+    throw new HostError('INVALID_DIRECTORY', {
+      field: 'assetsDir',
+      reason: 'User assets directory must be physically disjoint from the host workspace state directory.',
+    });
+  }
+  registerStorageLayout(workspaceDir, { userAssetsRoot: assetsDir });
   const logsDir = join(dataDir, 'logs');
   const crashDumpsDir = join(dataDir, 'crash-dumps');
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+  mkdirSync(assetsDir, { recursive: true, mode: 0o700 });
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') {
     chmodSync(dataDir, 0o700);
     chmodSync(workspaceDir, 0o700);
+    chmodSync(assetsDir, 0o700);
     chmodSync(logsDir, 0o700);
   }
 

@@ -255,11 +255,25 @@ export function processEnv(dir: string, executable: string, values: NodeJS.Proce
   const defaultPaths = [location, dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
   if (basename(executable) === 'codex') defaultPaths.splice(1, 0, join(location, '..', 'codex-path'));
   const callerPaths = values.PATH ? values.PATH.split(delimiter).filter(Boolean) : [];
+  // Keep `HOME: dir` for ephemeral CLI config isolation while anchoring Python/uv
+  // package-manager stores to durable host user directories so `uv venv` never
+  // creates symlinks pointing into a temporary session folder that gets deleted.
+  const hostHome = homedir();
+  const durableToolchainEnv: NodeJS.ProcessEnv = {
+    UV_PYTHON_INSTALL_DIR: process.env.UV_PYTHON_INSTALL_DIR || join(hostHome, '.local', 'share', 'uv', 'python'),
+    UV_CACHE_DIR: process.env.UV_CACHE_DIR || join(hostHome, '.cache', 'uv'),
+    UV_TOOL_DIR: process.env.UV_TOOL_DIR || join(hostHome, '.local', 'share', 'uv', 'tools'),
+    UV_TOOL_BIN_DIR: process.env.UV_TOOL_BIN_DIR || join(hostHome, '.local', 'bin'),
+    PIP_CACHE_DIR:
+      process.env.PIP_CACHE_DIR ||
+      (process.platform === 'darwin' ? join(hostHome, 'Library', 'Caches', 'pip') : join(hostHome, '.cache', 'pip')),
+  };
   return {
     HOME: dir,
     TMPDIR: tmpdir(),
     LANG: 'en_US.UTF-8',
     NO_COLOR: '1',
+    ...durableToolchainEnv,
     ...values,
     PATH: mergePathEnv([...callerPaths, ...defaultPaths]),
   };

@@ -1,17 +1,30 @@
-import { mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { extname, isAbsolute, join, parse, resolve } from 'node:path';
+import { extname, isAbsolute, parse, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
 import { within } from '../platform/safe-fs';
 import { isSensitiveCredentialPath } from '../policy/sensitive-paths';
+import { listManagedSkillsBaseDirs, resolveManagedSkillsRoot } from '../policy/storage-layout';
 import { ALLOWED_SKILL_COMPANION_EXTENSIONS } from '../skills/frontmatter';
 import { isSensitiveWorkspacePath } from './turn-changes';
 
 export function managedSkillsRoot(dataRoot?: string): string {
   if (!dataRoot) throw new HostError('STORAGE_UNAVAILABLE', { reason: 'Managed skills directory is unavailable.' });
-  const root = join(dataRoot, 'skills');
+  const root = resolveManagedSkillsRoot(dataRoot);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   return realpathSync(root);
+}
+
+/**
+ * Returns the canonical managed skills base directory containing `realTargetPath`
+ * (supporting both the separated assets root and legacy `<dataRoot>/skills`).
+ */
+export function resolveContainingManagedSkillsBase(realTargetPath: string, dataRoot: string): string {
+  return (
+    listManagedSkillsBaseDirs(dataRoot).find(
+      (base) => existsSync(base) && within(realpathSync(base), realTargetPath),
+    ) ?? resolveManagedSkillsRoot(dataRoot)
+  );
 }
 
 export function validateCompanionRelativePath(rawPath: string): string {

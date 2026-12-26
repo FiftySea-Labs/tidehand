@@ -29,6 +29,7 @@ import { INBOX_WATCHED_SCOPES, type UnifiedInboxDomain } from '../domains/inbox-
 import { createOnboardingDomain } from '../domains/onboarding';
 import { createSideQuestion } from '../domains/side-question';
 import { openWorkspace } from '../storage/sqlite';
+import { runStartupUserAssetsMigration } from '../storage/migrate-user-assets-layout';
 import { countRunsByStatuses } from '../storage/indexed-queries';
 import { createArtifacts } from '../storage/artifacts';
 import { createRuntime } from '../runtime/runs';
@@ -177,11 +178,6 @@ export type CoreHostAdapters = {
   autoRefreshAccountQuotas?: boolean;
 };
 
-const UNSUPPORTED_PERMISSIONS: MacPermissionsSnapshot = {
-  screenRecording: 'unsupported',
-  accessibility: 'unsupported',
-};
-
 /**
  * Platform-agnostic TideHand Host core (zero Electron imports).
  * Shared by Electron Desktop (`src/main/desktop/host.ts`) and headless server (`src/main/server/`).
@@ -268,6 +264,7 @@ export function createCoreHost(
 
   const eventLoop = createEventLoopDelayMonitor();
   eventLoop.enable();
+  runStartupUserAssetsMigration(store, root, hostLog);
 
   const buildCommit = resolveMainBuildCommit({
     override: adapters.diagnostics?.gitCommit,
@@ -367,7 +364,8 @@ export function createCoreHost(
     trashItem: platform.trashItem,
     computerOptions: {
       fetchAsset: fetchRuntime,
-      probePermissions: platform.probeMacPermissions ?? (() => UNSUPPORTED_PERMISSIONS),
+      probePermissions:
+        platform.probeMacPermissions ?? (() => ({ screenRecording: 'unsupported', accessibility: 'unsupported' })),
       ...(platform.computerSafety ? { safety: platform.computerSafety } : {}),
       onChange,
     },

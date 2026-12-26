@@ -20,6 +20,8 @@ import {
   type Store,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { listManagedSkillsBaseDirs, resolveManagedSkillsRoot } from '../policy/storage-layout';
+import { resolveContainingManagedSkillsBase } from './skill-source-guard';
 import { createLogger } from '../diagnostics/logger';
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
@@ -166,8 +168,9 @@ function resolveUniqueCreateSlug(params: {
     .slice(0, 6);
   const needsSuffix = (candidate: string): boolean => {
     if (params.dataRoot) {
-      const candidateDir = resolve(params.dataRoot, 'skills', candidate);
-      if (existsSync(candidateDir)) return true;
+      if (listManagedSkillsBaseDirs(params.dataRoot).some((base) => existsSync(resolve(base, candidate)))) {
+        return true;
+      }
     }
     return params.store
       .list<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE)
@@ -505,7 +508,12 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       }
       if (existsSync(existing.path)) {
         try {
-          previousContent = readBoundedFile(existing.path, join(dataRoot, 'skills'), MAX_SKILL_MD_BYTES);
+          const realExisting = realpathSync(existing.path);
+          previousContent = readBoundedFile(
+            realExisting,
+            resolveContainingManagedSkillsBase(realExisting, dataRoot),
+            MAX_SKILL_MD_BYTES,
+          );
         } catch (err) {
           if (err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE') {
             return { enqueued: false, reason: 'resource_too_large' };
@@ -814,7 +822,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       if (!dataRoot || !isManagedSkillPath(skill.path, dataRoot)) {
         throw new HostError('SKILL_EXTERNAL_READONLY', {
           skillId: skill.id,
-          reason: 'Only TideHand-managed skills under <dataRoot>/skills/ can be updated.',
+          reason: 'Only TideHand-managed skills can be updated.',
         });
       }
       let realTargetPath: string;
@@ -828,7 +836,11 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       }
 
       const previousContent = existsSync(realTargetPath)
-        ? readBoundedFile(realTargetPath, join(dataRoot, 'skills'), MAX_SKILL_MD_BYTES)
+        ? readBoundedFile(
+            realTargetPath,
+            resolveContainingManagedSkillsBase(realTargetPath, dataRoot),
+            MAX_SKILL_MD_BYTES,
+          )
         : '';
       const metaSafety = validateSkillMetadataNoSecrets({
         summary: suggestion.summary,
@@ -928,7 +940,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     if (!quality.ok) {
       throw new HostError(quality.code, { reason: quality.reason });
     }
-    const baseDir = resolve(dataRoot, 'skills');
+    const baseDir = resolveManagedSkillsRoot(dataRoot);
     mkdirSync(baseDir, { recursive: true, mode: 0o700 });
     const realBase = realpathSync(baseDir);
     const slug = suggestion.targetSlug ?? sanitizeSlug(suggestion.targetSkillName);

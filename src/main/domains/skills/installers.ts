@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { HostError, type Data, type Store } from '../../../shared/host';
 import { resolveRuntimeFetch } from '../../platform/runtime-fetch';
 import { within } from '../../platform/safe-fs';
+import { listManagedSkillsBaseDirs } from '../../policy/storage-layout';
 import { swapStagedSkillDirAtomically, verifyManagedTargetDir } from '../../skills/atomic-swap';
 import { sanitizeSkillMetadataText } from '../../skills/frontmatter';
 import { assertSkillManifestSize } from '../../skills/limits';
@@ -215,8 +216,9 @@ export function createSkillInstallers(deps: SkillInstallerDeps) {
       const desc = skillDescription(selected.content);
       const isManaged =
         Boolean(dataRoot) &&
-        existsSync(join(dataRoot!, 'skills')) &&
-        within(realpathSync(join(dataRoot!, 'skills')), selected.path);
+        listManagedSkillsBaseDirs(dataRoot!).some(
+          (base) => existsSync(base) && within(realpathSync(base), selected.path),
+        );
       const value: Skill = {
         id: id(),
         version: 1,

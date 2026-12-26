@@ -7,7 +7,7 @@ import { HostError, type Execution, type Run, type Store } from '../../shared/ho
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createAcpPermissionGate } from '../models/acp/permission-gate';
 import { evaluateNativeToolDecision, resolveExecutionProfile } from '../models/execution-profile';
-import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
+import { shellReferencesHostStateDir } from '../policy/host-state-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isSensitivePath, isZeroFloorProtectedPath } from '../policy/sensitive-paths';
 import { prepareShellExecution } from './shell-tool';
@@ -579,8 +579,8 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
         await isProtectedExternalPath(lowerVaultPath, dataRoot, ownWs, [], undefined, { trustedOwnerBypass: true }),
         true,
       );
-      assert.equal(shellReferencesDataRoot(`cat "${lowerVaultPath}"`, dataRoot, ownWs, ownWs), true);
-      assert.equal(shellReferencesDataRoot(`cat "${lowerSiblingPath}"`, dataRoot, ownWs, ownWs), true);
+      assert.equal(shellReferencesHostStateDir(`cat "${lowerVaultPath}"`, dataRoot, ownWs, ownWs), true);
+      assert.equal(shellReferencesHostStateDir(`cat "${lowerSiblingPath}"`, dataRoot, ownWs, ownWs), true);
 
       await assert.rejects(
         prepareShellExecution({

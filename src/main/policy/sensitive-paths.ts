@@ -1,5 +1,6 @@
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
+import { listIsolatedHostContainerRoots } from './storage-layout';
 
 /**
  * Canonical sensitive path and credential file predicates shared across
@@ -108,6 +109,7 @@ const ZERO_FLOOR_DB_AND_TOKEN_BASENAMES = new Set([
   'state.sqlite',
   'state.sqlite-wal',
   'state.sqlite-shm',
+  'master.key',
   'antigravity-oauth-token',
   'acp_token.json',
 ]);
@@ -346,27 +348,31 @@ export function isZeroFloorProtectedPath(
   }
 
   const inOwnWorkspace = workspacePath ? isWithinWorkspace(resolved, workspacePath) : false;
-  if (dataRoot && isWithinWorkspace(resolved, dataRoot) && !inOwnWorkspace) {
-    if (allowedDataRootDirs?.length) {
-      let resolvedDataRoot: string | undefined;
-      try {
-        resolvedDataRoot = resolveRealOrParentStrict(dataRoot);
-      } catch {
-        resolvedDataRoot = undefined;
-      }
-      for (const dir of allowedDataRootDirs) {
-        if (!dir) continue;
+  if (dataRoot && !inOwnWorkspace) {
+    const isolatedContainers = listIsolatedHostContainerRoots(dataRoot);
+    const matchedContainer = isolatedContainers.find((container) => isWithinWorkspace(resolved, container));
+    if (matchedContainer) {
+      if (allowedDataRootDirs?.length) {
+        let resolvedContainer: string | undefined;
         try {
-          const resolvedDir = resolveRealOrParentStrict(dir);
-          // Never allow `dataRoot` itself or any ancestor of `dataRoot` (e.g. `/` or `$HOME`) as an exemption.
-          if (resolvedDataRoot && isWithinWorkspace(resolvedDataRoot, resolvedDir)) continue;
-          if (isWithinWorkspace(resolved, resolvedDir)) return false;
+          resolvedContainer = resolveRealOrParentStrict(matchedContainer);
         } catch {
-          // Ignore invalid or unresolvable allowlist directory.
+          resolvedContainer = undefined;
+        }
+        for (const dir of allowedDataRootDirs) {
+          if (!dir) continue;
+          try {
+            const resolvedDir = resolveRealOrParentStrict(dir);
+            // Never allow any isolated container root itself or any ancestor of it (e.g. `/` or `$HOME`) as an exemption.
+            if (resolvedContainer && isWithinWorkspace(resolvedContainer, resolvedDir)) continue;
+            if (isWithinWorkspace(resolved, resolvedDir)) return false;
+          } catch {
+            // Ignore invalid or unresolvable allowlist directory.
+          }
         }
       }
+      return true;
     }
-    return true;
   }
 
   return false;

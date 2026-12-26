@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type Execution, type Run, type Store } from '../../../shared/host';
 import { isSensitiveCredentialPath, isZeroFloorProtectedPath, resolveRealOrParent } from '../../policy/sensitive-paths';
+import { listIsolatedHostContainerRoots } from '../../policy/storage-layout';
 import {
   hasWorkspaceReadAccess,
   resolveExecutorWorkspace,
@@ -150,25 +151,27 @@ export function assertSafeDirectoryRootSync(rawPath: string, options: DirectoryB
   }
 
   if (options.dataRoot) {
-    const realDataRoot = resolveRealOrParent(options.dataRoot);
-    if (within(realDataRoot, real)) {
-      const ownWsReal = options.ownWorkspacePath ? resolveRealOrParent(options.ownWorkspacePath) : undefined;
-      const allowedOwn = Boolean(
-        options.allowOwnWorkspace && ownWsReal && real !== realDataRoot && within(ownWsReal, real),
-      );
-      if (!allowedOwn) {
-        throw new HostError('SENSITIVE_PATH_BLOCKED', {
-          ...(options.field ? { field: options.field } : {}),
-          reason: 'Directory cannot point inside TideHand internal data root.',
-        });
+    const ownWsReal = options.ownWorkspacePath ? resolveRealOrParent(options.ownWorkspacePath) : undefined;
+    for (const container of listIsolatedHostContainerRoots(options.dataRoot)) {
+      const realContainer = resolveRealOrParent(container);
+      if (within(realContainer, real)) {
+        const allowedOwn = Boolean(
+          options.allowOwnWorkspace && ownWsReal && real !== realContainer && within(ownWsReal, real),
+        );
+        if (!allowedOwn) {
+          throw new HostError('SENSITIVE_PATH_BLOCKED', {
+            ...(options.field ? { field: options.field } : {}),
+            reason: 'Directory cannot point inside TideHand isolated host data or sibling workspace containers.',
+          });
+        }
       }
-    }
-    if (real !== realDataRoot && within(real, realDataRoot)) {
-      if (rejectBroad) {
-        throw new HostError('SENSITIVE_PATH_BLOCKED', {
-          ...(options.field ? { field: options.field } : {}),
-          reason: 'Directory cannot encompass TideHand internal data root.',
-        });
+      if (real !== realContainer && within(real, realContainer)) {
+        if (rejectBroad) {
+          throw new HostError('SENSITIVE_PATH_BLOCKED', {
+            ...(options.field ? { field: options.field } : {}),
+            reason: 'Directory cannot encompass TideHand isolated host data or workspace containers.',
+          });
+        }
       }
     }
   }
@@ -224,18 +227,24 @@ export async function isProtectedExternalPath(
   let resolvedRealPathForCheck: string | undefined;
   if (dataRoot) {
     try {
-      const realDataRoot = await safeRealpath(dataRoot);
       const resolvedRealPath = await withFsTimeout(() => safeRealpath(resolve(realPath)), {
         targetPath: realPath,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal,
       });
       resolvedRealPathForCheck = resolvedRealPath;
-      if (within(realDataRoot, resolvedRealPath)) {
+      for (const container of listIsolatedHostContainerRoots(dataRoot)) {
+        let realContainer: string;
+        try {
+          realContainer = await safeRealpath(container);
+        } catch {
+          realContainer = resolveRealOrParent(container);
+        }
+        if (!within(realContainer, resolvedRealPath)) continue;
         if (ownWorkspacePath) {
           try {
             const realOwnWs = await safeRealpath(ownWorkspacePath);
-            if (!within(realOwnWs, realDataRoot) && within(realOwnWs, resolvedRealPath)) {
+            if (!within(realOwnWs, realContainer) && within(realOwnWs, resolvedRealPath)) {
               matchedAllowedDataRootDir = realOwnWs;
             }
           } catch {
@@ -247,8 +256,8 @@ export async function isProtectedExternalPath(
             if (!dir) continue;
             try {
               const realAllowedDir = await safeRealpath(dir);
-              // Reject `dataRoot` itself or any ancestor of `dataRoot` (e.g. `/` or `$HOME`).
-              if (!within(realAllowedDir, realDataRoot) && within(realAllowedDir, resolvedRealPath)) {
+              // Reject the container root itself or any ancestor (e.g. `/` or `$HOME`).
+              if (!within(realAllowedDir, realContainer) && within(realAllowedDir, resolvedRealPath)) {
                 matchedAllowedDataRootDir = realAllowedDir;
                 break;
               }
@@ -326,7 +335,13 @@ export async function resolveTrustedExternalReadTarget(
   dataRoot: string | undefined,
   runReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
-  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean; privateOwnerGroup?: boolean; store?: Store },
+  options?: {
+    allowSafeSshConfig?: boolean;
+    trustedOwnerBypass?: boolean;
+    privateOwnerGroup?: boolean;
+    store?: Store;
+    allowedDataRootDirs?: readonly string[];
+  },
 ): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!isAbsolute(requested)) return undefined;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
@@ -362,11 +377,15 @@ export async function resolveTrustedExternalReadTarget(
     }
     throw new HostError('RESOURCE_UNREADABLE');
   }
+  const mergedAllowedDataRootDirs = [
+    ...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
+    ...(options?.allowedDataRootDirs ?? []),
+  ];
   if (
     await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, signal, {
       ...options,
       trustedOwnerBypass: options?.trustedOwnerBypass ?? true,
-      ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+      ...(mergedAllowedDataRootDirs.length > 0 ? { allowedDataRootDirs: mergedAllowedDataRootDirs } : {}),
     })
   ) {
     throwSensitivePathBlocked(realPath);

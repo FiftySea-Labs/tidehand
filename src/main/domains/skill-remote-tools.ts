@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { listManagedSkillsBaseDirs } from '../policy/storage-layout';
 import { evaluateToolApprovalPolicy } from '../tools/approval-middleware';
 import type { ToolApprovalOptions } from '../tools/types';
 import { digest } from './common';
@@ -115,10 +116,12 @@ function findExistingManagedSkill(
     .list<Item & { name?: string; path?: string; status?: string }>(STORE_TABLES.skills)
     .filter((row) => row.status !== 'removed');
   if (dataRoot) {
-    const expectedManifest = join(dataRoot, 'skills', slug, 'SKILL.md');
-    const resolvedTarget = existsSync(expectedManifest) ? realpathSync(expectedManifest) : expectedManifest;
-    const hit = rows.find((row) => row.path === resolvedTarget || row.path === expectedManifest);
-    if (hit) return hit;
+    for (const skillsBase of listManagedSkillsBaseDirs(dataRoot)) {
+      const expectedManifest = join(skillsBase, slug, 'SKILL.md');
+      const resolvedTarget = existsSync(expectedManifest) ? realpathSync(expectedManifest) : expectedManifest;
+      const hit = rows.find((row) => row.path === resolvedTarget || row.path === expectedManifest);
+      if (hit) return hit;
+    }
   }
   const suffix = `/skills/${slug}/SKILL.md`;
   return rows.find((row) => typeof row.path === 'string' && row.path.replace(/\\/g, '/').endsWith(suffix));

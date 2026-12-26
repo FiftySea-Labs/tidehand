@@ -10,8 +10,8 @@ import {
 export { defaultBotWorkspacePath, defaultBotWorkspacesRoot, isDefaultBotWorkspace, sanitizeBotWorkspaceSegment };
 
 /**
- * Ensures `<dataRoot>/bots/<botId>` exists on disk and returns its canonical realpath.
- * Reports `created: true` only when this call created the leaf directory itself.
+ * Ensures the BOT's default managed workspace (`<userAssetsRoot>/bots/<botId>`) exists on disk
+ * and returns its canonical realpath. Reports `created: true` only when this call created the leaf directory itself.
  */
 export function ensureDefaultBotWorkspace(dataRoot: string, botId: string): { path: string; created: boolean } {
   const rootDir = defaultBotWorkspacesRoot(dataRoot);

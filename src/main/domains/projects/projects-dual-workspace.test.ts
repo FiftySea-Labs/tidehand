@@ -7,7 +7,7 @@ import { HostError, type Execution, type PreparedRun, type Run, type Runs } from
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { createSystemSegments } from '../../context/segments';
 import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../../models/execution-profile';
-import { shellReferencesDataRoot } from '../../policy/data-root-shell-guard';
+import { shellReferencesHostStateDir } from '../../policy/host-state-guard';
 import { isZeroFloorProtectedPath } from '../../policy/sensitive-paths';
 import { resolveExecutorWorkspace } from '../../policy/workspace-scope';
 import { createRemoteAclEnforcer, createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../../remote/acl';
@@ -249,25 +249,26 @@ test('Session-scoped dual workspace: Project session (default sandbox BOT) uses 
     });
     assert.ok(sbpl.includes(botSandbox), 'Seatbelt must carve out read access for ownBotSandboxPath');
     assert.equal(
-      shellReferencesDataRoot(
+      shellReferencesHostStateDir(
         `cat "${join(botSandbox, 'bot-note.md')}"`,
         dataRoot,
         project.rootPath,
         project.rootPath,
-        undefined,
-        [botSandbox],
+        {
+          allowedReadDirs: [botSandbox],
+        },
       ),
       false,
     );
     assert.equal(
-      shellReferencesDataRoot(`cat "${join(siblingSandbox, 'sibling.txt')}"`, dataRoot, project.rootPath, [
+      shellReferencesHostStateDir(`cat "${join(siblingSandbox, 'sibling.txt')}"`, dataRoot, project.rootPath, [
         project.rootPath,
         botSandbox,
       ]),
       true,
     );
     assert.equal(
-      shellReferencesDataRoot(`cat "${join(dataRoot, 'host.sqlite')}"`, dataRoot, project.rootPath, [
+      shellReferencesHostStateDir(`cat "${join(dataRoot, 'host.sqlite')}"`, dataRoot, project.rootPath, [
         project.rootPath,
         botSandbox,
       ]),
@@ -830,7 +831,7 @@ test('CR P0/P1 regressions: trusted shell zero-floor escapes, ancestor dataRoot,
       }),
       true,
     );
-    assert.equal(shellReferencesDataRoot(`cat "${dbTarget}"`, dataRoot, projA.rootPath, dirname(dataRoot)), true);
+    assert.equal(shellReferencesHostStateDir(`cat "${dbTarget}"`, dataRoot, projA.rootPath, dirname(dataRoot)), true);
 
     // P0-1 #1 & #2 (precision Owner data-root boundary): Unsandboxed `trusted` shell allows Owner
     // workspace operations (`mkdir -p`, `cat`) strictly inside `ownBotSandboxPath`, while STILL
