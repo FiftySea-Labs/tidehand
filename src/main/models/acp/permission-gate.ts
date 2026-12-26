@@ -6,6 +6,7 @@ import { classifyToolDenialSource, type PermissionDenialSource } from '../../pol
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
 import { isPathInImmutableDir, isProjectMetadataRelPath } from '../../policy/project-scope';
 import { isWithinWorkspace, isZeroFloorProtectedPath } from '../../policy/sensitive-paths';
+import { listMigratedLegacyAssetAliasDirs } from '../../policy/storage-layout';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath, resolveTargetPathFailClosed } from '../acp-sandbox';
 import {
@@ -684,12 +685,20 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const canMutateOwnerSkillDirs = canMutateOwnerSkillAndSandbox(liveProfile);
     const allowedReadFiles = !isWrite ? liveProfile?.allowedReadFiles : undefined;
     const allowedSkillDirs = liveProfile?.allowedSkillDirs?.length ? liveProfile.allowedSkillDirs : undefined;
+    const effectiveDataRoot = options.dataRoot ?? options.executionProfile?.dataRoot;
+    const migratedLegacyReadAliases = !isWrite
+      ? listMigratedLegacyAssetAliasDirs(effectiveDataRoot, [
+          options.cwd,
+          liveProfile?.ownBotSandboxPath,
+          ...(allowedSkillDirs ?? []),
+        ])
+      : [];
     const allowedDataRootDirs = [
       ...(liveProfile?.ownBotSandboxPath ? [liveProfile.ownBotSandboxPath] : []),
       ...((!isWrite || canMutateOwnerSkillDirs) && allowedSkillDirs ? allowedSkillDirs : []),
+      ...migratedLegacyReadAliases,
     ];
     const effectiveAllowedDataRootDirs = allowedDataRootDirs.length > 0 ? allowedDataRootDirs : undefined;
-    const effectiveDataRoot = options.dataRoot ?? options.executionProfile?.dataRoot;
     for (const target of paths) {
       const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
       if (!resolvedTarget) return { allowed: false, reason: 'path_guard_denied' };
@@ -759,8 +768,8 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             );
           const matchesAllowedSkillDir =
             Boolean(decision.resolvedPath) &&
-            Boolean(allowedSkillDirs?.length) &&
-            isWithinAnyDir(decision.resolvedPath!, allowedSkillDirs);
+            Boolean(allowedSkillDirs?.length || migratedLegacyReadAliases.length) &&
+            isWithinAnyDir(decision.resolvedPath!, [...(allowedSkillDirs ?? []), ...migratedLegacyReadAliases]);
           if (!matchesAllowedFile && !matchesAllowedSkillDir) {
             if (
               decision.resolvedPath &&

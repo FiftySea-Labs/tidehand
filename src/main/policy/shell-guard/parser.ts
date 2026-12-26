@@ -69,6 +69,7 @@ export const SAFE_READONLY_BINS: ReadonlySet<string> = new Set([
   'true',
   'false',
   'test',
+  '[',
   'id',
   'grep',
   'egrep',
