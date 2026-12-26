@@ -94,6 +94,8 @@ export type AcpUpdateTranslatorCallbacks = {
   onDelta(text: string): void;
   onReasoningDelta(text: string): void;
   onToolCallStart?(): void;
+  onNativeToolHoldStart?(toolCallId: string): void;
+  onNativeToolHoldEnd?(toolCallId: string): void;
   onUsage(usage: Data): void;
   onLoopDetected(error: RunError): void;
   onEvent?(event: RuntimeObservationEvent): void;
@@ -287,6 +289,9 @@ export class AcpUpdateTranslator {
               (exposedNames.has(structuredTool) || isControlledBridgeTool(structuredTool, exposedNames)))),
       );
       this.activeTools.set(toolCallId, { toolCallId, title, inputKey, isBridged });
+      if (!isBridged) {
+        this.callbacks.onNativeToolHoldStart?.(toolCallId);
+      }
       this.callbacks.onEvent?.({
         kind: 'native_tool_start',
         callId: toolCallId,
@@ -307,6 +312,9 @@ export class AcpUpdateTranslator {
       }
       if (tracked && (status === 'completed' || status === 'failed')) {
         this.activeTools.delete(tracked.toolCallId);
+        if (!tracked.isBridged) {
+          this.callbacks.onNativeToolHoldEnd?.(tracked.toolCallId);
+        }
         // Consume matching MCP bridge backfill if the agent omitted content on settlement.
         const hasContent = Array.isArray(update.content) && update.content.length > 0;
         const backfilled = !hasContent ? this.options.bridge?.consumeBackfillResult(tracked.title) : undefined;
@@ -345,6 +353,12 @@ export class AcpUpdateTranslator {
   }
 
   finish(): void {
+    for (const tracked of this.activeTools.values()) {
+      if (!tracked.isBridged) {
+        this.callbacks.onNativeToolHoldEnd?.(tracked.toolCallId);
+      }
+    }
+    this.activeTools.clear();
     if (this.options.extractLeadingThoughts) {
       const remaining = this.splitter.flush();
       if (remaining.thought) this.callbacks.onReasoningDelta(remaining.thought);

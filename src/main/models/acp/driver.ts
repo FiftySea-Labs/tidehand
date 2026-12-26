@@ -7,6 +7,27 @@ import { redactText } from '../../diagnostics/redact';
 
 const log = createLogger('models:acp');
 const PROMPT_STEER_ACK_WINDOW_MS = 500;
+
+/**
+ * Resolves the inactivity watchdog for an ACP `session/prompt` turn.
+ *
+ * Interactive user turns disable the 180s idle kill timer (`null`) so deep
+ * reasoning and long-running native commands are never prematurely aborted;
+ * lifecycle termination relies on subprocess exit/disconnect, explicit protocol
+ * errors, user cancellation (`input.signal`), and the 45-minute sleep-aware
+ * `TurnStallWatchdog`. Unattended runs (`failClosedOnApproval`) and Settings
+ * probes (`probe`) keep the bounded `DEFAULT_IDLE_TIMEOUT_MS` watchdog (paused
+ * while any native or bridged tool is actively running).
+ */
+export function resolveAcpPromptIdleTimeoutMs(options: {
+  probe?: boolean;
+  failClosedOnApproval?: boolean;
+}): number | null {
+  if (options.probe === true || options.failClosedOnApproval === true) {
+    return DEFAULT_IDLE_TIMEOUT_MS;
+  }
+  return null;
+}
 import { classifyToolDenialSource } from '../../policy/action-review';
 import {
   collectSuppressedExternalMcpPatterns,
@@ -16,7 +37,14 @@ import {
 import { wrapPromptEnvelope } from '../acp-bridge';
 import { isWithinWorkspace } from '../execution-profile';
 import { defaultInlineImagePreprocessor } from '../inline-image-preprocessor';
-import { completion, processEnv, ProtocolClient, ProtocolError, type ChildProcesses } from '../process';
+import {
+  completion,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  processEnv,
+  ProtocolClient,
+  ProtocolError,
+  type ChildProcesses,
+} from '../process';
 import {
   isContextOverflowErrorMessage,
   isQuotaExhaustedErrorMessage,
@@ -644,11 +672,24 @@ export async function executeAcpTurn(
     const activeSessionId = sessionId;
     const activeClient = client;
 
-    const complete = completion<RuntimeOutput>(input.signal, () => {
-      activeClient.tell('session/cancel', { sessionId: activeSessionId });
+    const promptIdleTimeoutMs = resolveAcpPromptIdleTimeoutMs({
+      probe: input.probe,
+      failClosedOnApproval: input.executionProfile?.failClosedOnApproval,
     });
+    const complete = completion<RuntimeOutput>(
+      input.signal,
+      () => {
+        activeClient.tell('session/cancel', { sessionId: activeSessionId });
+      },
+      promptIdleTimeoutMs,
+    );
     activeComplete = complete;
     activeClientForHold = activeClient;
+    const nativeToolHolds = new Map<string, () => void>();
+    const releaseAllNativeToolHolds = () => {
+      for (const release of nativeToolHolds.values()) release();
+      nativeToolHolds.clear();
+    };
 
     const mergedSuppressedExternalMcps = [
       ...new Set([...routingDecision.suppressedExternalMcps, ...(profile.extraSuppressedExternalMcps ?? [])]),
@@ -701,6 +742,18 @@ export async function executeAcpTurn(
         onDelta: (chunk) => input.delta(chunk),
         onReasoningDelta: (chunk) => input.reasoningDelta?.(chunk),
         onToolCallStart: () => input.archiveInterimText?.(),
+        onNativeToolHoldStart: (toolCallId) => {
+          if (!nativeToolHolds.has(toolCallId)) {
+            nativeToolHolds.set(toolCallId, holdTurnWait());
+          }
+        },
+        onNativeToolHoldEnd: (toolCallId) => {
+          const release = nativeToolHolds.get(toolCallId);
+          if (release) {
+            nativeToolHolds.delete(toolCallId);
+            release();
+          }
+        },
         onEvent: input.onEvent ? (event) => input.onEvent!(event) : undefined,
         onUsage: (usage) => {
           promptUsage = { ...(promptUsage ?? {}), ...usage };
@@ -974,6 +1027,7 @@ export async function executeAcpTurn(
       return result;
     } finally {
       input.onSteerReady?.(undefined);
+      releaseAllNativeToolHolds();
       permissionGate.dispose();
       bridge?.unbindTurn();
       activeTranslator = undefined;
