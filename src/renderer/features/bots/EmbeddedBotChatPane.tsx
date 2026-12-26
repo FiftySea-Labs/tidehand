@@ -1,7 +1,7 @@
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { ControlActionRecord, Run } from '../../../shared/host';
+import { isFailedDisplayRun, isSupersededSteerRun, type ControlActionRecord, type Run } from '../../../shared/host';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import {
   activeRunStatuses,
@@ -306,7 +306,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
       .filter((r) => isUserQueuedMessageRun(r) && r.id !== current?.id)
       .sort((a, b) => (a.queueOrder ?? a.createdAt) - (b.queueOrder ?? b.createdAt) || a.createdAt - b.createdAt);
   };
-  const latestRun = () => sessionRuns()[0];
+  const latestRun = () => sessionRuns().find((r) => !isSupersededSteerRun(r));
   const inProgress = () => Boolean(activeRun());
   const interim = () => {
     const current = activeRun();
@@ -459,7 +459,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
         ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
         : '';
       const tailChromeMarker = [
-        !run && latest?.error && !latest.errorDismissed ? `err:${latest.id}` : '',
+        !run && isFailedDisplayRun(latest) ? `err:${latest!.id}` : '',
         hasPendingAskUser() ? 'ask:1' : '',
       ]
         .filter(Boolean)

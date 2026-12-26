@@ -832,15 +832,25 @@ test('CR P0/P1 regressions: trusted shell zero-floor escapes, ancestor dataRoot,
     );
     assert.equal(shellReferencesDataRoot(`cat "${dbTarget}"`, dataRoot, projA.rootPath, dirname(dataRoot)), true);
 
-    // P0-1 #1 & #2: Unsandboxed `trusted` shell blocks python3 positional-arg escape and `ln -s ../..` into ownBotSandboxPath,
-    // while allowing pure read-only `cat` of ownBotSandboxPath.
+    // P0-1 #1 & #2 (precision Owner data-root boundary): Unsandboxed `trusted` shell allows Owner
+    // workspace operations (`mkdir -p`, `cat`) strictly inside `ownBotSandboxPath`, while STILL
+    // hard-blocking `ln -s ../..` symlink pivots, sibling BOTs, Vault, and DB access.
+    const ownSandboxSetupPrep = await prepareShellExecution({
+      store,
+      execution: prjAExec,
+      toolName: 'run_shell',
+      command: `mkdir -p "${join(botSandbox, 'bambu-env')}"`,
+      principalPolicy: ownerPolicy,
+      dataRoot,
+    });
+    assert.equal(ownSandboxSetupPrep.mustApprove, false);
     await assert.rejects(
       () =>
         prepareShellExecution({
           store,
           execution: prjAExec,
           toolName: 'run_shell',
-          command: `python3 -c 'import os,sys; print(os.listdir(os.path.dirname(sys.argv[1])))' "${botSandbox}"`,
+          command: `cat "${join(dataRoot, 'bots', 'other-bot-id', 'secret.txt')}"`,
           principalPolicy: ownerPolicy,
           dataRoot,
         }),

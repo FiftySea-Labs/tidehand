@@ -66,6 +66,8 @@ export type Run = Item & {
   stepNotes?: RunStepNote[];
   uiBlocks?: UiBlock[];
   steeredInputs?: Array<{ id: string; text: string; createdAt: number }>;
+  /** Populated on a queued placeholder run that was promoted/steered into an active run. */
+  steeredIntoRunId?: string;
   usage?: RunUsage;
   timing?: RunTiming;
   error?: string;
@@ -83,6 +85,33 @@ export type Run = Item & {
 };
 
 export type RunEvent = { runId: string; seq: number; type: string; payload: Data };
+
+/**
+ * Returns true for a cancelled queued placeholder run whose message was promoted/steered
+ * into an active turn (covering both current `steeredIntoRunId` records and legacy
+ * persisted `error: 'STEERED_INTO_ACTIVE'` records).
+ */
+export function isSupersededSteerRun(
+  run: { status?: unknown; error?: unknown; steeredIntoRunId?: unknown } | undefined | null,
+): boolean {
+  if (!run || run.status !== 'cancelled') return false;
+  return (
+    (typeof run.steeredIntoRunId === 'string' && run.steeredIntoRunId.length > 0) || run.error === 'STEERED_INTO_ACTIVE'
+  );
+}
+
+/**
+ * Returns true strictly when a terminal run represents a visible turn failure or interruption
+ * that should render an inline error card (never cancelled/steered placeholder runs).
+ */
+export function isFailedDisplayRun(
+  run: { status?: unknown; error?: unknown; errorDismissed?: unknown; steeredIntoRunId?: unknown } | undefined | null,
+): boolean {
+  if (!run || run.errorDismissed === true || isSupersededSteerRun(run)) return false;
+  return (
+    (run.status === 'failed' || run.status === 'interrupted') && typeof run.error === 'string' && run.error.length > 0
+  );
+}
 
 export interface Runs {
   start(request: RunRequest): Run;

@@ -1,5 +1,5 @@
 import { createMemo } from 'solid-js';
-import type { ControlActionRecord, Run } from '../../../../shared/host';
+import { isSupersededSteerRun, type ControlActionRecord, type Run } from '../../../../shared/host';
 import { activeRunStatuses } from '../../../app/host';
 import { collectA2uiBlocksFromMessages } from '../../../shared/execution/a2ui';
 import type { AttentionItem } from '../../operations/live-types';
@@ -96,7 +96,7 @@ export function useBotSessionDerivedState(params: UseBotSessionDerivedStateParam
   );
   const queuedRuns = createMemo<Run[]>((prev) => selectQueuedSessionRuns(sessionRuns(), activeRun()?.id, prev));
   const composerSurfaceBlocks = createMemo(() => collectA2uiBlocksFromMessages(params.transcript()));
-  const latestRun = () => sessionRuns()[0];
+  const latestRun = () => sessionRuns().find((r) => !isSupersededSteerRun(r));
   const inProgress = () => !!activeRun();
   const interim = () => {
     const current = activeRun();

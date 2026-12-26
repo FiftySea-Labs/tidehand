@@ -1,7 +1,7 @@
 import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatTurnErrorCard } from '../../src/renderer/shared/execution/ChatTurnErrorCard';
-import type { Run } from '../../src/shared/host';
+import { isFailedDisplayRun, isSupersededSteerRun, type Run } from '../../src/shared/host';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 function makeFailedRun(overrides: Partial<Run> = {}): Run {
@@ -254,5 +254,46 @@ describe('ChatTurnErrorCard', () => {
 
     expect(view.container.querySelectorAll('button.chat-error-btn')).toHaveLength(0);
     expect(view.container.querySelectorAll('a.chat-error-btn')).toHaveLength(0);
+  });
+
+  it('never classifies steered placeholder or cancelled runs as displayable failed turns', () => {
+    const legacySteered = makeFailedRun({
+      id: 'run-steered-legacy',
+      status: 'cancelled',
+      error: 'STEERED_INTO_ACTIVE',
+    });
+    const newSteered = makeFailedRun({
+      id: 'run-steered-new',
+      status: 'cancelled',
+      error: undefined,
+      steeredIntoRunId: 'run-active-1',
+    });
+    const userCancelled = makeFailedRun({
+      id: 'run-cancelled-1',
+      status: 'cancelled',
+      error: 'RUN_CANCELLED',
+    });
+    const realFailed = makeFailedRun({
+      id: 'run-real-fail',
+      status: 'failed',
+      error: 'MODEL_PROVIDER_FAILED',
+    });
+    const realInterrupted = makeFailedRun({
+      id: 'run-real-int',
+      status: 'interrupted',
+      error: 'EXECUTION_UNKNOWN',
+    });
+
+    expect(isSupersededSteerRun(legacySteered)).toBe(true);
+    expect(isSupersededSteerRun(newSteered)).toBe(true);
+    expect(isSupersededSteerRun(userCancelled)).toBe(false);
+    expect(isSupersededSteerRun(realFailed)).toBe(false);
+
+    expect(isFailedDisplayRun(legacySteered)).toBe(false);
+    expect(isFailedDisplayRun(newSteered)).toBe(false);
+    expect(isFailedDisplayRun(userCancelled)).toBe(false);
+    expect(isFailedDisplayRun(realFailed)).toBe(true);
+    expect(isFailedDisplayRun(realInterrupted)).toBe(true);
+    expect(isFailedDisplayRun({ ...realFailed, errorDismissed: true })).toBe(false);
   });
 });

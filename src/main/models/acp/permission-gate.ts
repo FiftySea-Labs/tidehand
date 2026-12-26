@@ -680,11 +680,20 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const liveProfile = resolveLiveExecutionProfile(options.executionProfile);
     const trustedOwner = isTrustedOwnerExecutionProfile(liveProfile);
     const ownerNonStrictProfile = Boolean(liveProfile && liveProfile.mode !== 'host_controlled_strict');
+    const canMutateOwnerSkillAndSandbox = Boolean(
+      ownerNonStrictProfile &&
+        !liveProfile?.nonOwner &&
+        !liveProfile?.isGroupChannel &&
+        (!liveProfile?.isNativeGroupChat || liveProfile?.privateOwnerGroup === true) &&
+        !liveProfile?.planMode &&
+        liveProfile?.allowNativeFileWrites !== false &&
+        (trustedOwner || !liveProfile?.failClosedOnApproval),
+    );
     const allowedReadFiles = !isWrite ? liveProfile?.allowedReadFiles : undefined;
     const allowedSkillDirs = liveProfile?.allowedSkillDirs?.length ? liveProfile.allowedSkillDirs : undefined;
     const allowedDataRootDirs = [
       ...(liveProfile?.ownBotSandboxPath ? [liveProfile.ownBotSandboxPath] : []),
-      ...(!isWrite && allowedSkillDirs ? allowedSkillDirs : []),
+      ...((!isWrite || canMutateOwnerSkillAndSandbox) && allowedSkillDirs ? allowedSkillDirs : []),
     ];
     const effectiveAllowedDataRootDirs = allowedDataRootDirs.length > 0 ? allowedDataRootDirs : undefined;
     const effectiveDataRoot = options.dataRoot ?? options.executionProfile?.dataRoot;
@@ -692,7 +701,12 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
       const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
       if (!resolvedTarget) return { allowed: false, reason: 'path_guard_denied' };
       if (isInsideProtectedRuntimeDir(resolvedTarget)) return { allowed: false, reason: 'runtime_dir_protected' };
-      if (isWrite && allowedSkillDirs && isWithinAnyDir(resolvedTarget, allowedSkillDirs)) {
+      if (
+        isWrite &&
+        allowedSkillDirs &&
+        !canMutateOwnerSkillAndSandbox &&
+        isWithinAnyDir(resolvedTarget, allowedSkillDirs)
+      ) {
         return { allowed: false, reason: 'readonly_dir_protected' };
       }
       if (isWrite && options.executionProfile?.projectProtections?.length) {

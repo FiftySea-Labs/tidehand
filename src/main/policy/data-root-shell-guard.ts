@@ -46,6 +46,43 @@ const SKILL_EXEC_INTERPRETER_BINS: ReadonlySet<string> = new Set([
   'zsh',
 ]);
 
+const VERSIONED_PYTHON_BIN_RE = /^python3(?:\.\d+)?$/u;
+
+const UV_RUN_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-p',
+  '--python',
+  '--with',
+  '--with-requirements',
+  '--with-editable',
+  '--from',
+  '--directory',
+  '--project',
+  '--python-preference',
+  '--index-url',
+  '--extra-index-url',
+  '--default-index',
+  '--find-links',
+  '--cache-dir',
+  '--env-file',
+  '-C',
+]);
+
+const PIP_REQUIREMENT_FLAGS: ReadonlySet<string> = new Set(['-r', '--requirement', '-c', '--constraint']);
+
+const PIP_WRITE_TARGET_FLAGS: ReadonlySet<string> = new Set([
+  '-t',
+  '--target',
+  '--prefix',
+  '--root',
+  '--src',
+  '-p',
+  '--python',
+]);
+
+function isSkillExecInterpreterBin(bin: string): boolean {
+  return SKILL_EXEC_INTERPRETER_BINS.has(bin) || VERSIONED_PYTHON_BIN_RE.test(bin);
+}
+
 const SKILL_MUTATING_BINS: ReadonlySet<string> = new Set([
   'rm',
   'rmdir',
@@ -73,8 +110,22 @@ const MAX_GUARD_DEPTH = 3;
 type DataRootPathClass = 'outside' | 'own_workspace' | 'allowed_readonly' | 'allowed_skill_exec' | 'forbidden';
 
 export interface DataRootShellGuardOptions {
-  /** Active enabled managed skill roots under `<dataRoot>/skills/<slug>` allowed for read-only inspection and script execution (never write/delete/symlink). */
+  /**
+   * Active enabled managed skill roots under `<dataRoot>/skills/<slug>`.
+   * When `allowSkillMutations` is omitted/false, operations touching these directories are restricted
+   * to read-only inspection and safe script execution. When `allowSkillMutations` is true (eligible
+   * Owner non-strict runs), writes and dependency installs (`uv venv`, `uv pip install`, `pip`,
+   * runtime config files) strictly inside these directories are allowed past `data_root_protected`
+   * and delegated to normal permission policy (`trusted` auto-allows; `ask`/`workspace_auto` prompt).
+   */
   readonly allowedSkillExecDirs?: readonly string[];
+  readonly allowSkillMutations?: boolean;
+  /**
+   * Owner's own BOT sandbox roots (`<dataRoot>/bots/<ownBotId>`) allowed for normal workspace
+   * operations in project-bound sessions, while preserving all zero-floor hard-denies (`ln`,
+   * `..` escapes, DB/vault/token/sibling-BOT access).
+   */
+  readonly writableOwnSandboxDirs?: readonly string[];
 }
 
 function isWithinDir(candidate: string, dirPath: string): boolean {
@@ -202,6 +253,13 @@ export function shellReferencesDataRoot(
           .map((dirPath) => resolveRealOrParent(dirPath))
           .filter((entry) => !isWithinDir(realDataRoot, entry))
       : undefined;
+  const realWritableOwnSandboxDirs =
+    options?.writableOwnSandboxDirs && options.writableOwnSandboxDirs.length > 0
+      ? options.writableOwnSandboxDirs
+          .filter(Boolean)
+          .map((dirPath) => resolveRealOrParent(dirPath))
+          .filter((entry) => !isWithinDir(realDataRoot, entry))
+      : undefined;
   const home = homedir();
 
   const isAlwaysBlockedPath = (resolved: string): boolean => {
@@ -230,8 +288,13 @@ export function shellReferencesDataRoot(
     if (TIDEHAND_DB_RE.test(resolved)) return 'forbidden';
     if (!isWithinDir(resolved, realDataRoot)) return 'outside';
     if (realOwnWorkspaces.some((dir) => isWithinDir(resolved, dir))) return 'own_workspace';
+    if (realWritableOwnSandboxDirs?.some((dir) => isWithinDir(resolved, dir)) && !isAlwaysBlockedPath(resolved)) {
+      return 'own_workspace';
+    }
     if (isAllowedReadOnlyPath(resolved)) return 'allowed_readonly';
-    if (isAllowedSkillExecPath(resolved)) return 'allowed_skill_exec';
+    if (isAllowedSkillExecPath(resolved)) {
+      return options?.allowSkillMutations ? 'own_workspace' : 'allowed_skill_exec';
+    }
     return 'forbidden';
   };
 
@@ -473,10 +536,76 @@ export function shellReferencesDataRoot(
     return false;
   };
 
+  const isSafeReadonlyPipInstall = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
+    let installArgs: string[] | undefined;
+    if ((bin === 'pip' || bin === 'pip3') && expandedArgs[0] === 'install') {
+      installArgs = expandedArgs.slice(1);
+    } else if (bin === 'uv' && expandedArgs[0] === 'pip' && expandedArgs[1] === 'install') {
+      installArgs = expandedArgs.slice(2);
+    }
+    if (!installArgs || installArgs.length === 0) return false;
+    if (isReadOnlyOrForbiddenDest(classifyPath(baseDir, baseDir))) return false;
+    let sawAllowedReqFile = false;
+    for (let i = 0; i < installArgs.length; i += 1) {
+      const arg = installArgs[i]!;
+      if (arg === '-e' || arg === '--editable') {
+        const nextVal = installArgs[i + 1];
+        if (!nextVal || isReadOnlyOrForbiddenDest(classifyWordAsPath(nextVal, baseDir))) return false;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('--editable=') || (arg.startsWith('-e') && arg.length > 2)) {
+        const val = arg.startsWith('--editable=') ? arg.slice('--editable='.length) : arg.slice(2);
+        if (isReadOnlyOrForbiddenDest(classifyWordAsPath(val, baseDir))) return false;
+        continue;
+      }
+      if (PIP_WRITE_TARGET_FLAGS.has(arg)) {
+        const nextVal = installArgs[i + 1];
+        if (!nextVal || isReadOnlyOrForbiddenDest(classifyWordAsPath(nextVal, baseDir))) return false;
+        i += 1;
+        continue;
+      }
+      const eqFlag = FLAG_VALUE_ASSIGN_RE.exec(arg);
+      if (eqFlag && PIP_WRITE_TARGET_FLAGS.has(eqFlag[1]!)) {
+        if (isReadOnlyOrForbiddenDest(classifyWordAsPath(eqFlag[2]!, baseDir))) return false;
+        continue;
+      }
+      if (PIP_REQUIREMENT_FLAGS.has(arg)) {
+        const reqPath = installArgs[i + 1];
+        if (!reqPath) return false;
+        const cls = classifyWordAsPath(reqPath, baseDir);
+        if (cls === 'forbidden') return false;
+        if (cls === 'allowed_skill_exec' || cls === 'allowed_readonly') sawAllowedReqFile = true;
+        i += 1;
+        continue;
+      }
+      if (eqFlag && PIP_REQUIREMENT_FLAGS.has(eqFlag[1]!)) {
+        const cls = classifyWordAsPath(eqFlag[2]!, baseDir);
+        if (cls === 'forbidden') return false;
+        if (cls === 'allowed_skill_exec' || cls === 'allowed_readonly') sawAllowedReqFile = true;
+        continue;
+      }
+      if ((arg.startsWith('-r') || arg.startsWith('-c')) && arg.length > 2) {
+        const cls = classifyWordAsPath(arg.slice(2), baseDir);
+        if (cls === 'forbidden') return false;
+        if (cls === 'allowed_skill_exec' || cls === 'allowed_readonly') sawAllowedReqFile = true;
+        continue;
+      }
+      if (isReadOnlyOrForbiddenDest(classifyWordAsPath(arg, baseDir))) {
+        return false;
+      }
+    }
+    return sawAllowedReqFile;
+  };
+
   const isSafeSkillInterpreterInvocation = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
     let scanArgs = expandedArgs;
-    if (bin === 'uv') {
-      // Only allow `uv run <script-inside-skill-dir> ...`, rejecting `uv pip install --target` etc.
+    const isUvRun = bin === 'uv';
+    if (isUvRun) {
+      if (expandedArgs[0] === 'pip') {
+        return isSafeReadonlyPipInstall(bin, expandedArgs, baseDir);
+      }
+      // Only allow `uv run <script-inside-skill-dir> ...`, rejecting `uv venv` etc. in read-only mode.
       if (expandedArgs[0] !== 'run') return false;
       scanArgs = expandedArgs.slice(1);
     }
@@ -485,32 +614,73 @@ export function shellReferencesDataRoot(
       const hasInlineC = scanArgs.some((arg) => arg === '-c' || /^-[A-Za-z]*c$/u.test(arg));
       if (hasInlineC) return true;
     }
-    for (const arg of scanArgs) {
-      if (arg === '-') return false;
-      if (
-        arg === '-c' ||
-        arg.startsWith('-c') ||
-        arg === '-e' ||
-        arg.startsWith('-e') ||
-        arg === '-E' ||
-        arg.startsWith('-E') ||
-        arg === '-p' ||
-        arg.startsWith('-p') ||
-        arg === '-m' ||
-        arg.startsWith('-m') ||
-        arg === '--eval' ||
-        arg.startsWith('--eval=') ||
-        arg === '--print' ||
-        arg.startsWith('--print=') ||
-        arg === '-i' ||
-        /^-[A-Za-z]*i/u.test(arg)
-      ) {
-        return false;
+    let scriptEntry: string | undefined;
+    let afterDoubleDash = false;
+    for (let i = 0; i < scanArgs.length; i += 1) {
+      const arg = scanArgs[i]!;
+      if (scriptEntry) {
+        // Arguments after the script path belong to the script itself, not the interpreter.
+        continue;
+      }
+      if (!afterDoubleDash && arg === '--') {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (!afterDoubleDash) {
+        if (arg === '-') return false;
+        if (isUvRun && arg === '--with-editable') {
+          const val = scanArgs[i + 1];
+          if (val === undefined || isReadOnlyOrForbiddenDest(classifyWordAsPath(val, baseDir))) return false;
+          i += 1;
+          continue;
+        }
+        if (isUvRun && arg.startsWith('--with-editable=')) {
+          if (isReadOnlyOrForbiddenDest(classifyWordAsPath(arg.slice('--with-editable='.length), baseDir))) {
+            return false;
+          }
+          continue;
+        }
+        if (isUvRun && UV_RUN_VALUE_FLAGS.has(arg)) {
+          const val = scanArgs[i + 1];
+          if (val === undefined) return false;
+          if (classifyWordAsPath(val, baseDir) === 'forbidden') return false;
+          i += 1;
+          continue;
+        }
+        if (isUvRun && arg.startsWith('--') && arg.includes('=')) {
+          const eq = FLAG_VALUE_ASSIGN_RE.exec(arg);
+          if (eq && UV_RUN_VALUE_FLAGS.has(eq[1]!)) {
+            if (classifyWordAsPath(eq[2]!, baseDir) === 'forbidden') return false;
+            continue;
+          }
+        }
+        if (
+          arg === '-c' ||
+          arg.startsWith('-c') ||
+          arg === '-e' ||
+          arg.startsWith('-e') ||
+          arg === '-E' ||
+          arg.startsWith('-E') ||
+          (!isUvRun && (arg === '-p' || arg.startsWith('-p'))) ||
+          arg === '-m' ||
+          arg.startsWith('-m') ||
+          arg === '--eval' ||
+          arg.startsWith('--eval=') ||
+          arg === '--print' ||
+          arg.startsWith('--print=') ||
+          arg === '-i' ||
+          /^-[A-Za-z]*i/u.test(arg)
+        ) {
+          return false;
+        }
+        if (arg.startsWith('-')) continue;
+      }
+      if (arg.length > 0) {
+        scriptEntry = arg;
       }
     }
     // Require the actual script entry operand (first non-flag token) to live strictly inside `allowedSkillExecDirs`
     // so `cd <skillDir> && python3 /tmp/mutate.py` cannot execute an external script against the skill directory.
-    const scriptEntry = scanArgs.find((arg) => arg.length > 0 && !arg.startsWith('-'));
     if (!scriptEntry) return false;
     return classifyPath(scriptEntry, baseDir) === 'allowed_skill_exec';
   };
@@ -527,7 +697,10 @@ export function shellReferencesDataRoot(
     if (bin === 'cd') return true;
     if (bin === 'sed') return isSafeReadonlySed(expandedArgs);
     if (bin === 'awk') return isSafeReadonlyAwk(expandedArgs);
-    if (SKILL_EXEC_INTERPRETER_BINS.has(bin)) {
+    if (bin === 'pip' || bin === 'pip3') {
+      return isSafeReadonlyPipInstall(bin, expandedArgs, baseDir);
+    }
+    if (isSkillExecInterpreterBin(bin)) {
       return isSafeSkillInterpreterInvocation(bin, expandedArgs, baseDir);
     }
     if (rawCmdToken) {
@@ -783,15 +956,24 @@ export function shellReferencesDataRoot(
     return true;
   }
 
+  const rawAllowedDirVariants = [
+    ...rawOwnWorkspaces,
+    ...realOwnWorkspaces,
+    ...(options?.writableOwnSandboxDirs ?? []),
+    ...(realWritableOwnSandboxDirs ?? []),
+    ...(allowedDataRootReadDirs ?? []),
+    ...(realAllowedReadDirs ?? []),
+    ...(options?.allowedSkillExecDirs ?? []),
+    ...(realAllowedSkillExecDirs ?? []),
+  ].filter((dir): dir is string => typeof dir === 'string' && dir.length > 0 && !isWithinDir(realDataRoot, dir));
+
   const dataRootBase = basename(realDataRoot);
   if (
     dataRootBase &&
     dataRootBase.length >= 4 &&
     compareCommand.includes(normalizePathForCompare(dataRootBase)) &&
     /\b(?:vault|bots|schedules|attention_requests)\b/i.test(command) &&
-    !realOwnWorkspaces.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) &&
-    !(realAllowedReadDirs?.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) ?? false) &&
-    !(realAllowedSkillExecDirs?.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) ?? false)
+    !rawAllowedDirVariants.some((dir) => compareCommand.includes(normalizePathForCompare(dir)))
   ) {
     return true;
   }

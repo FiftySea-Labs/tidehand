@@ -612,19 +612,42 @@ export function evaluateNativeToolDecision(params: {
     ...(effectiveAllowedDataRootDirs ?? []),
   ];
   const effectiveAllowedSkillDirs = profile.allowedSkillDirs?.length ? profile.allowedSkillDirs : undefined;
-  const dataRootShellOptions = effectiveAllowedSkillDirs
-    ? { allowedSkillExecDirs: effectiveAllowedSkillDirs }
-    : undefined;
+  // Precision Owner permission boundary: for eligible Owner non-strict runs (never non-owner,
+  // external group, shared group, Plan Mode, or fail-closed unattended runs), active managed Skill
+  // directories and the BOT's own sandbox are NOT hard-denied under `data_root_protected` or
+  // `readonly_dir_protected`; instead they follow normal policy (`trusted` auto-allows, `ask` /
+  // `workspace_auto` prompt interactively), while zero-floor DB/vault/token/sibling-BOT/symlink
+  // protections stay strictly hard-denied across every tier.
+  const canMutateOwnerSkillAndSandbox =
+    !profile.nonOwner &&
+    !profile.isGroupChannel &&
+    (!profile.isNativeGroupChat || profile.privateOwnerGroup === true) &&
+    !profile.planMode &&
+    !profile.failClosedOnApproval;
+  const dataRootShellOptions =
+    effectiveAllowedSkillDirs || (canMutateOwnerSkillAndSandbox && profile.ownBotSandboxPath)
+      ? {
+          ...(effectiveAllowedSkillDirs ? { allowedSkillExecDirs: effectiveAllowedSkillDirs } : {}),
+          ...(canMutateOwnerSkillAndSandbox && effectiveAllowedSkillDirs ? { allowSkillMutations: true } : {}),
+          ...(canMutateOwnerSkillAndSandbox && profile.ownBotSandboxPath
+            ? { writableOwnSandboxDirs: [profile.ownBotSandboxPath] }
+            : {}),
+        }
+      : undefined;
   const effectiveReadAllowedDataRootDirs = [
     ...(effectiveAllowedDataRootDirs ?? []),
     ...(effectiveAllowedSkillDirs ?? []),
+  ];
+  const effectiveWriteAllowedDataRootDirs = [
+    ...(effectiveAllowedDataRootDirs ?? []),
+    ...(canMutateOwnerSkillAndSandbox && effectiveAllowedSkillDirs ? effectiveAllowedSkillDirs : []),
   ];
   // Owner `trusted` profiles span both `native_owner` and `native_confined_workspace`
   // (owner Flows, schedules, owner IM DMs), while preserving `host_controlled_strict`
   // isolation, Plan Mode, and zero-floor hard denials (`dataRoot`, Keychains, runtime tokens).
   const trustedOwnerProfile = isTrustedOwnerExecutionProfile(profile);
   const paths = extractPathsFromToolInput(input, cwd);
-  if (isWrite && effectiveAllowedSkillDirs?.length) {
+  if (isWrite && effectiveAllowedSkillDirs?.length && !canMutateOwnerSkillAndSandbox) {
     for (const target of paths) {
       if (isWithinAnyDir(target, effectiveAllowedSkillDirs)) {
         return {
@@ -644,7 +667,9 @@ export function evaluateNativeToolDecision(params: {
         ? effectiveReadAllowedDataRootDirs.length
           ? effectiveReadAllowedDataRootDirs
           : undefined
-        : effectiveAllowedDataRootDirs;
+        : effectiveWriteAllowedDataRootDirs.length
+          ? effectiveWriteAllowedDataRootDirs
+          : undefined;
     for (const target of paths) {
       const verdict = evaluateSensitivePathReview({
         targetPath: target,

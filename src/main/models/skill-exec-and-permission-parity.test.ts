@@ -241,39 +241,95 @@ test('G1: active managed Skill directories allow read-only inspection and script
       );
     }
 
-    // Legitimate `cd <skillDir> && python3 scripts/bambu.py` and `uv run <scriptPath>` still work
-    assert.equal(
-      shellReferencesDataRoot(
-        `cd "${skillDir}" && python3 scripts/bambu.py status`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      false,
-    );
-    assert.equal(
-      shellReferencesDataRoot(
-        `uv run "${scriptPath}" status`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      false,
-    );
+    // Legitimate `cd <skillDir> && python3 scripts/bambu.py`, versioned `python3.12`,
+    // `uv run` with value-taking flags (`--python`, `--with`), script flags after script path,
+    // and read-only `uv pip install -r` / `pip install -r` into an external venv all work even in read-only mode.
+    for (const validReadonlyCmd of [
+      `cd "${skillDir}" && python3 scripts/bambu.py status`,
+      `uv run "${scriptPath}" status`,
+      `uv run --python 3.12 "${scriptPath}" status`,
+      `uv run --with requests "${scriptPath}" -m X2D -i model.stl`,
+      `"${join(workspacePath, '.venv', 'bin', 'python3.12')}" "${scriptPath}" -c config.json`,
+      `uv pip install --python "${join(workspacePath, '.venv', 'bin', 'python')}" -r "${join(skillDir, 'requirements.txt')}"`,
+      `pip install -r "${join(skillDir, 'requirements.txt')}"`,
+    ]) {
+      assert.equal(
+        shellReferencesDataRoot(
+          validReadonlyCmd,
+          dataRoot,
+          workspacePath,
+          workspacePath,
+          [],
+          [],
+          0,
+          undefined,
+          undefined,
+          opts,
+        ),
+        false,
+        `expected read-only skill command to be allowed: ${validReadonlyCmd}`,
+      );
+    }
 
-    // macOS Seatbelt carves read-only access for active skill dirs while keeping writes denied.
+    // Owner mutation mode (`allowSkillMutations: true` + `writableOwnSandboxDirs`):
+    // allows `uv venv`, `uv pip install`, and runtime config writes inside active skill dir / own BOT sandbox
+    // while STILL hard-blocking `ln -s`, `..` traversal escapes, sibling BOTs, Vault, and host SQLite.
+    const ownerMutableOpts = {
+      allowedSkillExecDirs: [skillDir],
+      allowSkillMutations: true,
+      writableOwnSandboxDirs: [workspacePath],
+    };
+    for (const ownerSkillCmd of [
+      `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt`,
+      `cd "${skillDir}" && "${join(skillDir, '.venv', 'bin', 'python')}" -c "import os; print('ok')"`,
+      `echo '{"model":"X2D"}' > "${join(skillDir, 'config.json')}"`,
+      `uv --version && mkdir -p "${join(workspacePath, 'bambu-env')}" && uv venv "${join(workspacePath, 'bambu-env', '.venv')}" && uv pip install --python "${join(workspacePath, 'bambu-env', '.venv', 'bin', 'python')}" -r "${join(skillDir, 'requirements.txt')}"`,
+    ]) {
+      assert.equal(
+        shellReferencesDataRoot(
+          ownerSkillCmd,
+          dataRoot,
+          join(root, 'external-project'),
+          join(root, 'external-project'),
+          [],
+          [workspacePath],
+          0,
+          undefined,
+          undefined,
+          ownerMutableOpts,
+        ),
+        false,
+        `expected Owner skill/sandbox setup command to pass data-root guard: ${ownerSkillCmd}`,
+      );
+    }
+    for (const stillZeroFloorCmd of [
+      `ln -s ../../tidehand.db "${join(skillDir, 'leak')}"`,
+      `cd "${skillDir}" && cat ../../workspace.sqlite`,
+      `cd "${skillDir}" && ls ../../vault`,
+      `cd "${skillDir}" && ls ../../bots/other-bot`,
+      `ls "${join(dataRoot, 'skills')}"`,
+      `cat "${join(dataRoot, 'skills', 'disabled-skill', 'SKILL.md')}"`,
+    ]) {
+      assert.equal(
+        shellReferencesDataRoot(
+          stillZeroFloorCmd,
+          dataRoot,
+          join(root, 'external-project'),
+          join(root, 'external-project'),
+          [],
+          [workspacePath],
+          0,
+          undefined,
+          undefined,
+          ownerMutableOpts,
+        ),
+        true,
+        `expected zero-floor command to remain hard-blocked even in Owner mutable mode: ${stillZeroFloorCmd}`,
+      );
+    }
+
+    // macOS Seatbelt carves read-only access for active skill dirs by default, and unlocks writes
+    // strictly for host-verified `ownerApprovedDataRootWriteDirs` (never `vault/` or `dataRoot` itself).
     const sbpl = buildMacosSeatbeltProfile({
       workspacePath,
       dataRoot,
@@ -281,6 +337,21 @@ test('G1: active managed Skill directories allow read-only inspection and script
       allowNetwork: false,
     });
     assert.ok(sbpl.includes(skillDir), 'Seatbelt profile must carve read access for active skill dir');
+    const approvedSbpl = buildMacosSeatbeltProfile({
+      workspacePath: join(root, 'external-project'),
+      dataRoot,
+      extraReadDirs: [skillDir],
+      ownerApprovedDataRootWriteDirs: [skillDir, dataRoot, join(dataRoot, 'vault')],
+      allowNetwork: false,
+    });
+    assert.ok(
+      approvedSbpl.includes(`(allow file-write*`) && approvedSbpl.includes(skillDir),
+      'Seatbelt must allow approved writes strictly inside active skill dir',
+    );
+    assert.ok(
+      !approvedSbpl.includes(`(subpath ${JSON.stringify(join(dataRoot, 'vault'))})`),
+      'Seatbelt must never unlock writes on vault/',
+    );
 
     // In evaluateNativeToolDecision: ls on skill dir auto-allows in workspace_auto,
     // python3 script prompts for approval in workspace_auto and auto-allows in trusted,
@@ -335,16 +406,62 @@ test('G1: active managed Skill directories allow read-only inspection and script
     });
     assert.equal(pyTrustedDecision.action, 'allow');
 
-    const writeSkillDecision = evaluateNativeToolDecision({
+    // Under Owner precision boundary:
+    // - Owner `trusted` auto-allows `uv venv`, `uv pip install`, and native `write_file` inside active skill dir.
+    // - Owner `workspace_auto` / `ask` prompts (`ask`) instead of hard-denying.
+    // - Fail-closed unattended / non-owner / Plan Mode / shared group runs stay hard-denied.
+    const uvVenvTrusted = evaluateNativeToolDecision({
       profile: { ...autoProfile, permissionPolicy: 'trusted' },
+      toolName: 'run_command',
+      isWrite: false,
+      isShell: true,
+      input: { command: `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt` },
+      command: `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt`,
+      dataRoot,
+    });
+    assert.equal(uvVenvTrusted.action, 'allow');
+
+    const uvVenvAuto = evaluateNativeToolDecision({
+      profile: autoProfile,
+      toolName: 'run_command',
+      isWrite: false,
+      isShell: true,
+      input: { command: `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt` },
+      command: `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt`,
+      dataRoot,
+    });
+    assert.equal(uvVenvAuto.action, 'ask');
+
+    const writeSkillTrustedDecision = evaluateNativeToolDecision({
+      profile: { ...autoProfile, permissionPolicy: 'trusted' },
+      toolName: 'write_file',
+      isWrite: true,
+      isShell: false,
+      input: { path: join(skillDir, 'config.json') },
+      dataRoot,
+    });
+    assert.equal(writeSkillTrustedDecision.action, 'allow');
+
+    const writeSkillAutoDecision = evaluateNativeToolDecision({
+      profile: autoProfile,
+      toolName: 'write_file',
+      isWrite: true,
+      isShell: false,
+      input: { path: join(skillDir, 'config.json') },
+      dataRoot,
+    });
+    assert.equal(writeSkillAutoDecision.action, 'ask');
+
+    const writeSkillUnattendedDecision = evaluateNativeToolDecision({
+      profile: { ...autoProfile, failClosedOnApproval: true },
       toolName: 'write_file',
       isWrite: true,
       isShell: false,
       input: { path: join(skillDir, 'SKILL.md') },
       dataRoot,
     });
-    assert.equal(writeSkillDecision.action, 'deny');
-    assert.equal(writeSkillDecision.denialCode, 'readonly_dir_protected');
+    assert.equal(writeSkillUnattendedDecision.action, 'deny');
+    assert.equal(writeSkillUnattendedDecision.denialCode, 'readonly_dir_protected');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -445,6 +562,136 @@ test('G2 & G4: ACP permission gate prompts instead of hard-denying out-of-worksp
     assert.equal(approvalPrompts.length, 2);
     assert.equal(gate.getRejectedPermissions().at(-1)?.reason, 'data_root_protected');
     assert.equal(gate.getRejectedPermissions().at(-1)?.source, 'policy');
+
+    // 4. Owner ACP managed Skill & own BOT sandbox writes/uv setup:
+    //    - Owner `workspace_auto` routes to interactive approval (`ask`) instead of hard-denying.
+    //    - Owner `trusted` (Full access) auto-allows `uv venv` and `write_file` inside active skill dir
+    //      and `mkdir -p` inside `ownBotSandboxPath` even from a project-bound session.
+    const skillDir = join(dataRoot, 'skills', 'clawhub-bambu-studio-ai');
+    const projectRoot = join(root, 'maker-project');
+    await mkdir(skillDir, { recursive: true });
+    await mkdir(projectRoot, { recursive: true });
+    await writeFile(join(skillDir, 'requirements.txt'), 'requests\n', 'utf8');
+
+    const skillAutoPrompts: Array<Record<string, unknown>> = [];
+    const skillAutoGate = createAcpPermissionGate({
+      sessionId: 'sess-parity-skill-auto',
+      cwd: projectRoot,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^read_file$/u, /^write_file$/u, /^run_command$/u],
+      executionProfile: {
+        ...profile,
+        workspacePath: projectRoot,
+        ownBotSandboxPath: workspacePath,
+        allowedSkillDirs: [skillDir],
+      },
+      dataRoot,
+      askApproval: async (details) => {
+        skillAutoPrompts.push(details);
+        return { decision: 'allow' };
+      },
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+
+    const autoSkillWriteRes = await skillAutoGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-parity-skill-auto',
+      toolCall: {
+        toolCallId: 'c-skill-write-auto',
+        name: 'write_file',
+        kind: 'write',
+        rawInput: { path: join(skillDir, 'config.json'), content: '{"model":"X2D"}' },
+      },
+      options: opts,
+    });
+    assert.equal((autoSkillWriteRes.outcome as { optionId?: string })?.optionId, 'allow');
+    assert.equal(skillAutoPrompts.length, 1);
+
+    const autoUvRes = await skillAutoGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-parity-skill-auto',
+      toolCall: {
+        toolCallId: 'c-skill-uv-auto',
+        name: 'run_command',
+        kind: 'execute',
+        rawInput: { command: `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt` },
+      },
+      options: opts,
+    });
+    assert.equal((autoUvRes.outcome as { optionId?: string })?.optionId, 'allow');
+    assert.equal(skillAutoPrompts.length, 2);
+
+    const skillTrustedPrompts: Array<Record<string, unknown>> = [];
+    const skillTrustedGate = createAcpPermissionGate({
+      sessionId: 'sess-parity-skill-trusted',
+      cwd: projectRoot,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^read_file$/u, /^write_file$/u, /^run_command$/u],
+      executionProfile: {
+        ...profile,
+        permissionPolicy: 'trusted',
+        workspacePath: projectRoot,
+        ownBotSandboxPath: workspacePath,
+        allowedSkillDirs: [skillDir],
+      },
+      dataRoot,
+      askApproval: async (details) => {
+        skillTrustedPrompts.push(details);
+        return { decision: 'allow' };
+      },
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+
+    const trustedUvRes = await skillTrustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-parity-skill-trusted',
+      toolCall: {
+        toolCallId: 'c-skill-uv-trusted',
+        name: 'run_command',
+        kind: 'execute',
+        rawInput: { command: `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt` },
+      },
+      options: opts,
+    });
+    assert.equal((trustedUvRes.outcome as { optionId?: string })?.optionId, 'allow');
+    const trustedOwnSandboxRes = await skillTrustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-parity-skill-trusted',
+      toolCall: {
+        toolCallId: 'c-sandbox-uv-trusted',
+        name: 'run_command',
+        kind: 'execute',
+        rawInput: {
+          command: `uv --version && mkdir -p "${join(workspacePath, 'bambu-env')}" && uv venv "${join(workspacePath, 'bambu-env', '.venv')}" && uv pip install --python "${join(workspacePath, 'bambu-env', '.venv', 'bin', 'python')}" -r "${join(skillDir, 'requirements.txt')}"`,
+        },
+      },
+      options: opts,
+    });
+    assert.equal((trustedOwnSandboxRes.outcome as { optionId?: string })?.optionId, 'allow');
+    const trustedSkillWriteRes = await skillTrustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-parity-skill-trusted',
+      toolCall: {
+        toolCallId: 'c-skill-write-trusted',
+        name: 'write_file',
+        kind: 'write',
+        rawInput: { path: join(skillDir, 'config.json'), content: '{"model":"X2D"}' },
+      },
+      options: opts,
+    });
+    assert.equal((trustedSkillWriteRes.outcome as { optionId?: string })?.optionId, 'allow');
+    assert.equal(skillTrustedPrompts.length, 0);
+
+    // Zero-floor sibling BOT & DB still hard-denied even under Owner trusted!
+    const trustedDbRes = await skillTrustedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-parity-skill-trusted',
+      toolCall: {
+        toolCallId: 'c-db-trusted',
+        name: 'run_command',
+        kind: 'execute',
+        rawInput: { command: `cat "${dbFile}"` },
+      },
+      options: opts,
+    });
+    assert.equal((trustedDbRes.outcome as { optionId?: string })?.optionId, 'reject');
+    assert.equal(skillTrustedGate.getRejectedPermissions().at(-1)?.reason, 'data_root_protected');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

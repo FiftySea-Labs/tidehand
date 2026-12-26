@@ -1369,6 +1369,13 @@ test('runs.steerActive and runs.promoteQueuedToSteer attach <referenced-context>
     assert.equal(storedQueuedMsg?.text, rawDirSteer);
     assert.equal(runtime.runs.get(active.runId)?.steeredInputs?.[1]?.text, rawDirSteer);
 
+    // Promoted queued placeholder run must settle cleanly with `steeredIntoRunId` and `error: undefined`
+    // (never polluting `run.error` with `'STEERED_INTO_ACTIVE'`).
+    const promotedPlaceholder = runtime.runs.get(queued.runId);
+    assert.equal(promotedPlaceholder?.status, 'cancelled');
+    assert.equal(promotedPlaceholder?.error, undefined);
+    assert.equal(promotedPlaceholder?.steeredIntoRunId, active.runId);
+
     releaseActive();
     await runtime.runs.wait(active.runId);
   } finally {

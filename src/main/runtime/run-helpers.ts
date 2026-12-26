@@ -176,6 +176,7 @@ export function projectRunForList(
       ...(run.error !== undefined ? { error: run.error } : {}),
       ...(run.errorDetail !== undefined ? { errorDetail: run.errorDetail } : {}),
       ...(run.errorDismissed ? { errorDismissed: true } : {}),
+      ...(run.steeredIntoRunId !== undefined ? { steeredIntoRunId: run.steeredIntoRunId } : {}),
       ...(run.modelRetryAt !== undefined ? { modelRetryAt: run.modelRetryAt } : {}),
       ...(run.needsVerification !== undefined ? { needsVerification: run.needsVerification } : {}),
       ...(run.actualModel !== undefined ? { actualModel: run.actualModel } : {}),

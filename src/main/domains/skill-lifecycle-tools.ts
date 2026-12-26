@@ -416,7 +416,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           ? {
               companionHint:
                 isInteractiveOwnerBot && !isExternalGroupChannel(run) && skill.root
-                  ? 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`. Executable scripts live under `rootPath` (read-only; modify skills via update_skill).'
+                  ? 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`. Executable scripts and runtime dependencies live under `rootPath` (prefer update_skill when editing SKILL.md).'
                   : 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.',
             }
           : {}),

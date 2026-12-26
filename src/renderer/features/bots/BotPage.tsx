@@ -1,6 +1,6 @@
 import { resolveBotAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import type { Run } from '../../../shared/host';
+import { isFailedDisplayRun, type Run } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
@@ -481,7 +481,7 @@ export function BotPage(props: BotPageProps) {
         hasActiveTextSelection: hasNonCollapsedWindowSelection(),
       });
       const latest = derived.latestRun();
-      const tailChrome = `${!run && latest?.error && !latest.errorDismissed ? latest.id : ''}:${derived.hasPendingAskUser() ? '1' : ''}`;
+      const tailChrome = `${!run && isFailedDisplayRun(latest) ? latest!.id : ''}:${derived.hasPendingAskUser() ? '1' : ''}`;
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
@@ -639,7 +639,7 @@ export function BotPage(props: BotPageProps) {
 
   const isCenteredEmptyStage = createMemo(() => {
     const failedRun = derived.latestRun();
-    const hasVisibleFailedRun = failedRun?.status === 'failed' && failedRun.id !== commands.dismissedFailedRunId();
+    const hasVisibleFailedRun = isFailedDisplayRun(failedRun) && failedRun!.id !== commands.dismissedFailedRunId();
     return (
       !split.splitActive() &&
       !props.bot.archived &&
