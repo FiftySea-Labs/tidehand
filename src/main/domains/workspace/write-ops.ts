@@ -11,7 +11,15 @@ import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from '../fs-async-guard';
 import { isWorkspaceSkillConfigPath } from '../skill-files';
 import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun, resolveTrustedOwnerBypass } from '../trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isPrivateOwnerNativeGroupChat,
+  resolveTrustedOwnerBypass,
+} from '../trusted-policy';
+import { shouldFailClosedOnApproval } from '../../policy/run-origin';
+import { collectActiveManagedSkillDirs } from '../../policy/skill-paths';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
 import {
   isPathInExcludedSubdir,
@@ -114,6 +122,18 @@ export async function executeWorkspaceWrite(
   const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realWorkspace, parsed.path);
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
+  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+  const privateOwnerGroup = isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy);
+  const canWriteOwnerManagedSkillDirs =
+    !nonOwner &&
+    !isGroupChannel &&
+    (!isNativeGroupChat || privateOwnerGroup) &&
+    execution.prepared.metadata?.planMode !== true &&
+    !shouldFailClosedOnApproval(execution.run);
+  const ownerWritableSkillDirs = canWriteOwnerManagedSkillDirs
+    ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
+    : [];
+  const ownerAllowedDataRootDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...ownerWritableSkillDirs];
   const trustedOwnerBypass = resolveTrustedOwnerBypass({
     store,
     run: execution.run,
@@ -211,7 +231,7 @@ export async function executeWorkspaceWrite(
     const isInsideWorkspace =
       isWithinFolded(realWorkspace, resolvedCandidate) && isWithinFolded(realWorkspace, realProbe);
 
-    const allowedDataRootDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
+    const allowedDataRootDirs = ownerAllowedDataRootDirs.length > 0 ? ownerAllowedDataRootDirs : undefined;
     if (!isInsideWorkspace) {
       if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || (ws.isEphemeralOutput && !trustedOwnerBypass)) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
@@ -309,7 +329,7 @@ export async function executeWorkspaceWrite(
       const lexicalResolved = ancestorTail ? resolve(realAncestor, ancestorTail) : realAncestor;
       if (
         await isProtectedExternalPath(lexicalResolved, dataRoot, realWorkspace, [], execution.signal, {
-          ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+          ...(ownerAllowedDataRootDirs.length > 0 ? { allowedDataRootDirs: ownerAllowedDataRootDirs } : {}),
         })
       ) {
         throw new HostError('SENSITIVE_PATH_BLOCKED');

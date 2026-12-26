@@ -120,8 +120,21 @@ export function mapAttentionReasonCode(code: string | undefined, chatType?: stri
         'attention.reason.skillExternalLocalInstall',
         'Installs a local Skill from outside the bound workspace into TideHand managed storage.',
       );
-    default:
+    default: {
+      if (code) {
+        const targetedMatch = /^Approving unlocks write access to targeted Skill\/BOT directory:\s*(.+?)\.?$/u.exec(
+          code,
+        );
+        if (targetedMatch?.[1]) {
+          return loc(
+            'attention.reason.shellTargetedWriteUnlock',
+            'Approving unlocks write access to targeted Skill/BOT directory: {dirs}.',
+            { dirs: targetedMatch[1].trim() },
+          );
+        }
+      }
       return undefined;
+    }
   }
 }
 

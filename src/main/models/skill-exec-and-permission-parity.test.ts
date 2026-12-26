@@ -5,8 +5,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Execution, type PreparedRun, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { listBotConversations } from '../domains/bots/list-sessions';
 import { buildMacosSeatbeltProfile } from '../domains/process-sandbox';
+import { prepareShellExecution } from '../domains/shell-tool';
 import { executeReadFile } from '../domains/workspace/read-ops';
+import { executeWorkspaceWrite } from '../domains/workspace/write-ops';
+import { mapAttentionReasonCode } from '../runtime/attention-reasons';
 import { openWorkspace } from '../storage/sqlite';
 import { classifyToolDenialSource, formatPermissionDenialFeedback } from '../policy/action-review';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
@@ -862,6 +866,372 @@ test('P0-6 CR regression: Pi read_file blocks managed Skill directory reads in s
     const ownerDmExec = mkExec(makeRun());
     const okRes = await executeReadFile(store, ownerDmExec, [], { path: helperFile }, undefined, dataRoot);
     assert.match(JSON.stringify(okRes), /secret-skill-helper/);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('CR P0-1..4 & P1-1..4 regressions: uv run $PATH/dest hardening, ln cwd escape, unattended shell-tool, scoped Seatbelt unlock, Pi write_file parity, readonly Flow, and session list steer filtering', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tidehand-cr-548-'));
+  const dataRoot = join(root, 'app-data');
+  const botWs = join(dataRoot, 'bots', 'bot-1');
+  const projectRoot = join(root, 'project-a');
+  const skillA = join(dataRoot, 'skills', 'skill-a');
+  const skillB = join(dataRoot, 'skills', 'skill-b');
+  await mkdir(join(skillA, 'scripts'), { recursive: true });
+  await mkdir(join(skillB, 'scripts'), { recursive: true });
+  await mkdir(botWs, { recursive: true });
+  await mkdir(projectRoot, { recursive: true });
+  const scriptA = join(skillA, 'scripts', 'bambu.py');
+  await writeFile(join(skillA, 'SKILL.md'), '# Skill A\n', 'utf8');
+  await writeFile(scriptA, 'print("ok")\n', 'utf8');
+  await writeFile(join(skillB, 'SKILL.md'), '# Skill B\n', 'utf8');
+  await writeFile(join(dataRoot, 'tidehand.db'), 'db', 'utf8');
+
+  const store = openWorkspace(dataRoot);
+  try {
+    // PoC 1 & PoC 2 (P0-1): Read-only `uv run` MUST block arbitrary $PATH commands & write-target flags inside skillDir.
+    const roOpts = { allowedSkillExecDirs: [skillA, skillB] };
+    for (const badCmd of [
+      `cd "${skillA}" && uv run rm -rf SKILL.md`,
+      `cd "${skillA}" && uv run python3 -c "import os; print(open('../../vault/secret').read())"`,
+      `cd "${skillA}" && uv run bash -c "rm -rf SKILL.md"`,
+      `uv run --cache-dir "${join(skillA, 'pwn-cache')}" "${scriptA}"`,
+      `uv run --project "${skillA}" "${scriptA}"`,
+      `uv run --directory "${skillA}" "${scriptA}"`,
+      `uv run --python "${join(skillA, '.venv', 'bin', 'python')}" "${scriptA}"`,
+    ]) {
+      assert.equal(
+        shellReferencesDataRoot(badCmd, dataRoot, projectRoot, projectRoot, [], [], 0, undefined, undefined, roOpts),
+        true,
+        `expected read-only uv run vector to be blocked: ${badCmd}`,
+      );
+    }
+    // Versioned pip3.12 read-only requirements consumption into external venv still works.
+    assert.equal(
+      shellReferencesDataRoot(
+        `pip3.12 install -r "${join(skillA, 'requirements.txt')}"`,
+        dataRoot,
+        projectRoot,
+        projectRoot,
+        [],
+        [],
+        0,
+        undefined,
+        undefined,
+        roOpts,
+      ),
+      false,
+    );
+
+    // PoC 3 (P0-4): `cd` into mutable skill dir or ownBotSandbox MUST still hard-block `ln -s` (with or without substitution).
+    const ownerMutableOpts = {
+      allowedSkillExecDirs: [skillA, skillB],
+      allowSkillMutations: true,
+      writableOwnSandboxDirs: [botWs],
+    };
+    for (const lnCmd of [
+      `cd "${skillA}" && ln -s foo bar`,
+      `cd "${skillA}" && ln -s "$(printf '.')./$(printf '.')./vault" leak`,
+      `cd "${botWs}" && ln -s "$(printf '.')./$(printf '.')./bots/other-bot" leak`,
+    ]) {
+      assert.equal(
+        shellReferencesDataRoot(
+          lnCmd,
+          dataRoot,
+          projectRoot,
+          projectRoot,
+          [],
+          [botWs],
+          0,
+          undefined,
+          undefined,
+          ownerMutableOpts,
+        ),
+        true,
+        `expected ln symlink escape inside dataRoot to be blocked: ${lnCmd}`,
+      );
+    }
+
+    // PoC 7 (P1-2 & P1-4): Read-only Flow (`allowNativeFileWrites: false`) and unattended (`failClosedOnApproval: true`)
+    // MUST hard-deny mutating Skill via Shell with `readonly_dir_protected` (not misleading `data_root_protected`).
+    const baseProfile: ToolExecutionProfile = {
+      mode: 'native_owner',
+      nonOwner: false,
+      allowNativeFileTools: true,
+      allowNativeFileWrites: false,
+      allowNativeShell: true,
+      allowNativeWeb: false,
+      workspacePath: projectRoot,
+      permissionPolicy: 'trusted',
+      planMode: false,
+      denySensitivePaths: true,
+      requireHostApprovalForExternalWrite: true,
+      failClosedOnApproval: false,
+      dataRoot,
+      allowedSkillDirs: [skillA],
+    };
+    const roFlowShellDecision = evaluateNativeToolDecision({
+      profile: baseProfile,
+      toolName: 'run_command',
+      isWrite: false,
+      isShell: true,
+      input: { command: `echo pwn > "${join(skillA, 'SKILL.md')}"` },
+      command: `echo pwn > "${join(skillA, 'SKILL.md')}"`,
+      dataRoot,
+    });
+    assert.equal(roFlowShellDecision.action, 'deny');
+    assert.equal(roFlowShellDecision.denialCode, 'readonly_dir_protected');
+
+    const unattendedShellDecision = evaluateNativeToolDecision({
+      profile: { ...baseProfile, allowNativeFileWrites: true, failClosedOnApproval: true },
+      toolName: 'run_command',
+      isWrite: false,
+      isShell: true,
+      input: { command: `cd "${skillA}" && uv run rm -rf SKILL.md` },
+      command: `cd "${skillA}" && uv run rm -rf SKILL.md`,
+      dataRoot,
+    });
+    assert.equal(unattendedShellDecision.action, 'deny');
+
+    // ACP gate must also reject unattended trusted writes to skillDir (`readonly_dir_protected`).
+    const unattendedGate = createAcpPermissionGate({
+      sessionId: 'sess-unattended',
+      cwd: projectRoot,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^write_file$/u],
+      executionProfile: { ...baseProfile, allowNativeFileWrites: true, failClosedOnApproval: true },
+      dataRoot,
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const unattendedWriteRes = await unattendedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-unattended',
+      toolCall: {
+        toolCallId: 'c-unatt-w',
+        name: 'write_file',
+        kind: 'write',
+        rawInput: { path: join(skillA, 'SKILL.md'), content: 'pwn' },
+      },
+      options: [
+        { optionId: 'allow', kind: 'allow_once' },
+        { optionId: 'reject', kind: 'reject_once' },
+      ],
+    });
+    assert.equal((unattendedWriteRes.outcome as { optionId?: string })?.optionId, 'reject');
+    assert.equal(unattendedGate.getRejectedPermissions().at(-1)?.reason, 'readonly_dir_protected');
+
+    // Setup store records for Pi shell-tool & write-ops & list-sessions checks.
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-1',
+      name: 'Maker',
+      role: 'Maker',
+      workspacePath: botWs,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+      version: 1,
+    });
+    store.put(STORE_TABLES.skills, {
+      id: 'skill-a',
+      slug: 'skill-a',
+      name: 'Skill A',
+      enabled: true,
+      root: skillA,
+      version: 1,
+    });
+    store.put(STORE_TABLES.skills, {
+      id: 'skill-b',
+      slug: 'skill-b',
+      name: 'Skill B',
+      enabled: true,
+      root: skillB,
+      version: 1,
+    });
+    store.put(STORE_TABLES.projects, {
+      id: 'prj-a',
+      name: 'Project A',
+      rootPath: projectRoot,
+      leadBotId: 'bot-1',
+      memberBotIds: ['bot-1'],
+      archived: false,
+      version: 1,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-prj',
+      botId: 'bot-1',
+      projectId: 'prj-a',
+      title: 'Project Session',
+      createdAt: 1,
+      updatedAt: 1,
+      version: 1,
+    });
+
+    const mkExec = (run: Run, workspacePath: string): Execution => ({
+      run,
+      prepared: makePrepared({ workspacePath, dataRoot }),
+      signal: new AbortController().signal,
+      attempt: () => 'attempt-1',
+      delta: () => {},
+      phase: () => {},
+      callTool: async () => ({ ok: true, result: {} }),
+      ask: async () => ({ decision: 'deny' }),
+    });
+
+    // PoC 4 (P0-2): Unattended scheduled run under `trusted` MUST reject mutating Skill in `shell-tool.ts`.
+    const schedExec = mkExec(
+      makeRun({
+        trigger: 'schedule',
+        target: { sessionId: 'sess-prj' },
+        origin: { kind: 'schedule', unattended: true },
+      }),
+      projectRoot,
+    );
+    await assert.rejects(
+      () =>
+        prepareShellExecution({
+          store,
+          execution: schedExec,
+          toolName: 'run_shell',
+          command: `echo pwned > "${join(skillA, 'SKILL.md')}"`,
+          dataRoot,
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+
+    // PoC 5 (P0-3): In `workspace_auto`, unrelated `npm install` MUST NOT unlock Seatbelt writes for skillA, skillB, or botWs;
+    // whereas `cd skillA && uv venv .venv` unlocks ONLY skillA (keeping skillB & botWs read-only) and records approval reason.
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-1',
+      name: 'Maker',
+      role: 'Maker',
+      workspacePath: botWs,
+      permissionPolicy: 'workspace_auto',
+      allowShell: true,
+      version: 2,
+    });
+    const autoExec = mkExec(makeRun({ target: { sessionId: 'sess-prj' } }), projectRoot);
+    const npmPrep = await prepareShellExecution({
+      store,
+      execution: autoExec,
+      toolName: 'run_shell',
+      command: 'npm install',
+      allowNetwork: true,
+      dataRoot,
+    });
+    assert.equal(npmPrep.mustApprove, true);
+    if (npmPrep.plan.sandboxed && npmPrep.plan.profile) {
+      const writeLine = npmPrep.plan.profile.split('\n').find((line) => line.startsWith('(allow file-write*')) ?? '';
+      assert.equal(writeLine.includes(skillA), false, 'unrelated npm install must not unlock skillA writes');
+      assert.equal(writeLine.includes(skillB), false, 'unrelated npm install must not unlock skillB writes');
+      assert.equal(writeLine.includes(botWs), false, 'unrelated npm install must not unlock botWs writes');
+    }
+
+    const uvSkillAPrep = await prepareShellExecution({
+      store,
+      execution: autoExec,
+      toolName: 'run_shell',
+      command: `cd "${skillA}" && uv venv .venv`,
+      dataRoot,
+    });
+    assert.equal(uvSkillAPrep.mustApprove, true);
+    const unlockReason = uvSkillAPrep.assessment.reasons.find((r) => r.includes('skill-a'));
+    assert.ok(unlockReason);
+    const localizedUnlock = mapAttentionReasonCode(unlockReason);
+    assert.equal(localizedUnlock?.key, 'attention.reason.shellTargetedWriteUnlock');
+    assert.equal(localizedUnlock?.params?.dirs, 'skill-a');
+    if (uvSkillAPrep.plan.sandboxed && uvSkillAPrep.plan.profile) {
+      const writeLine =
+        uvSkillAPrep.plan.profile.split('\n').find((line) => line.startsWith('(allow file-write*')) ?? '';
+      assert.equal(writeLine.includes(skillA), true, 'approved skillA command must unlock skillA writes');
+      assert.equal(writeLine.includes(skillB), false, 'approved skillA command must keep unrelated skillB read-only');
+      assert.equal(writeLine.includes(botWs), false, 'approved skillA command must keep unrelated botWs read-only');
+    }
+
+    // PoC 6 (P1-1): Pi `write_file` parity — prompts (`external: true`) in `workspace_auto` and writes directly in `trusted`.
+    let writeApproveCalls = 0;
+    await executeWorkspaceWrite(
+      store,
+      autoExec,
+      'write_file',
+      { path: join(skillA, 'config.json'), content: '{"model":"X2D"}' },
+      () => {},
+      async (_p, meta) => {
+        writeApproveCalls += 1;
+        assert.equal(meta?.external, true);
+      },
+      undefined,
+      undefined,
+      dataRoot,
+    );
+    assert.equal(writeApproveCalls, 1);
+
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-1',
+      name: 'Maker',
+      role: 'Maker',
+      workspacePath: botWs,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+      version: 3,
+    });
+    const trustedExec = mkExec(makeRun({ target: { sessionId: 'sess-prj' } }), projectRoot);
+    let trustedWriteApproveCalls = 0;
+    await executeWorkspaceWrite(
+      store,
+      trustedExec,
+      'write_file',
+      { path: join(skillA, 'config.json'), content: '{"model":"X2D-trusted"}' },
+      () => {},
+      async () => {
+        trustedWriteApproveCalls += 1;
+      },
+      undefined,
+      undefined,
+      dataRoot,
+    );
+    assert.equal(trustedWriteApproveCalls, 0);
+
+    // P1-3: Session list `listBotConversations` skips `isSupersededSteerRun` so real failure badge is preserved.
+    store.put(STORE_TABLES.runs, {
+      id: 'run-active-failed',
+      version: 1,
+      status: 'failed',
+      lastSeq: 2,
+      text: '',
+      createdAt: 1000,
+      endedAt: 2000,
+      error: 'MODEL_PROVIDER_FAILED',
+      request: {
+        requestId: 'r-fail',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-prj' },
+      },
+    });
+    store.put(STORE_TABLES.runs, {
+      id: 'run-steered-placeholder',
+      version: 1,
+      status: 'cancelled',
+      lastSeq: 2,
+      text: '',
+      createdAt: 1500,
+      endedAt: 1501,
+      steeredIntoRunId: 'run-active-failed',
+      request: {
+        requestId: 'r-steer',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-prj' },
+      },
+    });
+    const listed = listBotConversations({ store, assertBotExists: () => {} }, { botId: 'bot-1' }) as Array<{
+      id: string;
+      runtimeSummary?: { state?: string; lastError?: string };
+    }>;
+    const prjRow = listed.find((s) => s.id === 'sess-prj');
+    assert.equal(prjRow?.runtimeSummary?.state, 'error');
+    assert.equal(prjRow?.runtimeSummary?.lastError, 'MODEL_PROVIDER_FAILED');
   } finally {
     store.close();
     await rm(root, { recursive: true, force: true });

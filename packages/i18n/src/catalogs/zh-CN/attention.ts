@@ -74,6 +74,7 @@ export const zhCNAttention = {
   'attention.reason.httpMutatingRequest': '将向外部 API 发送写入或变更类 HTTP 请求。',
   'attention.reason.vaultCredentialsList': '注入凭据：{names}',
   'attention.reason.shellUnsandboxed': '该命令将在工作区沙箱隔离之外运行。',
+  'attention.reason.shellTargetedWriteUnlock': '批准后将向目标技能/助手目录开放写入权限：{dirs}。',
   'attention.reason.groupChatMutation': '由群聊触发的写操作，需由宿主本人确认。',
   'attention.reason.oauthPage': '目标页面为 OAuth 登录或第三方授权页面。',
   'attention.reason.localhostAccess': '请求访问本机回环地址（localhost）上的服务。',

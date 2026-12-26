@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -31,6 +31,7 @@ import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan 
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
+import { shouldFailClosedOnApproval } from '../policy/run-origin';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -425,7 +426,11 @@ export async function prepareShellExecution(params: {
   // Under Owner 1:1 `trusted` mode, or when a non-owner is explicitly granted `shellAccess: 'unsandboxed'`,
   // run directly in the host environment without process sandboxing.
   // Enabling `allowTrustedMode` alone NEVER disables `macos-seatbelt` when `shellAccess === 'sandboxed'`.
-  const canMutateOwnerSkillAndSandbox = isOwnerSkillEligible && execution.prepared.metadata?.planMode !== true;
+  const canMutateOwnerSkillAndSandbox =
+    isOwnerSkillEligible &&
+    execution.prepared.metadata?.planMode !== true &&
+    !shouldFailClosedOnApproval(execution.run) &&
+    ws.allowWorkspaceWrite !== false;
   const dataRootGuardOptions =
     allowedSkillDirs.length || (canMutateOwnerSkillAndSandbox && ws.ownBotSandboxPath)
       ? {
@@ -595,11 +600,59 @@ export async function prepareShellExecution(params: {
             !plan.sandboxed ||
             (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
 
-  // Once an eligible Owner interactive run requires explicit approval (`mustApprove === true`),
-  // unlock Seatbelt write access for active managed Skill dirs & the BOT's own sandbox so approved
-  // dependency installs (`uv venv`, `pip install`, config writes) succeed instead of hitting EPERM.
-  if (plan.sandboxed && mustApprove && canMutateOwnerSkillAndSandbox && seatbeltExtraReadDirs.length > 0) {
-    plan = buildSandboxPlan(seatbeltExtraReadDirs);
+  // Once an eligible Owner interactive run requires explicit approval (`mustApprove === true`)
+  // for a non-readonly command, unlock Seatbelt write access STRICTLY for the specific Skill dir(s)
+  // or own BOT sandbox actually targeted by this command (never unrelated enabled skills), and
+  // surface those directories in the approval reasons shown to the user.
+  if (
+    plan.sandboxed &&
+    mustApprove &&
+    canMutateOwnerSkillAndSandbox &&
+    assessment.risk !== 'safe_readonly' &&
+    seatbeltExtraReadDirs.length > 0 &&
+    !shellReferencesDataRoot(
+      command,
+      dataRoot,
+      realCwd,
+      realWorkspace,
+      runReadFilePaths,
+      secondaryReadDirs,
+      0,
+      undefined,
+      undefined,
+      dataRootGuardOptions,
+    )
+  ) {
+    const targetedApprovedWriteDirs = seatbeltExtraReadDirs.filter((dir) => {
+      if (within(dir, realCwd)) return true;
+      const isOwnSandbox = Boolean(ws.ownBotSandboxPath && dir === ws.ownBotSandboxPath);
+      const reducedReadDirs = secondaryReadDirs?.filter((d) => d !== dir);
+      const reducedSkillDirs = allowedSkillDirs.filter((d) => d !== dir);
+      const reducedOpts =
+        reducedSkillDirs.length || (!isOwnSandbox && ws.ownBotSandboxPath)
+          ? {
+              ...(reducedSkillDirs.length ? { allowedSkillExecDirs: reducedSkillDirs, allowSkillMutations: true } : {}),
+              ...(!isOwnSandbox && ws.ownBotSandboxPath ? { writableOwnSandboxDirs: [ws.ownBotSandboxPath] } : {}),
+            }
+          : undefined;
+      return shellReferencesDataRoot(
+        command,
+        dataRoot,
+        realCwd,
+        realWorkspace,
+        runReadFilePaths,
+        reducedReadDirs?.length ? reducedReadDirs : undefined,
+        0,
+        undefined,
+        undefined,
+        reducedOpts,
+      );
+    });
+    if (targetedApprovedWriteDirs.length > 0) {
+      plan = buildSandboxPlan(targetedApprovedWriteDirs);
+      const dirLabels = targetedApprovedWriteDirs.map((dir) => basename(dir) || dir).join(', ');
+      assessment.reasons.push(`Approving unlocks write access to targeted Skill/BOT directory: ${dirLabels}.`);
+    }
   }
 
   return {

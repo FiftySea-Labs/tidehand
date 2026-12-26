@@ -1,3 +1,4 @@
+import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
 import { isSensitiveCredentialPath, normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
@@ -47,24 +48,29 @@ const SKILL_EXEC_INTERPRETER_BINS: ReadonlySet<string> = new Set([
 ]);
 
 const VERSIONED_PYTHON_BIN_RE = /^python3(?:\.\d+)?$/u;
+const VERSIONED_PIP_BIN_RE = /^pip3?(?:\.\d+)?$/u;
+const UV_SCRIPT_EXT_RE = /\.(?:py|pyw|sh|bash|zsh|js|mjs|cjs|ts|tsx|rb|pl)$/iu;
 
-const UV_RUN_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  '-p',
-  '--python',
+const UV_RUN_READONLY_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--with',
   '--with-requirements',
-  '--with-editable',
   '--from',
-  '--directory',
-  '--project',
-  '--python-preference',
   '--index-url',
   '--extra-index-url',
   '--default-index',
   '--find-links',
-  '--cache-dir',
   '--env-file',
+]);
+
+const UV_RUN_DEST_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-p',
+  '--python',
+  '--directory',
+  '--project',
+  '--python-preference',
+  '--cache-dir',
   '-C',
+  '--with-editable',
 ]);
 
 const PIP_REQUIREMENT_FLAGS: ReadonlySet<string> = new Set(['-r', '--requirement', '-c', '--constraint']);
@@ -81,6 +87,10 @@ const PIP_WRITE_TARGET_FLAGS: ReadonlySet<string> = new Set([
 
 function isSkillExecInterpreterBin(bin: string): boolean {
   return SKILL_EXEC_INTERPRETER_BINS.has(bin) || VERSIONED_PYTHON_BIN_RE.test(bin);
+}
+
+function isPipBin(bin: string): boolean {
+  return VERSIONED_PIP_BIN_RE.test(bin);
 }
 
 const SKILL_MUTATING_BINS: ReadonlySet<string> = new Set([
@@ -538,7 +548,7 @@ export function shellReferencesDataRoot(
 
   const isSafeReadonlyPipInstall = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
     let installArgs: string[] | undefined;
-    if ((bin === 'pip' || bin === 'pip3') && expandedArgs[0] === 'install') {
+    if (isPipBin(bin) && expandedArgs[0] === 'install') {
       installArgs = expandedArgs.slice(1);
     } else if (bin === 'uv' && expandedArgs[0] === 'pip' && expandedArgs[1] === 'install') {
       installArgs = expandedArgs.slice(2);
@@ -628,19 +638,13 @@ export function shellReferencesDataRoot(
       }
       if (!afterDoubleDash) {
         if (arg === '-') return false;
-        if (isUvRun && arg === '--with-editable') {
+        if (isUvRun && UV_RUN_DEST_VALUE_FLAGS.has(arg)) {
           const val = scanArgs[i + 1];
           if (val === undefined || isReadOnlyOrForbiddenDest(classifyWordAsPath(val, baseDir))) return false;
           i += 1;
           continue;
         }
-        if (isUvRun && arg.startsWith('--with-editable=')) {
-          if (isReadOnlyOrForbiddenDest(classifyWordAsPath(arg.slice('--with-editable='.length), baseDir))) {
-            return false;
-          }
-          continue;
-        }
-        if (isUvRun && UV_RUN_VALUE_FLAGS.has(arg)) {
+        if (isUvRun && UV_RUN_READONLY_VALUE_FLAGS.has(arg)) {
           const val = scanArgs[i + 1];
           if (val === undefined) return false;
           if (classifyWordAsPath(val, baseDir) === 'forbidden') return false;
@@ -649,7 +653,11 @@ export function shellReferencesDataRoot(
         }
         if (isUvRun && arg.startsWith('--') && arg.includes('=')) {
           const eq = FLAG_VALUE_ASSIGN_RE.exec(arg);
-          if (eq && UV_RUN_VALUE_FLAGS.has(eq[1]!)) {
+          if (eq && UV_RUN_DEST_VALUE_FLAGS.has(eq[1]!)) {
+            if (isReadOnlyOrForbiddenDest(classifyWordAsPath(eq[2]!, baseDir))) return false;
+            continue;
+          }
+          if (eq && UV_RUN_READONLY_VALUE_FLAGS.has(eq[1]!)) {
             if (classifyWordAsPath(eq[2]!, baseDir) === 'forbidden') return false;
             continue;
           }
@@ -682,6 +690,33 @@ export function shellReferencesDataRoot(
     // Require the actual script entry operand (first non-flag token) to live strictly inside `allowedSkillExecDirs`
     // so `cd <skillDir> && python3 /tmp/mutate.py` cannot execute an external script against the skill directory.
     if (!scriptEntry) return false;
+    if (isUvRun) {
+      // `uv run` resolves bare command names via $PATH (`uv run rm ...`, `uv run python3 -c ...`, `uv run bash -c ...`).
+      // In read-only mode, reject any bare executable/interpreter/mutating binary and require an actual script file
+      // inside `allowedSkillExecDirs` (never a directory or $PATH binary).
+      const entryBase = basename(scriptEntry).toLowerCase();
+      if (
+        SKILL_MUTATING_BINS.has(entryBase) ||
+        NESTED_SHELL_BINS.has(entryBase) ||
+        PIPELINE_EXEC_BINS.has(entryBase) ||
+        isSkillExecInterpreterBin(entryBase) ||
+        isPipBin(entryBase)
+      ) {
+        return false;
+      }
+      const hasPathSep = scriptEntry.includes('/') || scriptEntry.includes('\\');
+      if (!hasPathSep && !UV_SCRIPT_EXT_RE.test(scriptEntry)) return false;
+      const absScript = isAbsolute(scriptEntry) ? scriptEntry : resolve(baseDir, scriptEntry);
+      if (existsSync(absScript)) {
+        try {
+          if (statSync(absScript).isDirectory()) return false;
+        } catch {
+          return false;
+        }
+      } else if (!hasPathSep || !UV_SCRIPT_EXT_RE.test(scriptEntry)) {
+        return false;
+      }
+    }
     return classifyPath(scriptEntry, baseDir) === 'allowed_skill_exec';
   };
 
@@ -697,7 +732,7 @@ export function shellReferencesDataRoot(
     if (bin === 'cd') return true;
     if (bin === 'sed') return isSafeReadonlySed(expandedArgs);
     if (bin === 'awk') return isSafeReadonlyAwk(expandedArgs);
-    if (bin === 'pip' || bin === 'pip3') {
+    if (isPipBin(bin)) {
       return isSafeReadonlyPipInstall(bin, expandedArgs, baseDir);
     }
     if (isSkillExecInterpreterBin(bin)) {
@@ -847,9 +882,10 @@ export function shellReferencesDataRoot(
       }
     }
 
-    let touchedAllowedReadOnly = false;
-    let touchedAllowedSkillExec = classifyPath(baseDir, baseDir) === 'allowed_skill_exec';
-    let touchedOwnWorkspaceInDataRoot = false;
+    const baseDirClass = classifyPath(baseDir, baseDir);
+    let touchedAllowedReadOnly = baseDirClass === 'allowed_readonly';
+    let touchedAllowedSkillExec = baseDirClass === 'allowed_skill_exec';
+    let touchedOwnWorkspaceInDataRoot = baseDirClass === 'own_workspace';
     let skippedVerifiedScript = false;
     for (const tok of segmentWords) {
       const rawWord = tok.value;
@@ -879,9 +915,16 @@ export function shellReferencesDataRoot(
       }
     }
 
-    // Block `ln` creating symlinks inside `dataRoot` (even in own_workspace or skill dirs) so relative links
-    // cannot pivot into sibling BOT sandboxes, Vault, or host SQLite.
-    if (bin === 'ln' && (touchedOwnWorkspaceInDataRoot || touchedAllowedReadOnly || touchedAllowedSkillExec)) {
+    // Block `ln` creating symlinks anywhere inside `dataRoot` (including when `cwd` is inside
+    // own_workspace or a managed skill dir, or when command substitution obscures the link target)
+    // so relative links cannot pivot into sibling BOT sandboxes, Vault, or host SQLite.
+    if (
+      bin === 'ln' &&
+      (touchedOwnWorkspaceInDataRoot ||
+        touchedAllowedReadOnly ||
+        touchedAllowedSkillExec ||
+        isWithinDir(resolveRealOrParent(baseDir), realDataRoot))
+    ) {
       return true;
     }
 

@@ -94,7 +94,7 @@ export type RunEvent = { runId: string; seq: number; type: string; payload: Data
 export function isSupersededSteerRun(
   run: { status?: unknown; error?: unknown; steeredIntoRunId?: unknown } | undefined | null,
 ): boolean {
-  if (!run || run.status !== 'cancelled') return false;
+  if (run?.status !== 'cancelled') return false;
   return (
     (typeof run.steeredIntoRunId === 'string' && run.steeredIntoRunId.length > 0) || run.error === 'STEERED_INTO_ACTIVE'
   );
