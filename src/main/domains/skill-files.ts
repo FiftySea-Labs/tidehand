@@ -760,7 +760,7 @@ function validateManagedSkillSlug(rawSlug: string): string {
 }
 
 /**
- * Resolves the target directory `<dataRoot>/skills/<slug>` after strictly
+ * Resolves the target directory `<managedSkillsRoot>/<slug>` after strictly
  * validating the slug against `SAFE_SLUG_PATTERN` without creating the target
  * directory yet (safe to pass to `commitManagedSkillAtomically`).
  */
@@ -940,7 +940,7 @@ export function commitManagedSkillAtomically(
 
 /**
  * Safely creates and validates a managed Skill target directory under
- * `<dataRoot>/skills/<slug>`, rejecting path traversal and symlink targets.
+ * `<managedSkillsRoot>/<slug>`, rejecting path traversal and symlink targets.
  */
 export function prepareManagedSkillDir(dataRoot: string, rawSlug: string): string {
   const safeSlug = validateManagedSkillSlug(rawSlug);

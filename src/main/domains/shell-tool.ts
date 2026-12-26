@@ -17,8 +17,10 @@ import { limitProcessOutputDrain } from '../models/process';
 import {
   shellReferencesHardProtectedHostAsset,
   shellReferencesHostStateDir,
+  shellReferencesOwnerTrustedForbiddenTarget,
   shellTargetsDirectory,
 } from '../policy/host-state-guard';
+import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInExcludedSubdir } from '../policy/project-scope';
 import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
@@ -495,23 +497,42 @@ export async function prepareShellExecution(params: {
       reason: 'Shell commands cannot access TideHand internal database or secret key files.',
     });
   }
+  const interactiveTrustedOwner = !nonOwner && trustedOwnerBypass && canMutateOwnerSkillAndSandbox;
+  let verifiedReadOnlySkillExec = false;
   if (
     !canMutateOwnerSkillAndSandbox &&
     allowedSkillDirs.length > 0 &&
-    assessment.risk !== 'safe_readonly' &&
     allowedSkillDirs.some((dir) => shellTargetsDirectory(command, realCwd, dir))
   ) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED', {
-      reason: 'Managed Skill directories are read-only for unattended, Plan Mode, or read-only runs.',
-    });
+    if (!isReadOnlySkillScriptExecution(command, realCwd, allowedSkillDirs)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED', {
+        reason: 'Managed Skill directories are read-only for unattended, Plan Mode, or read-only runs.',
+      });
+    }
+    verifiedReadOnlySkillExec = true;
   }
-  if (
-    !plan.sandboxed &&
-    shellReferencesHostStateDir(command, dataRoot, realCwd, realWorkspace, hostStateGuardOptions)
-  ) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED', {
-      reason: 'Shell commands cannot access TideHand internal data storage or database files.',
-    });
+  if (!plan.sandboxed) {
+    const effectiveShellGuardOptions =
+      verifiedReadOnlySkillExec && allowedSkillDirs.length > 0
+        ? {
+            ...hostStateGuardOptions,
+            allowedWritableDirs: [...(hostStateGuardOptions.allowedWritableDirs ?? []), ...allowedSkillDirs],
+          }
+        : hostStateGuardOptions;
+    const blocked = interactiveTrustedOwner
+      ? shellReferencesOwnerTrustedForbiddenTarget(
+          command,
+          dataRoot,
+          realCwd,
+          realWorkspace,
+          effectiveShellGuardOptions,
+        )
+      : shellReferencesHostStateDir(command, dataRoot, realCwd, realWorkspace, effectiveShellGuardOptions);
+    if (blocked) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED', {
+        reason: 'Shell commands cannot access TideHand internal data storage or database files.',
+      });
+    }
   }
 
   const { bindings: vaultEnvBindings, requestedVaultEnv } = normalizeVaultEnvBindings(params.vaultEnv);

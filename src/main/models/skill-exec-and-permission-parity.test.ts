@@ -79,6 +79,10 @@ test('G1: active managed Skill directories allow read-only inspection and script
           dataRoot,
           join(root, 'external-project'),
           join(root, 'external-project'),
+          {
+            allowedReadDirs: [workspacePath],
+            allowedWritableDirs: [workspacePath, skillDir],
+          },
         ),
         false,
         `expected physically separated skill/sandbox command to pass host-state guard: ${allowedOwnerCmd}`,
@@ -106,9 +110,9 @@ test('G1: active managed Skill directories allow read-only inspection and script
       );
     }
 
-    // macOS Seatbelt denies reading `dataRoot` (private host state) while allowing reads of
-    // physically separated managed skills without needing a dataRoot carve-out, and unlocks writes
-    // strictly for host-verified `ownerApprovedDataRootWriteDirs` (never `vault/` or `dataRoot` itself).
+    // macOS Seatbelt denies reading `dataRoot` AND separated `skills/` container by default,
+    // carves out read access strictly for the active skill dir, and unlocks writes strictly for
+    // host-verified `ownerApprovedDataRootWriteDirs` (never `vault/` or `dataRoot` itself).
     const sbpl = buildMacosSeatbeltProfile({
       workspacePath,
       dataRoot,
@@ -116,10 +120,7 @@ test('G1: active managed Skill directories allow read-only inspection and script
       allowNetwork: false,
     });
     assert.ok(sbpl.includes(dataRoot), 'Seatbelt profile must deny private host state dataRoot');
-    assert.ok(
-      !sbpl.includes(`(deny file-read* (subpath ${JSON.stringify(skillDir)})`),
-      'Seatbelt must not deny reading physically separated active skill dir',
-    );
+    assert.ok(sbpl.includes(skillDir), 'Seatbelt profile must carve read access for active skill dir');
     const approvedSbpl = buildMacosSeatbeltProfile({
       workspacePath: join(root, 'external-project'),
       dataRoot,

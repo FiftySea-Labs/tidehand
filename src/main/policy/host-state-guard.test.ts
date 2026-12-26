@@ -41,7 +41,13 @@ test('host-state-guard permits benign external .venv/bin/python symlinks (both s
     // 1. Real incident command shape (`942cf2f2`): compound ls + which + venv python probe
     const compoundSeparated = `ls -la "${projectDir}" ; which openscad blender 2>&1 ; "${sepVenvPython}" -c "import trimesh, manifold3d"`;
     const compoundLegacy = `ls -la "${projectDir}" ; which openscad blender 2>&1 ; "${legacyVenvPython}" -c "import trimesh, manifold3d"`;
-    assert.equal(shellReferencesHostStateDir(compoundSeparated, dataRoot, projectDir, projectDir), false);
+    assert.equal(
+      shellReferencesHostStateDir(compoundSeparated, dataRoot, projectDir, projectDir, {
+        allowedReadDirs: [separatedBotWs],
+        allowedWritableDirs: [separatedBotWs],
+      }),
+      false,
+    );
     assert.equal(
       shellReferencesHostStateDir(compoundLegacy, dataRoot, projectDir, projectDir, {
         allowedReadDirs: [legacyBotWs],

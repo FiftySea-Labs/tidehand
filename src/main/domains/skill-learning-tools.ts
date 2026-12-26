@@ -979,10 +979,14 @@ export function restoreSkillLifecycleControlAction(deps: {
     // Only perform synchronous fallback cleanup if `skills.remove` returned synchronously and left the dir behind.
     if (!(removeResult instanceof Promise) && dataRoot && isManagedSkillPath(skill.path, dataRoot)) {
       try {
-        const realBase = realpathSync(resolve(dataRoot, 'skills'));
         if (existsSync(skill.path)) {
           const realSkillDir = dirname(realpathSync(skill.path));
-          if (within(realBase, realSkillDir) && realSkillDir !== realBase) {
+          const inManagedBase = listManagedSkillsBaseDirs(dataRoot).some((base) => {
+            if (!existsSync(base)) return false;
+            const realBase = realpathSync(base);
+            return within(realBase, realSkillDir) && realSkillDir !== realBase;
+          });
+          if (inManagedBase) {
             rmSync(realSkillDir, { recursive: true, force: true });
           }
         }

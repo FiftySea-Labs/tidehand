@@ -5,13 +5,9 @@ import { HostError, type Data, type Execution, type Store } from '../../shared/h
 import type { BackgroundTerminalSummary, BackgroundTerminalTail } from '../../shared/terminals';
 import { assertTerminalPayloadShellGuards } from '../capabilities/macos-headless-chrome-guard';
 import { limitProcessOutputDrain } from '../models/process';
-import {
-  shellReferencesHardProtectedHostAsset,
-  shellReferencesHostStateDir,
-  shellTargetsDirectory,
-} from '../policy/host-state-guard';
-import { shellReferencesKeychain, trackShellCwdAfterPayload } from '../policy/keychain-shell-guard';
-import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
+import { trackShellCwdAfterPayload } from '../policy/keychain-shell-guard';
+import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
+import { assertTerminalStdinHostStateGuards } from './terminal-host-state-guard';
 import { assessShellCommand } from '../policy/shell-guard';
 import { shouldFailClosedOnApproval } from '../policy/run-origin';
 import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
@@ -861,62 +857,17 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
 
     assertTerminalPayloadShellGuards(payloads, session.computerUseEnabled);
 
-    // Hard zero-floor invariants across ALL permission tiers (including owner `trusted` mode):
-    // terminal stdin may never reference runtime OAuth/ACP tokens, macOS Keychains, or
-    // TideHand internal dataRoot when running unsandboxed.
-    if (payloads.some((p) => RUNTIME_TOKEN_SHELL_RE.test(p))) {
-      throw new HostError('SENSITIVE_PATH_BLOCKED', {
-        reason: 'Terminal stdin cannot access protected runtime OAuth or ACP token files.',
-      });
-    }
-    if (payloads.some((p) => shellReferencesKeychain(p, session.trackedCwd))) {
-      throw new HostError('SENSITIVE_PATH_BLOCKED', {
-        reason: 'Terminal stdin cannot access macOS Keychains.',
-      });
-    }
-    if (payloads.some((p) => shellReferencesHardProtectedHostAsset(p))) {
-      throw new HostError('SENSITIVE_PATH_BLOCKED', {
-        reason: 'Terminal stdin cannot access TideHand internal database or secret key files.',
-      });
-    }
-    const secondaryReadDirs = session.ownBotSandboxPath ? [session.ownBotSandboxPath] : undefined;
-    const terminalWritableDirs = [
-      ...(session.canMutateOwnerSkillAndSandbox && session.ownBotSandboxPath ? [session.ownBotSandboxPath] : []),
-      ...(session.canMutateOwnerSkillAndSandbox && session.allowedSkillDirs?.length ? session.allowedSkillDirs : []),
-    ];
-    const terminalHostStateGuardOptions = {
-      ...(session.runReadFilePaths?.length ? { allowedReadFiles: session.runReadFilePaths } : {}),
-      ...(secondaryReadDirs?.length ? { allowedReadDirs: secondaryReadDirs } : {}),
-      ...(terminalWritableDirs.length ? { allowedWritableDirs: terminalWritableDirs } : {}),
-    };
-    const refsDataRoot = payloads.some((p) =>
-      shellReferencesHostStateDir(
-        p,
-        effectiveDataRoot,
-        session.trackedCwd,
-        session.realWorkspace,
-        terminalHostStateGuardOptions,
-      ),
-    );
-    if (refsDataRoot) {
-      throw new HostError('SENSITIVE_PATH_BLOCKED', {
-        reason: 'Terminal stdin cannot access TideHand internal data storage or database files.',
-      });
-    }
-    if (
-      !session.canMutateOwnerSkillAndSandbox &&
-      session.allowedSkillDirs?.length &&
-      payloads.some(
-        (p) =>
-          p.trim().length > 0 &&
-          assessShellCommand(p, session.realWorkspace, session.allowedSkillDirs).risk !== 'safe_readonly' &&
-          session.allowedSkillDirs!.some((dir) => shellTargetsDirectory(p, session.trackedCwd, dir)),
-      )
-    ) {
-      throw new HostError('SENSITIVE_PATH_BLOCKED', {
-        reason: 'Managed Skill directories are read-only for this run.',
-      });
-    }
+    assertTerminalStdinHostStateGuards({
+      payloads,
+      dataRoot: effectiveDataRoot,
+      trackedCwd: session.trackedCwd,
+      realWorkspace: session.realWorkspace,
+      runReadFilePaths: session.runReadFilePaths,
+      ownBotSandboxPath: session.ownBotSandboxPath,
+      allowedSkillDirs: session.allowedSkillDirs,
+      canMutateOwnerSkillAndSandbox: session.canMutateOwnerSkillAndSandbox,
+      currentTrustedOwnerBypass,
+    });
 
     // Assess stdin command risk; require explicit approval (or reject if unapproved) for dangerous,
     // sensitive, project-protected (`.tidehand/` / `immutableDirs`), network-exfil, interactive-shell,
@@ -933,7 +884,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     const requiresProjectProtectedApproval =
       Boolean(writeAssessment) && touchesProjectProtectedPath && writeAssessment!.risk !== 'safe_readonly';
     if (combinedPayload.trim().length > 0 && (!currentTrustedOwnerBypass || requiresProjectProtectedApproval)) {
-      const touchesSensitive = SENSITIVE_SHELL_RE.test(combinedPayload) || refsDataRoot || touchesProjectProtectedPath;
+      const touchesSensitive = SENSITIVE_SHELL_RE.test(combinedPayload) || touchesProjectProtectedPath;
       const networkBlocked = writeAssessment!.hasNetworkIntent === true && !session.allowNetwork;
       const unsandboxedAfterDowngrade = !session.sandboxed && !currentTrustedOwnerBypass;
       if (
@@ -949,8 +900,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
           ...(requiresProjectProtectedApproval
             ? ['Terminal stdin references protected project metadata (.tidehand) or read-only source directory']
             : []),
-          ...(refsDataRoot ? ['Terminal stdin references internal TideHand data directory'] : []),
-          ...(touchesSensitive && !refsDataRoot && !requiresProjectProtectedApproval
+          ...(touchesSensitive && !requiresProjectProtectedApproval
             ? ['Terminal stdin references sensitive credential or system path']
             : []),
           ...(networkBlocked ? ['Terminal stdin attempts network access in offline terminal'] : []),

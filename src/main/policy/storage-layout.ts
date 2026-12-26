@@ -1,19 +1,41 @@
+import { realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 
 const BOT_WORKSPACES_SUBDIR = 'bots';
 const MANAGED_SKILLS_SUBDIR = 'skills';
 
 const registeredAssetsRoots = new Map<string, string>();
 
+function normalizeCompare(filePath: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'darwin' || platform === 'win32' ? filePath.toLowerCase() : filePath;
+}
+
+function resolveCanonicalOrParent(targetPath: string): string {
+  const normalized = normalize(resolve(targetPath));
+  let cursor = normalized;
+  const tail: string[] = [];
+  while (cursor) {
+    try {
+      const real = realpathSync(cursor);
+      return tail.length > 0 ? normalize(resolve(real, ...tail)) : real;
+    } catch {
+      const parent = dirname(cursor);
+      if (!parent || parent === cursor) break;
+      tail.unshift(cursor.slice(parent.length).replace(/^[/\\]+/, ''));
+      cursor = parent;
+    }
+  }
+  return normalized;
+}
+
 function canonicalKey(dirPath: string): string {
-  return normalizePathForCompare(resolveRealOrParent(dirPath));
+  return normalizeCompare(resolveCanonicalOrParent(dirPath));
 }
 
 function isPathUnderDir(candidate: string, baseDir: string): boolean {
-  const realCand = normalizePathForCompare(resolveRealOrParent(candidate));
-  const realBase = normalizePathForCompare(resolveRealOrParent(baseDir));
+  const realCand = normalizeCompare(resolveCanonicalOrParent(candidate));
+  const realBase = normalizeCompare(resolveCanonicalOrParent(baseDir));
   const rel = relative(realBase, realCand);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
@@ -160,4 +182,29 @@ export function listBotWorkspacesBaseDirs(dataRoot: string): string[] {
   const legacy = resolveLegacyBotWorkspacesRoot(dataRoot);
   if (canonicalKey(primary) === canonicalKey(legacy)) return [primary];
   return [primary, legacy];
+}
+
+/**
+ * Returns all isolated host-managed container roots associated with `dataRoot`:
+ * `dataRoot` itself plus (when physically separated) `resolveBotWorkspacesRoot(dataRoot)`
+ * and `resolveManagedSkillsRoot(dataRoot)`. Used uniformly by Seatbelt, zero-floor path
+ * checks, directory admission guards, and host-state shell guards so sibling BOT sandboxes
+ * and unauthorized/disabled skills remain strictly isolated after physical separation.
+ */
+export function listIsolatedHostContainerRoots(dataRoot: string): string[] {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const add = (dir: string) => {
+    const key = canonicalKey(dir);
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push(resolve(dir));
+  };
+  add(dataRoot);
+  const assetsRoot = resolveUserAssetsRoot(dataRoot);
+  if (!isPathUnderDir(assetsRoot, dataRoot)) {
+    add(resolveBotWorkspacesRoot(dataRoot));
+    add(resolveManagedSkillsRoot(dataRoot));
+  }
+  return roots;
 }

@@ -1,13 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Item, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { normalizePathForCompare, resolveRealOrParent } from '../policy/sensitive-paths';
 import {
-  resolveBotWorkspacesRoot,
   resolveLegacyBotWorkspacesRoot,
   resolveLegacyManagedSkillsRoot,
-  resolveManagedSkillsRoot,
   resolveUserAssetsRoot,
 } from '../policy/storage-layout';
 
@@ -58,18 +57,33 @@ function moveDirectorySafely(sourceDir: string, targetDir: string): 'moved' | 'a
   if (existsSync(targetDir)) {
     return 'already_present';
   }
-  mkdirSync(dirname(targetDir), { recursive: true, mode: 0o700 });
+  const targetParent = dirname(targetDir);
+  mkdirSync(targetParent, { recursive: true, mode: 0o700 });
   try {
     renameSync(sourceDir, targetDir);
     return 'moved';
   } catch (err) {
     if (!isErrnoWithCode(err, 'EXDEV')) throw err;
-    cpSync(sourceDir, targetDir, {
-      recursive: true,
-      verbatimSymlinks: true,
-      force: false,
-      errorOnExist: true,
-    });
+    // Stage into a sibling temporary directory on the destination filesystem before
+    // atomically renaming into `targetDir` so mid-copy crashes never leave a half-copied
+    // destination that future restarts would mistake for `already_present`.
+    const stagingDir = join(targetParent, `.migrating-${basename(targetDir)}-${randomUUID()}`);
+    try {
+      cpSync(sourceDir, stagingDir, {
+        recursive: true,
+        verbatimSymlinks: true,
+        force: false,
+        errorOnExist: true,
+      });
+      renameSync(stagingDir, targetDir);
+    } catch (copyErr) {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of failed staging directory.
+      }
+      throw copyErr;
+    }
     if (!existsSync(targetDir)) {
       throw new Error(`Migration copy verification failed for ${targetDir}`);
     }
@@ -247,12 +261,13 @@ export function migrateUserAssetsLayout(
         });
         report.migratedBots += 1;
       } else if (!existsSync(rawWs)) {
-        // Legacy workspace was never materialized yet; update pointer to the new root so future lazy creation lands cleanly.
+        // Legacy workspace was never materialized yet; update pointer to the new root
+        // preserving full relative nesting so future lazy creation lands cleanly.
         mkdirSync(nextBotsRoot, { recursive: true, mode: 0o700 });
         const realNextBotsRoot = safeRealpathOrResolved(nextBotsRoot);
         botUpdates.push({
           ...bot,
-          workspacePath: join(realNextBotsRoot, basename(targetWs)),
+          workspacePath: join(realNextBotsRoot, relFromLegacy),
         });
         report.migratedBots += 1;
       }
@@ -303,8 +318,8 @@ export function migrateUserAssetsLayout(
         id: MIGRATION_RECORD_ID,
         completedAt: Date.now(),
         userAssetsRoot: assetsRoot,
-        managedSkillsRoot: resolveManagedSkillsRoot(dataRoot),
-        botWorkspacesRoot: resolveBotWorkspacesRoot(dataRoot),
+        managedSkillsRoot: nextSkillsRoot,
+        botWorkspacesRoot: nextBotsRoot,
         migratedSkills: report.migratedSkills,
         migratedBots: report.migratedBots,
       });

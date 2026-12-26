@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { isSensitiveCredentialPath, normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
+import { listIsolatedHostContainerRoots } from './storage-layout';
 import {
   extractEmbeddedSubstitutions,
   isInputRedirOp,
@@ -129,6 +130,60 @@ export function shellReferencesHardProtectedHostAsset(command: string): boolean 
 }
 
 /**
+ * Narrow, zero-false-positive host-state guard for Owner interactive Full Access (`trusted`).
+ *
+ * Unlike non-trusted modes, Owner interactive Full Access allows ANY command/tool (including
+ * `python3 -c`, `ffmpeg`, `pdftotext`, `.venv/bin/python`, `uv`, quotes, inline scripts) to
+ * read/process explicitly authorized run attachments (`allowedReadFiles`) and operate freely
+ * inside `ownWorkspacePath`, `allowedWritableDirs` (own BOT sandbox + active managed skills),
+ * and any path outside isolated host containers — while still blocking hard-protected host
+ * assets (`workspace.sqlite*`, `tidehand.db*`, `master.key`, runtime OAuth tokens), private
+ * host state (`vault/`, `backups/`, `model-runtimes/`), and sibling BOT sandboxes / disabled skills.
+ */
+export function shellReferencesOwnerTrustedForbiddenTarget(
+  command: string,
+  dataRoot: string | undefined,
+  cwd: string,
+  ownWorkspacePath?: string | readonly string[],
+  options?: HostStateGuardOptions,
+): boolean {
+  if (!command.trim()) return false;
+  if (HARD_PROTECTED_HOST_ASSET_RE.test(command)) return true;
+  if (!dataRoot) return false;
+
+  // Scrub exact authorized run-attachment file references (raw & realpath variants) so
+  // inline scripts (`python3 -c "...Image.open('<attachment>')..."`, `ffmpeg -i <attachment>`)
+  // are never falsely rejected by read-only consumer allowlists or `embedsDataRoot` checks,
+  // while still blocking output redirections (`>` / `>>`) targeting an attachment file.
+  let scrubbed = command;
+  if (options?.allowedReadFiles?.length) {
+    const attachmentVariants: string[] = [];
+    for (const filePath of options.allowedReadFiles) {
+      if (!filePath?.trim()) continue;
+      attachmentVariants.push(filePath.trim());
+      const resolved = resolveRealOrParent(filePath.trim());
+      if (resolved !== filePath.trim()) attachmentVariants.push(resolved);
+    }
+    // Sort longest first to avoid partial prefix replacement.
+    attachmentVariants.sort((a, b) => b.length - a.length);
+    for (const variant of attachmentVariants) {
+      const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // Block output redirections writing into an attachment file.
+      if (new RegExp(`>\\s*['"]?${escaped}['"]?`, 'i').test(scrubbed)) {
+        return true;
+      }
+      scrubbed = scrubbed.replace(new RegExp(escaped, 'gi'), '__TIDEHAND_AUTHORIZED_ATTACHMENT__');
+    }
+  }
+
+  return shellReferencesHostStateDir(scrubbed, dataRoot, cwd, ownWorkspacePath, {
+    ...(options?.allowedReadFiles?.length ? { allowedReadFiles: options.allowedReadFiles } : {}),
+    ...(options?.allowedReadDirs?.length ? { allowedReadDirs: options.allowedReadDirs } : {}),
+    ...(options?.allowedWritableDirs?.length ? { allowedWritableDirs: options.allowedWritableDirs } : {}),
+  });
+}
+
+/**
  * Checks whether a shell command references a specific target directory (by cwd,
  * `cd` chain, variable expansion, path token, or raw substring). Used for:
  * 1. Targeted Seatbelt write unlocking after Owner interactive approval (`ask` / `workspace_auto`).
@@ -240,7 +295,15 @@ export function shellReferencesHostStateDir(
   if (HARD_PROTECTED_HOST_ASSET_RE.test(command)) return true;
   if (!dataRoot) return false;
 
-  const realDataRoot = resolveRealOrParent(dataRoot);
+  const isolatedContainers = listIsolatedHostContainerRoots(dataRoot).map((dir) => ({
+    raw: dir,
+    real: resolveRealOrParent(dir),
+  }));
+  const isInsideAnyIsolatedContainer = (resolved: string): boolean =>
+    isolatedContainers.some((c) => isWithinDir(resolved, c.real));
+  const encompassesAnyIsolatedContainer = (dir: string): boolean =>
+    isolatedContainers.some((c) => isWithinDir(c.real, dir));
+
   const rawOwnWorkspaces = Array.isArray(ownWorkspacePath)
     ? ownWorkspacePath
     : ownWorkspacePath
@@ -249,7 +312,7 @@ export function shellReferencesHostStateDir(
   const allowedWritableDirs = [...rawOwnWorkspaces, ...(options?.allowedWritableDirs ?? [])]
     .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
     .map((entry) => resolveRealOrParent(entry))
-    .filter((entry) => !isWithinDir(realDataRoot, entry));
+    .filter((entry) => !encompassesAnyIsolatedContainer(entry));
   const realAllowedFiles = options?.allowedReadFiles?.length
     ? new Set(
         options.allowedReadFiles
@@ -261,7 +324,7 @@ export function shellReferencesHostStateDir(
     ? options.allowedReadDirs
         .filter(Boolean)
         .map((dirPath) => resolveRealOrParent(dirPath))
-        .filter((entry) => !isWithinDir(realDataRoot, entry))
+        .filter((entry) => !encompassesAnyIsolatedContainer(entry))
     : undefined;
   const home = homedir();
 
@@ -293,13 +356,21 @@ export function shellReferencesHostStateDir(
     const absCandidate = isAbsolute(candidate) ? candidate : resolve(baseDir, candidate);
     const resolved = resolveRealOrParent(absCandidate);
     if (HARD_PROTECTED_HOST_ASSET_RE.test(resolved)) return 'forbidden';
-    if (!isWithinDir(resolved, realDataRoot)) return 'outside';
+    if (!isInsideAnyIsolatedContainer(resolved)) return 'outside';
     if (allowedWritableDirs.some((dir) => isWithinDir(resolved, dir)) && !isAlwaysBlockedPath(resolved)) {
       return 'own_workspace';
     }
     if (isAllowedReadOnlyPath(resolved)) return 'allowed_readonly';
     return 'forbidden';
   };
+
+  const containerNeedles = [
+    ...new Set(
+      isolatedContainers
+        .flatMap((c) => [normalizePathForCompare(c.raw), normalizePathForCompare(c.real)])
+        .filter(Boolean),
+    ),
+  ];
 
   const classifyWordAsPath = (expanded: string, baseDir: string): HostStatePathClass => {
     if (!expanded) return 'outside';
@@ -311,23 +382,17 @@ export function shellReferencesHostStateDir(
     if (varAssign) return classifyWordAsPath(varAssign[2]!, baseDir);
 
     const compareExpanded = normalizePathForCompare(expanded);
-    const compareDataRoot = normalizePathForCompare(dataRoot);
-    const compareRealDataRoot = normalizePathForCompare(realDataRoot);
-    const embedsDataRoot = compareExpanded.includes(compareDataRoot) || compareExpanded.includes(compareRealDataRoot);
-    if (embedsDataRoot) {
+    const matchedNeedle = containerNeedles.find((needle) => compareExpanded.includes(needle));
+    if (matchedNeedle) {
       if (!isAbsolute(expanded) || /['"`\n\r;()]/.test(expanded) || expanded.includes('$(')) {
         return 'forbidden';
       }
-      const needle = compareExpanded.includes(compareDataRoot) ? compareDataRoot : compareRealDataRoot;
-      const firstIdx = compareExpanded.indexOf(needle);
-      if (firstIdx >= 0 && compareExpanded.indexOf(needle, firstIdx + needle.length) >= 0) {
+      const firstIdx = compareExpanded.indexOf(matchedNeedle);
+      if (firstIdx >= 0 && compareExpanded.indexOf(matchedNeedle, firstIdx + matchedNeedle.length) >= 0) {
         return 'forbidden';
       }
       const cls = classifyPath(expanded, baseDir);
       if (cls === 'outside') {
-        // A benign symlink inside an allowed directory (e.g. `.venv/bin/python -> /opt/homebrew/.../python3.12`)
-        // resolves outside `dataRoot`: permit it when its lexical parent is in an allowed directory and the
-        // resolved target is not a sensitive credential or host DB/token path.
         const resolved = resolveRealOrParent(expanded);
         return isLexicalParentAllowed(expanded) && !isAlwaysBlockedPath(resolved) ? 'outside' : 'forbidden';
       }
@@ -596,10 +661,9 @@ export function shellReferencesHostStateDir(
       const hasTrailingPositionals = cIdx >= 0 && cIdx + 2 < expandedArgs.length;
       const touchesDataOrVars =
         depth > 0 ||
-        command.includes(dataRoot) ||
-        command.includes(realDataRoot) ||
-        rawValues.some((w) => w.includes(dataRoot) || w.includes(realDataRoot)) ||
-        expandedArgs.some((a) => a.includes(dataRoot) || a.includes(realDataRoot)) ||
+        isolatedContainers.some((c) => command.includes(c.raw) || command.includes(c.real)) ||
+        rawValues.some((w) => isolatedContainers.some((c) => w.includes(c.raw) || w.includes(c.real))) ||
+        expandedArgs.some((a) => isolatedContainers.some((c) => a.includes(c.raw) || a.includes(c.real))) ||
         allowedReadOnlyVars.size > 0;
       if (inner !== undefined && !hasTrailingPositionals) {
         if (depth >= MAX_GUARD_DEPTH) {
@@ -652,7 +716,7 @@ export function shellReferencesHostStateDir(
       bin === 'ln' &&
       (touchedOwnWorkspaceInDataRoot ||
         touchedAllowedReadOnly ||
-        isWithinDir(resolveRealOrParent(baseDir), realDataRoot))
+        isInsideAnyIsolatedContainer(resolveRealOrParent(baseDir)))
     ) {
       return true;
     }
@@ -718,8 +782,13 @@ export function shellReferencesHostStateDir(
     return true;
   };
 
-  if (!allRawOccurrencesVerified(dataRoot) || (realDataRoot !== dataRoot && !allRawOccurrencesVerified(realDataRoot))) {
-    return true;
+  for (const container of isolatedContainers) {
+    if (
+      !allRawOccurrencesVerified(container.raw) ||
+      (container.real !== container.raw && !allRawOccurrencesVerified(container.real))
+    ) {
+      return true;
+    }
   }
 
   return false;

@@ -263,6 +263,7 @@ export function processEnv(dir: string, executable: string, values: NodeJS.Proce
     UV_PYTHON_INSTALL_DIR: process.env.UV_PYTHON_INSTALL_DIR || join(hostHome, '.local', 'share', 'uv', 'python'),
     UV_CACHE_DIR: process.env.UV_CACHE_DIR || join(hostHome, '.cache', 'uv'),
     UV_TOOL_DIR: process.env.UV_TOOL_DIR || join(hostHome, '.local', 'share', 'uv', 'tools'),
+    UV_TOOL_BIN_DIR: process.env.UV_TOOL_BIN_DIR || join(hostHome, '.local', 'bin'),
     PIP_CACHE_DIR:
       process.env.PIP_CACHE_DIR ||
       (process.platform === 'darwin' ? join(hostHome, 'Library', 'Caches', 'pip') : join(hostHome, '.cache', 'pip')),

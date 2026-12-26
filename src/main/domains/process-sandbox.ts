@@ -9,7 +9,11 @@ import {
   SENSITIVE_HOME_CREDENTIAL_DIRS,
   SENSITIVE_HOME_CREDENTIAL_FILES,
 } from '../policy/sensitive-paths';
-import { listBotWorkspacesBaseDirs, listManagedSkillsBaseDirs } from '../policy/storage-layout';
+import {
+  listBotWorkspacesBaseDirs,
+  listIsolatedHostContainerRoots,
+  listManagedSkillsBaseDirs,
+} from '../policy/storage-layout';
 
 export const MACOS_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
@@ -285,13 +289,16 @@ function isUnsafeExtraWritableRoot(
     if (isSensitiveCredentialPath(norm) || isSensitiveWorkspacePath(norm)) {
       return true;
     }
-    if (dataRootReal) {
+    if (dataRootReal && context.dataRoot) {
       const variantReal = resolveRealOrParent(variant);
-      if (variantReal === dataRootReal || isPathInside(variantReal, dataRootReal)) {
-        return true;
-      }
-      if (isPathInside(dataRootReal, variantReal) && !isPathInside(workspaceReal, variantReal)) {
-        return true;
+      for (const container of listIsolatedHostContainerRoots(context.dataRoot)) {
+        const containerReal = resolveRealOrParent(container);
+        if (variantReal === containerReal || isPathInside(variantReal, containerReal)) {
+          return true;
+        }
+        if (isPathInside(containerReal, variantReal) && !isPathInside(workspaceReal, variantReal)) {
+          return true;
+        }
       }
     }
   }
@@ -421,14 +428,15 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   ).filter((holder) => existsSync(holder));
   const deniedHolderFolderExprs = holderFolderPaths.map((p) => `(literal ${sbplString(p)})`).join(' ');
 
-  // Always deny reading `dataRoot` (including host SQLite, Vault, flow-runs, and sibling BOT workspaces).
-  // When the active workspace itself lives inside `dataRoot` (e.g. default `<dataRoot>/bots/<botId>`),
-  // carve out read access strictly for the current workspace subpath and traversal metadata for its
-  // ancestor directories after the broad `deny file-read*` rule (SBPL last-match wins).
-  const dataRootReal = options.dataRoot ? resolveRealOrParent(options.dataRoot) : undefined;
+  // Always deny reading `dataRoot` (host SQLite, Vault, backups, runtimes) AND separated
+  // managed `bots/` + `skills/` container roots so sibling BOT workspaces and unauthorized/disabled
+  // skills stay strictly isolated. Carve out read access strictly for the current workspace subpath,
+  // explicitly approved writes, and subject-filtered `extraReadDirs` (own BOT sandbox & active skills),
+  // plus traversal metadata for ancestor directories after the broad `deny file-read*` rule (SBPL last-match wins).
+  const isolatedContainers = options.dataRoot ? listIsolatedHostContainerRoots(options.dataRoot) : [];
   const deniedReadDirs = unique([
     ...SENSITIVE_HOME_CREDENTIAL_DIRS.flatMap((rel) => expandPathVariants(join(home, rel))),
-    ...(options.dataRoot ? expandPathVariants(options.dataRoot) : []),
+    ...isolatedContainers.flatMap(expandPathVariants),
   ]);
   const deniedReadFiles = unique(SENSITIVE_HOME_CREDENTIAL_FILES.flatMap((rel) => expandPathVariants(join(home, rel))));
   const deniedReadExprs = [
@@ -439,34 +447,38 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const carvedReadRoots: string[] = [];
   const carvedReadFiles: string[] = [];
   const carvedTraversalAncestors: string[] = [];
-  if (options.dataRoot && dataRootReal) {
-    const allowedInsideDataRoot = [
+  if (isolatedContainers.length > 0) {
+    const allowedInsideContainers = [
       options.workspacePath,
       ...safeExtraWritableRoots,
       ...safeOwnerApprovedDataRootWrites,
       ...(options.extraReadDirs ?? []),
     ];
-    for (const candidate of allowedInsideDataRoot) {
-      const candidateReal = resolveRealOrParent(candidate);
-      if (candidateReal !== dataRootReal && isPathInside(dataRootReal, candidateReal)) {
-        carvedReadRoots.push(...expandPathVariants(candidate));
-        carvedTraversalAncestors.push(
-          ...ancestorDirsBetween(dataRootReal, candidateReal).flatMap(expandPathVariants),
-          ...ancestorDirsBetween(resolve(options.dataRoot), resolve(candidate)).flatMap(expandPathVariants),
-        );
+    for (const container of isolatedContainers) {
+      const containerReal = resolveRealOrParent(container);
+      const containerResolved = resolve(container);
+      for (const candidate of allowedInsideContainers) {
+        const candidateReal = resolveRealOrParent(candidate);
+        if (candidateReal !== containerReal && isPathInside(containerReal, candidateReal)) {
+          carvedReadRoots.push(...expandPathVariants(candidate));
+          carvedTraversalAncestors.push(
+            ...ancestorDirsBetween(containerReal, candidateReal).flatMap(expandPathVariants),
+            ...ancestorDirsBetween(containerResolved, resolve(candidate)).flatMap(expandPathVariants),
+          );
+        }
       }
-    }
-    // Single-file read-only carve-outs (e.g. user-uploaded attachments for this run/session):
-    // grant `file-read*` strictly on the exact file literals and `file-read-metadata` only on
-    // ancestor directories so `cp`/`unzip` can traverse without permitting `ls` or sibling reads.
-    for (const fileCandidate of options.extraReadFilePaths ?? []) {
-      const candidateReal = resolveRealOrParent(fileCandidate);
-      if (candidateReal !== dataRootReal && isPathInside(dataRootReal, candidateReal)) {
-        carvedReadFiles.push(...expandPathVariants(fileCandidate));
-        carvedTraversalAncestors.push(
-          ...ancestorDirsBetween(dataRootReal, candidateReal).flatMap(expandPathVariants),
-          ...ancestorDirsBetween(resolve(options.dataRoot), resolve(fileCandidate)).flatMap(expandPathVariants),
-        );
+      // Single-file read-only carve-outs (e.g. user-uploaded attachments for this run/session):
+      // grant `file-read*` strictly on the exact file literals and `file-read-metadata` only on
+      // ancestor directories so `cp`/`unzip` can traverse without permitting `ls` or sibling reads.
+      for (const fileCandidate of options.extraReadFilePaths ?? []) {
+        const candidateReal = resolveRealOrParent(fileCandidate);
+        if (candidateReal !== containerReal && isPathInside(containerReal, candidateReal)) {
+          carvedReadFiles.push(...expandPathVariants(fileCandidate));
+          carvedTraversalAncestors.push(
+            ...ancestorDirsBetween(containerReal, candidateReal).flatMap(expandPathVariants),
+            ...ancestorDirsBetween(containerResolved, resolve(fileCandidate)).flatMap(expandPathVariants),
+          );
+        }
       }
     }
   }

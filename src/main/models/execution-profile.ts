@@ -14,8 +14,10 @@ import { canPromptEachTimeForDevSensitivePath, evaluateSensitivePathReview } fro
 import {
   shellReferencesHardProtectedHostAsset,
   shellReferencesHostStateDir,
+  shellReferencesOwnerTrustedForbiddenTarget,
   shellTargetsDirectory,
 } from '../policy/host-state-guard';
+import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
 import { shouldFailClosedOnApproval } from '../policy/run-origin';
@@ -762,24 +764,53 @@ export function evaluateNativeToolDecision(params: {
         reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal database or secret key.',
       };
     }
-    // For read-only / unattended runs where managed skills may NOT be mutated, block any
-    // non-readonly shell command targeting an active managed skill directory.
+    const interactiveTrustedOwner = trustedOwnerProfile && canMutateOwnerSkillAndSandboxFlag;
+    if (interactiveTrustedOwner) {
+      if (
+        shellReferencesOwnerTrustedForbiddenTarget(
+          targetCmd,
+          effectiveDataRoot,
+          effectiveShellCwd,
+          cwd,
+          hostStateGuardOptions,
+        )
+      ) {
+        return {
+          action: 'deny',
+          denialCode: 'data_root_protected',
+          reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal host state or isolated sibling data.',
+        };
+      }
+      return undefined;
+    }
+
+    // For read-only / unattended runs where managed skills may NOT be mutated, permit
+    // strictly verified read-only inspection and bundled script execution while denying
+    // any write, redirection, symlink, or package mutation inside managed skill dirs.
+    let verifiedReadOnlySkillExec = false;
     if (!canMutateOwnerSkillAndSandboxFlag && effectiveAllowedSkillDirs?.length) {
       const targetsSkillDir = effectiveAllowedSkillDirs.some((dir) =>
         shellTargetsDirectory(targetCmd, effectiveShellCwd, dir),
       );
       if (targetsSkillDir) {
-        const skillAssessment = assessShellCommand(targetCmd, cwd, effectiveAllowedSkillDirs);
-        if (skillAssessment.risk !== 'safe_readonly') {
+        if (!isReadOnlySkillScriptExecution(targetCmd, effectiveShellCwd, effectiveAllowedSkillDirs)) {
           return {
             action: 'deny',
             denialCode: 'readonly_dir_protected',
             reason: 'MANAGED_SKILL_READ_ONLY: managed Skill directory is read-only for this run.',
           };
         }
+        verifiedReadOnlySkillExec = true;
       }
     }
-    if (shellReferencesHostStateDir(targetCmd, effectiveDataRoot, effectiveShellCwd, cwd, hostStateGuardOptions)) {
+    const effectiveOptions =
+      verifiedReadOnlySkillExec && effectiveAllowedSkillDirs?.length
+        ? {
+            ...hostStateGuardOptions,
+            allowedWritableDirs: [...(hostStateGuardOptions.allowedWritableDirs ?? []), ...effectiveAllowedSkillDirs],
+          }
+        : hostStateGuardOptions;
+    if (shellReferencesHostStateDir(targetCmd, effectiveDataRoot, effectiveShellCwd, cwd, effectiveOptions)) {
       return {
         action: 'deny',
         denialCode: 'data_root_protected',
