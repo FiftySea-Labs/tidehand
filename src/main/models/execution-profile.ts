@@ -18,7 +18,6 @@ import {
   shellTargetsDirectory,
 } from '../policy/host-state-guard';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
-import { listMigratedLegacyAssetAliasDirs } from '../policy/storage-layout';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
 import { shouldFailClosedOnApproval } from '../policy/run-origin';
@@ -639,17 +638,11 @@ export function evaluateNativeToolDecision(params: {
   const cwd = profile.workspacePath;
   const effectiveDataRoot = dataRoot ?? profile.dataRoot;
   const effectiveAllowedDataRootDirs = profile.ownBotSandboxPath ? [profile.ownBotSandboxPath] : undefined;
-  const effectiveAllowedSkillDirs = profile.allowedSkillDirs?.length ? profile.allowedSkillDirs : undefined;
-  const migratedLegacyReadAliases = listMigratedLegacyAssetAliasDirs(effectiveDataRoot, [
-    cwd,
-    profile.ownBotSandboxPath,
-    ...(effectiveAllowedSkillDirs ?? []),
-  ]);
   const effectiveAllowedDataRootReadDirs = [
     ...(allowedDataRootReadDirs ?? []),
     ...(effectiveAllowedDataRootDirs ?? []),
-    ...migratedLegacyReadAliases,
   ];
+  const effectiveAllowedSkillDirs = profile.allowedSkillDirs?.length ? profile.allowedSkillDirs : undefined;
   const canMutateOwnerSkillAndSandboxFlag = canMutateOwnerSkillAndSandbox(profile);
   const hostStateWritableDirs = [
     ...(canMutateOwnerSkillAndSandboxFlag && profile.ownBotSandboxPath ? [profile.ownBotSandboxPath] : []),
@@ -659,12 +652,10 @@ export function evaluateNativeToolDecision(params: {
     ...(profile.allowedReadFiles?.length ? { allowedReadFiles: profile.allowedReadFiles } : {}),
     ...(effectiveAllowedDataRootReadDirs.length ? { allowedReadDirs: effectiveAllowedDataRootReadDirs } : {}),
     ...(hostStateWritableDirs.length ? { allowedWritableDirs: hostStateWritableDirs } : {}),
-    ...(migratedLegacyReadAliases.length ? { migratedLegacyReadAliases } : {}),
   };
   const effectiveReadAllowedDataRootDirs = [
     ...(effectiveAllowedDataRootDirs ?? []),
     ...(effectiveAllowedSkillDirs ?? []),
-    ...migratedLegacyReadAliases,
   ];
   const effectiveWriteAllowedDataRootDirs = [
     ...(effectiveAllowedDataRootDirs ?? []),

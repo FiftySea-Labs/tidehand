@@ -69,8 +69,6 @@ export const SAFE_READONLY_BINS: ReadonlySet<string> = new Set([
   'true',
   'false',
   'test',
-  '[',
-  '[[',
   'id',
   'grep',
   'egrep',
@@ -726,17 +724,8 @@ export function unwrapCommand(words: string[]): { bin: string; args: string[]; i
   let sawEnvWrapper = false;
   while (idx < words.length) {
     const word = words[idx]!;
-    // Strip POSIX command-group / negation / conditional prefixes (`{ rm -rf /; }`, `! rm -rf /`, `if [ -d ... ]`, `then ls ...`).
-    if (
-      (word === '{' ||
-        word === '!' ||
-        word === 'if' ||
-        word === 'elif' ||
-        word === 'then' ||
-        word === 'else' ||
-        word === 'do') &&
-      idx + 1 < words.length
-    ) {
+    // Strip POSIX command-group / negation prefixes (`{ rm -rf /; }`, `! rm -rf /`).
+    if ((word === '{' || word === '!') && idx + 1 < words.length) {
       idx += 1;
       continue;
     }
