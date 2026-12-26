@@ -103,4 +103,37 @@ test('AC-6: browser_evaluate surfaces structured, actionable BROWSER_ACTION_FAIL
       return true;
     },
   );
+
+  // Non-syntax runtime error omits IIFE hint (CR P2-1)
+  const runtimeErrPage = {
+    url: () => 'https://example.com',
+    title: async () => 'Example',
+    isClosed: () => false,
+    close: async () => {},
+    bringToFront: async () => {},
+    evaluate: async () => {
+      throw new Error('TypeError: Failed to fetch');
+    },
+  } as unknown as Page;
+  const runtimeErrSess = {
+    pagesById: new Map<string, Page>([['t2', runtimeErrPage]]),
+    activeTabId: 't2',
+  } as unknown as ProfileRuntimeSession;
+  const runtimeErrDeps = {
+    taint: new SecretTaintTracker(),
+    scriptedGuard: new ScriptedDocumentGuard(),
+    currentNavGeneration: () => 1,
+    resolvePage: async () => ({ tabId: 't2', page: runtimeErrPage }),
+  } as unknown as BrowserSecureToolsDeps;
+
+  await assert.rejects(
+    () => executeBrowserEvaluate(runtimeErrDeps, runtimeErrSess, { tabId: 't2', expression: 'fetch("/api")' }),
+    (err: unknown) => {
+      assert.ok(err instanceof HostError);
+      assert.equal(err.code, 'BROWSER_ACTION_FAILED');
+      assert.match(String(err.details?.reason ?? ''), /TypeError/);
+      assert.equal(err.details?.hint, undefined);
+      return true;
+    },
+  );
 });

@@ -113,7 +113,8 @@ export function isExemptWrapUpCall(call: WrapUpWaveCall): boolean {
     return action === 'wait';
   }
   if (normalized === 'browser_tabs') {
-    const rawAction = typeof call.input?.action === 'string' ? call.input.action.trim().toLowerCase() : '';
+    if (!call.input) return false;
+    const rawAction = typeof call.input.action === 'string' ? call.input.action.trim().toLowerCase() : '';
     return rawAction === '' || BROWSER_TABS_EXEMPT_ACTIONS.has(rawAction);
   }
   return false;
@@ -123,9 +124,9 @@ function resolveEnvThreshold(envKey: string, fallback: number): number {
   const raw = process.env[envKey];
   if (typeof raw !== 'string' || !raw.trim()) return fallback;
   const parsed = Number(raw.trim());
-  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  if (!Number.isInteger(parsed) || parsed < 0) return fallback;
   if (parsed === 0) return Number.POSITIVE_INFINITY;
-  return Math.trunc(parsed);
+  return parsed;
 }
 
 /**
@@ -166,8 +167,8 @@ export class WrapUpNudgeController {
       options.softWaves ?? resolveEnvThreshold('TIDEHAND_WRAP_UP_SOFT_WAVES', DEFAULT_SOFT_WRAP_UP_WAVES);
     this.softCalls = options.softCalls ?? DEFAULT_SOFT_WRAP_UP_CALLS;
     this.softMinElapsedMs = options.softMinElapsedMs ?? DEFAULT_SOFT_WRAP_UP_MIN_ELAPSED_MS;
-    this.softHardWaves = options.softHardWaves ?? DEFAULT_SOFT_WRAP_UP_HARD_WAVES;
-    this.softHardCalls = options.softHardCalls ?? DEFAULT_SOFT_WRAP_UP_HARD_CALLS;
+    this.softHardWaves = options.softHardWaves ?? Math.max(this.softWaves, DEFAULT_SOFT_WRAP_UP_HARD_WAVES);
+    this.softHardCalls = options.softHardCalls ?? Math.max(this.softCalls, DEFAULT_SOFT_WRAP_UP_HARD_CALLS);
     this.softElapsedMs =
       options.softElapsedMs ?? resolveEnvThreshold('TIDEHAND_WRAP_UP_SOFT_ELAPSED_MS', DEFAULT_SOFT_WRAP_UP_ELAPSED_MS);
 
@@ -175,8 +176,8 @@ export class WrapUpNudgeController {
       options.finalWaves ?? resolveEnvThreshold('TIDEHAND_WRAP_UP_FINAL_WAVES', DEFAULT_FINAL_WRAP_UP_WAVES);
     this.finalCalls = options.finalCalls ?? DEFAULT_FINAL_WRAP_UP_CALLS;
     this.finalMinElapsedMs = options.finalMinElapsedMs ?? DEFAULT_FINAL_WRAP_UP_MIN_ELAPSED_MS;
-    this.finalHardWaves = options.finalHardWaves ?? DEFAULT_FINAL_WRAP_UP_HARD_WAVES;
-    this.finalHardCalls = options.finalHardCalls ?? DEFAULT_FINAL_WRAP_UP_HARD_CALLS;
+    this.finalHardWaves = options.finalHardWaves ?? Math.max(this.finalWaves, DEFAULT_FINAL_WRAP_UP_HARD_WAVES);
+    this.finalHardCalls = options.finalHardCalls ?? Math.max(this.finalCalls, DEFAULT_FINAL_WRAP_UP_HARD_CALLS);
     this.finalElapsedMs =
       options.finalElapsedMs ??
       resolveEnvThreshold('TIDEHAND_WRAP_UP_FINAL_ELAPSED_MS', DEFAULT_FINAL_WRAP_UP_ELAPSED_MS);
@@ -291,6 +292,10 @@ export class WrapUpNudgeController {
   }
 
   markTierDelivered(tier: 'soft' | 'final', lockCallId?: string, decision?: WrapUpNudgeDecision): string {
+    const note = this.noteForTier(tier);
+    if (tier === 'final' ? this.finalEmitted : this.softEmitted) {
+      return note;
+    }
     const resolvedDecision: WrapUpNudgeDecision = decision ?? {
       tier,
       reason: this.pendingDecision()?.reason ?? 'elapsed',
@@ -300,7 +305,6 @@ export class WrapUpNudgeController {
       rawCalls: this.rawCalls,
       elapsedMs: Math.max(0, this.now() - this.startedAt),
     };
-    const note = this.noteForTier(tier);
     if (tier === 'final') {
       this.finalEmitted = true;
       this.softEmitted = true;

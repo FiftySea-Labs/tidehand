@@ -389,4 +389,9 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.calendarTimeEveryHours': '{count}h',
   'desktop.operations.calendarTimeEveryMinutes': '{count}m',
   'desktop.operations.calendarTimeMulti': 'Multi',
+  'desktop.operations.pacingAdvisory': 'Pacing advisory',
+  'desktop.operations.pacingAdvisoryEntry':
+    '{tier} · {effectiveWaves}/{rawWaves} waves · {effectiveCalls} calls · {elapsed}',
+  'desktop.operations.pacingTierSoft': 'Soft',
+  'desktop.operations.pacingTierFinal': 'Wrap-up',
 });

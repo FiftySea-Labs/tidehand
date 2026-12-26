@@ -32,6 +32,7 @@ import {
   canCancelMobileRun,
   formatCompactRunDuration,
   formatCompactRunTime,
+  formatMobileActualModel,
   formatMobileRunStatusLabel,
   formatMobileRunTriggerLabel,
   isActiveRunStatus,
@@ -596,7 +597,7 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
                   formatMobileRunTriggerLabel(detail.request?.trigger, language),
                   timeLabel,
                   durationLabel,
-                  detail.actualModel,
+                  formatMobileActualModel(detail.actualModel),
                   detail.usage?.totalTokens ? `${detail.usage.totalTokens.toLocaleString()} tok` : null,
                   typeof detail.usage?.reportedCostUsd === 'number'
                     ? `$${detail.usage.reportedCostUsd.toFixed(4)}`
@@ -942,7 +943,9 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
             style={styles.sectionHeaderRow}
           >
             <Text style={[styles.sectionTitle, { color: theme.colors.muted }]}>
-              {tMobile(language, 'mobile.runs.technicalTitle')}
+              {detail.wrapUpNudges && detail.wrapUpNudges.length > 0
+                ? `${tMobile(language, 'mobile.runs.technicalTitle')} · ${tMobile(language, 'mobile.runs.pacingAdvisory')}`
+                : tMobile(language, 'mobile.runs.technicalTitle')}
             </Text>
             <Reicon
               name={showTechEvents ? 'chevronDown' : 'chevronRight'}
@@ -978,6 +981,40 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
                   </Text>
                 </Pressable>
               </View>
+
+              {detail.wrapUpNudges && detail.wrapUpNudges.length > 0 ? (
+                <View style={{ gap: 4 }} testID="runDetail.pacingAdvisory">
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.runs.pacingAdvisory')}
+                  </Text>
+                  {detail.wrapUpNudges.map((nudge, idx) => {
+                    const tierLabel =
+                      nudge.tier === 'final'
+                        ? tMobile(language, 'mobile.runs.pacingTierFinal')
+                        : tMobile(language, 'mobile.runs.pacingTierSoft');
+                    const elapsedLabel = formatCompactRunDuration(nudge.elapsedMs) || '0s';
+                    return (
+                      <Text
+                        key={`${nudge.tier}-${nudge.rawWaves}-${idx}`}
+                        style={{
+                          color: theme.colors.textSecondary,
+                          fontSize: 12,
+                          lineHeight: 17,
+                          fontVariant: ['tabular-nums'],
+                        }}
+                      >
+                        {tMobile(language, 'mobile.runs.pacingAdvisoryEntry', {
+                          tier: tierLabel,
+                          effectiveWaves: nudge.effectiveWaves,
+                          rawWaves: nudge.rawWaves,
+                          effectiveCalls: nudge.effectiveCalls,
+                          elapsed: elapsedLabel,
+                        })}
+                      </Text>
+                    );
+                  })}
+                </View>
+              ) : null}
 
               {loadingEvents ? (
                 <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>

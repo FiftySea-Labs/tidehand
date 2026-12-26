@@ -66,4 +66,9 @@ export const zhCNMobileRuns = defineTranslation(enMobileRuns, {
   'mobile.runs.statusWaitingApproval': '等待审批',
   'mobile.runs.statusWaitingInput': '等待输入',
   'mobile.runs.yesterdayAt': '昨天 {time}',
+  'mobile.runs.pacingAdvisory': '节奏提醒',
+  'mobile.runs.pacingAdvisoryEntry':
+    '{tier} · {effectiveWaves}/{rawWaves} 有效波 · {effectiveCalls} 次有效调用 · {elapsed}',
+  'mobile.runs.pacingTierSoft': '软提醒',
+  'mobile.runs.pacingTierFinal': '收尾提醒',
 });

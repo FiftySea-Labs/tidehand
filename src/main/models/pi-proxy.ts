@@ -156,6 +156,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let rejectionProven = false;
   const completedTools = new Set<string>();
   const completedToolMetaById = new Map<string, WrapUpWaveCall>();
+  let geminiCompletedToolSeq = 0;
   const relayRecords: StepRelayToolRecord[] = [];
   let lastStepEmittedServerToolUse = false;
   const recoveredToolCalls = new Set<string>();
@@ -406,6 +407,10 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       };
       completedToolMetaById.set(id, waveCallMeta);
       if (canonicalId !== id) completedToolMetaById.set(canonicalId, waveCallMeta);
+      if (isGeminiProtocol) {
+        geminiCompletedToolSeq += 1;
+        completedToolMetaById.set(`gemini:${String(content.name)}:${geminiCompletedToolSeq}`, waveCallMeta);
+      }
       const askQs = unwrapped.effectiveName === 'ask_user' ? unwrapped.effectiveInput.questions : undefined;
       const isSecretAsk = Array.isArray(askQs) && askQs.some((q) => record(q).isSecret === true);
       relayRecords.push({

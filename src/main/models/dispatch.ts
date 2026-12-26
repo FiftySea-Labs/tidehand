@@ -902,11 +902,13 @@ export async function dispatch(
       if (response.nativeCompactions?.length) data.nativeCompactions = response.nativeCompactions;
       return { text: response.text, data: Object.keys(data).length ? data : undefined };
     } catch (rawError) {
+      const phaseWithNudges = (phase: 'terminal' | 'unknown', data: Data) =>
+        execution.phase(attemptId, phase, withWrapUpNudges(data, attemptGuards.wrapUpNudges()));
       const error = attemptGuards.abortError() ?? rawError;
       const code = failureCode(error);
       const outcome = error instanceof RunError ? error.outcome : undefined;
       if (outcome === 'cancelled' || (!sent && execution.signal.aborted)) {
-        execution.phase(attemptId, 'terminal', { cancelled: true, accepted, output, effect });
+        phaseWithNudges('terminal', { cancelled: true, accepted, output, effect });
         throw new HostError('EXECUTION_CANCELLED');
       }
       const diagDetails = pickDiagnosticDetails(error);
@@ -1076,7 +1078,7 @@ export async function dispatch(
           failedCandidate: candidate,
           failedConnection: connection,
         };
-        execution.phase(attemptId, 'terminal', {
+        phaseWithNudges('terminal', {
           code: effectiveCode,
           accepted,
           output,
@@ -1113,7 +1115,7 @@ export async function dispatch(
           failedCandidate: candidate,
           failedConnection: connection,
         };
-        execution.phase(attemptId, 'terminal', {
+        phaseWithNudges('terminal', {
           code: effectiveCode,
           accepted,
           output,
@@ -1133,16 +1135,16 @@ export async function dispatch(
           if (fallback.continued) continue;
           if (tryScheduleStepRelay()) continue;
           switchOffer = offerSwitch(fallback.blockedReason);
-          execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+          phaseWithNudges('terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
           throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
         }
         if (tryScheduleStepRelay()) continue;
-        execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+        phaseWithNudges('unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
         throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
       }
       if (effectSummary.inFlightNonReadOnlyCount > 0 || priorConfirmedExternalMutation) {
-        execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+        phaseWithNudges('unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
         throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
       }
       if (
@@ -1162,17 +1164,13 @@ export async function dispatch(
           observedLimit && !effectiveDiagDetails?.outputLimit
             ? { ...(effectiveDiagDetails ?? {}), outputLimit: observedLimit }
             : effectiveDiagDetails;
-        execution.phase(
-          attemptId,
-          'terminal',
-          withWrapUpNudges({ code: effectiveCode, accepted, output, effect }, attemptGuards.wrapUpNudges()),
-        );
+        phaseWithNudges('terminal', { code: effectiveCode, accepted, output, effect });
         const failedDetails =
           mergedDiag || switchOffer ? { ...(mergedDiag ?? {}), ...(switchOffer ? { switchOffer } : {}) } : undefined;
         throw new HostError(effectiveCode, failedDetails);
       }
       if (tryScheduleStepRelay()) continue;
-      execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });
+      phaseWithNudges('unknown', { code, accepted, output, effect, ...extraDetails });
       throw new HostError('EXECUTION_UNKNOWN', { code, ...extraDetails });
     } finally {
       attemptGuards.dispose();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAttemptGuards } from './attempt-guards';
+import { resolvePiWrapUpWaveCalls } from './pi-proxy-helpers';
 import {
   DEFAULT_FINAL_WRAP_UP_ELAPSED_MS,
   DEFAULT_FINAL_WRAP_UP_HARD_WAVES,
@@ -303,4 +304,129 @@ test('AC-2: environment variable overrides configure or disable wrap-up threshol
     if (prevElapsed === undefined) delete process.env.TIDEHAND_WRAP_UP_SOFT_ELAPSED_MS;
     else process.env.TIDEHAND_WRAP_UP_SOFT_ELAPSED_MS = prevElapsed;
   }
+});
+
+test('CR P1-1: env overrides link hard wave caps and reject fractional numbers safely', () => {
+  const prevSoft = process.env.TIDEHAND_WRAP_UP_SOFT_WAVES;
+  const prevFinal = process.env.TIDEHAND_WRAP_UP_FINAL_WAVES;
+  const prevElapsed = process.env.TIDEHAND_WRAP_UP_SOFT_ELAPSED_MS;
+  try {
+    // 1. Fractional values fall back to default (never truncated to 0)
+    process.env.TIDEHAND_WRAP_UP_SOFT_ELAPSED_MS = '0.5';
+    process.env.TIDEHAND_WRAP_UP_SOFT_WAVES = '0.5';
+    const fracCtrl = new WrapUpNudgeController({ now: () => 0 });
+    assert.equal(fracCtrl.observeWave([{ callId: 'f1', toolName: 'tool_search' }]), null);
+    assert.equal(fracCtrl.observeWave([{ callId: 'f2', toolName: 'browser_read' }]), null);
+
+    // 2. SOFT_WAVES=0 disables both softWaves and softHardWaves (still honors elapsedMs / calls)
+    process.env.TIDEHAND_WRAP_UP_SOFT_WAVES = '0';
+    process.env.TIDEHAND_WRAP_UP_FINAL_WAVES = '0';
+    delete process.env.TIDEHAND_WRAP_UP_SOFT_ELAPSED_MS;
+    const disabledCtrl = new WrapUpNudgeController({
+      softCalls: 9999,
+      softHardCalls: 9999,
+      finalCalls: 9999,
+      finalHardCalls: 9999,
+      now: () => 60_000,
+    });
+    for (let i = 1; i <= 150; i += 1) {
+      assert.equal(disabledCtrl.observeWave([{ callId: `d-${i}`, toolName: 'browser_read' }]), null);
+    }
+
+    // 3. SOFT_WAVES=120 raises softHardWaves to >= 120 instead of tripping at 90
+    process.env.TIDEHAND_WRAP_UP_SOFT_WAVES = '120';
+    process.env.TIDEHAND_WRAP_UP_FINAL_WAVES = '150';
+    const raisedCtrl = new WrapUpNudgeController({ now: () => 60_000 });
+    for (let i = 1; i <= 119; i += 1) {
+      assert.equal(raisedCtrl.observeWave([{ callId: `r-${i}`, toolName: 'browser_read' }]), null);
+    }
+    assert.equal(raisedCtrl.observeWave([{ callId: 'r-120', toolName: 'browser_read' }]), 'soft');
+  } finally {
+    if (prevSoft === undefined) delete process.env.TIDEHAND_WRAP_UP_SOFT_WAVES;
+    else process.env.TIDEHAND_WRAP_UP_SOFT_WAVES = prevSoft;
+    if (prevFinal === undefined) delete process.env.TIDEHAND_WRAP_UP_FINAL_WAVES;
+    else process.env.TIDEHAND_WRAP_UP_FINAL_WAVES = prevFinal;
+    if (prevElapsed === undefined) delete process.env.TIDEHAND_WRAP_UP_SOFT_ELAPSED_MS;
+    else process.env.TIDEHAND_WRAP_UP_SOFT_ELAPSED_MS = prevElapsed;
+  }
+});
+
+test('CR P1-2: browser_tabs without input fails safe and resolvePiWrapUpWaveCalls maps recorded metadata & fallbacks', () => {
+  // Missing input must NOT be exempted (fail-safe)
+  assert.equal(isExemptWrapUpCall({ callId: 'bt-missing', toolName: 'browser_tabs' }), false);
+  // Explicit empty object input defaults to action="list" (exempt)
+  assert.equal(isExemptWrapUpCall({ callId: 'bt-empty', toolName: 'browser_tabs', input: {} }), true);
+
+  const recorded = new Map<string, WrapUpWaveCall>([
+    ['call_1', { callId: 'call_1', toolName: 'browser_tabs', input: { action: 'close', tabIds: ['t1', 't2'] } }],
+    [
+      'gemini:browser_tabs:1',
+      { callId: 'call_2', toolName: 'browser_tabs', input: { action: 'new', url: 'https://a.test' } },
+    ],
+  ]);
+  const fallbackNames = new Map<string, string>([['gemini:browser_tabs:2', 'browser_tabs']]);
+  const resolved = resolvePiWrapUpWaveCalls(
+    ['call_1', 'gemini:browser_tabs:1', 'gemini:browser_tabs:2'],
+    recorded,
+    fallbackNames,
+    (id) => id,
+  );
+  assert.equal(isExemptWrapUpCall(resolved[0]!), true);
+  assert.equal(isExemptWrapUpCall(resolved[1]!), false);
+  assert.equal(isExemptWrapUpCall(resolved[2]!), false);
+});
+
+test('CR P1-3: markTierDelivered is idempotent under concurrent async steer + bridged wave race', async () => {
+  let resolveSteer!: (accepted: boolean) => void;
+  const steerPromise = new Promise<boolean>((resolve) => {
+    resolveSteer = resolve;
+  });
+  let nudgeCallbackCount = 0;
+  const guards = createAttemptGuards({
+    baseSignal: new AbortController().signal,
+    sessionId: 'sess-race',
+    modelId: 'codex-test',
+    harnessKind: 'codex',
+    tools: [{ name: 'browser_read', description: 'Read', inputSchema: { type: 'object', properties: {} } }],
+    wrapUpOptions: {
+      softWaves: 1,
+      softCalls: 99,
+      softMinElapsedMs: 0,
+      softElapsedMs: 999_999,
+      finalWaves: 10,
+      finalCalls: 99,
+      finalMinElapsedMs: 0,
+      finalElapsedMs: 999_999,
+      now: () => 0,
+      onNudge: () => {
+        nudgeCallbackCount += 1;
+      },
+    },
+    canWrapUpSteer: () => true,
+    onWrapUpSteer: () => steerPromise,
+  });
+
+  // Wave 1 (pure native): starts async steer
+  guards.onRuntimeEvent({
+    kind: 'native_tool_start',
+    callId: 'n1',
+    toolName: 'codex:webSearch',
+    input: { query: 'q' },
+    effectClass: 'readonly',
+  });
+  guards.onRuntimeEvent({ kind: 'native_tool_end', callId: 'n1', output: 'ok', isError: false });
+
+  // Before steerPromise resolves, Wave 2 (bridged) finishes and embeds Soft notice
+  guards.onToolStart('b1', 'browser_read', { url: 'https://a.test' }, 'readonly');
+  assert.match(String(guards.onToolFinish('b1', 'res', false)), /Runtime pacing advisory:/);
+
+  // Now async steer resolves true -> must NOT duplicate Soft nudge or double-invoke onNudge
+  resolveSteer(true);
+  await steerPromise;
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(nudgeCallbackCount, 1);
+  assert.equal(guards.wrapUpNudges().length, 1);
+  assert.equal(guards.wrapUpNudges()[0]?.tier, 'soft');
+  guards.dispose();
 });

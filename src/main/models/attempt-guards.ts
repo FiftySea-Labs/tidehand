@@ -3,6 +3,7 @@ import type { OutputLimitDetails } from '../../shared/models/output-limit';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { isPostIntentToolError } from '../../shared/tool-errors';
 import { createLogger, getLogContext } from '../diagnostics/logger';
+import { unwrapDeferredToolCall } from '../tools/redaction';
 import {
   appendWrapUpNoticeToToolOutput,
   EffectTracker,
@@ -116,32 +117,6 @@ interface ScopeLoopState {
   lastWaveEndedAt: number | null;
   waveFirstEndedAt: number | null;
   waveCoalescedBursts: number;
-}
-
-function unwrapDeferredToolCall(toolName: string, input: Data): { name: string; input: Data } {
-  if (toolName !== 'tool_call') return { name: toolName, input };
-  const nestedName =
-    typeof input.name === 'string' && input.name.trim()
-      ? input.name.trim()
-      : typeof input.tool === 'string' && input.tool.trim()
-        ? input.tool.trim()
-        : undefined;
-  if (!nestedName) return { name: toolName, input };
-  const rawArgs = input.arguments ?? input.args;
-  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
-    return { name: nestedName, input: rawArgs as Data };
-  }
-  if (typeof rawArgs === 'string') {
-    try {
-      const parsed = JSON.parse(rawArgs);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { name: nestedName, input: parsed as Data };
-      }
-    } catch {
-      return { name: nestedName, input: { rawArguments: rawArgs } };
-    }
-  }
-  return { name: nestedName, input: {} };
 }
 
 function serializeToolOutputForGuard(output: unknown): string | null {
@@ -513,9 +488,9 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       effectTracker.start(callId, resolvedEffect, { deferCommitUntilFinish: true });
       const unwrapped = unwrapDeferredToolCall(toolName, input);
       if (wrapUpController) {
-        currentWaveBridgedCalls.push({ callId, toolName: unwrapped.name, input: unwrapped.input });
+        currentWaveBridgedCalls.push({ callId, toolName: unwrapped.effectiveName, input: unwrapped.effectiveInput });
       }
-      recordToolStartInScope(ROOT_SCOPE_ID, callId, unwrapped.name, unwrapped.input);
+      recordToolStartInScope(ROOT_SCOPE_ID, callId, unwrapped.effectiveName, unwrapped.effectiveInput);
     },
     onToolFinish(
       callId: string,

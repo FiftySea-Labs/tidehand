@@ -9,6 +9,7 @@ import {
   canCancelMobileRun,
   filterMobileRuns,
   formatCompactRunDuration,
+  formatMobileActualModel,
   shouldAutoUnfilterDeepLinkedRun,
   summarizeMobileRunExcerpt,
   type MobileRunDetail,
@@ -204,6 +205,22 @@ test('summarizeMobileRunExcerpt, duration formatting, and client markdown export
   assert.match(md, /`run_md`/);
   assert.match(md, /Helper BOT/);
   assert.match(md, /read_file/);
+
+  assert.equal(
+    formatMobileActualModel({ modelId: 'deepseek-flash', connectionName: 'MiniMax (CN)' }),
+    'deepseek-flash · MiniMax (CN)',
+  );
+  assert.equal(formatMobileActualModel({ modelId: 'e2e-model' }), 'e2e-model');
+  assert.equal(formatMobileActualModel('claude-sonnet-4'), 'claude-sonnet-4');
+  assert.equal(formatMobileActualModel({}), undefined);
+  const objModelMd = buildClientRunMarkdown(
+    { ...makeRun({ id: 'run_obj', actualModel: { modelId: 'deepseek-flash', connectionName: 'DeepSeek' } }) },
+    'News BOT',
+    [],
+    'en',
+  );
+  assert.match(objModelMd, /- \*\*Model\*\*: deepseek-flash · DeepSeek/);
+  assert.doesNotMatch(objModelMd, /\[object Object\]/);
 });
 
 test('summarizeMobileRunExcerpt formats structured MODEL_TOOL_DENIED toolDenial copy in zh-CN and en', () => {

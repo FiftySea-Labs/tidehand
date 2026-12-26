@@ -81,7 +81,13 @@ export interface MobileRunSummary {
     [key: string]: unknown;
   };
   errorDismissed?: boolean;
-  actualModel?: string;
+  actualModel?:
+    | string
+    | {
+        modelId?: string;
+        connectionName?: string;
+        [key: string]: unknown;
+      };
   totalStepCount?: number;
   restorePaused?: boolean;
   restorePauseReason?: string;
@@ -96,6 +102,15 @@ export interface MobileRunSummary {
     totalTokens?: number;
     reportedCostUsd?: number;
   };
+  wrapUpNudges?: Array<{
+    tier: 'soft' | 'final';
+    reason: string;
+    effectiveWaves: number;
+    rawWaves: number;
+    effectiveCalls: number;
+    rawCalls: number;
+    elapsedMs: number;
+  }>;
   result?: MobileRunResultMeta;
 }
 
@@ -191,6 +206,18 @@ export function isFailedRunStatus(status: string | undefined): boolean {
 
 export function isAttentionRunStatus(status: string | undefined): boolean {
   return Boolean(status && ATTENTION_RUN_STATUSES.has(status));
+}
+
+export function formatMobileActualModel(actualModel: MobileRunSummary['actualModel']): string | undefined {
+  if (typeof actualModel === 'string') {
+    const trimmed = actualModel.trim();
+    return trimmed || undefined;
+  }
+  if (!actualModel || typeof actualModel !== 'object') return undefined;
+  const modelId = typeof actualModel.modelId === 'string' ? actualModel.modelId.trim() : '';
+  const connName = typeof actualModel.connectionName === 'string' ? actualModel.connectionName.trim() : '';
+  if (modelId && connName) return `${modelId} · ${connName}`;
+  return modelId || connName || undefined;
 }
 
 export function resolveRunStatusTone(status: string | undefined): MobileRunStatusTone {
@@ -430,7 +457,8 @@ export function buildClientRunMarkdown(
   ];
   const duration = formatCompactRunDuration(run.timing?.durationMs, run.startedAt, run.endedAt);
   if (duration) lines.push(`- **Duration**: ${duration}`);
-  if (run.actualModel) lines.push(`- **Model**: ${run.actualModel}`);
+  const modelLabel = formatMobileActualModel(run.actualModel);
+  if (modelLabel) lines.push(`- **Model**: ${modelLabel}`);
   if (run.usage?.totalTokens) lines.push(`- **Tokens**: ${run.usage.totalTokens.toLocaleString()}`);
   if (run.error || run.errorDetail?.message) {
     lines.push('', '## Error', '', run.errorDetail?.message || run.error || '');

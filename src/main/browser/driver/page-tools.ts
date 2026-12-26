@@ -614,7 +614,7 @@ export async function executeBrowserTabs(
           continue;
         }
         try {
-          await page.close();
+          await withTimeout(page.close(), 5_000, 'browser_tabs.close');
           closedTabIds.push(tid);
         } catch {
           failedTabIds.push(tid);
