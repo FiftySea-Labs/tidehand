@@ -61,6 +61,7 @@ import { MobileProjectSecondaryLockScreen } from '../../../src/features/projects
 import { useProjectPdfCitations } from '../../../src/features/projects/useProjectPdfCitations';
 import { executeMobileProjectEntryDialog } from '../../../src/features/projects/projectEntrySubmit';
 import { useProjectDetailOperations } from '../../../src/features/projects/useProjectDetailOperations';
+import { useProjectLocalLinkOpener } from '../../../src/features/projects/useProjectLocalLinkOpener';
 import { useProjectWikiResolver } from '../../../src/features/projects/useProjectWikiResolver';
 import { tMobile } from '../../../src/i18n';
 import {
@@ -708,6 +709,26 @@ export default function ProjectDetailScreen() {
 
   const hasNudge = Boolean(nudge?.shouldNudge && nudgeDismissedFor !== nudge.newFileRelPath);
 
+  const handleOpenProjectLocalPath = useProjectLocalLinkOpener({
+    projectId,
+    folderLabel: detail?.folderLabel ?? detail?.project.folderLabel ?? rosterSummary?.folderLabel,
+    isOnline,
+    supportsV2,
+    useWideSplit,
+    readProjectFile,
+    listProjectDir,
+    listProjectConversations,
+    listProjectBacklinks,
+    setOpenedFile,
+    setOpenedOffline,
+    setRelatedConvs,
+    setBacklinks,
+    setRelDir,
+    setDirData,
+    setPhoneTab,
+    setPadRailTab,
+  });
+
   const renderChatPane = () => (
     <MobileProjectStudioChatStage
       theme={theme}
@@ -736,6 +757,7 @@ export default function ProjectDetailScreen() {
       }}
       onSessionResolved={handleSessionResolved}
       onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+      onOpenLocalPath={handleOpenProjectLocalPath}
       onRegisterDraftSetter={(setter) => {
         draftSetterRef.current = setter;
       }}
@@ -1004,7 +1026,8 @@ export default function ProjectDetailScreen() {
                     value={padRailTab}
                     onChange={(nextTab) => {
                       setPadRailTab(nextTab);
-                      if (nextTab === 'history') void refreshMetadata();
+                      if (nextTab === 'files') void refreshDir();
+                      else if (nextTab === 'history') void refreshMetadata();
                     }}
                   />
                 </View>
@@ -1065,7 +1088,12 @@ export default function ProjectDetailScreen() {
                 theme={theme}
                 options={phoneTabOptions}
                 value={phoneTab}
-                onChange={(nextTab) => fileEditing.confirmLeaveIfDirty(() => setPhoneTab(nextTab))}
+                onChange={(nextTab) =>
+                  fileEditing.confirmLeaveIfDirty(() => {
+                    setPhoneTab(nextTab);
+                    if (nextTab === 'files') void refreshDir();
+                  })
+                }
               />
             </View>
 

@@ -98,6 +98,7 @@ export interface EmbeddedGroupChatViewProps {
   ) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onDraftCleared?: () => void;
 }
 
@@ -870,6 +871,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             onReadAloudUnavailable={handleReadAloudUnavailable}
             onSubmitA2ui={submitA2uiAction}
             onOpenPdfCitation={props.onOpenPdfCitation}
+            onOpenLocalPath={props.onOpenLocalPath}
             onRespondAttention={respondAttention}
             onLoadFullPayload={getAttentionFullPayload}
             onCancelAttentionRequest={cancelAttentionRequest}

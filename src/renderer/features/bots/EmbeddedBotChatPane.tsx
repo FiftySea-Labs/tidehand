@@ -78,6 +78,7 @@ export interface EmbeddedChatSlots {
     sessionId: string,
     meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
   ) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
 }
 
@@ -739,6 +740,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
             actionPending={action.pending()}
             findMatchSet={new Set<string>()}
             onSendStarterPrompt={(prompt) => void optimisticSend.send(prompt, [])}
+            onOpenLocalPath={props.onOpenLocalPath}
             onOpenPdfCitation={props.onOpenPdfCitation}
             onReply={(msg) => {
               setReplyTo(msg);

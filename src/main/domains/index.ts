@@ -1142,18 +1142,9 @@ export function createDomains(
         if (options?.commitSettledRun) return options.commitSettledRun(patch);
         return patch ? store.put<Run>(STORE_TABLES.runs, { ...run, ...patch }) : run;
       };
-      if (run.request.trigger === 'memory_review') {
-        reviews.settle(run, prepared);
-        return void commit();
-      }
-      if (run.request.trigger === 'memory_curation') {
-        curation.settle(run, prepared);
-        return void commit();
-      }
-      if (run.request.trigger === 'flow_retrospective') {
-        flowRetrospective.settle(run, prepared);
-        return void commit();
-      }
+      if (run.request.trigger === 'memory_review') return void (reviews.settle(run, prepared), commit());
+      if (run.request.trigger === 'memory_curation') return void (curation.settle(run, prepared), commit());
+      if (run.request.trigger === 'flow_retrospective') return void (flowRetrospective.settle(run, prepared), commit());
       if (run.request.trigger === 'flow_builder') return void commit();
       if (run.request.trigger === 'follow_up') {
         const published = followUps.settle(run);
@@ -1189,6 +1180,7 @@ export function createDomains(
       }
       tools.settle(settledRun);
       botTasks.settleRun(settledRun);
+      projects.notifyRunSettled(settledRun, prepared);
       return patch;
     },
     callTool: tools.callTool,

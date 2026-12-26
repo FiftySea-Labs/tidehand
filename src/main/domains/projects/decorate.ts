@@ -192,7 +192,9 @@ export function decorateProjectRun(
   const concealPaths = isNonOwner || isExternalGroup;
   const scopeLines: string[] = [`Active project: ${ctx.project.name}`];
   if (!concealPaths) {
-    scopeLines.push(`Project root directory (primary workspace): ${ctx.rootPath}`);
+    scopeLines.push(
+      `Project folder (primary workspace for this project — save project deliverables and notes here, and refer to it as the project folder rather than the BOT's own workspace): ${ctx.rootPath}`,
+    );
     if (ctx.extraReadPaths.length > 0) {
       scopeLines.push(`Additional read-only project directories: ${ctx.extraReadPaths.join(', ')}`);
     }

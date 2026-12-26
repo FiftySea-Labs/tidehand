@@ -60,6 +60,7 @@ export interface GroupChatMessageListProps {
   onReadAloudUnavailable: () => void;
   onSubmitA2ui: GroupListActions['submitA2uiAction'];
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onRespondAttention: GroupListActions['respondAttention'];
   onLoadFullPayload: GroupListActions['getAttentionFullPayload'];
   onCancelAttentionRequest?: GroupListActions['cancelAttentionRequest'];
@@ -110,6 +111,7 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
     onReadAloudUnavailable,
     onSubmitA2ui,
     onOpenPdfCitation,
+    onOpenLocalPath,
     onRespondAttention,
     onLoadFullPayload,
     onCancelAttentionRequest,
@@ -160,6 +162,7 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
             onHeadingLayout={chatNav.onHeadingLayout}
             onFoldChange={chatNav.onMessageFoldChange}
             onOpenPdfCitation={onOpenPdfCitation}
+            onOpenLocalPath={onOpenLocalPath}
             sessionA2uiBlocks={sessionA2uiBlocks}
           />
         </View>
@@ -176,6 +179,7 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
       onCopied,
       onDownloadAttachment,
       onOpenAttachment,
+      onOpenLocalPath,
       onOpenPdfCitation,
       onQuoteReply,
       onQuoteSelection,

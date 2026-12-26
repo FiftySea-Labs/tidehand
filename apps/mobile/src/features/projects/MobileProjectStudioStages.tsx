@@ -520,6 +520,7 @@ export function MobileProjectStudioChatStage(props: {
     meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
   ) => void;
   onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onRegisterDraftSetter: (setter: (value: string) => void) => void;
   onDraftCleared?: () => void;
 }) {
@@ -594,6 +595,7 @@ export function MobileProjectStudioChatStage(props: {
     emptyStateSlot,
     onSessionResolved: props.onSessionResolved,
     onOpenPdfCitation: props.onOpenPdfCitation,
+    onOpenLocalPath: props.onOpenLocalPath,
     onRegisterDraftSetter: props.onRegisterDraftSetter,
   };
   return activeEntity.kind === 'group' ? (

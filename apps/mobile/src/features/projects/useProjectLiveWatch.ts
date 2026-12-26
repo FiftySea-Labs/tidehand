@@ -82,6 +82,19 @@ export function useProjectLiveWatch(params: {
     return mountProjectWatchLifecycle({ projectId, startProjectWatch });
   }, [activeHostId, hostOnlineEpoch, isFocused, isOnline, projectId, startProjectWatch, supportsV2]);
 
+  // Re-fetch the active directory listing whenever the screen regains focus while online
+  // (skipping the initial mount, which is already loaded by `useProjectStudioLoaders`), so
+  // files created while the app was backgrounded or unfocused appear immediately even if
+  // host filesystem watcher events occurred while detached.
+  const wasFocusedRef = useRef(isFocused);
+  useEffect(() => {
+    const previouslyFocused = wasFocusedRef.current;
+    wasFocusedRef.current = isFocused;
+    if (!previouslyFocused && isFocused && projectId && isOnline) {
+      void refreshDir();
+    }
+  }, [isFocused, isOnline, projectId, refreshDir]);
+
   const lastFsEventKeyRef = useRef(fsEventKey);
   const lastFsRevRef = useRef(projectFsEvent?.revision ?? 0);
 

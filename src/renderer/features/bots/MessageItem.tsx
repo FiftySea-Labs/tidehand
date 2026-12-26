@@ -120,6 +120,7 @@ export function MessageItem(props: {
   onShareText?: (rawText: string) => void;
   onStartShareImage?: (messageId: string) => void;
   onStepsCollapse?: () => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
 }) {
   const { t, language, formatError } = usePreferences();
@@ -824,6 +825,7 @@ export function MessageItem(props: {
                     onArtifactMessage={props.onMcpAppMessage}
                     onArtifactDraft={props.onInsertDraft}
                     onNotice={props.onNotice}
+                    onOpenLocalPath={props.onOpenLocalPath}
                     onOpenPdfCitation={props.onOpenPdfCitation}
                   />
                 </div>

@@ -1,3 +1,4 @@
+import { resolveProjectFileLinkCandidate } from '@tidehand/composer-kit';
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import type { ProjectFsDeltaEvent, ProjectMemoryProposalRecord } from '../../../shared/projects';
 import { consumeProjectDraft, useProjectDraftVersion } from '../../app/deep-link-intake';
@@ -615,6 +616,57 @@ export function ProjectPage(props: {
     setPdfJump({ page: cite.page, seq: pdfJumpSeq });
   }
 
+  async function handleOpenProjectLocalPath(rawPath: string): Promise<boolean> {
+    const prj = currentProject();
+    const rawFolderLabel = detail.data()?.folderLabel ?? prj.folderLabel;
+    const candidate = resolveProjectFileLinkCandidate({
+      rawPath,
+      projectRootPath: typeof prj.rootPath === 'string' ? prj.rootPath : undefined,
+      folderLabel: typeof rawFolderLabel === 'string' ? rawFolderLabel : undefined,
+    });
+    if (!candidate) return false;
+
+    const tryOpenDir = async (relDir: string): Promise<boolean> => {
+      try {
+        const res = await invoke<ProjectListDirResponse>('projects.files.listDir', {
+          projectId: prj.id,
+          relDir,
+        });
+        setTopTab('home');
+        props.onCollapseGlobalSidebar?.();
+        setSelection({ kind: 'dir', relPath: res.relDir ?? relDir });
+        if (chatMode() === 'full') setChatMode('split');
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    if (candidate.isExplicitDir || !candidate.relPath) {
+      return tryOpenDir(candidate.relPath);
+    }
+
+    try {
+      const res = await invoke<{ relPath?: string }>('projects.files.read', {
+        projectId: prj.id,
+        relPath: candidate.relPath,
+      });
+      const resolvedRel = typeof res?.relPath === 'string' && res.relPath ? res.relPath : candidate.relPath;
+      setTopTab('home');
+      props.onCollapseGlobalSidebar?.();
+      setSelection({ kind: 'file', relPath: resolvedRel });
+      if (chatMode() === 'full') setChatMode('split');
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      const lastSeg = candidate.relPath.split('/').pop() ?? '';
+      if (/INVALID_DIRECTORY|EISDIR|IS_A_DIRECTORY|NOT_A_FILE/i.test(msg) || (lastSeg && !lastSeg.includes('.'))) {
+        return tryOpenDir(candidate.relPath);
+      }
+      return false;
+    }
+  }
+
   function handleAskPdfPrompt(params: { prompt: string; sendImmediately?: boolean }) {
     const leadId = (detail.data()?.project ?? props.project).leadBotId;
     if (activeEntity().kind !== 'bot' || activeEntity().id !== leadId) {
@@ -919,6 +971,7 @@ export function ProjectPage(props: {
                   onOpenTab={setTopTab}
                   onSelectEntry={handleSelectEntry}
                   onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
+                  onOpenLocalPath={(rawPath) => handleOpenProjectLocalPath(rawPath)}
                   onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
                   pendingPrompt={pendingPdfPrompt()}
                   chatMode={selection() ? chatMode() : 'full'}

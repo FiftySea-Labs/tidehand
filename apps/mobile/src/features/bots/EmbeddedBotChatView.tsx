@@ -116,6 +116,7 @@ export interface EmbeddedBotChatViewProps {
   ) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
 }
 
 export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
@@ -912,6 +913,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onDownloadAttachment={downloadAttachment}
             onSubmitA2ui={submitA2uiAction}
             onOpenPdfCitation={props.onOpenPdfCitation}
+            onOpenLocalPath={props.onOpenLocalPath}
             onPreviewArtifact={handlePreviewArtifactCb}
             onOpenDiff={handleOpenDiffCb}
             onUndoControlAction={handleUndoControlAction}

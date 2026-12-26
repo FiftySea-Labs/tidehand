@@ -118,6 +118,7 @@ export interface BotTranscriptBodyProps {
   onInsertDraft: (text: string) => void;
   onDismissFailedRun: (runId: string) => void;
   onNotice: (text: string) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   modelSetupBannerMode?: ModelSetupBannerMode;
   share?: DesktopConversationShareController;
@@ -637,6 +638,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
             onA2uiAction={props.onA2uiAction}
             onMcpAppMessage={props.onSendMessage}
             onReadyContinue={props.onSendMessage}
+            onOpenLocalPath={props.onOpenLocalPath}
             onOpenPdfCitation={props.onOpenPdfCitation}
             onOpenMemoryPanel={props.onOpenMemoryPanel}
             onInsertDraft={props.onInsertDraft}
