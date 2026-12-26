@@ -8,6 +8,7 @@ import {
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { RUNTIME_TOKEN_SHELL_RE } from '../policy/sensitive-paths';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
+import { listMigratedLegacyAssetAliasDirs } from '../policy/storage-layout';
 
 /**
  * Enforces zero-floor host-state, Keychain, OAuth token, and read-only managed Skill
@@ -52,14 +53,17 @@ export function assertTerminalStdinHostStateGuards(params: {
     });
   }
 
-  const secondaryReadDirs = ownBotSandboxPath ? [ownBotSandboxPath] : undefined;
+  const migratedLegacyReadAliases = canMutateOwnerSkillAndSandbox
+    ? listMigratedLegacyAssetAliasDirs(dataRoot, [realWorkspace, ownBotSandboxPath, ...(allowedSkillDirs ?? [])])
+    : [];
+  const secondaryReadDirs = [...(ownBotSandboxPath ? [ownBotSandboxPath] : []), ...migratedLegacyReadAliases];
   const terminalWritableDirs = [
     ...(canMutateOwnerSkillAndSandbox && ownBotSandboxPath ? [ownBotSandboxPath] : []),
     ...(canMutateOwnerSkillAndSandbox && allowedSkillDirs?.length ? allowedSkillDirs : []),
   ];
   const baseGuardOptions = {
     ...(runReadFilePaths?.length ? { allowedReadFiles: runReadFilePaths } : {}),
-    ...(secondaryReadDirs?.length ? { allowedReadDirs: secondaryReadDirs } : {}),
+    ...(secondaryReadDirs.length ? { allowedReadDirs: secondaryReadDirs } : {}),
     ...(terminalWritableDirs.length ? { allowedWritableDirs: terminalWritableDirs } : {}),
   };
 

@@ -15,11 +15,21 @@ import { assertSafeDirectoryRootSync, isProtectedExternalPath } from '../domains
 import { executeReadFile } from '../domains/workspace/read-ops';
 import { executeWorkspaceWrite } from '../domains/workspace/write-ops';
 import { createAcpPermissionGate } from '../models/acp/permission-gate';
-import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../models/execution-profile';
+import {
+  evaluateNativeToolDecision,
+  resolveExecutionProfile,
+  type ToolExecutionProfile,
+} from '../models/execution-profile';
 import { shellReferencesHostStateDir, shellReferencesOwnerTrustedForbiddenTarget } from '../policy/host-state-guard';
 import { isZeroFloorProtectedPath } from '../policy/sensitive-paths';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
-import { registerStorageLayout, unregisterStorageLayout } from '../policy/storage-layout';
+import {
+  listMigratedLegacyAssetAliasDirs,
+  registerStorageLayout,
+  resolveBotWorkspacesRoot,
+  resolveManagedSkillsRoot,
+  unregisterStorageLayout,
+} from '../policy/storage-layout';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { migrateUserAssetsLayout } from './migrate-user-assets-layout';
 import { openWorkspace } from './sqlite';
@@ -611,6 +621,257 @@ test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg proce
       }).action,
       'deny',
     );
+  } finally {
+    store.close();
+    unregisterStorageLayout(dataRoot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Post-migration legacy path alias allows read-only probes on own migrated BOT & active Skill while blocking writes, siblings, and disabled skills', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-legacy-alias-'));
+  const dataRoot = join(root, 'workspace');
+  const assetsRoot = join(root, 'assets');
+  const projectDir = join(root, 'project');
+  const botADir = join(assetsRoot, 'bots', 'bot-a');
+  const botBDir = join(assetsRoot, 'bots', 'bot-b');
+  const activeSkillDir = join(assetsRoot, 'skills', 'bambu-skill');
+  const disabledSkillDir = join(assetsRoot, 'skills', 'secret-skill');
+  mkdirSync(dataRoot, { recursive: true });
+  mkdirSync(projectDir, { recursive: true });
+  mkdirSync(botADir, { recursive: true });
+  mkdirSync(botBDir, { recursive: true });
+  mkdirSync(activeSkillDir, { recursive: true });
+  mkdirSync(disabledSkillDir, { recursive: true });
+  writeFileSync(join(activeSkillDir, 'SKILL.md'), '# Bambu Skill\n', 'utf8');
+  writeFileSync(join(disabledSkillDir, 'SKILL.md'), '# Secret Skill\n', 'utf8');
+  writeFileSync(join(botBDir, 'secret.txt'), 'SIBLING_SECRET\n', 'utf8');
+  registerStorageLayout(dataRoot, { userAssetsRoot: assetsRoot });
+
+  const realProject = realpathSync(projectDir);
+  const realBotA = realpathSync(botADir);
+  const realActiveSkill = realpathSync(activeSkillDir);
+  const legacyBotA = join(dataRoot, 'bots', 'bot-a');
+  const legacyBotB = join(dataRoot, 'bots', 'bot-b');
+  const legacyActiveSkill = join(dataRoot, 'skills', 'bambu-skill');
+  const legacyDisabledSkill = join(dataRoot, 'skills', 'secret-skill');
+
+  // 1. Helper maps ONLY strictly nested authorized paths, never container roots or external dirs
+  const aliases = listMigratedLegacyAssetAliasDirs(dataRoot, [
+    realProject,
+    resolveBotWorkspacesRoot(dataRoot),
+    resolveManagedSkillsRoot(dataRoot),
+    realBotA,
+    realActiveSkill,
+  ]);
+  assert.deepEqual(aliases.sort(), [legacyBotA, legacyActiveSkill].sort());
+
+  const store = openWorkspace(dataRoot);
+  try {
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-a',
+      version: 1,
+      name: 'Maker BOT',
+      workspacePath: realProject,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    });
+    store.put(STORE_TABLES.skills, {
+      id: 'skill-active',
+      version: 1,
+      name: 'bambu-skill',
+      origin: 'managed',
+      enabled: true,
+      status: 'ready',
+      root: realActiveSkill,
+      path: join(realActiveSkill, 'SKILL.md'),
+    });
+
+    const trustedProfile = resolveExecutionProfile({
+      run: makeRun('bot-a'),
+      prepared: {
+        messages: [],
+        tools: [],
+        sessionMode: 'new_owned',
+        metadata: {
+          permissionPolicy: 'trusted',
+          allowShell: true,
+          workspacePath: realProject,
+          dataRoot,
+        },
+      },
+      nonOwner: false,
+      allowedSkillDirs: [realActiveSkill],
+      ownBotSandboxPath: realBotA,
+    });
+
+    // 2. Real compound ACP probe from pre-migration conversation history (ls, find, if [...], [[...]])
+    for (const allowedProbe of [
+      `ls -laR "${realProject}" && echo "=== TOOLS ===" && which python3 uv; ls -la "${legacyBotA}/" 2>/dev/null || true; [ -d "${legacyActiveSkill}" ] || true`,
+      `find "${legacyBotA}" -maxdepth 2 2>/dev/null || true`,
+      `if [ -d "${legacyBotA}" ]; then ls -la "${legacyBotA}"; fi`,
+      `[[ -d "${legacyBotA}" ]] && ls -la "${legacyBotA}" || true`,
+    ]) {
+      assert.equal(
+        evaluateNativeToolDecision({
+          profile: trustedProfile,
+          toolName: 'run_command',
+          isWrite: false,
+          isShell: true,
+          input: { command: allowedProbe },
+          command: allowedProbe,
+          dataRoot,
+        }).action,
+        'allow',
+        `Read-only probe on own migrated BOT & active Skill legacy path must succeed: ${allowedProbe}`,
+      );
+    }
+    const compoundProbe = `ls -laR "${realProject}" && echo "=== TOOLS ===" && which python3 uv; ls -la "${legacyBotA}/" 2>/dev/null || true; [ -d "${legacyActiveSkill}" ] || true`;
+
+    // 3. ACP PermissionGate end-to-end check on the exact compound probe
+    const gate = createAcpPermissionGate({
+      sessionId: 'sess-legacy-probe',
+      cwd: realProject,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^run_command$/u],
+      executionProfile: trustedProfile,
+      dataRoot,
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const gateRes = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-legacy-probe',
+      toolCall: { toolCallId: 'c-legacy', name: 'run_command', kind: 'execute', rawInput: { command: compoundProbe } },
+      options: [
+        { optionId: 'allow', kind: 'allow_once' },
+        { optionId: 'reject', kind: 'reject_once' },
+      ],
+    });
+    assert.equal((gateRes.outcome as { optionId?: string })?.optionId, 'allow');
+
+    // 3b. ACP native file read (`list_dir` / `view_file`) on legacy own BOT path also allowed (read-only),
+    // while native write on legacy own BOT path stays hard-denied
+    const readGate = createAcpPermissionGate({
+      sessionId: 'sess-legacy-read',
+      cwd: realProject,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^list_dir$/u, /^write_to_file$/u],
+      executionProfile: trustedProfile,
+      dataRoot,
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const readRes = await readGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-legacy-read',
+      toolCall: { toolCallId: 'c-list', name: 'list_dir', kind: 'read', rawInput: { DirectoryPath: legacyBotA } },
+      options: [
+        { optionId: 'allow', kind: 'allow_once' },
+        { optionId: 'reject', kind: 'reject_once' },
+      ],
+    });
+    assert.equal((readRes.outcome as { optionId?: string })?.optionId, 'allow');
+    const writeRes = await readGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-legacy-read',
+      toolCall: {
+        toolCallId: 'c-write',
+        name: 'write_to_file',
+        kind: 'edit',
+        rawInput: { TargetFile: join(legacyBotA, 'stale.txt'), content: 'nope' },
+      },
+      options: [
+        { optionId: 'allow', kind: 'allow_once' },
+        { optionId: 'reject', kind: 'reject_once' },
+      ],
+    });
+    assert.equal((writeRes.outcome as { optionId?: string })?.optionId, 'reject');
+
+    // 4. Pi `prepareShellExecution` also permits the read-only probe
+    const prep = await prepareShellExecution({
+      store,
+      execution: makeExec(makeRun('bot-a'), { workspacePath: realProject, dataRoot }),
+      toolName: 'run_shell',
+      command: `ls -la "${legacyActiveSkill}/" 2>/dev/null || true`,
+      dataRoot,
+    });
+    assert.equal(prep.mustApprove, false);
+
+    // 5. Mutations & dangerous find flags into legacy `<dataRoot>/bots/<ownId>` or `<dataRoot>/skills/<active>` MUST stay hard-denied
+    for (const mutatingCmd of [
+      `mkdir -p "${legacyBotA}"`,
+      `echo x > "${join(legacyBotA, 'stale.txt')}"`,
+      `ln -s "${assetsRoot}" "${join(legacyBotA, 'link')}"`,
+      `touch "${join(legacyActiveSkill, 'hack.txt')}"`,
+      `find "${legacyBotA}" -delete`,
+      `find "${legacyBotA}" -exec sh -c "id" {} \\;`,
+    ]) {
+      assert.equal(
+        evaluateNativeToolDecision({
+          profile: trustedProfile,
+          toolName: 'run_command',
+          isWrite: false,
+          isShell: true,
+          input: { command: mutatingCmd },
+          command: mutatingCmd,
+          dataRoot,
+        }).action,
+        'deny',
+        `Mutating legacy dataRoot path must remain hard-denied: ${mutatingCmd}`,
+      );
+    }
+
+    // 6. Sibling BOT & disabled Skill legacy paths, host DB, and non-owner strict profiles MUST remain strictly hard-denied
+    const strictNonOwnerProfile = resolveExecutionProfile({
+      run: makeRun('bot-a'),
+      prepared: {
+        messages: [],
+        tools: [],
+        sessionMode: 'new_owned',
+        metadata: {
+          permissionPolicy: 'trusted',
+          allowShell: true,
+          workspacePath: realBotA,
+          dataRoot,
+        },
+      },
+      nonOwner: true,
+      allowedSkillDirs: [realActiveSkill],
+      ownBotSandboxPath: realBotA,
+    });
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: strictNonOwnerProfile,
+        toolName: 'run_command',
+        isWrite: false,
+        isShell: true,
+        input: { command: `ls -la "${legacyBotA}/" 2>/dev/null || true` },
+        command: `ls -la "${legacyBotA}/" 2>/dev/null || true`,
+        dataRoot,
+      }).action,
+      'deny',
+      'Non-owner strict profile must never receive migrated legacy path aliases',
+    );
+
+    for (const forbiddenCmd of [
+      `ls -la "${legacyBotB}/" 2>/dev/null || true`,
+      `ls -la "${legacyDisabledSkill}/" 2>/dev/null || true`,
+      `ls -la "${botBDir}/"`,
+      `ls -la "${disabledSkillDir}/"`,
+      `cat "${join(dataRoot, 'workspace.sqlite')}"`,
+    ]) {
+      assert.equal(
+        evaluateNativeToolDecision({
+          profile: trustedProfile,
+          toolName: 'run_command',
+          isWrite: false,
+          isShell: true,
+          input: { command: forbiddenCmd },
+          command: forbiddenCmd,
+          dataRoot,
+        }).action,
+        'deny',
+        `Forbidden sibling/disabled/DB path must remain hard-denied: ${forbiddenCmd}`,
+      );
+    }
   } finally {
     store.close();
     unregisterStorageLayout(dataRoot);

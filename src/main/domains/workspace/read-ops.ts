@@ -6,6 +6,7 @@ import { HostError, type Data, type Execution, type Store } from '../../../share
 import { isPathInExcludedSubdir } from '../../policy/project-scope';
 import { isWithinWorkspace } from '../../policy/sensitive-paths';
 import { collectActiveManagedSkillDirs } from '../../policy/skill-paths';
+import { listMigratedLegacyAssetAliasDirs } from '../../policy/storage-layout';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, readBoundedFileAsync, withFsTimeout } from '../fs-async-guard';
 import { extractPdfText } from '../pdf-extract';
@@ -355,7 +356,13 @@ export async function executeReadFile(
   const allowedSkillDirs = ownerSkillEligible
     ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
     : [];
-  const allowedDataRootReadDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...allowedSkillDirs];
+  const allowedDataRootReadDirs = [
+    ...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
+    ...allowedSkillDirs,
+    ...(ownerSkillEligible
+      ? listMigratedLegacyAssetAliasDirs(dataRoot, [ws.workspacePath, ws.ownBotSandboxPath, ...allowedSkillDirs])
+      : []),
+  ];
   const preMatchedAttachment =
     isGroupChannel && (await matchesTrustedFilePathWithoutProbingInput(input.path, runReadFilePaths, execution.signal))
       ? await resolveRunReadFileTarget(input.path, runReadFilePaths, execution.signal)
@@ -617,7 +624,13 @@ export async function executeReadImage(
     const allowedSkillDirs = ownerSkillEligible
       ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
       : [];
-    const allowedDataRootReadDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...allowedSkillDirs];
+    const allowedDataRootReadDirs = [
+      ...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
+      ...allowedSkillDirs,
+      ...(ownerSkillEligible
+        ? listMigratedLegacyAssetAliasDirs(dataRoot, [ws.workspacePath, ws.ownBotSandboxPath, ...allowedSkillDirs])
+        : []),
+    ];
     const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
     const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
       dataRoot,

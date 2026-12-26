@@ -36,6 +36,17 @@ const COPY_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--group',
   '--mode',
 ]);
+const FIND_MUTATING_OR_EXEC_FLAGS: ReadonlySet<string> = new Set([
+  '-exec',
+  '-execdir',
+  '-ok',
+  '-okdir',
+  '-delete',
+  '-fprint',
+  '-fprint0',
+  '-fprintf',
+  '-fls',
+]);
 const VAR_DECL_BINS: ReadonlySet<string> = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
 const PIPELINE_EXEC_BINS: ReadonlySet<string> = new Set(['xargs', 'eval', 'source', '.']);
 const SHELL_VAR_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
@@ -448,6 +459,9 @@ export function shellReferencesHostStateDir(
   const isSafeConsumerForAllowedReadOnly = (bin: string, expandedArgs: string[], baseDir: string): boolean => {
     if (!bin) return false;
     if (isSafeReadonlyBinWithArgs(bin, expandedArgs)) return true;
+    if (bin === 'find') {
+      return !expandedArgs.some((arg) => FIND_MUTATING_OR_EXEC_FLAGS.has(arg.toLowerCase()));
+    }
     if (COPY_STYLE_BINS.has(bin)) {
       if (bin === 'rsync' && expandedArgs.some((a) => a === '--remove-source-files')) return false;
       let hasTargetDirFlag = false;

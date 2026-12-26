@@ -21,6 +21,7 @@ import {
   shellTargetsDirectory,
 } from '../policy/host-state-guard';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
+import { listMigratedLegacyAssetAliasDirs } from '../policy/storage-layout';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInExcludedSubdir } from '../policy/project-scope';
 import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
@@ -441,17 +442,20 @@ export async function prepareShellExecution(params: {
     ...(canMutateOwnerSkillAndSandbox && ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
     ...(canMutateOwnerSkillAndSandbox && allowedSkillDirs.length ? allowedSkillDirs : []),
   ];
-  const secondaryReadDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
+  const migratedLegacyReadAliases = isOwnerSkillEligible
+    ? listMigratedLegacyAssetAliasDirs(dataRoot, [realWorkspace, ws.ownBotSandboxPath, ...allowedSkillDirs])
+    : [];
+  const secondaryReadDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...migratedLegacyReadAliases];
   const hostStateGuardOptions = {
     ...(runReadFilePaths?.length ? { allowedReadFiles: runReadFilePaths } : {}),
-    ...(secondaryReadDirs?.length ? { allowedReadDirs: secondaryReadDirs } : {}),
+    ...(secondaryReadDirs.length ? { allowedReadDirs: secondaryReadDirs } : {}),
     ...(hostStateWritableDirs.length ? { allowedWritableDirs: hostStateWritableDirs } : {}),
   };
   const readonlyHostStateGuardOptions = {
     ...(runReadFilePaths?.length ? { allowedReadFiles: runReadFilePaths } : {}),
-    ...(secondaryReadDirs?.length ? { allowedReadDirs: secondaryReadDirs } : {}),
+    ...(secondaryReadDirs.length ? { allowedReadDirs: secondaryReadDirs } : {}),
   };
-  const seatbeltExtraReadDirs = [...(secondaryReadDirs ?? []), ...allowedSkillDirs];
+  const seatbeltExtraReadDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...allowedSkillDirs];
   const skipProcessSandbox = (!nonOwner && trustedOwnerBypass) || (nonOwner && shellAccess === 'unsandboxed');
   const buildSandboxPlan = (ownerApprovedWriteDirs?: readonly string[]): SandboxedSpawnPlan =>
     skipProcessSandbox

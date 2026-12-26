@@ -208,3 +208,57 @@ export function listIsolatedHostContainerRoots(dataRoot: string): string[] {
   }
   return roots;
 }
+
+/**
+ * Given a physically separated host `dataRoot` and a list of authorized post-migration
+ * directories belonging strictly to the current run (own workspace, own BOT sandbox,
+ * and active managed skills), derives their exact pre-migration `<dataRoot>/bots/<id>`
+ * and `<dataRoot>/skills/<slug>` legacy path aliases.
+ *
+ * Security invariants:
+ * - Only maps strictly nested children of `resolveBotWorkspacesRoot(dataRoot)` or
+ *   `resolveManagedSkillsRoot(dataRoot)` — never maps the container roots themselves,
+ *   sibling BOT sandboxes, or disabled skills.
+ * - Intended exclusively for read-only compatibility (`allowedReadDirs`) so pre-migration
+ *   conversations probing `ls -la "<legacyOwnPath>/" 2>/dev/null || true` or `[ -d ... ]`
+ *   degrade cleanly to ENOENT instead of aborting ACP turns with `data_root_protected`,
+ *   while mutations (`mkdir`, `>`, `ln`) inside legacy `dataRoot` remain strictly denied.
+ */
+export function listMigratedLegacyAssetAliasDirs(
+  dataRoot: string | undefined,
+  authorizedDirs: readonly (string | undefined)[],
+): string[] {
+  if (!dataRoot?.trim() || !isPhysicallySeparatedLayout(dataRoot)) return [];
+  const botsRoot = resolveCanonicalOrParent(resolveBotWorkspacesRoot(dataRoot));
+  const legacyBotsRoot = resolveLegacyBotWorkspacesRoot(dataRoot);
+  const skillsRoot = resolveCanonicalOrParent(resolveManagedSkillsRoot(dataRoot));
+  const legacySkillsRoot = resolveLegacyManagedSkillsRoot(dataRoot);
+
+  const cmpBotsRoot = normalizeCompare(botsRoot);
+  const cmpSkillsRoot = normalizeCompare(skillsRoot);
+  const aliases: string[] = [];
+  const seen = new Set<string>();
+
+  const addIfNested = (rawDir: string, baseRoot: string, cmpBaseRoot: string, legacyRoot: string): boolean => {
+    const resolved = resolveCanonicalOrParent(rawDir);
+    const cmpRel = relative(cmpBaseRoot, normalizeCompare(resolved));
+    if (!cmpRel || cmpRel === '.' || cmpRel.startsWith('..') || isAbsolute(cmpRel)) return false;
+    const exactRel = relative(baseRoot, resolved);
+    const safeRel =
+      exactRel && exactRel !== '.' && !exactRel.startsWith('..') && !isAbsolute(exactRel) ? exactRel : cmpRel;
+    const legacyCandidate = resolve(legacyRoot, safeRel);
+    const key = canonicalKey(legacyCandidate);
+    if (!seen.has(key)) {
+      seen.add(key);
+      aliases.push(legacyCandidate);
+    }
+    return true;
+  };
+
+  for (const dir of authorizedDirs) {
+    if (!dir?.trim()) continue;
+    if (addIfNested(dir, botsRoot, cmpBotsRoot, legacyBotsRoot)) continue;
+    addIfNested(dir, skillsRoot, cmpSkillsRoot, legacySkillsRoot);
+  }
+  return aliases;
+}
