@@ -4,30 +4,6 @@ import { join } from 'node:path';
 import { HostError, isToolDenialCode, type Data, type RunToolDenialDetail } from '../../../shared/host';
 import { createLogger, getLogContext, withLogContext, withoutLogContext } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
-
-const log = createLogger('models:acp');
-const PROMPT_STEER_ACK_WINDOW_MS = 500;
-
-/**
- * Resolves the inactivity watchdog for an ACP `session/prompt` turn.
- *
- * Interactive user turns disable the 180s idle kill timer (`null`) so deep
- * reasoning and long-running native commands are never prematurely aborted;
- * lifecycle termination relies on subprocess exit/disconnect, explicit protocol
- * errors, user cancellation (`input.signal`), and the 45-minute sleep-aware
- * `TurnStallWatchdog`. Unattended runs (`failClosedOnApproval`) and Settings
- * probes (`probe`) keep the bounded `DEFAULT_IDLE_TIMEOUT_MS` watchdog (paused
- * while any native or bridged tool is actively running).
- */
-export function resolveAcpPromptIdleTimeoutMs(options: {
-  probe?: boolean;
-  failClosedOnApproval?: boolean;
-}): number | null {
-  if (options.probe === true || options.failClosedOnApproval === true) {
-    return DEFAULT_IDLE_TIMEOUT_MS;
-  }
-  return null;
-}
 import { classifyToolDenialSource } from '../../policy/action-review';
 import {
   collectSuppressedExternalMcpPatterns,
@@ -35,7 +11,7 @@ import {
   type CapabilityConflictDomain,
 } from '../../policy/capability-routing';
 import { wrapPromptEnvelope } from '../acp-bridge';
-import { isWithinWorkspace } from '../execution-profile';
+import { isWithinWorkspace, type ToolExecutionProfile } from '../execution-profile';
 import { defaultInlineImagePreprocessor } from '../inline-image-preprocessor';
 import {
   completion,
@@ -77,6 +53,36 @@ import type { AcpSessionPool, WarmAcpSession } from './session-pool';
 import type { SpilloverReadOnlyRoot } from './spillover-guard';
 import { AcpUpdateTranslator } from './translator';
 
+const log = createLogger('models:acp');
+const PROMPT_STEER_ACK_WINDOW_MS = 500;
+
+/**
+ * Resolves the inactivity watchdog for an ACP `session/prompt` turn.
+ *
+ * Interactive Owner 1:1 turns — including workspace-less BOT conversations
+ * (`strictModeReason === 'no_workspace'`) — disable the 180s idle kill timer
+ * (`null`) so deep reasoning and long-running native commands are never
+ * prematurely aborted; lifecycle termination relies on subprocess exit/disconnect,
+ * explicit protocol errors, user cancellation (`input.signal`), and the 45-minute
+ * sleep-aware `TurnStallWatchdog`. Unattended runs (`failClosedOnApproval` for
+ * schedules, flows, internal meta runs, shared groups, and non-owner runs) and
+ * Settings probes (`probe`) retain `DEFAULT_IDLE_TIMEOUT_MS` (paused while any
+ * native or bridged tool is actively running).
+ */
+export function resolveAcpPromptIdleTimeoutMs(options: {
+  probe?: boolean;
+  failClosedOnApproval?: boolean;
+  strictModeReason?: ToolExecutionProfile['strictModeReason'];
+}): number | null {
+  if (options.probe === true) {
+    return DEFAULT_IDLE_TIMEOUT_MS;
+  }
+  if (options.failClosedOnApproval === true && options.strictModeReason !== 'no_workspace') {
+    return DEFAULT_IDLE_TIMEOUT_MS;
+  }
+  return null;
+}
+
 export type AcpSpawnSpec = {
   command: string;
   args: string[];
@@ -103,6 +109,8 @@ export type AcpTurnProfile = {
   effectiveModelId?: string;
   /** Optional extra parameters merged into `session/prompt` (e.g., `_meta.effort`), preserved across warm pool hits. */
   promptExtraParams?: Data;
+  /** Optional explicit idle timeout override for `session/prompt` (primarily for deterministic unit tests). */
+  idleTimeoutMs?: number | null;
   /** Optional MCP bridge budget options (e.g., 12 KB cap or 96-tool cap). */
   bridgeOptions?: AcpMcpBridgeOptions;
   /** Whether to prefer in-process Streamable HTTP MCP when the agent advertises `mcpCapabilities.http`. Default true. */
@@ -672,10 +680,14 @@ export async function executeAcpTurn(
     const activeSessionId = sessionId;
     const activeClient = client;
 
-    const promptIdleTimeoutMs = resolveAcpPromptIdleTimeoutMs({
-      probe: input.probe,
-      failClosedOnApproval: input.executionProfile?.failClosedOnApproval,
-    });
+    const promptIdleTimeoutMs =
+      profile.idleTimeoutMs !== undefined
+        ? profile.idleTimeoutMs
+        : resolveAcpPromptIdleTimeoutMs({
+            probe: input.probe,
+            failClosedOnApproval: input.executionProfile?.failClosedOnApproval,
+            strictModeReason: input.executionProfile?.strictModeReason,
+          });
     const complete = completion<RuntimeOutput>(
       input.signal,
       () => {
@@ -725,8 +737,15 @@ export async function executeAcpTurn(
       spilloverReadOnlyDirs: spilloverReadOnlyDirs.length > 0 ? spilloverReadOnlyDirs : undefined,
       protectedRuntimeDirs: protectedRuntimeDirs?.length ? protectedRuntimeDirs : undefined,
       askApproval: input.askApproval ? (details, askOptions) => input.askApproval!(details, askOptions) : undefined,
-      onRejected: () => {
+      onRejected: (entry) => {
         bridgeCallsSinceLastRejection = 0;
+        if (entry.toolCallId) {
+          const release = nativeToolHolds.get(entry.toolCallId);
+          if (release) {
+            nativeToolHolds.delete(entry.toolCallId);
+            release();
+          }
+        }
       },
       holdIdle: () => holdTurnWait(),
       ask: (details, askOptions) => input.ask(details, askOptions),

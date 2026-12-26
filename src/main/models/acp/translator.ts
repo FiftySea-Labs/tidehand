@@ -288,6 +288,10 @@ export class AcpUpdateTranslator {
               structuredTool !== undefined &&
               (exposedNames.has(structuredTool) || isControlledBridgeTool(structuredTool, exposedNames)))),
       );
+      const previous = this.activeTools.get(toolCallId);
+      if (previous && !previous.isBridged && isBridged) {
+        this.callbacks.onNativeToolHoldEnd?.(toolCallId);
+      }
       this.activeTools.set(toolCallId, { toolCallId, title, inputKey, isBridged });
       if (!isBridged) {
         this.callbacks.onNativeToolHoldStart?.(toolCallId);
@@ -305,12 +309,14 @@ export class AcpUpdateTranslator {
 
     if (kind === 'tool_call_update') {
       const toolCallId = str(update.toolCallId);
-      const status = str(update.status);
+      const status = str(update.status)?.toLowerCase();
       const tracked = toolCallId ? this.activeTools.get(toolCallId) : undefined;
-      if (tracked && status !== 'completed' && status !== 'failed') {
+      const isTerminalStatus =
+        status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'canceled';
+      if (tracked && !isTerminalStatus) {
         this.callbacks.onEvent?.({ kind: 'activity', source: 'acp_tool_progress' });
       }
-      if (tracked && (status === 'completed' || status === 'failed')) {
+      if (tracked && isTerminalStatus) {
         this.activeTools.delete(tracked.toolCallId);
         if (!tracked.isBridged) {
           this.callbacks.onNativeToolHoldEnd?.(tracked.toolCallId);
@@ -318,7 +324,7 @@ export class AcpUpdateTranslator {
         // Consume matching MCP bridge backfill if the agent omitted content on settlement.
         const hasContent = Array.isArray(update.content) && update.content.length > 0;
         const backfilled = !hasContent ? this.options.bridge?.consumeBackfillResult(tracked.title) : undefined;
-        const failed = status === 'failed' || backfilled?.isError === true;
+        const failed = status !== 'completed' || backfilled?.isError === true;
         this.callbacks.onEvent?.({
           kind: 'native_tool_end',
           callId: tracked.toolCallId,

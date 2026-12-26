@@ -1325,11 +1325,28 @@ test('completion() safely handles maxTimeout <= 0 and ignores hold release while
 });
 
 test('interactive ACP turns disable idle kill timeout, unattended/probe runs retain DEFAULT_IDLE_TIMEOUT_MS, and native ACP tools hold idle timer cleanly', async () => {
-  // 1. Policy resolver: interactive turns return null; probes and unattended runs retain DEFAULT_IDLE_TIMEOUT_MS.
+  // 1. Policy resolver: interactive turns (including workspace-less `no_workspace`) return null;
+  // probes, unattended runs, and shared group/non-owner strict runs retain DEFAULT_IDLE_TIMEOUT_MS.
   assert.equal(resolveAcpPromptIdleTimeoutMs({}), null);
   assert.equal(resolveAcpPromptIdleTimeoutMs({ probe: false, failClosedOnApproval: false }), null);
+  assert.equal(
+    resolveAcpPromptIdleTimeoutMs({ probe: false, failClosedOnApproval: true, strictModeReason: 'no_workspace' }),
+    null,
+  );
+  assert.equal(
+    resolveAcpPromptIdleTimeoutMs({ probe: true, failClosedOnApproval: true, strictModeReason: 'no_workspace' }),
+    DEFAULT_IDLE_TIMEOUT_MS,
+  );
   assert.equal(resolveAcpPromptIdleTimeoutMs({ probe: true, failClosedOnApproval: false }), DEFAULT_IDLE_TIMEOUT_MS);
   assert.equal(resolveAcpPromptIdleTimeoutMs({ probe: false, failClosedOnApproval: true }), DEFAULT_IDLE_TIMEOUT_MS);
+  assert.equal(
+    resolveAcpPromptIdleTimeoutMs({ probe: false, failClosedOnApproval: true, strictModeReason: 'group_chat' }),
+    DEFAULT_IDLE_TIMEOUT_MS,
+  );
+  assert.equal(
+    resolveAcpPromptIdleTimeoutMs({ probe: false, failClosedOnApproval: true, strictModeReason: 'non_owner' }),
+    DEFAULT_IDLE_TIMEOUT_MS,
+  );
 
   // 2. completion(..., null) never fires idle timeout even across quiet intervals, while honoring signal abort & maxTimeout.
   {
@@ -1431,6 +1448,35 @@ test('interactive ACP turns disable idle kill timeout, unattended/probe runs ret
   });
   assert.deepEqual(holdStarts, ['native-shell-1']);
 
+  // Cancelled / canceled terminal statuses must release native holds immediately.
+  translator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'native-cancelled-3',
+    title: 'run_command',
+    kind: 'execute',
+  });
+  translator.handle({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'native-cancelled-3',
+    status: 'cancelled',
+  });
+  assert.ok(holdEnds.includes('native-cancelled-3'));
+
+  // Re-entering same toolCallId switching from non-bridged to bridged must release prior native hold.
+  translator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'flip-4',
+    title: 'run_command',
+    kind: 'execute',
+  });
+  translator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'flip-4',
+    title: 'mcp__tidehand__tidehand_0',
+    kind: 'other',
+  });
+  assert.ok(holdEnds.includes('flip-4'));
+
   // Unsettled native tool when turn ends -> finish() guarantees hold release.
   translator.handle({
     sessionUpdate: 'tool_call',
@@ -1438,7 +1484,187 @@ test('interactive ACP turns disable idle kill timeout, unattended/probe runs ret
     title: 'run_command',
     kind: 'execute',
   });
-  assert.deepEqual(holdStarts, ['native-shell-1', 'native-dangling-2']);
+  assert.deepEqual(holdStarts, ['native-shell-1', 'native-cancelled-3', 'flip-4', 'native-dangling-2']);
   translator.finish();
-  assert.deepEqual(holdEnds, ['native-shell-1', 'native-dangling-2']);
+  assert.deepEqual(holdEnds, ['native-shell-1', 'native-cancelled-3', 'flip-4', 'native-dangling-2']);
+
+  // 4. End-to-end executeAcpTurn integration: native tool in_progress holds idle timer across quiet execution,
+  // cancelled terminal update releases the hold so subsequent true silence fires MODEL_PROTOCOL_TIMEOUT,
+  // and interactive no_workspace turn succeeds cleanly across silence.
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-acp-idle-e2e-'));
+  const scriptPath = join(dir, 'fake-acp-idle.mjs');
+  await writeFile(
+    scriptPath,
+    `
+import { createInterface } from 'node:readline';
+const mode = process.env.FAKE_ACP_MODE || 'native_hold_ok';
+const rl = createInterface({ input: process.stdin });
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+rl.on('close', () => process.exit(0));
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, capabilities: {} } });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-e2e-idle', configOptions: [] } });
+    return;
+  }
+  if (msg.method === 'session/set_config_option') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [] } });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    if (mode === 'native_hold_ok') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-long', title: 'run_command', kind: 'execute' } } });
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-long', status: 'completed', content: 'done' } } });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'native-hold-ok' } } } });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }, 150);
+    } else if (mode === 'cancelled_then_stall') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-cancel', title: 'run_command', kind: 'execute' } } });
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-cancel', status: 'cancelled' } } });
+      }, 30);
+    } else {
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'interactive-silent-ok' } } } });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }, 120);
+    }
+  }
+});
+`,
+    'utf8',
+  );
+  const processes = new ChildProcesses();
+  const makeRunInput = (executionProfile: RuntimeInput['executionProfile']): RuntimeInput => ({
+    connection: {
+      id: 'conn-idle-e2e',
+      version: 1,
+      identityEpoch: 1,
+      kind: 'antigravity',
+      name: 'Fake ACP',
+      enabled: true,
+      acceptTasks: true,
+      configStatus: 'ready',
+      catalogStatus: 'ready',
+      authStatus: 'passed',
+      executable: process.execPath,
+      updatedAt: Date.now(),
+    } as unknown as Connection,
+    modelId: 'fake-model',
+    credentials: {},
+    messages: [{ role: 'user', content: 'go' }],
+    tools: [],
+    signal: new AbortController().signal,
+    sessionMode: 'new_ephemeral',
+    executionProfile,
+    sent: () => {},
+    accepted: () => {},
+    delta: () => {},
+    callTool: async () => ({}),
+    ask: async () => ({}),
+  });
+  try {
+    // 4a. Unattended with tight 80ms idle timeout survives 150ms silent native tool execution.
+    const heldOut = await executeAcpTurn(
+      processes,
+      makeRunInput({
+        mode: 'native_confined_workspace',
+        nonOwner: false,
+        workspacePath: dir,
+        permissionPolicy: 'trusted',
+        planMode: false,
+        allowNativeFileTools: true,
+        allowNativeFileWrites: true,
+        allowNativeShell: true,
+        allowNativeWeb: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: false,
+        failClosedOnApproval: true,
+      }),
+      {
+        profileId: 'test-idle-hold',
+        idleTimeoutMs: 80,
+        prepareSpawn: async () => ({
+          command: process.execPath,
+          args: [scriptPath],
+          cwd: dir,
+          env: { ...process.env, FAKE_ACP_MODE: 'native_hold_ok' },
+        }),
+      },
+    );
+    assert.equal(heldOut.text, 'native-hold-ok');
+
+    // 4b. Unattended releases hold when native tool settles as `cancelled`, then fires idle MODEL_PROTOCOL_TIMEOUT.
+    await assert.rejects(
+      executeAcpTurn(
+        processes,
+        makeRunInput({
+          mode: 'native_confined_workspace',
+          nonOwner: false,
+          workspacePath: dir,
+          permissionPolicy: 'trusted',
+          planMode: false,
+          allowNativeFileTools: true,
+          allowNativeFileWrites: true,
+          allowNativeShell: true,
+          allowNativeWeb: false,
+          denySensitivePaths: true,
+          requireHostApprovalForExternalWrite: false,
+          failClosedOnApproval: true,
+        }),
+        {
+          profileId: 'test-idle-cancel-stall',
+          idleTimeoutMs: 70,
+          prepareSpawn: async () => ({
+            command: process.execPath,
+            args: [scriptPath],
+            cwd: dir,
+            env: { ...process.env, FAKE_ACP_MODE: 'cancelled_then_stall' },
+          }),
+        },
+      ),
+      (err: unknown) =>
+        err instanceof HostError && err.code === 'MODEL_PROTOCOL_TIMEOUT' && err.details?.timeoutKind === 'idle',
+    );
+
+    // 4c. Interactive no_workspace turn resolves idleTimeoutMs=null (default path) and succeeds cleanly.
+    const interactiveOut = await executeAcpTurn(
+      processes,
+      makeRunInput({
+        mode: 'host_controlled_strict',
+        nonOwner: false,
+        strictModeReason: 'no_workspace',
+        workspacePath: dir,
+        permissionPolicy: 'ask',
+        planMode: false,
+        allowNativeFileTools: false,
+        allowNativeFileWrites: false,
+        allowNativeShell: false,
+        allowNativeWeb: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: true,
+      }),
+      {
+        profileId: 'test-idle-interactive-noworkspace',
+        prepareSpawn: async () => ({
+          command: process.execPath,
+          args: [scriptPath],
+          cwd: dir,
+          env: { ...process.env, FAKE_ACP_MODE: 'interactive_silent' },
+        }),
+      },
+    );
+    assert.equal(interactiveOut.text, 'interactive-silent-ok');
+  } finally {
+    await processes.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
