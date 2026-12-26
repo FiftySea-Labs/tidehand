@@ -9,6 +9,7 @@ import {
   SENSITIVE_HOME_CREDENTIAL_DIRS,
   SENSITIVE_HOME_CREDENTIAL_FILES,
 } from '../policy/sensitive-paths';
+import { listBotWorkspacesBaseDirs, listManagedSkillsBaseDirs } from '../policy/storage-layout';
 
 export const MACOS_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
@@ -322,6 +323,10 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const safeOwnerApprovedDataRootWrites: string[] = [];
   if (options.dataRoot && options.ownerApprovedDataRootWriteDirs?.length) {
     const dataRootRealForWrites = resolveRealOrParent(options.dataRoot);
+    const allowedAssetBaseDirs = unique([
+      ...listManagedSkillsBaseDirs(options.dataRoot),
+      ...listBotWorkspacesBaseDirs(options.dataRoot),
+    ]).map((dir) => resolveRealOrParent(dir));
     for (const candidate of options.ownerApprovedDataRootWriteDirs) {
       if (typeof candidate !== 'string' || !candidate.trim() || !isAbsolute(candidate)) continue;
       try {
@@ -331,21 +336,30 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
           ...safeOwnerApprovedDataRootWrites,
         ]);
         const safeReal = resolveRealOrParent(safe);
+        const insideSeparatedAssets = allowedAssetBaseDirs.some(
+          (base) => safeReal !== base && isPathInside(base, safeReal),
+        );
+        const insideLegacyDataRoot =
+          safeReal !== dataRootRealForWrites && isPathInside(dataRootRealForWrites, safeReal);
         if (
           safeReal === dataRootRealForWrites ||
-          !isPathInside(dataRootRealForWrites, safeReal) ||
+          (!insideSeparatedAssets && !insideLegacyDataRoot) ||
           isSensitiveCredentialPath(safeReal) ||
           isSensitiveWorkspacePath(safeReal)
         ) {
           continue;
         }
-        const relToDataRoot = relative(dataRootRealForWrites, safeReal).replace(/\\/g, '/').toLowerCase();
+        const relToDataRoot = insideLegacyDataRoot
+          ? relative(dataRootRealForWrites, safeReal).replace(/\\/g, '/').toLowerCase()
+          : '';
         if (
-          !relToDataRoot ||
-          relToDataRoot.startsWith('vault') ||
-          relToDataRoot.includes('tidehand.db') ||
-          relToDataRoot.includes('workspace.sqlite') ||
-          relToDataRoot.includes('state.sqlite')
+          insideLegacyDataRoot &&
+          (!relToDataRoot ||
+            relToDataRoot.startsWith('vault') ||
+            relToDataRoot.includes('tidehand.db') ||
+            relToDataRoot.includes('workspace.sqlite') ||
+            relToDataRoot.includes('state.sqlite') ||
+            relToDataRoot.includes('master.key'))
         ) {
           continue;
         }

@@ -9,7 +9,7 @@ import { createMcp } from '../domains/mcp';
 import { buildMacosSeatbeltProfile } from '../domains/process-sandbox';
 import { isProtectedExternalPath } from '../domains/workspace/path-policy';
 import { evaluateNativeToolDecision, resolveExecutionProfile } from '../models/execution-profile';
-import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
+import { shellReferencesHostStateDir } from '../policy/host-state-guard';
 import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
 import { shouldFailClosedOnApproval } from '../policy/run-origin';
 import {
@@ -335,9 +335,9 @@ test('sensitive credential paths are unified across sensitive-paths, isProtected
     symlinkSync(join(dataRoot, 'nonexistent-secret.json'), danglingLink);
     assert.ok(resolveRealOrParentStrict(danglingLink).endsWith('nonexistent-secret.json'));
     assert.equal(
-      shellReferencesDataRoot(`cat ${danglingLink}`, dataRoot, workspace, workspace),
+      shellReferencesHostStateDir(`cat ${danglingLink}`, dataRoot, workspace, workspace),
       true,
-      'data-root-shell-guard must resolve dangling symlinks into dataRoot',
+      'host-state-guard must resolve dangling symlinks into dataRoot',
     );
     const loopA = join(workspace, 'loop-a');
     const loopB = join(workspace, 'loop-b');

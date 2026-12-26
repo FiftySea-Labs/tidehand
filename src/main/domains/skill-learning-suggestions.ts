@@ -20,6 +20,7 @@ import {
   type Store,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { listManagedSkillsBaseDirs, resolveManagedSkillsRoot } from '../policy/storage-layout';
 import { createLogger } from '../diagnostics/logger';
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
@@ -505,7 +506,10 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       }
       if (existsSync(existing.path)) {
         try {
-          previousContent = readBoundedFile(existing.path, join(dataRoot, 'skills'), MAX_SKILL_MD_BYTES);
+          const readBase =
+            listManagedSkillsBaseDirs(dataRoot).find((base) => existsSync(base) && existing.path.startsWith(base)) ??
+            resolveManagedSkillsRoot(dataRoot);
+          previousContent = readBoundedFile(existing.path, readBase, MAX_SKILL_MD_BYTES);
         } catch (err) {
           if (err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE') {
             return { enqueued: false, reason: 'resource_too_large' };
@@ -827,8 +831,12 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         throw new HostError('SKILL_EXTERNAL_READONLY', { skillId: skill.id });
       }
 
+      const readBase =
+        listManagedSkillsBaseDirs(dataRoot).find(
+          (base) => existsSync(base) && realTargetPath.startsWith(realpathSync(base)),
+        ) ?? resolveManagedSkillsRoot(dataRoot);
       const previousContent = existsSync(realTargetPath)
-        ? readBoundedFile(realTargetPath, join(dataRoot, 'skills'), MAX_SKILL_MD_BYTES)
+        ? readBoundedFile(realTargetPath, readBase, MAX_SKILL_MD_BYTES)
         : '';
       const metaSafety = validateSkillMetadataNoSecrets({
         summary: suggestion.summary,

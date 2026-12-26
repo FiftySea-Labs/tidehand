@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'nod
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { HostError } from '../../../shared/host';
 import { readBoundedFile, within } from '../../platform/safe-fs';
+import { listManagedSkillsBaseDirs } from '../../policy/storage-layout';
 import { parseSkillFrontmatter, sanitizeSkillMetadataText } from '../../skills/frontmatter';
 import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_BYTES } from '../../skills/limits';
 import { text } from '../common';
@@ -42,9 +43,11 @@ export function resolveSkillOrigin(skill: Skill, dataRoot?: string): 'managed' |
   if (skill.origin === 'managed') return 'managed';
   if (dataRoot) {
     try {
-      const base = join(dataRoot, 'skills');
-      if (existsSync(base) && within(realpathSync(base), realpathSync(skill.path))) {
-        return 'managed';
+      const realSkillPath = realpathSync(skill.path);
+      for (const base of listManagedSkillsBaseDirs(dataRoot)) {
+        if (existsSync(base) && within(realpathSync(base), realSkillPath)) {
+          return 'managed';
+        }
       }
     } catch {
       // Fall through to linked.

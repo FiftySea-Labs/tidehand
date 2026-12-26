@@ -13,7 +13,7 @@ import { executeWorkspaceWrite } from '../domains/workspace/write-ops';
 import { mapAttentionReasonCode } from '../runtime/attention-reasons';
 import { openWorkspace } from '../storage/sqlite';
 import { classifyToolDenialSource, formatPermissionDenialFeedback } from '../policy/action-review';
-import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
+import { shellReferencesHardProtectedHostAsset, shellReferencesHostStateDir } from '../policy/host-state-guard';
 import { createAcpPermissionGate } from './acp/permission-gate';
 import { evaluateNativeToolDecision, resolveExecutionProfile, type ToolExecutionProfile } from './execution-profile';
 
@@ -46,293 +46,68 @@ function makePrepared(metadata: Record<string, unknown>): PreparedRun {
 
 test('G1: active managed Skill directories allow read-only inspection and script execution while hard-denying mutations and DB escapes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'tidehand-skill-exec-guard-'));
-  const dataRoot = join(root, 'app-data');
-  const workspacePath = join(dataRoot, 'bots', 'bot-1');
-  const skillDir = join(dataRoot, 'skills', 'clawhub-bambu-studio-ai');
+  const dataRoot = join(root, 'workspace');
+  const assetsRoot = join(root, 'assets');
+  const workspacePath = join(assetsRoot, 'bots', 'bot-1');
+  const skillDir = join(assetsRoot, 'skills', 'clawhub-bambu-studio-ai');
   const scriptPath = join(skillDir, 'scripts', 'bambu.py');
   await mkdir(join(skillDir, 'scripts'), { recursive: true });
   await mkdir(workspacePath, { recursive: true });
+  await mkdir(dataRoot, { recursive: true });
   await writeFile(scriptPath, 'print("printer ok")\n', 'utf8');
   await writeFile(join(dataRoot, 'tidehand.db'), 'sqlite', 'utf8');
 
   try {
-    const opts = { allowedSkillExecDirs: [skillDir] };
-
-    // Read-only listing & reading files inside active skill dir are permitted.
-    assert.equal(
-      shellReferencesDataRoot(
-        `ls -la "${skillDir}"`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      false,
-    );
-    assert.equal(
-      shellReferencesDataRoot(
-        `cat "${join(skillDir, 'SKILL.md')}"`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      false,
-    );
-
-    // Running skill scripts via python3 or cd + python3 is permitted past dataRoot guard.
-    assert.equal(
-      shellReferencesDataRoot(
-        `python3 "${scriptPath}" status`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      false,
-    );
-    assert.equal(
-      shellReferencesDataRoot(
-        `cd "${skillDir}" && python3 scripts/bambu.py status`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      false,
-    );
-
-    // Mutations, deletes, output redirections, symlinks, inline code, and DB/vault accesses remain hard-denied.
-    assert.equal(
-      shellReferencesDataRoot(
-        `rm -rf "${skillDir}"`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      true,
-    );
-    assert.equal(
-      shellReferencesDataRoot(
-        `echo pwn > "${join(skillDir, 'SKILL.md')}"`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      true,
-    );
-    assert.equal(
-      shellReferencesDataRoot(
-        `cd "${skillDir}" && echo pwn > SKILL.md`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      true,
-    );
-    assert.equal(
-      shellReferencesDataRoot(
-        `ln -s ../../tidehand.db "${join(skillDir, 'leak')}"`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      true,
-    );
-    assert.equal(
-      shellReferencesDataRoot(
-        `python3 -c "import os" "${skillDir}"`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      true,
-    );
-    assert.equal(
-      shellReferencesDataRoot(
-        `python3 "${scriptPath}" && cat "${join(dataRoot, 'tidehand.db')}"`,
-        dataRoot,
-        workspacePath,
-        workspacePath,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        opts,
-      ),
-      true,
-    );
-
-    // P0-3 CR regressions: all 8 managed-skill write/tamper bypass vectors must be hard-blocked
-    for (const bypassCmd of [
-      `cd "${skillDir}" && python3 -c"open('SKILL.md','w').write('pwned')"`,
-      `cd "${skillDir}" && node -e"require('fs').writeFileSync('SKILL.md','x')"`,
-      `cd "${skillDir}" && python3 /tmp/mutate.py`,
-      `pip install --target "${skillDir}" evilpkg`,
-      `uv pip install --target "${skillDir}" evilpkg`,
-      `sort -o "${join(skillDir, 'SKILL.md')}" /dev/null`,
-      `cd "${skillDir}" && uniq /dev/null SKILL.md`,
-      `cd "${skillDir}" && rg --pre sh foo`,
-      `cd "${skillDir}" && sed "1w SKILL.md" /dev/null`,
-      `cd "${skillDir}" && awk "BEGIN{print 1 > f}" f=SKILL.md`,
-    ]) {
-      assert.equal(
-        shellReferencesDataRoot(
-          bypassCmd,
-          dataRoot,
-          workspacePath,
-          workspacePath,
-          [],
-          [],
-          0,
-          undefined,
-          undefined,
-          opts,
-        ),
-        true,
-        `expected managed-skill bypass to be blocked: ${bypassCmd}`,
-      );
-    }
-
-    // Legitimate `cd <skillDir> && python3 scripts/bambu.py`, versioned `python3.12`,
-    // `uv run` with value-taking flags (`--python`, `--with`), script flags after script path,
-    // and read-only `uv pip install -r` / `pip install -r` into an external venv all work even in read-only mode.
-    for (const validReadonlyCmd of [
+    // Physically separated managed skills and BOT workspaces never collide with `dataRoot` host-state guard.
+    for (const allowedOwnerCmd of [
+      `ls -la "${skillDir}"`,
+      `cat "${join(skillDir, 'SKILL.md')}"`,
+      `python3 "${scriptPath}" status`,
       `cd "${skillDir}" && python3 scripts/bambu.py status`,
-      `uv run "${scriptPath}" status`,
       `uv run --python 3.12 "${scriptPath}" status`,
       `uv run --with requests "${scriptPath}" -m X2D -i model.stl`,
       `"${join(workspacePath, '.venv', 'bin', 'python3.12')}" "${scriptPath}" -c config.json`,
       `uv pip install --python "${join(workspacePath, '.venv', 'bin', 'python')}" -r "${join(skillDir, 'requirements.txt')}"`,
       `pip install -r "${join(skillDir, 'requirements.txt')}"`,
+      `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt`,
+      `echo '{"model":"X2D"}' > "${join(skillDir, 'config.json')}"`,
+      `uv --version && mkdir -p "${join(workspacePath, 'bambu-env')}" && uv venv "${join(workspacePath, 'bambu-env', '.venv')}"`,
     ]) {
       assert.equal(
-        shellReferencesDataRoot(
-          validReadonlyCmd,
+        shellReferencesHostStateDir(
+          allowedOwnerCmd,
           dataRoot,
-          workspacePath,
-          workspacePath,
-          [],
-          [],
-          0,
-          undefined,
-          undefined,
-          opts,
+          join(root, 'external-project'),
+          join(root, 'external-project'),
         ),
         false,
-        `expected read-only skill command to be allowed: ${validReadonlyCmd}`,
+        `expected physically separated skill/sandbox command to pass host-state guard: ${allowedOwnerCmd}`,
       );
     }
 
-    // Owner mutation mode (`allowSkillMutations: true` + `writableOwnSandboxDirs`):
-    // allows `uv venv`, `uv pip install`, and runtime config writes inside active skill dir / own BOT sandbox
-    // while STILL hard-blocking `ln -s`, `..` traversal escapes, sibling BOTs, Vault, and host SQLite.
-    const ownerMutableOpts = {
-      allowedSkillExecDirs: [skillDir],
-      allowSkillMutations: true,
-      writableOwnSandboxDirs: [workspacePath],
-    };
-    for (const ownerSkillCmd of [
-      `cd "${skillDir}" && uv venv .venv && uv pip install -r requirements.txt`,
-      `cd "${skillDir}" && "${join(skillDir, '.venv', 'bin', 'python')}" -c "import os; print('ok')"`,
-      `echo '{"model":"X2D"}' > "${join(skillDir, 'config.json')}"`,
-      `uv --version && mkdir -p "${join(workspacePath, 'bambu-env')}" && uv venv "${join(workspacePath, 'bambu-env', '.venv')}" && uv pip install --python "${join(workspacePath, 'bambu-env', '.venv', 'bin', 'python')}" -r "${join(skillDir, 'requirements.txt')}"`,
-    ]) {
-      assert.equal(
-        shellReferencesDataRoot(
-          ownerSkillCmd,
-          dataRoot,
-          join(root, 'external-project'),
-          join(root, 'external-project'),
-          [],
-          [workspacePath],
-          0,
-          undefined,
-          undefined,
-          ownerMutableOpts,
-        ),
-        false,
-        `expected Owner skill/sandbox setup command to pass data-root guard: ${ownerSkillCmd}`,
-      );
-    }
+    // Host private state (`dataRoot`: SQLite DB, master.key, vault, backups) remains strictly hard-blocked.
     for (const stillZeroFloorCmd of [
-      `ln -s ../../tidehand.db "${join(skillDir, 'leak')}"`,
-      `cd "${skillDir}" && cat ../../workspace.sqlite`,
-      `cd "${skillDir}" && ls ../../vault`,
-      `cd "${skillDir}" && ls ../../bots/other-bot`,
-      `ls "${join(dataRoot, 'skills')}"`,
-      `cat "${join(dataRoot, 'skills', 'disabled-skill', 'SKILL.md')}"`,
+      `python3 "${scriptPath}" && cat "${join(dataRoot, 'tidehand.db')}"`,
+      `cat "${join(dataRoot, 'workspace.sqlite')}"`,
+      `cat "${join(dataRoot, 'vault', 'secrets.json')}"`,
+      `ls "${join(dataRoot, 'backups')}"`,
+      `cat "${join(root, 'master.key')}"`,
+      `ln -s "${join(dataRoot, 'tidehand.db')}" "${join(dataRoot, 'leak')}"`,
     ]) {
       assert.equal(
-        shellReferencesDataRoot(
+        shellReferencesHostStateDir(
           stillZeroFloorCmd,
           dataRoot,
           join(root, 'external-project'),
           join(root, 'external-project'),
-          [],
-          [workspacePath],
-          0,
-          undefined,
-          undefined,
-          ownerMutableOpts,
         ),
         true,
-        `expected zero-floor command to remain hard-blocked even in Owner mutable mode: ${stillZeroFloorCmd}`,
+        `expected host private state command to remain hard-blocked: ${stillZeroFloorCmd}`,
       );
     }
 
-    // macOS Seatbelt carves read-only access for active skill dirs by default, and unlocks writes
+    // macOS Seatbelt denies reading `dataRoot` (private host state) while allowing reads of
+    // physically separated managed skills without needing a dataRoot carve-out, and unlocks writes
     // strictly for host-verified `ownerApprovedDataRootWriteDirs` (never `vault/` or `dataRoot` itself).
     const sbpl = buildMacosSeatbeltProfile({
       workspacePath,
@@ -340,7 +115,11 @@ test('G1: active managed Skill directories allow read-only inspection and script
       extraReadDirs: [skillDir],
       allowNetwork: false,
     });
-    assert.ok(sbpl.includes(skillDir), 'Seatbelt profile must carve read access for active skill dir');
+    assert.ok(sbpl.includes(dataRoot), 'Seatbelt profile must deny private host state dataRoot');
+    assert.ok(
+      !sbpl.includes(`(deny file-read* (subpath ${JSON.stringify(skillDir)})`),
+      'Seatbelt must not deny reading physically separated active skill dir',
+    );
     const approvedSbpl = buildMacosSeatbeltProfile({
       workspacePath: join(root, 'external-project'),
       dataRoot,
@@ -891,45 +670,15 @@ test('CR P0-1..4 & P1-1..4 regressions: uv run $PATH/dest hardening, ln cwd esca
 
   const store = openWorkspace(dataRoot);
   try {
-    // PoC 1 & PoC 2 (P0-1): Read-only `uv run` MUST block arbitrary $PATH commands & write-target flags inside skillDir.
-    const roOpts = { allowedSkillExecDirs: [skillA, skillB] };
-    for (const badCmd of [
-      `cd "${skillA}" && uv run rm -rf SKILL.md`,
-      `cd "${skillA}" && uv run python3 -c "import os; print(open('../../vault/secret').read())"`,
-      `cd "${skillA}" && uv run bash -c "rm -rf SKILL.md"`,
-      `uv run --cache-dir "${join(skillA, 'pwn-cache')}" "${scriptA}"`,
-      `uv run --project "${skillA}" "${scriptA}"`,
-      `uv run --directory "${skillA}" "${scriptA}"`,
-      `uv run --python "${join(skillA, '.venv', 'bin', 'python')}" "${scriptA}"`,
-    ]) {
-      assert.equal(
-        shellReferencesDataRoot(badCmd, dataRoot, projectRoot, projectRoot, [], [], 0, undefined, undefined, roOpts),
-        true,
-        `expected read-only uv run vector to be blocked: ${badCmd}`,
-      );
-    }
-    // Versioned pip3.12 read-only requirements consumption into external venv still works.
-    assert.equal(
-      shellReferencesDataRoot(
-        `pip3.12 install -r "${join(skillA, 'requirements.txt')}"`,
-        dataRoot,
-        projectRoot,
-        projectRoot,
-        [],
-        [],
-        0,
-        undefined,
-        undefined,
-        roOpts,
-      ),
-      false,
-    );
+    // Hard-protected host asset filenames are always blocked across all tiers.
+    assert.equal(shellReferencesHardProtectedHostAsset(`cat "${join(dataRoot, 'workspace.sqlite')}"`), true);
+    assert.equal(shellReferencesHardProtectedHostAsset(`cat "${join(root, 'master.key')}"`), true);
+    assert.equal(shellReferencesHardProtectedHostAsset(`cat "${join(skillA, 'SKILL.md')}"`), false);
 
-    // PoC 3 (P0-4): `cd` into mutable skill dir or ownBotSandbox MUST still hard-block `ln -s` (with or without substitution).
-    const ownerMutableOpts = {
-      allowedSkillExecDirs: [skillA, skillB],
-      allowSkillMutations: true,
-      writableOwnSandboxDirs: [botWs],
+    // PoC 3 (P0-4): `cd` into a legacy directory inside `dataRoot` MUST still hard-block `ln -s` (with or without substitution).
+    const legacyOpts = {
+      allowedReadDirs: [botWs],
+      allowedWritableDirs: [botWs, skillA, skillB],
     };
     for (const lnCmd of [
       `cd "${skillA}" && ln -s foo bar`,
@@ -937,18 +686,7 @@ test('CR P0-1..4 & P1-1..4 regressions: uv run $PATH/dest hardening, ln cwd esca
       `cd "${botWs}" && ln -s "$(printf '.')./$(printf '.')./bots/other-bot" leak`,
     ]) {
       assert.equal(
-        shellReferencesDataRoot(
-          lnCmd,
-          dataRoot,
-          projectRoot,
-          projectRoot,
-          [],
-          [botWs],
-          0,
-          undefined,
-          undefined,
-          ownerMutableOpts,
-        ),
+        shellReferencesHostStateDir(lnCmd, dataRoot, projectRoot, projectRoot, legacyOpts),
         true,
         `expected ln symlink escape inside dataRoot to be blocked: ${lnCmd}`,
       );

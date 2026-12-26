@@ -15,6 +15,7 @@ import { registerModelNetworkFetch } from '../models/proxy-env';
 import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
 import { registerFfmpegVideoTranscoderIfAvailable } from '../platform/ffmpeg-video-transcoder';
 import { getActiveVideoTranscoder } from '../platform/video-transcoder';
+import { registerStorageLayout } from '../policy/storage-layout';
 import type { PushDeliveryMode, RelayMode } from '../remote/devices';
 import { startControlSocket, type ControlSocketHandle } from './control-socket';
 import { createFileSecretBackend } from './file-secrets';
@@ -26,6 +27,7 @@ const serverLog = createLogger('server');
 
 export interface HeadlessServerOptions {
   dataDir?: string;
+  assetsDir?: string;
   host?: string;
   port?: number;
   publicUrl?: string;
@@ -118,14 +120,19 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
 
   const dataDir = options.dataDir ?? resolveDefaultServerDataDir();
   const workspaceDir = join(dataDir, 'workspace');
+  const assetsDir =
+    options.assetsDir?.trim() || process.env.TIDEHAND_USER_ASSETS_DIR?.trim() || join(dataDir, 'assets');
+  registerStorageLayout(workspaceDir, { userAssetsRoot: assetsDir });
   const logsDir = join(dataDir, 'logs');
   const crashDumpsDir = join(dataDir, 'crash-dumps');
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+  mkdirSync(assetsDir, { recursive: true, mode: 0o700 });
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') {
     chmodSync(dataDir, 0o700);
     chmodSync(workspaceDir, 0o700);
+    chmodSync(assetsDir, 0o700);
     chmodSync(logsDir, 0o700);
   }
 

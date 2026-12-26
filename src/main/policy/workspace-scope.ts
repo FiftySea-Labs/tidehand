@@ -12,6 +12,7 @@ import {
   readProjectImmutableDirsSync,
 } from './project-scope';
 import { normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
+import { listBotWorkspacesBaseDirs, resolveBotWorkspacesRoot } from './storage-layout';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -42,7 +43,6 @@ export interface WorkspacePrincipalPolicy {
   };
 }
 
-const BOT_WORKSPACES_DIR = 'bots';
 const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/u;
 
 export interface SecondaryWorkspaceEntry {
@@ -69,7 +69,7 @@ export type WorkspacePolicyInfo = {
 };
 
 export function defaultBotWorkspacesRoot(dataRoot: string): string {
-  return join(dataRoot, BOT_WORKSPACES_DIR);
+  return resolveBotWorkspacesRoot(dataRoot);
 }
 
 export function sanitizeBotWorkspaceSegment(botId: string): string {
@@ -87,7 +87,7 @@ export function defaultBotWorkspacePath(dataRoot: string, botId: string): string
 export function isDefaultBotWorkspace(dataRoot: string, botId: string, candidatePath?: string): boolean {
   if (!candidatePath) return false;
   try {
-    const expectedRaw = defaultBotWorkspacePath(dataRoot, botId);
+    const segment = sanitizeBotWorkspaceSegment(botId);
     const normalize = (p: string) => {
       try {
         return realpathSync(p);
@@ -99,7 +99,10 @@ export function isDefaultBotWorkspace(dataRoot: string, botId: string, candidate
         }
       }
     };
-    return normalize(expectedRaw) === normalize(candidatePath);
+    const normalizedCandidate = normalizePathForCompare(normalize(candidatePath));
+    return listBotWorkspacesBaseDirs(dataRoot).some(
+      (baseDir) => normalizePathForCompare(normalize(join(baseDir, segment))) === normalizedCandidate,
+    );
   } catch {
     return false;
   }

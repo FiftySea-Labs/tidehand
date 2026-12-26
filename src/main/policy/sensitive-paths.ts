@@ -108,6 +108,7 @@ const ZERO_FLOOR_DB_AND_TOKEN_BASENAMES = new Set([
   'state.sqlite',
   'state.sqlite-wal',
   'state.sqlite-shm',
+  'master.key',
   'antigravity-oauth-token',
   'acp_token.json',
 ]);

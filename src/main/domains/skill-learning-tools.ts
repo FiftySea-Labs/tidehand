@@ -16,6 +16,7 @@ import {
 import { STORE_TABLES } from '../../shared/store-tables';
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { bumpWorkspaceSkillTrustRevokeEpoch } from '../policy/approval-epochs';
+import { listManagedSkillsBaseDirs } from '../policy/storage-layout';
 import { redactInlineSecrets } from '../policy/redact';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { isBotMemoryTainted } from './settings-tools/guards';
@@ -430,11 +431,13 @@ export type StoredSkill = Item & {
 export function isManagedSkillPath(skillPath: string, dataRoot?: string): boolean {
   if (!dataRoot) return false;
   try {
-    const base = join(dataRoot, 'skills');
-    if (!existsSync(base)) return false;
-    const realBase = realpathSync(base);
     const realSkill = realpathSync(skillPath);
-    return within(realBase, realSkill);
+    for (const base of listManagedSkillsBaseDirs(dataRoot)) {
+      if (!existsSync(base)) continue;
+      const realBase = realpathSync(base);
+      if (within(realBase, realSkill)) return true;
+    }
+    return false;
   } catch {
     return false;
   }

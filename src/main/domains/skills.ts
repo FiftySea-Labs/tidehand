@@ -1,9 +1,10 @@
 import { existsSync, lstatSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 import { HostError, type Data, type Handlers, type ObjectRef, type Store } from '../../shared/host';
 import type { CapabilitySnapshot } from '../capabilities/registry';
 import { readBoundedFile, within } from '../platform/safe-fs';
+import { listManagedSkillsBaseDirs } from '../policy/storage-layout';
 import { resolveEffectiveSkillAccess } from '../remote/acl';
 import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_BYTES } from '../skills/limits';
 import { bool, optionalText, text, version } from './common';
@@ -578,20 +579,23 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           updatedAt: Date.now(),
         });
 
-        // Only remove on-disk directories for TideHand-managed skills inside `<dataRoot>/skills/`
+        // Only remove on-disk directories for TideHand-managed skills inside the managed skills root
         // when no other active skill shares that root; external linked/shared_home skills are never touched.
         if (options?.dataRoot && resolveOrigin(row) === 'managed') {
           try {
-            const skillsBase = join(options.dataRoot, 'skills');
-            if (existsSync(skillsBase) && existsSync(row.root)) {
-              const realBase = realpathSync(skillsBase);
+            if (existsSync(row.root)) {
               const targetStat = lstatSync(row.root);
               if (!targetStat.isSymbolicLink() && targetStat.isDirectory()) {
                 const realRoot = realpathSync(row.root);
+                const inManagedBase = listManagedSkillsBaseDirs(options.dataRoot).some((skillsBase) => {
+                  if (!existsSync(skillsBase)) return false;
+                  const realBase = realpathSync(skillsBase);
+                  return within(realBase, realRoot) && realRoot !== realBase;
+                });
                 const stillReferenced = store
                   .list<Skill>(SKILLS_TABLE)
                   .some((other) => other.id !== row.id && other.status !== 'removed' && other.root === realRoot);
-                if (!stillReferenced && within(realBase, realRoot) && realRoot !== realBase) {
+                if (!stillReferenced && inManagedBase) {
                   managedDirToClean = realRoot;
                 }
               }

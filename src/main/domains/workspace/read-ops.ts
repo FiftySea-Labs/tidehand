@@ -399,7 +399,12 @@ export async function executeReadFile(
             dataRoot,
             runReadFilePaths,
             execution.signal,
-            { allowSafeSshConfig: true, trustedOwnerBypass, store },
+            {
+              allowSafeSshConfig: true,
+              trustedOwnerBypass,
+              store,
+              ...(allowedDataRootReadDirs.length ? { allowedDataRootDirs: allowedDataRootReadDirs } : {}),
+            },
           );
           if (trustedTarget) {
             target = trustedTarget;
@@ -604,6 +609,15 @@ export async function executeReadImage(
       policy: ws.policy,
       principalPolicy,
     });
+    const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+    const privateOwnerGroup = isNativeGroupChat
+      ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
+      : false;
+    const ownerSkillEligible = !nonOwner && !isGroupChannel && (!isNativeGroupChat || privateOwnerGroup);
+    const allowedSkillDirs = ownerSkillEligible
+      ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
+      : [];
+    const allowedDataRootReadDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...allowedSkillDirs];
     const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
     const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
       dataRoot,
@@ -623,10 +637,30 @@ export async function executeReadImage(
           dataRoot,
           runReadFilePaths,
           execution.signal,
-          { trustedOwnerBypass, store },
+          {
+            trustedOwnerBypass,
+            store,
+            ...(allowedDataRootReadDirs.length ? { allowedDataRootDirs: allowedDataRootReadDirs } : {}),
+          },
         );
-        if (!trustedTarget) throw error;
-        scoped = trustedTarget;
+        if (trustedTarget) {
+          scoped = trustedTarget;
+        } else {
+          const matchedSkillDir =
+            ownerSkillEligible && isAbsolute(input.path) && allowedSkillDirs.length > 0
+              ? allowedSkillDirs.find((dir) => isWithinWorkspace(input.path, dir))
+              : undefined;
+          if (!matchedSkillDir) throw error;
+          const realSkillImage = await withFsTimeout(() => realpath(resolve(input.path)), {
+            targetPath: input.path,
+            timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+            signal: execution.signal,
+          });
+          if (!isWithinWorkspace(realSkillImage, matchedSkillDir)) {
+            throwSensitivePathBlocked(realSkillImage);
+          }
+          scoped = { realPath: realSkillImage, matchedRoot: { root: matchedSkillDir, label: 'managed_skill' } };
+        }
       } else if (
         error instanceof HostError &&
         error.code === 'RESOURCE_UNREADABLE' &&
@@ -657,7 +691,7 @@ export async function executeReadImage(
       (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
       (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, directAllowedFiles, execution.signal, {
         trustedOwnerBypass,
-        ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+        ...(allowedDataRootReadDirs.length ? { allowedDataRootDirs: allowedDataRootReadDirs } : {}),
       }))
     ) {
       throwSensitivePathBlocked(realPath);

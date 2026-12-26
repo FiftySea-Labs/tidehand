@@ -43,6 +43,7 @@ import { attachRendererCrashRecovery } from './desktop/renderer-crash-recovery';
 import { mapRemoteTopicEventToRendererDispatch } from './desktop/remote-event-router';
 import { resolveSystemProxyForUrl } from './remote/proxy-agent';
 import { resolveMainBuildCommit } from './core/build-info';
+import { registerStorageLayout, resolveDefaultDesktopUserAssetsRoot } from './policy/storage-layout';
 import {
   createDesktopRemoteClientPool,
   createDesktopRemoteClientStorage,
@@ -670,6 +671,11 @@ async function startDesktopApp() {
   }
   const userDataDir = app.getPath('userData');
   const root = join(userDataDir, 'workspace');
+  const userAssetsRoot = resolveDefaultDesktopUserAssetsRoot(userDataDir, {
+    isPackaged: app.isPackaged,
+    appName: app.getName(),
+  });
+  registerStorageLayout(root, { userAssetsRoot });
   const logsDir = join(userDataDir, 'logs');
   const appVersion = app.getVersion();
   const gitCommit = resolveMainBuildCommit({ isPackaged: app.isPackaged });

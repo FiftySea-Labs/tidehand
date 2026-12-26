@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, relative } from 'node:path';
 import type { Item, ObjectRef, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
+import { listManagedSkillsBaseDirs } from './storage-layout';
 
 /**
  * Returns true when a workspace-relative path targets project skill config folders
@@ -20,16 +21,17 @@ export function isWorkspaceSkillConfigPath(rawRelativePath: string): boolean {
 
 /**
  * Collects canonical realpaths of enabled, non-opted-out managed Skill directories
- * residing strictly beneath `<dataRoot>/skills/<slug>` for an authorized Owner executor.
- * Never returns `dataRoot` itself or `<dataRoot>/skills` directly so sibling databases,
- * Vault secrets, and other BOT workspaces remain strictly isolated.
+ * residing strictly beneath the managed skills root (`<userAssetsRoot>/skills/<slug>`,
+ * plus legacy `<dataRoot>/skills/<slug>` if still present) for an authorized Owner executor.
+ * Never returns the skills base dir or `dataRoot` itself so host databases, Vault secrets,
+ * and other BOT workspaces remain strictly isolated.
  */
 export function collectActiveManagedSkillDirs(store: Store, executor: ObjectRef, dataRoot?: string): string[] {
   if (!dataRoot?.trim()) return [];
-  const skillsBaseRaw = join(dataRoot.trim(), 'skills');
-  if (!existsSync(skillsBaseRaw)) return [];
-  const realSkillsBase = resolveRealOrParent(skillsBaseRaw);
-  const compareSkillsBase = normalizePathForCompare(realSkillsBase);
+  const compareBases = listManagedSkillsBaseDirs(dataRoot.trim())
+    .filter((baseDir) => existsSync(baseDir))
+    .map((baseDir) => normalizePathForCompare(resolveRealOrParent(baseDir)));
+  if (compareBases.length === 0) return [];
 
   const optedOutIds = new Set(
     store
@@ -46,9 +48,11 @@ export function collectActiveManagedSkillDirs(store: Store, executor: ObjectRef,
     if (!rawRoot || !existsSync(rawRoot)) continue;
     const realRoot = resolveRealOrParent(rawRoot);
     const compareRoot = normalizePathForCompare(realRoot);
-    const rel = relative(compareSkillsBase, compareRoot);
-    // Require strict child directory beneath `<dataRoot>/skills/` (never the base dir or an escape).
-    if (!rel || rel === '.' || rel.startsWith('..') || isAbsolute(rel)) continue;
+    const isStrictChild = compareBases.some((compareBase) => {
+      const rel = relative(compareBase, compareRoot);
+      return Boolean(rel && rel !== '.' && !rel.startsWith('..') && !isAbsolute(rel));
+    });
+    if (!isStrictChild) continue;
     if (seen.has(compareRoot)) continue;
     seen.add(compareRoot);
     dirs.push(realRoot);

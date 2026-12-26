@@ -5,7 +5,11 @@ import { HostError, type Data, type Execution, type Store } from '../../shared/h
 import type { BackgroundTerminalSummary, BackgroundTerminalTail } from '../../shared/terminals';
 import { assertTerminalPayloadShellGuards } from '../capabilities/macos-headless-chrome-guard';
 import { limitProcessOutputDrain } from '../models/process';
-import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
+import {
+  shellReferencesHardProtectedHostAsset,
+  shellReferencesHostStateDir,
+  shellTargetsDirectory,
+} from '../policy/host-state-guard';
 import { shellReferencesKeychain, trackShellCwdAfterPayload } from '../policy/keychain-shell-guard';
 import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assessShellCommand } from '../policy/shell-guard';
@@ -870,36 +874,47 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
         reason: 'Terminal stdin cannot access macOS Keychains.',
       });
     }
+    if (payloads.some((p) => shellReferencesHardProtectedHostAsset(p))) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED', {
+        reason: 'Terminal stdin cannot access TideHand internal database or secret key files.',
+      });
+    }
     const secondaryReadDirs = session.ownBotSandboxPath ? [session.ownBotSandboxPath] : undefined;
-    const terminalDataRootGuardOptions =
-      session.allowedSkillDirs?.length || (session.canMutateOwnerSkillAndSandbox && session.ownBotSandboxPath)
-        ? {
-            ...(session.allowedSkillDirs?.length ? { allowedSkillExecDirs: session.allowedSkillDirs } : {}),
-            ...(session.canMutateOwnerSkillAndSandbox && session.allowedSkillDirs?.length
-              ? { allowSkillMutations: true }
-              : {}),
-            ...(session.canMutateOwnerSkillAndSandbox && session.ownBotSandboxPath
-              ? { writableOwnSandboxDirs: [session.ownBotSandboxPath] }
-              : {}),
-          }
-        : undefined;
+    const terminalWritableDirs = [
+      ...(session.canMutateOwnerSkillAndSandbox && session.ownBotSandboxPath ? [session.ownBotSandboxPath] : []),
+      ...(session.canMutateOwnerSkillAndSandbox && session.allowedSkillDirs?.length ? session.allowedSkillDirs : []),
+    ];
+    const terminalHostStateGuardOptions = {
+      ...(session.runReadFilePaths?.length ? { allowedReadFiles: session.runReadFilePaths } : {}),
+      ...(secondaryReadDirs?.length ? { allowedReadDirs: secondaryReadDirs } : {}),
+      ...(terminalWritableDirs.length ? { allowedWritableDirs: terminalWritableDirs } : {}),
+    };
     const refsDataRoot = payloads.some((p) =>
-      shellReferencesDataRoot(
+      shellReferencesHostStateDir(
         p,
         effectiveDataRoot,
         session.trackedCwd,
         session.realWorkspace,
-        session.runReadFilePaths,
-        secondaryReadDirs,
-        0,
-        undefined,
-        undefined,
-        terminalDataRootGuardOptions,
+        terminalHostStateGuardOptions,
       ),
     );
     if (refsDataRoot) {
       throw new HostError('SENSITIVE_PATH_BLOCKED', {
         reason: 'Terminal stdin cannot access TideHand internal data storage or database files.',
+      });
+    }
+    if (
+      !session.canMutateOwnerSkillAndSandbox &&
+      session.allowedSkillDirs?.length &&
+      payloads.some(
+        (p) =>
+          p.trim().length > 0 &&
+          assessShellCommand(p, session.realWorkspace, session.allowedSkillDirs).risk !== 'safe_readonly' &&
+          session.allowedSkillDirs!.some((dir) => shellTargetsDirectory(p, session.trackedCwd, dir)),
+      )
+    ) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED', {
+        reason: 'Managed Skill directories are read-only for this run.',
       });
     }
 

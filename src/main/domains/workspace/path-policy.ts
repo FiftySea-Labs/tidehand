@@ -326,7 +326,13 @@ export async function resolveTrustedExternalReadTarget(
   dataRoot: string | undefined,
   runReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
-  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean; privateOwnerGroup?: boolean; store?: Store },
+  options?: {
+    allowSafeSshConfig?: boolean;
+    trustedOwnerBypass?: boolean;
+    privateOwnerGroup?: boolean;
+    store?: Store;
+    allowedDataRootDirs?: readonly string[];
+  },
 ): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!isAbsolute(requested)) return undefined;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
@@ -362,11 +368,15 @@ export async function resolveTrustedExternalReadTarget(
     }
     throw new HostError('RESOURCE_UNREADABLE');
   }
+  const mergedAllowedDataRootDirs = [
+    ...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
+    ...(options?.allowedDataRootDirs ?? []),
+  ];
   if (
     await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, signal, {
       ...options,
       trustedOwnerBypass: options?.trustedOwnerBypass ?? true,
-      ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+      ...(mergedAllowedDataRootDirs.length > 0 ? { allowedDataRootDirs: mergedAllowedDataRootDirs } : {}),
     })
   ) {
     throwSensitivePathBlocked(realPath);

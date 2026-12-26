@@ -21,6 +21,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { listManagedSkillsBaseDirs, resolveManagedSkillsRoot } from '../policy/storage-layout';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
@@ -765,7 +766,7 @@ function validateManagedSkillSlug(rawSlug: string): string {
  */
 export function resolveManagedSkillTargetDir(dataRoot: string, rawSlug: string): string {
   const safeSlug = validateManagedSkillSlug(rawSlug);
-  const skillsBase = join(dataRoot, 'skills');
+  const skillsBase = resolveManagedSkillsRoot(dataRoot);
   mkdirSync(skillsBase, { recursive: true, mode: 0o700 });
   const realBase = realpathSync(skillsBase);
   const targetDir = resolve(realBase, safeSlug);
@@ -943,7 +944,7 @@ export function commitManagedSkillAtomically(
  */
 export function prepareManagedSkillDir(dataRoot: string, rawSlug: string): string {
   const safeSlug = validateManagedSkillSlug(rawSlug);
-  const skillsBase = join(dataRoot, 'skills');
+  const skillsBase = resolveManagedSkillsRoot(dataRoot);
   mkdirSync(skillsBase, { recursive: true, mode: 0o700 });
   const realBase = realpathSync(skillsBase);
   const targetDir = resolve(realBase, safeSlug);
@@ -985,7 +986,7 @@ export function discoverLocalSkills(
     { source: '~/.config/opencode/skills', dir: join(homeDir, '.config', 'opencode', 'skills') },
     { source: '~/.gemini/skills', dir: join(homeDir, '.gemini', 'skills') },
     { source: '~/.dsh/skills', dir: join(homeDir, '.dsh', 'skills') },
-    ...(dataRoot ? [{ source: 'TideHand installed', dir: join(dataRoot, 'skills') }] : []),
+    ...(dataRoot ? listManagedSkillsBaseDirs(dataRoot).map((dir) => ({ source: 'TideHand installed', dir })) : []),
     ...extraDirs.map((dir) => ({ source: dir, dir })),
   ];
   const seenRoots = new Set<string>();

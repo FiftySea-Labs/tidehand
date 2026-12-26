@@ -626,7 +626,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
       sessionId: options.sessionId,
       toolCallId: nonEmptyStr(toolCall.toolCallId),
       toolName: safeToolName,
-      title: nonEmptyStr(toolCall.title) ? redactText(nonEmptyStr(toolCall.title)!, { maxLength: 120 }) : undefined,
+      title: nonEmptyStr(toolCall.title) ? redactText(nonEmptyStr(toolCall.title)!, { maxLength: 512 }) : undefined,
       kind,
       reason,
       source,

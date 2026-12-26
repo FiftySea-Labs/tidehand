@@ -11,7 +11,11 @@ import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-gua
 import { detectMacosHeadlessChromeShell } from '../capabilities/macos-headless-chrome-guard';
 import { createLogger } from '../diagnostics/logger';
 import { canPromptEachTimeForDevSensitivePath, evaluateSensitivePathReview } from '../policy/action-review';
-import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
+import {
+  shellReferencesHardProtectedHostAsset,
+  shellReferencesHostStateDir,
+  shellTargetsDirectory,
+} from '../policy/host-state-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
 import { shouldFailClosedOnApproval } from '../policy/run-origin';
@@ -39,7 +43,7 @@ export {
   collectVerifiedGrantedDirs,
   type DispatchConnectionAvailability,
 } from './execution-profile-helpers';
-export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace, shellReferencesDataRoot };
+export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace };
 
 const log = createLogger('models/execution-profile');
 
@@ -132,6 +136,7 @@ const DATA_ROOT_DB_BASENAMES = new Set([
   'state.sqlite',
   'state.sqlite-wal',
   'state.sqlite-shm',
+  'master.key',
 ]);
 
 /**
@@ -281,7 +286,10 @@ function shellTouchesSensitiveTarget(
 ): boolean {
   if (SENSITIVE_SHELL_RE.test(command)) return true;
   if (
-    shellReferencesDataRoot(command, dataRoot, cwd, ownWorkspacePath, allowedDataRootFiles, allowedDataRootReadDirs)
+    shellReferencesHostStateDir(command, dataRoot, cwd, ownWorkspacePath, {
+      ...(allowedDataRootFiles?.length ? { allowedReadFiles: allowedDataRootFiles } : {}),
+      ...(allowedDataRootReadDirs?.length ? { allowedReadDirs: allowedDataRootReadDirs } : {}),
+    })
   ) {
     return true;
   }
@@ -633,23 +641,16 @@ export function evaluateNativeToolDecision(params: {
     ...(effectiveAllowedDataRootDirs ?? []),
   ];
   const effectiveAllowedSkillDirs = profile.allowedSkillDirs?.length ? profile.allowedSkillDirs : undefined;
-  // Precision Owner permission boundary: for eligible Owner non-strict runs (never non-owner,
-  // external group, shared group, Plan Mode, or fail-closed unattended runs), active managed Skill
-  // directories and the BOT's own sandbox are NOT hard-denied under `data_root_protected` or
-  // `readonly_dir_protected`; instead they follow normal policy (`trusted` auto-allows, `ask` /
-  // `workspace_auto` prompt interactively), while zero-floor DB/vault/token/sibling-BOT/symlink
-  // protections stay strictly hard-denied across every tier.
   const canMutateOwnerSkillAndSandboxFlag = canMutateOwnerSkillAndSandbox(profile);
-  const dataRootShellOptions =
-    effectiveAllowedSkillDirs || (canMutateOwnerSkillAndSandboxFlag && profile.ownBotSandboxPath)
-      ? {
-          ...(effectiveAllowedSkillDirs ? { allowedSkillExecDirs: effectiveAllowedSkillDirs } : {}),
-          ...(canMutateOwnerSkillAndSandboxFlag && effectiveAllowedSkillDirs ? { allowSkillMutations: true } : {}),
-          ...(canMutateOwnerSkillAndSandboxFlag && profile.ownBotSandboxPath
-            ? { writableOwnSandboxDirs: [profile.ownBotSandboxPath] }
-            : {}),
-        }
-      : undefined;
+  const hostStateWritableDirs = [
+    ...(canMutateOwnerSkillAndSandboxFlag && profile.ownBotSandboxPath ? [profile.ownBotSandboxPath] : []),
+    ...(canMutateOwnerSkillAndSandboxFlag && effectiveAllowedSkillDirs ? effectiveAllowedSkillDirs : []),
+  ];
+  const hostStateGuardOptions = {
+    ...(profile.allowedReadFiles?.length ? { allowedReadFiles: profile.allowedReadFiles } : {}),
+    ...(effectiveAllowedDataRootReadDirs.length ? { allowedReadDirs: effectiveAllowedDataRootReadDirs } : {}),
+    ...(hostStateWritableDirs.length ? { allowedWritableDirs: hostStateWritableDirs } : {}),
+  };
   const effectiveReadAllowedDataRootDirs = [
     ...(effectiveAllowedDataRootDirs ?? []),
     ...(effectiveAllowedSkillDirs ?? []),
@@ -754,52 +755,38 @@ export function evaluateNativeToolDecision(params: {
   const effectiveShellCwd = typeof input.cwd === 'string' && input.cwd.trim() ? resolve(cwd, input.cwd.trim()) : cwd;
 
   const checkShellDataRootDenial = (targetCmd: string): NativeToolDecision | undefined => {
-    if (
-      !shellReferencesDataRoot(
-        targetCmd,
-        effectiveDataRoot,
-        effectiveShellCwd,
-        cwd,
-        profile.allowedReadFiles,
-        effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
-        0,
-        undefined,
-        undefined,
-        dataRootShellOptions,
-      )
-    ) {
-      return undefined;
+    if (shellReferencesHardProtectedHostAsset(targetCmd)) {
+      return {
+        action: 'deny',
+        denialCode: 'data_root_protected',
+        reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal database or secret key.',
+      };
     }
-    const skillReadOnlyBlocked =
-      Boolean(effectiveAllowedSkillDirs?.length) &&
-      !canMutateOwnerSkillAndSandboxFlag &&
-      !shellReferencesDataRoot(
-        targetCmd,
-        effectiveDataRoot,
-        effectiveShellCwd,
-        cwd,
-        profile.allowedReadFiles,
-        effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
-        0,
-        undefined,
-        undefined,
-        {
-          ...(dataRootShellOptions ?? {}),
-          allowedSkillExecDirs: effectiveAllowedSkillDirs,
-          allowSkillMutations: true,
-        },
+    // For read-only / unattended runs where managed skills may NOT be mutated, block any
+    // non-readonly shell command targeting an active managed skill directory.
+    if (!canMutateOwnerSkillAndSandboxFlag && effectiveAllowedSkillDirs?.length) {
+      const targetsSkillDir = effectiveAllowedSkillDirs.some((dir) =>
+        shellTargetsDirectory(targetCmd, effectiveShellCwd, dir),
       );
-    return skillReadOnlyBlocked
-      ? {
-          action: 'deny',
-          denialCode: 'readonly_dir_protected',
-          reason: 'MANAGED_SKILL_READ_ONLY: managed Skill directory is read-only for this run.',
+      if (targetsSkillDir) {
+        const skillAssessment = assessShellCommand(targetCmd, cwd, effectiveAllowedSkillDirs);
+        if (skillAssessment.risk !== 'safe_readonly') {
+          return {
+            action: 'deny',
+            denialCode: 'readonly_dir_protected',
+            reason: 'MANAGED_SKILL_READ_ONLY: managed Skill directory is read-only for this run.',
+          };
         }
-      : {
-          action: 'deny',
-          denialCode: 'data_root_protected',
-          reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.',
-        };
+      }
+    }
+    if (shellReferencesHostStateDir(targetCmd, effectiveDataRoot, effectiveShellCwd, cwd, hostStateGuardOptions)) {
+      return {
+        action: 'deny',
+        denialCode: 'data_root_protected',
+        reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal host state directory.',
+      };
+    }
+    return undefined;
   };
 
   if (isUnknownTool) {

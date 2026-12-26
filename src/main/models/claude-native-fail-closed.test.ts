@@ -14,7 +14,8 @@ import { assessShellCommand } from '../policy/shell-guard';
 import { openWorkspace } from '../storage/sqlite';
 import { classifyClaudeNativeTool } from './claude';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
-import { evaluateNativeToolDecision, shellReferencesDataRoot, type ToolExecutionProfile } from './execution-profile';
+import { shellReferencesHostStateDir } from '../policy/host-state-guard';
+import { evaluateNativeToolDecision, type ToolExecutionProfile } from './execution-profile';
 
 function makeTrustedProfile(
   workspacePath: string,
@@ -337,7 +338,7 @@ test('B-43: Shell Guard blocks cp/mv -t, destructive inline interpreter payloads
     'cat ../../tidehand.db',
   ]) {
     assert.equal(
-      shellReferencesDataRoot(evasive, dataRoot, botWs, botWs),
+      shellReferencesHostStateDir(evasive, dataRoot, botWs, botWs),
       true,
       `Expected dataRoot hit for: ${evasive}`,
     );
