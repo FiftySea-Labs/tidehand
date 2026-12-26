@@ -705,21 +705,28 @@ test('Post-migration legacy path alias allows read-only probes on own migrated B
       ownBotSandboxPath: realBotA,
     });
 
-    // 2. Real compound ACP probe from pre-migration conversation history (`ls -la "<legacyBotA>/" 2>/dev/null || true`)
+    // 2. Real compound ACP probe from pre-migration conversation history (ls, find, if [...], [[...]])
+    for (const allowedProbe of [
+      `ls -laR "${realProject}" && echo "=== TOOLS ===" && which python3 uv; ls -la "${legacyBotA}/" 2>/dev/null || true; [ -d "${legacyActiveSkill}" ] || true`,
+      `find "${legacyBotA}" -maxdepth 2 2>/dev/null || true`,
+      `if [ -d "${legacyBotA}" ]; then ls -la "${legacyBotA}"; fi`,
+      `[[ -d "${legacyBotA}" ]] && ls -la "${legacyBotA}" || true`,
+    ]) {
+      assert.equal(
+        evaluateNativeToolDecision({
+          profile: trustedProfile,
+          toolName: 'run_command',
+          isWrite: false,
+          isShell: true,
+          input: { command: allowedProbe },
+          command: allowedProbe,
+          dataRoot,
+        }).action,
+        'allow',
+        `Read-only probe on own migrated BOT & active Skill legacy path must succeed: ${allowedProbe}`,
+      );
+    }
     const compoundProbe = `ls -laR "${realProject}" && echo "=== TOOLS ===" && which python3 uv; ls -la "${legacyBotA}/" 2>/dev/null || true; [ -d "${legacyActiveSkill}" ] || true`;
-    assert.equal(
-      evaluateNativeToolDecision({
-        profile: trustedProfile,
-        toolName: 'run_command',
-        isWrite: false,
-        isShell: true,
-        input: { command: compoundProbe },
-        command: compoundProbe,
-        dataRoot,
-      }).action,
-      'allow',
-      'Read-only probe on own migrated BOT & active Skill legacy path must succeed without data_root_protected',
-    );
 
     // 3. ACP PermissionGate end-to-end check on the exact compound probe
     const gate = createAcpPermissionGate({
@@ -788,12 +795,14 @@ test('Post-migration legacy path alias allows read-only probes on own migrated B
     });
     assert.equal(prep.mustApprove, false);
 
-    // 5. Mutations into legacy `<dataRoot>/bots/<ownId>` or `<dataRoot>/skills/<active>` MUST stay hard-denied
+    // 5. Mutations & dangerous find flags into legacy `<dataRoot>/bots/<ownId>` or `<dataRoot>/skills/<active>` MUST stay hard-denied
     for (const mutatingCmd of [
       `mkdir -p "${legacyBotA}"`,
       `echo x > "${join(legacyBotA, 'stale.txt')}"`,
       `ln -s "${assetsRoot}" "${join(legacyBotA, 'link')}"`,
       `touch "${join(legacyActiveSkill, 'hack.txt')}"`,
+      `find "${legacyBotA}" -delete`,
+      `find "${legacyBotA}" -exec sh -c "id" {} \\;`,
     ]) {
       assert.equal(
         evaluateNativeToolDecision({
@@ -810,7 +819,38 @@ test('Post-migration legacy path alias allows read-only probes on own migrated B
       );
     }
 
-    // 6. Sibling BOT & disabled Skill legacy paths and host DB MUST remain strictly hard-denied
+    // 6. Sibling BOT & disabled Skill legacy paths, host DB, and non-owner strict profiles MUST remain strictly hard-denied
+    const strictNonOwnerProfile = resolveExecutionProfile({
+      run: makeRun('bot-a'),
+      prepared: {
+        messages: [],
+        tools: [],
+        sessionMode: 'new_owned',
+        metadata: {
+          permissionPolicy: 'trusted',
+          allowShell: true,
+          workspacePath: realBotA,
+          dataRoot,
+        },
+      },
+      nonOwner: true,
+      allowedSkillDirs: [realActiveSkill],
+      ownBotSandboxPath: realBotA,
+    });
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: strictNonOwnerProfile,
+        toolName: 'run_command',
+        isWrite: false,
+        isShell: true,
+        input: { command: `ls -la "${legacyBotA}/" 2>/dev/null || true` },
+        command: `ls -la "${legacyBotA}/" 2>/dev/null || true`,
+        dataRoot,
+      }).action,
+      'deny',
+      'Non-owner strict profile must never receive migrated legacy path aliases',
+    );
+
     for (const forbiddenCmd of [
       `ls -la "${legacyBotB}/" 2>/dev/null || true`,
       `ls -la "${legacyDisabledSkill}/" 2>/dev/null || true`,

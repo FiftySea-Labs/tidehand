@@ -359,7 +359,9 @@ export async function executeReadFile(
   const allowedDataRootReadDirs = [
     ...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
     ...allowedSkillDirs,
-    ...listMigratedLegacyAssetAliasDirs(dataRoot, [ws.workspacePath, ws.ownBotSandboxPath, ...allowedSkillDirs]),
+    ...(ownerSkillEligible
+      ? listMigratedLegacyAssetAliasDirs(dataRoot, [ws.workspacePath, ws.ownBotSandboxPath, ...allowedSkillDirs])
+      : []),
   ];
   const preMatchedAttachment =
     isGroupChannel && (await matchesTrustedFilePathWithoutProbingInput(input.path, runReadFilePaths, execution.signal))
@@ -625,7 +627,9 @@ export async function executeReadImage(
     const allowedDataRootReadDirs = [
       ...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
       ...allowedSkillDirs,
-      ...listMigratedLegacyAssetAliasDirs(dataRoot, [ws.workspacePath, ws.ownBotSandboxPath, ...allowedSkillDirs]),
+      ...(ownerSkillEligible
+        ? listMigratedLegacyAssetAliasDirs(dataRoot, [ws.workspacePath, ws.ownBotSandboxPath, ...allowedSkillDirs])
+        : []),
     ];
     const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
     const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {

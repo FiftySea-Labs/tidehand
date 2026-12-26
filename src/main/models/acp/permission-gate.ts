@@ -686,13 +686,14 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const allowedReadFiles = !isWrite ? liveProfile?.allowedReadFiles : undefined;
     const allowedSkillDirs = liveProfile?.allowedSkillDirs?.length ? liveProfile.allowedSkillDirs : undefined;
     const effectiveDataRoot = options.dataRoot ?? options.executionProfile?.dataRoot;
-    const migratedLegacyReadAliases = !isWrite
-      ? listMigratedLegacyAssetAliasDirs(effectiveDataRoot, [
-          options.cwd,
-          liveProfile?.ownBotSandboxPath,
-          ...(allowedSkillDirs ?? []),
-        ])
-      : [];
+    const migratedLegacyReadAliases =
+      ownerNonStrictProfile && !isWrite
+        ? listMigratedLegacyAssetAliasDirs(effectiveDataRoot, [
+            options.cwd,
+            liveProfile?.ownBotSandboxPath,
+            ...(allowedSkillDirs ?? []),
+          ])
+        : [];
     const allowedDataRootDirs = [
       ...(liveProfile?.ownBotSandboxPath ? [liveProfile.ownBotSandboxPath] : []),
       ...((!isWrite || canMutateOwnerSkillDirs) && allowedSkillDirs ? allowedSkillDirs : []),

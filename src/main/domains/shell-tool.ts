@@ -442,11 +442,9 @@ export async function prepareShellExecution(params: {
     ...(canMutateOwnerSkillAndSandbox && ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
     ...(canMutateOwnerSkillAndSandbox && allowedSkillDirs.length ? allowedSkillDirs : []),
   ];
-  const migratedLegacyReadAliases = listMigratedLegacyAssetAliasDirs(dataRoot, [
-    realWorkspace,
-    ws.ownBotSandboxPath,
-    ...allowedSkillDirs,
-  ]);
+  const migratedLegacyReadAliases = isOwnerSkillEligible
+    ? listMigratedLegacyAssetAliasDirs(dataRoot, [realWorkspace, ws.ownBotSandboxPath, ...allowedSkillDirs])
+    : [];
   const secondaryReadDirs = [...(ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []), ...migratedLegacyReadAliases];
   const hostStateGuardOptions = {
     ...(runReadFilePaths?.length ? { allowedReadFiles: runReadFilePaths } : {}),

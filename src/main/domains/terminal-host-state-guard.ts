@@ -53,11 +53,9 @@ export function assertTerminalStdinHostStateGuards(params: {
     });
   }
 
-  const migratedLegacyReadAliases = listMigratedLegacyAssetAliasDirs(dataRoot, [
-    realWorkspace,
-    ownBotSandboxPath,
-    ...(allowedSkillDirs ?? []),
-  ]);
+  const migratedLegacyReadAliases = canMutateOwnerSkillAndSandbox
+    ? listMigratedLegacyAssetAliasDirs(dataRoot, [realWorkspace, ownBotSandboxPath, ...(allowedSkillDirs ?? [])])
+    : [];
   const secondaryReadDirs = [...(ownBotSandboxPath ? [ownBotSandboxPath] : []), ...migratedLegacyReadAliases];
   const terminalWritableDirs = [
     ...(canMutateOwnerSkillAndSandbox && ownBotSandboxPath ? [ownBotSandboxPath] : []),
