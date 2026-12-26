@@ -17,6 +17,7 @@ export {
 export {
   discoverAcpCatalog,
   executeAcpTurn,
+  resolveAcpPromptIdleTimeoutMs,
   type AcpCatalogOptions,
   type AcpSpawnSpec,
   type AcpTurnProfile,

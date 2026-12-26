@@ -854,7 +854,7 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
 export function completion<T>(
   signal: AbortSignal,
   stop: () => void,
-  timeout = DEFAULT_IDLE_TIMEOUT_MS,
+  timeout: number | null = DEFAULT_IDLE_TIMEOUT_MS,
   maxTimeout?: number,
 ) {
   let resolve!: (value: T) => void;
@@ -918,7 +918,7 @@ export function completion<T>(
       idleTimer = undefined;
     }
     idleArmedAt = undefined;
-    if (settled || aborting || holdCount > 0) return;
+    if (settled || aborting || holdCount > 0 || timeout === null || !Number.isFinite(timeout) || timeout <= 0) return;
     idleArmedAt = Date.now();
     idleTimer = setTimeout(() => {
       const armedAt = idleArmedAt;

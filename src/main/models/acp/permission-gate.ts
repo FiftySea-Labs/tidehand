@@ -89,6 +89,7 @@ const SECURITY_SENSITIVE_INPUT_KEYS = new Set([
 const MUTATING_INPUT_KEYS = new Set(['content', 'edits', 'patch', 'replacement']);
 
 export type RejectedAcpPermission = {
+  toolCallId?: string;
   toolName?: string;
   kind?: string;
   reason: string;
@@ -612,7 +613,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const kind = nonEmptyStr(toolCall.kind)?.toLowerCase();
     const safeToolName = toolName ? redactText(toolName, { maxLength: 120 }) : undefined;
     const source = classifyToolDenialSource(reason);
+    const toolCallId = nonEmptyStr(toolCall.toolCallId);
     const entry: RejectedAcpPermission = {
+      ...(toolCallId ? { toolCallId } : {}),
       ...(safeToolName ? { toolName: safeToolName } : {}),
       ...(kind ? { kind } : {}),
       reason,
