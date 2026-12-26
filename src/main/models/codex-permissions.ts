@@ -2,6 +2,7 @@ import { accessSync, constants, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
+import { classifyToolDenialSource, formatPermissionDenialFeedback } from '../policy/action-review';
 import { isExternalMcpToolSuppressed } from '../policy/capability-routing';
 import { isSensitivePath } from '../policy/sensitive-paths';
 import {
@@ -449,9 +450,15 @@ export async function handleCodexApprovalRequest(ctx: {
   });
   if (decision.action === 'allow') return { decision: 'accept' };
   if (decision.action === 'deny') {
+    const deniedToolName = isShell ? 'codex_command' : 'codex_file_change';
     return denyWithFeedback(
-      isShell ? 'codex_command' : 'codex_file_change',
-      decision.reason ?? 'Blocked by host security policy.',
+      deniedToolName,
+      formatPermissionDenialFeedback({
+        source: classifyToolDenialSource(decision.denialCode ?? 'policy_denied'),
+        denialCode: decision.denialCode ?? 'policy_denied',
+        toolName: deniedToolName,
+        reason: decision.reason,
+      }),
     );
   }
   const releaseIdle = ctx.holdIdle();
@@ -468,9 +475,36 @@ export async function handleCodexApprovalRequest(ctx: {
       ...(decision.reason ? { reason: decision.reason } : {}),
     });
     const allowed = answer.decision === 'allow' || answer.approved === true;
-    return { decision: allowed ? 'accept' : 'decline' };
+    if (allowed) return { decision: 'accept' };
+    const deniedToolName = isShell ? 'codex_command' : 'codex_file_change';
+    const rawReason = typeof answer.reason === 'string' && answer.reason.trim() ? answer.reason.trim() : undefined;
+    const isUnattended = answer.unattended === true;
+    const isPolicyTightened = rawReason === 'TOOL_POLICY_TIGHTENED';
+    const isAutoReviewed = answer.autoReviewed === true;
+    const denialCode = isUnattended
+      ? 'approval_unavailable'
+      : isPolicyTightened || isAutoReviewed
+        ? 'policy_denied'
+        : 'user_denied';
+    const source = isUnattended ? 'system' : isPolicyTightened || isAutoReviewed ? 'policy' : 'user';
+    return denyWithFeedback(
+      deniedToolName,
+      formatPermissionDenialFeedback({
+        source,
+        denialCode,
+        toolName: deniedToolName,
+        ...(rawReason && !isPolicyTightened ? { reason: rawReason } : {}),
+      }),
+    );
   } catch {
-    return { decision: 'decline' };
+    return denyWithFeedback(
+      isShell ? 'codex_command' : 'codex_file_change',
+      formatPermissionDenialFeedback({
+        source: 'system',
+        denialCode: 'approval_error',
+        toolName: isShell ? 'codex_command' : 'codex_file_change',
+      }),
+    );
   } finally {
     releaseIdle();
   }

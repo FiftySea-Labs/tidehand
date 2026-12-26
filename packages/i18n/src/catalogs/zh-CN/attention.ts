@@ -65,6 +65,9 @@ export const zhCNAttention = {
 
   // Blocking / risk reasons
   'attention.reason.shellDangerous': '命令命中高风险规则，请逐字核对命令内容后再允许。',
+  'attention.reason.sensitiveCredentialPrompt':
+    '涉及敏感开发凭据路径（.env、.ssh、.aws 或 CLI 登录态），每次均需本人明确确认。',
+  'attention.reason.envDumpConfirm': '该命令会导出完整进程环境变量，可能泄露注入的令牌，每次均需本人明确确认。',
   'attention.reason.shellNetwork': '该命令请求访问外部网络。',
   'attention.reason.shellVaultEnv': '将以纯内存环境变量方式向该命令注入加密密钥库凭据（不落盘）。',
   'attention.reason.vaultHttpInjection': '将向目标 HTTPS 域名请求头注入加密密钥库凭据。',
@@ -101,6 +104,10 @@ export const zhCNAttention = {
   'attention.reason.destructiveMcp': '该外部 MCP 工具被标记为破坏性或会修改远端数据。',
   'attention.reason.modelHandoff': '当前首选模型暂不可用，路由建议将必要上下文移交至备用模型继续。',
   'attention.reason.modelProviderSwitch': '目标模型属于不同供应商，确认后将必要上下文移交至新供应商继续。',
+  'attention.reason.autoReviewNoModel': '未配置可用于自动审查的辅助模型，该操作已转为人工确认。',
+  'attention.reason.autoReviewQuotaExhausted': '辅助审查模型额度已耗尽，该操作已转为人工确认。',
+  'attention.reason.autoReviewUnavailable': '自动审查未能在时限内完成，该操作已转为人工确认。',
+  'attention.reason.autoReviewAsk': '自动审查提示：{reason}',
 
   // Honest scope labels
   'attention.scope.editWorkspaceFiles': '编辑工作区文件',

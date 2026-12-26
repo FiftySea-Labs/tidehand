@@ -192,7 +192,9 @@ export function createTools(
   const approvalService = createApprovalService({
     store,
     mcp,
+    dataRoot: extras?.dataRoot,
     approvalRules: extras?.approvalRules,
+    getPermissionAutoReviewer: extras?.getPermissionAutoReviewer,
     resolveRunPolicy,
     enforceLive,
     onClearSessionHandoffApprovals: clearSessionHandoffApprovals,
@@ -620,7 +622,11 @@ export function createTools(
       const approveShell = async (req: ShellApprovalRequest) => {
         const usesVault = req.vaultEnv.length > 0;
         const isUnsandboxed = !req.sandboxed;
-        const isDangerous = req.assessment.risk === 'dangerous_blocked' || req.allowNetwork || usesVault;
+        const isDangerous =
+          req.assessment.risk === 'dangerous_blocked' ||
+          req.assessment.promptEachTime === true ||
+          req.allowNetwork ||
+          usesVault;
         const isHighRiskShell = isDangerous || isUnsandboxed;
         const shellRiskLevel: 'low' | 'medium' | 'high' = isHighRiskShell
           ? 'high'
@@ -647,13 +653,15 @@ export function createTools(
             sensitiveReason:
               req.assessment.risk === 'dangerous_blocked'
                 ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
-                : usesVault
-                  ? 'SHELL_VAULT_ENV_REVIEW'
-                  : req.allowNetwork
-                    ? 'SHELL_NETWORK_ACCESS_REVIEW'
-                    : !req.sandboxed
-                      ? 'SHELL_UNSANDBOXED_REVIEW'
-                      : 'TOOL_APPROVAL_REQUIRED',
+                : req.assessment.promptEachTime === true
+                  ? 'ENV_DUMP_CONFIRM'
+                  : usesVault
+                    ? 'SHELL_VAULT_ENV_REVIEW'
+                    : req.allowNetwork
+                      ? 'SHELL_NETWORK_ACCESS_REVIEW'
+                      : !req.sandboxed
+                        ? 'SHELL_UNSANDBOXED_REVIEW'
+                        : 'TOOL_APPROVAL_REQUIRED',
             sessionScopeKey: isHighRiskShell ? undefined : req.assessment.prefixKey,
             sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
             extraDetails: {
@@ -1156,6 +1164,7 @@ export function createTools(
     spillToolOutput,
     callTool,
     approveNativeTool: approvalService.approveNativeTool,
+    clearAutoReviewCache: approvalService.clearAutoReviewCache,
     consumeSubagentStepLimitFlag,
     settle,
     disposeTerminalsForSession: (sessionId: string) => terminalManager.disposeForSession(sessionId),

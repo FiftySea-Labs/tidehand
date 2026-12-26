@@ -12,6 +12,7 @@ import type {
   ToolExposureTier,
 } from '../../../shared/host';
 import type { RemoteAclStore } from '../../remote/acl';
+import type { PermissionAutoReviewer } from '../../policy/auto-review-contract';
 import type { Attachments } from '../attachments';
 import type { ApprovalRules } from '../approval-rules';
 import type { createAvatars } from '../avatars';
@@ -89,6 +90,7 @@ export type ToolsExtras = {
   getSettingsBridge?: () => SettingsBridge | undefined;
   getChannelBridge?: () => ChannelBridge | undefined;
   getEngineeringCapabilities?: () => EngineeringCapabilities | undefined;
+  getPermissionAutoReviewer?: () => PermissionAutoReviewer | undefined;
   engineeringCommandRunner?: EngineeringCommandRunner;
   sshConfigDiscover?: SshConfigDiscoverer;
   onSessionBoundary?: (botId: string) => void;

@@ -88,6 +88,16 @@ const entries = defineSettingsSearch([
     isVisible: (ctx) => ctx.isDesktop && !ctx.isRemoteHost,
   },
   {
+    id: 'permissions.aiAutoReview',
+    placeId: 'permissions',
+    subTab: 'grants',
+    anchorId: 'permissions.aiAutoReview',
+    titleKey: 'desktop.settingsGeneral.aiAutoReviewLabel',
+    sectionKey: 'desktop.base.permissions',
+    synonymKeys: ['desktop.search.synonyms.permissions'],
+    isVisible: (ctx) => ctx.isDesktop && !ctx.isRemoteHost,
+  },
+  {
     id: 'permissions.authorizedFolders',
     placeId: 'permissions',
     subTab: 'grants',

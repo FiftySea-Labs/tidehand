@@ -20,6 +20,7 @@ export interface DesktopSettingsData {
     preventSleepDuringRuns: boolean;
     remoteChatContentEnabled?: boolean;
     sshEnabled?: boolean;
+    aiAutoReviewEnabled?: boolean;
     statusIslandEnabled?: boolean;
     statusIslandQuietOnFocusedRoute?: boolean;
     backgroundPreCompaction?: boolean;

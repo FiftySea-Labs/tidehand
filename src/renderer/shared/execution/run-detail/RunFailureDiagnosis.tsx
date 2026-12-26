@@ -1,4 +1,4 @@
-import { formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
+import { formatToolDenialSummary, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../../shared/host';
 import { href } from '../../../app/navigation';
@@ -53,10 +53,12 @@ export function RunFailureDiagnosis(props: {
   const rawDiagnosticText = () => {
     const d = props.run.errorDetail;
     const toolLoopSummary = formatToolLoopSummary(d?.toolLoop);
+    const toolDenialSummary = formatToolDenialSummary(d?.toolDenial);
     const parts = [
       props.run.error ? `Code: ${props.run.error}` : undefined,
       d?.reason && d.reason !== props.run.error ? `Reason: ${d.reason}` : undefined,
       toolLoopSummary ? `Tool Loop: ${toolLoopSummary}` : undefined,
+      toolDenialSummary ? `Tool Denial: ${toolDenialSummary}` : undefined,
       d?.errRef ? `Error Ref: ${d.errRef}` : undefined,
       d?.protocolCode !== undefined ? `Protocol Code: ${d.protocolCode}` : undefined,
       d?.protocolMessage ? `Message: ${d.protocolMessage}` : undefined,

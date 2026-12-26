@@ -51,6 +51,7 @@ import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
 import { RunActivityPanel } from './RunActivityPanel';
+import { RunDetailErrorCard } from './RunDetailErrorCard';
 import { TurnChangesCard, UnifiedDiffModal } from './TurnChangesAndDiff';
 
 const ACTIVE_DETAIL_POLL_MS = 3_500;
@@ -531,7 +532,7 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
   const durationLabel = formatCompactRunDuration(detail.timing?.durationMs, detail.startedAt, detail.endedAt);
   const timeLabel = formatCompactRunTime(detail.startedAt ?? detail.createdAt, language);
   const canStop = canCancelMobileRun(detail, effectiveAcl, isOnline);
-  const displayError = detail.errorDetail?.message || detail.error;
+  const hasDisplayError = Boolean(detail.error?.trim() || detail.errorDetail?.message?.trim());
   const stepsForPanel = mergedSteps.map((s, idx) => ({
     id: s.id || `step-${idx}`,
     title: s.label ?? s.title ?? s.name ?? 'Step',
@@ -690,31 +691,13 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
         />
 
         {/* L2 Failure Card */}
-        {isFailedRunStatus(detail.status) && displayError ? (
-          <View
-            testID="runDetail.errorCard"
-            style={[styles.l2Card, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
-              <Reicon name="alertCircle" color={theme.colors.dangerFg} size={17} boxSize={20} />
-              <View style={{ flex: 1, gap: 6 }}>
-                <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 19 }}>{displayError}</Text>
-                <Pressable
-                  onPress={() => {
-                    void Clipboard.setStringAsync(displayError).then(() => {
-                      flashToast(tMobile(language, 'mobile.runs.copiedError'));
-                    });
-                  }}
-                  hitSlop={6}
-                  style={{ alignSelf: 'flex-start' }}
-                >
-                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.runs.copyError')}
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-          </View>
+        {isFailedRunStatus(detail.status) && hasDisplayError ? (
+          <RunDetailErrorCard
+            error={detail.error}
+            errorDetail={detail.errorDetail}
+            language={language}
+            onCopied={flashToast}
+          />
         ) : null}
 
         {/* L1 Reasoning & Tool Steps Rail */}

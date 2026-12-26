@@ -175,4 +175,25 @@ test('isTrustedUpgradeEligibleApprovalDetails blocks hard security floors, hando
       `expected blocked sensitiveReason: ${blockedReason}`,
     );
   }
+
+  assert.equal(
+    isTrustedUpgradeEligibleApprovalDetails({
+      type: 'controlled_shell',
+      toolName: 'run_shell',
+      riskLevel: 'high',
+      reason: 'ENV_DUMP_CONFIRM',
+    }),
+    false,
+    'full env dump confirmation must never offer one-click trusted upgrade',
+  );
+  assert.equal(
+    isTrustedUpgradeEligibleApprovalDetails({
+      type: 'tool_approval',
+      toolName: 'read_file',
+      riskLevel: 'high',
+      reason: 'SENSITIVE_CREDENTIAL_PROMPT_EACH_TIME',
+    }),
+    false,
+    'per-call sensitive credential confirmation must never offer one-click trusted upgrade',
+  );
 });

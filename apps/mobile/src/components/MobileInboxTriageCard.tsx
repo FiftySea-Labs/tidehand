@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
+import {
+  formatInboxRunFailureMessage,
+  formatToolDenialSummary,
+  formatToolLoopSummary,
+  type HostErrorDetails,
+} from '@tidehand/i18n';
 import {
   estimateInboxCopyOverflow,
   estimateTextLineOverflow,
@@ -104,8 +109,13 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
   });
   const diagnosticText = (() => {
     if (item.kind !== 'failed_bot_turn' && item.kind !== 'failed_flow_run') return '';
-    const errorDetail = item.payload.errorDetail as { toolLoop?: HostErrorDetails['toolLoop'] } | undefined;
-    return formatInboxDiagnosticDetails(item.payload, formatToolLoopSummary(errorDetail?.toolLoop));
+    const errorDetail = item.payload.errorDetail as
+      | { toolLoop?: HostErrorDetails['toolLoop']; toolDenial?: HostErrorDetails['toolDenial'] }
+      | undefined;
+    return formatInboxDiagnosticDetails(
+      item.payload,
+      formatToolLoopSummary(errorDetail?.toolLoop) ?? formatToolDenialSummary(errorDetail?.toolDenial),
+    );
   })();
   const renderedTitle = fullCopy.title;
   const renderedSummary = fullCopy.summary;

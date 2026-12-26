@@ -12,6 +12,8 @@ export type DesktopBehavior = {
   preventSleepDuringRuns: boolean;
   remoteChatContentEnabled?: boolean;
   sshEnabled?: boolean;
+  /** Opt-in (default OFF) lightweight auxiliary-model auto-review for routine workspace_auto approvals. */
+  aiAutoReviewEnabled?: boolean;
   statusIslandEnabled?: boolean;
   statusIslandQuietOnFocusedRoute?: boolean;
   /** Opt-in (default OFF) silent background pre-compaction when idle >= 20s at >= 65% context. */
@@ -41,6 +43,7 @@ export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
   preventSleepDuringRuns: true,
   remoteChatContentEnabled: false,
   sshEnabled: true,
+  aiAutoReviewEnabled: false,
   statusIslandEnabled: true,
   statusIslandQuietOnFocusedRoute: true,
   backgroundPreCompaction: false,
@@ -352,6 +355,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
   permissions: [
     'permissions.systemPermissions',
     'permissions.sshTools',
+    'permissions.aiAutoReview',
     'notifications.quietHours',
     'permissions.authorizedFolders',
     'permissions.savedApprovalRules',

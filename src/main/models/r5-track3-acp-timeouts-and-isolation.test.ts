@@ -116,6 +116,7 @@ test('R5-03: ACP path extraction and permission gate enforce TargetFile, Absolut
     });
     try {
       const exposedSearch = bridge.exposedNameFor('web_search')!;
+      const outsidePrompts: Data[] = [];
       const gate = createAcpPermissionGate({
         sessionId: 'sess-r5-03',
         cwd: ws,
@@ -123,12 +124,15 @@ test('R5-03: ACP path extraction and permission gate enforce TargetFile, Absolut
         bridge,
         allowedNativeTools: [/.*/u],
         executionProfile: makeWorkspaceProfile(ws),
-        askApproval: async () => ({ decision: 'allow' }),
+        askApproval: async (details) => {
+          outsidePrompts.push(details);
+          return { decision: 'deny' };
+        },
         holdIdle: () => () => {},
         ask: async () => ({}),
       });
 
-      // TargetFile outside workspace must fail AcpDirectoryGuard.
+      // TargetFile outside workspace must be extracted and routed through interactive approval (not silently allowed).
       const outsideRes = await gate.handleRequest('session/request_permission', {
         sessionId: 'sess-r5-03',
         toolCall: {
@@ -143,6 +147,7 @@ test('R5-03: ACP path extraction and permission gate enforce TargetFile, Absolut
         ],
       });
       assert.equal((outsideRes.outcome as Data).optionId, 'reject_once');
+      assert.equal(outsidePrompts.length, 1);
 
       // Path 3 title-only bridge spoofing carrying TargetFile or AbsolutePath must be blocked.
       const bridgeOnlyGate = createAcpPermissionGate({
@@ -915,14 +920,18 @@ test('R5-CR P1-3: ACP permission gate merges capitalized Paths case-insensitivel
     assert.ok(profileExtracted.includes(sshKey));
     assert.ok(profileExtracted.includes(join(ws, 'rel-b.txt')));
 
-    // 2. Permission gate blocks capitalized Paths wipe via mergeRawInput, as well as files and edits with sensitive paths.
+    // 2. Permission gate preserves capitalized Paths via mergeRawInput and enforces high-risk prompt-each-time on sensitive paths.
+    const sensitivePrompts: Data[] = [];
     const gate = createAcpPermissionGate({
       sessionId: 'sess-r5-cr-p13',
       cwd: ws,
       signal: new AbortController().signal,
       allowedNativeTools: [/.*/u],
       executionProfile: makeWorkspaceProfile(ws, { allowNativeWeb: true }),
-      askApproval: async () => ({ decision: 'allow' }),
+      askApproval: async (details) => {
+        sensitivePrompts.push(details);
+        return { decision: 'deny' };
+      },
       holdIdle: () => () => {},
       ask: async () => ({}),
     });
@@ -951,8 +960,11 @@ test('R5-CR P1-3: ACP permission gate merges capitalized Paths case-insensitivel
     assert.equal(
       (capRes.outcome as Data).optionId,
       'reject_once',
-      'Capitalized Paths sensitive target must be blocked',
+      'Capitalized Paths sensitive target must be gated and never silently allowed',
     );
+    assert.equal(sensitivePrompts.length, 1);
+    assert.equal(sensitivePrompts[0]?.riskLevel, 'high');
+    assert.equal(sensitivePrompts[0]?.sessionScopeKey, undefined);
 
     // `files` carrying a sensitive path must be blocked.
     const filesRes = await gate.handleRequest('session/request_permission', {

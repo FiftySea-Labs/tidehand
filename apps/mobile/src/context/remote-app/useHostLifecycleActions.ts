@@ -62,7 +62,7 @@ import {
   saveMobileTestRelayEnv,
   type MobileRelayProbeResult,
 } from '../../features/testing/testEnvironment';
-import { useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
+import { useAttentionStore, useHostSessionStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { MobileProjectSummary } from '../../features/projects/projectClient';
 import type { ProjectOfflineCache } from '../../features/projects/projectOfflineCache';
 import type { ConnectedHostSession } from '../../transport/connectHost';
@@ -247,6 +247,18 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       const cred = credsByHostRef.current.get(hostId);
       if (!cred) return;
       const prevHostId = activeHostRef.current?.hostId;
+      // Same-host deep links (e.g. tapping a push notification for the already-active online host)
+      // must not wipe live workspace state and fall back to the stripped offline cache while the
+      // pool reuses the existing full connection without re-hydrating.
+      if (
+        prevHostId === hostId &&
+        connectionsByHostRef.current.has(hostId) &&
+        useHostSessionStore.getState().connectionState.kind === 'online'
+      ) {
+        await poolRef.current?.switchActiveHost(hostId).catch(() => {});
+        syncPoolView();
+        return;
+      }
       if (prevHostId && prevHostId !== hostId) {
         stopMobileSpeechTts();
         hostAccessRevisions.bumpHost(prevHostId);

@@ -1,5 +1,5 @@
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
-import { formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
+import { formatToolDenialSummary, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
@@ -138,13 +138,15 @@ export function ChatTurnErrorCard(props: {
         : [code || undefined, ref ? `ref: ${ref}` : undefined].filter(Boolean).join(' · ');
     if (codeDisplay) lines.push(`${t('errors.turn.codeLabel')}: ${codeDisplay}`);
     const toolLoopSummary = formatToolLoopSummary(d?.toolLoop);
+    const toolDenialSummary = formatToolDenialSummary(d?.toolDenial);
+    const structuredSummary = toolLoopSummary ?? toolDenialSummary;
     if (d?.protocolMessage && d.protocolMessage !== formatted().message) {
       lines.push(`${t('errors.turn.detailLabel')}: ${d.protocolMessage}`);
     } else if (d?.reason && d.reason !== code && d.reason !== formatted().message) {
-      const detailText = toolLoopSummary ? `${d.reason} (${toolLoopSummary})` : d.reason;
+      const detailText = structuredSummary ? `${d.reason} (${structuredSummary})` : d.reason;
       lines.push(`${t('errors.turn.detailLabel')}: ${detailText}`);
-    } else if (toolLoopSummary) {
-      lines.push(`${t('errors.turn.detailLabel')}: ${toolLoopSummary}`);
+    } else if (structuredSummary) {
+      lines.push(`${t('errors.turn.detailLabel')}: ${structuredSummary}`);
     }
     if (d?.field) {
       lines.push(`${t('errors.turn.fieldLabel')}: ${d.field}`);

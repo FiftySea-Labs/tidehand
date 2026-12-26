@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { isAbsolute, normalize, posix, resolve } from 'node:path';
-import { isSensitiveWorkspacePath } from '../sensitive-paths';
+import { isSensitiveWorkspacePath, isWithinWorkspace } from '../sensitive-paths';
 import {
   basenameOf,
   CATASTROPHIC_PRIVILEGE_BINS,
@@ -18,8 +18,6 @@ import {
   NETWORK_FETCH_BINS,
   PRIVILEGED_OR_SYSTEM_BINS,
   RAW_BLOCK_DEVICE_PATTERN,
-  SAFE_GIT_SUBCOMMANDS,
-  SAFE_READONLY_BINS,
   SENSITIVE_PATH_PATTERNS,
   SHELL_INTERPRETER_BINS,
   SYSTEM_PATH_PATTERNS,
@@ -30,6 +28,7 @@ import {
   type ShellRiskLevel,
   type ShellSegment,
 } from './parser';
+import { isFullEnvironmentDumpSegment, isSegmentSafeReadonly } from './readonly-rules';
 
 import {
   detectShellNetworkIntent,
@@ -727,7 +726,11 @@ function isSensitiveTarget(candidate: string): boolean {
   return false;
 }
 
-function isPathOutsideWorkspace(candidate: string, workspaceRoot?: string): boolean {
+function isPathOutsideWorkspace(
+  candidate: string,
+  workspaceRoot?: string,
+  extraAllowedDirs?: readonly string[],
+): boolean {
   if (!candidate || candidate === '-' || candidate.startsWith('-')) return false;
   if (candidate === '/dev/null' || candidate === '/dev/stdout' || candidate === '/dev/stderr') return false;
   if (candidate.startsWith('http://') || candidate.startsWith('https://')) return false;
@@ -739,11 +742,19 @@ function isPathOutsideWorkspace(candidate: string, workspaceRoot?: string): bool
     if (normCand === '/tmp' || normCand.startsWith('/tmp/') || normCand.startsWith('/private/tmp/')) {
       return false;
     }
-    return normCand !== normRoot && !normCand.startsWith(`${normRoot}/`);
+    if (normCand === normRoot || normCand.startsWith(`${normRoot}/`)) return false;
+    if (extraAllowedDirs?.some((dir) => Boolean(dir?.trim()) && isWithinWorkspace(normCand, dir))) {
+      return false;
+    }
+    return true;
   }
   if (candidate.includes('..')) {
     const normCand = normalize(resolve(normRoot, candidate));
-    return normCand !== normRoot && !normCand.startsWith(`${normRoot}/`);
+    if (normCand === normRoot || normCand.startsWith(`${normRoot}/`)) return false;
+    if (extraAllowedDirs?.some((dir) => Boolean(dir?.trim()) && isWithinWorkspace(normCand, dir))) {
+      return false;
+    }
+    return true;
   }
   return false;
 }
@@ -879,47 +890,6 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
   }
 }
 
-function isSegmentSafeReadonly(seg: ShellSegment, workspaceRoot: string | undefined): boolean {
-  if (!seg.bin || seg.hasSubstitution || seg.hasHeredoc) return false;
-  if (seg.outputRedirections.some((out) => out !== '/dev/null')) return false;
-
-  // Reject bare env/printenv/set
-  if (seg.bin === 'env' || seg.bin === 'printenv' || seg.bin === 'set' || seg.bin === 'export') return false;
-
-  // Reject any explicit path argument pointing outside workspace/tmp
-  const pathOperands = [...seg.args, ...seg.inputRedirections].filter(looksLikePathToken);
-  if (pathOperands.some((p) => isPathOutsideWorkspace(p, workspaceRoot))) return false;
-
-  if (SAFE_READONLY_BINS.has(seg.bin)) return true;
-
-  if (seg.bin === 'find') {
-    return !seg.args.some(
-      (a) => a === '-exec' || a === '-execdir' || a === '-delete' || a === '-ok' || a === '-fprint',
-    );
-  }
-  if (seg.bin === 'sed') {
-    return !seg.args.some((a) => a === '-i' || a.startsWith('-i') || a === '--in-place');
-  }
-  if (seg.bin === 'awk') {
-    return !seg.args.some((a) => /\bsystem\s*\(|\bgetline\b|>\s*["']/.test(a));
-  }
-  if (seg.bin === 'git') {
-    const sub = seg.args.find((a) => !a.startsWith('-'))?.toLowerCase();
-    if (!sub) return false;
-    if (SAFE_GIT_SUBCOMMANDS.has(sub)) return true;
-    if (sub === 'branch') {
-      return !seg.args.some(
-        (a) => a === '-d' || a === '-D' || a === '-m' || a === '-M' || a === '-c' || a === '-C' || a === '-f',
-      );
-    }
-    if (sub === 'tag') {
-      return seg.args.includes('-l') || seg.args.includes('--list') || seg.args.length === 1;
-    }
-    return false;
-  }
-  return false;
-}
-
 function derivePrefix(segments: readonly ShellSegment[]): { key: string; label: string } | undefined {
   const nonEmpty = segments.filter((s) => s.bin);
   if (nonEmpty.length === 0 || nonEmpty.length > 3) return undefined;
@@ -948,8 +918,12 @@ function derivePrefix(segments: readonly ShellSegment[]): { key: string; label: 
 /**
  * Deterministic POSIX shell lexical, pipeline, and input-redirection risk classifier.
  */
-export function assessShellCommand(command: string, workspaceRoot?: string): ShellRiskAssessment {
-  return assessShellCommandInternal(command, workspaceRoot, 0);
+export function assessShellCommand(
+  command: string,
+  workspaceRoot?: string,
+  extraReadOnlyDirs?: readonly string[],
+): ShellRiskAssessment {
+  return assessShellCommandInternal(command, workspaceRoot, 0, undefined, false, extraReadOnlyDirs);
 }
 
 function assessShellCommandInternal(
@@ -958,6 +932,7 @@ function assessShellCommandInternal(
   depth: number,
   initialCwd?: string,
   inCmdContext = false,
+  extraReadOnlyDirs?: readonly string[],
 ): ShellRiskAssessment {
   const trimmed = command.trim();
   const reasons: string[] = [];
@@ -1149,8 +1124,15 @@ function assessShellCommandInternal(
     };
   }
 
-  const allReadonly = segments.every((seg) => isSegmentSafeReadonly(seg, workspaceRoot));
-  const prefix = derivePrefix(segments);
+  const promptEachTime = segments.some((seg) => isFullEnvironmentDumpSegment(seg));
+  const allReadonly =
+    !promptEachTime &&
+    segments.every((seg) =>
+      isSegmentSafeReadonly(seg, looksLikePathToken, (candidate) =>
+        isPathOutsideWorkspace(candidate, workspaceRoot, extraReadOnlyDirs),
+      ),
+    );
+  const prefix = promptEachTime ? undefined : derivePrefix(segments);
   const hasNetworkIntent = detectShellNetworkIntent(segments);
 
   return {
@@ -1160,6 +1142,7 @@ function assessShellCommandInternal(
     reasons: [],
     segments,
     hasNetworkIntent,
+    ...(promptEachTime ? { promptEachTime: true } : {}),
     ...(prefix ? { prefixKey: prefix.key, prefixLabel: prefix.label } : {}),
   };
 }

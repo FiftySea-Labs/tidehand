@@ -205,17 +205,20 @@ test('R6-19: isWithinAnyDir & evaluateNativeToolDecision honor readOnlyDirs and 
     assert.equal(writeToRoInteractive.action, 'ask');
     assert.equal(writeToRoInteractive.riskLevel, 'high');
 
+    const roDotEnvDecision = evaluateNativeToolDecision({
+      profile: interactiveProfile,
+      toolName: 'Read',
+      isWrite: false,
+      isShell: false,
+      input: { file_path: roDotEnv },
+    });
     assert.equal(
-      evaluateNativeToolDecision({
-        profile: interactiveProfile,
-        toolName: 'Read',
-        isWrite: false,
-        isShell: false,
-        input: { file_path: roDotEnv },
-      }).action,
-      'deny',
-      'Sensitive .env inside readOnlyDirs must still be hard-denied',
+      roDotEnvDecision.action,
+      'ask',
+      'Sensitive .env inside readOnlyDirs prompts each time in Owner interactive mode',
     );
+    assert.equal(roDotEnvDecision.riskLevel, 'high');
+    assert.equal(roDotEnvDecision.sessionScopeKey, undefined);
     assert.equal(
       evaluateNativeToolDecision({
         profile: { ...interactiveProfile, readOnlyDirs: [dataRoot] },
@@ -897,7 +900,8 @@ test('R6-31: ACP permission gate treats command/cmd/CommandLine as one equivalen
     assert.equal(askedPayloads[0]!.riskLevel, 'high');
     assert.equal((askedPayloads[0]!.input as Data).command, 'rm -rf /');
 
-    // Case B: Observed sensitive-path `cmd`, then incoming benign `CommandLine` -> hard policy deny (0 approval prompts).
+    // Case B: Observed sensitive-path `cmd`, then incoming benign `CommandLine` -> evaluates strictest observed command
+    // (`cat ~/.ssh/id_rsa` -> high-risk prompt-each-time instead of auto-allowing benign `ls -la`).
     gate.observeToolCall({
       sessionUpdate: 'tool_call',
       toolCallId: 'tc-alias-2',
@@ -919,7 +923,33 @@ test('R6-31: ACP permission gate treats command/cmd/CommandLine as one equivalen
       ],
     });
     assert.equal((resB.outcome as { optionId?: string }).optionId, 'reject_once');
-    assert.equal(askedPayloads.length, 1, 'Sensitive credential cmd must be hard-denied without prompting');
+    assert.equal(askedPayloads.length, 2, 'Observed sensitive credential cmd must trigger high-risk prompt-each-time');
+    assert.equal(askedPayloads[1]!.riskLevel, 'high');
+    assert.equal(askedPayloads[1]!.sessionScopeKey, undefined);
+
+    // Case B2: Observed zero-floor Keychain `cmd`, then incoming benign `CommandLine` -> hard policy deny (0 prompts).
+    gate.observeToolCall({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-alias-2b',
+      name: 'bash',
+      kind: 'execute',
+      rawInput: { cmd: 'security find-generic-password -s secret' },
+    });
+    const resB2 = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-alias',
+      toolCall: {
+        toolCallId: 'tc-alias-2b',
+        name: 'bash',
+        kind: 'execute',
+        rawInput: { CommandLine: 'ls -la' },
+      },
+      options: [
+        { optionId: 'allow_once', kind: 'allow_once' },
+        { optionId: 'reject_once', kind: 'reject_once' },
+      ],
+    });
+    assert.equal((resB2.outcome as { optionId?: string }).optionId, 'reject_once');
+    assert.equal(askedPayloads.length, 2, 'Zero-floor Keychain cmd must be hard-denied without prompting');
 
     // Case C: Observed dangerous `command`, then incoming overwrites same key `command` with benign string.
     gate.observeToolCall({

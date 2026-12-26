@@ -259,18 +259,19 @@ test('P1-5B: evaluateNativeToolDecision enforces assessShellCommand, sensitive p
       'ask',
     );
 
-    // Sensitive .env / dataRoot -> hard deny (never ask)
-    assert.equal(
-      evaluateNativeToolDecision({
-        profile: ownerAutoShell,
-        toolName: 'Read',
-        isWrite: false,
-        isShell: false,
-        input: { file_path: join(ws, '.env') },
-        dataRoot,
-      }).action,
-      'deny',
-    );
+    // Dev sensitive `.env` in Owner interactive workspace_auto prompts each time (high risk, never auto-remembered),
+    // while zero-floor internal `dataRoot` (`tidehand.db`) remains hard-denied.
+    const dotenvDecision = evaluateNativeToolDecision({
+      profile: ownerAutoShell,
+      toolName: 'Read',
+      isWrite: false,
+      isShell: false,
+      input: { file_path: join(ws, '.env') },
+      dataRoot,
+    });
+    assert.equal(dotenvDecision.action, 'ask');
+    assert.equal(dotenvDecision.riskLevel, 'high');
+    assert.equal(dotenvDecision.sessionScopeKey, undefined);
     assert.equal(
       evaluateNativeToolDecision({
         profile: ownerAutoShell,
@@ -468,17 +469,23 @@ export async function* query({ options }) {
       assert.ok(nativeLog.disallowedTools.includes(mustBlock), `missing disallowed tool: ${mustBlock}`);
     }
     assert.equal(nativeLog.hookResults.envRead.continue, true);
-    assert.equal(nativeLog.hookResults.envRead.hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(nativeLog.hookResults.envRead.hookSpecificOutput.permissionDecision, 'ask');
     assert.equal(nativeLog.hookResults.wsRead.continue, true);
     assert.equal(nativeLog.hookResults.wsRead.hookSpecificOutput.permissionDecision, 'allow');
     assert.equal(nativeLog.hookResults.extWrite.continue, true);
     assert.equal(nativeLog.hookResults.extWrite.hookSpecificOutput.permissionDecision, 'ask');
     assert.equal(nativeLog.decisions.wsWrite.behavior, 'allow');
     assert.deepEqual(nativeLog.decisions.wsWrite.updatedInput, { file_path: join(ws, 'demo.ts') });
-    assert.equal(nativeLog.decisions.envRead.behavior, 'deny');
+    assert.equal(nativeLog.decisions.envRead.behavior, 'allow');
     assert.equal(nativeLog.decisions.extWrite.behavior, 'allow');
     assert.equal(nativeLog.decisions.bashSafe.behavior, 'allow');
-    assert.equal(approvals.length, 1, 'External write should trigger exactly one host approval');
+    assert.equal(
+      approvals.length,
+      2,
+      'Dev .env read (prompt-each-time) and external write should trigger two host approvals',
+    );
+    assert.equal(approvals[0]?.riskLevel, 'high');
+    assert.equal(approvals[0]?.sessionScopeKey, undefined);
 
     // Now verify host_controlled_strict keeps tools=[] + permissionMode='dontAsk' and denies all native tools.
     const strictProfile = resolveExecutionProfile({
@@ -675,7 +682,13 @@ rl.on('line', async (line) => {
     assert.equal(nativeState.approvals.wsFile.decision, 'accept');
     assert.equal(nativeState.approvals.envFile.decision, 'decline');
     assert.equal(nativeState.approvals.dangerCmd.decision, 'decline');
-    assert.equal(ownerApprovals.length, 1, 'Dangerous shell command should prompt owner approval');
+    assert.equal(
+      ownerApprovals.length,
+      2,
+      'Dev .env file (prompt-each-time) and dangerous shell command should both prompt owner approval',
+    );
+    assert.equal(ownerApprovals[0]?.riskLevel, 'high');
+    assert.equal(ownerApprovals[0]?.sessionScopeKey, undefined);
 
     // Verify host_controlled_strict stays on features.shell_tool=false, approvalPolicy='never', and declines all approvals.
     const strictProfile = resolveExecutionProfile({

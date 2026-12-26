@@ -111,6 +111,7 @@ export function createCoreSettings(
         remoteChatContentEnabled:
           stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
         sshEnabled: stored?.behavior?.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled,
+        aiAutoReviewEnabled: stored?.behavior?.aiAutoReviewEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.aiAutoReviewEnabled,
         statusIslandEnabled: stored?.behavior?.statusIslandEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandEnabled,
         statusIslandQuietOnFocusedRoute:
           stored?.behavior?.statusIslandQuietOnFocusedRoute ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandQuietOnFocusedRoute,
@@ -230,6 +231,10 @@ export function createCoreSettings(
         typeof patch.sshEnabled === 'boolean'
           ? patch.sshEnabled
           : (currentBehavior.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled),
+      aiAutoReviewEnabled:
+        typeof patch.aiAutoReviewEnabled === 'boolean'
+          ? patch.aiAutoReviewEnabled
+          : (currentBehavior.aiAutoReviewEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.aiAutoReviewEnabled),
       statusIslandEnabled:
         typeof patch.statusIslandEnabled === 'boolean'
           ? patch.statusIslandEnabled
@@ -358,6 +363,7 @@ export function createCoreSettings(
           remoteChatContentEnabled:
             typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
           sshEnabled: typeof raw.sshEnabled === 'boolean' ? raw.sshEnabled : undefined,
+          aiAutoReviewEnabled: typeof raw.aiAutoReviewEnabled === 'boolean' ? raw.aiAutoReviewEnabled : undefined,
           statusIslandEnabled: typeof raw.statusIslandEnabled === 'boolean' ? raw.statusIslandEnabled : undefined,
           statusIslandQuietOnFocusedRoute:
             typeof raw.statusIslandQuietOnFocusedRoute === 'boolean' ? raw.statusIslandQuietOnFocusedRoute : undefined,

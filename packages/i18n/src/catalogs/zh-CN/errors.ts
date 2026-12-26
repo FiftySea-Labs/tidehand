@@ -129,6 +129,49 @@ export const zhCNErrors: ExactTranslation<typeof enErrors> = {
   'errors.host.MODEL_ENDPOINT_FAILED': '无法连接模型服务。请检查地址后重试。',
   'errors.host.MODEL_DUPLICATE_DISPATCH': '模型运行时在缺少有效工具结果时重复发起了续轮，请点击重试重新发起本轮。',
   'errors.host.MODEL_TOOL_DENIED': '模型尝试调用本次运行未授权的工具，已拦截。',
+  'errors.host.MODEL_TOOL_DENIED_SHELL_DISABLED':
+    '模型尝试执行终端命令，但当前助手未开启「受控 Shell 命令」。如需允许执行命令，请在助手设置中开启 Shell 能力后重试。',
+  'errors.host.MODEL_TOOL_DENIED_PLAN_MODE':
+    '当前处于只读的规划模式（Plan Mode），已拦截写入或终端命令操作。如需继续执行，请退出规划模式后重试。',
+  'errors.host.MODEL_TOOL_DENIED_STRICT_MODE':
+    '当前运行处于严格受控模式（如共享会话、群聊或后台受限任务），已拦截本机文件或终端工具调用。',
+  'errors.host.MODEL_TOOL_DENIED_WORKSPACE_UNBOUND':
+    '当前助手未绑定本地工作区，已拦截本机文件或终端工具调用。请为助手绑定工作区后重试。',
+  'errors.host.MODEL_TOOL_DENIED_WORKSPACE_WRITE_DISABLED':
+    '当前 Flow 未开启工作区写入权限，已拦截文件修改操作。如需写入文件，请在 Flow 配置中开启工作区写入权限。',
+  'errors.host.MODEL_TOOL_DENIED_COMPUTER_USE_DISABLED':
+    '模型尝试通过命令模拟桌面键鼠操作，但当前未开启「电脑操控（Computer Use）」。如需允许桌面操控，请在设置中开启后重试。',
+  'errors.host.MODEL_TOOL_DENIED_HEADLESS_CHROME':
+    '已拦截通过命令行直接启动无头 Chrome 浏览器，请改用内置浏览器或预览工具继续。',
+  'errors.host.MODEL_TOOL_DENIED_DATA_ROOT':
+    '模型尝试通过本机工具访问搭把手受保护的内部应用数据（如内部数据库、密钥库或受限数据目录），已按安全策略拦截。可点击重试让模型改用内置受控工具继续。',
+  'errors.host.MODEL_TOOL_DENIED_KEYCHAIN': '模型尝试访问系统钥匙串（Keychain），已按安全策略拦截。',
+  'errors.host.MODEL_TOOL_DENIED_RUNTIME_TOKEN': '模型尝试访问受保护的运行时登录令牌，已按安全策略拦截。',
+  'errors.host.MODEL_TOOL_DENIED_SENSITIVE_PATH':
+    '模型尝试访问受保护的敏感路径或凭据文件（如密钥、环境变量或配置目录），已按安全策略拦截。',
+  'errors.host.MODEL_TOOL_DENIED_PROJECT_METADATA':
+    '模型尝试修改受保护的项目元数据目录（.tidehand），已按安全策略拦截。',
+  'errors.host.MODEL_TOOL_DENIED_IMMUTABLE_DIR':
+    '模型尝试修改项目中的只读资料目录，已按安全策略拦截。如需记录整理结果，可要求模型写入伴随笔记文件。',
+  'errors.host.MODEL_TOOL_DENIED_RUNTIME_DIR': '模型尝试访问受保护的运行时内部目录，已按安全策略拦截。',
+  'errors.host.MODEL_TOOL_DENIED_OUTSIDE_WORKSPACE':
+    '模型尝试访问当前工作区及已授权目录之外的路径，已按沙箱边界拦截。如需访问该目录，请先授权对应目录或在工作区内操作。',
+  'errors.host.MODEL_TOOL_DENIED_READONLY_DIR':
+    '模型尝试向只读授权目录写入文件，已拦截。如需修改，请授予写入权限或输出到当前工作区。',
+  'errors.host.MODEL_TOOL_DENIED_NATIVE_WEB':
+    '模型尝试调用内置联网搜索，但当前未开启联网搜索能力或请求携带了非搜索参数，已拦截。如需联网，请在助手设置中开启联网搜索。',
+  'errors.host.MODEL_TOOL_DENIED_GROUP_SHARING_CHANGED':
+    '群聊共享范围在运行期间发生变化，为保障安全已自动收紧权限并拦截本机工具调用。',
+  'errors.host.MODEL_TOOL_DENIED_SUPPRESSED_TOOL':
+    '模型尝试调用已被当前能力路由屏蔽的工具，已拦截。请重试让模型改用搭把手内置受控工具继续。',
+  'errors.host.MODEL_TOOL_DENIED_USER_DENIED': '你已拒绝该工具执行请求，模型未继续生成回复，本次运行已中止。',
+  'errors.host.MODEL_TOOL_DENIED_APPROVAL_UNAVAILABLE':
+    '当前运行需要人工审批才能执行该操作，但后台或受限场景无法弹出审批卡片，已自动拦截。如需自动执行，可调整助手权限策略后重试。',
+  'errors.host.MODEL_TOOL_DENIED_APPROVAL_ERROR': '工具审批流程异常中断，已按安全策略拦截本次调用，请重试。',
+  'errors.host.MODEL_TOOL_DENIED_PATH_GUARD':
+    '模型尝试访问未通过路径安全校验的目标（如无效路径或符号链接越界），已拦截。',
+  'errors.host.MODEL_TOOL_DENIED_POLICY':
+    '模型尝试调用的工具被当前运行的安全或权限策略拦截，可展开技术详情查看被拦截的工具与原因。',
   'errors.host.MODEL_GATEWAY_UNAVAILABLE': '本机模型网关未能启动，请重试或重启搭把手。',
   'errors.host.MODEL_FRAME_TOO_LARGE': '本次模型请求内容超过本机网关大小上限，请精简上下文后重试。',
   'errors.host.MODEL_REDIRECT_BLOCKED': '模型服务地址发生了重定向，出于安全原因已拦截，请检查端点地址配置。',

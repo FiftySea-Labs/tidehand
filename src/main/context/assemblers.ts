@@ -31,6 +31,7 @@ export interface AssembleBotSystemContextInput {
   isGroupChannel?: boolean;
   hasRestrictedWorkspace?: boolean;
   authorizedReadDirs?: readonly string[];
+  authorizedWriteDirs?: readonly string[];
   workspaceDoc?: { fileName: string; content: string };
   runtimeEnvLines: readonly string[];
   workspaceRosterText?: string;
@@ -235,14 +236,15 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
   } else if (input.workspacePath) {
     context.push(promptBlock('bot:workspace', 'workspace', buildWorkspacePolicyBlock(snapshot, input.workspacePath)));
   }
-  if (input.authorizedReadDirs?.length) {
-    context.push(
-      promptBlock(
-        'bot:authorized_dirs',
-        'workspace',
-        `Authorized read-only folders: ${input.authorizedReadDirs.join(', ')}`,
-      ),
-    );
+  if (input.authorizedReadDirs?.length || input.authorizedWriteDirs?.length) {
+    const dirLines: string[] = [];
+    if (input.authorizedReadDirs?.length) {
+      dirLines.push(`Authorized read-only folders: ${input.authorizedReadDirs.join(', ')}`);
+    }
+    if (input.authorizedWriteDirs?.length) {
+      dirLines.push(`Authorized writable folders: ${input.authorizedWriteDirs.join(', ')}`);
+    }
+    context.push(promptBlock('bot:authorized_dirs', 'workspace', dirLines.join('\n')));
   }
   if (input.workspaceDoc) {
     context.push(

@@ -2,6 +2,7 @@ import type { createAttention } from '../runtime/attention';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { isSessionInPrivacyIsolatedProject } from '../policy/project-privacy';
 import type { TrackProcess } from '../runtime/process-registry';
+import type { PermissionAutoReviewer } from '../policy/auto-review-contract';
 import {
   HostError,
   type Data,
@@ -125,6 +126,7 @@ export interface DomainRuntimePorts {
   models?: Models;
   compactionSummarizer?: CompactionSummarizer | undefined;
   skillLearningSynthesizer?: SkillLearningSynthesizer | undefined;
+  permissionAutoReviewer?: PermissionAutoReviewer | undefined;
   getGlobalQuietHours?: () => QuietHoursConfig;
   onBriefingDelivered?: (params: {
     botId: string;
@@ -200,6 +202,7 @@ export function createDomains(
   startComputerUseIfEnabled(): Promise<void>;
   startIdleSessionSweep?(): void;
   onBackgroundPreCompactionSettingChanged?(enabled: boolean): void;
+  onAiAutoReviewSettingChanged?(enabled: boolean): void;
   setBrowserDockHostWindow?(win: Electron.BrowserWindow | null): void;
   closeBrowserDock?(): void;
   resolveWorkspacePath?: ReturnType<typeof createWorkspaceFiles>['resolveApprovedPath'];
@@ -241,6 +244,7 @@ export function createDomains(
     models?: Models;
     compactionSummarizer?: CompactionSummarizer;
     skillLearningSynthesizer?: SkillLearningSynthesizer;
+    permissionAutoReviewer?: PermissionAutoReviewer;
     engineeringCapabilities: EngineeringCapabilities;
     tccGuard?: TccGuardHooks;
   } = {
@@ -588,6 +592,7 @@ export function createDomains(
     attachments,
     getChannelBridge: () => bridges.channel,
     getEngineeringCapabilities: () => bridges.engineeringCapabilities,
+    getPermissionAutoReviewer: () => bridges.permissionAutoReviewer,
     engineeringCommandRunner: options.engineeringCommandRunner,
     sshConfigDiscover: options.sshConfigDiscover,
     onSessionBoundary: (botId) => {
@@ -896,9 +901,15 @@ export function createDomains(
           android: ports.engineeringCapabilities.android === true,
         };
       }
-      if (ports.models) bridges.models = ports.models;
+      if (ports.models) {
+        bridges.models = ports.models;
+        const reviewer = (ports.models as Models & { reviewPermissionAction?: PermissionAutoReviewer })
+          .reviewPermissionAction;
+        if (reviewer && !('permissionAutoReviewer' in ports)) bridges.permissionAutoReviewer = reviewer;
+      }
       if ('compactionSummarizer' in ports) bridges.compactionSummarizer = ports.compactionSummarizer;
       if ('skillLearningSynthesizer' in ports) bridges.skillLearningSynthesizer = ports.skillLearningSynthesizer;
+      if ('permissionAutoReviewer' in ports) bridges.permissionAutoReviewer = ports.permissionAutoReviewer;
       if (ports.getGlobalQuietHours) bridges.getGlobalQuietHours = ports.getGlobalQuietHours;
       if (ports.onBriefingDelivered) bridges.onBriefingDelivered = ports.onBriefingDelivered;
       if (ports.webhookRelayBridge) bridges.webhookRelay = ports.webhookRelayBridge;
@@ -930,6 +941,9 @@ export function createDomains(
     startIdleSessionSweep: () => bots.startIdleSessionSweep?.(),
     onBackgroundPreCompactionSettingChanged: (enabled: boolean) =>
       bots.onBackgroundPreCompactionSettingChanged?.(enabled),
+    onAiAutoReviewSettingChanged: (enabled: boolean) => {
+      if (!enabled) tools.clearAutoReviewCache();
+    },
     setBrowserDockHostWindow: (win: Electron.BrowserWindow | null) => browser.setDockHostWindow?.(win),
     closeBrowserDock: () => browser.closeDock?.({ includeDetached: true }),
     async close() {

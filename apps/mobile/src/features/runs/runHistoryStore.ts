@@ -1,6 +1,7 @@
 import { create } from 'zustand';
+import { HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
 import type { EffectiveAclView } from '@tidehand/remote-protocol';
-import { tMobile, type MobileLanguage } from '../../i18n';
+import { formatMobileError, tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileRunInspectDetail } from '../bots/controlAndInsightsStore';
 import { canChatInGroup, canChatWithBot, canRunFlow, isOwnerAcl } from '../security/aclPermissions';
 
@@ -66,8 +67,18 @@ export interface MobileRunSummary {
   error?: string;
   errorDetail?: {
     code?: string;
+    causeCode?: string;
+    reason?: string;
+    errRef?: string;
+    protocolCode?: string | number;
+    protocolMessage?: string;
+    field?: string;
+    stderrTail?: string[];
+    toolLoop?: HostErrorDetails['toolLoop'];
+    toolDenial?: HostErrorDetails['toolDenial'];
     message?: string;
     category?: string;
+    [key: string]: unknown;
   };
   errorDismissed?: boolean;
   actualModel?: string;
@@ -308,8 +319,13 @@ export function summarizeMobileRunExcerpt(
     return { text: tMobile(language, 'mobile.runs.noUpdate'), tone: 'muted' };
   }
   if (isFailedRunStatus(run.status) && (run.error || run.errorDetail?.message)) {
-    const rawErr = (run.errorDetail?.message || run.error || '').replace(/\s+/g, ' ').trim();
-    return { text: rawErr.slice(0, 120), tone: 'danger' };
+    const rawCode = typeof run.error === 'string' ? run.error.trim() : '';
+    const rawErr =
+      rawCode && HOST_ERROR_CODE_PATTERN.test(rawCode)
+        ? formatMobileError(language, rawCode, run.errorDetail as HostErrorDetails | undefined).message
+        : run.errorDetail?.message || rawCode;
+    const normalized = rawErr.replace(/\s+/g, ' ').trim();
+    return { text: normalized.slice(0, 120), tone: 'danger' };
   }
   const rawBody = (run.result?.summary || run.text || '').trim();
   if (!rawBody) return { text: '', tone: 'muted' };

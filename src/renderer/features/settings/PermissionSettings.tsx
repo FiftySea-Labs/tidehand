@@ -14,6 +14,7 @@ import { HostQuietHoursSection, type DesktopSettingsData } from './DesktopPrefer
 import { SystemPermissionsPanel } from './SystemPermissionsPanel';
 import { TrustedLanEndpointsSection } from './TrustedLanEndpointsSection';
 import type { Grant, McpServer } from './capability-types';
+import type { ModelDirectory } from './model-types';
 import { useActiveSettingsTarget } from './search/anchor';
 
 interface VaultPublicEntry {
@@ -143,6 +144,7 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
         hash.includes('target=permissions.encryptedVault') ||
         hash.includes('target=permissions.remoteChatContent') ||
         hash.includes('target=permissions.sshTools') ||
+        hash.includes('target=permissions.aiAutoReview') ||
         hash.includes('target=permissions.trustedLan')
       ) {
         setActiveTab('grants');
@@ -157,6 +159,7 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
   const approvalRules = createHostQuery<ApprovalRuleRecord[]>('approvalRules.list', localOnly, true);
   const vault = createHostQuery<VaultPublicEntry[]>('vault.list', localOnly, true);
   const sshHosts = createHostQuery<SshHostsSnapshot>('ssh.listHosts', localOnly, true);
+  const modelDirectory = createHostQuery<ModelDirectory>('models.list', localOnly, true);
   const targets = createExecutorDirectory();
   const [editor, setEditor] = createSignal<Grant | 'new'>();
   const [vaultEditor, setVaultEditor] = createSignal<VaultPublicEntry | 'new'>();
@@ -265,6 +268,36 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
     );
   }
 
+  function toggleAiAutoReview(enabled: boolean) {
+    const current = desktopSettings.data();
+    if (!current) return;
+    void privacyAction.execute(
+      () =>
+        invoke('settings.updateBehavior', {
+          expectedVersion: current.version,
+          behavior: {
+            aiAutoReviewEnabled: enabled,
+          },
+        }),
+      () => {
+        desktopSettings.refresh();
+      },
+    );
+  }
+
+  const configuredAuxiliaryCount = () => (modelDirectory.data()?.roleDefaults?.auxiliary ?? []).filter(Boolean).length;
+
+  const aiAutoReviewDescription = () => {
+    const base = t('desktop.settingsGeneral.aiAutoReviewDesc');
+    const count = configuredAuxiliaryCount();
+    if (modelDirectory.loading()) return base;
+    const detail =
+      count > 0
+        ? t('desktop.settingsGeneral.aiAutoReviewAuxReady', { count })
+        : t('desktop.settingsGeneral.aiAutoReviewAuxMissing');
+    return `${base} ${detail}`;
+  };
+
   const sshToolsDescription = () => {
     const base = t('desktop.settingsGeneral.sshToolsDesc');
     const summary = sshHosts.data();
@@ -340,6 +373,22 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
                   checked={current().behavior?.sshEnabled !== false}
                   disabled={privacyAction.pending()}
                   onChange={(checked) => toggleSshTools(checked)}
+                />
+              </div>
+              <div class="setting-row" data-setting-target="permissions.aiAutoReview">
+                <SwitchField
+                  label={t('desktop.settingsGeneral.aiAutoReviewLabel')}
+                  description={aiAutoReviewDescription()}
+                  descriptionAction={
+                    <Show when={!modelDirectory.loading() && configuredAuxiliaryCount() === 0}>
+                      <a class="text-link" href={href('settings/models/routes?target=routes.subagentAuxiliary')}>
+                        {t('desktop.settingsGeneral.aiAutoReviewConfigureAux')}
+                      </a>
+                    </Show>
+                  }
+                  checked={current().behavior?.aiAutoReviewEnabled === true}
+                  disabled={privacyAction.pending()}
+                  onChange={(checked) => toggleAiAutoReview(checked)}
                 />
               </div>
             </div>

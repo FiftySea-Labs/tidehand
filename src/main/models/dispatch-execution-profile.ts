@@ -2,7 +2,8 @@ import type { PreparedRun, Run, Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { readProjectImmutableDirsSync } from '../policy/project-scope';
-import { isPrivateOwnerNativeGroupChat } from '../policy/trusted-policy';
+import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
+import { isExternalGroupChannel, isNativeGroupChatRun, isPrivateOwnerNativeGroupChat } from '../policy/trusted-policy';
 import { resolveExecutorWorkspace } from '../policy/workspace-scope';
 import { collectVerifiedGrantedDirs, resolveExecutionProfile, type ToolExecutionProfile } from './execution-profile';
 
@@ -54,6 +55,11 @@ export function resolveDispatchExecutionProfile(params: {
   const checkPrivateOwnerGroup = () =>
     isPrivateOwnerNativeGroupChat(store, run, isEffectiveNonOwner ? { id: 'non-owner' } : undefined);
   const privateOwnerGroup = checkPrivateOwnerGroup();
+  const isOwnerSkillEligible =
+    !isEffectiveNonOwner && !isExternalGroupChannel(run) && (!isNativeGroupChatRun(run) || privateOwnerGroup);
+  const allowedSkillDirs = isOwnerSkillEligible
+    ? collectActiveManagedSkillDirs(store, run.request.executor, dataRootHint)
+    : [];
 
   return resolveExecutionProfile({
     run,
@@ -63,6 +69,7 @@ export function resolveDispatchExecutionProfile(params: {
     ...(privateOwnerGroup ? { isPrivateOwnerGroupStillValid: checkPrivateOwnerGroup } : {}),
     ...(mergedReadOnlyDirs.length ? { readOnlyDirs: mergedReadOnlyDirs } : {}),
     ...(grantedWritableDirs.length ? { writableDirs: grantedWritableDirs } : {}),
+    ...(allowedSkillDirs.length ? { allowedSkillDirs } : {}),
     ...(!isEffectiveNonOwner && effectiveWs.ownBotSandboxPath
       ? { ownBotSandboxPath: effectiveWs.ownBotSandboxPath }
       : {}),

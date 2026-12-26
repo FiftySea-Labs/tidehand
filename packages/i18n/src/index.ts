@@ -43,6 +43,7 @@ export {
   type FormatHostErrorOptions,
   formatHostError,
   formatInboxRunFailureMessage,
+  formatToolDenialSummary,
   formatToolLoopSummary,
   HOST_ERROR_CODE_PATTERN,
   type HostErrorDetails,

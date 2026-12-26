@@ -1,4 +1,10 @@
-import { formatHostError, formatToolLoopSummary, HOST_ERROR_CODE_PATTERN, type HostErrorDetails } from '@tidehand/i18n';
+import {
+  formatHostError,
+  formatToolDenialSummary,
+  formatToolLoopSummary,
+  HOST_ERROR_CODE_PATTERN,
+  type HostErrorDetails,
+} from '@tidehand/i18n';
 import type { Data, Run, RunErrorDetail } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 
@@ -73,7 +79,8 @@ export function formatDelegationSystemErrorSummary(error: string, errorDetail?: 
       ? redactText(errorDetail.reason.trim(), { maxLength: 120 })
       : undefined;
   const toolLoop = formatToolLoopSummary(errorDetail?.toolLoop);
-  const tagParts = [trimmed, reason, toolLoop].filter((part): part is string => Boolean(part));
+  const toolDenial = formatToolDenialSummary(errorDetail?.toolDenial);
+  const tagParts = [trimmed, reason, toolLoop, toolDenial].filter((part): part is string => Boolean(part));
   return redactText(`${readable} [${tagParts.join(' · ')}]`, { maxLength: 800 });
 }
 
@@ -104,6 +111,10 @@ export function formatChildRunFailureForWakeup(run: Run, fallbackError?: string)
   const toolLoopSummary = formatToolLoopSummary(detail?.toolLoop);
   if (toolLoopSummary) {
     lines.push(`Tool loop: ${redactText(toolLoopSummary, { maxLength: 180 })}`);
+  }
+  const toolDenialSummary = formatToolDenialSummary(detail?.toolDenial);
+  if (toolDenialSummary) {
+    lines.push(`Tool denial: ${redactText(toolDenialSummary, { maxLength: 180 })}`);
   }
   if (detail?.timeoutKind) {
     const secs =
@@ -158,6 +169,7 @@ export function buildChildResultUnknownDetails(childRun: Run): Data {
     ...(childRun.error ? { childError: childRun.error } : {}),
     ...(detail?.reason ? { reason: detail.reason } : {}),
     ...(detail?.toolLoop ? { toolLoop: detail.toolLoop } : {}),
+    ...(detail?.toolDenial ? { toolDenial: detail.toolDenial } : {}),
     ...(detail?.protocolMessage ? { protocolMessage: detail.protocolMessage } : {}),
     ...(detail?.errRef ? { childErrRef: detail.errRef } : {}),
     ...(lastFailedStep ? { lastFailedStep } : {}),

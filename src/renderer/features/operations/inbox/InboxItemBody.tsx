@@ -1,4 +1,9 @@
-import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
+import {
+  formatInboxRunFailureMessage,
+  formatToolDenialSummary,
+  formatToolLoopSummary,
+  type HostErrorDetails,
+} from '@tidehand/i18n';
 import {
   estimateTextLineOverflow,
   formatInboxDiagnosticDetails,
@@ -96,8 +101,13 @@ export function InboxItemBody(props: {
     });
   const summaryNeedsExpand = () => estimateTextLineOverflow(fullCopy().summary, 4, 84);
   const techText = () => {
-    const errorDetail = payload().errorDetail as { toolLoop?: HostErrorDetails['toolLoop'] } | undefined;
-    return formatInboxDiagnosticDetails(payload(), formatToolLoopSummary(errorDetail?.toolLoop));
+    const errorDetail = payload().errorDetail as
+      | { toolLoop?: HostErrorDetails['toolLoop']; toolDenial?: HostErrorDetails['toolDenial'] }
+      | undefined;
+    return formatInboxDiagnosticDetails(
+      payload(),
+      formatToolLoopSummary(errorDetail?.toolLoop) ?? formatToolDenialSummary(errorDetail?.toolDenial),
+    );
   };
 
   const pairingInfo = () =>

@@ -30,6 +30,7 @@ import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -395,11 +396,15 @@ export async function prepareShellExecution(params: {
   ) {
     throw new HostError('FILE_NOT_FOUND', { path: displayCwd });
   }
-  const assessment = assessShellCommand(command, realWorkspace);
   const isNativeGroupChat = isNativeGroupChatRun(execution.run);
   const privateOwnerGroup = isNativeGroupChat
     ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
     : false;
+  const isOwnerSkillEligible = !nonOwner && !isGroupChannel && (!isNativeGroupChat || privateOwnerGroup);
+  const allowedSkillDirs = isOwnerSkillEligible
+    ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
+    : [];
+  const assessment = assessShellCommand(command, realWorkspace, allowedSkillDirs.length ? allowedSkillDirs : undefined);
   const shellAccess = resolveEffectiveShellAccess(principalPolicy);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel,
@@ -420,13 +425,15 @@ export async function prepareShellExecution(params: {
   // Under Owner 1:1 `trusted` mode, or when a non-owner is explicitly granted `shellAccess: 'unsandboxed'`,
   // run directly in the host environment without process sandboxing.
   // Enabling `allowTrustedMode` alone NEVER disables `macos-seatbelt` when `shellAccess === 'sandboxed'`.
+  const dataRootGuardOptions = allowedSkillDirs.length ? { allowedSkillExecDirs: allowedSkillDirs } : undefined;
   const secondaryReadDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
+  const seatbeltExtraReadDirs = [...(secondaryReadDirs ?? []), ...allowedSkillDirs];
   const skipProcessSandbox = (!nonOwner && trustedOwnerBypass) || (nonOwner && shellAccess === 'unsandboxed');
   const plan: SandboxedSpawnPlan = skipProcessSandbox
     ? { command: shellBin, args: shellArgs, sandboxed: false, engine: 'none' }
     : wrapWithProcessSandbox(shellBin, shellArgs, {
         workspacePath: realWorkspace,
-        ...(secondaryReadDirs?.length ? { extraReadDirs: secondaryReadDirs } : {}),
+        ...(seatbeltExtraReadDirs.length ? { extraReadDirs: seatbeltExtraReadDirs } : {}),
         ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
         ...(ws.immutableDirs?.length ? { immutableDirs: ws.immutableDirs } : {}),
         ...(ws.excludedSubdirs?.length ? { excludedSubdirs: ws.excludedSubdirs } : {}),
@@ -460,7 +467,18 @@ export async function prepareShellExecution(params: {
   // while pure read-only shell commands (`cat`, `ls`, `head`, `rg`, `cp`) remain seamlessly allowed.
   if (
     !plan.sandboxed &&
-    shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths, secondaryReadDirs)
+    shellReferencesDataRoot(
+      command,
+      dataRoot,
+      realCwd,
+      realWorkspace,
+      runReadFilePaths,
+      secondaryReadDirs,
+      0,
+      undefined,
+      undefined,
+      dataRootGuardOptions,
+    )
   ) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', {
       reason: 'Shell commands cannot access TideHand internal data storage or database files.',
@@ -511,9 +529,21 @@ export async function prepareShellExecution(params: {
     displayCwd,
   );
   const touchesSensitiveTarget =
+    assessment.promptEachTime === true ||
     SENSITIVE_SHELL_RE.test(command) ||
     touchesProjectProtectedPath ||
-    shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths, secondaryReadDirs) ||
+    shellReferencesDataRoot(
+      command,
+      dataRoot,
+      realCwd,
+      realWorkspace,
+      runReadFilePaths,
+      secondaryReadDirs,
+      0,
+      undefined,
+      undefined,
+      dataRootGuardOptions,
+    ) ||
     shellTouchesWorkspaceSkillPath(command, realCwd) ||
     shellTouchesWorkspaceSkillPath(displayCwd);
   const touchesOutsideWorkspace = shellSegmentsReferenceOutsideWorkspace(assessment.segments, realCwd, realWorkspace, [
