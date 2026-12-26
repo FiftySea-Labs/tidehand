@@ -601,11 +601,11 @@ export async function prepareShellExecution(params: {
             (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
 
   // Once an eligible Owner interactive run requires explicit approval (`mustApprove === true`)
-  // for a non-readonly command, unlock Seatbelt write access STRICTLY for the specific Skill dir(s)
-  // or own BOT sandbox actually targeted by this command (never unrelated enabled skills), and
-  // surface those directories in the approval reasons shown to the user.
+  // for a non-readonly command, identify the exact Skill dir(s) or own BOT sandbox targeted by
+  // this command (never unrelated enabled skills), unlock Seatbelt write access strictly for those
+  // directories when sandboxed, and surface them in the approval reasons shown to the user across
+  // all platforms (macOS, Linux, Windows).
   if (
-    plan.sandboxed &&
     mustApprove &&
     canMutateOwnerSkillAndSandbox &&
     assessment.risk !== 'safe_readonly' &&
@@ -649,7 +649,9 @@ export async function prepareShellExecution(params: {
       );
     });
     if (targetedApprovedWriteDirs.length > 0) {
-      plan = buildSandboxPlan(targetedApprovedWriteDirs);
+      if (plan.sandboxed) {
+        plan = buildSandboxPlan(targetedApprovedWriteDirs);
+      }
       const dirLabels = targetedApprovedWriteDirs.map((dir) => basename(dir) || dir).join(', ');
       assessment.reasons.push(`Approving unlocks write access to targeted Skill/BOT directory: ${dirLabels}.`);
     }
