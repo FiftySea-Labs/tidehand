@@ -61,6 +61,7 @@ export function ProjectChatPane(props: {
   onSelectEntry?: (sel: ProjectActiveSelection) => void;
   onOpenSettings?: () => void;
   onFilesMutated?: () => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   pendingPrompt?: { seq: number; prompt: string; sendImmediately?: boolean };
   chatMode: ProjectChatMode;
@@ -1010,6 +1011,7 @@ export function ProjectChatPane(props: {
                   rolloverNoticeSlot={rolloverNoticeSlot()}
                   onSelectSession={(sid) => props.onChangeSession(sid)}
                   onSessionResolved={handleSessionResolved}
+                  onOpenLocalPath={props.onOpenLocalPath}
                   onOpenPdfCitation={props.onOpenPdfCitation}
                   onRegisterDraftSetter={(setter) => {
                     draftSetter = setter;
@@ -1038,6 +1040,7 @@ export function ProjectChatPane(props: {
               rolloverNoticeSlot={rolloverNoticeSlot()}
               onSelectSession={(sid) => props.onChangeSession(sid)}
               onSessionResolved={handleSessionResolved}
+              onOpenLocalPath={props.onOpenLocalPath}
               onOpenPdfCitation={props.onOpenPdfCitation}
               onRegisterDraftSetter={(setter) => {
                 draftSetter = setter;

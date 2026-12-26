@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Linking, Platform, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
@@ -53,6 +53,7 @@ export interface InlineMarkdownTextProps {
   blockKey?: string;
   copiedKey?: string | null;
   onCopyPath?: (key: string, path: string) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenInternalRoute?: (internalRoute: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onOpenWikiLink?: (target: string) => void;
@@ -318,14 +319,28 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
             return;
           }
           if (classified.action === 'copy_path' && classified.copyPath) {
-            if (props.onCopyPath) {
-              props.onCopyPath(linkCopyKey, classified.copyPath);
-            } else {
-              void Clipboard.setStringAsync(classified.copyPath).catch(() => {});
-              if (Platform.OS === 'ios') {
-                void Haptics.selectionAsync().catch(() => {});
+            const targetPath = classified.copyPath;
+            const fallbackCopy = () => {
+              if (props.onCopyPath) {
+                props.onCopyPath(linkCopyKey, targetPath);
+              } else {
+                void Clipboard.setStringAsync(targetPath).catch(() => {});
+                if (Platform.OS === 'ios') {
+                  void Haptics.selectionAsync().catch(() => {});
+                }
               }
+            };
+            if (props.onOpenLocalPath) {
+              void Promise.resolve(props.onOpenLocalPath(targetPath))
+                .then((opened) => {
+                  if (!opened) fallbackCopy();
+                })
+                .catch(() => {
+                  fallbackCopy();
+                });
+              return;
             }
+            fallbackCopy();
           }
         };
 
@@ -391,10 +406,11 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
             <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
           );
         return (
-          <Text key={spanKey} onPress={handleLinkPress}>
-            <View
+          <Text key={spanKey}>
+            <Pressable
               collapsable={false}
-              pointerEvents="none"
+              accessibilityRole="link"
+              onPress={handleLinkPress}
               style={[
                 styles.inlineChipWrap,
                 {
@@ -445,7 +461,7 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
                   ) : null}
                 </Text>
               </View>
-            </View>
+            </Pressable>
           </Text>
         );
       }

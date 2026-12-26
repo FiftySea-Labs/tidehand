@@ -7,6 +7,8 @@ import {
   type Handlers,
   type Item,
   type Models,
+  type PreparedRun,
+  type Run,
   type Store,
   type TurnChangeSetSummary,
 } from '../../../shared/host';
@@ -58,6 +60,7 @@ import {
   evaluateProjectConversationRollover,
   evaluateProjectCrossTopicNudge,
   listProjectConversations,
+  notifyProjectRunSettled,
   recordSessionFileReference,
 } from './lifecycle';
 import { listProjectSchedules } from './schedules';
@@ -1172,6 +1175,15 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       prepared: Parameters<typeof decorateProjectRun>[2],
       opts?: Parameters<typeof decorateProjectRun>[3],
     ) => decorateProjectRun(store, run, prepared, { aclStore, ...opts }),
+    notifyRunSettled: (run: Run, prepared?: PreparedRun) =>
+      notifyProjectRunSettled({
+        store,
+        run,
+        prepared,
+        invalidateIndexCache: invalidateProjectIndexCache,
+        scheduleFullIndex: (project) => projectIndexer.scheduleFullIndex(project),
+        onProjectFsChanged: options.onProjectFsChanged,
+      }),
     resolveFilePath: (projectId: string, relPath: string, allowEmpty = false) => {
       const project = get(projectId);
       return resolveSafeProjectPath(project.rootPath, relPath, { allowEmpty, mustExist: true });

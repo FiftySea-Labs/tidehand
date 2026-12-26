@@ -2,11 +2,12 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
-import { isSupersededSteerRun, type Item, type Run, type Store } from '../../../shared/host';
+import { isSupersededSteerRun, type Item, type PreparedRun, type Run, type Store } from '../../../shared/host';
 import {
   PROJECT_HANDOFF_MAX_BYTES,
   type ProjectConversationSummary,
   type ProjectCrossTopicNudge,
+  type ProjectFsDeltaEvent,
   type ProjectRecord,
   type ProjectRolloverEvaluation,
 } from '../../../shared/projects';
@@ -17,6 +18,7 @@ import {
   type StoredSessionRecord,
 } from '../../../shared/store-tables';
 import { isPathInExcludedSubdir, isProjectMetadataRelPath, normalizeProjectRelPath } from '../../policy/project-scope';
+import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -726,4 +728,47 @@ export function listProjectConversations(
         a.sessionId.localeCompare(b.sessionId),
     )
     .slice(0, limit);
+}
+
+/**
+ * Triggers post-run incremental project reindexing and broadcasts a full-refresh FS delta
+ * when a Project-scoped BOT, Group Chat, or Flow run settles, ensuring externally or ACP-written
+ * files become visible and searchable immediately even if no client watcher was attached during the run.
+ */
+export function notifyProjectRunSettled(params: {
+  store: Store;
+  run: Run;
+  prepared?: PreparedRun;
+  invalidateIndexCache: (projectId: string) => void;
+  scheduleFullIndex: (project: ProjectRecord) => void;
+  onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+}): void {
+  const { store, run, prepared } = params;
+  if (
+    run.request.trigger === 'memory_review' ||
+    run.request.trigger === 'memory_curation' ||
+    run.request.trigger === 'flow_retrospective' ||
+    run.request.trigger === 'flow_builder'
+  ) {
+    return;
+  }
+  if (run.startedAt === undefined && run.status !== 'succeeded') return;
+  const explicitProjectId =
+    typeof prepared?.metadata?.projectId === 'string' && prepared.metadata.projectId.trim()
+      ? prepared.metadata.projectId.trim()
+      : undefined;
+  const project = explicitProjectId
+    ? store.get<ProjectRecord>(STORE_TABLES.projects, explicitProjectId)
+    : resolveActiveProjectForRun(store, run);
+  if (!project || project.archived) return;
+  params.invalidateIndexCache(project.id);
+  params.scheduleFullIndex(project);
+  params.onProjectFsChanged?.({
+    projectId: project.id,
+    relPaths: [],
+    fullRefresh: true,
+    manifestChanged: false,
+    automationsChanged: false,
+    memoryChanged: false,
+  });
 }

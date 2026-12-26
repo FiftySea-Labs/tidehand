@@ -565,6 +565,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
       onShareMenuOpenChange={(msgId, open) =>
         setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))
       }
+      onOpenLocalPath={props.onOpenLocalPath}
       onOpenPdfCitation={props.onOpenPdfCitation}
       onA2uiAction={handleA2uiAction}
     />

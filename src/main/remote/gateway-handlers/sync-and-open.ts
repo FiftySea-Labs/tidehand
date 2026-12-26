@@ -4,6 +4,7 @@ import { isFailedDisplayRun, isSupersededSteerRun, type HostResponse, type Run }
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isOwnerPolicy, isRunWaitingOnlyOnDelegatedApproval } from '../acl';
 import { projectRemoteResult } from '../projector';
+import { rewriteRemotePayloadProjectLinks } from '../project-link-rewrite';
 import type { GatewayNativeActionHandler } from './types';
 
 function isInternalProactiveReflection(raw: unknown): boolean {
@@ -227,7 +228,16 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const rawPage = pageRes.ok
       ? ctx.aclEnforcer.filterRpcResult(policy, 'conversations.page', { botId }, pageRes.value)
       : null;
-    const projectedPageForEtag = rawPage ? projectRemoteResult('conversations.page', rawPage) : null;
+    const rewrittenPage = rawPage
+      ? rewriteRemotePayloadProjectLinks(
+          ctx.store,
+          policy,
+          'conversations.page',
+          { botId, sessionId: activeSessionId },
+          rawPage,
+        )
+      : null;
+    const projectedPageForEtag = rewrittenPage ? projectRemoteResult('conversations.page', rewrittenPage) : null;
     const etag = projectedPageForEtag ? ctx.computePayloadEtag(projectedPageForEtag) : undefined;
     const pageUnchanged = Boolean(
       activeSessionId && etag && ifNoneMatch && ifNoneMatch === etag && ifNoneMatchSessionId === activeSessionId,

@@ -1138,20 +1138,17 @@ export function createDomains(
       prepared: PreparedRun | undefined,
       options?: { commitSettledRun?: (patch?: Partial<Run>) => Run },
     ): Partial<Run> | undefined {
-      const commit = (patch?: Partial<Run>): Run => {
-        if (options?.commitSettledRun) return options.commitSettledRun(patch);
-        return patch ? store.put<Run>(STORE_TABLES.runs, { ...run, ...patch }) : run;
-      };
-      if (run.request.trigger === 'memory_review') {
-        reviews.settle(run, prepared);
-        return void commit();
-      }
-      if (run.request.trigger === 'memory_curation') {
-        curation.settle(run, prepared);
-        return void commit();
-      }
-      if (run.request.trigger === 'flow_retrospective') {
-        flowRetrospective.settle(run, prepared);
+      const commit = (patch?: Partial<Run>): Run =>
+        options?.commitSettledRun
+          ? options.commitSettledRun(patch)
+          : patch
+            ? store.put<Run>(STORE_TABLES.runs, { ...run, ...patch })
+            : run;
+      const aux = { memory_review: reviews, memory_curation: curation, flow_retrospective: flowRetrospective }[
+        run.request.trigger as 'memory_review' | 'memory_curation' | 'flow_retrospective'
+      ];
+      if (aux) {
+        aux.settle(run, prepared);
         return void commit();
       }
       if (run.request.trigger === 'flow_builder') return void commit();
@@ -1189,6 +1186,7 @@ export function createDomains(
       }
       tools.settle(settledRun);
       botTasks.settleRun(settledRun);
+      projects.notifyRunSettled(settledRun, prepared);
       return patch;
     },
     callTool: tools.callTool,

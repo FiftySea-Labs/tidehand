@@ -108,6 +108,7 @@ export interface BotChatMessageRowProps {
   onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
   onFoldChange?: (messageId: string, folded: boolean) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
 }
 
@@ -503,6 +504,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
                   onResolveLocalImage={props.onResolveLocalImage}
                   onSubmitA2ui={props.onSubmitA2ui}
                   onOpenPdfCitation={props.onOpenPdfCitation}
+                  onOpenLocalPath={props.onOpenLocalPath}
                   onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
                   onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
                 />

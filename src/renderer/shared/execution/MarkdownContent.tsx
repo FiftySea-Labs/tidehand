@@ -779,6 +779,7 @@ export function MarkdownContent(props: {
   onArtifactMessage?: (text: string) => void;
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   interactiveTaskCheckboxes?: boolean;
   resolveLocalImageUrl?: (imgPath: string) => Promise<{ url: string; name: string } | null>;
@@ -931,6 +932,18 @@ export function MarkdownContent(props: {
       .catch(() => {});
   }
 
+  function activateLocalLinkPath(targetPath: string) {
+    if (!props.onOpenLocalPath) {
+      copyLocalLinkPath(targetPath);
+      return;
+    }
+    void Promise.resolve(props.onOpenLocalPath(targetPath))
+      .then((opened) => {
+        if (!opened) copyLocalLinkPath(targetPath);
+      })
+      .catch(() => copyLocalLinkPath(targetPath));
+  }
+
   function navigateInternalRoute(internalRoute: string) {
     const flowRunMatch = /^flows\/[^/]+\/runs\/([^/]+)$/.exec(internalRoute);
     const desktopCandidate = flowRunMatch ? `runs/${flowRunMatch[1]}` : internalRoute;
@@ -982,7 +995,7 @@ export function MarkdownContent(props: {
     const localChip = target?.closest<HTMLElement>('[data-copy-path]');
     if (localChip?.dataset.copyPath) {
       event.preventDefault();
-      copyLocalLinkPath(localChip.dataset.copyPath);
+      activateLocalLinkPath(localChip.dataset.copyPath);
       return;
     }
     const btn = target?.closest<HTMLButtonElement>('[data-remote-img-load="1"]');
@@ -1016,7 +1029,7 @@ export function MarkdownContent(props: {
     const localChip = target?.closest<HTMLElement>('[data-copy-path]');
     if (localChip?.dataset.copyPath) {
       event.preventDefault();
-      copyLocalLinkPath(localChip.dataset.copyPath);
+      activateLocalLinkPath(localChip.dataset.copyPath);
     }
   }
 

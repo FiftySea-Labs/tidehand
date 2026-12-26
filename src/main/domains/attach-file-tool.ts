@@ -12,6 +12,7 @@ import {
 } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { isPathInExcludedSubdir } from '../policy/project-scope';
+import { recordProjectToolFileReference } from './projects/lifecycle';
 import { classifyAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { validateImageBuffer } from './image-validation';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
@@ -314,6 +315,15 @@ export async function executeAttachFile(deps: {
     origin: 'deliverable',
   });
   recordRunDeliverableAttachment(store, execution.run.id, meta);
+
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
+  const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+  if (ws.projectId) {
+    recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
+  }
 
   return {
     attached: true,

@@ -65,6 +65,7 @@ export interface GroupTranscriptRowProps {
   onRetryMemberRun: (runId: string) => void;
   onPreviewAttachment: (att: AttachmentMeta) => void;
   onShareMenuOpenChange: (msgId: string, open: boolean) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onA2uiAction: (
     messageId: string,
@@ -404,6 +405,7 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
                     scopeKey={msg().id}
                     workspaceOwner={{ kind: 'bot', id: senderBot().id }}
                     disabled={props.readOnly || isStreaming()}
+                    onOpenLocalPath={props.onOpenLocalPath}
                     onOpenPdfCitation={props.onOpenPdfCitation}
                     onA2uiAction={(act, summary, blockId, cardAction, displayText) =>
                       props.onA2uiAction(msg().id, msg().runId, act, summary, blockId, cardAction, displayText)

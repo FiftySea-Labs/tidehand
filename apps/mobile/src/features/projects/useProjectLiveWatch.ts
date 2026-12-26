@@ -82,6 +82,24 @@ export function useProjectLiveWatch(params: {
     return mountProjectWatchLifecycle({ projectId, startProjectWatch });
   }, [activeHostId, hostOnlineEpoch, isFocused, isOnline, projectId, startProjectWatch, supportsV2]);
 
+  // Re-fetch the active directory listing whenever the screen regains focus OR the host
+  // reconnects (`hostOnlineEpoch` advances while focused & online, such as returning from
+  // iOS lock screen while staying on the same Project screen), skipping the initial mount
+  // which is already loaded by `useProjectStudioLoaders`.
+  const wasFocusedRef = useRef(isFocused);
+  const lastOnlineEpochRef = useRef(hostOnlineEpoch);
+  useEffect(() => {
+    const previouslyFocused = wasFocusedRef.current;
+    const prevEpoch = lastOnlineEpochRef.current;
+    wasFocusedRef.current = isFocused;
+    lastOnlineEpochRef.current = hostOnlineEpoch;
+    const regainedFocus = !previouslyFocused && isFocused;
+    const reconnectedOnline = hostOnlineEpoch > prevEpoch && isFocused;
+    if ((regainedFocus || reconnectedOnline) && projectId && isOnline) {
+      void refreshDir();
+    }
+  }, [hostOnlineEpoch, isFocused, isOnline, projectId, refreshDir]);
+
   const lastFsEventKeyRef = useRef(fsEventKey);
   const lastFsRevRef = useRef(projectFsEvent?.revision ?? 0);
 
