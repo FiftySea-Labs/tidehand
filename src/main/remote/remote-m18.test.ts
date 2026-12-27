@@ -738,7 +738,15 @@ test('AC-M18-ACP: non-owner models.list scrubs owner connections while forwardin
         },
       ],
       models: [
-        { id: 'deepseek-v4-pro', modelId: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', connectionId: 'conn-dsh' },
+        {
+          id: 'deepseek-v4-pro',
+          modelId: 'deepseek-v4-pro',
+          name: 'DeepSeek V4 Pro',
+          connectionId: 'conn-dsh',
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+          fast: true,
+        },
       ],
       routes: [{ id: 'r1', name: 'Owner Route' }],
     }),
@@ -761,6 +769,9 @@ test('AC-M18-ACP: non-owner models.list scrubs owner connections while forwardin
     assert.equal(scrubbed.models.length, 1);
     assert.equal(scrubbed.models[0].modelId, 'deepseek-v4-pro');
     assert.equal(scrubbed.models[0].streamingMode, 'step-committed');
+    assert.deepEqual(scrubbed.models[0].efforts, ['low', 'medium', 'high']);
+    assert.equal(scrubbed.models[0].defaultEffort, 'medium');
+    assert.equal(scrubbed.models[0].fast, true);
     assert.equal(scrubbed.models[0].connectionId, undefined);
   } finally {
     h.cleanup();

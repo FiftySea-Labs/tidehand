@@ -468,10 +468,12 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
                 }
               : undefined
           }
-          onSelect={(selection) => {
-            setShowModels(false);
+          onSelect={(selection, options) => {
             const scope = modelPickerScope;
-            setModelPickerScope('session');
+            if (!options?.keepOpen) {
+              setShowModels(false);
+              setModelPickerScope('session');
+            }
             const plan = resolveMobileModelPickerSelectionPlan({
               scope,
               botId,

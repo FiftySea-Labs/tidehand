@@ -20,10 +20,13 @@ import {
 } from '@tidehand/composer-kit';
 import type { MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
 import {
+  buildSelectionWithOptions,
   filterActiveModelCatalog,
   formatEffortLabel,
   formatModelConnectionMeta,
   resolveEffectiveModelSelection,
+  resolvePickerRowSelectionPayload,
+  resolveSelectionModelCapabilities,
   type MobileEffortLevel,
   type ResolvedMobileModelSelection,
 } from '../features/bots/modelSelection';
@@ -646,12 +649,10 @@ export function SessionSwitcherModal(props: {
   );
 }
 
-const EFFORT_OPTIONS = [
-  { id: '' as MobileEffortLevel, labelKey: 'mobile.effort.default' as const },
-  { id: 'low' as MobileEffortLevel, labelKey: 'mobile.effort.low' as const },
-  { id: 'medium' as MobileEffortLevel, labelKey: 'mobile.effort.medium' as const },
-  { id: 'high' as MobileEffortLevel, labelKey: 'mobile.effort.high' as const },
-] as const;
+export interface ModelPickerSelectOptions {
+  /** Keeps the picker open after an in-place effort/fast update on the active model. */
+  keepOpen?: boolean;
+}
 
 export interface ModelPickerContentProps {
   active?: boolean;
@@ -660,6 +661,7 @@ export interface ModelPickerContentProps {
   botSelection?: Record<string, unknown>;
   resolvedSelection?: ResolvedMobileModelSelection;
   activeSelectionKey?: string;
+  excludeOptInEfforts?: boolean;
   scopeHint?: string;
   hasOverride?: boolean;
   allowClear?: boolean;
@@ -667,7 +669,7 @@ export interface ModelPickerContentProps {
   onClear?: () => void;
   promoteLabel?: string;
   onPromoteToDefault?: () => void;
-  onSelect: (selection: Record<string, unknown>) => void;
+  onSelect: (selection: Record<string, unknown>, options?: ModelPickerSelectOptions) => void;
 }
 
 /**
@@ -697,7 +699,7 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
       setEffort(resolved.effort);
       setFast(resolved.fast);
     }
-  }, [props.active, resolved.effort, resolved.fast]);
+  }, [props.active, resolved.effort, resolved.fast, resolved.selectionKey]);
 
   const effectiveSelectionKey = props.activeSelectionKey ?? resolved.selectionKey;
   const connById = useMemo(
@@ -705,13 +707,43 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
     [activeCatalog?.connections],
   );
 
-  const withEffort = (selection: Record<string, unknown>) => ({
-    ...selection,
-    ...(effort ? { effort } : {}),
-    ...(fast ? { fast: true } : {}),
-  });
+  const activeSelection = resolved.selection;
+  const capabilities = useMemo(
+    () =>
+      resolveSelectionModelCapabilities(activeSelection, activeCatalog, {
+        excludeOptInEfforts: props.excludeOptInEfforts,
+      }),
+    [activeCatalog, activeSelection, props.excludeOptInEfforts],
+  );
+  const canApplyOptionImmediately = Boolean(activeSelection && !resolved.unavailable);
 
-  const currentEffortText = formatEffortLabel(resolved.effort, props.language, false);
+  function handleSelectEffort(nextEffort: MobileEffortLevel) {
+    if (nextEffort.toLowerCase() === effort.toLowerCase()) return;
+    setEffort(nextEffort);
+    void Haptics.selectionAsync().catch(() => {});
+    if (canApplyOptionImmediately && activeSelection) {
+      props.onSelect(
+        buildSelectionWithOptions(activeSelection, {
+          effort: nextEffort,
+          fast: capabilities.supportsFast ? fast : false,
+        }),
+        { keepOpen: true },
+      );
+    }
+  }
+
+  function handleToggleFast() {
+    const nextFast = !fast;
+    setFast(nextFast);
+    void Haptics.selectionAsync().catch(() => {});
+    if (canApplyOptionImmediately && activeSelection) {
+      props.onSelect(buildSelectionWithOptions(activeSelection, { effort, fast: nextFast }), {
+        keepOpen: true,
+      });
+    }
+  }
+
+  const currentEffortText = formatEffortLabel(effort, props.language, false);
   const currentMetaParts: string[] = [];
   if (resolved.providerName) currentMetaParts.push(resolved.providerName);
   if (resolved.isAcpPlugin && !/\bacp\b/iu.test(resolved.providerName ?? '')) {
@@ -721,7 +753,7 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
     currentMetaParts.push(tMobile(props.language, 'mobile.bots.stepCommittedOutput'));
   }
   if (currentEffortText) currentMetaParts.push(currentEffortText);
-  if (resolved.fast) currentMetaParts.push(tMobile(props.language, 'mobile.bots.fast'));
+  if (fast) currentMetaParts.push(tMobile(props.language, 'mobile.bots.fast'));
   if (resolved.source === 'workspace') {
     currentMetaParts.push(tMobile(props.language, 'mobile.bots.workspaceDefault'));
   } else if (resolved.source === 'bot') {
@@ -736,6 +768,8 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
     () => buildGroupedModelPickerRows({ routes, models, searchQuery, language: props.language }),
     [models, props.language, routes, searchQuery],
   );
+
+  const showCapabilitiesBar = capabilities.displayEfforts.length > 0 || capabilities.showFastToggle;
 
   return (
     <>
@@ -786,59 +820,90 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
         ) : null}
       </View>
 
-      <View style={[styles.effortBar, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-          {tMobile(props.language, 'mobile.bots.reasoningEffort')}
-        </Text>
-        <View style={styles.effortPills}>
-          {EFFORT_OPTIONS.map((opt) => {
-            const selected = effort === opt.id;
-            return (
+      {showCapabilitiesBar ? (
+        <View style={[styles.effortBar, { borderBottomColor: theme.colors.border }]}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.bots.reasoningEffort')}
+          </Text>
+          <View style={styles.effortPills}>
+            {capabilities.displayEfforts.length > 0 ? (
+              <>
+                <Pressable
+                  testID="chat.modelPicker.effort.default"
+                  onPress={() => handleSelectEffort('')}
+                  style={[
+                    styles.effortChip,
+                    {
+                      backgroundColor: effort === '' ? theme.colors.selected : theme.colors.quiet,
+                      borderColor: effort === '' ? theme.colors.accent : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: effort === '' ? theme.colors.accent : theme.colors.textSecondary,
+                      fontSize: 12,
+                      fontWeight: effort === '' ? '600' : '500',
+                    }}
+                  >
+                    {tMobile(props.language, 'mobile.effort.default')}
+                  </Text>
+                </Pressable>
+                {capabilities.displayEfforts.map((tier) => {
+                  const selected = effort.toLowerCase() === tier.toLowerCase();
+                  return (
+                    <Pressable
+                      key={tier}
+                      testID={`chat.modelPicker.effort.${tier}`}
+                      onPress={() => handleSelectEffort(tier)}
+                      style={[
+                        styles.effortChip,
+                        {
+                          backgroundColor: selected ? theme.colors.selected : theme.colors.quiet,
+                          borderColor: selected ? theme.colors.accent : 'transparent',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: selected ? theme.colors.accent : theme.colors.textSecondary,
+                          fontSize: 12,
+                          fontWeight: selected ? '600' : '500',
+                        }}
+                      >
+                        {formatEffortLabel(tier, props.language, false) ?? tier}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </>
+            ) : null}
+            {capabilities.showFastToggle ? (
               <Pressable
-                key={opt.id || 'default'}
-                onPress={() => setEffort(opt.id)}
+                testID="chat.modelPicker.fast"
+                onPress={handleToggleFast}
                 style={[
                   styles.effortChip,
                   {
-                    backgroundColor: selected ? theme.colors.selected : theme.colors.quiet,
-                    borderColor: selected ? theme.colors.accent : 'transparent',
+                    backgroundColor: fast ? theme.colors.selected : theme.colors.quiet,
+                    borderColor: fast ? theme.colors.accent : 'transparent',
                   },
                 ]}
               >
                 <Text
                   style={{
-                    color: selected ? theme.colors.accent : theme.colors.textSecondary,
+                    color: fast ? theme.colors.accent : theme.colors.textSecondary,
                     fontSize: 12,
-                    fontWeight: selected ? '600' : '500',
+                    fontWeight: fast ? '600' : '500',
                   }}
                 >
-                  {tMobile(props.language, opt.labelKey)}
+                  {tMobile(props.language, 'mobile.bots.fast2', { fast: fast ? ' ✓' : '' })}
                 </Text>
               </Pressable>
-            );
-          })}
-          <Pressable
-            onPress={() => setFast((v) => !v)}
-            style={[
-              styles.effortChip,
-              {
-                backgroundColor: fast ? theme.colors.selected : theme.colors.quiet,
-                borderColor: fast ? theme.colors.accent : 'transparent',
-              },
-            ]}
-          >
-            <Text
-              style={{
-                color: fast ? theme.colors.accent : theme.colors.textSecondary,
-                fontSize: 12,
-                fontWeight: fast ? '600' : '500',
-              }}
-            >
-              {tMobile(props.language, 'mobile.bots.fast2', { fast: fast ? ' ✓' : '' })}
-            </Text>
-          </Pressable>
+            ) : null}
+          </View>
         </View>
-      </View>
+      ) : null}
 
       <ModelPickerSearchBar value={searchQuery} onChangeText={setSearchQuery} language={props.language} />
 
@@ -901,9 +966,18 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
               <Pressable
                 onPress={() =>
                   props.onSelect(
-                    withEffort({
-                      kind: route.kind === 'provider' ? 'providerRoute' : 'modelRoute',
-                      routeId: route.id,
+                    resolvePickerRowSelectionPayload({
+                      targetSelection: {
+                        kind:
+                          route.kind === 'provider' || route.kind === 'providerRoute' ? 'providerRoute' : 'modelRoute',
+                        routeId: route.id,
+                      },
+                      isCurrentlySelected: isSelected,
+                      hasActiveSelection: canApplyOptionImmediately,
+                      effort,
+                      fast,
+                      catalog: activeCatalog,
+                      excludeOptInEfforts: props.excludeOptInEfforts,
                     }),
                   )
                 }
@@ -945,10 +1019,18 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
             <Pressable
               onPress={() =>
                 props.onSelect(
-                  withEffort({
-                    kind: 'direct',
-                    ...(connId ? { connectionId: connId } : {}),
-                    modelId: m.id,
+                  resolvePickerRowSelectionPayload({
+                    targetSelection: {
+                      kind: 'direct',
+                      ...(connId ? { connectionId: connId } : {}),
+                      modelId: m.id,
+                    },
+                    isCurrentlySelected: isSelected,
+                    hasActiveSelection: canApplyOptionImmediately,
+                    effort,
+                    fast,
+                    catalog: activeCatalog,
+                    excludeOptInEfforts: props.excludeOptInEfforts,
                   }),
                 )
               }
@@ -1018,6 +1100,7 @@ export function ModelPickerModal(
         botSelection={props.botSelection}
         resolvedSelection={props.resolvedSelection}
         activeSelectionKey={props.activeSelectionKey}
+        excludeOptInEfforts={props.excludeOptInEfforts}
         scopeHint={props.scopeHint}
         hasOverride={props.hasOverride}
         allowClear={props.allowClear}

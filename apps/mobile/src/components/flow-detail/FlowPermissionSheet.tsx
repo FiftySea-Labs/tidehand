@@ -35,12 +35,12 @@ export function FlowPermissionSheet(props: {
   const showNotifyGuard = props.mode === 'notifyGuard';
   const showModel = props.mode === 'model';
 
-  async function saveModelSelection(selection: Record<string, unknown> | null) {
+  async function saveModelSelection(selection: Record<string, unknown> | null, options?: { keepOpen?: boolean }) {
     if (!flow || !props.canEdit) return;
     try {
       const updated = await props.saveFlow(buildFlowPrivilegeSaveInput(flow, { selection }));
       if (updated) props.onUpdated(updated);
-      props.onClose();
+      if (!options?.keepOpen) props.onClose();
     } catch (err) {
       Alert.alert(tMobile(props.language, 'mobile.flows.defaultModel'), formatRemoteErrorMessage(err, props.language));
     }
@@ -92,10 +92,11 @@ export function FlowPermissionSheet(props: {
         language={props.language}
         catalog={props.modelCatalog ?? null}
         botSelection={flow.selection}
+        excludeOptInEfforts
         allowClear
         clearLabel={tMobile(props.language, 'mobile.flows.followWorkspaceDefault')}
         onClear={() => void saveModelSelection(null)}
-        onSelect={(selection) => void saveModelSelection(selection)}
+        onSelect={(selection, options) => void saveModelSelection(selection, options)}
         onClose={props.onClose}
       />
     </>

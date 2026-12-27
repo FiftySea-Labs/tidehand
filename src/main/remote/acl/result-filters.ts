@@ -1055,6 +1055,20 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         typeof item.connectionId === 'string' && stepCommittedConnectionIds.has(item.connectionId)
           ? { streamingMode: 'step-committed' as const }
           : {};
+      const capabilityFieldsFor = (item: Record<string, unknown>) => {
+        const efforts = Array.isArray(item.efforts)
+          ? item.efforts.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+          : undefined;
+        const defaultEffort =
+          typeof item.defaultEffort === 'string' && item.defaultEffort.trim().length > 0
+            ? item.defaultEffort.trim()
+            : undefined;
+        return {
+          ...(efforts !== undefined ? { efforts } : {}),
+          ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+          ...(item.fast === true ? { fast: true as const } : {}),
+        };
+      };
       const filteredModels = policy.capabilities.canSelectBotModel
         ? rawModels.map((m) => {
             const item = m as Record<string, unknown>;
@@ -1064,6 +1078,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
               modelId: item.modelId,
               connectionId: item.connectionId,
               ...stepModeFor(item),
+              ...capabilityFieldsFor(item),
             };
           })
         : rawModels
@@ -1074,7 +1089,13 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             )
             .map((m) => {
               const item = m as Record<string, unknown>;
-              return { id: item.id, name: item.name, modelId: item.modelId, ...stepModeFor(item) };
+              return {
+                id: item.id,
+                name: item.name,
+                modelId: item.modelId,
+                ...stepModeFor(item),
+                ...capabilityFieldsFor(item),
+              };
             });
       return {
         connections: [],

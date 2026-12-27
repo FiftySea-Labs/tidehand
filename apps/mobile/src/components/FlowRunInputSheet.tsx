@@ -176,15 +176,17 @@ export function FlowRunInputSheet(props: {
               language={props.language}
               catalog={effectiveCatalog}
               botSelection={modelOverride ?? flow.selection}
+              hasOverride={Boolean(modelOverride)}
+              excludeOptInEfforts
               allowClear
               clearLabel={tMobile(props.language, 'mobile.flows.followFlowDefault')}
               onClear={() => {
                 setModelOverride(undefined);
                 setSubView('form');
               }}
-              onSelect={(selection) => {
+              onSelect={(selection, options) => {
                 setModelOverride(selection);
-                setSubView('form');
+                if (!options?.keepOpen) setSubView('form');
               }}
             />
           </>

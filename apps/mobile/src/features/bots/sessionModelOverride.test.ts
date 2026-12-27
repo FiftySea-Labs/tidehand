@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { areBotConversationsEqual } from '../../context/remote-app/helpers';
 import type { MobileConversationItem, MobileModelCatalog } from './botChatStore';
-import { resolveEffectiveModelSelection } from './modelSelection';
+import {
+  buildSelectionWithOptions,
+  formatEffortLabel,
+  normalizeEffort,
+  resolveEffectiveModelSelection,
+  resolvePickerRowSelectionPayload,
+  resolveSelectionModelCapabilities,
+} from './modelSelection';
 import { normalizeMobileSessionModelOverride, resolveMobileModelPickerSelectionPlan } from './sessionModelPickerLogic';
 
 const CATALOG: MobileModelCatalog = {
@@ -122,4 +129,164 @@ test('P0-1: Mobile empty-draft composer selection stages draft override and NEVE
     catalog: CATALOG,
   });
   assert.equal(botPlan.kind, 'persist_bot_default');
+});
+
+test('normalizeEffort and formatEffortLabel preserve extended and custom tiers across locales', () => {
+  assert.equal(normalizeEffort(''), '');
+  assert.equal(normalizeEffort('none'), '');
+  assert.equal(normalizeEffort('NONE'), '');
+  assert.equal(normalizeEffort('  xhigh  '), 'xhigh');
+  assert.equal(normalizeEffort('max'), 'max');
+  assert.equal(normalizeEffort('persistent'), 'persistent');
+  assert.equal(normalizeEffort('custom-tier'), 'custom-tier');
+
+  assert.equal(formatEffortLabel('xhigh', 'zh-CN', false), '超深度');
+  assert.equal(formatEffortLabel('xhigh', 'zh-CN', true), '超深');
+  assert.equal(formatEffortLabel('max', 'en', false), 'Max');
+  assert.equal(formatEffortLabel('minimal', 'zh-CN', false), '极简');
+  assert.equal(formatEffortLabel('ultra', 'en', false), 'Ultra');
+  assert.equal(formatEffortLabel('persistent', 'zh-CN', false), '持久');
+  assert.equal(formatEffortLabel('custom-tier', 'en', false), 'custom-tier');
+  assert.equal(formatEffortLabel('', 'en', false), null);
+});
+
+test('resolveSelectionModelCapabilities adapts dynamically per model, route, and opt-in exclusion', () => {
+  const richCatalog: MobileModelCatalog = {
+    connections: [
+      { id: 'c-agy', name: 'Google · Antigravity', enabled: true },
+      { id: 'c-codex', name: 'OpenAI Codex', enabled: true },
+      { id: 'c-free', name: 'OpenCode · Free', enabled: true },
+    ],
+    models: [
+      {
+        id: 'gemini-4-neon',
+        modelId: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        connectionId: 'c-agy',
+        efforts: ['high', 'low', 'xhigh', 'medium'],
+        available: true,
+      },
+      {
+        id: 'gpt-5.5',
+        modelId: 'gpt-5.5',
+        name: 'GPT-5.5',
+        connectionId: 'c-codex',
+        efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'persistent'],
+        defaultEffort: 'medium',
+        fast: true,
+        available: true,
+      },
+      {
+        id: 'nemotron-free',
+        modelId: 'nemotron-free',
+        name: 'Nemotron Free',
+        connectionId: 'c-free',
+        efforts: [],
+        available: true,
+      },
+    ],
+    routes: [
+      {
+        id: 'r-mixed',
+        name: 'Mixed Route',
+        kind: 'modelRoute',
+        enabled: true,
+        candidates: [
+          { connectionId: 'c-agy', modelId: 'gemini-4-neon', enabled: true },
+          { connectionId: 'c-codex', modelId: 'gpt-5.5', enabled: true },
+          { connectionId: 'c-free', modelId: 'nemotron-free', enabled: false },
+        ],
+      },
+    ],
+  };
+
+  // Gemini 4 Neon: canonical order with xhigh, NO Fast toggle.
+  const neonCaps = resolveSelectionModelCapabilities(
+    { kind: 'direct', connectionId: 'c-agy', modelId: 'gemini-4-neon' },
+    richCatalog,
+  );
+  assert.deepEqual(neonCaps.supportedEfforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(neonCaps.displayEfforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(neonCaps.supportsFast, false);
+  assert.equal(neonCaps.showFastToggle, false);
+
+  // Non-reasoning model: hides effort bar and Fast toggle completely.
+  const freeCaps = resolveSelectionModelCapabilities(
+    { kind: 'direct', connectionId: 'c-free', modelId: 'nemotron-free' },
+    richCatalog,
+  );
+  assert.deepEqual(freeCaps.supportedEfforts, []);
+  assert.deepEqual(freeCaps.displayEfforts, []);
+  assert.equal(freeCaps.showFastToggle, false);
+
+  // Codex GPT-5.5: includes persistent + Fast for interactive chat, excludes persistent for Flow/Schedule.
+  const codexInteractive = resolveSelectionModelCapabilities(
+    { kind: 'direct', connectionId: 'c-codex', modelId: 'gpt-5.5' },
+    richCatalog,
+  );
+  assert.deepEqual(codexInteractive.supportedEfforts, ['minimal', 'low', 'medium', 'high', 'xhigh', 'persistent']);
+  assert.equal(codexInteractive.defaultEffort, 'medium');
+  assert.equal(codexInteractive.supportsFast, true);
+  assert.equal(codexInteractive.showFastToggle, true);
+
+  const codexFlow = resolveSelectionModelCapabilities(
+    { kind: 'direct', connectionId: 'c-codex', modelId: 'gpt-5.5' },
+    richCatalog,
+    { excludeOptInEfforts: true },
+  );
+  assert.deepEqual(codexFlow.supportedEfforts, ['minimal', 'low', 'medium', 'high', 'xhigh']);
+
+  // Route unions active candidate capabilities.
+  const routeCaps = resolveSelectionModelCapabilities({ kind: 'modelRoute', routeId: 'r-mixed' }, richCatalog);
+  assert.deepEqual(routeCaps.supportedEfforts, ['minimal', 'low', 'medium', 'high', 'xhigh', 'persistent']);
+  assert.equal(routeCaps.supportsFast, true);
+
+  // Extended effort preserved in resolveEffectiveModelSelection and immediate option updates.
+  const resolvedNeon = resolveEffectiveModelSelection({
+    sessionSelection: { kind: 'direct', connectionId: 'c-agy', modelId: 'gemini-4-neon', effort: 'xhigh' },
+    catalog: richCatalog,
+    language: 'zh-CN',
+  });
+  assert.equal(resolvedNeon.effort, 'xhigh');
+  assert.deepEqual(resolvedNeon.selection, {
+    kind: 'direct',
+    connectionId: 'c-agy',
+    modelId: 'gemini-4-neon',
+    effort: 'xhigh',
+  });
+
+  // In-place immediate option update & reset back to default cleanly strips unset keys.
+  const toHigh = buildSelectionWithOptions(resolvedNeon.selection!, { effort: 'high', fast: false });
+  assert.deepEqual(toHigh, { kind: 'direct', connectionId: 'c-agy', modelId: 'gemini-4-neon', effort: 'high' });
+  const toDefault = buildSelectionWithOptions(toHigh, { effort: '', fast: false });
+  assert.deepEqual(toDefault, { kind: 'direct', connectionId: 'c-agy', modelId: 'gemini-4-neon' });
+  assert.equal('effort' in toDefault, false);
+  assert.equal('fast' in toDefault, false);
+
+  // Switching from Codex (persistent + fast) to non-reasoning model clears stale options.
+  const switchedToFree = resolvePickerRowSelectionPayload({
+    targetSelection: { kind: 'direct', connectionId: 'c-free', modelId: 'nemotron-free' },
+    isCurrentlySelected: false,
+    hasActiveSelection: true,
+    effort: 'persistent',
+    fast: true,
+    catalog: richCatalog,
+  });
+  assert.deepEqual(switchedToFree, { kind: 'direct', connectionId: 'c-free', modelId: 'nemotron-free' });
+
+  // Selecting initial model from unset state keeps only target-compatible options.
+  const firstPickNeon = resolvePickerRowSelectionPayload({
+    targetSelection: { kind: 'direct', connectionId: 'c-agy', modelId: 'gemini-4-neon' },
+    isCurrentlySelected: false,
+    hasActiveSelection: false,
+    effort: 'xhigh',
+    fast: true,
+    catalog: richCatalog,
+  });
+  assert.deepEqual(firstPickNeon, {
+    kind: 'direct',
+    connectionId: 'c-agy',
+    modelId: 'gemini-4-neon',
+    effort: 'xhigh',
+  });
 });

@@ -654,15 +654,17 @@ export function ScheduleEditorModal(props: {
             language={props.language}
             catalog={modelCatalog}
             botSelection={modelOverride}
+            hasOverride={Boolean(modelOverride)}
+            excludeOptInEfforts
             allowClear
             clearLabel={tMobile(props.language, 'mobile.flows.followTargetDefault')}
             onClear={() => {
               setModelOverride(undefined);
               setSubView('form');
             }}
-            onSelect={(selection) => {
+            onSelect={(selection, options) => {
               setModelOverride(selection);
-              setSubView('form');
+              if (!options?.keepOpen) setSubView('form');
             }}
           />
         </>
