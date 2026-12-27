@@ -227,7 +227,11 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
       bots: { defaultMode: 'none', grants: { [trustedBot.id]: 'chat_shared' } },
       groups: { defaultMode: 'none', grants: { [nativeGroup.id]: 'chat_shared' } },
       flows: { defaultMode: 'none', grants: {} },
-      capabilities: { approvalAuthority: 'none', memoryAccess: 'none', shellAccess: 'sandboxed' },
+      capabilities: {
+        approvalAuthority: 'none',
+        memoryAccess: 'none',
+        shellAccess: process.platform === 'darwin' ? 'sandboxed' : 'unsandboxed',
+      },
     });
     const sharedGroupOwnerRun = runtime.runs.start({
       requestId: 'req-shared-native-group-owner-trusted',

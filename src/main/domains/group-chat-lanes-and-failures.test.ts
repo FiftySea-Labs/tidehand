@@ -549,13 +549,13 @@ test('CR security regressions: cross-lane retry forbidden for Owner, guest faile
       ...currentSess,
       projectId: 'prj-shared',
       botCompactions: {
-        [botA.id]: { summary: 'OWNER_PRIVATE_COMPACTION_SUMMARY', compactedThroughSeq: 1, updatedAt: Date.now() },
-        [botSecret.id]: { summary: 'HIDDEN_BOT_SECRET_SUMMARY', compactedThroughSeq: 1, updatedAt: Date.now() },
+        [botA.id]: { summary: 'OWNER_PRIVATE_COMPACTION_SUMMARY', coveredUntilSeq: 1, updatedAt: Date.now() },
+        [botSecret.id]: { summary: 'HIDDEN_BOT_SECRET_SUMMARY', coveredUntilSeq: 1, updatedAt: Date.now() },
       },
       guestBotCompactions: {
         [guest.id]: {
-          [botSecret.id]: { summary: 'HIDDEN_BOT_GUEST_SUMMARY', compactedThroughSeq: 1, updatedAt: Date.now() },
-          [botA.id]: { summary: 'GUEST_SAFE_SUMMARY', compactedThroughSeq: 1, updatedAt: Date.now() },
+          [botSecret.id]: { summary: 'HIDDEN_BOT_GUEST_SUMMARY', coveredUntilSeq: 1, updatedAt: Date.now() },
+          [botA.id]: { summary: 'GUEST_SAFE_SUMMARY', coveredUntilSeq: 1, updatedAt: Date.now() },
         },
       },
     } satisfies GroupSession);
@@ -631,13 +631,15 @@ test('CR security regressions: cross-lane retry forbidden for Owner, guest faile
     removeSessionWorkspaceDocSnapshots(store, session.id);
     removeSessionMemorySnapshots(store, session.id);
     assert.equal(
-      store.list<{ sessionId: string }>(STORE_TABLES.workspace_doc_snapshots).some((r) => r.sessionId === guestLaneKey),
+      store
+        .list<Item & { sessionId: string }>(STORE_TABLES.workspace_doc_snapshots)
+        .some((r) => r.sessionId === guestLaneKey),
       false,
       'guest workspace snapshot must be deleted with parent group session',
     );
     assert.equal(
       store
-        .list<{ sessionId: string }>(STORE_TABLES.memory_session_snapshots)
+        .list<Item & { sessionId: string }>(STORE_TABLES.memory_session_snapshots)
         .some((r) => r.sessionId === guestLaneKey),
       false,
       'guest memory snapshot must be deleted with parent group session',

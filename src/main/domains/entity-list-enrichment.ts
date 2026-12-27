@@ -28,6 +28,7 @@ import {
   getGroupGrantMode,
   isBotReadable,
   OWNER_PRINCIPAL_ID,
+  REMOTE_PRINCIPALS_TABLE,
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import {
@@ -504,7 +505,7 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
               scopes?: Record<string, { conversationMode?: string }>;
             };
           }
-        >(STORE_TABLES.remote_principals),
+        >(REMOTE_PRINCIPALS_TABLE),
       }
     : undefined;
 
