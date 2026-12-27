@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+/**
+ * Local release mirror uploader for TideHand Desktop updates (Cloudflare R2).
+ *
+ * Publishes signed desktop artifacts from `--dist-dir` to the Cloudflare R2 bucket
+ * backing `https://updates.tidehand.app/` in atomic pointer order:
+ *   1. Versioned binaries and `.blockmap` files (immutable)
+ *   2. Aggregated `releases-notes.json` (retaining last 20 versions)
+ *   3. Platform manifests (`latest-mac.yml`, `latest.yml`, `latest-linux*.yml`, `SHA256SUMS.txt`)
+ *
+ * Usage:
+ *   node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-desktop-updates [--dry-run]
+ *   node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-desktop-updates \
+ *     --version 0.1.39 --notes-en notes-en.md --notes-zh notes-zh.md
+ */
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const MAX_RELEASE_NOTES_ENTRIES = 20;
+const MANIFEST_RE = /^(?:latest|beta)(?:-mac|-linux|-linux-arm64)?\.yml$/;
+const ARTIFACT_RE =
+  /^TideHand-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:mac|win|linux)-(?:arm64|x64|universal)\.(?:zip|zip\.blockmap|dmg|exe|exe\.blockmap|AppImage)$/;
+
+function parseArgs(argv) {
+  const args = {
+    distDir: 'dist',
+    bucket: 'tidehand-desktop-updates',
+    mirrorUrl: 'https://updates.tidehand.app',
+    version: '',
+    notesEnFile: '',
+    notesZhFile: '',
+    dryRun: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    if (flag === '--dist-dir') args.distDir = argv[++i] ?? args.distDir;
+    else if (flag === '--bucket') args.bucket = argv[++i] ?? args.bucket;
+    else if (flag === '--mirror-url') args.mirrorUrl = argv[++i] ?? args.mirrorUrl;
+    else if (flag === '--version') args.version = (argv[++i] ?? '').replace(/^v/i, '');
+    else if (flag === '--notes-en') args.notesEnFile = argv[++i] ?? '';
+    else if (flag === '--notes-zh') args.notesZhFile = argv[++i] ?? '';
+    else if (flag === '--dry-run') args.dryRun = true;
+    else if (flag === '--help' || flag === '-h') {
+      console.info(
+        'Usage: node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-desktop-updates [--version X.Y.Z] [--notes-en FILE] [--notes-zh FILE] [--dry-run]',
+      );
+      process.exit(0);
+    }
+  }
+  return args;
+}
+
+function contentTypeFor(name) {
+  if (name.endsWith('.yml')) return 'text/yaml; charset=utf-8';
+  if (name.endsWith('.json')) return 'application/json; charset=utf-8';
+  if (name.endsWith('.txt')) return 'text/plain; charset=utf-8';
+  if (name.endsWith('.zip')) return 'application/zip';
+  return 'application/octet-stream';
+}
+
+function cacheControlFor(name) {
+  if (ARTIFACT_RE.test(name)) return 'public, max-age=31536000, immutable';
+  return 'public, max-age=60, stale-while-revalidate=60';
+}
+
+function uploadObject(bucket, key, filePath, dryRun) {
+  const ct = contentTypeFor(key);
+  const cc = cacheControlFor(key);
+  const cmdArgs = [
+    'wrangler',
+    'r2',
+    'object',
+    'put',
+    `${bucket}/${key}`,
+    '--file',
+    filePath,
+    '--content-type',
+    ct,
+    '--cache-control',
+    cc,
+    '--remote',
+  ];
+  if (dryRun) {
+    console.info(`[dry-run] npx ${cmdArgs.join(' ')}`);
+    return;
+  }
+  const result = spawnSync('npx', cmdArgs, { stdio: 'inherit' });
+  if (result.status !== 0) {
+    throw new Error(`Failed uploading ${key} to R2 bucket ${bucket} (exit ${result.status ?? 'unknown'})`);
+  }
+}
+
+async function fetchExistingReleaseNotes(mirrorUrl) {
+  try {
+    const res = await fetch(`${mirrorUrl.replace(/\/+$/, '')}/releases-notes.json`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.releases) ? data.releases : [];
+  } catch {
+    return [];
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const distPath = resolve(args.distDir);
+  if (!existsSync(distPath)) {
+    throw new Error(`Distribution directory not found: ${distPath}`);
+  }
+
+  const entries = readdirSync(distPath).filter((name) => {
+    const full = join(distPath, name);
+    return statSync(full).isFile();
+  });
+
+  const payloadFiles = entries.filter((name) => ARTIFACT_RE.test(name)).sort();
+  const manifestFiles = entries.filter((name) => MANIFEST_RE.test(name) || name === 'SHA256SUMS.txt').sort();
+
+  if (payloadFiles.length === 0 || manifestFiles.length === 0) {
+    throw new Error(
+      `Expected signed desktop artifacts and manifests in ${distPath} (found ${payloadFiles.length} payloads, ${manifestFiles.length} manifests).`,
+    );
+  }
+
+  console.info(
+    `[mirror] Uploading ${payloadFiles.length} versioned payloads first, then ${manifestFiles.length} manifests to ${args.bucket}${args.dryRun ? ' (dry-run)' : ''}.`,
+  );
+
+  for (const name of payloadFiles) {
+    uploadObject(args.bucket, name, join(distPath, name), args.dryRun);
+  }
+
+  const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
+  const targetVersion = args.version || String(pkg.version ?? '').trim();
+  const notesEn = args.notesEnFile && existsSync(args.notesEnFile) ? readFileSync(args.notesEnFile, 'utf8').trim() : '';
+  const notesZh = args.notesZhFile && existsSync(args.notesZhFile) ? readFileSync(args.notesZhFile, 'utf8').trim() : '';
+
+  if (targetVersion && (notesEn || notesZh)) {
+    const existing = await fetchExistingReleaseNotes(args.mirrorUrl);
+    const filtered = existing.filter((item) => item && item.version !== targetVersion);
+    const nextEntry = {
+      version: targetVersion,
+      publishedAt: new Date().toISOString(),
+      notes: notesEn || notesZh,
+      notesByLocale: {
+        ...(notesEn ? { en: notesEn } : {}),
+        ...(notesZh ? { 'zh-CN': notesZh } : {}),
+      },
+    };
+    const doc = {
+      schemaVersion: 1,
+      updatedAt: new Date().toISOString(),
+      releases: [nextEntry, ...filtered].slice(0, MAX_RELEASE_NOTES_ENTRIES),
+    };
+    const scratchDir = join(tmpdir(), `tidehand-mirror-notes-${Date.now()}`);
+    mkdirSync(scratchDir, { recursive: true });
+    const notesPath = join(scratchDir, 'releases-notes.json');
+    try {
+      writeFileSync(notesPath, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      uploadObject(args.bucket, 'releases-notes.json', notesPath, args.dryRun);
+    } finally {
+      rmSync(scratchDir, { recursive: true, force: true });
+    }
+  }
+
+  for (const name of manifestFiles) {
+    uploadObject(args.bucket, name, join(distPath, name), args.dryRun);
+  }
+
+  console.info(`[mirror] Completed ${args.dryRun ? 'dry-run ' : ''}sync for ${args.bucket}.`);
+}
+
+await main();

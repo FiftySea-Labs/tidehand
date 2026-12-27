@@ -66,6 +66,7 @@ import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import type { UpdateBackend } from '../desktop/updater';
 import {
+  countActiveRuntimeDownloads,
   createHostUpdatesBridge,
   isBrowserHumanTakeoverActive,
   type HostUpdateHooksConfig,
@@ -673,25 +674,23 @@ export function createCoreHost(
     store,
     currentVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
     isPackaged: adapters.diagnostics?.isPackaged ?? false,
+    getLanguage: () => settings.getLanguage(),
     getActiveRunCount: countUpdateBlockingRuns,
     getActiveFileTransferCount: () => remoteGateway.transfers.activeTransferCount(),
     getActiveRuntimeDownloadCount: () =>
-      (models.activeRuntimeDownloadCount?.() ?? 0) +
-      (dictation.isDownloading() ? 1 : 0) +
-      (speech.isDownloading() ? 1 : 0),
+      countActiveRuntimeDownloads({
+        models: models.activeRuntimeDownloadCount,
+        dictation: () => dictation.isDownloading(),
+        speech: () => speech.isDownloading(),
+      }),
     isBrowserTakeoverActive: () => isBrowserHumanTakeoverActive(domains.handlers['browser.settings']),
     isRemoteInteractiveActive: () =>
-      new Set<string>([
-        ...(remoteService.lanServer?.activeDeviceIds() ?? []),
-        ...(remoteService.relayClient?.activeDeviceIds() ?? []),
-      ]).size > 0,
+      Boolean(remoteService.lanServer?.activeDeviceIds().length || remoteService.relayClient?.activeDeviceIds().length),
     openExternalUrl: platform.openExternalUrl,
     updateBackend: adapters.updateBackend,
     updateHooks: adapters.updateHooks,
     pauseScheduler: () => scheduler.pause(),
-    resumeScheduler: () => {
-      if (awake && !closed) scheduler.resume();
-    },
+    resumeScheduler: () => void (awake && !closed && scheduler.resume()),
     emitHostUpdateState: (state) => remoteEventBus.emitHostUpdateState(state),
     emitHostRestarting: (payload) => remoteEventBus.emitHostRestarting(payload),
     onChange,
@@ -1157,6 +1156,7 @@ export function createCoreHost(
         scheduleRunning: awake,
         lanDeviceIds: remoteService.lanServer?.activeDeviceIds() ?? [],
         relayDeviceIds: remoteService.relayClient?.activeDeviceIds() ?? [],
+        downloadedUpdateVersion: updatesBridge.getDownloadedVersion(),
         usageSummary: usage.getTraySummary(),
       }),
     isAwake: () => awake,

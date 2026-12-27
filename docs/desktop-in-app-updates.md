@@ -1,0 +1,39 @@
+# Desktop In-App Auto-Updates
+
+TideHand Desktop provides end-to-end in-app updates powered by `electron-builder` and `electron-updater` (Squirrel.Mac on macOS, NSIS on Windows, AppImage on Linux), preserving OS code signatures, Apple notarization, ASAR integrity fuses, and OS Keychain (`safeStorage`) credentials across upgrades.
+
+## 1. Distribution & Automatic Failover
+
+- **Primary Mirror**: Packaged builds default to the read-only static mirror `https://updates.tidehand.app/` (backed by Cloudflare R2 via `packages/desktop-updates-worker`), supporting HTTP `Range` (`206 Partial Content`) requests for `.blockmap` differential downloads and resumable baseline pre-warming.
+- **GitHub Releases Fallback**: If the primary mirror is unreachable, times out, or returns a server error, the updater transparently falls back to GitHub Releases (`FiftySea-Labs/tidehand`).
+- **Override**: Set `TIDEHAND_UPDATE_MIRROR_URL` to a custom HTTPS mirror, or `TIDEHAND_UPDATE_MIRROR_URL=none` to query GitHub Releases directly.
+- **Local Release Mirror Sync**: After building and signing desktop artifacts locally, run `node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-desktop-updates` to update `releases-notes.json` and upload binaries, `.blockmap` files, and platform manifests in safe pointer order (payloads first, manifests last).
+
+## 2. Background Checking, Stall Watchdog & Differential Pre-Warm
+
+- **Cadence**: Initial background check runs 15 seconds after startup, repeating every **1 hour**, with a wake-from-sleep recheck if at least **30 minutes** have elapsed since the previous check.
+- **Stall-Based Download Timeout**: Downloads use a **60-second zero-byte stall watchdog** (reset on every progress increment) with a **30-minute total ceiling**, so slow-but-steady connections complete reliably without premature aborts while hung sockets fail fast for retry.
+- **Differential Cache Hygiene & Pre-Warm**:
+  - On startup, TideHand reconciles `<updaterCacheDir>/base-version.json` against the running app version and evicts mismatched cached installers/blockmaps left behind after manual DMG or package installs.
+  - 60 seconds after startup (packaged builds with automatic downloads enabled and no in-flight update), TideHand silently pre-warms the running version's verified baseline archive from the primary mirror using resumable HTTP `Range` requests so even the first upgrade after a fresh install uses compact blockmap deltas. Any active update download immediately aborts pre-warming.
+
+## 3. Safe Installation, Local Idle Drain & Install on Quit
+
+- **Multi-Dimensional Readiness Guard**: Restarts check active BOT/Flow runs, pending approvals/inputs, mobile file transfers, model runtime downloads, active terminals, browser takeover, and macOS `/Applications` placement.
+- **Local `when_idle` Drain**: When clicking **Restart & Update** while work is active, users can choose **Update when idle** (pausing new scheduled triggers and restarting automatically after a 3-second quiet window once active workloads finish) or explicitly force an immediate restart. Local desktop drains share the same coordinator as remote mobile host updates.
+- **Install Automatically on Quit (`installOnQuit`)**: Enabled by default (configurable in **Settings → Updates & About**). When an update is downloaded and the user quits normally (`Cmd+Q` / tray Quit) with no blocking workloads, TideHand runs bounded host shutdown (`beforeInstall`) and hands off silent installation without reopening the window, so the next launch starts on the new version.
+- **macOS Applications Folder Relocation**: If TideHand is launched from a read-only DMG or App Translocation path, both the update dialog and Settings provide a one-click **Move to Applications** action.
+
+## 4. In-App Update UI
+
+- **Sidebar Footer Badge**: Invisible at rest; appears quietly beside Settings only when an update is ready to install, actively downloading, awaiting idle drain, or available (when automatic downloads are off), respecting **Skip this version** until a newer release is published.
+- **Software Update Modal**: Displays version transition (`vX → vY`), localized multi-version Markdown release notes (aggregated from `releases-notes.json` across skipped versions), download progress bar with bytes/speed/ETA and an **Incremental** indicator for differential downloads, **Skip this version**, and busy-host drain controls.
+- **Tray Menu & Post-Upgrade Toast**: System tray surfaces a direct **Restart to update to vX.Y.Z** action when staged; after a successful upgrade, a dismissible one-time toast announces the new version with a **What's new** link.
+
+## 5. Acceptance Criteria
+
+- Ready/available updates surface in the sidebar footer and tray menu without navigating into Settings; skipping hides the badge until a higher version appears.
+- Slow continuous downloads (> 120 s) complete without timeout, while zero-byte stalls abort after 60 s.
+- Primary mirror supports `GET`/`HEAD`/`Range` 206 with strict artifact allowlisting, and desktop updates fall back cleanly to GitHub Releases on mirror failure.
+- Stale cache baselines are cleared on version mismatch, and 60 s pre-warm verifies SHA-512 before committing.
+- Local `when_idle` drain pauses schedules and restarts cleanly once workloads settle; normal quit with `installOnQuit` silently applies ready updates when idle without relaunching.

@@ -363,7 +363,14 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'permissions.trustedLan',
   ],
   data: ['data.location', 'data.botWorkspaces', 'data.portableZip', 'data.workspaceBackups'],
-  updates: ['updates.status', 'updates.channel', 'updates.autoCheck', 'updates.autoDownload', 'updates.autoInstall'],
+  updates: [
+    'updates.status',
+    'updates.channel',
+    'updates.autoCheck',
+    'updates.autoDownload',
+    'updates.installOnQuit',
+    'updates.autoInstall',
+  ],
   diagnostics: [
     'diagnostics.health',
     'diagnostics.logLevel',

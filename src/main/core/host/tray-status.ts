@@ -9,6 +9,7 @@ export interface HostTrayStatusParams {
   scheduleRunning: boolean;
   lanDeviceIds: readonly string[];
   relayDeviceIds: readonly string[];
+  downloadedUpdateVersion?: string;
   usageSummary: {
     todayTokens: number;
     todayApiCostUsd: number;
@@ -32,5 +33,6 @@ export function buildHostTrayStatus(params: HostTrayStatusParams) {
     todayTokens,
     todayApiCostUsd,
     ...(lowestQuotaRemainingPercent !== undefined ? { lowestQuotaRemainingPercent } : {}),
+    ...(params.downloadedUpdateVersion ? { downloadedUpdateVersion: params.downloadedUpdateVersion } : {}),
   };
 }

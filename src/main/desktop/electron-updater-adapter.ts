@@ -1,13 +1,21 @@
 import { existsSync, rmSync, statSync } from 'node:fs';
-import type { UpdateChannel, UpdateSourceMode } from '../../shared/update-policy';
-import { compareSemver, validateCustomUpdateFeedUrl } from '../../shared/update-policy';
+import {
+  aggregateReleaseNotesSince,
+  compareSemver,
+  parseReleasesNotesDocument,
+  validateCustomUpdateFeedUrl,
+  type UpdateChannel,
+  type UpdateSourceMode,
+} from '../../shared/update-policy';
 import { HostError } from '../../shared/host';
+import { recordUpdateCacheBaseline, resolveElectronUpdaterCacheDir } from './update-cache-prewarm';
 
 export interface UpdateReleaseInfo {
   version: string;
   releaseUrl?: string;
   publishedAt?: string;
   notes?: string;
+  totalSize?: number;
 }
 
 export interface UpdateDownloadProgress {
@@ -15,6 +23,7 @@ export interface UpdateDownloadProgress {
   transferredBytes: number;
   totalBytes: number;
   bytesPerSecond: number;
+  incremental?: boolean;
 }
 
 export interface UpdateBackendCheckResult {
@@ -30,6 +39,11 @@ export interface UpdateBackendConfig {
   customFeedUrl?: string;
   githubRepo: string;
   officialMirrorUrl?: string;
+  locale?: string;
+}
+
+export interface UpdateQuitAndInstallOptions {
+  relaunch?: boolean;
 }
 
 export interface UpdateBackend {
@@ -41,7 +55,7 @@ export interface UpdateBackend {
   ): Promise<{ release?: UpdateReleaseInfo }>;
   cancelDownload?(): void;
   prepareInstall?(): Promise<void>;
-  quitAndInstall(): void | Promise<void>;
+  quitAndInstall(options?: UpdateQuitAndInstallOptions): void | Promise<void>;
 }
 
 interface ElectronUpdaterCancellationToken {
@@ -52,13 +66,19 @@ interface ElectronUpdaterCancellationToken {
 interface ElectronUpdaterLike {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
+  autoRunAppAfterInstall?: boolean;
   allowPrerelease: boolean;
   allowDowngrade: boolean;
   channel: string | null;
   setFeedURL(options: Record<string, unknown>): void;
   checkForUpdates(): Promise<{
     isUpdateAvailable?: boolean;
-    updateInfo?: { version?: string; releaseDate?: string; releaseNotes?: unknown };
+    updateInfo?: {
+      version?: string;
+      releaseDate?: string;
+      releaseNotes?: unknown;
+      files?: Array<{ url?: string; size?: number }>;
+    };
     cancellationToken?: ElectronUpdaterCancellationToken;
   } | null>;
   downloadUpdate(cancellationToken?: ElectronUpdaterCancellationToken): Promise<unknown>;
@@ -69,7 +89,7 @@ interface ElectronUpdaterLike {
 }
 
 function normalizeReleaseNotes(raw: unknown): string | undefined {
-  if (typeof raw === 'string') return raw.slice(0, 2_000);
+  if (typeof raw === 'string') return raw.slice(0, 12_000);
   if (Array.isArray(raw)) {
     const parts = raw
       .map((item) => {
@@ -80,9 +100,52 @@ function normalizeReleaseNotes(raw: unknown): string | undefined {
         return '';
       })
       .filter(Boolean);
-    return parts.length > 0 ? parts.join('\n\n').slice(0, 2_000) : undefined;
+    return parts.length > 0 ? parts.join('\n\n').slice(0, 12_000) : undefined;
   }
   return undefined;
+}
+
+function resolveArtifactTotalSize(
+  files: Array<{ url?: string; size?: number }> | undefined,
+  platform: NodeJS.Platform,
+  arch: string,
+): number | undefined {
+  if (!Array.isArray(files) || files.length === 0) return undefined;
+  const preferredExt = platform === 'darwin' ? '.zip' : platform === 'win32' ? '.exe' : '.appimage';
+  const normalizedArch = arch.toLowerCase();
+  const matching = files.filter(
+    (entry) => typeof entry?.url === 'string' && entry.url.toLowerCase().endsWith(preferredExt),
+  );
+  const archMatch = matching.find((entry) => entry.url!.toLowerCase().includes(normalizedArch));
+  const picked = archMatch ?? matching[0] ?? files[0];
+  return typeof picked?.size === 'number' && Number.isFinite(picked.size) && picked.size > 0 ? picked.size : undefined;
+}
+
+async function fetchAggregatedReleaseNotes(options: {
+  mirrorUrl?: string;
+  currentVersion: string;
+  targetVersion: string;
+  locale?: string;
+  fetchImpl?: typeof fetch;
+  allowLoopbackHttp?: boolean;
+}): Promise<string | undefined> {
+  if (!options.mirrorUrl || !options.fetchImpl) return undefined;
+  const validated = validateCustomUpdateFeedUrl(options.mirrorUrl, {
+    allowLoopbackHttp: options.allowLoopbackHttp,
+  });
+  if (!validated.ok) return undefined;
+  try {
+    const res = await options.fetchImpl(`${validated.url}/releases-notes.json`, {
+      headers: { accept: 'application/json', 'user-agent': `TideHand/${options.currentVersion}` },
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) return undefined;
+    const entries = parseReleasesNotesDocument(await res.json());
+    if (entries.length === 0) return undefined;
+    return aggregateReleaseNotesSince(entries, options.currentVersion, options.targetVersion, options.locale);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -251,9 +314,12 @@ function splitGithubRepo(githubRepo: string): { owner: string; repo: string } {
 export async function createElectronUpdaterBackend(
   options: {
     platform?: NodeJS.Platform;
+    arch?: string;
     env?: NodeJS.ProcessEnv;
     execPath?: string;
+    cacheDir?: string;
     allowLoopbackHttp?: boolean;
+    fetchImpl?: typeof fetch;
     loadUpdater?: () => Promise<ElectronUpdaterLike | null>;
   } = {},
 ): Promise<UpdateBackend | null> {
@@ -283,8 +349,12 @@ export async function createElectronUpdaterBackend(
   adapter.allowDowngrade = false;
 
   const effectivePlatform = options.platform ?? process.platform;
+  const effectiveArch = options.arch ?? process.arch;
   const runtimeEnv = options.env ?? process.env;
+  const cacheDir = options.cacheDir ?? resolveElectronUpdaterCacheDir({ platform: effectivePlatform, env: runtimeEnv });
+  const fetchImpl = options.fetchImpl ?? fetch;
   let activeToken: ElectronUpdaterCancellationToken | undefined;
+  let activeProvider: 'mirror' | 'github' | 'custom' = 'github';
   let lastRelease: UpdateReleaseInfo | undefined;
   let downloadedFilePath: string | undefined;
   let downloadedFileSize: number | undefined;
@@ -377,7 +447,7 @@ export async function createElectronUpdaterBackend(
     }
   });
 
-  function configureFeed(config: UpdateBackendConfig): void {
+  function configureFeed(config: UpdateBackendConfig, forceGithub = false): 'mirror' | 'github' | 'custom' {
     const targetChannel = config.channel === 'beta' ? 'beta' : 'latest';
     adapter!.allowPrerelease = config.channel === 'beta';
     adapter!.channel = targetChannel;
@@ -397,10 +467,10 @@ export async function createElectronUpdaterBackend(
         url: validated.url,
         channel: targetChannel,
       });
-      return;
+      return 'custom';
     }
 
-    if (config.officialMirrorUrl) {
+    if (!forceGithub && config.officialMirrorUrl) {
       const validated = validateCustomUpdateFeedUrl(config.officialMirrorUrl, {
         allowLoopbackHttp: options.allowLoopbackHttp,
       });
@@ -410,7 +480,7 @@ export async function createElectronUpdaterBackend(
           url: validated.url,
           channel: targetChannel,
         });
-        return;
+        return 'mirror';
       }
     }
 
@@ -421,6 +491,7 @@ export async function createElectronUpdaterBackend(
       repo,
       releaseType: config.channel === 'beta' ? 'prerelease' : 'release',
     });
+    return 'github';
   }
 
   return {
@@ -430,18 +501,34 @@ export async function createElectronUpdaterBackend(
       if (config.sourceMode === 'disabled') {
         return { available: false };
       }
-      configureFeed(config);
+      let providerUsed = configureFeed(config, false);
       let outcome: Awaited<ReturnType<ElectronUpdaterLike['checkForUpdates']>>;
       try {
         outcome = await adapter!.checkForUpdates();
       } catch (error) {
-        const classified = classifyDesktopUpdateError(error);
-        if (classified.treatAsNoRelease) {
-          activeToken = undefined;
-          return { available: false, noReleaseReason: classified.code };
+        if (providerUsed === 'mirror') {
+          // Automatic one-shot failover from R2 mirror to GitHub Releases.
+          providerUsed = configureFeed(config, true);
+          try {
+            outcome = await adapter!.checkForUpdates();
+          } catch (fallbackError) {
+            const classified = classifyDesktopUpdateError(fallbackError);
+            if (classified.treatAsNoRelease) {
+              activeToken = undefined;
+              return { available: false, noReleaseReason: classified.code };
+            }
+            throw new HostError(classified.code, { summary: sanitizeUpdateErrorSummary(fallbackError) });
+          }
+        } else {
+          const classified = classifyDesktopUpdateError(error);
+          if (classified.treatAsNoRelease) {
+            activeToken = undefined;
+            return { available: false, noReleaseReason: classified.code };
+          }
+          throw new HostError(classified.code, { summary: sanitizeUpdateErrorSummary(error) });
         }
-        throw new HostError(classified.code, { summary: sanitizeUpdateErrorSummary(error) });
       }
+      activeProvider = providerUsed;
       if (!outcome || !outcome.updateInfo?.version) {
         activeToken = undefined;
         return { available: false };
@@ -461,11 +548,21 @@ export async function createElectronUpdaterBackend(
         config.sourceMode === 'custom'
           ? config.customFeedUrl
           : `https://github.com/${owner}/${repo}/releases/tag/v${nextVersion}`;
+      const aggregatedNotes = await fetchAggregatedReleaseNotes({
+        mirrorUrl: config.sourceMode === 'official' ? config.officialMirrorUrl : config.customFeedUrl,
+        currentVersion,
+        targetVersion: nextVersion,
+        locale: config.locale,
+        fetchImpl,
+        allowLoopbackHttp: options.allowLoopbackHttp,
+      });
+      const totalSize = resolveArtifactTotalSize(outcome.updateInfo.files, effectivePlatform, effectiveArch);
       lastRelease = {
         version: nextVersion,
         releaseUrl,
         publishedAt: outcome.updateInfo.releaseDate,
-        notes: normalizeReleaseNotes(outcome.updateInfo.releaseNotes),
+        notes: aggregatedNotes ?? normalizeReleaseNotes(outcome.updateInfo.releaseNotes),
+        ...(totalSize !== undefined ? { totalSize } : {}),
       };
       return {
         available: true,
@@ -479,14 +576,22 @@ export async function createElectronUpdaterBackend(
         throw new HostError('UPDATE_DISABLED');
       }
       const normalizer = createMonotonicProgressNormalizer();
+      const expectedFullSize = lastRelease?.totalSize;
       const handleProgress = (raw: unknown) => {
         if (!onProgress || !raw || typeof raw !== 'object') return;
         const info = raw as { percent?: number; transferred?: number; total?: number; bytesPerSecond?: number };
+        const totalBytes = info.total ?? 0;
+        const incremental =
+          expectedFullSize !== undefined &&
+          totalBytes > 0 &&
+          expectedFullSize > 0 &&
+          totalBytes < expectedFullSize * 0.92;
         onProgress({
           percent: normalizer.normalize(info.percent ?? 0),
           transferredBytes: info.transferred ?? 0,
-          totalBytes: info.total ?? 0,
+          totalBytes,
           bytesPerSecond: info.bytesPerSecond ?? 0,
+          ...(incremental ? { incremental: true } : {}),
         });
       };
       adapter!.on('download-progress', handleProgress);
@@ -495,9 +600,30 @@ export async function createElectronUpdaterBackend(
         downloadedFileSize = undefined;
         cachedArtifactStatus = 'unknown';
         repairedDownloadOnce = false;
-        const files = await adapter!.downloadUpdate(activeToken);
+        let files: unknown;
+        try {
+          files = await adapter!.downloadUpdate(activeToken);
+        } catch (primaryErr) {
+          if (activeProvider === 'mirror' && config.sourceMode === 'official') {
+            // One-shot download failover from mirror to GitHub Releases.
+            normalizer.reset();
+            activeProvider = configureFeed(config, true);
+            const recheck = await adapter!.checkForUpdates();
+            activeToken = recheck?.cancellationToken;
+            files = await adapter!.downloadUpdate(activeToken);
+          } else {
+            throw primaryErr;
+          }
+        }
         if (!downloadedFilePath && Array.isArray(files) && typeof files[0] === 'string') {
           recordDownloadedArtifact(files[0]);
+        }
+        if (lastRelease?.version) {
+          const baseFile =
+            effectivePlatform === 'darwin' ? 'update.zip' : effectivePlatform === 'win32' ? 'installer.exe' : '';
+          if (baseFile) {
+            recordUpdateCacheBaseline(cacheDir, lastRelease.version, baseFile);
+          }
         }
         onProgress?.({ percent: 100, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 });
         return { release: lastRelease };
@@ -527,16 +653,23 @@ export async function createElectronUpdaterBackend(
       }
     },
 
-    quitAndInstall() {
+    quitAndInstall(installOptions?: UpdateQuitAndInstallOptions) {
+      const relaunch = installOptions?.relaunch !== false;
       if (effectivePlatform === 'linux') {
         sanitizeLinuxAppImageRestartEnv(runtimeEnv);
       }
+      const invokeInstall = () => {
+        if (effectivePlatform === 'darwin') {
+          adapter!.autoRunAppAfterInstall = relaunch;
+          adapter!.quitAndInstall(false, relaunch);
+          return;
+        }
+        adapter!.quitAndInstall(!relaunch, relaunch);
+      };
       if (!isCachedArtifactIntact()) {
-        return repairCachedDownloadOnce().then(() => {
-          adapter!.quitAndInstall(false, true);
-        });
+        return repairCachedDownloadOnce().then(invokeInstall);
       }
-      adapter!.quitAndInstall(false, true);
+      invokeInstall();
     },
   };
 }

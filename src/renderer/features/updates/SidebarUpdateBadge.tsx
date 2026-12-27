@@ -1,0 +1,70 @@
+import { Show } from 'solid-js';
+import { createHostQuery } from '../../app/host';
+import { usePreferences } from '../../i18n/preferences';
+import { isSidebarUpdateBadgeVisible, resolveTargetUpdateVersion } from './format';
+import type { UpdateStateData } from './types';
+import { openUpdateDialog } from './update-dialog-store';
+
+/**
+ * Calm bare-at-rest update badge inside the slim sidebar footer.
+ * Hidden when no actionable update exists or the user skipped the offered version.
+ */
+export function SidebarUpdateBadge(props: { desktop: boolean }) {
+  const { t } = usePreferences();
+  const updates = createHostQuery<UpdateStateData>('updates.getState', () => (props.desktop ? {} : undefined), true);
+
+  const visible = () => isSidebarUpdateBadgeVisible(updates.data());
+
+  const label = () => {
+    const state = updates.data();
+    if (!state) return '';
+    if (state.pendingRestart?.phase === 'draining') {
+      return t('desktop.settingsGeneral.updateBadgeWaiting');
+    }
+    if (state.status === 'downloaded') {
+      return t('desktop.settingsGeneral.updateBadgeRestart');
+    }
+    if (state.status === 'downloading' || state.status === 'superseding') {
+      const pct = state.downloadProgress ? Math.round(state.downloadProgress.percent) : 0;
+      return pct > 0
+        ? t('desktop.settingsGeneral.updateBadgeDownloadingPct', { pct })
+        : t('desktop.settingsGeneral.updateBadgeDownloading');
+    }
+    if (state.status === 'installing') {
+      return t('desktop.settingsGeneral.updateBadgeInstalling');
+    }
+    return t('desktop.settingsGeneral.updateBadgeAvailable');
+  };
+
+  const dotClass = () => {
+    const state = updates.data();
+    if (!state) return 'sidebar-update-dot';
+    if (state.pendingRestart?.phase === 'draining') return 'sidebar-update-dot is-draining';
+    if (state.status === 'downloaded') return 'sidebar-update-dot is-ready';
+    return 'sidebar-update-dot';
+  };
+
+  const tooltip = () => {
+    const state = updates.data();
+    const version = state ? resolveTargetUpdateVersion(state) : undefined;
+    return version
+      ? t('desktop.settingsGeneral.versionAvailable', { version })
+      : t('desktop.settingsGeneral.softwareUpdates');
+  };
+
+  return (
+    <Show when={props.desktop && visible()}>
+      <button
+        type="button"
+        class="sidebar-update-pill"
+        data-testid="sidebar-update-badge"
+        title={tooltip()}
+        aria-label={tooltip()}
+        onClick={() => openUpdateDialog('update')}
+      >
+        <span class={dotClass()} aria-hidden="true" />
+        <span class="sidebar-update-pill-label">{label()}</span>
+      </button>
+    </Show>
+  );
+}
