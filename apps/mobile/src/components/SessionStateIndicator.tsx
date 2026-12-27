@@ -12,6 +12,7 @@ import Animated, {
 import type { ConversationRuntimeState } from '@tidehand/composer-kit';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
+import { resolveSessionStateIndicatorSpec } from './sessionStateIndicatorSpec';
 
 /**
  * Unified 6-state conversation list indicator for Mobile BOT, Group Chat, and Project sheets:
@@ -28,7 +29,8 @@ export const SessionStateIndicator = React.memo(function SessionStateIndicator(p
   testID?: string;
 }) {
   const { theme } = useMobileTheme();
-  const shouldPulse = props.state === 'running' && !theme.reduceMotion;
+  const spec = resolveSessionStateIndicatorSpec(props.state, theme.reduceMotion);
+  const shouldPulse = spec.kind === 'running' && spec.pulse;
 
   const haloOpacity = useSharedValue(0.9);
   const haloScale = useSharedValue(1);
@@ -84,25 +86,18 @@ export const SessionStateIndicator = React.memo(function SessionStateIndicator(p
     opacity: coreOpacity.value,
   }));
 
-  if (props.state === 'idle') return null;
+  if (spec.kind === 'none') return null;
 
-  if (props.state === 'error') {
+  if (spec.kind === 'icon') {
+    const color = spec.tone === 'danger' ? theme.colors.danger : theme.colors.muted;
     return (
-      <View testID={props.testID ?? 'sessionState.error'} style={styles.iconSlot}>
-        <Reicon name="alertCircle" color={theme.colors.danger} size={14} boxSize={14} />
+      <View testID={props.testID ?? `sessionState.${props.state}`} style={styles.iconSlot}>
+        <Reicon name={spec.icon} color={color} size={spec.size} boxSize={14} />
       </View>
     );
   }
 
-  if (props.state === 'draft') {
-    return (
-      <View testID={props.testID ?? 'sessionState.draft'} style={styles.iconSlot}>
-        <Reicon name="edit" color={theme.colors.muted} size={13} boxSize={14} />
-      </View>
-    );
-  }
-
-  if (props.state === 'running') {
+  if (spec.kind === 'running') {
     return (
       <View testID={props.testID ?? 'sessionState.running'} style={styles.runningWrap}>
         {shouldPulse ? (
@@ -120,7 +115,7 @@ export const SessionStateIndicator = React.memo(function SessionStateIndicator(p
     );
   }
 
-  const dotColor = props.state === 'awaiting' ? theme.colors.warning : theme.colors.success;
+  const dotColor = spec.tone === 'warning' ? theme.colors.warning : theme.colors.success;
   return (
     <View testID={props.testID ?? `sessionState.${props.state}`} style={[styles.dot, { backgroundColor: dotColor }]} />
   );

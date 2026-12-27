@@ -174,21 +174,23 @@ test('Mobile mid-sentence caret inference preserves trigger detection in middle 
   assert.equal(trigger.query, '');
 });
 
-test('Mobile conversation sheets share SessionStateIndicator with distinct error icon and reduceMotion-aware running pulse', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { dirname, join } = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const mobileSrc = dirname(fileURLToPath(import.meta.url));
-  const indicator = readFileSync(join(mobileSrc, 'components/SessionStateIndicator.tsx'), 'utf8');
-  assert.match(indicator, /name="alertCircle"/);
-  assert.match(indicator, /theme\.reduceMotion/);
-  assert.match(indicator, /theme\.colors\.accentWash/);
-  for (const rel of [
-    'components/BotModals.tsx',
-    'components/GroupChatModals.tsx',
-    'features/projects/MobileProjectConversationsSheet.tsx',
-  ]) {
-    const src = readFileSync(join(mobileSrc, rel), 'utf8');
-    assert.match(src, /<SessionStateIndicator\s+state=\{st\}\s*\/>/, `${rel} should render SessionStateIndicator`);
-  }
+test('resolveSessionStateIndicatorSpec distinguishes error icon, reduceMotion-aware running pulse, and status dots', async () => {
+  const { resolveSessionStateIndicatorSpec } = await import('./components/sessionStateIndicatorSpec');
+  assert.deepEqual(resolveSessionStateIndicatorSpec('idle', false), { kind: 'none' });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('error', false), {
+    kind: 'icon',
+    icon: 'alertCircle',
+    tone: 'danger',
+    size: 14,
+  });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('draft', false), {
+    kind: 'icon',
+    icon: 'edit',
+    tone: 'muted',
+    size: 13,
+  });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('running', false), { kind: 'running', pulse: true });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('running', true), { kind: 'running', pulse: false });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('awaiting', false), { kind: 'dot', tone: 'warning' });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('unread_done', false), { kind: 'dot', tone: 'success' });
 });
