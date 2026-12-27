@@ -19,8 +19,7 @@ import {
   withSessionMarkedUnread,
   withSessionReadCursor,
 } from '../entity-list-enrichment';
-import { isInternalProactiveReflectionRun } from './run-lifecycle';
-import type { Bot, Session } from './types';
+import { isInternalProactiveReflectionRun, type Bot, type Session } from './types';
 
 export { selectionsEqual };
 
