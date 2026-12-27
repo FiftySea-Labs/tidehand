@@ -371,6 +371,8 @@ export function buildAttentionPresentation(
   }
   if (details.groupLaneDowngradeReason === 'guest_lane') {
     pushReason(mapAttentionReasonCode('GROUP_GUEST_LANE_APPROVAL'));
+  } else if (details.groupLaneDowngradeReason === 'non_owner_session') {
+    pushReason(mapAttentionReasonCode('GROUP_NON_OWNER_SESSION_APPROVAL'));
   } else if (details.groupLaneDowngradeReason === 'group_or_session_inactive') {
     pushReason(mapAttentionReasonCode('GROUP_INACTIVE_SESSION_APPROVAL'));
   }

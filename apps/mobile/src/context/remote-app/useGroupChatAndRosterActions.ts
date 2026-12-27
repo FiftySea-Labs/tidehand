@@ -938,7 +938,9 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       if (!rpc) return;
       const ref = botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`;
       await rpc
-        .invoke('inbox.dismiss', { itemIds: [`failed_bot_turn:${ref}`, `switch_offer:${runId}`] })
+        .invoke('inbox.dismiss', {
+          itemIds: [`failed_bot_turn:grouprun:${runId}`, `failed_bot_turn:${ref}`, `switch_offer:${runId}`],
+        })
         .catch(() => {});
     },
     [getActiveRpc],

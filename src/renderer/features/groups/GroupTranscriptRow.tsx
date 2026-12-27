@@ -18,7 +18,6 @@ import {
 } from '../../shared/execution/a2ui';
 import { CardActionUserBubble } from '../../shared/execution/CardActionUserBubble';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
-import { refreshHostScopes } from '../../app/host';
 import {
   MessageSharePopoverButton,
   type DesktopConversationShareController,
@@ -66,6 +65,7 @@ export interface GroupTranscriptRowProps {
   onCopyMessage: (msg: GroupMessage) => void;
   onReply: (msg: GroupMessage) => void;
   onRetryMemberRun: (runId: string) => void;
+  canRetryFailedRun?: (runId: string) => boolean;
   onDismissFailedRun?: (run: Run) => void;
   retryingRunId?: string;
   onPreviewAttachment: (att: AttachmentMeta) => void;
@@ -103,6 +103,7 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
       failedRun.request.executor.kind === 'bot' ? failedRun.request.executor.id : props.entry.message.sender.botId;
     const failedBot = failedBotId ? props.botsById.get(failedBotId) : undefined;
     const failedName = failedBot?.name ?? props.entry.message.sender.displayName;
+    const allowRetry = !props.readOnly && (props.canRetryFailedRun ? props.canRetryFailedRun(failedRun.id) : true);
     return (
       <div class="group-failed-run-row" data-run-id={failedRun.id}>
         <ChatTurnErrorCard
@@ -110,18 +111,8 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
           retrying={props.retryingRunId === failedRun.id}
           actorName={failedName}
           actorAvatar={<Avatar bot={failedBot ?? { id: failedBotId ?? failedRun.id, name: failedName }} size="small" />}
-          onRetry={props.readOnly ? undefined : () => props.onRetryMemberRun(failedRun.id)}
+          onRetry={allowRetry ? () => props.onRetryMemberRun(failedRun.id) : undefined}
           onDismiss={props.onDismissFailedRun ? () => props.onDismissFailedRun!(failedRun) : undefined}
-          onSwitched={() =>
-            refreshHostScopes([
-              'runs',
-              'group_sessions',
-              'group_messages',
-              'attention_requests',
-              'model_connections',
-              'models',
-            ])
-          }
         />
       </div>
     );

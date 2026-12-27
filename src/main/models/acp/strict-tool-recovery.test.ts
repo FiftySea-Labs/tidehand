@@ -42,12 +42,10 @@ test('strict-tool-recovery helpers allow recovery only for disabled native tool 
   }
 
   const fakeBridge = { exposedNames: new Set(['run_shell', 'read_file', 'http_request']) } as never;
-  const prefix = buildStrictNativeToolGuardrailPrefix(
-    { mode: 'host_controlled_strict' } as never,
-    undefined,
-    fakeBridge,
-  );
+  const prefix = buildStrictNativeToolGuardrailPrefix({ mode: 'host_controlled_strict' } as never, fakeBridge);
   assert.ok(prefix?.includes('run_shell') && prefix?.includes('read_file'));
+  assert.equal(buildStrictNativeToolGuardrailPrefix(undefined, fakeBridge), undefined);
+  assert.equal(buildStrictNativeToolGuardrailPrefix({ mode: 'native_owner' } as never, fakeBridge), undefined);
 
   const recovery = buildStrictNativeToolRecoveryPrompt(
     [{ toolName: 'run_command', reason: 'unauthorized_tool' }],
@@ -97,8 +95,12 @@ rl.on('line', async (line) => {
   if (msg.method === 'session/prompt') {
     promptCount += 1;
     const text = (msg.params?.prompt?.[0]?.text ?? '');
-    if (text.includes('ALWAYS_FAIL_TWICE')) mode = 'fail_twice';
     if (promptCount === 1) {
+      if (!text.startsWith('TideHand conversation payload')) {
+        throw new Error('Envelope prefix broken: ' + text.slice(0, 60));
+      }
+      if (text.includes('ALWAYS_FAIL_TWICE')) mode = 'fail_twice';
+      else if (text.includes('EMPTY_SECOND_TURN')) mode = 'empty_second';
       await askHost('session/request_permission', {
         sessionId: 'sess-recovery-1',
         toolCall: { toolCallId: 'tc-1', name: 'run_command', kind: 'execute', rawInput: { command: 'python3 -c 1' } },
@@ -114,6 +116,10 @@ rl.on('line', async (line) => {
         options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
       });
       send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } });
+      return;
+    }
+    if (mode === 'empty_second') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
       return;
     }
     send({
@@ -147,7 +153,10 @@ rl.on('line', async (line) => {
     denySensitivePaths: true,
     requireHostApprovalForExternalWrite: true,
   };
-  const makeInput = (userText: string) => ({
+  const makeInput = (
+    userText: string,
+    executionProfile: typeof baseExecutionProfile | null = baseExecutionProfile,
+  ) => ({
     connection: {
       id: 'conn-1',
       kind: 'antigravity',
@@ -167,7 +176,7 @@ rl.on('line', async (line) => {
     tools: [{ name: 'run_shell', description: 'Controlled shell', inputSchema: { type: 'object' } }],
     signal: new AbortController().signal,
     sessionMode: 'new_ephemeral' as const,
-    executionProfile: baseExecutionProfile,
+    ...(executionProfile ? { executionProfile } : {}),
     sent: () => {},
     accepted: () => {},
     delta: () => {},
@@ -186,12 +195,33 @@ rl.on('line', async (line) => {
   });
 
   try {
-    // 1. First prompt triggers unauthorized `run_command` -> single recovery prompt succeeds cleanly.
+    // 1. First prompt triggers unauthorized `run_command` -> single recovery prompt succeeds cleanly
+    //    while keeping the TideHand prompt envelope prefix intact.
     const recovered = await executeAcpTurn(processes, makeInput('Analyze records'), makeProfile());
     assert.equal(recovered.text, 'Recovered using gathered context.');
 
     // 2. If recovery prompt ALSO calls unauthorized `run_command`, cap at 1 recovery and fail with MODEL_TOOL_DENIED.
     await assert.rejects(executeAcpTurn(processes, makeInput('ALWAYS_FAIL_TWICE'), makeProfile()), (err: unknown) =>
+      Boolean(
+        err &&
+          typeof err === 'object' &&
+          (err as { code?: string }).code === 'MODEL_TOOL_DENIED' &&
+          (err as { details?: { reason?: string } }).details?.reason === 'ACP_PERMISSION_REJECTED',
+      ),
+    );
+
+    // 3. If recovery prompt finishes with empty end_turn and zero bridge calls, NEVER silently resolve empty text.
+    await assert.rejects(executeAcpTurn(processes, makeInput('EMPTY_SECOND_TURN'), makeProfile()), (err: unknown) =>
+      Boolean(
+        err &&
+          typeof err === 'object' &&
+          (err as { code?: string }).code === 'MODEL_TOOL_DENIED' &&
+          (err as { details?: { reason?: string } }).details?.reason === 'ACP_PERMISSION_REJECTED',
+      ),
+    );
+
+    // 4. Non-strict runs (no host_controlled_strict executionProfile) never auto-recover; they fail immediately.
+    await assert.rejects(executeAcpTurn(processes, makeInput('Analyze records', null), makeProfile()), (err: unknown) =>
       Boolean(
         err &&
           typeof err === 'object' &&

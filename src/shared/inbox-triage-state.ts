@@ -26,6 +26,23 @@ export function isFailedRunDismissed(store: Store, principalId: string, run: Run
     return false;
   }
   if (run.request.trigger === 'group_message') {
+    const expectedFp = `grouprun:${run.id}:${run.status}`;
+    // 1. Per-run dismissal ledger (persists dismissals of historical non-latest rounds without overwriting siblings).
+    const perRunItemId = makeInboxItemId('failed_bot_turn', `grouprun:${run.id}`);
+    const perRunRec = store.get<PersistedInboxTriage>(
+      STORE_TABLES.inbox_triage,
+      triageDocId(principalId, perRunItemId),
+    );
+    if (
+      perRunRec &&
+      perRunRec.disposition === 'dismissed' &&
+      typeof perRunRec.expiresAt === 'number' &&
+      perRunRec.expiresAt > nowMs &&
+      perRunRec.fingerprint === expectedFp
+    ) {
+      return true;
+    }
+    // 2. Per-(groupSessionId, botId) Unified Inbox dismissal ledger.
     const groupSessionId =
       typeof run.request.target.groupSessionId === 'string' && run.request.target.groupSessionId.trim()
         ? run.request.target.groupSessionId.trim()
@@ -45,7 +62,7 @@ export function isFailedRunDismissed(store: Store, principalId: string, run: Run
         failedRec.disposition === 'dismissed' &&
         typeof failedRec.expiresAt === 'number' &&
         failedRec.expiresAt > nowMs &&
-        failedRec.fingerprint === `grouprun:${run.id}:${run.status}`
+        failedRec.fingerprint === expectedFp
       ) {
         return true;
       }

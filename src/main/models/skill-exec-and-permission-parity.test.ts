@@ -660,18 +660,36 @@ test('P0-6 CR regression: Pi read_file blocks managed Skill directory reads in s
       ask: async () => ({ decision: 'deny' }),
     });
 
-    // Shared native group chat MUST NOT read managed Skill companion files
-    const sharedGroupExec = mkExec(
+    // Guest lane in shared native group chat MUST NOT read managed Skill companion files
+    const sharedGroupGuestExec = mkExec(
+      makeRun({
+        trigger: 'group_message',
+        target: { groupChatId: 'group-shared', groupSessionId: 'gs-1' },
+        origin: { kind: 'native', isGroupChat: true, principalId: 'guest-1' },
+      }),
+    );
+    await assert.rejects(
+      () => executeReadFile(store, sharedGroupGuestExec, [], { path: helperFile }, undefined, dataRoot),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_PERMISSION_REQUIRED',
+    );
+
+    // Owner lane in shared native group chat retains managed Skill companion read access
+    const sharedGroupOwnerExec = mkExec(
       makeRun({
         trigger: 'group_message',
         target: { groupChatId: 'group-shared', groupSessionId: 'gs-1' },
         origin: { kind: 'native', isGroupChat: true },
       }),
     );
-    await assert.rejects(
-      () => executeReadFile(store, sharedGroupExec, [], { path: helperFile }, undefined, dataRoot),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_PERMISSION_REQUIRED',
+    const ownerGroupRes = await executeReadFile(
+      store,
+      sharedGroupOwnerExec,
+      [],
+      { path: helperFile },
+      undefined,
+      dataRoot,
     );
+    assert.match(JSON.stringify(ownerGroupRes), /secret-skill-helper/);
 
     // Owner 1:1 chat CAN read enabled managed Skill companion files
     const ownerDmExec = mkExec(makeRun());

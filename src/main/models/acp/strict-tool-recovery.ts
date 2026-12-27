@@ -27,24 +27,22 @@ export function resolveStrictModeControlledAlternatives(bridge: AcpToolBridge | 
 }
 
 /**
- * Builds a concise host tool-boundary notice prepended to the first prompt of a
- * strict-mode (or shell-disabled) ACP session so runtimes that still advertise
- * built-in CLI tools route directly to controlled TideHand MCP tools instead.
+ * Builds a concise host tool-boundary notice injected strictly into
+ * `host_controlled_strict` ACP sessions (inside the prompt envelope) so runtimes
+ * that still advertise built-in CLI tools route directly to controlled TideHand
+ * MCP tools instead. Never modifies non-strict or untyped ACP sessions.
  */
 export function buildStrictNativeToolGuardrailPrefix(
   executionProfile: ToolExecutionProfile | undefined,
-  allowedNativeTools: readonly RegExp[] | undefined,
   bridge: AcpToolBridge | undefined,
 ): string | undefined {
-  const isStrict = executionProfile?.mode === 'host_controlled_strict';
-  const nativeShellAllowed = Boolean(allowedNativeTools?.some((pattern) => pattern.test('run_command')));
-  if (!isStrict && nativeShellAllowed) return undefined;
+  if (executionProfile?.mode !== 'host_controlled_strict') return undefined;
   const alternatives = resolveStrictModeControlledAlternatives(bridge);
   const altHint =
     alternatives.length > 0
       ? `Use the provided TideHand MCP tools (${alternatives.join(', ')}) instead, or answer directly from available context.`
       : 'Answer directly from the available context and authorized MCP tools.';
-  return `[Host Tool Boundary] Built-in CLI tools (such as run_command, write_file, edit_file) are disabled in this run and calling them aborts the turn. ${altHint}`;
+  return `[Host Tool Boundary] Built-in CLI tools (such as run_command, write_file, edit_file) are disabled in this strict-mode run and calling them aborts the turn. ${altHint}`;
 }
 
 /**

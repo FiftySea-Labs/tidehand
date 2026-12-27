@@ -669,7 +669,7 @@ test('buildDisplayGroupMessages anchors failed member runs beneath trigger messa
             id: 'st-1',
             kind: 'tool',
             name: 'http_request',
-            label: 'GET invest.example.com',
+            label: 'GET api.example.com',
             status: 'confirmed',
           } as never,
         ],

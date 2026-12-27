@@ -25,7 +25,11 @@ export function persistGroupFailedTurnDismiss(
   runId: string,
 ): void {
   const ref = groupSessionId ? (botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`) : undefined;
-  const itemIds = [...(ref ? [`failed_bot_turn:${ref}`] : []), `switch_offer:${runId}`];
+  const itemIds = [
+    `failed_bot_turn:grouprun:${runId}`,
+    ...(ref ? [`failed_bot_turn:${ref}`] : []),
+    `switch_offer:${runId}`,
+  ];
   if (itemIds.length === 0) return;
   void invoke('inbox.dismiss', { itemIds })
     .then(() => {

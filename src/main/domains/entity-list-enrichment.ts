@@ -488,6 +488,26 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
     }
   }
 
+  const preloadedSharing = !policy
+    ? {
+        projects: store.list<Item & { name?: string; archived?: boolean; groupChatIds?: string[] }>(
+          STORE_TABLES.projects,
+        ),
+        principals: store.list<
+          Item & {
+            displayName?: string;
+            preset?: string;
+            groups?: { defaultMode?: string; grants?: Record<string, string> };
+            projects?: {
+              defaultMode?: string;
+              grants?: Record<string, string>;
+              scopes?: Record<string, { conversationMode?: string }>;
+            };
+          }
+        >(STORE_TABLES.remote_principals),
+      }
+    : undefined;
+
   return groupChats.map((row) => {
     const msg = latestMsgByGroup.get(row.id);
     const lastActivityAt = Math.max(
@@ -501,7 +521,9 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
       unreadCount: unreadByGroup.get(row.id) ?? 0,
       lastActivityAt,
       ...(msg?.text ? { lastMessagePreview: msg.text } : {}),
-      ...(!policy ? { sharingSummary: summarizeGroupSharing(store, row.id) } : {}),
+      ...(preloadedSharing
+        ? { sharingSummary: summarizeGroupSharing(store, row.id, undefined, preloadedSharing) }
+        : {}),
     };
   });
 }

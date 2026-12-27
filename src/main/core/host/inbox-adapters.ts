@@ -214,6 +214,18 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
 
         canActOnItem(principalId, action, item) {
           if (failsRequesterOnlyGuard(principalId, item)) return false;
+          // Cross-lane safety: never allow even Owner to retry a guest's failed group run
+          // (would otherwise re-execute guest input on the elevated owner lane).
+          if (action === 'retry_run' && item.kind === 'failed_bot_turn' && item.entity.kind === 'group') {
+            const failedRunId =
+              typeof item.payload?.runId === 'string' && item.payload.runId.trim()
+                ? item.payload.runId.trim()
+                : typeof item.entity.runId === 'string' && item.entity.runId.trim()
+                  ? item.entity.runId.trim()
+                  : '';
+            const failedRun = failedRunId ? store.get<Run>(STORE_TABLES.runs, failedRunId) : undefined;
+            if (!failedRun || resolveRunPrincipalId(failedRun) !== principalId) return false;
+          }
           if (principalId === OWNER_PRINCIPAL_ID) return true;
           const policy = remoteAcl.resolvePolicy(principalId);
           if (isOwnerPolicy(policy)) return true;

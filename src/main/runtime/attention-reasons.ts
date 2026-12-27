@@ -55,6 +55,11 @@ export function mapAttentionReasonCode(code: string | undefined, chatType?: stri
         'attention.reason.groupGuestLane',
         'Triggered from a shared group guest lane. Full access is disabled for non-owner runs.',
       );
+    case 'GROUP_NON_OWNER_SESSION_APPROVAL':
+      return loc(
+        'attention.reason.groupNonOwnerSession',
+        'This group session was created by another member, so Full access inheritance is disabled.',
+      );
     case 'GROUP_INACTIVE_SESSION_APPROVAL':
       return loc(
         'attention.reason.groupInactiveSession',

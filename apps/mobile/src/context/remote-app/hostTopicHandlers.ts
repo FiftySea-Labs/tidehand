@@ -660,22 +660,25 @@ export function handleSettledRunTargetRefresh(params: {
       useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
     }
   } else if (target.kind === 'group') {
-    if (settledStatus === 'failed' || settledStatus === 'interrupted') {
+    const isEmptyPartialFailure = settledStatus === 'partial' && !isMobileDeliverableSettledStream(settledStatus, snap);
+    if (settledStatus === 'failed' || settledStatus === 'interrupted' || isEmptyPartialFailure) {
       const errCode =
         typeof payload.error === 'string' && payload.error.trim()
           ? payload.error.trim()
-          : snap?.error || 'EXECUTION_FAILED';
+          : snap?.error || (isEmptyPartialFailure ? 'EXECUTION_INTERRUPTED' : 'EXECUTION_FAILED');
       const errDetail =
         payload.errorDetail && typeof payload.errorDetail === 'object' && !Array.isArray(payload.errorDetail)
           ? (payload.errorDetail as Record<string, unknown>)
           : snap?.errorDetail;
       const botId = target.botId ?? '';
-      const botName =
-        (botId ? useRosterStore.getState().bots.find((b) => b.id === botId)?.name : undefined) ?? botId ?? 'BOT';
+      const rosterState = useRosterStore.getState();
+      const botName = (botId ? rosterState.bots.find((b) => b.id === botId)?.name : undefined) ?? botId ?? 'BOT';
+      const groupMeta = rosterState.groupChats.find((g) => g.id === target.groupChatId);
+      const optimisticallyRetryable = !groupMeta?.archived && groupMeta?.remoteGrantMode !== 'read_only';
       if (botId) {
         useRunStreamStore.getState().upsertGroupSessionFailedRun(target.groupSessionId, {
           runId,
-          status: settledStatus,
+          status: settledStatus === 'failed' ? 'failed' : 'interrupted',
           error: errCode,
           ...(errDetail ? { errorDetail: errDetail } : {}),
           ...(typeof snap?.startedAt === 'number' ? { startedAt: snap.startedAt } : {}),
@@ -686,7 +689,7 @@ export function handleSettledRunTargetRefresh(params: {
           botId,
           botName,
           ...(target.roundId ? { groupRoundId: target.roundId } : {}),
-          retryable: true,
+          retryable: optimisticallyRetryable,
           source: 'live',
         });
       }
@@ -897,15 +900,19 @@ export function reconcileCaughtTerminalRunTarget(params: {
         .catch(() => {});
     }
   } else if (target?.kind === 'group' && !isRunStatusActive(caught.status)) {
-    if (caught.status === 'failed' || caught.status === 'interrupted') {
+    const isEmptyPartialFailure =
+      caught.status === 'partial' && !isMobileDeliverableSettledStream(caught.status, caught);
+    if (caught.status === 'failed' || caught.status === 'interrupted' || isEmptyPartialFailure) {
       const botId = target.botId ?? '';
-      const botName =
-        (botId ? useRosterStore.getState().bots.find((b) => b.id === botId)?.name : undefined) ?? botId ?? 'BOT';
+      const rosterState = useRosterStore.getState();
+      const botName = (botId ? rosterState.bots.find((b) => b.id === botId)?.name : undefined) ?? botId ?? 'BOT';
+      const groupMeta = rosterState.groupChats.find((g) => g.id === target.groupChatId);
+      const optimisticallyRetryable = !groupMeta?.archived && groupMeta?.remoteGrantMode !== 'read_only';
       if (botId) {
         useRunStreamStore.getState().upsertGroupSessionFailedRun(target.groupSessionId, {
           runId,
-          status: caught.status,
-          error: caught.error || 'EXECUTION_FAILED',
+          status: caught.status === 'failed' ? 'failed' : 'interrupted',
+          error: caught.error || (isEmptyPartialFailure ? 'EXECUTION_INTERRUPTED' : 'EXECUTION_FAILED'),
           ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
           ...(typeof caught.startedAt === 'number' ? { startedAt: caught.startedAt } : {}),
           endedAt: caught.endedAt ?? Date.now(),
@@ -915,7 +922,7 @@ export function reconcileCaughtTerminalRunTarget(params: {
           botId,
           botName,
           ...(target.roundId ? { groupRoundId: target.roundId } : {}),
-          retryable: true,
+          retryable: optimisticallyRetryable,
           source: 'live',
         });
       }

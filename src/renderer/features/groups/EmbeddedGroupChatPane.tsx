@@ -121,7 +121,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
         ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40 }
         : undefined,
     true,
-    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'] },
+    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'] },
   );
   const { remoteLiveByRun } = createRemoteGroupRunOverlay({
     groupChatId: () => props.groupChat.id,
@@ -250,6 +250,23 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   const [dismissedFailedRunIds, setDismissedFailedRunIds] = createSignal<ReadonlySet<string>>(new Set());
   const [retryingRunId, setRetryingRunId] = createSignal<string | undefined>(undefined);
 
+  const failedRunRetryableById = createMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const entry of messages.data()?.failedRuns ?? []) {
+      if (entry?.id && typeof entry.retryable === 'boolean') {
+        map.set(entry.id, entry.retryable);
+      }
+    }
+    return map;
+  });
+
+  const canRetryFailedRun = (runId: string): boolean => {
+    if (readOnly()) return false;
+    const map = failedRunRetryableById();
+    if (map.has(runId)) return map.get(runId) === true;
+    return messages.data()?.failedRuns === undefined;
+  };
+
   const failedMemberRuns = createMemo(() =>
     selectDesktopGroupFailedRuns({
       sessionRuns: sessionRuns(),
@@ -276,7 +293,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   const lastBotItemId = createMemo(() => {
     const items = unifiedTranscript();
     for (let i = items.length - 1; i >= 0; i -= 1) {
-      if (items[i]!.message.sender.kind === 'bot') return items[i]!.id;
+      if (items[i]!.message.sender.kind === 'bot' && !items[i]!.failedRun) return items[i]!.id;
     }
     return undefined;
   });
@@ -591,6 +608,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
           .execute(() => invoke('groupChats.retry', { runId, requestId: requestId() }), refreshHostViews)
           .finally(() => setRetryingRunId((cur) => (cur === runId ? undefined : cur)));
       }}
+      canRetryFailedRun={canRetryFailedRun}
       onDismissFailedRun={(failedRun) => {
         setDismissedFailedRunIds((prev) => new Set([...prev, failedRun.id]));
         const botId = failedRun.request.executor.kind === 'bot' ? failedRun.request.executor.id : undefined;

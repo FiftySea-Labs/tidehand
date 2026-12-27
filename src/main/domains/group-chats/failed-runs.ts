@@ -4,7 +4,9 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   canWriteGroupSession,
   filterAuthorizedGroupMembers,
+  getBotGrantMode,
   getGroupGrantMode,
+  isBotReadable,
   isGroupWritable,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
@@ -79,13 +81,15 @@ export function isGroupRunRetryEligible(params: {
   if (!triggerMessage || triggerMessage.groupSessionId !== session.id) return false;
 
   const principalId = params.callerPrincipalId ?? OWNER_PRINCIPAL_ID;
+  // Strictly require the caller to match the originating run's principal (even for Owner)
+  // so retrying a guest-authored failed run can never escalate a guest prompt onto the owner lane.
+  if (resolveRunPrincipalId(run) !== principalId) return false;
   if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
     const groupMode = getGroupGrantMode(callerPolicy, groupChat.id);
     if (!isGroupWritable(groupMode)) return false;
     if (!canWriteGroupSession(callerPolicy, groupMode, session, { store, groupChatId: groupChat.id })) return false;
     const writableMembers = filterAuthorizedGroupMembers(callerPolicy, groupChat.memberBotIds, true);
     if (!writableMembers.includes(botId)) return false;
-    if (resolveRunPrincipalId(run) !== callerPolicy.id) return false;
   }
 
   const laneInfo = resolveGroupSessionLane(principalId, callerPolicy);
@@ -128,13 +132,26 @@ export function selectGroupSessionFailedRuns(params: {
     })
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || b.id.localeCompare(a.id));
 
-  // Track the latest run per (triggerMessageId, botId) so retrying or succeeding supersedes earlier failures.
+  const isGuestCaller = Boolean(
+    (callerPolicy && !isOwnerPolicy(callerPolicy)) || callerPrincipalId !== OWNER_PRINCIPAL_ID,
+  );
+  // Track the latest run per (triggerMessageId, botId, runPrincipalId) so retrying or succeeding
+  // supersedes earlier failures on the same lane without hiding another lane's status.
   const latestKeySeen = new Set<string>();
   const out: GroupFailedRunRecord[] = [];
   for (const run of sessionRuns) {
     const botId = run.request.executor.id;
+    const runPrincipalId = resolveRunPrincipalId(run);
+    // Enforce lane & ACL isolation BEFORE capping at MAX_DISPLAYED_GROUP_FAILED_RUNS so:
+    // 1. Non-owners never see owner-lane (or another guest's) failed run reasoning/steps/errors.
+    // 2. Failures from unauthorized member BOTs can never evict a guest's own visible failures.
+    if (isGuestCaller) {
+      if (runPrincipalId !== callerPrincipalId) continue;
+      if (callerPolicy && !isBotReadable(getBotGrantMode(callerPolicy, botId))) continue;
+    }
+
     const triggerMessageId = resolveGroupRunTriggerMessageId(run);
-    const dedupeKey = `${triggerMessageId ?? run.request.target.groupRoundId ?? run.id}:${botId}`;
+    const dedupeKey = `${triggerMessageId ?? run.request.target.groupRoundId ?? run.id}:${botId}:${runPrincipalId}`;
     if (latestKeySeen.has(dedupeKey)) continue;
     latestKeySeen.add(dedupeKey);
 

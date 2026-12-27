@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HostError, type Handlers, type Run, type Runs, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { getGroupGrantMode, OWNER_PRINCIPAL_ID } from '../../remote/acl';
+import { getGroupGrantMode, OWNER_PRINCIPAL_ID, resolveRunPrincipalId } from '../../remote/acl';
 import type { Attachments } from '../attachments';
 import type { Bot } from '../bots';
 import { optionalText, requestId, terminal, text } from '../common';
@@ -315,6 +315,11 @@ export function createGroupChatMessageHandlers(deps: CreateGroupChatMessageHandl
 
       const origin = resolveOriginData(input.origin, { kind: 'desktop' });
       const principalId = resolveOriginPrincipal(origin);
+      // Fail-closed cross-lane boundary: never allow any principal (including Owner) to retry
+      // another principal's failed group run under a different execution lane.
+      if (resolveRunPrincipalId(failedRun) !== principalId) {
+        throw new HostError('ACL_FORBIDDEN');
+      }
       const reqId = requestId(input);
 
       const retried = store.transaction(() => {

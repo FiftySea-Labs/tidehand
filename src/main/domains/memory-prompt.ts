@@ -118,8 +118,9 @@ export function memorySnapshotId(
 }
 
 export function removeSessionMemorySnapshots(store: Store, sessionId: string): void {
+  const lanePrefix = `${sessionId}:`;
   for (const row of store.list<MemorySessionSnapshot>(MEMORY_SESSION_SNAPSHOTS_TABLE)) {
-    if (row.sessionId === sessionId) {
+    if (row.sessionId === sessionId || row.sessionId.startsWith(lanePrefix)) {
       store.remove(MEMORY_SESSION_SNAPSHOTS_TABLE, row.id);
     }
   }

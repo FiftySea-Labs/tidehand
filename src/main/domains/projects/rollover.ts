@@ -5,6 +5,7 @@ import type { TurnContextSection } from '../../context/turn-context';
 import { savedDefaultSelection } from '../../models/settings';
 import { findProjectForExecutor, isExecutorBoundToProject, isPathInExcludedSubdir } from '../../policy/project-scope';
 import {
+  filterAuthorizedGroupMembers,
   getBotGrantMode,
   getProjectConversationMode,
   getProjectExcludedSubdirs,
@@ -18,6 +19,7 @@ import type { Bot, Message, Session } from '../bots/types';
 import { sanitizeContextRefsInput } from '../bots/types';
 import { terminal } from '../common';
 import { latestCompaction, resolveContextWindow } from '../context';
+import { resolveGroupSessionLane } from '../group-chat-history';
 import type { GroupChat, GroupMessage, GroupSession } from '../group-chat-types';
 import {
   buildProjectRolloverHandoffSummary,
@@ -359,9 +361,24 @@ export function maybeAutoRolloverGroupSession(params: {
   });
   if (!evalRes.shouldRollover) return { session };
 
-  const compactionSummary =
-    existingSession.botCompactions?.[groupChat.leadBotId]?.summary ??
-    Object.values(existingSession.botCompactions ?? {})[0]?.summary;
+  const rolloverLane = resolveGroupSessionLane(params.principalId, params.callerPolicy);
+  let compactionSummary: string | undefined;
+  if (rolloverLane.lane === 'owner') {
+    compactionSummary =
+      existingSession.botCompactions?.[groupChat.leadBotId]?.summary ??
+      Object.values(existingSession.botCompactions ?? {})[0]?.summary;
+  } else {
+    const guestMap = existingSession.guestBotCompactions?.[rolloverLane.principalId];
+    const authorizedBotIds = params.callerPolicy
+      ? filterAuthorizedGroupMembers(params.callerPolicy, groupChat.memberBotIds, false)
+      : groupChat.memberBotIds;
+    if (guestMap && authorizedBotIds.length > 0) {
+      const leadSummary = authorizedBotIds.includes(groupChat.leadBotId)
+        ? guestMap[groupChat.leadBotId]?.summary
+        : undefined;
+      compactionSummary = leadSummary ?? authorizedBotIds.map((bid) => guestMap[bid]?.summary).find((s) => Boolean(s));
+    }
+  }
   const handoffSummary = buildProjectRolloverHandoffSummary({
     projectName: project.name,
     previousTitle: existingSession.title,

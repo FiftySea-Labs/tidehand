@@ -133,6 +133,15 @@ export interface GroupMessage {
 export interface GroupMessagePage {
   items: GroupMessage[];
   nextBeforeSeq?: number;
+  failedRuns?: Array<
+    import('../../../shared/host').Run & {
+      botId?: string;
+      botName?: string;
+      triggerMessageId?: string;
+      groupRoundId?: string;
+      retryable?: boolean;
+    }
+  >;
 }
 
 export interface GroupRound {

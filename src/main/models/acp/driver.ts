@@ -824,14 +824,19 @@ export async function executeAcpTurn(
     activeClient.request = (method, params, id) => permissionGate.handleRequest(method, params, id);
 
     const promptMessages = resumed && input.messages.length > 0 ? input.messages.slice(-1) : input.messages;
-    const strictGuardrailPrefix = !resumed
-      ? buildStrictNativeToolGuardrailPrefix(input.executionProfile, profile.allowedNativeTools, bridge)
-      : undefined;
-    const envelopedPromptText = wrapPromptEnvelope(promptMessages);
+    const isStrictExecutionMode = input.executionProfile?.mode === 'host_controlled_strict';
+    const strictGuardrailPrefix =
+      !resumed && isStrictExecutionMode
+        ? buildStrictNativeToolGuardrailPrefix(input.executionProfile, bridge)
+        : undefined;
+    const envelopedPromptMessages = strictGuardrailPrefix
+      ? [{ role: 'system' as const, content: strictGuardrailPrefix }, ...promptMessages]
+      : promptMessages;
+    const envelopedPromptText = wrapPromptEnvelope(envelopedPromptMessages);
     const promptBlocks: Data[] = [
       {
         type: 'text',
-        text: strictGuardrailPrefix ? `${strictGuardrailPrefix}\n\n${envelopedPromptText}` : envelopedPromptText,
+        text: envelopedPromptText,
       },
     ];
     if (capabilities.imagePrompt) {
@@ -862,6 +867,7 @@ export async function executeAcpTurn(
 
       let strictToolRecoveryAttempts = 0;
       let rejectionWatermark = 0;
+      let recoveredFromRejections: RejectedAcpPermission[] = [];
 
       const dispatchPrompt = (blocks: Data[]) => {
         void activeClient
@@ -876,7 +882,6 @@ export async function executeAcpTurn(
           )
           .then(
             (answer) => {
-              translator.finish();
               const normalized = normalizeAcpUsage(answer.usage);
               if (normalized) {
                 promptUsage = { ...(promptUsage ?? {}), ...normalized };
@@ -885,20 +890,19 @@ export async function executeAcpTurn(
               const gatewayOk = !profile.externalGateway || (!gatewayError && profile.externalGateway.started());
               const rejectedPermissions = permissionGate.getRejectedPermissions();
               const recentRejections = rejectedPermissions.slice(rejectionWatermark);
-              const cancelledAfterRejection =
+              const canAttemptStrictRecovery =
+                isStrictExecutionMode &&
+                !input.signal.aborted &&
+                gatewayOk &&
                 !translator.accumulatedText.trim() &&
                 recentRejections.length > 0 &&
-                bridgeCallsSinceLastRejection === 0;
-              if (answer.stopReason === 'cancelled' && input.signal.aborted) {
-                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
-              } else if (
-                gatewayOk &&
-                cancelledAfterRejection &&
+                bridgeCallsSinceLastRejection === 0 &&
                 (answer.stopReason === 'end_turn' || answer.stopReason === 'cancelled') &&
                 strictToolRecoveryAttempts < 1 &&
-                isRecoverableStrictNativeRejection(recentRejections)
-              ) {
+                isRecoverableStrictNativeRejection(recentRejections);
+              if (canAttemptStrictRecovery) {
                 strictToolRecoveryAttempts += 1;
+                recoveredFromRejections = recentRejections;
                 rejectionWatermark = rejectedPermissions.length;
                 log.info('ACP strict-mode native tool rejected; issuing single-shot session recovery prompt', {
                   sessionId: activeSessionId,
@@ -906,14 +910,25 @@ export async function executeAcpTurn(
                 });
                 complete.touch();
                 dispatchPrompt([{ type: 'text', text: buildStrictNativeToolRecoveryPrompt(recentRejections, bridge) }]);
+                return;
+              }
+
+              translator.finish();
+              const effectiveRejections = recentRejections.length > 0 ? recentRejections : recoveredFromRejections;
+              const cancelledAfterRejection =
+                !translator.accumulatedText.trim() &&
+                effectiveRejections.length > 0 &&
+                bridgeCallsSinceLastRejection === 0;
+              if (answer.stopReason === 'cancelled' && input.signal.aborted) {
+                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
               } else if (answer.stopReason === 'end_turn' && gatewayOk) {
                 if (cancelledAfterRejection) {
-                  const toolDenial = buildToolDenialDetail(recentRejections);
+                  const toolDenial = buildToolDenialDetail(effectiveRejections);
                   complete.reject(
                     new RunError('MODEL_TOOL_DENIED', 'failed', false, {
                       reason: 'ACP_PERMISSION_REJECTED',
-                      protocolMessage: formatRejectedPermissionsMessage(recentRejections),
-                      rejectedTools: recentRejections.slice(0, 5),
+                      protocolMessage: formatRejectedPermissionsMessage(effectiveRejections),
+                      rejectedTools: effectiveRejections.slice(0, 5),
                       ...(toolDenial ? { toolDenial } : {}),
                     }),
                   );
@@ -928,12 +943,12 @@ export async function executeAcpTurn(
                   ...(accountFingerprint ? { accountFingerprint } : {}),
                 });
               } else if (answer.stopReason === 'cancelled' && gatewayOk && cancelledAfterRejection) {
-                const toolDenial = buildToolDenialDetail(recentRejections);
+                const toolDenial = buildToolDenialDetail(effectiveRejections);
                 complete.reject(
                   new RunError('MODEL_TOOL_DENIED', 'failed', false, {
                     reason: 'ACP_PERMISSION_REJECTED',
-                    protocolMessage: formatRejectedPermissionsMessage(recentRejections),
-                    rejectedTools: recentRejections.slice(0, 5),
+                    protocolMessage: formatRejectedPermissionsMessage(effectiveRejections),
+                    rejectedTools: effectiveRejections.slice(0, 5),
                     ...(toolDenial ? { toolDenial } : {}),
                   }),
                 );

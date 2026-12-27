@@ -248,7 +248,11 @@ export interface GroupSharingSummary {
   readonly sources: readonly GroupSharingSource[];
 }
 
-export type GroupLaneDowngradeReason = 'external_group_channel' | 'guest_lane' | 'group_or_session_inactive';
+export type GroupLaneDowngradeReason =
+  | 'external_group_channel'
+  | 'guest_lane'
+  | 'non_owner_session'
+  | 'group_or_session_inactive';
 
 export interface GroupLanePolicyResolution {
   readonly isNativeGroupChat: boolean;
@@ -317,6 +321,10 @@ export function summarizeGroupSharing(
   store: Store | undefined,
   groupChatId: string,
   groupSessionId?: string,
+  preloaded?: {
+    projects?: readonly StoredProjectLike[];
+    principals?: readonly StoredPrincipalLike[];
+  },
 ): GroupSharingSummary {
   if (!store || !groupChatId) return { isShared: false, sources: [] };
   const session = groupSessionId
@@ -325,19 +333,22 @@ export function summarizeGroupSharing(
   const linkedProjects = new Map<string, string>();
   if (typeof session?.projectId === 'string' && session.projectId.trim()) {
     const pid = session.projectId.trim();
-    const prj = store.get<StoredProjectLike>(STORE_TABLES.projects, pid);
+    const prj =
+      preloaded?.projects?.find((p) => p.id === pid) ?? store.get<StoredProjectLike>(STORE_TABLES.projects, pid);
     if (prj && !prj.archived) {
       linkedProjects.set(pid, prj.name?.trim() || pid);
     }
   }
-  for (const project of store.list<StoredProjectLike>(STORE_TABLES.projects)) {
+  const allProjects = preloaded?.projects ?? store.list<StoredProjectLike>(STORE_TABLES.projects);
+  for (const project of allProjects) {
     if (!project.archived && Array.isArray(project.groupChatIds) && project.groupChatIds.includes(groupChatId)) {
       linkedProjects.set(project.id, project.name?.trim() || project.id);
     }
   }
 
+  const allPrincipals = preloaded?.principals ?? store.list<StoredPrincipalLike>(REMOTE_PRINCIPALS_SCOPE);
   const sources: GroupSharingSource[] = [];
-  for (const principal of store.list<StoredPrincipalLike>(REMOTE_PRINCIPALS_SCOPE)) {
+  for (const principal of allPrincipals) {
     if (principal.id === 'owner' && principal.preset === 'owner') continue;
     const principalName = principal.displayName?.trim() || principal.id;
     if (effectiveNonOwnerGroupGrantMode(principal, groupChatId) !== 'none') {
@@ -469,12 +480,7 @@ export function resolveGroupLanePolicy(
   }
 
   const session = store.get<StoredGroupSessionLike>(STORE_TABLES.group_sessions, groupSessionId);
-  if (
-    !session ||
-    session.groupChatId !== groupChatId ||
-    session.archived === true ||
-    (session.ownerPrincipalId && session.ownerPrincipalId !== 'owner')
-  ) {
+  if (!session || session.groupChatId !== groupChatId || session.archived === true) {
     return {
       isNativeGroupChat: true,
       lane: 'owner',
@@ -484,6 +490,18 @@ export function resolveGroupLanePolicy(
       hasGuestMessagesInSession,
       ownerLaneInherited: false,
       downgradeReason: 'group_or_session_inactive',
+    };
+  }
+  if (session.ownerPrincipalId && session.ownerPrincipalId !== 'owner') {
+    return {
+      isNativeGroupChat: true,
+      lane: 'owner',
+      principalId: rawPrincipalId,
+      isSharedGroup: sharing.isShared,
+      sharingSources: sharing.sources,
+      hasGuestMessagesInSession,
+      ownerLaneInherited: false,
+      downgradeReason: 'non_owner_session',
     };
   }
 
@@ -515,8 +533,8 @@ export function isPrivateOwnerNativeGroupChat(
 /**
  * Single source of truth for whether a run qualifies for `trusted` default-allow
  * auto-approval. External IM groups and non-owner runs are strictly excluded;
- * native multi-BOT groups are excluded unless explicitly verified as an
- * owner-exclusive private group (`privateOwnerGroup === true`).
+ * native multi-BOT groups are excluded unless executing on the verified host-owner
+ * lane (`privateOwnerGroup === true`).
  */
 export function isTrustedOwnerBypass(
   policy: ExecutorPermissionPolicy,
@@ -562,10 +580,11 @@ export function resolveTrustedOwnerBypass(params: {
 
 /**
  * Returns true only for interactive Owner Full Access (`trusted`) runs —
- * Owner 1:1 BOT conversations, Owner-exclusive private native multi-BOT groups,
- * interactive writable manual Flows, and Owner IM DMs — strictly excluding
- * non-owner runs (even with `allowTrustedMode`), external IM groups, shared
- * native group chats, Plan Mode, read-only Flows, and fail-closed unattended/async runs.
+ * Owner 1:1 BOT conversations, the isolated host-owner lane of active native
+ * multi-BOT group chats, interactive writable manual Flows, and Owner IM DMs —
+ * strictly excluding non-owner runs (even with `allowTrustedMode`), external IM
+ * groups, group guest lanes, inactive/non-owner group sessions, Plan Mode,
+ * read-only Flows, and fail-closed unattended/async runs.
  */
 export function isInteractiveTrustedOwnerRun(params: {
   store?: Store;

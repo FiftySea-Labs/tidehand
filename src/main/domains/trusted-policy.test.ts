@@ -1625,7 +1625,8 @@ test('B-30, B-31 & B-47c: unified effective run policy isolates external IM gues
       'External IM group owner must have workspace writes disabled outright',
     );
 
-    // 4. B-47c: Native multi-BOT group chat excludes trusted bypass and blocks non-owner memory_search
+    // 4. B-47c: Native multi-BOT group chat isolates owner vs guest lanes — owner lane retains
+    // trusted inheritance while non-owner lane revokes trustedEffective and blocks memory_search
     const gc = domains.handlers['groupChats.save']!({
       name: 'Native Group',
       memberBotIds: [bot.id, secretPeer.id],
@@ -1655,7 +1656,7 @@ test('B-30, B-31 & B-47c: unified effective run policy isolates external IM gues
       run: nativeOwnerRun,
       principalPolicy: aclStore.resolvePolicy('owner'),
     });
-    assert.equal(ownerSnap.trustedEffective, false, 'Native group chat must never enable trustedEffective');
+    assert.equal(ownerSnap.trustedEffective, true, 'Owner lane in native group chat inherits BOT trusted policy');
 
     const nativeMemberRun = runtime.runs.start({
       requestId: 'req-b47c-member',
@@ -1671,6 +1672,11 @@ test('B-30, B-31 & B-47c: unified effective run policy isolates external IM gues
       run: nativeMemberRun,
       principalPolicy: memberPolicy,
     });
+    assert.equal(
+      memberSnap.trustedEffective,
+      false,
+      'Guest lane in shared native group must never enable trustedEffective',
+    );
     assert.equal(memberSnap.byId.memory.ready, false);
     const memberGroupPrepared = await domains.prepare(nativeMemberRun);
     const memberGroupTools = getAllToolNames(memberGroupPrepared);

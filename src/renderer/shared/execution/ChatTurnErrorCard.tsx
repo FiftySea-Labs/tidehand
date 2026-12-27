@@ -350,7 +350,11 @@ export function ChatTurnErrorCard(props: {
             </div>
           </div>
 
-          <Show when={!props.run.needsVerification && props.run.switchOffer}>
+          <Show
+            when={
+              !props.run.needsVerification && props.run.switchOffer && props.run.request.trigger !== 'group_message'
+            }
+          >
             <div class="chat-error-switch-offer">
               <SwitchOfferBanner run={props.run} onSwitched={props.onSwitched} />
             </div>

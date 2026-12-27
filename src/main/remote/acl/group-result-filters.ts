@@ -1,6 +1,6 @@
 import type { Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { getBotGrantMode, isBotReadable, resolveRunAccess } from './grants';
+import { getBotGrantMode, isBotReadable, resolveRunAccess, resolveRunPrincipalId } from './grants';
 import type { PrincipalAclPolicy } from './types';
 
 function stripMemoryReadsFromMessage(entry: unknown): unknown {
@@ -127,7 +127,12 @@ export function filterGroupMessagesPageForPolicy(policy: PrincipalAclPolicy, val
           ? rec.request.executor.id
           : undefined;
     if (botId && !isBotReadable(getBotGrantMode(policy, botId))) return false;
-    if (store && rec.request && !resolveRunAccess(store, policy, rec).readable) return false;
+    if (rec.request) {
+      // Cross-lane isolation: guests may only inspect their own lane's failed runs
+      // (prevents leaking owner-lane reasoning/steps/paths on shared group sessions).
+      if (resolveRunPrincipalId(rec) !== policy.id) return false;
+      if (store && !resolveRunAccess(store, policy, rec).readable) return false;
+    }
     return true;
   });
   return { ...page, items: filteredItems, failedRuns: filteredFailedRuns };

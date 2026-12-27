@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { makeInboxItemId, type UnifiedInboxItem } from '@tidehand/remote-protocol';
-import type { Item, Run } from '../../shared/host';
+import { HostError, type Item, type Run } from '../../shared/host';
 import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { removeSessionWorkspaceDocSnapshots } from '../context/workspace-instructions-snapshot';
 import { createHostInboxAdapters } from '../core/host/inbox-adapters';
 import { createRemoteAclStore } from '../remote/acl';
 import { createRemoteAclEnforcer } from '../remote/acl/enforcer';
@@ -18,6 +19,8 @@ import { stripInternalGroupSessionFields } from './group-chat-history';
 import { createDomains } from './index';
 import { collectGroupAndScheduleRunFailures } from './inbox-group-and-flow-failures';
 import { createUnifiedInbox } from './inbox';
+import { removeSessionMemorySnapshots } from './memory-prompt';
+import { maybeAutoRolloverGroupSession } from './projects/rollover';
 import type { GroupChat, GroupMessage, GroupSession } from './group-chat-types';
 
 test('group chat owner and guest lanes isolate cursors, mark guest transcript rows untrusted, and project sharingSummary owner-only', async () => {
@@ -42,7 +45,7 @@ test('group chat owner and guest lanes isolate cursors, mark guest transcript ro
       permissionPolicy: 'trusted',
     }) as Item & { id: string };
     const groupChat = domains.handlers['groupChats.save']!({
-      name: 'Invest Room',
+      name: 'Shared Room',
       memberBotIds: [botA.id, botB.id],
       leadBotId: botA.id,
     }) as GroupChat;
@@ -53,9 +56,9 @@ test('group chat owner and guest lanes isolate cursors, mark guest transcript ro
 
     // Bind group to a shared project for a family member.
     store.put(STORE_TABLES.projects, {
-      id: 'prj-invest',
+      id: 'prj-alpha',
       version: 1,
-      name: 'Invest',
+      name: 'Project Alpha',
       rootPath: dir,
       leadBotId: botA.id,
       memberBotIds: [botA.id],
@@ -63,13 +66,13 @@ test('group chat owner and guest lanes isolate cursors, mark guest transcript ro
       archived: false,
     });
     const guest = aclStore.savePrincipal({
-      displayName: 'MT',
+      displayName: 'Member A',
       preset: 'family',
       bots: { grants: { [botA.id]: 'chat_shared' } },
       groups: { grants: { [groupChat.id]: 'chat_shared' } },
       projects: {
-        grants: { 'prj-invest': 'collaborate' },
-        scopes: { 'prj-invest': { conversationMode: 'shared' } },
+        grants: { 'prj-alpha': 'collaborate' },
+        scopes: { 'prj-alpha': { conversationMode: 'shared' } },
       },
     });
 
@@ -77,7 +80,7 @@ test('group chat owner and guest lanes isolate cursors, mark guest transcript ro
     const ownerGet = domains.handlers['groupChats.get']!({ groupChatId: groupChat.id }) as GroupChat;
     assert.equal(ownerGet.sharingSummary?.isShared, true);
     assert.ok(
-      ownerGet.sharingSummary?.sources.some((s) => s.kind === 'project_shared' && s.projectName === 'Invest'),
+      ownerGet.sharingSummary?.sources.some((s) => s.kind === 'project_shared' && s.projectName === 'Project Alpha'),
       'owner should see linked shared project source',
     );
     const guestPolicy = aclStore.resolvePolicy(guest.id);
@@ -197,7 +200,7 @@ test('groupChats.messages.page returns failedRuns with steps, syncs dismissal wi
           id: 'step-1',
           kind: 'tool',
           name: 'http_request',
-          label: 'GET invest.example.com',
+          label: 'GET api.example.com',
           status: 'confirmed',
           startedAt: Date.now() - 2000,
           endedAt: Date.now() - 1000,
@@ -233,7 +236,7 @@ test('groupChats.messages.page returns failedRuns with steps, syncs dismissal wi
     assert.equal(projA!.retryable, true);
     assert.equal(projA!.steps?.length, 1, 'pre-failure tool steps must survive remote projection');
 
-    // Guest ACL filter drops unauthorized botHidden's failed run.
+    // Guest ACL filter MUST drop owner-lane failed runs completely (no cross-lane reasoning/step leak).
     const guestPolicy = aclStore.resolvePolicy(guest.id);
     const guestPage = enforcer.filterRpcResult(
       guestPolicy,
@@ -241,8 +244,7 @@ test('groupChats.messages.page returns failedRuns with steps, syncs dismissal wi
       { groupChatId: groupChat.id, groupSessionId: session.id },
       ownerPage,
     ) as { failedRuns?: Array<{ id: string }> };
-    assert.equal(guestPage.failedRuns?.length, 1);
-    assert.equal(guestPage.failedRuns?.[0]?.id, failedRunA.id);
+    assert.equal(guestPage.failedRuns?.length, 0, 'guest must never see owner-lane failed runs or reasoning/steps');
 
     // 2. Unified Inbox collector emits retry_run for retryable group failures, and inbox.batch routes to groupChats.retry.
     const botNames = new Map<string, string>([
@@ -316,6 +318,329 @@ test('groupChats.messages.page returns failedRuns with steps, syncs dismissal wi
       afterRetryPage.failedRuns?.some((r) => r.id === failedRunA.id),
       false,
       'retried failed run must be superseded immediately',
+    );
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR security regressions: cross-lane retry forbidden for Owner, guest failedRuns isolation & cap ordering, rollover lane isolation, non-latest-round dismiss persistence, and guest snapshot cleanup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-group-cr-regressions-'));
+  const store = openWorkspace(dir);
+  const aclStore = createRemoteAclStore(store);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir, aclStore });
+
+  try {
+    aclStore.ensureOwnerPrincipal();
+    const botA = domains.handlers['bots.save']!({
+      name: 'Public Bot',
+      role: 'Analyst',
+      permissionPolicy: 'trusted',
+    }) as Item & { id: string; name: string };
+    const botSecret = domains.handlers['bots.save']!({
+      name: 'Private Bot',
+      role: 'Private',
+      permissionPolicy: 'trusted',
+    }) as Item & { id: string; name: string };
+    const groupChat = domains.handlers['groupChats.save']!({
+      name: 'Shared Workspace Group',
+      memberBotIds: [botA.id, botSecret.id],
+      leadBotId: botA.id,
+    }) as GroupChat;
+    const session = domains.handlers['groupChats.sessions.create']!({
+      groupChatId: groupChat.id,
+      title: 'Main Topic',
+      visibility: 'shared',
+    }) as GroupSession;
+    store.put(STORE_TABLES.projects, {
+      id: 'prj-shared',
+      version: 1,
+      name: 'Project Beta',
+      rootPath: dir,
+      leadBotId: botA.id,
+      memberBotIds: [botA.id],
+      groupChatIds: [groupChat.id],
+      archived: false,
+    });
+    const guest = aclStore.savePrincipal({
+      displayName: 'Member B',
+      preset: 'family',
+      bots: { grants: { [botA.id]: 'chat_shared' } },
+      groups: { grants: { [groupChat.id]: 'chat_shared' } },
+      projects: {
+        grants: { 'prj-shared': 'collaborate' },
+        scopes: { 'prj-shared': { conversationMode: 'shared' } },
+      },
+    });
+    const guestPolicy = aclStore.resolvePolicy(guest.id);
+
+    // 1. P0-1: Guest turn fails -> Owner MUST NOT be able to retry guest's failed run (prevents guest-to-owner lane escalation).
+    const guestSend = domains.handlers['groupChats.send']!({
+      groupChatId: groupChat.id,
+      groupSessionId: session.id,
+      requestId: 'req-guest-fail',
+      text: 'Guest prompt that should stay on guest lane',
+      origin: { kind: 'remote_mobile', principalId: guest.id },
+      __callerPolicy: guestPolicy,
+    }) as { runIds: string[]; messageId: string };
+    const guestRun = store.get<Run>(STORE_TABLES.runs, guestSend.runIds[0]!)!;
+    const guestFailedRun: Run = {
+      ...guestRun,
+      status: 'failed',
+      error: 'MODEL_TOOL_DENIED',
+      endedAt: Date.now() - 20_000,
+    };
+    store.put(STORE_TABLES.runs, guestFailedRun);
+
+    const ownerPageWithGuestFail = domains.handlers['groupChats.messages.page']!({
+      groupChatId: groupChat.id,
+      groupSessionId: session.id,
+    }) as { failedRuns?: Array<Run & { retryable?: boolean }> };
+    const guestFailOnOwnerPage = ownerPageWithGuestFail.failedRuns?.find((r) => r.id === guestFailedRun.id);
+    assert.equal(guestFailOnOwnerPage?.retryable, false, 'owner must see retryable=false for guest failed run');
+
+    assert.throws(
+      () =>
+        domains.handlers['groupChats.retry']!({
+          runId: guestFailedRun.id,
+          requestId: 'req-owner-escalate-retry',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'ACL_FORBIDDEN',
+      'owner retrying guest failed run must throw ACL_FORBIDDEN',
+    );
+
+    const adapters = createHostInboxAdapters({
+      store,
+      domains,
+      remoteAcl: aclStore,
+      getRemoteService: () => undefined,
+      invokeAction: async (action, input) => {
+        const handler = domains.handlers[action];
+        if (!handler) return { ok: false, error: { code: 'UNKNOWN_ACTION' } };
+        return { ok: true, value: await handler(input) };
+      },
+      warn: () => {},
+    });
+    const guestInboxItem = collectGroupAndScheduleRunFailures(
+      {
+        store,
+        activeBotIds: new Set([botA.id, botSecret.id]),
+        activeGroupIds: new Set([groupChat.id]),
+        botNames: new Map([
+          [botA.id, botA.name],
+          [botSecret.id, botSecret.name],
+        ]),
+        groupNames: new Map([[groupChat.id, groupChat.name]]),
+        nowMs: Date.now(),
+      } as never,
+      [guestFailedRun],
+    ).find((it) => it.payload.runId === guestFailedRun.id) as UnifiedInboxItem;
+    assert.ok(guestInboxItem);
+    assert.equal(
+      adapters.authorize!.canActOnItem('owner', 'retry_run', guestInboxItem),
+      false,
+      'inbox adapter must block owner from retrying guest failed run',
+    );
+    assert.equal(
+      adapters.authorize!.canActOnItem(guest.id, 'retry_run', guestInboxItem),
+      true,
+      'inbox adapter must allow originating guest to retry their own failed run',
+    );
+
+    // 2. P0-2: 10 newer owner/hidden-BOT failures MUST NOT evict the guest's own failed run OR leak owner reasoning/steps.
+    for (let i = 0; i < 10; i += 1) {
+      const ownerTurn = domains.handlers['groupChats.send']!({
+        groupChatId: groupChat.id,
+        groupSessionId: session.id,
+        requestId: `req-owner-noise-${i}`,
+        text: `Owner noise ${i}`,
+        origin: { kind: 'desktop', principalId: 'owner' },
+      }) as { runIds: string[] };
+      const r = store.get<Run>(STORE_TABLES.runs, ownerTurn.runIds[0]!)!;
+      store.put(STORE_TABLES.runs, {
+        ...r,
+        status: 'failed',
+        error: 'MODEL_PROVIDER_FAILED',
+        reasoning: `OWNER_SECRET_REASONING_${i}`,
+        steps: [
+          {
+            id: `owner-step-${i}`,
+            kind: 'tool',
+            name: 'read_file',
+            label: '/Users/owner/private/secret.txt',
+            status: 'confirmed',
+            startedAt: Date.now() - 5000 + i,
+            endedAt: Date.now() - 4000 + i,
+          },
+        ],
+        createdAt: Date.now() + 1000 + i,
+        endedAt: Date.now() + 2000 + i,
+      } satisfies Run);
+    }
+    const guestOwnPage = domains.handlers['groupChats.messages.page']!({
+      groupChatId: groupChat.id,
+      groupSessionId: session.id,
+      origin: { kind: 'remote_mobile', principalId: guest.id },
+    }) as { failedRuns?: Array<Run & { retryable?: boolean }> };
+    assert.equal(
+      guestOwnPage.failedRuns?.length,
+      1,
+      'guest must see only their own failed run, not evicted by 10 owner fails',
+    );
+    assert.equal(guestOwnPage.failedRuns?.[0]?.id, guestFailedRun.id);
+    assert.equal(guestOwnPage.failedRuns?.[0]?.retryable, true);
+    assert.equal(
+      JSON.stringify(guestOwnPage.failedRuns).includes('OWNER_SECRET_REASONING'),
+      false,
+      'owner reasoning must never leak to guest page',
+    );
+
+    // 3. P0-5: Dismissing a non-latest-round failed run persists via grouprun:<runId> without colliding with another round.
+    const inbox = createUnifiedInbox({ store, adapters });
+    const round1OwnerSend = domains.handlers['groupChats.send']!({
+      groupChatId: groupChat.id,
+      groupSessionId: session.id,
+      requestId: 'req-r1-dismiss',
+      text: 'Round 1 prompt',
+      origin: { kind: 'desktop', principalId: 'owner' },
+    }) as { runIds: string[] };
+    const r1Run = store.get<Run>(STORE_TABLES.runs, round1OwnerSend.runIds[0]!)!;
+    const r1Failed: Run = {
+      ...r1Run,
+      status: 'failed',
+      error: 'MODEL_PROVIDER_FAILED',
+      createdAt: Date.now() + 5000,
+      endedAt: Date.now() + 5500,
+    };
+    store.put(STORE_TABLES.runs, r1Failed);
+
+    const round2OwnerSend = domains.handlers['groupChats.send']!({
+      groupChatId: groupChat.id,
+      groupSessionId: session.id,
+      requestId: 'req-r2-latest',
+      text: 'Round 2 prompt',
+      origin: { kind: 'desktop', principalId: 'owner' },
+    }) as { runIds: string[] };
+    const r2Run = store.get<Run>(STORE_TABLES.runs, round2OwnerSend.runIds[0]!)!;
+    const r2Failed: Run = {
+      ...r2Run,
+      status: 'failed',
+      error: 'MODEL_PROVIDER_FAILED',
+      createdAt: Date.now() + 6000,
+      endedAt: Date.now() + 6500,
+    };
+    store.put(STORE_TABLES.runs, r2Failed);
+
+    // Dismiss ONLY the older non-latest round r1Failed using per-run item ID.
+    const dismissRes = (await inbox.handlers['inbox.dismiss']!({
+      itemIds: [`failed_bot_turn:grouprun:${r1Failed.id}`],
+    })) as { dismissedIds: string[]; skippedIds: string[] };
+    assert.equal(dismissRes.dismissedIds.length, 1, 'non-latest round dismiss must persist, not skip');
+    assert.equal(isFailedRunDismissed(store, 'owner', r1Failed), true);
+    assert.equal(isFailedRunDismissed(store, 'owner', r2Failed), false, 'dismissing round 1 must not hide round 2');
+
+    // 4. P0-3: Project auto-rollover for guest MUST NOT leak owner botCompactions or hidden BOT summaries.
+    const currentSess = store.get<GroupSession>(STORE_TABLES.group_sessions, session.id)!;
+    store.put(STORE_TABLES.group_sessions, {
+      ...currentSess,
+      projectId: 'prj-shared',
+      botCompactions: {
+        [botA.id]: { summary: 'OWNER_PRIVATE_COMPACTION_SUMMARY', compactedThroughSeq: 1, updatedAt: Date.now() },
+        [botSecret.id]: { summary: 'HIDDEN_BOT_SECRET_SUMMARY', compactedThroughSeq: 1, updatedAt: Date.now() },
+      },
+      guestBotCompactions: {
+        [guest.id]: {
+          [botSecret.id]: { summary: 'HIDDEN_BOT_GUEST_SUMMARY', compactedThroughSeq: 1, updatedAt: Date.now() },
+          [botA.id]: { summary: 'GUEST_SAFE_SUMMARY', compactedThroughSeq: 1, updatedAt: Date.now() },
+        },
+      },
+    } satisfies GroupSession);
+    let capturedHandoffText = '';
+    const updatedSessionForRollover = store.get<GroupSession>(STORE_TABLES.group_sessions, session.id)!;
+    const rollover = maybeAutoRolloverGroupSession({
+      store,
+      groupChat,
+      existingSession: updatedSessionForRollover,
+      session: updatedSessionForRollover,
+      input: {},
+      principalId: guest.id,
+      callerPolicy: guestPolicy,
+      defaultVisibility: 'shared',
+      newSessionTitle: 'Rolled Topic',
+      nowMs: Date.now() + 48 * 60 * 60 * 1000,
+      listMessages: (sid) =>
+        store
+          .list<GroupMessage>(STORE_TABLES.group_messages)
+          .filter((m) => m.groupSessionId === sid)
+          .sort((a, b) => a.seq - b.seq),
+      createSessionRecord: (_gcId, title, _ownerPrincipalId, visibility, meta) =>
+        domains.handlers['groupChats.sessions.create']!({
+          groupChatId: groupChat.id,
+          title,
+          projectId: meta?.projectId,
+          visibility,
+        }) as GroupSession,
+      writeHandoffMessage: (nextSess, text) => {
+        capturedHandoffText = text;
+        store.put(STORE_TABLES.group_messages, {
+          id: `handoff-${nextSess.id}`,
+          version: 1,
+          groupChatId: groupChat.id,
+          groupSessionId: nextSess.id,
+          seq: 1,
+          sender: { kind: 'system', displayName: 'System' },
+          systemEvent: 'handoff',
+          text,
+          createdAt: Date.now(),
+        } as GroupMessage);
+      },
+      reloadSession: (sid) => store.get<GroupSession>(STORE_TABLES.group_sessions, sid)!,
+    });
+    assert.equal(
+      rollover.rolledOverFromSessionId,
+      session.id,
+      'guest rollover should trigger after daily idle threshold',
+    );
+    assert.ok(capturedHandoffText.includes('GUEST_SAFE_SUMMARY'));
+    assert.equal(capturedHandoffText.includes('OWNER_PRIVATE_COMPACTION_SUMMARY'), false);
+    assert.equal(capturedHandoffText.includes('HIDDEN_BOT_SECRET_SUMMARY'), false);
+    assert.equal(capturedHandoffText.includes('HIDDEN_BOT_GUEST_SUMMARY'), false);
+
+    // 5. P1-1: Session snapshot cleanup removes both owner and `:guest:<principalId>` scoped snapshots.
+    const guestLaneKey = `${session.id}:guest:${guest.id}`;
+    store.put(STORE_TABLES.workspace_doc_snapshots, {
+      id: `ws-snap-guest`,
+      version: 1,
+      sessionId: guestLaneKey,
+      workspaceKey: dir,
+      renderedPrompt: 'snapshot',
+      createdAt: Date.now(),
+    });
+    store.put(STORE_TABLES.memory_session_snapshots, {
+      id: `mem-snap-guest`,
+      version: 1,
+      sessionId: guestLaneKey,
+      botId: botA.id,
+      renderedPrompt: 'snapshot',
+      createdAt: Date.now(),
+    });
+    removeSessionWorkspaceDocSnapshots(store, session.id);
+    removeSessionMemorySnapshots(store, session.id);
+    assert.equal(
+      store.list<{ sessionId: string }>(STORE_TABLES.workspace_doc_snapshots).some((r) => r.sessionId === guestLaneKey),
+      false,
+      'guest workspace snapshot must be deleted with parent group session',
+    );
+    assert.equal(
+      store
+        .list<{ sessionId: string }>(STORE_TABLES.memory_session_snapshots)
+        .some((r) => r.sessionId === guestLaneKey),
+      false,
+      'guest memory snapshot must be deleted with parent group session',
     );
   } finally {
     await domains.close?.();

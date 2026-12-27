@@ -7,6 +7,7 @@ import { makeInboxItemId, type InboxEntityRef, type UnifiedInboxItem } from '@ti
 import type { Item, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { resolveRunPrincipalId } from '../remote/acl';
+import { queryRecentRunsBySession } from '../storage/indexed-queries';
 import type { GroupChat, GroupSession } from './group-chat-types';
 import { isGroupRunRetryEligible } from './group-chats/failed-runs';
 import { clipInboxText as clip, formatInboxRunFailureText, type InboxSourceContext } from './inbox-types';
@@ -540,4 +541,173 @@ export function collectTerminalIssueScheduleItems(
     });
   }
   return { items, scheduleIds };
+}
+
+/**
+ * Resolves a synthetic `failed_bot_turn` UnifiedInboxItem for `inbox.dismiss` when the
+ * target failure is absent from live inbox feeds (e.g., archived session, non-latest
+ * group chat round, or non-chat trigger), ensuring inline error-card dismissals always
+ * persist in `inbox_triage` across restarts.
+ */
+export function resolveFallbackDismissedFailedBotTurn(
+  ctx: InboxSourceContext,
+  itemId: string,
+): UnifiedInboxItem | undefined {
+  if (!itemId.startsWith('failed_bot_turn:')) return undefined;
+  const refPart = itemId.slice('failed_bot_turn:'.length).trim();
+  if (!refPart) return undefined;
+
+  if (refPart.startsWith('grouprun:')) {
+    const targetRunId = refPart.slice('grouprun:'.length).trim();
+    const targetRun = targetRunId ? ctx.store.get<Run>(STORE_TABLES.runs, targetRunId) : undefined;
+    if (
+      !targetRun ||
+      targetRun.request.trigger !== 'group_message' ||
+      targetRun.request.executor.kind !== 'bot' ||
+      (targetRun.status !== 'failed' && targetRun.status !== 'interrupted' && targetRun.status !== 'partial')
+    ) {
+      return undefined;
+    }
+    const groupChatId = targetRun.request.target.groupChatId ?? '';
+    const groupSessionId = targetRun.request.target.groupSessionId ?? targetRun.request.target.sessionId ?? '';
+    if (!groupChatId || !groupSessionId) return undefined;
+    const at = typeof targetRun.endedAt === 'number' ? targetRun.endedAt : targetRun.createdAt;
+    const summary = formatInboxRunFailureText(targetRun, `Run ${targetRun.status}`);
+    return {
+      id: itemId,
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      ref: refPart,
+      createdAt: targetRun.createdAt,
+      updatedAt: at,
+      fingerprint: `grouprun:${targetRun.id}:${targetRun.status}`,
+      availability: 'all',
+      blocking: false,
+      batchActions: ['dismiss'],
+      entity: {
+        kind: 'group',
+        id: groupChatId,
+        name: ctx.groupNames.get(groupChatId) ?? groupChatId,
+        sessionId: groupSessionId,
+        runId: targetRun.id,
+      },
+      title: summary,
+      summary,
+      payload: {
+        runId: targetRun.id,
+        groupChatId,
+        sessionId: groupSessionId,
+        botId: targetRun.request.executor.id,
+        status: targetRun.status,
+        error: targetRun.error,
+      },
+    };
+  }
+
+  if (refPart.startsWith('group:')) {
+    const parts = refPart.slice('group:'.length).split(':');
+    const groupSessionId = parts[0]?.trim() ?? '';
+    const botId = parts[1]?.trim() || undefined;
+    if (!groupSessionId) return undefined;
+    const gSess = ctx.store.get<Item & { groupChatId?: string }>(STORE_TABLES.group_sessions, groupSessionId);
+    const groupChatId = gSess?.groupChatId ?? '';
+    if (!groupChatId) return undefined;
+    let latestGroupFailed: Run | undefined;
+    for (const run of queryRecentRunsBySession(ctx.store, groupSessionId, 16)) {
+      if (run.request.trigger !== 'group_message' || run.request.executor.kind !== 'bot') continue;
+      if (botId && run.request.executor.id !== botId) continue;
+      if (run.status !== 'failed' && run.status !== 'interrupted' && run.status !== 'partial') continue;
+      if (
+        !latestGroupFailed ||
+        run.createdAt > latestGroupFailed.createdAt ||
+        (run.createdAt === latestGroupFailed.createdAt && run.id > latestGroupFailed.id)
+      ) {
+        latestGroupFailed = run;
+      }
+    }
+    if (!latestGroupFailed) return undefined;
+    const at = typeof latestGroupFailed.endedAt === 'number' ? latestGroupFailed.endedAt : latestGroupFailed.createdAt;
+    const summary = formatInboxRunFailureText(latestGroupFailed, `Run ${latestGroupFailed.status}`);
+    return {
+      id: itemId,
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      ref: refPart,
+      createdAt: latestGroupFailed.createdAt,
+      updatedAt: at,
+      fingerprint: `grouprun:${latestGroupFailed.id}:${latestGroupFailed.status}`,
+      availability: 'all',
+      blocking: false,
+      batchActions: ['dismiss'],
+      entity: {
+        kind: 'group',
+        id: groupChatId,
+        name: ctx.groupNames.get(groupChatId) ?? groupChatId,
+        sessionId: groupSessionId,
+        runId: latestGroupFailed.id,
+      },
+      title: summary,
+      summary,
+      payload: {
+        runId: latestGroupFailed.id,
+        groupChatId,
+        sessionId: groupSessionId,
+        botId: latestGroupFailed.request.executor.id,
+        status: latestGroupFailed.status,
+        error: latestGroupFailed.error,
+      },
+    };
+  }
+
+  const targetSessionId = refPart;
+  let latestSessionRun: Run | undefined;
+  for (const run of queryRecentRunsBySession(ctx.store, targetSessionId, 8)) {
+    if (run.request.executor.kind !== 'bot' || run.request.target.sessionId !== targetSessionId) continue;
+    if (
+      !latestSessionRun ||
+      run.createdAt > latestSessionRun.createdAt ||
+      (run.createdAt === latestSessionRun.createdAt && run.id > latestSessionRun.id)
+    ) {
+      latestSessionRun = run;
+    }
+  }
+  if (
+    !latestSessionRun ||
+    (latestSessionRun.status !== 'failed' &&
+      latestSessionRun.status !== 'interrupted' &&
+      latestSessionRun.status !== 'partial')
+  ) {
+    return undefined;
+  }
+  const botId = latestSessionRun.request.executor.id;
+  const at = typeof latestSessionRun.endedAt === 'number' ? latestSessionRun.endedAt : latestSessionRun.createdAt;
+  const summary = formatInboxRunFailureText(latestSessionRun, `Run ${latestSessionRun.status}`);
+  return {
+    id: itemId,
+    kind: 'failed_bot_turn',
+    group: 'fix',
+    ref: targetSessionId,
+    createdAt: latestSessionRun.createdAt,
+    updatedAt: at,
+    fingerprint: `run:${latestSessionRun.id}:${latestSessionRun.status}`,
+    availability: 'all',
+    blocking: false,
+    batchActions: ['dismiss'],
+    entity: {
+      kind: 'bot',
+      id: botId,
+      name: ctx.botNames.get(botId) ?? botId,
+      sessionId: targetSessionId,
+      runId: latestSessionRun.id,
+    },
+    title: summary,
+    summary,
+    payload: {
+      runId: latestSessionRun.id,
+      botId,
+      sessionId: targetSessionId,
+      status: latestSessionRun.status,
+      error: latestSessionRun.error,
+    },
+  };
 }

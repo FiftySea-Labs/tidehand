@@ -117,7 +117,7 @@ export function GroupChatPage(props: {
         ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40, projection: 'chat' }
         : undefined,
     true,
-    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'] },
+    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'] },
   );
   const { remoteLiveByRun } = createRemoteGroupRunOverlay({
     groupChatId: () => props.groupChat.id,
@@ -261,6 +261,24 @@ export function GroupChatPage(props: {
   const [dismissedFailedRunIds, setDismissedFailedRunIds] = createSignal<ReadonlySet<string>>(new Set());
   const [retryingRunId, setRetryingRunId] = createSignal<string | undefined>(undefined);
 
+  const failedRunRetryableById = createMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const entry of messages.data()?.failedRuns ?? []) {
+      if (entry?.id && typeof entry.retryable === 'boolean') {
+        map.set(entry.id, entry.retryable);
+      }
+    }
+    return map;
+  });
+
+  const canRetryFailedRun = (runId: string): boolean => {
+    if (readOnly()) return false;
+    const map = failedRunRetryableById();
+    if (map.has(runId)) return map.get(runId) === true;
+    // When host `groupChats.messages.page` does not supply `failedRuns` (older hosts), fall back to writable state.
+    return messages.data()?.failedRuns === undefined;
+  };
+
   const failedMemberRuns = createMemo(() =>
     selectDesktopGroupFailedRuns({
       sessionRuns: sessionRuns(),
@@ -287,7 +305,7 @@ export function GroupChatPage(props: {
   const lastBotItemId = createMemo(() => {
     const items = unifiedTranscript();
     for (let i = items.length - 1; i >= 0; i -= 1) {
-      if (items[i]!.message.sender.kind === 'bot') return items[i]!.id;
+      if (items[i]!.message.sender.kind === 'bot' && !items[i]!.failedRun) return items[i]!.id;
     }
     return undefined;
   });
@@ -657,6 +675,7 @@ export function GroupChatPage(props: {
       onCopyMessage={(msg) => void copyMessage(msg)}
       onReply={setReplyTo}
       onRetryMemberRun={retryMemberRun}
+      canRetryFailedRun={canRetryFailedRun}
       onDismissFailedRun={dismissFailedMemberRun}
       retryingRunId={retryingRunId()}
       onPreviewAttachment={setPreviewAttachment}
