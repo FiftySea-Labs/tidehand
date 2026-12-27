@@ -42,6 +42,7 @@ import {
   getIdleAutoInstallBlockReason,
 } from './update-readiness';
 import { createUpdateService, type UpdateBackend } from './updater';
+import { createQuitUpdateHandoverGuard } from './quit-update-handover';
 
 function createMemoryStore(): Store {
   const tables = new Map<string, Map<string, Item>>();
@@ -1352,4 +1353,280 @@ test('desktop-in-app-updates: skipVersion, dismissSucceededUpgrade, moveToApplic
   equal(relaunchArg, false);
 
   service.dispose();
+});
+
+test('CR regressions: download cancel skips GitHub failover, attempt reset preserves stall watchdog, and stale GitHub recheck rejects', async () => {
+  // 1. Cancelled mirror download must NOT trigger an orphan GitHub download.
+  const providersUsed: string[] = [];
+  let githubDownloadCalls = 0;
+  let rejectMirrorDownload: ((err: Error) => void) | undefined;
+  let cancelTokenCancelled = false;
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+
+  const cancelAdapter = {
+    autoDownload: true,
+    autoInstallOnAppQuit: true,
+    allowPrerelease: false,
+    allowDowngrade: false,
+    channel: null as string | null,
+    setFeedURL(opts: Record<string, unknown>) {
+      providersUsed.push(String(opts.provider));
+    },
+    async checkForUpdates() {
+      return {
+        isUpdateAvailable: true,
+        updateInfo: { version: '0.1.40', files: [{ url: 'TideHand-0.1.40-mac-arm64.zip', size: 1000 }] },
+        cancellationToken: {
+          get cancelled() {
+            return cancelTokenCancelled;
+          },
+          cancel() {
+            cancelTokenCancelled = true;
+            rejectMirrorDownload?.(Object.assign(new Error('Cancelled'), { name: 'CancellationError' }));
+          },
+        },
+      };
+    },
+    async downloadUpdate() {
+      if (providersUsed[providersUsed.length - 1] === 'github') {
+        githubDownloadCalls += 1;
+        return ['/tmp/github.zip'];
+      }
+      return await new Promise((_resolve, reject) => {
+        rejectMirrorDownload = reject;
+      });
+    },
+    quitAndInstall() {},
+    on(event: string, fn: (...args: unknown[]) => void) {
+      const set = listeners.get(event) ?? new Set();
+      set.add(fn);
+      listeners.set(event, set);
+    },
+    off(event: string, fn: (...args: unknown[]) => void) {
+      listeners.get(event)?.delete(fn);
+    },
+  };
+
+  const cancelBackend = await createElectronUpdaterBackend({
+    platform: 'darwin',
+    arch: 'arm64',
+    loadUpdater: async () => cancelAdapter,
+    fetchImpl: async () => new Response('not found', { status: 404 }),
+  });
+  ok(cancelBackend);
+  const cancelService = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    openExternalUrl: async () => {},
+    backend: cancelBackend,
+    officialMirrorUrl: 'https://updates.tidehand.app',
+    downloadStallTimeoutMs: 35,
+    downloadMaxTimeoutMs: 500,
+  });
+  const cancelledState = await cancelService.checkForUpdates();
+  equal(cancelledState.status, 'error');
+  equal(cancelledState.errorCode, 'UPDATE_DOWNLOAD_TIMEOUT');
+  equal(githubDownloadCalls, 0);
+  cancelService.dispose();
+
+  // 2. Mirror -> GitHub failover resets progress high-water mark via `attempt` so stall watchdog does not false-fire.
+  const failoverService = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    openExternalUrl: async () => {},
+    backend: {
+      nativeInstallSupported: true,
+      async check() {
+        return { available: true, release: { version: '0.1.40' } };
+      },
+      async download(_cfg, onProgress) {
+        // Attempt 1 (mirror) reaches 40% (4000 bytes), then fails over to attempt 2 (GitHub) starting from 0.
+        onProgress?.({ percent: 40, transferredBytes: 4000, totalBytes: 10000, bytesPerSecond: 1000, attempt: 1 });
+        await new Promise((r) => setTimeout(r, 20));
+        onProgress?.({ percent: 0, transferredBytes: 0, totalBytes: 10000, bytesPerSecond: 0, attempt: 2 });
+        for (let i = 1; i <= 4; i += 1) {
+          await new Promise((r) => setTimeout(r, 20));
+          onProgress?.({
+            percent: i * 8,
+            transferredBytes: i * 800,
+            totalBytes: 10000,
+            bytesPerSecond: 1000,
+            attempt: 2,
+          });
+        }
+        return { release: { version: '0.1.40' } };
+      },
+      quitAndInstall() {},
+    },
+    downloadStallTimeoutMs: 45,
+    downloadMaxTimeoutMs: 2_000,
+  });
+  const failoverState = await failoverService.checkForUpdates();
+  equal(failoverState.status, 'downloaded');
+  failoverService.dispose();
+
+  // 3. GitHub failover recheck with stale version rejects cleanly instead of downloading wrong payload.
+  let staleFeedProvider = '';
+  let staleGithubDownloads = 0;
+  const staleBackend = await createElectronUpdaterBackend({
+    platform: 'darwin',
+    arch: 'arm64',
+    loadUpdater: async () => ({
+      autoDownload: true,
+      autoInstallOnAppQuit: true,
+      allowPrerelease: false,
+      allowDowngrade: false,
+      channel: null,
+      setFeedURL(opts: Record<string, unknown>) {
+        staleFeedProvider = String(opts.provider);
+      },
+      async checkForUpdates() {
+        if (staleFeedProvider === 'generic') {
+          return { isUpdateAvailable: true, updateInfo: { version: '0.1.40' } };
+        }
+        // GitHub still at current version 0.1.38.
+        return { isUpdateAvailable: false, updateInfo: { version: '0.1.38' } };
+      },
+      async downloadUpdate() {
+        if (staleFeedProvider === 'generic') throw new Error('HttpError: 502 Bad Gateway');
+        staleGithubDownloads += 1;
+        return ['/tmp/wrong.zip'];
+      },
+      quitAndInstall() {},
+      on() {},
+      off() {},
+    }),
+    fetchImpl: async () => new Response('not found', { status: 404 }),
+  });
+  ok(staleBackend);
+  await staleBackend.check(
+    {
+      sourceMode: 'official',
+      channel: 'stable',
+      githubRepo: 'FiftySea-Labs/tidehand',
+      officialMirrorUrl: 'https://updates.tidehand.app',
+    },
+    '0.1.38',
+  );
+  await rejects(
+    () =>
+      staleBackend.download!(
+        {
+          sourceMode: 'official',
+          channel: 'stable',
+          githubRepo: 'FiftySea-Labs/tidehand',
+          officialMirrorUrl: 'https://updates.tidehand.app',
+        },
+        () => {},
+      ),
+    (err: unknown) => err instanceof Error && err.message === 'UPDATE_SERVER_ERROR',
+  );
+  equal(staleGithubDownloads, 0);
+});
+
+test('CR regressions: quit handover guard blocks reentrancy, remote restarting blocks installOnQuit, and upgrade notes persist', async () => {
+  // 1. Reentrancy guard absorbs repeated Cmd+Q while installOnQuit is in flight, and never re-intercepts on fallback.
+  const guard = createQuitUpdateHandoverGuard();
+  let resolveInstall: ((v: { started: boolean }) => void) | undefined;
+  let installCalls = 0;
+  let preventCalls = 0;
+  let fallbackCalls = 0;
+
+  const target = {
+    canInstallOnQuit: () => installCalls === 0,
+    installOnQuit: () => {
+      installCalls += 1;
+      return new Promise<{ started: boolean }>((resolve) => {
+        resolveInstall = resolve;
+      });
+    },
+  };
+
+  equal(
+    guard.intercept({
+      updater: target,
+      preventQuit: () => {
+        preventCalls += 1;
+      },
+      onFallbackNormalQuit: () => {
+        fallbackCalls += 1;
+      },
+    }),
+    true,
+  );
+  // Second Cmd+Q during shutdown is absorbed without starting a second install or falling through.
+  equal(
+    guard.intercept({
+      updater: target,
+      preventQuit: () => {
+        preventCalls += 1;
+      },
+      onFallbackNormalQuit: () => {
+        fallbackCalls += 1;
+      },
+    }),
+    true,
+  );
+  equal(installCalls, 1);
+  equal(preventCalls, 2);
+
+  // If handover returns started=false, fallback fires once and subsequent before-quit passes through cleanly.
+  resolveInstall?.({ started: false });
+  await Promise.resolve();
+  await Promise.resolve();
+  equal(fallbackCalls, 1);
+  equal(
+    guard.intercept({
+      updater: { canInstallOnQuit: () => true, installOnQuit: async () => ({ started: true }) },
+      preventQuit: () => {
+        preventCalls += 1;
+      },
+      onFallbackNormalQuit: () => {
+        fallbackCalls += 1;
+      },
+    }),
+    false,
+  );
+
+  // 2. Active remote restarting phase blocks local installOnQuit race.
+  const remoteRestartService = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    getPendingRestart: () => ({
+      mode: 'now',
+      targetVersion: '0.1.40',
+      phase: 'restarting',
+      requestedAt: Date.now(),
+      waitingReasons: [],
+    }),
+    openExternalUrl: async () => {},
+    backend: {
+      nativeInstallSupported: true,
+      async check() {
+        return { available: true, downloaded: true, release: { version: '0.1.40' } };
+      },
+      quitAndInstall() {},
+    },
+  });
+  await remoteRestartService.checkForUpdates();
+  equal(remoteRestartService.canInstallOnQuit(), false);
+  remoteRestartService.dispose();
+
+  // 3. writeUpdateInstallRecord persists release notes into reconciled succeededUpgrade.
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-upgrade-notes-'));
+  try {
+    writeUpdateInstallRecord(dir, '0.1.37', '0.1.38', Date.now(), '## Highlights\n- Instant updates');
+    const reconciled = reconcilePreviousUpdateInstall(dir, '0.1.38');
+    equal(reconciled.succeededUpgrade?.fromVersion, '0.1.37');
+    equal(reconciled.succeededUpgrade?.targetVersion, '0.1.38');
+    equal(reconciled.succeededUpgrade?.notes, '## Highlights\n- Instant updates');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

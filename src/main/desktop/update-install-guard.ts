@@ -26,6 +26,7 @@ export interface UpdateInstallRecord {
   fromVersion: string;
   targetVersion: string;
   startedAt: number;
+  notes?: string;
 }
 
 export interface FailedUpdateState {
@@ -38,6 +39,7 @@ export interface SucceededUpgradeInfo {
   fromVersion: string;
   targetVersion: string;
   completedAt: number;
+  notes?: string;
 }
 
 export interface PreviousInstallOutcome {
@@ -74,9 +76,26 @@ export function writeUpdateInstallRecord(
   fromVersion: string,
   targetVersion: string,
   startedAt: number = Date.now(),
+  notes?: string,
 ): void {
-  const payload: UpdateInstallRecord = { fromVersion, targetVersion, startedAt };
+  const trimmedNotes = typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 12_000) : undefined;
+  const payload: UpdateInstallRecord = {
+    fromVersion,
+    targetVersion,
+    startedAt,
+    ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+  };
   writeFileSync(join(userDataDir, UPDATE_INSTALL_RECORD_FILE), JSON.stringify(payload), { mode: 0o600 });
+}
+
+export function clearUpdateInstallMarkers(userDataDir: string): void {
+  for (const name of [UPDATE_HANDOVER_FILE, UPDATE_INSTALL_RECORD_FILE]) {
+    try {
+      rmSync(join(userDataDir, name), { force: true });
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
 }
 
 function shipItLogShowsActiveInstall(logPath: string, handoverAt: number): boolean {
@@ -206,6 +225,7 @@ export function reconcilePreviousUpdateInstall(
           fromVersion: record.fromVersion,
           targetVersion: record.targetVersion || currentVersion,
           completedAt: now,
+          ...(typeof record.notes === 'string' && record.notes.trim() ? { notes: record.notes.trim() } : {}),
         }
       : undefined;
 

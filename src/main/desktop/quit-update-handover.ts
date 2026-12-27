@@ -8,6 +8,7 @@ import {
   resolveElectronUpdaterCacheDir,
 } from './update-cache-prewarm';
 import {
+  clearUpdateInstallMarkers,
   isMacAppBundleProperlySigned,
   writeUpdateHandover,
   writeUpdateInstallRecord,
@@ -17,8 +18,8 @@ import type { UpdateSystemIdleState } from './update-readiness';
 
 /**
  * Coordinates desktop update mirror resolution, baseline cache reconciliation/pre-warm,
- * macOS Applications relocation, bounded pre-install shutdown, and silent `installOnQuit`
- * handover during `before-quit`. Extracted from `src/main/index.ts` to keep startup concise.
+ * macOS Applications relocation, bounded pre-install shutdown, and reentrancy-safe
+ * silent `installOnQuit` handover during `before-quit`.
  */
 
 export interface QuitUpdateHandoverTarget {
@@ -34,29 +35,50 @@ export interface QuitUpdateHandoverOptions {
 }
 
 /**
- * Attempts to hand off a ready desktop update during a normal user quit when
- * `installOnQuit` is enabled and no active workloads are blocking.
+ * Creates a single-shot, reentrancy-safe `before-quit` handover controller:
+ * - While an async `installOnQuit()` shutdown/handover is in flight, repeated `before-quit`
+ *   events (e.g. a second `Cmd+Q`) are absorbed via `preventQuit()` instead of racing a second shutdown.
+ * - Once attempted, fallback `app.quit()` never re-enters `installOnQuit()`.
  */
-export function tryInterceptQuitForUpdateInstall(options: QuitUpdateHandoverOptions): boolean {
-  const { updater } = options;
-  if (!updater || !updater.canInstallOnQuit()) {
-    return false;
-  }
-  options.preventQuit();
-  void updater
-    .installOnQuit()
-    .then((result) => {
-      if (!result.started) {
-        options.onFallbackNormalQuit();
+export function createQuitUpdateHandoverGuard() {
+  let inFlight = false;
+  let attempted = false;
+
+  return {
+    isInFlight: () => inFlight,
+    intercept(options: QuitUpdateHandoverOptions): boolean {
+      if (inFlight) {
+        options.preventQuit();
+        return true;
       }
-    })
-    .catch((error) => {
-      options.onLogWarn?.('Silent install-on-quit handover failed; proceeding with normal quit', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      options.onFallbackNormalQuit();
-    });
-  return true;
+      if (attempted) {
+        return false;
+      }
+      const { updater } = options;
+      if (!updater || !updater.canInstallOnQuit()) {
+        return false;
+      }
+      inFlight = true;
+      attempted = true;
+      options.preventQuit();
+      void updater
+        .installOnQuit()
+        .then((result) => {
+          if (!result.started) {
+            inFlight = false;
+            options.onFallbackNormalQuit();
+          }
+        })
+        .catch((error) => {
+          inFlight = false;
+          options.onLogWarn?.('Silent install-on-quit handover failed; proceeding with normal quit', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          options.onFallbackNormalQuit();
+        });
+      return true;
+    },
+  };
 }
 
 export function buildDesktopUpdateHooks(options: {
@@ -68,6 +90,7 @@ export function buildDesktopUpdateHooks(options: {
   isDownloadInFlight: () => boolean;
   teardownBeforeInstall: () => Promise<void>;
   markQuittingForUpdate: () => void;
+  resetQuittingForUpdate?: () => void;
   onLog?: (level: 'info' | 'warn' | 'fatal', message: string, data?: Record<string, unknown>) => void;
 }): HostUpdateHooksConfig {
   const officialMirrorUrl = resolveDesktopUpdateMirrorUrl(process.env.TIDEHAND_UPDATE_MIRROR_URL);
@@ -118,7 +141,7 @@ export function buildDesktopUpdateHooks(options: {
         return { state: 'unknown', idleSeconds: 0 };
       }
     },
-    beforeInstall: async (targetVersion) => {
+    beforeInstall: async (targetVersion, notes) => {
       // Perform bounded shutdown BEFORE calling quitAndInstall so before-quit never cancels ShipIt.
       await runBoundedShutdown(options.teardownBeforeInstall, options.shutdownTimeoutMs, () =>
         options.onLog?.('fatal', 'Host shutdown exceeded timeout before update install', {
@@ -126,8 +149,12 @@ export function buildDesktopUpdateHooks(options: {
         }),
       );
       writeUpdateHandover(options.userDataDir, options.appVersion, targetVersion);
-      writeUpdateInstallRecord(options.userDataDir, options.appVersion, targetVersion);
+      writeUpdateInstallRecord(options.userDataDir, options.appVersion, targetVersion, Date.now(), notes);
       options.markQuittingForUpdate();
+    },
+    onInstallFailed: () => {
+      clearUpdateInstallMarkers(options.userDataDir);
+      options.resetQuittingForUpdate?.();
     },
     previousFailedVersion: options.previousUpdateOutcome.failedVersion,
     succeededUpgrade: options.previousUpdateOutcome.succeededUpgrade,

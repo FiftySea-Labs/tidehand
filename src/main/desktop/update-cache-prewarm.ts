@@ -17,6 +17,8 @@ import type { UpdateChannel } from '../../shared/update-policy';
 export const BASE_VERSION_MARKER_FILE = 'base-version.json';
 export const DEFAULT_UPDATER_CACHE_DIR_NAME = 'tidehand-updater';
 export const DEFAULT_PREWARM_DELAY_MS = 60_000;
+const PREWARM_MANIFEST_TIMEOUT_MS = 10_000;
+const PREWARM_STREAM_STALL_TIMEOUT_MS = 60_000;
 
 export interface UpdateCacheBaselineMarker {
   version: string;
@@ -306,10 +308,23 @@ export async function prewarmUpdateCacheBaseline(
   }
 
   const mirrorBase = options.mirrorUrl.replace(/\/+$/, '');
-  const manifestRes = await fetchImpl(`${mirrorBase}/${target.manifestName}`, {
-    headers: { accept: 'text/yaml, text/plain, */*', 'user-agent': `TideHand/${cleanVersion}` },
-    signal: options.signal,
-  });
+  const manifestAbort = new AbortController();
+  const onOuterManifestAbort = () => manifestAbort.abort();
+  options.signal?.addEventListener('abort', onOuterManifestAbort, { once: true });
+  const manifestTimer = setTimeout(() => manifestAbort.abort(), PREWARM_MANIFEST_TIMEOUT_MS);
+  manifestTimer.unref?.();
+  let manifestRes: Response;
+  try {
+    manifestRes = await fetchImpl(`${mirrorBase}/${target.manifestName}`, {
+      headers: { accept: 'text/yaml, text/plain, */*', 'user-agent': `TideHand/${cleanVersion}` },
+      signal: manifestAbort.signal,
+    });
+  } catch {
+    return { status: options.signal?.aborted ? 'aborted' : 'skipped', reason: 'manifest_timeout_or_error' };
+  } finally {
+    clearTimeout(manifestTimer);
+    options.signal?.removeEventListener('abort', onOuterManifestAbort);
+  }
   if (!manifestRes.ok) {
     return { status: 'skipped', reason: `manifest_http_${manifestRes.status}` };
   }
@@ -341,61 +356,85 @@ export async function prewarmUpdateCacheBaseline(
     headers.range = `bytes=${existingBytes}-`;
   }
 
-  const artifactRes = await fetchImpl(`${mirrorBase}/${target.artifactName}`, {
-    headers,
-    signal: options.signal,
-  });
+  const streamAbort = new AbortController();
+  const onOuterStreamAbort = () => streamAbort.abort();
+  options.signal?.addEventListener('abort', onOuterStreamAbort, { once: true });
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => streamAbort.abort(), PREWARM_STREAM_STALL_TIMEOUT_MS);
+    stallTimer.unref?.();
+  };
+  resetStallTimer();
 
-  if (artifactRes.status === 416 && existingBytes > 0 && digest.size === existingBytes) {
-    // Staging file already holds all bytes; proceed directly to SHA-512 verification.
-  } else if (artifactRes.status === 206 || artifactRes.status === 200) {
-    const append = artifactRes.status === 206 && existingBytes > 0;
-    if (!artifactRes.body) {
-      return { status: 'skipped', reason: 'empty_response_body' };
-    }
-    const writer = createWriteStream(stagingPath, { flags: append ? 'a' : 'w' });
-    let written = append ? existingBytes : 0;
-    const reader = artifactRes.body.getReader();
-    try {
-      while (true) {
-        if (options.signal?.aborted || options.isDownloadInFlight?.()) {
-          reader.cancel().catch(() => {
-            // Ignore stream cancellation error on abort.
-          });
-          writer.destroy();
-          return { status: 'aborted', reason: 'interrupted' };
-        }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || value.byteLength === 0) continue;
-        written += value.byteLength;
-        if (digest.size !== undefined && written > digest.size) {
-          reader.cancel().catch(() => {
-            // Ignore stream cancellation error on overflow.
-          });
-          writer.destroy();
-          rmSync(stagingPath, { force: true });
-          return { status: 'skipped', reason: 'size_exceeded' };
-        }
-        if (!writer.write(value)) {
-          await new Promise<void>((resolve, reject) => {
-            writer.once('drain', resolve);
-            writer.once('error', reject);
-          });
-        }
+  let artifactRes: Response;
+  try {
+    artifactRes = await fetchImpl(`${mirrorBase}/${target.artifactName}`, {
+      headers,
+      signal: streamAbort.signal,
+    });
+  } catch {
+    if (stallTimer) clearTimeout(stallTimer);
+    options.signal?.removeEventListener('abort', onOuterStreamAbort);
+    return { status: options.signal?.aborted ? 'aborted' : 'skipped', reason: 'artifact_fetch_timeout' };
+  }
+
+  try {
+    if (artifactRes.status === 416 && existingBytes > 0 && digest.size === existingBytes) {
+      // Staging file already holds all bytes; proceed directly to SHA-512 verification.
+    } else if (artifactRes.status === 206 || artifactRes.status === 200) {
+      const append = artifactRes.status === 206 && existingBytes > 0;
+      if (!artifactRes.body) {
+        return { status: 'skipped', reason: 'empty_response_body' };
       }
-      await new Promise<void>((resolve, reject) => {
-        writer.once('finish', resolve);
-        writer.once('error', reject);
-        writer.end();
-      });
-    } catch (error) {
-      writer.destroy();
-      if (options.signal?.aborted) return { status: 'aborted', reason: 'signal_aborted' };
-      throw error;
+      const writer = createWriteStream(stagingPath, { flags: append ? 'a' : 'w' });
+      let written = append ? existingBytes : 0;
+      const reader = artifactRes.body.getReader();
+      try {
+        while (true) {
+          if (streamAbort.signal.aborted || options.isDownloadInFlight?.()) {
+            reader.cancel().catch(() => {
+              // Ignore stream cancellation error on abort.
+            });
+            writer.destroy();
+            return { status: 'aborted', reason: 'interrupted' };
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          resetStallTimer();
+          written += value.byteLength;
+          if (digest.size !== undefined && written > digest.size) {
+            reader.cancel().catch(() => {
+              // Ignore stream cancellation error on overflow.
+            });
+            writer.destroy();
+            rmSync(stagingPath, { force: true });
+            return { status: 'skipped', reason: 'size_exceeded' };
+          }
+          if (!writer.write(value)) {
+            await new Promise<void>((resolve, reject) => {
+              writer.once('drain', resolve);
+              writer.once('error', reject);
+            });
+          }
+        }
+        await new Promise<void>((resolve, reject) => {
+          writer.once('finish', resolve);
+          writer.once('error', reject);
+          writer.end();
+        });
+      } catch (error) {
+        writer.destroy();
+        if (streamAbort.signal.aborted) return { status: 'aborted', reason: 'signal_or_stall_aborted' };
+        throw error;
+      }
+    } else {
+      return { status: 'skipped', reason: `artifact_http_${artifactRes.status}` };
     }
-  } else {
-    return { status: 'skipped', reason: `artifact_http_${artifactRes.status}` };
+  } finally {
+    if (stallTimer) clearTimeout(stallTimer);
+    options.signal?.removeEventListener('abort', onOuterStreamAbort);
   }
 
   if (options.signal?.aborted || options.isDownloadInFlight?.()) {

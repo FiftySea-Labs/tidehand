@@ -235,15 +235,81 @@ describe('Desktop in-app update UI', () => {
     expect(invokeMock).toHaveBeenCalledWith('updates.moveToApplications', {});
   });
 
-  it('DesktopUpdateHost surfaces a one-time post-upgrade toast for succeededUpgrade', () => {
+  it('DesktopUpdateHost preserves version transition and notes when opening What is new and dismisses idempotently', async () => {
+    invokeMock.mockResolvedValue({});
     setMockUpdateState(
       makeState({
         status: 'up_to_date',
-        succeededUpgrade: { fromVersion: '0.1.37', targetVersion: '0.1.38', completedAt: 1_700_000_000_000 },
+        succeededUpgrade: {
+          fromVersion: '0.1.37',
+          targetVersion: '0.1.38',
+          completedAt: 1_700_000_000_000,
+          notes: '### New in 0.1.38\n- Mirror failover',
+        },
       }),
     );
     dispose = render(() => <DesktopUpdateHost desktop={true} />, container);
     expect(toastSuccessMock).toHaveBeenCalledTimes(1);
     expect(String(toastSuccessMock.mock.calls[0]?.[0])).toContain('0.1.38');
+
+    const toastOpts = toastSuccessMock.mock.calls[0]?.[1] as {
+      action?: { onClick?: () => void };
+      onDismiss?: () => void;
+    };
+    // Simulate clicking "What's new" followed by ToastHost's automatic onDismiss callback.
+    toastOpts.action?.onClick?.();
+    toastOpts.onDismiss?.();
+    // Simulate host clearing succeededUpgrade after dismiss persistence.
+    setMockUpdateState(makeState({ status: 'up_to_date', succeededUpgrade: undefined }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith('updates.dismissSucceededUpgrade', { version: '0.1.38' });
+
+    const dialog = container.querySelector('[data-testid="desktop-update-dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('v0.1.37');
+    expect(dialog?.textContent).toContain('v0.1.38');
+    expect(container.querySelector('[data-testid="update-release-notes"]')?.textContent).toContain('Mirror failover');
+  });
+
+  it('UpdateDialog error Retry calls updates.check when no availableRelease exists and updates.download otherwise', async () => {
+    invokeMock.mockResolvedValue(makeState());
+    dispose = render(
+      () => (
+        <UpdateDialog
+          state={makeState({ status: 'error', errorCode: 'UPDATE_NETWORK_UNREACHABLE' })}
+          mode="update"
+          onRefresh={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ),
+      container,
+    );
+    container.querySelector<HTMLButtonElement>('[data-testid="update-retry-btn"]')?.click();
+    await Promise.resolve();
+    expect(invokeMock).toHaveBeenCalledWith('updates.check', {});
+    dispose();
+
+    invokeMock.mockClear();
+    dispose = render(
+      () => (
+        <UpdateDialog
+          state={makeState({
+            status: 'error',
+            errorCode: 'UPDATE_DOWNLOAD_FAILED',
+            availableRelease: { version: '0.1.40' },
+          })}
+          mode="update"
+          onRefresh={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ),
+      container,
+    );
+    container.querySelector<HTMLButtonElement>('[data-testid="update-retry-btn"]')?.click();
+    await Promise.resolve();
+    expect(invokeMock).toHaveBeenCalledWith('updates.download', {});
   });
 });

@@ -32,6 +32,7 @@ function parseArgs(argv) {
     version: '',
     notesEnFile: '',
     notesZhFile: '',
+    allowResetNotes: false,
     dryRun: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -42,15 +43,47 @@ function parseArgs(argv) {
     else if (flag === '--version') args.version = (argv[++i] ?? '').replace(/^v/i, '');
     else if (flag === '--notes-en') args.notesEnFile = argv[++i] ?? '';
     else if (flag === '--notes-zh') args.notesZhFile = argv[++i] ?? '';
+    else if (flag === '--allow-reset-notes') args.allowResetNotes = true;
     else if (flag === '--dry-run') args.dryRun = true;
     else if (flag === '--help' || flag === '-h') {
       console.info(
-        'Usage: node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-desktop-updates [--version X.Y.Z] [--notes-en FILE] [--notes-zh FILE] [--dry-run]',
+        'Usage: node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-desktop-updates [--version X.Y.Z] [--notes-en FILE] [--notes-zh FILE] [--allow-reset-notes] [--dry-run]',
       );
       process.exit(0);
     }
   }
   return args;
+}
+
+function extractManifestArtifactRefs(manifestYaml) {
+  const refs = [];
+  for (const rawLine of manifestYaml.split(/\r?\n/)) {
+    const match = /^\s*-?\s*url:\s*['"]?([^'"\s#]+)['"]?/.exec(rawLine);
+    if (match?.[1]) {
+      const base = match[1].split('/').pop();
+      if (base) refs.push(base);
+    }
+  }
+  return refs;
+}
+
+function assertManifestPayloadsPresent(distPath, manifestFiles, payloadSet) {
+  for (const manifestName of manifestFiles) {
+    if (!MANIFEST_RE.test(manifestName)) continue;
+    const content = readFileSync(join(distPath, manifestName), 'utf8');
+    const refs = extractManifestArtifactRefs(content);
+    if (refs.length === 0) {
+      throw new Error(`Manifest ${manifestName} references no desktop artifacts.`);
+    }
+    for (const ref of refs) {
+      if (!payloadSet.has(ref)) {
+        throw new Error(`Manifest ${manifestName} references missing payload artifact: ${ref}`);
+      }
+      if ((ref.endsWith('.zip') || ref.endsWith('.exe')) && !payloadSet.has(`${ref}.blockmap`)) {
+        throw new Error(`Manifest ${manifestName} is missing required differential blockmap: ${ref}.blockmap`);
+      }
+    }
+  }
 }
 
 function contentTypeFor(name) {
@@ -93,18 +126,43 @@ function uploadObject(bucket, key, filePath, dryRun) {
   }
 }
 
-async function fetchExistingReleaseNotes(mirrorUrl) {
+async function fetchExistingReleaseNotes(mirrorUrl, allowResetNotes) {
+  const endpoint = `${mirrorUrl.replace(/\/+$/, '')}/releases-notes.json`;
+  let res;
   try {
-    const res = await fetch(`${mirrorUrl.replace(/\/+$/, '')}/releases-notes.json`, {
+    res = await fetch(endpoint, {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(8_000),
     });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data?.releases) ? data.releases : [];
-  } catch {
+  } catch (error) {
+    if (allowResetNotes) return [];
+    throw new Error(
+      `Failed to fetch existing releases-notes.json from ${endpoint}: ${error instanceof Error ? error.message : String(error)}. Pass --allow-reset-notes to overwrite history intentionally.`,
+    );
+  }
+  if (res.status === 404) {
     return [];
   }
+  if (!res.ok) {
+    if (allowResetNotes) return [];
+    throw new Error(
+      `Refusing to overwrite releases-notes.json because ${endpoint} returned HTTP ${res.status}. Pass --allow-reset-notes to reset history intentionally.`,
+    );
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch (error) {
+    if (allowResetNotes) return [];
+    throw new Error(
+      `Existing releases-notes.json at ${endpoint} is malformed JSON: ${error instanceof Error ? error.message : String(error)}. Pass --allow-reset-notes to rebuild.`,
+    );
+  }
+  if (!Array.isArray(data?.releases)) {
+    if (allowResetNotes) return [];
+    throw new Error(`Existing releases-notes.json at ${endpoint} is missing a "releases" array.`);
+  }
+  return data.releases;
 }
 
 async function main() {
@@ -128,6 +186,15 @@ async function main() {
     );
   }
 
+  assertManifestPayloadsPresent(distPath, manifestFiles, new Set(payloadFiles));
+
+  if (args.notesEnFile && !existsSync(args.notesEnFile)) {
+    throw new Error(`English release notes file not found: ${args.notesEnFile}`);
+  }
+  if (args.notesZhFile && !existsSync(args.notesZhFile)) {
+    throw new Error(`Chinese release notes file not found: ${args.notesZhFile}`);
+  }
+
   console.info(
     `[mirror] Uploading ${payloadFiles.length} versioned payloads first, then ${manifestFiles.length} manifests to ${args.bucket}${args.dryRun ? ' (dry-run)' : ''}.`,
   );
@@ -138,11 +205,11 @@ async function main() {
 
   const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
   const targetVersion = args.version || String(pkg.version ?? '').trim();
-  const notesEn = args.notesEnFile && existsSync(args.notesEnFile) ? readFileSync(args.notesEnFile, 'utf8').trim() : '';
-  const notesZh = args.notesZhFile && existsSync(args.notesZhFile) ? readFileSync(args.notesZhFile, 'utf8').trim() : '';
+  const notesEn = args.notesEnFile ? readFileSync(args.notesEnFile, 'utf8').trim() : '';
+  const notesZh = args.notesZhFile ? readFileSync(args.notesZhFile, 'utf8').trim() : '';
 
   if (targetVersion && (notesEn || notesZh)) {
-    const existing = await fetchExistingReleaseNotes(args.mirrorUrl);
+    const existing = await fetchExistingReleaseNotes(args.mirrorUrl, args.allowResetNotes);
     const filtered = existing.filter((item) => item && item.version !== targetVersion);
     const nextEntry = {
       version: targetVersion,

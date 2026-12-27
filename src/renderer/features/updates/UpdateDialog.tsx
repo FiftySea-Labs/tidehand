@@ -12,7 +12,7 @@ import {
   formatUpdateSpeed,
   resolveTargetUpdateVersion,
 } from './format';
-import type { UpdateStateData } from './types';
+import type { UpdateStateData, UpdateSucceededUpgradeData } from './types';
 import type { UpdateDialogMode } from './update-dialog-store';
 
 export function resolveUpdateErrorText(t: DesktopTranslate, code?: string): string {
@@ -48,6 +48,7 @@ export function resolveUpdateErrorText(t: DesktopTranslate, code?: string): stri
 export function UpdateDialog(props: {
   state: UpdateStateData;
   mode: UpdateDialogMode;
+  whatsNewSnapshot?: UpdateSucceededUpgradeData;
   onRefresh: () => void;
   onClose: () => void;
 }) {
@@ -57,15 +58,17 @@ export function UpdateDialog(props: {
   const [moveRequired, setMoveRequired] = createSignal(false);
 
   const isWhatsNew = () => props.mode === 'whats_new' && !resolveTargetUpdateVersion(props.state);
+  const effectiveUpgrade = () => props.whatsNewSnapshot ?? props.state.succeededUpgrade;
   const targetVersion = () =>
-    resolveTargetUpdateVersion(props.state) ??
-    props.state.succeededUpgrade?.targetVersion ??
-    props.state.currentVersion;
-  const fromVersion = () =>
     isWhatsNew()
-      ? (props.state.succeededUpgrade?.fromVersion ?? props.state.currentVersion)
-      : props.state.currentVersion;
-  const releaseNotes = () => props.state.downloadedRelease?.notes ?? props.state.availableRelease?.notes ?? '';
+      ? (effectiveUpgrade()?.targetVersion ?? props.state.currentVersion)
+      : (resolveTargetUpdateVersion(props.state) ?? effectiveUpgrade()?.targetVersion ?? props.state.currentVersion);
+  const fromVersion = () =>
+    isWhatsNew() ? (effectiveUpgrade()?.fromVersion ?? props.state.currentVersion) : props.state.currentVersion;
+  const releaseNotes = () =>
+    isWhatsNew()
+      ? (effectiveUpgrade()?.notes ?? '')
+      : (props.state.downloadedRelease?.notes ?? props.state.availableRelease?.notes ?? '');
 
   const isDownloading = () => props.state.status === 'downloading' || props.state.status === 'superseding';
   const isDownloaded = () => props.state.status === 'downloaded';
@@ -75,6 +78,15 @@ export function UpdateDialog(props: {
   const hasApplicationsBlocker = () =>
     moveRequired() || props.state.blockerReasons.includes('move_to_applications_required');
 
+  function handleCheck() {
+    setBlockedSummary('');
+    setMoveRequired(false);
+    void action.execute(
+      () => invoke('updates.check', {}),
+      () => props.onRefresh(),
+    );
+  }
+
   function handleDownload() {
     setBlockedSummary('');
     setMoveRequired(false);
@@ -82,6 +94,14 @@ export function UpdateDialog(props: {
       () => invoke('updates.download', {}),
       () => props.onRefresh(),
     );
+  }
+
+  function handleRetry() {
+    if (props.state.availableRelease) {
+      handleDownload();
+    } else {
+      handleCheck();
+    }
   }
 
   function handleRestart(force = false) {
@@ -344,8 +364,13 @@ export function UpdateDialog(props: {
                   : t('desktop.settingsGeneral.restartInstall')}
               </Action>
             </Show>
+            <Show when={isWhatsNew() && !releaseNotes()}>
+              <Action neutral disabled={action.pending()} onClick={handleOpenReleasePage}>
+                {t('desktop.settingsGeneral.viewRelease')}
+              </Action>
+            </Show>
             <Show when={!isWhatsNew() && props.state.status === 'error'}>
-              <Action neutral disabled={action.pending()} onClick={handleDownload}>
+              <Action neutral disabled={action.pending()} onClick={handleRetry} data-testid="update-retry-btn">
                 {t('desktop.settingsGeneral.retryUpdate')}
               </Action>
             </Show>

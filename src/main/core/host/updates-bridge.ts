@@ -13,7 +13,8 @@ import { createUpdateService, type UpdateBackend, type UpdateService } from '../
 import { createLogger } from '../../diagnostics/logger';
 
 export interface HostUpdateHooksConfig {
-  beforeInstall?: (targetVersion: string) => Promise<void>;
+  beforeInstall?: (targetVersion: string, notes?: string) => Promise<void>;
+  onInstallFailed?: () => void;
   isMacApplicationsFolderOk?: () => boolean;
   isMacCodeSigned?: () => boolean;
   moveToApplications?: () => boolean | Promise<boolean>;
@@ -84,6 +85,7 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
     isMacApplicationsFolderOk: deps.updateHooks?.isMacApplicationsFolderOk,
     getSystemIdle: deps.updateHooks?.getSystemIdle,
     beforeInstall: deps.updateHooks?.beforeInstall,
+    onInstallFailed: deps.updateHooks?.onInstallFailed,
     moveToApplications: deps.updateHooks?.moveToApplications,
     prewarmBaseline: deps.updateHooks?.prewarmBaseline,
     getPendingRestart: (): RemoteHostUpdatePendingRestart | undefined => hostUpdatesRef?.getState().pendingRestart,

@@ -98,6 +98,8 @@ test('parseSingleByteRange handles open, bounded, suffix, and invalid ranges', (
   equal(parseSingleByteRange('bytes=100-120', 100), 'unsatisfiable');
   equal(parseSingleByteRange('bytes=50-10', 100), 'unsatisfiable');
   equal(parseSingleByteRange('bytes=0-1, 4-5', 100), null);
+  equal(parseSingleByteRange('bytes=0abc-9xyz', 100), null);
+  equal(parseSingleByteRange('bytes=-10foo', 100), null);
 });
 
 test('handleDesktopUpdatesRequest serves healthz, manifests, HEAD, ETag 304, and Range 206/416', async () => {
@@ -140,6 +142,14 @@ test('handleDesktopUpdatesRequest serves healthz, manifests, HEAD, ETag 304, and
     env,
   );
   equal(notModified.status, 304);
+
+  const weakNotModified = await handleDesktopUpdatesRequest(
+    new Request('https://updates.tidehand.app/latest-mac.yml', {
+      headers: { 'if-none-match': 'W/"other", W/"etag-latest-mac.yml"' },
+    }),
+    env,
+  );
+  equal(weakNotModified.status, 304);
 
   const rangeRes = await handleDesktopUpdatesRequest(
     new Request('https://updates.tidehand.app/TideHand-0.1.39-mac-arm64.zip', {

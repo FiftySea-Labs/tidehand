@@ -90,7 +90,8 @@ export interface UpdateServiceOptions {
   isMacApplicationsFolderOk?: () => boolean;
   getSystemIdle?: () => { state: UpdateSystemIdleState; idleSeconds: number };
   getLanguage?: () => string;
-  beforeInstall?: (targetVersion: string) => Promise<void>;
+  beforeInstall?: (targetVersion: string, notes?: string) => Promise<void>;
+  onInstallFailed?: () => void;
   moveToApplications?: () => boolean | Promise<boolean>;
   getPendingRestart?: () => RemoteHostUpdatePendingRestart | undefined;
   scheduleInstallWhenIdle?: (expectedVersion: string) => Promise<unknown>;
@@ -473,11 +474,18 @@ export function createUpdateService(options: UpdateServiceOptions) {
 
     downloadingPromise = (async () => {
       try {
+        let lastAttempt = 1;
         let lastTransferred = -1;
         let lastPercent = -1;
         const result = await withStallTimeout(
           (touch) =>
             backend.download!(buildBackendConfig(prefs), (progress) => {
+              if (progress.attempt !== undefined && progress.attempt !== lastAttempt) {
+                lastAttempt = progress.attempt;
+                lastTransferred = -1;
+                lastPercent = -1;
+                touch();
+              }
               if (progress.transferredBytes > lastTransferred || progress.percent > lastPercent) {
                 lastTransferred = Math.max(lastTransferred, progress.transferredBytes);
                 lastPercent = Math.max(lastPercent, progress.percent);
@@ -664,13 +672,15 @@ export function createUpdateService(options: UpdateServiceOptions) {
     status = 'installing';
     notifyChange();
     const targetVersion = downloadedRelease?.version ?? availableRelease?.version ?? 'latest';
+    const targetNotes = downloadedRelease?.notes ?? availableRelease?.notes;
     try {
       await backend.prepareInstall?.();
-      await options.beforeInstall?.(targetVersion);
+      await options.beforeInstall?.(targetVersion, targetNotes);
       await backend.quitAndInstall({ relaunch });
       return { started: true };
     } catch (error) {
       installing = false;
+      options.onInstallFailed?.();
       status = 'error';
       errorCode = error instanceof HostError ? error.code : 'UPDATE_INSTALL_FAILED';
       errorMessage = error instanceof Error ? error.message : 'UPDATE_INSTALL_FAILED';
@@ -683,6 +693,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
     if (disposed || installing) return false;
     if (!backend.nativeInstallSupported || status !== 'downloaded') return false;
     if (options.autoInstallSuppressed) return false;
+    if (options.getPendingRestart?.()?.phase === 'restarting') return false;
     const prefs = readPreferences();
     if (!prefs.installOnQuit) return false;
     return computeReadiness(false).safeToRestart;

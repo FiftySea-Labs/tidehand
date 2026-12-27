@@ -24,6 +24,8 @@ export interface UpdateDownloadProgress {
   totalBytes: number;
   bytesPerSecond: number;
   incremental?: boolean;
+  /** Monotonic transfer attempt counter (increments on mirror -> GitHub failover). */
+  attempt?: number;
 }
 
 export interface UpdateBackendCheckResult {
@@ -320,6 +322,8 @@ export async function createElectronUpdaterBackend(
     cacheDir?: string;
     allowLoopbackHttp?: boolean;
     fetchImpl?: typeof fetch;
+    onSilentInstallFallbackQuit?: () => void;
+    silentInstallTimeoutMs?: number;
     loadUpdater?: () => Promise<ElectronUpdaterLike | null>;
   } = {},
 ): Promise<UpdateBackend | null> {
@@ -355,6 +359,8 @@ export async function createElectronUpdaterBackend(
   const fetchImpl = options.fetchImpl ?? fetch;
   let activeToken: ElectronUpdaterCancellationToken | undefined;
   let activeProvider: 'mirror' | 'github' | 'custom' = 'github';
+  let lastCheckedCurrentVersion = '0.0.0';
+  let downloadCancelled = false;
   let lastRelease: UpdateReleaseInfo | undefined;
   let downloadedFilePath: string | undefined;
   let downloadedFileSize: number | undefined;
@@ -529,6 +535,7 @@ export async function createElectronUpdaterBackend(
         }
       }
       activeProvider = providerUsed;
+      lastCheckedCurrentVersion = currentVersion;
       if (!outcome || !outcome.updateInfo?.version) {
         activeToken = undefined;
         return { available: false };
@@ -575,12 +582,16 @@ export async function createElectronUpdaterBackend(
       if (config.sourceMode === 'disabled') {
         throw new HostError('UPDATE_DISABLED');
       }
+      downloadCancelled = false;
+      let attempt = 1;
+      let lastTotalBytes = lastRelease?.totalSize ?? 0;
       const normalizer = createMonotonicProgressNormalizer();
-      const expectedFullSize = lastRelease?.totalSize;
       const handleProgress = (raw: unknown) => {
         if (!onProgress || !raw || typeof raw !== 'object') return;
         const info = raw as { percent?: number; transferred?: number; total?: number; bytesPerSecond?: number };
         const totalBytes = info.total ?? 0;
+        if (totalBytes > 0) lastTotalBytes = totalBytes;
+        const expectedFullSize = lastRelease?.totalSize;
         const incremental =
           expectedFullSize !== undefined &&
           totalBytes > 0 &&
@@ -591,6 +602,7 @@ export async function createElectronUpdaterBackend(
           transferredBytes: info.transferred ?? 0,
           totalBytes,
           bytesPerSecond: info.bytesPerSecond ?? 0,
+          attempt,
           ...(incremental ? { incremental: true } : {}),
         });
       };
@@ -604,11 +616,35 @@ export async function createElectronUpdaterBackend(
         try {
           files = await adapter!.downloadUpdate(activeToken);
         } catch (primaryErr) {
-          if (activeProvider === 'mirror' && config.sourceMode === 'official') {
+          const isCancelledErr =
+            downloadCancelled ||
+            Boolean(activeToken?.cancelled) ||
+            (primaryErr instanceof Error &&
+              (primaryErr.name === 'CancellationError' || primaryErr.message.toLowerCase().includes('cancelled')));
+          if (!isCancelledErr && activeProvider === 'mirror' && config.sourceMode === 'official') {
             // One-shot download failover from mirror to GitHub Releases.
+            attempt += 1;
             normalizer.reset();
+            onProgress?.({ percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0, attempt });
             activeProvider = configureFeed(config, true);
             const recheck = await adapter!.checkForUpdates();
+            const recheckVersion = recheck?.updateInfo?.version?.trim().replace(/^v/i, '') ?? '';
+            if (!recheckVersion || compareSemver(recheckVersion, lastCheckedCurrentVersion) <= 0) {
+              throw primaryErr;
+            }
+            if (downloadCancelled) {
+              throw primaryErr;
+            }
+            const { owner, repo } = splitGithubRepo(config.githubRepo);
+            const fallbackSize = resolveArtifactTotalSize(recheck?.updateInfo?.files, effectivePlatform, effectiveArch);
+            lastRelease = {
+              version: recheckVersion,
+              releaseUrl: `https://github.com/${owner}/${repo}/releases/tag/v${recheckVersion}`,
+              publishedAt: recheck?.updateInfo?.releaseDate ?? lastRelease?.publishedAt,
+              notes: lastRelease?.notes ?? normalizeReleaseNotes(recheck?.updateInfo?.releaseNotes),
+              ...(fallbackSize !== undefined ? { totalSize: fallbackSize } : {}),
+            };
+            lastTotalBytes = fallbackSize ?? 0;
             activeToken = recheck?.cancellationToken;
             files = await adapter!.downloadUpdate(activeToken);
           } else {
@@ -618,14 +654,18 @@ export async function createElectronUpdaterBackend(
         if (!downloadedFilePath && Array.isArray(files) && typeof files[0] === 'string') {
           recordDownloadedArtifact(files[0]);
         }
-        if (lastRelease?.version) {
-          const baseFile =
-            effectivePlatform === 'darwin' ? 'update.zip' : effectivePlatform === 'win32' ? 'installer.exe' : '';
-          if (baseFile) {
-            recordUpdateCacheBaseline(cacheDir, lastRelease.version, baseFile);
-          }
+        // Only macOS MacUpdater copies the downloaded archive into `cacheDir/update.zip`;
+        // Windows NsisUpdater stages into `pending/` without overwriting `installer.exe`.
+        if (effectivePlatform === 'darwin' && lastRelease?.version) {
+          recordUpdateCacheBaseline(cacheDir, lastRelease.version, 'update.zip');
         }
-        onProgress?.({ percent: 100, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 });
+        onProgress?.({
+          percent: 100,
+          transferredBytes: lastTotalBytes,
+          totalBytes: lastTotalBytes,
+          bytesPerSecond: 0,
+          attempt,
+        });
         return { release: lastRelease };
       } catch (error) {
         const classified = classifyDesktopUpdateError(error);
@@ -639,6 +679,7 @@ export async function createElectronUpdaterBackend(
     },
 
     cancelDownload() {
+      downloadCancelled = true;
       try {
         activeToken?.cancel();
       } catch {
@@ -661,6 +702,22 @@ export async function createElectronUpdaterBackend(
       const invokeInstall = () => {
         if (effectivePlatform === 'darwin') {
           adapter!.autoRunAppAfterInstall = relaunch;
+          if (!relaunch && options.onSilentInstallFallbackQuit) {
+            // Guard against Squirrel.Mac async verification/extract errors leaving a trayless zombie process.
+            let settled = false;
+            const fallbackQuit = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (adapter!.off) adapter!.off('error', onErr);
+              else adapter!.removeListener?.('error', onErr);
+              options.onSilentInstallFallbackQuit?.();
+            };
+            const onErr = () => fallbackQuit();
+            const timer = setTimeout(fallbackQuit, options.silentInstallTimeoutMs ?? 15_000);
+            timer.unref?.();
+            adapter!.on('error', onErr);
+          }
           adapter!.quitAndInstall(false, relaunch);
           return;
         }

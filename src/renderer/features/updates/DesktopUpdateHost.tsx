@@ -2,7 +2,7 @@ import { createEffect, Show } from 'solid-js';
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { toast } from '../../ui/toast/toast-store';
-import type { UpdateStateData } from './types';
+import type { UpdateStateData, UpdateSucceededUpgradeData } from './types';
 import { UpdateDialog } from './UpdateDialog';
 import { openUpdateDialog, useUpdateDialogState } from './update-dialog-store';
 import './updates.css';
@@ -21,18 +21,22 @@ export function DesktopUpdateHost(props: { desktop: boolean }) {
   let announcedVersion = '';
 
   createEffect(
-    () => updates.data()?.succeededUpgrade?.targetVersion,
-    (upgradedVersion) => {
-      if (!props.desktop || !upgradedVersion || upgradedVersion === announcedVersion) return;
-      announcedVersion = upgradedVersion;
+    () => updates.data()?.succeededUpgrade,
+    (upgrade) => {
+      if (!props.desktop || !upgrade?.targetVersion || upgrade.targetVersion === announcedVersion) return;
+      announcedVersion = upgrade.targetVersion;
+      const snapshot: UpdateSucceededUpgradeData = { ...upgrade };
+      let dismissed = false;
       const dismissUpgrade = () => {
-        void invoke('updates.dismissSucceededUpgrade', { version: upgradedVersion })
+        if (dismissed) return;
+        dismissed = true;
+        void invoke('updates.dismissSucceededUpgrade', { version: snapshot.targetVersion })
           .then(() => updates.refresh())
           .catch(() => {
             // Best-effort dismissal persistence.
           });
       };
-      toast.success(t('desktop.settingsGeneral.updatedToVersion', { version: upgradedVersion }), {
+      toast.success(t('desktop.settingsGeneral.updatedToVersion', { version: snapshot.targetVersion }), {
         id: POST_UPGRADE_TOAST_ID,
         duration: 8_000,
         dismissible: true,
@@ -41,8 +45,8 @@ export function DesktopUpdateHost(props: { desktop: boolean }) {
           label: t('desktop.settingsGeneral.updateWhatsNewAction'),
           accent: true,
           onClick: () => {
+            openUpdateDialog('whats_new', snapshot);
             dismissUpgrade();
-            openUpdateDialog('whats_new');
           },
         },
         onDismiss: dismissUpgrade,
@@ -53,7 +57,13 @@ export function DesktopUpdateHost(props: { desktop: boolean }) {
   return (
     <Show when={props.desktop && dialog.open() && updates.data()}>
       {(state) => (
-        <UpdateDialog state={state()} mode={dialog.mode()} onRefresh={updates.refresh} onClose={dialog.closeDialog} />
+        <UpdateDialog
+          state={state()}
+          mode={dialog.mode()}
+          whatsNewSnapshot={dialog.whatsNewSnapshot()}
+          onRefresh={updates.refresh}
+          onClose={dialog.closeDialog}
+        />
       )}
     </Show>
   );

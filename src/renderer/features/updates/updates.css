@@ -60,8 +60,11 @@
   background: var(--status-warning);
 }
 
-.update-dialog {
+.dialog.update-dialog {
   width: min(480px, calc(100vw - 32px));
+  background: var(--surface-l3);
+  border-radius: 18px;
+  box-shadow: var(--shadow-l3);
 }
 
 .update-dialog-stack {

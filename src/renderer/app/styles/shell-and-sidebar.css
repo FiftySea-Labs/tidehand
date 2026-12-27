@@ -957,7 +957,7 @@
   padding-top: 6px;
   border-top: 1px solid var(--line);
 }
-.sidebar-footer > a[aria-current="page"] {
+.sidebar-footer a[aria-current="page"] {
   color: var(--accent);
   background: var(--selected);
   border-color: transparent;
@@ -967,9 +967,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
-  max-width: calc(100% - 38px);
   height: 32px;
   padding: 0 8px;
   border: 1px solid transparent;

@@ -55,7 +55,7 @@ import { createLoginItemService } from './desktop/login-item';
 import { handleMcpAppRequest, MCP_APP_SCHEME } from './desktop/mcp-sandbox';
 import { handleViewerRequest, VIEWER_SCHEME } from './desktop/viewer-sandbox';
 import { openStartupRecoveryWindow } from './desktop/recovery-window';
-import { buildDesktopUpdateHooks, tryInterceptQuitForUpdateInstall } from './desktop/quit-update-handover';
+import { buildDesktopUpdateHooks, createQuitUpdateHandoverGuard } from './desktop/quit-update-handover';
 import { readSystemReducedMotion } from './desktop/reduced-motion';
 import { installMainWindowSecurity } from './desktop/security';
 import { beginStartAttempts, type StartAttemptsTracker } from './desktop/start-attempts';
@@ -175,6 +175,7 @@ let startAttempts: StartAttemptsTracker | undefined;
 let currentLanguage: 'en' | 'zh-CN' = 'en';
 let quitting = false;
 let quittingForUpdate = false;
+const quitUpdateHandover = createQuitUpdateHandoverGuard();
 let deferredStartup: DeferredStartupHandle | undefined;
 let idleUpdateTimer: ReturnType<typeof setInterval> | undefined;
 const rendererFile = join(__dirname, '..', 'renderer', 'index.html');
@@ -784,7 +785,14 @@ async function startDesktopApp() {
     },
   });
 
-  const updateBackend = app.isPackaged ? ((await createElectronUpdaterBackend()) ?? undefined) : undefined;
+  const updateBackend = app.isPackaged
+    ? ((await createElectronUpdaterBackend({
+        onSilentInstallFallbackQuit: () => {
+          mainLog.warn('macOS silent install handover did not complete cleanly; falling back to app.quit()');
+          app.quit();
+        },
+      })) ?? undefined)
+    : undefined;
   const updateHooks = buildDesktopUpdateHooks({
     appVersion,
     userDataDir,
@@ -818,6 +826,10 @@ async function startDesktopApp() {
     markQuittingForUpdate: () => {
       quitting = true;
       quittingForUpdate = true;
+    },
+    resetQuittingForUpdate: () => {
+      quitting = false;
+      quittingForUpdate = false;
     },
   });
 
@@ -1123,7 +1135,7 @@ app.on('before-quit', (event) => {
   if (
     !quitting &&
     host &&
-    tryInterceptQuitForUpdateInstall({
+    quitUpdateHandover.intercept({
       updater: host.updates,
       preventQuit: () => event.preventDefault(),
       onFallbackNormalQuit: () => app.quit(),

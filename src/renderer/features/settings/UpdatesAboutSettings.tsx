@@ -332,7 +332,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     </Show>
                     <Show when={showViewRelease()}>
                       <Action
-                        primary
+                        neutral
                         disabled={action.pending()}
                         onClick={() => void action.execute(() => invoke('updates.openReleasePage', {}))}
                       >

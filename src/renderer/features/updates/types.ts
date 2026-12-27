@@ -14,6 +14,7 @@ export interface UpdateSucceededUpgradeData {
   fromVersion: string;
   targetVersion: string;
   completedAt: number;
+  notes?: string;
 }
 
 export interface UpdateStateData {
