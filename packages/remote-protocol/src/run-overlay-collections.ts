@@ -352,6 +352,12 @@ export function upsertOverlayUiBlocks<T extends { id?: unknown }>(
   return maxBlocks > 0 ? merged.slice(-maxBlocks) : [];
 }
 
+const OPTIMISTIC_STEER_ID_PREFIXES = ['local-steer-', 'promote-'] as const;
+
+function isOptimisticSteerInputId(id: string): boolean {
+  return OPTIMISTIC_STEER_ID_PREFIXES.some((prefix) => id.startsWith(prefix));
+}
+
 export function mergeOverlaySteeredInputs(
   base: readonly OverlayRunSteeredInput[] | undefined,
   overlay: readonly OverlayRunSteeredInput[] | undefined,
@@ -359,9 +365,23 @@ export function mergeOverlaySteeredInputs(
   if (!overlay || overlay.length === 0) return base ? [...base] : undefined;
   const merged = Array.isArray(base) ? [...base] : [];
   for (const entry of overlay) {
-    if (!merged.some((item) => item.id === entry.id)) {
-      merged.push(entry);
+    if (merged.some((item) => item.id === entry.id)) continue;
+    const trimmedText = entry.text.trim();
+    const incomingOptimistic = isOptimisticSteerInputId(entry.id);
+    if (!incomingOptimistic && trimmedText) {
+      const optimisticIdx = merged.findIndex(
+        (item) => isOptimisticSteerInputId(item.id) && item.text.trim() === trimmedText,
+      );
+      if (optimisticIdx >= 0) {
+        merged[optimisticIdx] = entry;
+        continue;
+      }
+    } else if (incomingOptimistic && trimmedText) {
+      if (merged.some((item) => !isOptimisticSteerInputId(item.id) && item.text.trim() === trimmedText)) {
+        continue;
+      }
     }
+    merged.push(entry);
   }
   return merged;
 }

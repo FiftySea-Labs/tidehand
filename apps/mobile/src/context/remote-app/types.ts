@@ -328,13 +328,22 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   ) => Promise<{
     delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
     runId?: string;
+    reason?: string;
     queued?: boolean;
     outboxEntryId?: string;
     resolvedAttentionId?: string;
   }>;
   updateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   reorderQueuedMessages: (botId: string, sessionId: string, runIds: string[]) => Promise<void>;
-  promoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  promoteQueuedToSteer: (
+    sessionId: string,
+    runId: string,
+  ) => Promise<{
+    delivery: 'steered' | 'queued';
+    runId?: string;
+    messageId?: string;
+    reason?: string;
+  }>;
   resumePausedQueue: (sessionId: string, runId: string) => Promise<void>;
   pauseQueuedRun: (sessionId: string, runId: string) => Promise<void>;
   mergeQueuedRuns: (botId: string, sessionId: string, runIds: string[]) => Promise<void>;

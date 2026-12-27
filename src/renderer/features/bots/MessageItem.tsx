@@ -830,6 +830,18 @@ export function MessageItem(props: {
                   />
                 </div>
               </Show>
+              <Show when={props.streaming && (props.run?.steeredInputs?.length ?? 0) > 0}>
+                <div class="message-live-steer-rail" role="status" aria-live="polite" data-testid="live-steer-rail">
+                  <For each={props.run?.steeredInputs ?? []} keyed={(item) => item.id}>
+                    {(entry) => (
+                      <div class="message-live-steer-row">
+                        <span class="message-live-steer-label">{t('desktop.bots.liveSteerInjected')}</span>
+                        <span class="message-live-steer-text">{renderMentionDisplayText(entry().text)}</span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
             </>
           }
         >

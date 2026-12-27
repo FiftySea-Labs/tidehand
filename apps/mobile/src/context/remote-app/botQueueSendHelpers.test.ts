@@ -4,12 +4,14 @@ import { normalizeSteerDeliveryResult } from '../../features/bots/durableOutbox'
 import { normalizeActiveBotRuns } from '../../features/bots/normalizeActiveBotRuns';
 import {
   buildBotSendResolutionMeta,
+  prioritizeQueuedSessionRun,
   removeQueuedSessionRun,
   resolveQueuedSendLabel,
   shouldQueueBotSendOptimistically,
   shouldTreatSteerFallbackAsQueued,
   upsertQueuedSessionRun,
 } from './botQueueSendHelpers';
+import { appendOptimisticSteeredMessage, useRunStreamStore } from '../../stores/remoteStores';
 import { mergeHydratedPausedQueuedRuns } from './helpers';
 import { partitionHydratedBotRuns } from './hydrateBotActiveRuns';
 import type { MobileActiveRunStream } from '../../features/bots/botChatStore';
@@ -134,4 +136,80 @@ test('buildBotSendResolutionMeta propagates queued and resolvedAttentionId flags
   assert.deepEqual(buildBotSendResolutionMeta('sess-1', { sessionId: 'sess-2', queued: false }), {
     sessionId: 'sess-2',
   });
+});
+
+test('prioritizeQueuedSessionRun keeps fallback item visible at the front of the queue without dropping it', () => {
+  const initial = {
+    s1: [
+      { runId: 'q1', text: 'First queued' },
+      { runId: 'q2', text: 'Second queued' },
+      { runId: 'q3', text: 'Third queued' },
+    ],
+  };
+  const prioritized = prioritizeQueuedSessionRun(initial, 's1', 'q3');
+  assert.deepEqual(
+    prioritized.s1.map((item) => item.runId),
+    ['q3', 'q1', 'q2'],
+  );
+  // Already at head returns original reference unchanged.
+  assert.equal(prioritizeQueuedSessionRun(prioritized, 's1', 'q3'), prioritized);
+});
+
+test('appendOptimisticSteeredMessage sets steered flag accurately and recordOptimisticSteeredInput deduplicates live steers', () => {
+  const steeredList = appendOptimisticSteeredMessage([], {
+    messageId: 'm-steer-1',
+    requestId: 'req-steer-1',
+    text: 'Check edge case',
+    runId: 'run-live-1',
+  });
+  assert.equal(steeredList.length, 1);
+  assert.equal(steeredList[0]?.steered, true);
+
+  const normalStart = appendOptimisticSteeredMessage(steeredList, {
+    messageId: 'm-normal-2',
+    requestId: 'req-normal-2',
+    text: 'Fresh turn',
+    runId: 'run-live-2',
+    steered: false,
+  });
+  assert.equal(normalStart.length, 2);
+  assert.equal(normalStart[1]?.steered, undefined);
+
+  // Optimistic live steeredInputs immediately populate activeRuns and deduplicate by ID.
+  useRunStreamStore.getState().clearActiveRuns();
+  useRunStreamStore.getState().syncRuns(
+    {
+      'run-live-1': {
+        runId: 'run-live-1',
+        status: 'running',
+        text: 'Replying...',
+        reasoningText: '',
+        steps: [],
+        lastSeq: 2,
+        startedAt: 1_000,
+      },
+    },
+    { 'run-live-1': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-1' } },
+  );
+  useRunStreamStore.getState().recordOptimisticSteeredInput('run-live-1', {
+    id: 'promote-run-live-1-abc',
+    text: 'Check edge case',
+    createdAt: 2_000,
+  });
+  // Authoritative run.steer arrival replaces matching optimistic entry in place without duplicating.
+  useRunStreamStore.getState().recordOptimisticSteeredInput('run-live-1', {
+    id: 'm-steer-1',
+    text: 'Check edge case',
+    createdAt: 2_001,
+  });
+  useRunStreamStore.getState().recordOptimisticSteeredInput('run-live-1', {
+    id: 'local-steer-req-late',
+    text: 'Check edge case',
+    createdAt: 2_002,
+  });
+  const live = useRunStreamStore.getState().activeRuns['run-live-1'];
+  assert.equal(live?.steeredInputs?.length, 1);
+  assert.equal(live?.steeredInputs?.[0]?.id, 'm-steer-1');
+  assert.equal(live?.steeredInputs?.[0]?.text, 'Check edge case');
+  useRunStreamStore.getState().clearActiveRuns();
 });

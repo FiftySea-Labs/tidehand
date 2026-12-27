@@ -3,6 +3,7 @@ import {
   isActiveRunStatus,
   isReadonlyDelegatedApproval,
   isSameMessageTriggerMeta,
+  mergeOverlaySteeredInputs,
   type ActiveEntityRunSummary,
   type ConnectionState,
   type EffectiveAclView,
@@ -196,6 +197,7 @@ export function appendOptimisticSteeredMessage(
     requestId: string;
     text: string;
     runId?: string;
+    steered?: boolean;
     createdAt?: number;
   },
 ): MobileChatMessage[] {
@@ -210,6 +212,7 @@ export function appendOptimisticSteeredMessage(
     createdAt: params.createdAt ?? Date.now(),
     requestId: params.requestId,
     ...(params.runId ? { runId: params.runId } : {}),
+    ...(params.steered !== false ? { steered: true } : {}),
   };
   return [...existing, message];
 }
@@ -603,6 +606,7 @@ export interface RunStreamStoreState extends DerivedRunIndexes {
   upsertGroupSessionFailedRun: (groupSessionId: string, failed: MobileGroupFailedRun) => void;
   dismissGroupSessionFailedRun: (groupSessionId: string, runId: string) => void;
   removeGroupSessionFailedRun: (groupSessionId: string, runId: string) => void;
+  recordOptimisticSteeredInput: (runId: string, entry: { id: string; text: string; createdAt?: number }) => void;
   clearAllFailedRuns: () => void;
 }
 
@@ -887,6 +891,32 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
       if (remaining.length > 0) nextMap[groupSessionId] = remaining;
       else delete nextMap[groupSessionId];
       return { failedRunsByGroupSession: nextMap };
+    }),
+  recordOptimisticSteeredInput: (runId, entry) =>
+    set((state) => {
+      const current = state.activeRuns[runId];
+      const text = entry.text.trim();
+      if (!current || !text) return state;
+      const nextSteered = mergeOverlaySteeredInputs(current.steeredInputs, [
+        {
+          id: entry.id.trim() || `steer-${Date.now()}`,
+          text,
+          createdAt: entry.createdAt ?? Date.now(),
+        },
+      ]);
+      if (nextSteered === current.steeredInputs) return state;
+      const nextActiveRuns = {
+        ...state.activeRuns,
+        [runId]: {
+          ...current,
+          steeredInputs: nextSteered,
+        },
+      };
+      const derived = deriveRunIndexes(nextActiveRuns, state.runTargets, state);
+      return {
+        activeRuns: nextActiveRuns,
+        ...derived,
+      };
     }),
   clearAllFailedRuns: () =>
     set({

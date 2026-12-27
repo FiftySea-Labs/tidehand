@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { refreshHostViews } from '../../src/renderer/app/host';
 import type { Run } from '../../src/shared/host';
 import { BotComposer } from '../../src/renderer/features/bots/BotComposer';
 import { BotPage } from '../../src/renderer/features/bots/BotPage';
@@ -327,5 +328,103 @@ describe('BotComposer submission rollback and BotPage steer requestId / fallback
       expect(ids[0]).toBeTruthy();
       expect(ids[1]).not.toBe(ids[0]);
     }
+  });
+
+  it('shows Steer button for reported steer capability (Antigravity) and renders L1 live-steer rail during streaming only', async () => {
+    const bot = makeBot();
+    const session = makeSession();
+    let settled = false;
+    const baseRun: Run = {
+      ...makeRunningRun(),
+      text: 'Long streaming reply in progress...',
+      steeredInputs: [{ id: 'steer-live-1', text: 'Focus on the second option', createdAt: Date.now() }],
+    };
+
+    view = renderWithProviders(
+      () => <BotPage bot={bot} sessionId={session.id} panel={{ open: false, overlay: false, toggle: () => {} }} />,
+      {
+        language: 'en',
+        handlers: {
+          'conversations.list': () => [session],
+          'conversations.page': () => ({
+            items: [
+              {
+                id: 'm-1',
+                botId: bot.id,
+                sessionId: session.id,
+                seq: 1,
+                role: 'user',
+                text: 'Initial request',
+                runId: baseRun.id,
+                createdAt: 90,
+              },
+              {
+                id: 'steer-live-1',
+                botId: bot.id,
+                sessionId: session.id,
+                seq: 2,
+                role: 'user',
+                text: 'Focus on the second option',
+                runId: baseRun.id,
+                steered: true,
+                createdAt: 95,
+              },
+              ...(settled
+                ? [
+                    {
+                      id: `run:${baseRun.id}`,
+                      botId: bot.id,
+                      sessionId: session.id,
+                      seq: 3,
+                      role: 'assistant',
+                      text: 'Final settled reply.',
+                      runId: baseRun.id,
+                      userMessageId: 'm-1',
+                      createdAt: 100,
+                    },
+                  ]
+                : []),
+            ],
+            hasMore: false,
+          }),
+          'runs.list': () => [
+            settled ? { ...baseRun, status: 'succeeded', text: 'Final settled reply.', endedAt: Date.now() } : baseRun,
+          ],
+          'runs.steerCapability': () => ({ mode: 'reported', supported: true }),
+          'models.list': () => ({ connections: [], routes: [], defaults: {} }),
+          'bots.list': () => [bot],
+          'botGroups.list': () => [],
+          'skills.listForExecutor': () => ({ items: [] }),
+          'conversations.context': () => ({}),
+          'turnChanges.list': () => [],
+          'controlActions.list': () => [],
+          'attention.list': () => [],
+          'botTasks.list': () => [],
+        },
+      },
+    );
+    await flushUi(6);
+
+    // 1. Composer shows 'Steer' (not 'Next') for reported steer capability when user types mid-turn.
+    const editor = view.container.querySelector<HTMLElement>('[role="textbox"]');
+    expect(editor).toBeTruthy();
+    editor!.textContent = 'Another quick steer';
+    editor!.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi(3);
+    const steerBtn = view.container.querySelector<HTMLButtonElement>('.steer-button');
+    expect(steerBtn).toBeTruthy();
+    expect(steerBtn!.textContent).toContain('Steer');
+
+    // 2. Live streaming assistant row renders the frameless L1 live-steer rail at the bottom.
+    const liveRail = view.container.querySelector<HTMLElement>('[data-testid="live-steer-rail"]');
+    expect(liveRail).toBeTruthy();
+    expect(liveRail!.textContent).toContain('Focus on the second option');
+
+    // 3. Once the run settles, the L1 live-steer rail retires cleanly while the persisted steered user bubble stays.
+    settled = true;
+    refreshHostViews();
+    await flushUi(10);
+    expect(view.container.querySelector('[data-testid="live-steer-rail"]')).toBeNull();
+    expect(view.container.querySelector('.message-steered-tag')).toBeTruthy();
   });
 });

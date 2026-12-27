@@ -218,9 +218,14 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   const titleAndQueueActions = useBotTitleAndQueueActions({
     getActiveRpc,
     chatCtrlRef,
+    activeHostRef,
+    nextBeforeSeqRef,
     requireOnline: requireOnlineHandle,
     setConversationsByBot,
     setQueuedBySession,
+    setMessagesBySession,
+    setHasMoreBySession,
+    setProjectedSessionMessages,
   });
 
   const archiveBotConversation = useCallback(
@@ -947,6 +952,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     ): Promise<{
       delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
       runId?: string;
+      reason?: string;
       queued?: boolean;
       outboxEntryId?: string;
       resolvedAttentionId?: string;
@@ -1022,7 +1028,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           ...(res.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
         };
       }
-      const projectDeliveredUserTurn = (deliveredRunId?: string, messageId?: string) => {
+      const projectDeliveredUserTurn = (deliveredRunId?: string, messageId?: string, steered = false) => {
         setMessagesBySession((prev) => {
           const current = prev[sessionId] ?? [];
           const next = appendOptimisticSteeredMessage(current, {
@@ -1030,10 +1036,17 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             requestId: clientRequestId,
             text: trimmed,
             runId: deliveredRunId,
+            steered,
           });
           if (next === current) return prev;
           return { ...prev, [sessionId]: next };
         });
+        if (steered && deliveredRunId) {
+          useRunStreamStore.getState().recordOptimisticSteeredInput(deliveredRunId, {
+            id: messageId || `local-steer-${clientRequestId}`,
+            text: trimmed,
+          });
+        }
         if (hostId) {
           void ctrl
             .loadPage(botId, sessionId)
@@ -1049,7 +1062,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         }
       };
       if (res.delivery === 'steered') {
-        projectDeliveredUserTurn(res.runId, res.messageId);
+        projectDeliveredUserTurn(res.runId, res.messageId, true);
         return res;
       }
       if (res.delivery === 'queued' && res.runId) {
@@ -1058,7 +1071,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
           setQueuedBySession((prev) => upsertQueuedSessionRun(prev, sessionId, { runId: res.runId!, text: trimmed }));
         } else {
-          projectDeliveredUserTurn(res.runId, res.messageId);
+          projectDeliveredUserTurn(res.runId, res.messageId, false);
           if (hostId) {
             registerSentRunAndRefresh(ctrl, hostId, botId, sessionId, { runId: res.runId });
           }
@@ -1089,42 +1102,6 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       await chatCtrlRef.current?.cancelRun(runId);
     },
     [chatCtrlRef, removeQueuedRun],
-  );
-
-  const updateQueuedMessage = useCallback(
-    async (sessionId: string, runId: string, text: string) => {
-      const ctrl = chatCtrlRef.current;
-      const trimmed = text.trim();
-      if (!ctrl || !trimmed) return;
-      await ctrl.lockQueuedEdit(runId, true).catch(() => {});
-      try {
-        await ctrl.updateQueued(runId, trimmed);
-        setQueuedBySession((prev) => ({
-          ...prev,
-          [sessionId]: (prev[sessionId] ?? []).map((item) =>
-            item.runId === runId ? { ...item, text: trimmed } : item,
-          ),
-        }));
-      } finally {
-        await ctrl.lockQueuedEdit(runId, false).catch(() => {});
-      }
-    },
-    [chatCtrlRef, setQueuedBySession],
-  );
-
-  const reorderQueuedMessages = useCallback(
-    async (botId: string, sessionId: string, runIds: string[]) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl || !botId || !sessionId || runIds.length < 2) return;
-      await ctrl.reorderQueued(botId, sessionId, runIds);
-      setQueuedBySession((prev) => {
-        const current = prev[sessionId] ?? [];
-        const byId = new Map(current.map((item) => [item.runId, item]));
-        const reordered = runIds.map((id) => byId.get(id)).filter((x): x is QueuedSessionRun => Boolean(x));
-        return { ...prev, [sessionId]: reordered };
-      });
-    },
-    [chatCtrlRef, setQueuedBySession],
   );
 
   const { setConversationModelOverride, listModels, selectBotModel } = useBotModelActions({
@@ -1162,8 +1139,6 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       flushHostOutbox,
       steerOrQueueBotMessage,
       cancelRun,
-      updateQueuedMessage,
-      reorderQueuedMessages,
       listModels,
       selectBotModel,
     }),
@@ -1190,8 +1165,6 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       flushHostOutbox,
       steerOrQueueBotMessage,
       cancelRun,
-      updateQueuedMessage,
-      reorderQueuedMessages,
       listModels,
       selectBotModel,
     ],

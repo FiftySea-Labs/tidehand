@@ -215,6 +215,7 @@ export const zhCNDesktopBots: ExactTranslation<typeof enDesktopBots> = {
   'desktop.bots.starterPrompts': '快捷开场白',
   'desktop.bots.starterPromptsUpTo4': '快捷开场白（最多 4 条）',
   'desktop.bots.steer': '插话',
+  'desktop.bots.liveSteerInjected': '已原地插话',
   'desktop.bots.steerActiveTurnOrPrioritize': '运行中按 Tab 原地插话（不支持时自动插队下一轮）',
   'desktop.bots.steerCurrentRunImmediatelyTab': '按 Tab 在运行中原地插话',
   'desktop.bots.steerNow': '立即插话',

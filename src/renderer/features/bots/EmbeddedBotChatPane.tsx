@@ -472,7 +472,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
       const run = activeRun();
       const latest = latestRun();
       const streamingMarker = run
-        ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
+        ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}:${run.steeredInputs?.length ?? 0}`
         : '';
       const tailChromeMarker = [
         !run && isFailedDisplayRun(latest) ? `err:${latest!.id}` : '',
@@ -629,6 +629,8 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
         refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
         if (res.delivery === 'steered') {
           emitNotice(t('desktop.bots.steeredActiveTurn2'));
+        } else if (res.delivery === 'queued' && res.reason === 'STEER_UNSUPPORTED') {
+          emitNotice(t('desktop.bots.engineDoesNotSupportMid'));
         } else if (res.delivery === 'queued') {
           emitNotice(t('desktop.bots.queuedFirstForNextTurn'));
         }

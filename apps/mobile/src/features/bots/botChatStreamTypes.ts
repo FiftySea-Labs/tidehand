@@ -99,7 +99,18 @@ export interface BotChatMessageListProps {
   ) => Promise<{ cancelled: boolean; status: 'cancelled' | 'already_settled'; errorCode?: string } | undefined>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
-  onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  onPromoteQueuedToSteer: (
+    sessionId: string,
+    runId: string,
+  ) => Promise<
+    | {
+        delivery: 'steered' | 'queued';
+        runId?: string;
+        messageId?: string;
+        reason?: string;
+      }
+    | undefined
+  >;
   onSplitQueuedToNewSession?: (runId: string) => Promise<void>;
   onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
   onPauseQueuedRun?: (sessionId: string, runId: string) => Promise<void>;

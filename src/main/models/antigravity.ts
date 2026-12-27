@@ -877,6 +877,7 @@ export function createAntigravity(
               desiredSessionMode,
               poolable: true,
               poolKeySuffix: `${input.connection.authMode ?? 'subscription'}:${allowWebSearch ? 'web' : 'noweb'}:${nativePoolSuffix}`,
+              steerByPromptSince: '1.5.0',
               ...(input.effort ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
               prepareSpawn: async (dir) => {
                 const binary = await resolveBinary(input.connection, input.signal);

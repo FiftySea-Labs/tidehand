@@ -766,6 +766,7 @@ export function createBotChatController(
       });
       const normalized = normalizeSteerDeliveryResult({
         delivery: 'queued',
+        reason: 'STEER_UNSUPPORTED',
         runId: sent.runId,
         resolvedAttentionId: sent.resolvedAttentionId,
         ...(typeof sent.queued === 'boolean' ? { queued: sent.queued } : {}),

@@ -88,7 +88,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   ) => Promise<{ cancelled: boolean; status: 'cancelled' | 'already_settled'; errorCode?: string } | undefined>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
-  onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  onPromoteQueuedToSteer: BotChatMessageListProps['onPromoteQueuedToSteer'];
   onSplitQueuedToNewSession?: (runId: string) => Promise<void>;
   onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
   onPauseQueuedRun?: (sessionId: string, runId: string) => Promise<void>;
@@ -422,7 +422,18 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       onPress={() =>
                         void props
                           .onPromoteQueuedToSteer(props.sessionId!, q.runId)
-                          .then(() => props.onNotice(translateMobile(props.language, 'chatSteeredHint')))
+                          .then((res) => {
+                            if (!res) return;
+                            if (res.delivery === 'steered') {
+                              props.onNotice(translateMobile(props.language, 'chatSteeredHint'));
+                            } else if (res.reason === 'STEER_UNSUPPORTED') {
+                              props.onNotice(tMobile(props.language, 'mobile.bots.prioritizedToNextTurnEngine'));
+                            } else if (res.reason === 'CROSS_PRINCIPAL_ACTIVE_TURN') {
+                              props.onNotice(translateMobile(props.language, 'chatQueuedHint'));
+                            } else {
+                              props.onNotice(tMobile(props.language, 'mobile.bots.queuedFirstForNextTurn'));
+                            }
+                          })
                           .catch((err) => props.onNotice(formatRemoteErrorMessage(err, props.language)))
                       }
                       hitSlop={6}

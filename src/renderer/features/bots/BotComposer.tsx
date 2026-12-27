@@ -68,7 +68,7 @@ export function BotComposer(props: BotComposerProps) {
   let editorHandle: RichComposerHandle | undefined;
 
   const queueEdit = useBotComposerQueueEdit();
-  const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({
+  const steerCapability = createHostQuery<{ mode: SteerMode; supported?: boolean }>('runs.steerCapability', () => ({
     botId: props.bot.id,
     ...(props.session?.id ? { sessionId: props.session.id } : {}),
   }));
@@ -76,7 +76,10 @@ export function BotComposer(props: BotComposerProps) {
     props.botsById === undefined ? { includeArchived: false } : undefined,
   );
   const botsById = createMemo(() => props.botsById ?? new Map((allBotsQuery.data() ?? []).map((b) => [b.id, b])));
-  const nativeSteer = () => steerCapability.data()?.mode === 'native';
+  const nativeSteer = () =>
+    steerCapability.data()?.supported === true ||
+    steerCapability.data()?.mode === 'native' ||
+    steerCapability.data()?.mode === 'reported';
 
   const disabled = () => props.bot.archived || props.session?.archived === true;
   const inProgress = () => !!props.activeRun;
