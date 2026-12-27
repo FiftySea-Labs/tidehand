@@ -18,6 +18,7 @@ import {
   type GroupRound,
   type GroupSession,
 } from './group-chat-types';
+import { selectGroupSessionFailedRuns } from './group-chats/failed-runs';
 import { selectLatestGroupRoundFailedRun } from './inbox-group-and-flow-failures';
 import { removeSessionMemorySnapshots } from './memory-prompt';
 import { validateExplicitProjectSessionCreate } from './projects/rollover';
@@ -307,17 +308,32 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
     'groupChats.messages.page': (input) => {
       const groupChatId = text(input.groupChatId, 'groupChatId', 200);
       const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      getGroupSession(groupChatId, groupSessionId);
+      const groupChat = getGroupChat(groupChatId);
+      const session = getGroupSession(groupChatId, groupSessionId);
       const before =
         input.beforeSeq === undefined ? undefined : integer(input.beforeSeq, 'beforeSeq', 1, Number.MAX_SAFE_INTEGER);
       const limit = input.limit === undefined ? 50 : integer(input.limit, 'limit', 1, 200);
-      const all = listSessionMessages(groupChatId, groupSessionId).filter(
-        (m) => !m.hiddenNoReply && (before === undefined || m.seq < before),
-      );
+      const allSessionMessages = listSessionMessages(groupChatId, groupSessionId);
+      const all = allSessionMessages.filter((m) => !m.hiddenNoReply && (before === undefined || m.seq < before));
       const items = all.slice(-limit);
+      const origin = resolveOriginData(input.origin, {});
+      const callerPrincipalId = resolveOriginPrincipal(origin);
+      const callerPolicy = resolveCallerPolicy(callerPrincipalId);
+      const failedRuns =
+        before === undefined
+          ? selectGroupSessionFailedRuns({
+              store,
+              groupChat,
+              session,
+              sessionMessages: allSessionMessages,
+              callerPrincipalId,
+              callerPolicy,
+            })
+          : undefined;
       return {
         items,
         nextBeforeSeq: all.length > items.length ? items[0]?.seq : undefined,
+        ...(failedRuns !== undefined ? { failedRuns } : {}),
       };
     },
 

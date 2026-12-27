@@ -200,7 +200,25 @@ export function GroupInspector(props: {
           </Show>
         </div>
 
-        <p class="group-inspector-safety-note muted">{t('desktop.nav.groupTrustedDowngradeNotice')}</p>
+        <Show
+          when={props.groupChat.sharingSummary?.isShared && (props.groupChat.sharingSummary.sources.length ?? 0) > 0}
+          fallback={<p class="group-inspector-safety-note muted">{t('desktop.nav.groupTrustedDowngradeNotice')}</p>}
+        >
+          <p class="group-inspector-safety-note muted">
+            {t('desktop.nav.groupSharedLaneSummary', {
+              sources: (props.groupChat.sharingSummary?.sources ?? [])
+                .map((src) =>
+                  src.kind === 'project_shared' && src.projectName
+                    ? t('desktop.nav.groupSharedSourceProject', {
+                        project: src.projectName,
+                        member: src.principalName,
+                      })
+                    : src.principalName,
+                )
+                .join(', '),
+            })}
+          </p>
+        </Show>
       </Show>
 
       <Show when={tab() === 'members'}>

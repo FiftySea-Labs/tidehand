@@ -97,6 +97,8 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
   failedRun: MobileFailedRunSummary;
   language: MobileLanguage;
   retrying?: boolean;
+  actorName?: string;
+  actorAvatar?: React.ReactNode;
   hasSessionModelOverride?: boolean;
   onResetModelAndRetry?: () => void;
   onRetry?: () => void;
@@ -197,7 +199,15 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
   };
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, props.actorName ? styles.wrapWithActor : null]}>
+      {props.actorName ? (
+        <View style={styles.actorRow}>
+          {props.actorAvatar ?? null}
+          <Text style={[styles.actorName, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+            {props.actorName}
+          </Text>
+        </View>
+      ) : null}
       {hasPriorActivity ? (
         <RunActivityPanel
           language={language}
@@ -414,6 +424,19 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
 const styles = StyleSheet.create({
   wrap: {
     gap: 8,
+  },
+  wrapWithActor: {
+    marginTop: 12,
+    marginBottom: 4,
+  },
+  actorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  actorName: {
+    fontSize: 12.5,
+    fontWeight: '600',
   },
   card: {
     borderRadius: 14,

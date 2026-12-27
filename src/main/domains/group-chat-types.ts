@@ -1,5 +1,6 @@
 import type { MessageCardActionMeta, SessionTitleSource } from '@tidehand/remote-protocol';
 import type { AttachmentMeta, Item, UiBlock } from '../../shared/host';
+import type { GroupSharingSummary } from '../policy/trusted-policy';
 import type { GroupBotCompaction } from './group-chat-compaction';
 import type { GroupBotCursor } from './group-chat-history';
 
@@ -11,6 +12,7 @@ export const GROUP_REQUESTS_TABLE = 'group_requests';
 
 export type GroupDefaultResponder = 'lead' | 'mentions_only' | 'auto';
 export type GroupDispatchMode = 'parallel' | 'sequential';
+export type GroupExecutionLane = 'owner' | 'guest';
 
 export interface GroupChat extends Item {
   id: string;
@@ -25,6 +27,7 @@ export interface GroupChat extends Item {
   dispatchMode?: GroupDispatchMode;
   maxHops?: number;
   instructions?: string;
+  sharingSummary?: GroupSharingSummary;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -46,8 +49,14 @@ export interface GroupSession extends Item {
   handoffSummary?: string;
   nextSeq: number;
   completedSeq: number;
+  /** Owner-lane per-BOT incremental delivery cursors. */
   botCursors: Record<string, GroupBotCursor>;
+  /** Owner-lane per-BOT auto-compaction summaries. */
   botCompactions?: Record<string, GroupBotCompaction>;
+  /** Guest-lane per-principal, per-BOT incremental delivery cursors (isolated from owner). */
+  guestBotCursors?: Record<string, Record<string, GroupBotCursor>>;
+  /** Guest-lane per-principal, per-BOT auto-compaction summaries (isolated from owner). */
+  guestBotCompactions?: Record<string, Record<string, GroupBotCompaction>>;
   pinned?: boolean;
   lastReadAt?: number;
   readByPrincipal?: Record<string, number>;

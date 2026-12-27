@@ -20,7 +20,9 @@ import {
   extractPreservedParentOrigin,
   isPrivateOwnerNativeGroupChat,
   isTrustedOwnerBypass,
+  resolveGroupLanePolicy,
   resolveTrustedOwnerBypass,
+  summarizeGroupSharing,
 } from '../policy/trusted-policy';
 import { resolveFlowEffectiveWorkspaceWrite } from '../policy/workspace-scope';
 import { createRemoteAclStore } from '../remote/acl';
@@ -129,7 +131,7 @@ test('pure policy helpers enforce privateOwnerGroup fail-closed semantics and pr
   assert.equal('unrelatedTransientField' in preserved, false);
 });
 
-test('isPrivateOwnerNativeGroupChat enforces ACL sharing, linked shared projects, session contamination, and fail-closed defaults', () => {
+test('resolveGroupLanePolicy isolates owner vs guest lanes, reports sharing sources, and enforces fail-closed inactive/external bounds', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-priv-grp-acl-'));
   const store = openWorkspace(dir);
   const aclStore = createRemoteAclStore(store);
@@ -179,32 +181,56 @@ test('isPrivateOwnerNativeGroupChat enforces ACL sharing, linked shared projects
       ),
       false,
     );
-    assert.equal(
-      isPrivateOwnerNativeGroupChat(
-        store,
-        makeGroupRun({
-          origin: {
-            kind: 'channel',
-            chatType: 'group',
-            isOwner: true,
-            isGroupChat: true,
-            groupChatId: 'grp-1',
-            groupSessionId: 'gsess-clean',
-          },
-        }),
-      ),
-      false,
+    const extChannelPolicy = resolveGroupLanePolicy(
+      store,
+      makeGroupRun({
+        origin: {
+          kind: 'channel',
+          chatType: 'group',
+          isOwner: true,
+          isGroupChat: true,
+          groupChatId: 'grp-1',
+          groupSessionId: 'gsess-clean',
+        },
+      }),
     );
+    assert.equal(extChannelPolicy.ownerLaneInherited, false);
+    assert.equal(extChannelPolicy.downgradeReason, 'external_group_channel');
 
-    // Explicit non-owner group grant immediately revokes private status (even read_only).
+    // Direct group sharing: owner lane retains BOT permission inheritance while reporting sharing sources,
+    // and non-owner guest lane ALWAYS fails closed with `guest_lane`.
     const guest = aclStore.savePrincipal({
       displayName: 'Guest Member',
       preset: 'family',
-      groups: { grants: { 'grp-1': 'read_only' } },
+      groups: { grants: { 'grp-1': 'chat_shared' } },
     });
-    assert.equal(isPrivateOwnerNativeGroupChat(store, ownerRun, aclStore.resolvePolicy('owner')), false);
+    const ownerSharedRes = resolveGroupLanePolicy(store, ownerRun, aclStore.resolvePolicy('owner'));
+    assert.equal(ownerSharedRes.lane, 'owner');
+    assert.equal(ownerSharedRes.isSharedGroup, true);
+    assert.equal(ownerSharedRes.ownerLaneInherited, true);
+    assert.equal(ownerSharedRes.sharingSources.length, 1);
+    assert.equal(ownerSharedRes.sharingSources[0]?.kind, 'group_grant');
+    assert.equal(ownerSharedRes.sharingSources[0]?.principalName, 'Guest Member');
 
-    // Revoking the grant restores eligibility for an uncontaminated session.
+    const guestRun = makeGroupRun({
+      origin: { principalId: guest.id, isGroupChat: true, groupChatId: 'grp-1', groupSessionId: 'gsess-clean' },
+    });
+    const guestPolicy = aclStore.resolvePolicy(guest.id);
+    const guestLaneRes = resolveGroupLanePolicy(store, guestRun, guestPolicy);
+    assert.equal(guestLaneRes.lane, 'guest');
+    assert.equal(guestLaneRes.ownerLaneInherited, false);
+    assert.equal(guestLaneRes.downgradeReason, 'guest_lane');
+    assert.equal(
+      resolveTrustedOwnerBypass({
+        store,
+        run: guestRun,
+        policy: 'trusted',
+        principalPolicy: guestPolicy,
+      }),
+      false,
+    );
+
+    // Linked shared project conversation access is surfaced in sharingSummary without downgrading owner lane.
     aclStore.savePrincipal({
       id: guest.id,
       expectedVersion: guest.version,
@@ -212,9 +238,6 @@ test('isPrivateOwnerNativeGroupChat enforces ACL sharing, linked shared projects
       preset: 'family',
       groups: { grants: {} },
     });
-    assert.equal(isPrivateOwnerNativeGroupChat(store, ownerRun, aclStore.resolvePolicy('owner')), true);
-
-    // Linked shared project conversation access also revokes private status.
     store.put(STORE_TABLES.projects, {
       id: 'proj-1',
       version: 1,
@@ -232,27 +255,19 @@ test('isPrivateOwnerNativeGroupChat enforces ACL sharing, linked shared projects
       displayName: 'Guest Member',
       preset: 'family',
       projects: {
-        grants: { 'proj-1': 'view_only' },
+        grants: { 'proj-1': 'collaborate' },
         scopes: { 'proj-1': { conversationMode: 'shared' } },
       },
     });
-    assert.equal(isPrivateOwnerNativeGroupChat(store, ownerRun, aclStore.resolvePolicy('owner')), false);
-
-    // Switching project scope back to isolated restores private status.
-    const guestV3 = aclStore.getPrincipal(guest.id)!;
-    aclStore.savePrincipal({
-      id: guest.id,
-      expectedVersion: guestV3.version,
-      displayName: 'Guest Member',
-      preset: 'family',
-      projects: {
-        grants: { 'proj-1': 'view_only' },
-        scopes: { 'proj-1': { conversationMode: 'isolated' } },
-      },
-    });
+    const summary = summarizeGroupSharing(store, 'grp-1', 'gsess-clean');
+    assert.equal(summary.isShared, true);
+    assert.equal(summary.sources[0]?.kind, 'project_shared');
+    assert.equal(summary.sources[0]?.projectName, 'Shared Project');
     assert.equal(isPrivateOwnerNativeGroupChat(store, ownerRun, aclStore.resolvePolicy('owner')), true);
+    assert.equal(isPrivateOwnerNativeGroupChat(store, guestRun, aclStore.resolvePolicy(guest.id)), false);
 
-    // Historical non-owner user message permanently contaminates that groupSessionId even with zero active shares.
+    // Historical non-owner user message is tracked via `hasGuestMessagesInSession` while owner lane stays active
+    // (relying on untrusted guest message framing and isolated owner/guest lanes).
     store.put(STORE_TABLES.group_messages, {
       id: 'gmsg-guest-1',
       groupChatId: 'grp-1',
@@ -262,21 +277,10 @@ test('isPrivateOwnerNativeGroupChat enforces ACL sharing, linked shared projects
       text: 'Please run a command for me',
       createdAt: Date.now(),
     });
-    assert.equal(isPrivateOwnerNativeGroupChat(store, ownerRun, aclStore.resolvePolicy('owner')), false);
-
-    // Starting a fresh clean owner session restores private-group inheritance.
-    store.put(STORE_TABLES.group_sessions, {
-      id: 'gsess-fresh',
-      version: 1,
-      groupChatId: 'grp-1',
-      ownerPrincipalId: 'owner',
-      visibility: 'shared',
-    });
-    const freshRun = makeGroupRun({
-      target: { sessionId: 'gsess-fresh', groupChatId: 'grp-1', groupSessionId: 'gsess-fresh' },
-      origin: { principalId: 'owner', isGroupChat: true, groupChatId: 'grp-1', groupSessionId: 'gsess-fresh' },
-    });
-    assert.equal(isPrivateOwnerNativeGroupChat(store, freshRun, aclStore.resolvePolicy('owner')), true);
+    assert.equal(hasNonOwnerGroupSessionUserMessage(store, 'grp-1', 'gsess-clean'), true);
+    const mixedRes = resolveGroupLanePolicy(store, ownerRun, aclStore.resolvePolicy('owner'));
+    assert.equal(mixedRes.hasGuestMessagesInSession, true);
+    assert.equal(mixedRes.ownerLaneInherited, true);
 
     // Archived group session fails closed even when the group itself is active.
     store.put(STORE_TABLES.group_sessions, {
@@ -299,24 +303,25 @@ test('isPrivateOwnerNativeGroupChat enforces ACL sharing, linked shared projects
       false,
     );
 
-    // Rolled-over session inheriting from a contaminated ancestor session remains downgraded.
+    // Session owned by a non-owner fails closed even if triggered by owner.
     store.put(STORE_TABLES.group_sessions, {
-      id: 'gsess-rolled',
+      id: 'gsess-guest-owned',
       version: 1,
       groupChatId: 'grp-1',
-      ownerPrincipalId: 'owner',
-      visibility: 'shared',
-      rolloverFromSessionId: 'gsess-clean',
-      handoffSummary: 'Summary of earlier discussion including guest input',
+      ownerPrincipalId: guest.id,
+      visibility: 'private',
     });
-    assert.equal(hasNonOwnerGroupSessionUserMessage(store, 'grp-1', 'gsess-clean'), true);
-    assert.equal(hasNonOwnerGroupSessionUserMessage(store, 'grp-1', 'gsess-rolled'), false);
     assert.equal(
       isPrivateOwnerNativeGroupChat(
         store,
         makeGroupRun({
-          target: { sessionId: 'gsess-rolled', groupChatId: 'grp-1', groupSessionId: 'gsess-rolled' },
-          origin: { principalId: 'owner', isGroupChat: true, groupChatId: 'grp-1', groupSessionId: 'gsess-rolled' },
+          target: { sessionId: 'gsess-guest-owned', groupChatId: 'grp-1', groupSessionId: 'gsess-guest-owned' },
+          origin: {
+            principalId: 'owner',
+            isGroupChat: true,
+            groupChatId: 'grp-1',
+            groupSessionId: 'gsess-guest-owned',
+          },
         }),
         aclStore.resolvePolicy('owner'),
       ),
@@ -325,7 +330,7 @@ test('isPrivateOwnerNativeGroupChat enforces ACL sharing, linked shared projects
 
     // Archived group fails closed.
     store.put(STORE_TABLES.group_chats, { id: 'grp-1', version: 2, name: 'Private Squad', archived: true });
-    assert.equal(isPrivateOwnerNativeGroupChat(store, freshRun, aclStore.resolvePolicy('owner')), false);
+    assert.equal(isPrivateOwnerNativeGroupChat(store, ownerRun, aclStore.resolvePolicy('owner')), false);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -522,7 +527,8 @@ test('private owner native group inherits Full access for files/profile/TOCTOU w
       false,
     );
 
-    // 4. Mid-run TOCTOU: sharing the group immediately tightens security stamps, approval snapshot, AND live native CLI profile.
+    // 4. Sharing the group with a guest keeps owner lane intact while isolating guest runs on strict guest lane;
+    // archiving the group mid-run immediately trips TOCTOU policy tightening across stamps, approvals, and live CLI profiles.
     const approvalSnapshot = captureApprovalSecuritySnapshot(store, privateRun, () => aclStore.resolvePolicy('owner'));
     assert.equal(approvalSnapshot?.privateOwnerGroup, true);
     assert.equal(
@@ -530,7 +536,49 @@ test('private owner native group inherits Full access for files/profile/TOCTOU w
       false,
     );
 
-    // Before sharing, stale execProfile allows native Bash in private owner group.
+    const collaborator = aclStore.savePrincipal({
+      displayName: 'New Collaborator',
+      preset: 'family',
+      bots: { grants: { [trustedBot.id]: 'chat_shared' } },
+      groups: { grants: { [groupChat.id]: 'chat_shared' } },
+    });
+
+    // Owner lane stays valid when group is shared with a guest; guest lane is strictly host_controlled_strict.
+    assert.equal(
+      hasPolicyTightenedSince(store, privateRun, approvalSnapshot, () => aclStore.resolvePolicy('owner')),
+      false,
+    );
+    const guestRun = runtime.runs.start({
+      requestId: 'req-guest-lane-e2e',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: trustedBot.id },
+      target: { sessionId: groupSession.id, groupChatId: groupChat.id, groupSessionId: groupSession.id },
+      input: { text: 'Guest asks bot in shared group' },
+      origin: {
+        principalId: collaborator.id,
+        isGroupChat: true,
+        groupChatId: groupChat.id,
+        groupSessionId: groupSession.id,
+      },
+    });
+    const guestPrepared = await domains.prepare(guestRun);
+    assert.notEqual(
+      guestPrepared.sessionRef,
+      prepared.sessionRef,
+      'guest lane must use an isolated harness sessionRef',
+    );
+    assert.equal(guestPrepared.metadata?.groupLane, 'guest');
+    assert.equal(prepared.metadata?.groupLane, 'owner');
+    const guestProfile = resolveDispatchExecutionProfile({
+      store,
+      run: guestRun,
+      prepared: guestPrepared,
+      nonOwnerOrigin: true,
+    });
+    assert.equal(guestProfile.mode, 'host_controlled_strict');
+    assert.equal(isTrustedOwnerExecutionProfile(guestProfile), false);
+
+    // Before archiving, execProfile allows native Bash on owner lane.
     assert.equal(isPrivateOwnerGroupRevoked(execProfile), false);
     assert.equal(
       evaluateNativeToolDecision({
@@ -545,25 +593,14 @@ test('private owner native group inherits Full access for files/profile/TOCTOU w
       'allow',
     );
 
-    aclStore.savePrincipal({
-      displayName: 'New Collaborator',
-      preset: 'family',
-      groups: { grants: { [groupChat.id]: 'chat_shared' } },
-    });
+    // Archiving the group session mid-run immediately invalidates owner lane inheritance (TOCTOU).
+    const currentSess = store.get<Item>(STORE_TABLES.group_sessions, groupSession.id)!;
+    store.put(STORE_TABLES.group_sessions, { ...currentSess, archived: true });
 
     assert.equal(
       hasPolicyTightenedSince(store, privateRun, approvalSnapshot, () => aclStore.resolvePolicy('owner')),
       true,
     );
-    assert.throws(
-      () => domains.validatePrepared?.(privateRun, prepared, { toolName: 'run_shell', input: { command: 'ls' } }),
-      (err: unknown) =>
-        err instanceof HostError &&
-        err.code === 'TOOL_POLICY_TIGHTENED' &&
-        (err.details as Data | undefined)?.reason === 'group_sharing_changed',
-    );
-
-    // Stale execProfile captured before sharing MUST now fail closed immediately (P0-1 TOCTOU).
     assert.equal(isPrivateOwnerGroupRevoked(execProfile), true);
     assert.equal(isTrustedOwnerExecutionProfile(execProfile), false);
     assert.equal(
@@ -572,8 +609,8 @@ test('private owner native group inherits Full access for files/profile/TOCTOU w
         toolName: 'Bash',
         isWrite: false,
         isShell: true,
-        input: { command: 'touch /tmp/after-share.txt' },
-        command: 'touch /tmp/after-share.txt',
+        input: { command: 'touch /tmp/after-archive.txt' },
+        command: 'touch /tmp/after-archive.txt',
         dataRoot,
       }).action,
       'deny',
@@ -604,7 +641,7 @@ test('private owner native group inherits Full access for files/profile/TOCTOU w
     assert.equal(codexRes.decision, 'decline');
     assert.equal(tightenedReason, 'group_sharing_changed');
 
-    // Office/PDF external read and Flow workspace-write tracking also downgrade after sharing.
+    // Office/PDF external read and Flow workspace-write tracking also downgrade once inactive.
     await assert.rejects(
       resolveReadableDocPath(store, exec, [], externalDoc, undefined, dataRoot),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_PERMISSION_REQUIRED',
@@ -619,14 +656,14 @@ test('private owner native group inherits Full access for files/profile/TOCTOU w
       false,
     );
 
-    const postShareProfile = resolveDispatchExecutionProfile({
+    const postArchiveProfile = resolveDispatchExecutionProfile({
       store,
       run: privateRun,
       prepared,
       nonOwnerOrigin: false,
     });
-    assert.equal(postShareProfile.mode, 'host_controlled_strict');
-    assert.equal(isTrustedOwnerExecutionProfile(postShareProfile), false);
+    assert.equal(postArchiveProfile.mode, 'host_controlled_strict');
+    assert.equal(isTrustedOwnerExecutionProfile(postArchiveProfile), false);
   } finally {
     await domains.close?.();
     await runtime.shutdown();
@@ -682,28 +719,33 @@ test('settleBotApprovalsOnTrustedUpgrade settles private owner group shell appro
       groupChatId: sharedGroup.id,
       title: 'Shared Session',
     }) as Item & { id: string };
-    aclStore.savePrincipal({
+    const guestPrincipal = aclStore.savePrincipal({
       displayName: 'Collaborator',
       preset: 'family',
       groups: { grants: { [sharedGroup.id]: 'chat_shared' } },
     });
 
-    const startWaitingRun = (requestId: string, groupChatId: string, groupSessionId: string) => {
+    const startWaitingRun = (
+      requestId: string,
+      groupChatId: string,
+      groupSessionId: string,
+      principalId: string = 'owner',
+    ) => {
       const run = runtime.runs.start({
         requestId,
         trigger: 'group_message',
         executor: { kind: 'bot', id: askBot.id },
         target: { sessionId: groupSessionId, groupChatId, groupSessionId },
         input: { text: 'test' },
-        origin: { principalId: 'owner', isGroupChat: true, groupChatId, groupSessionId },
+        origin: { principalId, isGroupChat: true, groupChatId, groupSessionId },
       });
       store.put(STORE_TABLES.runs, { ...run, status: 'waiting_approval' });
       return run;
     };
 
-    const privShellRun = startWaitingRun('req-up-priv-shell', privGroup.id, privSession.id);
-    const privCuaRun = startWaitingRun('req-up-priv-cua', privGroup.id, privSession.id);
-    const sharedShellRun = startWaitingRun('req-up-shared-shell', sharedGroup.id, sharedSession.id);
+    const privShellRun = startWaitingRun('req-up-priv-shell', privGroup.id, privSession.id, 'owner');
+    const privCuaRun = startWaitingRun('req-up-priv-cua', privGroup.id, privSession.id, 'owner');
+    const guestShellRun = startWaitingRun('req-up-guest-shell', sharedGroup.id, sharedSession.id, guestPrincipal.id);
 
     const privShellDetails: Data = {
       type: 'controlled_shell',
@@ -719,11 +761,11 @@ test('settleBotApprovalsOnTrustedUpgrade settles private owner group shell appro
       privateOwnerGroup: true,
       riskLevel: 'medium',
     };
-    const sharedShellDetails: Data = {
+    const guestShellDetails: Data = {
       type: 'controlled_shell',
       toolName: 'run_shell',
       groupChatId: sharedGroup.id,
-      // Even if a stale card carried privateOwnerGroup: true before sharing, live check MUST reject it.
+      // Even if a stale card carried privateOwnerGroup: true, live guest-lane check MUST reject it.
       privateOwnerGroup: true,
       riskLevel: 'medium',
     };
@@ -741,15 +783,15 @@ test('settleBotApprovalsOnTrustedUpgrade settles private owner group shell appro
 
     const pShell = attention.ask(privShellRun, 'approval', privShellDetails, new AbortController().signal);
     const pCua = attention.ask(privCuaRun, 'approval', privCuaDetails, new AbortController().signal);
-    const pShared = attention.ask(sharedShellRun, 'approval', sharedShellDetails, new AbortController().signal);
+    const pGuest = attention.ask(guestShellRun, 'approval', guestShellDetails, new AbortController().signal);
 
     const settled = attention.settleBotApprovalsOnTrustedUpgrade(askBot.id);
-    assert.equal(settled, 1, 'Only the private owner group non-CUA approval should auto-settle on trusted upgrade');
+    assert.equal(settled, 1, 'Only the owner-lane non-CUA approval should auto-settle on trusted upgrade');
 
     const shellAnswer = await pShell;
     assert.equal(shellAnswer.decision, 'allow');
 
-    // CUA and shared-group approvals must remain pending until explicitly resolved.
+    // CUA and guest-lane approvals must remain pending until explicitly resolved.
     const pendingList = (
       attention.handlers['attention.list']!({ status: 'pending' }) as Array<{
         id: string;
@@ -761,7 +803,7 @@ test('settleBotApprovalsOnTrustedUpgrade settles private owner group shell appro
     const remainingPending = pendingList.map((item) => item.runId);
     assert.equal(remainingPending.includes(privShellRun.id), false);
     assert.equal(remainingPending.includes(privCuaRun.id), true);
-    assert.equal(remainingPending.includes(sharedShellRun.id), true);
+    assert.equal(remainingPending.includes(guestShellRun.id), true);
 
     // Cleanly reject remaining pending promises before shutdown.
     for (const item of pendingList) {
@@ -772,7 +814,7 @@ test('settleBotApprovalsOnTrustedUpgrade settles private owner group shell appro
         decision: 'deny',
       });
     }
-    await Promise.all([pCua, pShared]);
+    await Promise.all([pCua, pGuest]);
   } finally {
     await domains.close?.();
     await runtime.shutdown();

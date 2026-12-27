@@ -330,7 +330,7 @@ export function neutralizeGroupFence(text: string): string {
 /** Formats a single group message into a compact anti-spoofing JSONL transcript row. */
 export function formatGroupTranscriptJsonlRow(msg: {
   seq: number;
-  sender: { kind: 'user' | 'bot' | 'system'; displayName: string; botId?: string };
+  sender: { kind: 'user' | 'bot' | 'system'; displayName: string; botId?: string; principalId?: string };
   text: string;
   cardAction?: MessageCardActionMeta;
   replyToMessageId?: string;
@@ -338,10 +338,16 @@ export function formatGroupTranscriptJsonlRow(msg: {
 }): string {
   const rendered = renderMentionDisplayText(msg.text);
   const promptText = msg.cardAction ? formatCardActionPromptContent(rendered, msg.cardAction) : rendered;
+  const isGuestUser =
+    msg.sender.kind === 'user' &&
+    typeof msg.sender.principalId === 'string' &&
+    msg.sender.principalId.trim().length > 0 &&
+    msg.sender.principalId.trim() !== 'owner';
   return JSON.stringify({
     seq: msg.seq,
     senderKind: msg.sender.kind,
     senderName: msg.sender.displayName,
+    ...(isGuestUser ? { trust: 'guest' } : {}),
     ...(msg.sender.botId ? { botId: msg.sender.botId } : {}),
     ...(msg.replyToMessageId ? { replyTo: msg.replyToMessageId } : {}),
     text: neutralizeGroupFence(promptText),

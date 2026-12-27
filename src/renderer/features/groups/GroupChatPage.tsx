@@ -56,10 +56,12 @@ import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreview
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import type { Bot } from '../bots/live-types';
 import { createRemoteGroupRunOverlay, mergeRemoteRunOverlay } from '../bots/page/createRemoteRunOverlay';
+import { persistGroupFailedTurnDismiss } from '../bots/page/dismissFailedBotTurn';
 import { createGroupOptimisticSend } from './createGroupOptimisticSend';
 import {
   createDesktopGroupRunStreamHold,
   projectGroupTranscriptWithStreams,
+  selectDesktopGroupFailedRuns,
 } from '../bots/page/transcript-stream-projection';
 import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
@@ -115,7 +117,7 @@ export function GroupChatPage(props: {
         ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40, projection: 'chat' }
         : undefined,
     true,
-    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'] },
+    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'] },
   );
   const { remoteLiveByRun } = createRemoteGroupRunOverlay({
     groupChatId: () => props.groupChat.id,
@@ -256,12 +258,42 @@ export function GroupChatPage(props: {
     transcript: () => transcript(),
   });
 
+  const [dismissedFailedRunIds, setDismissedFailedRunIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [retryingRunId, setRetryingRunId] = createSignal<string | undefined>(undefined);
+
+  const failedRunRetryableById = createMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const entry of messages.data()?.failedRuns ?? []) {
+      if (entry?.id && typeof entry.retryable === 'boolean') {
+        map.set(entry.id, entry.retryable);
+      }
+    }
+    return map;
+  });
+
+  const canRetryFailedRun = (runId: string): boolean => {
+    if (readOnly()) return false;
+    const map = failedRunRetryableById();
+    if (map.has(runId)) return map.get(runId) === true;
+    // When host `groupChats.messages.page` does not supply `failedRuns` (older hosts), fall back to writable state.
+    return messages.data()?.failedRuns === undefined;
+  };
+
+  const failedMemberRuns = createMemo(() =>
+    selectDesktopGroupFailedRuns({
+      sessionRuns: sessionRuns(),
+      transcript: transcript(),
+      dismissedRunIds: dismissedFailedRunIds(),
+    }),
+  );
+
   const unifiedTranscript = createMemo<ReturnType<typeof projectGroupTranscriptWithStreams>>((prev) =>
     projectGroupTranscriptWithStreams({
       transcript: transcript(),
       runsById: runsById(),
       liveRuns: liveStreamingRuns(),
       heldRuns: groupStreamHold.heldRuns(),
+      failedRuns: failedMemberRuns(),
       groupChatId: props.groupChat.id,
       groupSessionId: selectedSessionId() ?? '',
       botsById: botsById(),
@@ -273,7 +305,7 @@ export function GroupChatPage(props: {
   const lastBotItemId = createMemo(() => {
     const items = unifiedTranscript();
     for (let i = items.length - 1; i >= 0; i -= 1) {
-      if (items[i]!.message.sender.kind === 'bot') return items[i]!.id;
+      if (items[i]!.message.sender.kind === 'bot' && !items[i]!.failedRun) return items[i]!.id;
     }
     return undefined;
   });
@@ -538,10 +570,21 @@ export function GroupChatPage(props: {
   }
 
   function retryMemberRun(runId: string) {
-    void action.execute(
-      () => invoke('groupChats.retry', { runId, requestId: requestId() }),
-      () => refreshHostViews(),
-    );
+    setRetryingRunId(runId);
+    void action
+      .execute(
+        () => invoke('groupChats.retry', { runId, requestId: requestId() }),
+        () => refreshHostViews(),
+      )
+      .finally(() => {
+        setRetryingRunId((cur) => (cur === runId ? undefined : cur));
+      });
+  }
+
+  function dismissFailedMemberRun(failedRun: Run) {
+    setDismissedFailedRunIds((prev) => new Set([...prev, failedRun.id]));
+    const botId = failedRun.request.executor.kind === 'bot' ? failedRun.request.executor.id : undefined;
+    persistGroupFailedTurnDismiss(selectedSessionId(), botId, failedRun.id);
   }
 
   const sessionA2uiBlocks = createMemo(() =>
@@ -632,6 +675,9 @@ export function GroupChatPage(props: {
       onCopyMessage={(msg) => void copyMessage(msg)}
       onReply={setReplyTo}
       onRetryMemberRun={retryMemberRun}
+      canRetryFailedRun={canRetryFailedRun}
+      onDismissFailedRun={dismissFailedMemberRun}
+      retryingRunId={retryingRunId()}
       onPreviewAttachment={setPreviewAttachment}
       onShareMenuOpenChange={(msgId, open) =>
         setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))

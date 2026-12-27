@@ -80,6 +80,12 @@ export const enAttention = {
   'attention.reason.shellTargetedWriteUnlock':
     'Approving unlocks write access to targeted Skill/BOT directory: {dirs}.',
   'attention.reason.groupChatMutation': 'Triggered from a group chat. Host owner confirmation is required.',
+  'attention.reason.groupGuestLane':
+    'Triggered from a shared group guest lane. Full access is disabled for non-owner runs.',
+  'attention.reason.groupNonOwnerSession':
+    'This group session was created by another member, so Full access inheritance is disabled.',
+  'attention.reason.groupInactiveSession':
+    'This group chat or session is archived or inactive, so Full access inheritance is disabled.',
   'attention.reason.oauthPage': 'Target page is an OAuth sign-in or authorization page.',
   'attention.reason.localhostAccess': 'Requests access to a local service on this machine (localhost).',
   'attention.reason.privateNetwork': 'Requests access to an internal or private network address.',

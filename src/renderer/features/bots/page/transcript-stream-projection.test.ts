@@ -10,6 +10,7 @@ import {
   orderBotTranscriptByTurnAnchor,
   projectBotTranscriptWithStream,
   projectGroupTranscriptWithStreams,
+  selectDesktopGroupFailedRuns,
 } from './transcript-stream-projection';
 
 function makeRun(overrides: Partial<Run> = {}): Run {
@@ -186,6 +187,101 @@ test('projectGroupTranscriptWithStreams merges parallel live and held member run
   assert.equal(projected[2]!.id, 'run:grun-a');
   assert.equal(projected[2]!.streaming, true);
   assert.equal(projected[2]!.message.sender.displayName, 'Alpha');
+});
+
+test('selectDesktopGroupFailedRuns and projectGroupTranscriptWithStreams anchor failed member runs in-place beneath trigger message', () => {
+  const bots = new Map<string, Bot>([
+    ['bot-a', { id: 'bot-a', version: 1, name: 'Alpha', role: 'Analyst', archived: false, updatedAt: 1 }],
+    ['bot-b', { id: 'bot-b', version: 1, name: 'Beta', role: 'Reviewer', archived: false, updatedAt: 1 }],
+  ]);
+  const persisted: GroupMessage[] = [
+    {
+      id: 'gm-u1',
+      groupChatId: 'g-1',
+      groupSessionId: 'gs-1',
+      seq: 1,
+      sender: { kind: 'user', displayName: 'You' },
+      text: '@all Check portfolio',
+      createdAt: 1000,
+    },
+    {
+      id: 'run:grun-ok',
+      groupChatId: 'g-1',
+      groupSessionId: 'gs-1',
+      seq: 2,
+      roundId: 'rd-1',
+      runId: 'grun-ok',
+      sender: { kind: 'bot', botId: 'bot-b', displayName: 'Beta' },
+      text: 'Beta succeeded.',
+      createdAt: 1500,
+    },
+    {
+      id: 'gm-u2',
+      groupChatId: 'g-1',
+      groupSessionId: 'gs-1',
+      seq: 3,
+      sender: { kind: 'user', displayName: 'You' },
+      text: 'Next question',
+      createdAt: 3000,
+    },
+  ];
+  const failedA = makeRun({
+    id: 'grun-fail-a',
+    status: 'failed',
+    error: 'MODEL_TOOL_DENIED',
+    text: '',
+    createdAt: 1100,
+    request: {
+      requestId: 'r-fail-a',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: { groupChatId: 'g-1', groupSessionId: 'gs-1', groupRoundId: 'rd-1' },
+      input: { messageId: 'gm-u1', originalUserMessageId: 'gm-u1' },
+    },
+  });
+  const okB = makeRun({
+    id: 'grun-ok',
+    status: 'succeeded',
+    text: 'Beta succeeded.',
+    createdAt: 1100,
+    request: {
+      requestId: 'r-ok-b',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: 'bot-b' },
+      target: { groupChatId: 'g-1', groupSessionId: 'gs-1', groupRoundId: 'rd-1' },
+      input: { messageId: 'gm-u1', originalUserMessageId: 'gm-u1' },
+    },
+  });
+
+  const failedRuns = selectDesktopGroupFailedRuns({
+    sessionRuns: [failedA, okB],
+    transcript: persisted,
+  });
+  assert.deepEqual(
+    failedRuns.map((r) => r.id),
+    ['grun-fail-a'],
+  );
+
+  const projected = projectGroupTranscriptWithStreams({
+    transcript: persisted,
+    runsById: new Map([
+      [failedA.id, failedA],
+      [okB.id, okB],
+    ]),
+    liveRuns: [],
+    heldRuns: [],
+    failedRuns,
+    groupChatId: 'g-1',
+    groupSessionId: 'gs-1',
+    botsById: bots,
+  });
+
+  assert.deepEqual(
+    projected.map((p) => p.id),
+    ['gm-u1', 'run:grun-ok', 'failed-run:grun-fail-a', 'gm-u2'],
+  );
+  assert.equal(projected[2]!.failedRun, true);
+  assert.equal(projected[2]!.run?.id, 'grun-fail-a');
 });
 
 test('projectBotTranscriptWithStream preserves historical wrapper references across streaming token deltas', () => {

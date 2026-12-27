@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HostError, type Handlers, type Run, type Runs, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { getGroupGrantMode, OWNER_PRINCIPAL_ID } from '../../remote/acl';
+import { getGroupGrantMode, OWNER_PRINCIPAL_ID, resolveRunPrincipalId } from '../../remote/acl';
 import type { Attachments } from '../attachments';
 import type { Bot } from '../bots';
 import { optionalText, requestId, terminal, text } from '../common';
@@ -12,7 +12,9 @@ import {
   buildGroupSendFingerprint,
   parseGroupContextRefs,
   parseGroupSendInputs,
+  readGroupLaneCursor,
   resolveGroupReplyTarget,
+  resolveGroupSessionLane,
   resolveGroupUserDisplayName,
   resolveOriginData,
   resolveOriginPrincipal,
@@ -313,6 +315,11 @@ export function createGroupChatMessageHandlers(deps: CreateGroupChatMessageHandl
 
       const origin = resolveOriginData(input.origin, { kind: 'desktop' });
       const principalId = resolveOriginPrincipal(origin);
+      // Fail-closed cross-lane boundary: never allow any principal (including Owner) to retry
+      // another principal's failed group run under a different execution lane.
+      if (resolveRunPrincipalId(failedRun) !== principalId) {
+        throw new HostError('ACL_FORBIDDEN');
+      }
       const reqId = requestId(input);
 
       const retried = store.transaction(() => {
@@ -324,7 +331,8 @@ export function createGroupChatMessageHandlers(deps: CreateGroupChatMessageHandl
         }
         const bot = getActiveBot(failedRun.request.executor.id);
         if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
-        assertGroupRetryEligible(failedRun, triggerMessage, session.botCursors?.[bot.id]);
+        const laneInfo = resolveGroupSessionLane(principalId, resolveCallerPolicy(principalId));
+        assertGroupRetryEligible(failedRun, triggerMessage, readGroupLaneCursor(session, bot.id, laneInfo));
         const reason = (failedRun.request.input?.routingReason as GroupRoutingReason | undefined) ?? 'lead';
         const contextRefs = parseGroupContextRefs(failedRun.request.input?.contextRefs);
         const originalUserMessageId =

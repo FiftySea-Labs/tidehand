@@ -10,6 +10,9 @@ import {
   advanceGroupBotCursor,
   bindGroupMessageDeliverables,
   isNoReplyText,
+  readGroupLaneCursor,
+  resolveGroupSessionLane,
+  writeGroupLaneCursor,
   type createGroupTurnContextManager,
 } from '../group-chat-history';
 import {
@@ -132,16 +135,24 @@ export function createGroupRoundLifecycle(deps: CreateGroupRoundLifecycleDeps) {
       if (!silent) writtenReplySeq = written.seq;
     }
 
-    // Advance this BOT's incremental delivery cursor ONLY on delivered turns (never on failed/cancelled/interrupted runs).
+    // Advance this BOT's incremental delivery cursor on its execution lane ONLY on delivered turns.
     const freshSession = isDeliveredTurn ? store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId) : undefined;
     if (freshSession) {
+      const callerPrincipalId =
+        typeof run.request.origin?.principalId === 'string' ? run.request.origin.principalId : undefined;
+      const laneInfo = resolveGroupSessionLane(
+        callerPrincipalId,
+        callerPrincipalId ? resolveCallerPolicy(callerPrincipalId) : undefined,
+      );
+      const nextCursor = advanceGroupBotCursor(
+        readGroupLaneCursor(freshSession, bot.id, laneInfo),
+        prepared?.metadata,
+        writtenReplySeq,
+      );
       store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
         ...freshSession,
         ...(hasContent && !silent ? { lastBotMessageAt: Date.now() } : {}),
-        botCursors: {
-          ...(freshSession.botCursors ?? {}),
-          [bot.id]: advanceGroupBotCursor(freshSession.botCursors?.[bot.id], prepared?.metadata, writtenReplySeq),
-        },
+        ...writeGroupLaneCursor(freshSession, bot.id, laneInfo, nextCursor),
       });
       if (hasContent && !silent) {
         void getSessionTitleService?.()?.scheduleGroupTitleRefinement(groupChatId, groupSessionId);

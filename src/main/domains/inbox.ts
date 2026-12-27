@@ -23,7 +23,8 @@ import { HostError, type Data, type Handlers, type Item, type Run, type Store } 
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
-import { queryInboxTriageRecords, queryRecentRunsBySession } from '../storage/indexed-queries';
+import { queryInboxTriageRecords } from '../storage/indexed-queries';
+import { resolveFallbackDismissedFailedBotTurn } from './inbox-group-and-flow-failures';
 import { dispatchInboxMemoryBatchItem, restoreRejectedMemoryInboxUndo } from './inbox-memory-actions';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
 import {
@@ -32,7 +33,6 @@ import {
 } from './projects/memory-proposals';
 import { triageDocId } from '../../shared/inbox-triage-state';
 import {
-  formatInboxRunFailureText,
   INBOX_MAX_UNDO_ENTRIES,
   INBOX_TRIAGE_RETENTION_MS,
   INBOX_TRIAGE_TABLE,
@@ -238,6 +238,17 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       }
       const live = liveById.get(row.itemId);
       if (!live) {
+        // Per-run group failure dismissal receipts (`failed_bot_turn:grouprun:<runId>`) are intentionally
+        // absent from live inbox feeds (which aggregate per-BOT latest rounds only). Preserve them while
+        // the underlying run exists so historical inline dismissals survive `inbox.snapshot` refreshes.
+        if (row.itemId.startsWith('failed_bot_turn:grouprun:')) {
+          const targetRunId = row.itemId.slice('failed_bot_turn:grouprun:'.length).trim();
+          if (targetRunId && store.get<Run>(STORE_TABLES.runs, targetRunId)) {
+            dismissedByItemId.set(row.itemId, row);
+            activeDismissals.push(row);
+            continue;
+          }
+        }
         if (hasUnknownDegradedKinds || degradedKinds.has(row.kind)) {
           // Preserve receipt while its source provider is transiently degraded.
           dismissedByItemId.set(row.itemId, row);
@@ -425,63 +436,11 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
 
     for (const itemId of itemIds) {
       let live = liveMap.get(itemId);
-      // Fallback: allow dismissing a failed BOT session error card even if the run was
-      // excluded from active inbox feeds (e.g. archived session or non-chat trigger),
-      // so closing the inline error card always persists across switches and restarts.
+      // Fallback: allow dismissing a failed BOT or Group Chat error card even if the run was
+      // excluded from active inbox feeds (e.g. archived session, non-latest group round, or
+      // non-chat trigger), so closing any inline error card always persists across restarts.
       if (!live && itemId.startsWith('failed_bot_turn:')) {
-        const targetSessionId = itemId.slice('failed_bot_turn:'.length).trim();
-        if (targetSessionId) {
-          let latestSessionRun: Run | undefined;
-          for (const run of queryRecentRunsBySession(store, targetSessionId, 8)) {
-            if (run.request.executor.kind !== 'bot' || run.request.target.sessionId !== targetSessionId) continue;
-            if (
-              !latestSessionRun ||
-              run.createdAt > latestSessionRun.createdAt ||
-              (run.createdAt === latestSessionRun.createdAt && run.id > latestSessionRun.id)
-            ) {
-              latestSessionRun = run;
-            }
-          }
-          if (
-            latestSessionRun &&
-            (latestSessionRun.status === 'failed' ||
-              latestSessionRun.status === 'interrupted' ||
-              latestSessionRun.status === 'partial')
-          ) {
-            const botId = latestSessionRun.request.executor.id;
-            const at =
-              typeof latestSessionRun.endedAt === 'number' ? latestSessionRun.endedAt : latestSessionRun.createdAt;
-            const summary = formatInboxRunFailureText(latestSessionRun, `Run ${latestSessionRun.status}`);
-            live = {
-              id: itemId,
-              kind: 'failed_bot_turn',
-              group: 'fix',
-              ref: targetSessionId,
-              createdAt: latestSessionRun.createdAt,
-              updatedAt: at,
-              fingerprint: `run:${latestSessionRun.id}:${latestSessionRun.status}`,
-              availability: 'all',
-              blocking: false,
-              batchActions: ['dismiss'],
-              entity: {
-                kind: 'bot',
-                id: botId,
-                name: ctx.botNames.get(botId) ?? botId,
-                sessionId: targetSessionId,
-                runId: latestSessionRun.id,
-              },
-              title: summary,
-              summary,
-              payload: {
-                runId: latestSessionRun.id,
-                botId,
-                sessionId: targetSessionId,
-                status: latestSessionRun.status,
-                error: latestSessionRun.error,
-              },
-            };
-          }
-        }
+        live = resolveFallbackDismissedFailedBotTurn(ctx, itemId);
       }
       // Blocking `decide` items cannot be silently dismissed — except `switch_offer` which users can explicitly decline.
       if (!live || (live.group === 'decide' && live.kind !== 'switch_offer')) {
@@ -808,13 +767,20 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           if (!adapters.invokeAction) throw new HostError('ACTION_UNSUPPORTED');
           let retryRunId: string | undefined;
           if (live.kind === 'failed_bot_turn') {
-            const retried = (await adapters.invokeAction('conversations.retry', {
-              botId: live.payload.botId,
-              sessionId: live.payload.sessionId,
-              runId: live.payload.runId,
-              requestId: `inbox-retry-${randomUUID()}`,
-              ...(origin ? { origin } : {}),
-            })) as { runId?: unknown; id?: unknown } | undefined;
+            const retried =
+              live.entity.kind === 'group'
+                ? ((await adapters.invokeAction('groupChats.retry', {
+                    runId: live.payload.runId,
+                    requestId: `inbox-retry-${randomUUID()}`,
+                    ...(origin ? { origin } : {}),
+                  })) as { runId?: unknown; id?: unknown } | undefined)
+                : ((await adapters.invokeAction('conversations.retry', {
+                    botId: live.payload.botId,
+                    sessionId: live.payload.sessionId,
+                    runId: live.payload.runId,
+                    requestId: `inbox-retry-${randomUUID()}`,
+                    ...(origin ? { origin } : {}),
+                  })) as { runId?: unknown; id?: unknown } | undefined);
             retryRunId =
               typeof retried?.runId === 'string' && retried.runId.trim()
                 ? retried.runId.trim()

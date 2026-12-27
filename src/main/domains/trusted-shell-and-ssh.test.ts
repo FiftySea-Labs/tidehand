@@ -219,27 +219,66 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
       'Mutating shell in owner-exclusive private native group should inherit trusted auto-allow',
     );
 
-    // 4b. Once shared with any non-owner ACL principal, native multi-BOT group chat immediately revokes trusted bypass.
-    store.put('remote_principals', {
-      id: 'member-ops-1',
-      version: 1,
+    // 4b. Once shared with any non-owner ACL principal, owner turns still stay on the isolated owner lane
+    // (inheriting trusted SSH/shell policy), while non-owner guest turns strictly revoke trusted bypass.
+    const memberOps = aclStore.savePrincipal({
       displayName: 'Shared Member',
       preset: 'family',
       bots: { defaultMode: 'none', grants: { [trustedBot.id]: 'chat_shared' } },
       groups: { defaultMode: 'none', grants: { [nativeGroup.id]: 'chat_shared' } },
       flows: { defaultMode: 'none', grants: {} },
-      capabilities: { approvalAuthority: 'none', memoryAccess: 'none' },
+      capabilities: {
+        approvalAuthority: 'none',
+        memoryAccess: 'none',
+        shellAccess: process.platform === 'darwin' ? 'sandboxed' : 'unsandboxed',
+      },
     });
-    const sharedGroupRun = runtime.runs.start({
-      requestId: 'req-shared-native-group-trusted',
+    const sharedGroupOwnerRun = runtime.runs.start({
+      requestId: 'req-shared-native-group-owner-trusted',
       trigger: 'group_message',
       executor: { kind: 'bot', id: trustedBot.id },
       target: { groupChatId: nativeGroup.id, groupSessionId: nativeGroupSession.id, sessionId: nativeGroupSession.id },
       origin: { isGroupChat: true, groupChatId: nativeGroup.id, groupSessionId: nativeGroupSession.id },
     });
-    const sharedGroupPrepared = await domains.prepare(sharedGroupRun);
+    const sharedGroupOwnerPrepared = await domains.prepare(sharedGroupOwnerRun);
+    const sharedGroupOwnerApprovals: Data[] = [];
+    const sharedGroupOwnerExec = makeFakeExecution(sharedGroupOwnerRun, sharedGroupOwnerPrepared, async (_k, d) => {
+      sharedGroupOwnerApprovals.push(d);
+      return { decision: 'allow' };
+    });
+    await domains.callTool(sharedGroupOwnerExec, 'att-4b-owner', 'c-ngrp-owner-mut', 'run_shell', {
+      command: 'touch native-group-owner-write.txt',
+    });
+    assert.equal(
+      sharedGroupOwnerApprovals.length,
+      0,
+      'Owner lane in shared native group should retain trusted auto-allow',
+    );
+
+    const sharedGroupGuestSession = domains.handlers['groupChats.sessions.create']!({
+      groupChatId: nativeGroup.id,
+      title: 'Shared Ops Topic',
+      visibility: 'shared',
+    }) as Item & { id: string };
+    const sharedGroupGuestRun = runtime.runs.start({
+      requestId: 'req-shared-native-group-guest-isolated',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: trustedBot.id },
+      target: {
+        groupChatId: nativeGroup.id,
+        groupSessionId: sharedGroupGuestSession.id,
+        sessionId: sharedGroupGuestSession.id,
+      },
+      origin: {
+        isGroupChat: true,
+        groupChatId: nativeGroup.id,
+        groupSessionId: sharedGroupGuestSession.id,
+        principalId: memberOps.id,
+      },
+    });
+    const sharedGroupPrepared = await domains.prepare(sharedGroupGuestRun);
     const sharedGroupApprovals: Data[] = [];
-    const sharedGroupExec = makeFakeExecution(sharedGroupRun, sharedGroupPrepared, async (_kind, details) => {
+    const sharedGroupExec = makeFakeExecution(sharedGroupGuestRun, sharedGroupPrepared, async (_kind, details) => {
       sharedGroupApprovals.push(details);
       return { decision: 'allow' };
     });
@@ -258,7 +297,7 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
     assert.equal(
       sharedGroupApprovals.length,
       beforeMutateApprovals + 1,
-      'Mutating shell in shared native group must require approval',
+      'Mutating shell on guest lane in shared native group must require approval',
     );
   } finally {
     if (prevAuthSock === undefined) delete process.env.SSH_AUTH_SOCK;

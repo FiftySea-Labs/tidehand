@@ -164,8 +164,9 @@ export function resolveFrozenWorkspaceInstructions(params: {
 }
 
 export function removeSessionWorkspaceDocSnapshots(store: Store, sessionId: string): void {
+  const lanePrefix = `${sessionId}:`;
   for (const row of store.list<WorkspaceDocSnapshotRecord>(WORKSPACE_DOC_SNAPSHOTS_TABLE)) {
-    if (row.sessionId === sessionId) {
+    if (row.sessionId === sessionId || row.sessionId.startsWith(lanePrefix)) {
       store.remove(WORKSPACE_DOC_SNAPSHOTS_TABLE, row.id);
     }
   }

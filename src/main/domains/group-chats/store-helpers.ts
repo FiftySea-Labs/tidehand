@@ -232,10 +232,27 @@ export function createGroupChatStoreHelpers(deps: CreateGroupChatStoreHelpersDep
           harnessEpoch: (cur.harnessEpoch ?? 0) + 1,
         };
       }
+      let nextGuestCursors: Record<string, Record<string, GroupBotCursor>> | undefined;
+      if (session.guestBotCursors) {
+        nextGuestCursors = {};
+        for (const [pid, byBot] of Object.entries(session.guestBotCursors)) {
+          const bumpedByBot: Record<string, GroupBotCursor> = {};
+          for (const [botId, cur] of Object.entries(byBot ?? {})) {
+            bumpedByBot[botId] = {
+              lastDeliveredSeq: 0,
+              summaryVersion: cur.summaryVersion ?? 0,
+              harnessEpoch: (cur.harnessEpoch ?? 0) + 1,
+            };
+          }
+          nextGuestCursors[pid] = bumpedByBot;
+        }
+      }
       store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
         ...session,
         botCursors: nextCursors,
         botCompactions: undefined,
+        ...(nextGuestCursors ? { guestBotCursors: nextGuestCursors } : {}),
+        guestBotCompactions: undefined,
         version: session.version + 1,
         updatedAt: now,
       });

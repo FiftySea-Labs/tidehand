@@ -1,5 +1,5 @@
 import { isActiveRunStatus, type MessageTriggerMeta } from '@tidehand/remote-protocol';
-import type { MobileGroupMessage } from '../groups/groupChatStore';
+import type { MobileGroupFailedRun, MobileGroupMessage } from '../groups/groupChatStore';
 import type { MobileActiveRunStream, MobileChatMessage, MobileRunStepNote } from './botChatStore';
 
 export interface MobileSettledRunActivity {
@@ -318,22 +318,83 @@ export function buildDisplayBotMessages(
   return [...ordered, placeholder];
 }
 
+function findMobileGroupFailedInsertIndex(
+  rows: readonly MobileGroupMessage[],
+  failedRun: MobileGroupFailedRun,
+): number {
+  const triggerMsgId = failedRun.triggerMessageId;
+  const roundId = failedRun.groupRoundId;
+  if (!triggerMsgId && !roundId) return rows.length;
+  let anchorIdx = -1;
+  if (triggerMsgId) {
+    anchorIdx = rows.findIndex((m) => m.id === triggerMsgId);
+  }
+  if (anchorIdx === -1 && roundId) {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (rows[i]!.roundId === roundId) {
+        anchorIdx = i;
+        break;
+      }
+    }
+  }
+  if (anchorIdx === -1) return rows.length;
+  let insertIdx = anchorIdx + 1;
+  while (insertIdx < rows.length) {
+    const next = rows[insertIdx]!;
+    if (next.sender.kind === 'user') break;
+    if ((roundId && next.roundId === roundId) || (next.failedRun && next.failedRun.triggerMessageId === triggerMsgId)) {
+      insertIdx += 1;
+      continue;
+    }
+    break;
+  }
+  return insertIdx;
+}
+
 /**
- * Projects active group member streaming runs as stable rows (`id = run:<runId>`)
- * inside `LegendList` `data`. Returns `messages` directly when no unpersisted live
- * member runs exist.
+ * Projects active group member streaming runs and unpersisted failed member runs
+ * as stable rows inside `LegendList` `data`. Returns `messages` directly when no
+ * unpersisted live or failed member runs exist.
  */
 export function buildDisplayGroupMessages(
   messages: readonly MobileGroupMessage[],
   liveEntries: readonly MobileLiveGroupRowIdentity[],
+  failedRuns: readonly MobileGroupFailedRun[] = [],
 ): readonly MobileGroupMessage[] {
-  if (liveEntries.length === 0) return messages;
-  const additions: MobileGroupMessage[] = [];
+  if (liveEntries.length === 0 && failedRuns.length === 0) return messages;
+  const result: MobileGroupMessage[] = [...messages];
+  const liveRunIds = new Set(liveEntries.map((entry) => entry.runId));
   let nextSeq = messages.length > 0 ? messages[messages.length - 1]!.seq : 0;
+
+  for (const failed of failedRuns) {
+    if (liveRunIds.has(failed.runId) || hasGroupMessageForRun(messages, failed.runId)) continue;
+    nextSeq += 1;
+    const row: MobileGroupMessage = {
+      id: `failed-run:${failed.runId}`,
+      seq: nextSeq,
+      ...(failed.groupRoundId ? { roundId: failed.groupRoundId } : {}),
+      sender: {
+        kind: 'bot',
+        botId: failed.botId,
+        displayName: failed.botName || failed.botId || 'BOT',
+      },
+      text: '',
+      runId: failed.runId,
+      createdAt: failed.endedAt ?? failed.startedAt ?? Date.now(),
+      failedRun: failed,
+    };
+    const insertIdx = findMobileGroupFailedInsertIndex(result, failed);
+    if (insertIdx < result.length) {
+      result.splice(insertIdx, 0, row);
+    } else {
+      result.push(row);
+    }
+  }
+
   for (const entry of liveEntries) {
     if (hasGroupMessageForRun(messages, entry.runId)) continue;
     nextSeq += 1;
-    additions.push({
+    result.push({
       id: deterministicMobileRunMessageId(entry.runId),
       seq: nextSeq,
       ...(entry.roundId ? { roundId: entry.roundId } : {}),
@@ -348,6 +409,5 @@ export function buildDisplayGroupMessages(
       streaming: true,
     });
   }
-  if (additions.length === 0) return messages;
-  return [...messages, ...additions];
+  return result.length === messages.length ? messages : result;
 }

@@ -68,19 +68,156 @@ export interface GroupBotCursor {
 
 const MAX_DELIVERED_TURNS_HISTORY = 60;
 
-export type PublicGroupSession<T extends { botCursors?: unknown; botCompactions?: unknown }> = {
-  [K in keyof T as K extends 'botCursors' | 'botCompactions' ? never : K]: T[K];
+export type PublicGroupSession<
+  T extends {
+    botCursors?: unknown;
+    botCompactions?: unknown;
+    guestBotCursors?: unknown;
+    guestBotCompactions?: unknown;
+  },
+> = {
+  [K in keyof T as K extends 'botCursors' | 'botCompactions' | 'guestBotCursors' | 'guestBotCompactions'
+    ? never
+    : K]: T[K];
 };
 
 /**
- * Strips internal per-BOT prompt cursor and compaction state (`botCursors`, `botCompactions`)
+ * Strips internal per-BOT prompt cursor and compaction state (for both owner and guest lanes)
  * from a GroupSession before returning it over RPC or projecting it to remote clients.
  */
-export function stripInternalGroupSessionFields<T extends { botCursors?: unknown; botCompactions?: unknown }>(
-  session: T,
-): PublicGroupSession<T> {
-  const { botCursors: _omitCursors, botCompactions: _omitCompactions, ...publicSession } = session;
+export function stripInternalGroupSessionFields<
+  T extends {
+    botCursors?: unknown;
+    botCompactions?: unknown;
+    guestBotCursors?: unknown;
+    guestBotCompactions?: unknown;
+  },
+>(session: T): PublicGroupSession<T> {
+  const {
+    botCursors: _omitCursors,
+    botCompactions: _omitCompactions,
+    guestBotCursors: _omitGuestCursors,
+    guestBotCompactions: _omitGuestCompactions,
+    ...publicSession
+  } = session;
   return publicSession as unknown as PublicGroupSession<T>;
+}
+
+export interface GroupLaneIdentity {
+  readonly lane: 'owner' | 'guest';
+  readonly principalId: string;
+  /** Optional suffix inserted into turn-context/snapshot/compaction keys for guest isolation. */
+  readonly laneSuffix?: string;
+}
+
+/**
+ * Resolves the isolated execution lane (`owner` vs `guest:<principalId>`) for a
+ * group chat turn so owner and non-owner principals maintain completely separate
+ * cursors, compactions, turn-context watermarks, and harness sessions.
+ */
+export function resolveGroupSessionLane(rawPrincipalId: unknown, callerPolicy?: PrincipalAclPolicy): GroupLaneIdentity {
+  const normalizedId =
+    typeof rawPrincipalId === 'string' && rawPrincipalId.trim().length > 0 ? rawPrincipalId.trim() : OWNER_PRINCIPAL_ID;
+  const isGuest = Boolean((callerPolicy && !isOwnerPolicy(callerPolicy)) || normalizedId !== OWNER_PRINCIPAL_ID);
+  if (!isGuest) {
+    return { lane: 'owner', principalId: OWNER_PRINCIPAL_ID };
+  }
+  const guestId = callerPolicy && !isOwnerPolicy(callerPolicy) && callerPolicy.id ? callerPolicy.id : normalizedId;
+  return {
+    lane: 'guest',
+    principalId: guestId,
+    laneSuffix: `guest:${guestId}`,
+  };
+}
+
+export function readGroupLaneCursor(
+  session: {
+    botCursors?: Record<string, GroupBotCursor>;
+    guestBotCursors?: Record<string, Record<string, GroupBotCursor>>;
+  },
+  botId: string,
+  laneInfo: GroupLaneIdentity,
+): GroupBotCursor {
+  const existing =
+    laneInfo.lane === 'owner' ? session.botCursors?.[botId] : session.guestBotCursors?.[laneInfo.principalId]?.[botId];
+  return (
+    existing ?? {
+      lastDeliveredSeq: 0,
+      summaryVersion: 0,
+      harnessEpoch: 0,
+    }
+  );
+}
+
+export function writeGroupLaneCursor(
+  session: {
+    botCursors?: Record<string, GroupBotCursor>;
+    guestBotCursors?: Record<string, Record<string, GroupBotCursor>>;
+  },
+  botId: string,
+  laneInfo: GroupLaneIdentity,
+  nextCursor: GroupBotCursor,
+): { botCursors?: Record<string, GroupBotCursor>; guestBotCursors?: Record<string, Record<string, GroupBotCursor>> } {
+  if (laneInfo.lane === 'owner') {
+    return {
+      botCursors: {
+        ...(session.botCursors ?? {}),
+        [botId]: nextCursor,
+      },
+    };
+  }
+  const priorForPrincipal = session.guestBotCursors?.[laneInfo.principalId] ?? {};
+  return {
+    guestBotCursors: {
+      ...(session.guestBotCursors ?? {}),
+      [laneInfo.principalId]: {
+        ...priorForPrincipal,
+        [botId]: nextCursor,
+      },
+    },
+  };
+}
+
+export function readGroupLaneCompaction<TCompaction>(
+  session: {
+    botCompactions?: Record<string, TCompaction>;
+    guestBotCompactions?: Record<string, Record<string, TCompaction>>;
+  },
+  botId: string,
+  laneInfo: GroupLaneIdentity,
+): TCompaction | undefined {
+  return laneInfo.lane === 'owner'
+    ? session.botCompactions?.[botId]
+    : session.guestBotCompactions?.[laneInfo.principalId]?.[botId];
+}
+
+export function writeGroupLaneCompaction<TCompaction>(
+  session: {
+    botCompactions?: Record<string, TCompaction>;
+    guestBotCompactions?: Record<string, Record<string, TCompaction>>;
+  },
+  botId: string,
+  laneInfo: GroupLaneIdentity,
+  nextCompaction: TCompaction,
+): { botCompactions?: Record<string, TCompaction>; guestBotCompactions?: Record<string, Record<string, TCompaction>> } {
+  if (laneInfo.lane === 'owner') {
+    return {
+      botCompactions: {
+        ...(session.botCompactions ?? {}),
+        [botId]: nextCompaction,
+      },
+    };
+  }
+  const priorForPrincipal = session.guestBotCompactions?.[laneInfo.principalId] ?? {};
+  return {
+    guestBotCompactions: {
+      ...(session.guestBotCompactions ?? {}),
+      [laneInfo.principalId]: {
+        ...priorForPrincipal,
+        [botId]: nextCompaction,
+      },
+    },
+  };
 }
 
 /**
@@ -365,6 +502,7 @@ export function freezeGroupTurnSnapshots(params: {
   store: Store;
   botId: string;
   groupSessionId: string;
+  laneScopeKey?: string;
   cursor: GroupBotCursor;
   workspacePath?: string;
   liveWorkspaceDoc?: { fileName: string; content: string; realPath?: string; digest: string };
@@ -375,11 +513,14 @@ export function freezeGroupTurnSnapshots(params: {
   windowTokens: number;
   nowMs: number;
 }) {
+  const snapshotSessionId = params.laneScopeKey
+    ? `${params.groupSessionId}:${params.laneScopeKey}`
+    : params.groupSessionId;
   const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
     store: params.store,
     scopeKind: 'group_chat',
     botId: params.botId,
-    sessionId: params.groupSessionId,
+    sessionId: snapshotSessionId,
     compactionKey: String(params.cursor.harnessEpoch),
     workspacePath: params.workspacePath,
     sessionMode: 'resume_owned',
@@ -393,7 +534,7 @@ export function freezeGroupTurnSnapshots(params: {
         store: params.store,
         scopeKind: 'group_chat',
         botId: params.botId,
-        sessionId: params.groupSessionId,
+        sessionId: snapshotSessionId,
         compactionKey: String(params.cursor.harnessEpoch),
         memoryEpoch: params.memoryEpoch,
         activeEssentials: params.essentialPool,
@@ -429,8 +570,15 @@ export function renderGroupUserMessageWithAttachments(params: {
   return { current, currentParts };
 }
 
-export function groupTurnContextKey(groupChatId: string, groupSessionId: string, botId: string): string {
-  return `group:${groupChatId}:${groupSessionId}:${botId}`;
+export function groupTurnContextKey(
+  groupChatId: string,
+  groupSessionId: string,
+  botId: string,
+  laneSuffix?: string,
+): string {
+  return laneSuffix
+    ? `group:${groupChatId}:${groupSessionId}:${laneSuffix}:${botId}`
+    : `group:${groupChatId}:${groupSessionId}:${botId}`;
 }
 
 function purgeGroupTurnContextStates(
@@ -506,8 +654,10 @@ export function createGroupTurnContextManager(store: Store) {
     ): TurnContextSection[] {
       const stateKey = params.groupSessionId
         ? params.groupChatId
-          ? groupTurnContextKey(params.groupChatId, params.groupSessionId, params.botId)
-          : `group:${params.groupSessionId}:${params.botId}`
+          ? groupTurnContextKey(params.groupChatId, params.groupSessionId, params.botId, params.laneSuffix)
+          : params.laneSuffix
+            ? `group:${params.groupSessionId}:${params.laneSuffix}:${params.botId}`
+            : `group:${params.groupSessionId}:${params.botId}`
         : undefined;
       const priorTrackedEpoch = stateKey ? lastEpochByStateKey.get(stateKey) : undefined;
       const effectiveSameSegment =
@@ -588,6 +738,7 @@ export function buildGroupResumedTurnContextSections(params: {
   botId: string;
   groupChatId?: string;
   groupSessionId?: string;
+  laneSuffix?: string;
   turnContextStore?: TurnContextSessionStore;
   cursor: GroupBotCursor;
   sameCompactionSegment?: boolean;
@@ -638,8 +789,10 @@ export function buildGroupResumedTurnContextSections(params: {
   };
   if (params.groupSessionId && params.turnContextStore) {
     const stateKey = params.groupChatId
-      ? groupTurnContextKey(params.groupChatId, params.groupSessionId, params.botId)
-      : `group:${params.groupSessionId}:${params.botId}`;
+      ? groupTurnContextKey(params.groupChatId, params.groupSessionId, params.botId, params.laneSuffix)
+      : params.laneSuffix
+        ? `group:${params.groupSessionId}:${params.laneSuffix}:${params.botId}`
+        : `group:${params.groupSessionId}:${params.botId}`;
     return params.turnContextStore.prepare(stateKey, deltaInput);
   }
   return { sections: collectResumedTurnContextSections(deltaInput), commit: () => {} };

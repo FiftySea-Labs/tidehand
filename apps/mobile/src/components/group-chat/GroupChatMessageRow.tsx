@@ -39,6 +39,7 @@ import { MessageActionBar } from '../bot-chat/MessageActionBar';
 import { MobileCardActionUserBubble } from '../bot-chat/MobileCardActionUserBubble';
 import { ShareSelectableRow } from '../bot-chat/ShareSelectableRow';
 import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
+import { ChatTurnErrorCard } from '../ChatTurnErrorCard';
 import { MobileMentionText } from '../MobileMentionText';
 import { Reicon } from '../Reicon';
 import { useAdaptiveLayout } from '../ResponsiveLayout';
@@ -64,6 +65,9 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   onQuoteSelection?: (msg: MobileGroupMessage, selectedText: string) => void;
   onSelectText?: (msg: MobileGroupMessage) => void;
   onRetryBotReply: (runId: string) => void;
+  onDismissFailedRun?: (botId: string | undefined, runId: string) => void;
+  onInspectFailedRun?: (runId: string) => void;
+  retryingFailedRunId?: string | null;
   onCancelMemberRun?: (runId: string) => Promise<void> | void;
   onDownloadAttachment: GroupRowActions['downloadAttachment'];
   onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
@@ -221,6 +225,30 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
       },
     };
   }, [effectiveLiveVisual, isShareSelecting, language, msg, onQuoteSelection, onShareErrorProp, props.writable]);
+  const failedBotObj = useRosterStore((s) => {
+    const id = msg.failedRun?.botId;
+    return id ? s.bots.find((b) => b.id === id) : undefined;
+  });
+
+  if (msg.failedRun) {
+    const failed = msg.failedRun;
+    const actorName = failedBotObj?.name ?? failed.botName ?? msg.sender.displayName;
+    const canRetryThis = props.writable && failed.retryable !== false;
+    return (
+      <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={false}>
+        <ChatTurnErrorCard
+          failedRun={failed}
+          language={language}
+          retrying={props.retryingFailedRunId === failed.runId}
+          actorName={actorName}
+          actorAvatar={<AvatarReference kind="bot" id={failed.botId} size={20} />}
+          onRetry={canRetryThis ? () => props.onRetryBotReply(failed.runId) : undefined}
+          onInspectRun={props.onInspectFailedRun}
+          onDismiss={props.onDismissFailedRun ? () => props.onDismissFailedRun!(failed.botId, failed.runId) : undefined}
+        />
+      </ShareSelectableRow>
+    );
+  }
   if (msg.sender.kind === 'system') {
     let label = msg.text;
     if (msg.systemEvent === 'handoff') {

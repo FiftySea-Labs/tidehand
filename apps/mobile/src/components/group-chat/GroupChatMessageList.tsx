@@ -17,7 +17,7 @@ import { GroupLiveStreamFooter } from './GroupLiveStreamFooter';
 type GroupListActions = ReturnType<typeof useRemoteActions>;
 
 const groupMessageKeyExtractor = (item: MobileGroupMessage) => item.id;
-const groupMessageItemType = (item: MobileGroupMessage) => item.sender.kind;
+const groupMessageItemType = (item: MobileGroupMessage) => (item.failedRun ? 'failed' : item.sender.kind);
 const estimateGroupMessageItemSize = (_index: number, item: MobileGroupMessage) => estimateMobileMessageHeight(item);
 
 export interface GroupChatMessageListProps {
@@ -49,6 +49,9 @@ export interface GroupChatMessageListProps {
   onQuoteSelection: (msg: MobileGroupMessage, excerpt: string) => void;
   onSelectText: (msg: MobileGroupMessage) => void;
   onRetryBotReply: (runId: string) => void;
+  onDismissFailedRun?: (botId: string | undefined, runId: string) => void;
+  onInspectFailedRun?: (runId: string) => void;
+  retryingFailedRunId?: string | null;
   onCancelMemberRun: GroupListActions['cancelGroupMemberRun'];
   onDownloadAttachment: GroupListActions['downloadAttachment'];
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
@@ -104,6 +107,9 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
     onQuoteSelection,
     onSelectText,
     onRetryBotReply,
+    onDismissFailedRun,
+    onInspectFailedRun,
+    retryingFailedRunId,
     onCancelMemberRun,
     onDownloadAttachment,
     onResolveImageUri,
@@ -151,6 +157,9 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
             onQuoteSelection={onQuoteSelection}
             onSelectText={onSelectText}
             onRetryBotReply={onRetryBotReply}
+            onDismissFailedRun={onDismissFailedRun}
+            onInspectFailedRun={onInspectFailedRun}
+            retryingFailedRunId={retryingFailedRunId}
             onCancelMemberRun={onCancelMemberRun}
             onDownloadAttachment={onDownloadAttachment}
             onResolveImageUri={onResolveImageUri}
@@ -186,6 +195,9 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
       onReadAloudUnavailable,
       onResolveImageUri,
       onRetryBotReply,
+      onDismissFailedRun,
+      onInspectFailedRun,
+      retryingFailedRunId,
       onSelectText,
       onShareError,
       onShareMessage,

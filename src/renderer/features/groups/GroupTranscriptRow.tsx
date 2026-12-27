@@ -17,6 +17,7 @@ import {
   type MessageCardActionMeta,
 } from '../../shared/execution/a2ui';
 import { CardActionUserBubble } from '../../shared/execution/CardActionUserBubble';
+import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import {
   MessageSharePopoverButton,
   type DesktopConversationShareController,
@@ -42,6 +43,7 @@ export interface GroupTranscriptDisplayEntry {
   message: GroupMessage;
   run?: Run;
   streaming: boolean;
+  failedRun?: boolean;
 }
 
 export interface GroupTranscriptRowProps {
@@ -63,6 +65,9 @@ export interface GroupTranscriptRowProps {
   onCopyMessage: (msg: GroupMessage) => void;
   onReply: (msg: GroupMessage) => void;
   onRetryMemberRun: (runId: string) => void;
+  canRetryFailedRun?: (runId: string) => boolean;
+  onDismissFailedRun?: (run: Run) => void;
+  retryingRunId?: string;
   onPreviewAttachment: (att: AttachmentMeta) => void;
   onShareMenuOpenChange: (msgId: string, open: boolean) => void;
   onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
@@ -91,6 +96,27 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
     ...createCardActionDisplayOptions(language()),
     surfaceBlocks: props.sessionA2uiBlocks,
   }));
+
+  if (props.entry.failedRun && props.entry.run) {
+    const failedRun = props.entry.run;
+    const failedBotId =
+      failedRun.request.executor.kind === 'bot' ? failedRun.request.executor.id : props.entry.message.sender.botId;
+    const failedBot = failedBotId ? props.botsById.get(failedBotId) : undefined;
+    const failedName = failedBot?.name ?? props.entry.message.sender.displayName;
+    const allowRetry = !props.readOnly && (props.canRetryFailedRun ? props.canRetryFailedRun(failedRun.id) : true);
+    return (
+      <div class="group-failed-run-row" data-run-id={failedRun.id}>
+        <ChatTurnErrorCard
+          run={failedRun}
+          retrying={props.retryingRunId === failedRun.id}
+          actorName={failedName}
+          actorAvatar={<Avatar bot={failedBot ?? { id: failedBotId ?? failedRun.id, name: failedName }} size="small" />}
+          onRetry={allowRetry ? () => props.onRetryMemberRun(failedRun.id) : undefined}
+          onDismiss={props.onDismissFailedRun ? () => props.onDismissFailedRun!(failedRun) : undefined}
+        />
+      </div>
+    );
+  }
 
   if (kind === 'system') {
     const isHandoff = untrack(() => props.entry.message.systemEvent === 'handoff');

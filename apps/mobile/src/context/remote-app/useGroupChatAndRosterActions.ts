@@ -21,14 +21,16 @@ import type {
   MobileFlowSummary,
   MobileScheduleSummary,
 } from '../../features/flows/flowStore';
-import type {
-  MobileBotGroup,
-  MobileGroupChat,
-  MobileGroupMessage,
-  MobileGroupRound,
-  MobileGroupSession,
-  MobileSidebarItemRef,
-  MobileSidebarPrefs,
+import {
+  normalizeMobileGroupFailedRun,
+  type MobileBotGroup,
+  type MobileGroupChat,
+  type MobileGroupFailedRun,
+  type MobileGroupMessage,
+  type MobileGroupRound,
+  type MobileGroupSession,
+  type MobileSidebarItemRef,
+  type MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
 import { isTransientOutboxError } from '../../features/bots/durableOutbox';
 import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
@@ -320,13 +322,22 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         sessions[0];
       if (!target) return undefined;
       activeGroupSessionRef.current.set(groupChatId, target.id);
-      const page = await rpc.invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
-        groupChatId,
-        groupSessionId: target.id,
-        limit: 80,
-      });
+      const page = await rpc.invoke<{ items: MobileGroupMessage[]; failedRuns?: unknown[] }>(
+        'groupChats.messages.page',
+        {
+          groupChatId,
+          groupSessionId: target.id,
+          limit: 80,
+        },
+      );
       const items = page?.items ?? [];
       setProjectedGroupMessages(target.id, items);
+      if (Array.isArray(page?.failedRuns)) {
+        const normalizedFailed = page.failedRuns
+          .map(normalizeMobileGroupFailedRun)
+          .filter((entry): entry is MobileGroupFailedRun => Boolean(entry));
+        useRunStreamStore.getState().setGroupSessionFailedRuns(target.id, normalizedFailed);
+      }
       if (activeHostRef.current) {
         const currentHostId = activeHostRef.current.hostId;
         runPageCacheWrite(currentHostId, () =>
@@ -913,10 +924,25 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         { runId, requestId: reqId },
       );
       if (res?.runId && res.groupChatId && res.groupSessionId) {
+        useRunStreamStore.getState().removeGroupSessionFailedRun(res.groupSessionId, runId);
         await registerGroupRunStreams(rpc, res.groupChatId, res.groupSessionId, [res.runId], res.roundId);
       }
     },
     [getActiveRpc, registerGroupRunStreams],
+  );
+
+  const dismissGroupFailedRun = useCallback(
+    async (groupSessionId: string, _botId: string | undefined, runId: string) => {
+      useRunStreamStore.getState().dismissGroupSessionFailedRun(groupSessionId, runId);
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc
+        .invoke('inbox.dismiss', {
+          itemIds: [`failed_bot_turn:grouprun:${runId}`, `switch_offer:${runId}`],
+        })
+        .catch(() => {});
+    },
+    [getActiveRpc],
   );
 
   const getGroupRound = useCallback(
@@ -964,6 +990,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       restoreGroupSession,
       deleteGroupSession,
       retryGroupMemberRun,
+      dismissGroupFailedRun,
       getGroupRound,
     }),
     [
@@ -1001,6 +1028,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       restoreGroupSession,
       deleteGroupSession,
       retryGroupMemberRun,
+      dismissGroupFailedRun,
       getGroupRound,
     ],
   );

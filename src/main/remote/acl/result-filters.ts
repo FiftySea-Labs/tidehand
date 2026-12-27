@@ -396,8 +396,9 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         if (visibleMembers.length === 0) continue;
         const leadBotId =
           typeof gc.leadBotId === 'string' && visibleMembers.includes(gc.leadBotId) ? gc.leadBotId : visibleMembers[0];
+        const { sharingSummary: _omitSharing, ...safeGc } = gc;
         out.push({
-          ...gc,
+          ...safeGc,
           memberBotIds: visibleMembers,
           leadBotId,
           remoteGrantMode: mode,
@@ -419,8 +420,9 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       );
       const leadBotId =
         typeof gc.leadBotId === 'string' && visibleMembers.includes(gc.leadBotId) ? gc.leadBotId : visibleMembers[0];
+      const { sharingSummary: _omitSharing, ...safeGc } = gc;
       return {
-        ...gc,
+        ...safeGc,
         memberBotIds: visibleMembers,
         leadBotId,
         remoteGrantMode: mode,
@@ -442,7 +444,13 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           });
         })
         .map((item) => {
-          const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = item as Record<string, unknown>;
+          const {
+            botCursors: _omit,
+            botCompactions: _omitCompactions,
+            guestBotCursors: _omitGuestCursors,
+            guestBotCompactions: _omitGuestCompactions,
+            ...rest
+          } = item as Record<string, unknown>;
           const sid = typeof rest.id === 'string' ? rest.id : '';
           return sid ? scopeSessionRuntimeSummaryForPolicy(ctx.store, policy, 'group', groupChatId, sid, rest) : rest;
         });
@@ -450,7 +458,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
   },
 
   'groupChats.messages.page': {
-    filter: (_ctx, policy, _input, value) => filterGroupMessagesPageForPolicy(policy, value),
+    filter: (ctx, policy, _input, value) => filterGroupMessagesPageForPolicy(policy, value, ctx.store),
   },
 
   'groupChats.rounds.get': {

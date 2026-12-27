@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { removeSessionWorkspaceDocSnapshots } from '../../context/workspace-instructions-snapshot';
+import { summarizeGroupSharing } from '../../policy/trusted-policy';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import type { Attachments } from '../attachments';
 import type { Bot, Message as BotMessage, Session as BotSession } from '../bots';
@@ -66,7 +67,15 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
         entityEnrichment.resolveCallerPrincipalId(input),
       ),
 
-    'groupChats.get': (input) => getGroupChat(text(input.groupChatId ?? input.id, 'groupChatId', 200)),
+    'groupChats.get': (input) => {
+      const gc = getGroupChat(text(input.groupChatId ?? input.id, 'groupChatId', 200));
+      const callerPrincipalId = entityEnrichment.resolveCallerPrincipalId(input);
+      if (callerPrincipalId !== OWNER_PRINCIPAL_ID) return gc;
+      return {
+        ...gc,
+        sharingSummary: summarizeGroupSharing(store, gc.id),
+      };
+    },
 
     'groupChats.save': (input) => {
       const saved = store.transaction(() => {

@@ -24,6 +24,7 @@ import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '
 import type {
   MobileBotGroup,
   MobileGroupChat,
+  MobileGroupFailedRun,
   MobileGroupMessage,
   MobileGroupSession,
   MobileSidebarPrefs,
@@ -580,6 +581,7 @@ export interface RunStreamStoreState extends DerivedRunIndexes {
   runTargets: Record<string, RemoteRunTarget>;
   activeEntityRuns: readonly ActiveEntityRunSummary[];
   failedRunBySession: Record<string, MobileFailedRunSummary>;
+  failedRunsByGroupSession: Record<string, MobileGroupFailedRun[]>;
   dismissedFailedRunIds: ReadonlySet<string>;
   usageTickBySession: Record<string, number>;
   settledRunActivityByRunId: Record<string, MobileSettledRunActivity>;
@@ -597,6 +599,10 @@ export interface RunStreamStoreState extends DerivedRunIndexes {
   clearActiveRuns: () => void;
   setSessionFailedRun: (sessionId: string, failed: MobileFailedRunSummary | null) => void;
   dismissSessionFailedRun: (sessionId: string, runId: string) => void;
+  setGroupSessionFailedRuns: (groupSessionId: string, runs: readonly MobileGroupFailedRun[]) => void;
+  upsertGroupSessionFailedRun: (groupSessionId: string, failed: MobileGroupFailedRun) => void;
+  dismissGroupSessionFailedRun: (groupSessionId: string, runId: string) => void;
+  removeGroupSessionFailedRun: (groupSessionId: string, runId: string) => void;
   clearAllFailedRuns: () => void;
 }
 
@@ -609,6 +615,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
   activeBotIds: new Set<string>(),
   activeEntityRuns: EMPTY_ACTIVE_ENTITY_RUNS,
   failedRunBySession: {},
+  failedRunsByGroupSession: {},
   dismissedFailedRunIds: new Set<string>(),
   usageTickBySession: {},
   settledRunActivityByRunId: {},
@@ -804,9 +811,87 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         failedRunBySession: nextFailed,
       };
     }),
+  setGroupSessionFailedRuns: (groupSessionId, runs) =>
+    set((state) => {
+      const prev = state.failedRunsByGroupSession[groupSessionId] ?? [];
+      const prevById = new Map(prev.map((item) => [item.runId, item]));
+      const filtered: MobileGroupFailedRun[] = [];
+      for (const item of runs) {
+        if (state.dismissedFailedRunIds.has(item.runId)) continue;
+        const existing = prevById.get(item.runId);
+        if (existing) {
+          filtered.push({
+            ...existing,
+            ...item,
+            errorDetail: item.errorDetail ?? existing.errorDetail,
+            reasoningText:
+              item.reasoningText && item.reasoningText.length >= (existing.reasoningText?.length ?? 0)
+                ? item.reasoningText
+                : (existing.reasoningText ?? item.reasoningText),
+            steps: item.steps && item.steps.length > 0 ? item.steps : existing.steps,
+            stepNotes: item.stepNotes && item.stepNotes.length > 0 ? item.stepNotes : existing.stepNotes,
+            source: existing.source === 'live' ? 'live' : (item.source ?? existing.source),
+          });
+        } else {
+          filtered.push(item);
+        }
+      }
+      if (filtered.length === 0) {
+        if (!(groupSessionId in state.failedRunsByGroupSession)) return state;
+        const next = { ...state.failedRunsByGroupSession };
+        delete next[groupSessionId];
+        return { failedRunsByGroupSession: next };
+      }
+      return {
+        failedRunsByGroupSession: {
+          ...state.failedRunsByGroupSession,
+          [groupSessionId]: filtered,
+        },
+      };
+    }),
+  upsertGroupSessionFailedRun: (groupSessionId, failed) =>
+    set((state) => {
+      if (state.dismissedFailedRunIds.has(failed.runId)) return state;
+      const prev = state.failedRunsByGroupSession[groupSessionId] ?? [];
+      const idx = prev.findIndex((item) => item.runId === failed.runId);
+      const nextList =
+        idx >= 0 ? prev.map((item, i) => (i === idx ? { ...item, ...failed } : item)) : [...prev, failed].slice(-10);
+      return {
+        failedRunsByGroupSession: {
+          ...state.failedRunsByGroupSession,
+          [groupSessionId]: nextList,
+        },
+      };
+    }),
+  dismissGroupSessionFailedRun: (groupSessionId, runId) =>
+    set((state) => {
+      const nextDismissed = new Set(state.dismissedFailedRunIds);
+      nextDismissed.add(runId);
+      const prev = state.failedRunsByGroupSession[groupSessionId];
+      if (!prev) return { dismissedFailedRunIds: nextDismissed };
+      const remaining = prev.filter((item) => item.runId !== runId);
+      const nextMap = { ...state.failedRunsByGroupSession };
+      if (remaining.length > 0) nextMap[groupSessionId] = remaining;
+      else delete nextMap[groupSessionId];
+      return {
+        dismissedFailedRunIds: nextDismissed,
+        failedRunsByGroupSession: nextMap,
+      };
+    }),
+  removeGroupSessionFailedRun: (groupSessionId, runId) =>
+    set((state) => {
+      const prev = state.failedRunsByGroupSession[groupSessionId];
+      if (!prev?.some((item) => item.runId === runId)) return state;
+      const remaining = prev.filter((item) => item.runId !== runId);
+      const nextMap = { ...state.failedRunsByGroupSession };
+      if (remaining.length > 0) nextMap[groupSessionId] = remaining;
+      else delete nextMap[groupSessionId];
+      return { failedRunsByGroupSession: nextMap };
+    }),
   clearAllFailedRuns: () =>
     set({
       failedRunBySession: {},
+      failedRunsByGroupSession: {},
       dismissedFailedRunIds: new Set<string>(),
     }),
 }));
