@@ -12,6 +12,7 @@ import {
 import type { A2uiSurfaceActionInput } from '../../features/attention/attentionStore';
 import type { MobileChatAttachment, MobileChatMessage } from '../../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../../features/bots/controlAndInsightsStore';
+import { resolveMobileProseRhythm } from '../../features/bots/inlineTextLayout';
 import { buildBotMessageActions } from '../../features/bots/messageActionBarModel';
 import { buildMobileSelectionActionPlan } from '../../features/selection/selectionActionPlan';
 import {
@@ -521,7 +522,13 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
             />
           ) : null}
           {effectiveUiBlocks.length > 0 ? (
-            <View style={revealed.text.trim() ? { marginTop: 8, gap: 10 } : { gap: 10 }}>
+            <View
+              style={
+                revealed.text.trim()
+                  ? { marginTop: Math.max(0, resolveMobileProseRhythm(theme.density).cardTopGap - 10), gap: 10 }
+                  : { gap: 10 }
+              }
+            >
               {effectiveUiBlocks.map((block, idx) => (
                 <InteractiveUiBlockCard
                   key={typeof block.id === 'string' && block.id ? block.id : `${msg.id}-ui-${idx}`}

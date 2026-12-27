@@ -88,6 +88,8 @@ private val LIST_MARKER_TAB_REGEX = Regex("(^|\\n)([•◦]|\\d+\\.|\\[[ x]\\])\
 fun sanitizeSelectableText(raw: CharSequence?): String {
   if (raw == null || raw.isEmpty()) return ""
   val normalized = raw.toString()
+    .replace("\u202F\u2060", "")
+    .replace("\u2060\u202F", "")
     .replace("\uFFFC", "")
     .replace("\u200B", "")
     .replace("\u2060", "")

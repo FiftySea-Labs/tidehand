@@ -326,7 +326,7 @@ test('inlineTextLayout normalizes Android text measurement props and integer-dp 
   assert.equal(MOBILE_LIST_INDENT.nestedStep, 12);
 
   // Long inline code paths/flags get display-only ZWSP break hints that sanitizeSelectedText strips cleanly.
-  const longPath = '/opt/tidehand-relay/relay-data-backup-20261227-105840.tar.gz';
+  const longPath = '/opt/app/backups/archive-data-backup-20260101-120000.tar.gz';
   const hinted = insertSoftBreakHintsForLongCode(longPath);
   assert.ok(hinted.includes('/\u200B'));
   assert.ok(hinted.includes('-\u200B'));

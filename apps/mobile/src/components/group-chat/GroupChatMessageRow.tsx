@@ -19,7 +19,7 @@ import {
 import type { useRemoteActions } from '../../context/RemoteAppContext';
 import type { A2uiSurfaceActionInput } from '../../features/attention/attentionStore';
 import type { MobileChatAttachment } from '../../features/bots/botChatStore';
-import { resolveUserBubbleTypography } from '../../features/bots/inlineTextLayout';
+import { resolveMobileProseRhythm, resolveUserBubbleTypography } from '../../features/bots/inlineTextLayout';
 import { buildGroupMessageActions } from '../../features/bots/messageActionBarModel';
 import { buildMobileSelectionActionPlan } from '../../features/selection/selectionActionPlan';
 import {
@@ -603,7 +603,13 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
             />
           ) : null}
           {uiBlocks.length > 0 ? (
-            <View style={revealed.text.trim() ? { marginTop: 8, gap: 10 } : { gap: 10 }}>
+            <View
+              style={
+                revealed.text.trim()
+                  ? { marginTop: Math.max(0, resolveMobileProseRhythm(theme.density).cardTopGap - 10), gap: 10 }
+                  : { gap: 10 }
+              }
+            >
               {uiBlocks.map((block, idx) => (
                 <InteractiveUiBlockCard
                   key={typeof block.id === 'string' && block.id ? block.id : `${msg.id}-ui-${idx}`}

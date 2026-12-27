@@ -56,19 +56,38 @@ test('computeMarkdownTableLayout preserves PR #521 13pt mobile headroom for Comp
   assert.ok((layout.columnWidths[2] ?? 0) >= 104);
 });
 
-test('computeMarkdownTableLayout fits 2-column key-value tables inside narrow mobile viewports without clipping', () => {
-  const layout = computeMarkdownTableLayout(
-    ['项目', '状态'],
+test('computeMarkdownTableLayout fits 2-column tables inside narrow mobile viewports while preserving overflow for indivisible tokens', () => {
+  // Standard key/value 2-column table wraps column 2 inside viewport without right-edge clipping.
+  const kv = computeMarkdownTableLayout(
+    ['Service', 'Status'],
     [
-      ['`/v1/join` 公网 TLS', '经 nginx 19132 → 127.0.0.1:19134 返回同上 ✅'],
-      ['扩展包', '`Avaritia: ULTIMATE 1.9.0` 行为包加载正常；启动日志唯一 WARN 是原有的提示'],
+      ['`/v1/health` gateway', 'Proxy 8443 -> 127.0.0.1:8080 healthy and verified'],
+      ['Plugin pack', '`runtime-pack: 2.1.0` loaded cleanly with zero startup errors'],
     ],
     358,
   );
-  assert.equal(layout.overflows, false);
-  assert.equal(layout.totalWidth, 358);
-  assert.equal((layout.columnWidths[0] ?? 0) + (layout.columnWidths[1] ?? 0), 358);
-  assert.ok((layout.columnWidths[1] ?? 0) >= 200);
+  assert.equal(kv.overflows, false);
+  assert.equal(kv.totalWidth, 358);
+  assert.equal((kv.columnWidths[0] ?? 0) + (kv.columnWidths[1] ?? 0), 358);
+  assert.ok((kv.columnWidths[1] ?? 0) >= 200);
+
+  // Left-wide / right-compact 2-column table gives the wider left column proportional room.
+  const leftWide = computeMarkdownTableLayout(
+    ['Endpoint', 'State'],
+    [['https://api.example.com/v1/deployments/status', 'ok']],
+    358,
+  );
+  assert.equal(leftWide.overflows, false);
+  assert.equal(leftWide.totalWidth, 358);
+  assert.ok((leftWide.columnWidths[0] ?? 0) > (leftWide.columnWidths[1] ?? 0));
+
+  // Two-column table with indivisible long tokens in both columns retains horizontal scroll.
+  const unbreakable = computeMarkdownTableLayout(
+    ['Primary', 'Secondary'],
+    [['https://very-long-primary-host.example.com/v1/alpha', 'https://very-long-secondary-host.example.com/v1/beta']],
+    320,
+  );
+  assert.equal(unbreakable.overflows, true);
 });
 
 test('serializeTableToCsv escapes quotes and commas cleanly', () => {

@@ -50,6 +50,8 @@ private let listMarkerTabRegex: NSRegularExpression? = try? NSRegularExpression(
 func sanitizeSelectableText(_ raw: String) -> String {
   if raw.isEmpty { return "" }
   var clean = raw
+    .replacingOccurrences(of: "\u{202F}\u{2060}", with: "")
+    .replacingOccurrences(of: "\u{2060}\u{202F}", with: "")
     .replacingOccurrences(of: "\u{FFFC}", with: "")
     .replacingOccurrences(of: "\u{200B}", with: "")
     .replacingOccurrences(of: "\u{2060}", with: "")

@@ -149,18 +149,11 @@ export function resolveMobileProseRhythm(density: MobileProseDensity = 'standard
  * Stripped on copy by `stripInvisibleTextArtifacts` and native selection sanitizers.
  */
 export function insertSoftBreakHintsForLongCode(raw: string): string {
-  if (raw.length < 16 || !/[/\\\-_.=]/.test(raw)) {
+  if (raw.length < 16 || !/[/\\\-=]/.test(raw)) {
     return raw;
   }
   return raw.replace(/([/\\=]|(?<=[A-Za-z0-9])-(?=[A-Za-z0-9]))/g, '$1\u200B');
 }
-
-/**
- * Extra top spacing applied to non-first Markdown headings in default `standard` density
- * so section headings visually group with the content below them across both RN `<Text>`
- * and native iOS `UITextView` inline runs.
- */
-export const MOBILE_HEADING_TOP_MARGIN = 8;
 
 /**
  * Integer-dp body prose & list item typography calibrated across all 4 Mobile font-size

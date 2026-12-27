@@ -4,6 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { classifyInlineLink, splitMentionSegments } from '@tidehand/composer-kit';
+import { isNativeAndroidSelectionMenuAvailable } from 'tidehand-selectable-text';
 import {
   resolveMobileInternalRouteHref,
   stripOuterInlineMarkdown,
@@ -256,7 +257,12 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
         );
       }
       if (span.kind === 'code') {
-        const displayCode = insertSoftBreakHintsForLongCode(span.text);
+        // Only insert display-only ZWSP break hints when OS Copy cannot leak them:
+        // non-selectable renders, or Android with native ActionMode copy sanitization.
+        // iOS TextKit already breaks naturally at '/' and '-' without ZWSP injection.
+        const allowSoftBreakHints =
+          !props.selectable || (Platform.OS === 'android' && isNativeAndroidSelectionMenuAvailable());
+        const displayCode = allowSoftBreakHints ? insertSoftBreakHintsForLongCode(span.text) : span.text;
         const codeColor = inStrong ? strongInk : theme.colors.codeText;
         const codeBaseStyle = {
           fontFamily: theme.typography.fontMono,

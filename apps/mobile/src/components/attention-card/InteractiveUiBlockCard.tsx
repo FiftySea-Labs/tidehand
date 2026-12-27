@@ -455,15 +455,20 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
           {a2uiSpec.title}
         </Text>
         {submittedLabel ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>✓ {submittedLabel}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, maxWidth: '62%' }}>
+            <Text
+              numberOfLines={1}
+              style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600', flexShrink: 1 }}
+            >
+              ✓ {submittedLabel}
+            </Text>
             {hasSubmittedDetails ? (
               <Pressable
                 onPress={() => setSubmittedExpanded((v) => !v)}
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityState={{ expanded: submittedExpanded }}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}
               >
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '500' }}>
                   {submittedExpanded

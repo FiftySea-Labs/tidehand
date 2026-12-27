@@ -699,7 +699,7 @@ export function A2uiCard(props: {
                     aria-expanded={submittedExpanded() ? 'true' : 'false'}
                     onClick={() => setSubmittedExpanded((open) => !open)}
                   >
-                    <span>{submittedExpanded() ? t('common.longMsg.collapse') : t('desktop.bots.viewDetails')}</span>
+                    <span>{submittedExpanded() ? t('common.longMsg.collapse') : t('common.action.viewDetails')}</span>
                     <Icon name={submittedExpanded() ? 'up' : 'down'} size="xs" />
                   </button>
                 </>

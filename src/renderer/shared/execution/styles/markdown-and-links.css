@@ -218,19 +218,19 @@
 .md-prose h1 {
   font-size: 1.38em;
   letter-spacing: -0.02em;
-  margin-top: 1.75em;
+  margin-top: 1.25em;
   margin-bottom: 0.45em;
 }
 .md-prose h2 {
   font-size: 1.22em;
   letter-spacing: -0.015em;
-  margin-top: 1.7em;
+  margin-top: 1.38em;
   margin-bottom: 0.4em;
 }
 .md-prose h3 {
   font-size: 1.11em;
   letter-spacing: -0.01em;
-  margin-top: 1.4em;
+  margin-top: 1.26em;
   margin-bottom: 0.35em;
 }
 .md-prose h4 {
@@ -238,8 +238,8 @@
   margin-top: 1.15em;
   margin-bottom: 0.3em;
 }
-.md-prose > :is(h1, h2, h3, h4):first-child,
-.md-prose-block:first-child > :is(h1, h2, h3, h4):first-child {
+.md-content > .md-prose:first-child > :is(h1, h2, h3, h4):first-child,
+.md-content > .md-prose:first-child > .md-prose-block:first-child > :is(h1, h2, h3, h4):first-child {
   margin-top: 0;
 }
 .md-prose ul,

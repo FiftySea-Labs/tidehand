@@ -214,15 +214,15 @@ describe('MarkdownContent math currency guard, remend streaming, and interactive
 
   it('inserts display-only <wbr> break hints into long inline code tokens without altering short code spans', () => {
     expect(formatInlineCodeHtml('/data')).toBe('/data');
-    expect(formatInlineCodeHtml('server.properties')).toBe('server.properties');
-    const longPath = '/opt/tidehand-relay/relay-data-backup-20261227-105840.tar.gz';
+    expect(formatInlineCodeHtml('config.properties')).toBe('config.properties');
+    const longPath = '/opt/app/backups/archive-data-backup-20260101-120000.tar.gz';
     const html = formatInlineCodeHtml(longPath);
     expect(html).toContain('/<wbr>');
     expect(html).toContain('-<wbr>');
     expect(html.replace(/<wbr>/g, '')).toBe(longPath);
 
-    const rendered = renderProseHtml(`备份到 \`${longPath}\` 与 \`bedrock-server.service\``, false, 'Load');
-    expect(rendered).toContain('<code>/<wbr>opt/<wbr>tidehand-<wbr>relay/');
-    expect(rendered).toContain('<code>bedrock-<wbr>server.service</code>');
+    const rendered = renderProseHtml(`Backup to \`${longPath}\` and \`worker-daemon.service\``, false, 'Load');
+    expect(rendered).toContain('<code>/<wbr>opt/<wbr>app/<wbr>backups/');
+    expect(rendered).toContain('<code>worker-<wbr>daemon.service</code>');
   });
 });

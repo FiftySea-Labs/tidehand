@@ -215,7 +215,7 @@ export interface MarkdownParserOptions {
  */
 export function formatInlineCodeHtml(raw: string): string {
   const escaped = escapeHtml(raw);
-  if (raw.length < 16 || !/[/\\\-_.=]/.test(raw)) {
+  if (raw.length < 16 || !/[/\\\-=]/.test(raw)) {
     return escaped;
   }
   return escaped.replace(/([/\\=]|(?<=[A-Za-z0-9])-(?=[A-Za-z0-9]))/g, '$1<wbr>');

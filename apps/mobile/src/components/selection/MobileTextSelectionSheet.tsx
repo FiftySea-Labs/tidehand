@@ -78,8 +78,13 @@ export const MobileTextSelectionSheet = React.memo(function MobileTextSelectionS
 
   const segments = useMemo(
     () =>
-      retainedRequest ? projectTextToSelectableSegments(retainedRequest.text, { mode: retainedRequest.mode }) : [],
-    [retainedRequest],
+      retainedRequest
+        ? projectTextToSelectableSegments(retainedRequest.text, {
+            mode: retainedRequest.mode,
+            density: theme.density,
+          })
+        : [],
+    [retainedRequest, theme.density],
   );
 
   const plainFullText = useMemo(() => selectableSegmentsToPlainText(segments), [segments]);
