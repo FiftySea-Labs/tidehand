@@ -199,7 +199,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
   };
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, props.actorName ? styles.wrapWithActor : null]}>
       {props.actorName ? (
         <View style={styles.actorRow}>
           {props.actorAvatar ?? null}
@@ -424,6 +424,10 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
 const styles = StyleSheet.create({
   wrap: {
     gap: 8,
+  },
+  wrapWithActor: {
+    marginTop: 12,
+    marginBottom: 4,
   },
   actorRow: {
     flexDirection: 'row',

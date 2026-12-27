@@ -932,14 +932,13 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
   );
 
   const dismissGroupFailedRun = useCallback(
-    async (groupSessionId: string, botId: string | undefined, runId: string) => {
+    async (groupSessionId: string, _botId: string | undefined, runId: string) => {
       useRunStreamStore.getState().dismissGroupSessionFailedRun(groupSessionId, runId);
       const rpc = getActiveRpc();
       if (!rpc) return;
-      const ref = botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`;
       await rpc
         .invoke('inbox.dismiss', {
-          itemIds: [`failed_bot_turn:grouprun:${runId}`, `failed_bot_turn:${ref}`, `switch_offer:${runId}`],
+          itemIds: [`failed_bot_turn:grouprun:${runId}`, `switch_offer:${runId}`],
         })
         .catch(() => {});
     },

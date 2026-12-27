@@ -540,8 +540,14 @@ test('CR security regressions: cross-lane retry forbidden for Owner, guest faile
       itemIds: [`failed_bot_turn:grouprun:${r1Failed.id}`],
     })) as { dismissedIds: string[]; skippedIds: string[] };
     assert.equal(dismissRes.dismissedIds.length, 1, 'non-latest round dismiss must persist, not skip');
-    assert.equal(isFailedRunDismissed(store, 'owner', r1Failed), true);
+    // Calling collectSnapshot() (as the Desktop Sidebar does immediately after dismiss) must NOT prune grouprun receipts!
+    const snapAfterR1Dismiss = inbox.collectSnapshot({ principalId: 'owner' });
+    assert.equal(isFailedRunDismissed(store, 'owner', r1Failed), true, 'r1 dismiss must survive collectSnapshot()');
     assert.equal(isFailedRunDismissed(store, 'owner', r2Failed), false, 'dismissing round 1 must not hide round 2');
+    assert.ok(
+      snapAfterR1Dismiss.items.some((it) => it.payload.runId === r2Failed.id),
+      'round 2 latest failure must remain visible in Unified Inbox after dismissing round 1',
+    );
 
     // 4. P0-3: Project auto-rollover for guest MUST NOT leak owner botCompactions or hidden BOT summaries.
     const currentSess = store.get<GroupSession>(STORE_TABLES.group_sessions, session.id)!;

@@ -5,8 +5,9 @@
 
 import { makeInboxItemId, type InboxEntityRef, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import type { Item, Run } from '../../shared/host';
+import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { resolveRunPrincipalId } from '../remote/acl';
+import { OWNER_PRINCIPAL_ID, resolveRunPrincipalId } from '../remote/acl';
 import { queryRecentRunsBySession } from '../storage/indexed-queries';
 import type { GroupChat, GroupSession } from './group-chat-types';
 import { isGroupRunRetryEligible } from './group-chats/failed-runs';
@@ -230,14 +231,17 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
       }
 
       if (isFailure) {
+        // `runs` may come from lightweight `queryInboxRunProjections` (which omits `request.input`);
+        // load the full run record by primary key so trigger message, dismissal, and retry eligibility check accurately.
+        const fullRun = ctx.store.get<Run>(STORE_TABLES.runs, run.id) ?? run;
+        if (isFailedRunDismissed(ctx.store, ctx.principalId ?? OWNER_PRINCIPAL_ID, fullRun, ctx.nowMs)) {
+          continue;
+        }
         const rawSummary = formatInboxRunFailureText(run, `Run ${run.status}`);
         const attributedSummary = clip(botName ? `${botName}: ${rawSummary}` : rawSummary);
         const itemRef = botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`;
         const groupChatRecord = ctx.store.get<GroupChat>(STORE_TABLES.group_chats, groupChatId);
         const fullGroupSession = ctx.store.get<GroupSession>(STORE_TABLES.group_sessions, groupSessionId);
-        // `runs` may come from lightweight `queryInboxRunProjections` (which omits `request.input`);
-        // load the full run record by primary key so trigger message & retry eligibility check accurately.
-        const fullRun = ctx.store.get<Run>(STORE_TABLES.runs, run.id) ?? run;
         const canRetryGroupTurn = Boolean(
           groupChatRecord &&
             fullGroupSession &&
@@ -561,11 +565,13 @@ export function resolveFallbackDismissedFailedBotTurn(
     const targetRunId = refPart.slice('grouprun:'.length).trim();
     const targetRun = targetRunId ? ctx.store.get<Run>(STORE_TABLES.runs, targetRunId) : undefined;
     if (
-      !targetRun ||
-      targetRun.request.trigger !== 'group_message' ||
+      targetRun?.request.trigger !== 'group_message' ||
       targetRun.request.executor.kind !== 'bot' ||
       (targetRun.status !== 'failed' && targetRun.status !== 'interrupted' && targetRun.status !== 'partial')
     ) {
+      return undefined;
+    }
+    if (ctx.principalId !== OWNER_PRINCIPAL_ID && resolveRunPrincipalId(targetRun) !== ctx.principalId) {
       return undefined;
     }
     const groupChatId = targetRun.request.target.groupChatId ?? '';

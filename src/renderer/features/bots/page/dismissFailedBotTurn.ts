@@ -20,17 +20,13 @@ export function persistFailedTurnDismiss(sessionId: string | undefined, runId: s
  * triage ledger so dismissing inside the group chat clears Inbox and vice versa.
  */
 export function persistGroupFailedTurnDismiss(
-  groupSessionId: string | undefined,
-  botId: string | undefined,
+  _groupSessionId: string | undefined,
+  _botId: string | undefined,
   runId: string,
 ): void {
-  const ref = groupSessionId ? (botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`) : undefined;
-  const itemIds = [
-    `failed_bot_turn:grouprun:${runId}`,
-    ...(ref ? [`failed_bot_turn:${ref}`] : []),
-    `switch_offer:${runId}`,
-  ];
-  if (itemIds.length === 0) return;
+  // Always dismiss by per-run `grouprun:<runId>` so dismissing an older failed round
+  // never accidentally dismisses a newer failed round of the same BOT.
+  const itemIds = [`failed_bot_turn:grouprun:${runId}`, `switch_offer:${runId}`];
   void invoke('inbox.dismiss', { itemIds })
     .then(() => {
       refreshHostScopes(['inbox_triage', 'runs', 'attention_requests']);

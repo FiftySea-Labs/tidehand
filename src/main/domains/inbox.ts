@@ -238,6 +238,17 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       }
       const live = liveById.get(row.itemId);
       if (!live) {
+        // Per-run group failure dismissal receipts (`failed_bot_turn:grouprun:<runId>`) are intentionally
+        // absent from live inbox feeds (which aggregate per-BOT latest rounds only). Preserve them while
+        // the underlying run exists so historical inline dismissals survive `inbox.snapshot` refreshes.
+        if (row.itemId.startsWith('failed_bot_turn:grouprun:')) {
+          const targetRunId = row.itemId.slice('failed_bot_turn:grouprun:'.length).trim();
+          if (targetRunId && store.get<Run>(STORE_TABLES.runs, targetRunId)) {
+            dismissedByItemId.set(row.itemId, row);
+            activeDismissals.push(row);
+            continue;
+          }
+        }
         if (hasUnknownDegradedKinds || degradedKinds.has(row.kind)) {
           // Preserve receipt while its source provider is transiently degraded.
           dismissedByItemId.set(row.itemId, row);
