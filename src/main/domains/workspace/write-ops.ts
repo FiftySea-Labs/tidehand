@@ -19,7 +19,11 @@ import {
   isPrivateOwnerNativeGroupChat,
   resolveTrustedOwnerBypass,
 } from '../trusted-policy';
-import { shouldFailClosedOnApproval } from '../../policy/run-origin';
+import {
+  isForcedStrictExecutionRun,
+  isInternalMetaExecutionRun,
+  shouldFailClosedOnApproval,
+} from '../../policy/run-origin';
 import { collectActiveManagedSkillDirs } from '../../policy/skill-paths';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
 import {
@@ -130,7 +134,9 @@ export async function executeWorkspaceWrite(
     !isGroupChannel &&
     (!isNativeGroupChat || privateOwnerGroup) &&
     execution.prepared.metadata?.planMode !== true &&
-    !shouldFailClosedOnApproval(execution.run);
+    !shouldFailClosedOnApproval(execution.run) &&
+    !isInternalMetaExecutionRun(execution.run) &&
+    !isForcedStrictExecutionRun(execution.run, execution.prepared.metadata);
   const ownerWritableSkillDirs = canWriteOwnerManagedSkillDirs
     ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
     : [];
@@ -146,6 +152,7 @@ export async function executeWorkspaceWrite(
     run: execution.run,
     policy: ws.policy,
     principalPolicy,
+    metadata: execution.prepared.metadata,
     planMode: execution.prepared.metadata?.planMode === true,
     allowWorkspaceWrite: ws.allowWorkspaceWrite,
   });

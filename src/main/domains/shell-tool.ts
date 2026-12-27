@@ -36,9 +36,14 @@ import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan 
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
-import { shouldFailClosedOnApproval } from '../policy/run-origin';
+import {
+  isForcedStrictExecutionRun,
+  isInternalMetaExecutionRun,
+  shouldFailClosedOnApproval,
+} from '../policy/run-origin';
 import {
   isExternalGroupChannel,
+  isInteractiveTrustedOwnerRun,
   isNativeGroupChatRun,
   isNonOwnerRun,
   isPrivateOwnerNativeGroupChat,
@@ -435,6 +440,8 @@ export async function prepareShellExecution(params: {
     isOwnerSkillEligible &&
     execution.prepared.metadata?.planMode !== true &&
     !shouldFailClosedOnApproval(execution.run) &&
+    !isInternalMetaExecutionRun(execution.run) &&
+    !isForcedStrictExecutionRun(execution.run, execution.prepared.metadata) &&
     ws.allowWorkspaceWrite !== false;
   const hostStateWritableDirs = [
     ...(canMutateOwnerSkillAndSandbox && ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
@@ -479,7 +486,14 @@ export async function prepareShellExecution(params: {
   // All other contexts (non-owner, external/shared groups, unattended schedules/Flows,
   // Plan Mode, read-only Flows, `ask`, `workspace_auto`) keep strict zero-floor guards
   // and OS Seatbelt confinement enforced.
-  const interactiveTrustedOwner = !nonOwner && trustedOwnerBypass && canMutateOwnerSkillAndSandbox;
+  const interactiveTrustedOwner = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    metadata: execution.prepared.metadata,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
+  });
   let verifiedReadOnlySkillExec = false;
   if (!interactiveTrustedOwner) {
     if (RUNTIME_TOKEN_SHELL_RE.test(command)) {

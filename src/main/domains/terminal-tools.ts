@@ -9,7 +9,11 @@ import { trackShellCwdAfterPayload } from '../policy/keychain-shell-guard';
 import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assertTerminalStdinHostStateGuards } from './terminal-host-state-guard';
 import { assessShellCommand } from '../policy/shell-guard';
-import { shouldFailClosedOnApproval } from '../policy/run-origin';
+import {
+  isForcedStrictExecutionRun,
+  isInternalMetaExecutionRun,
+  shouldFailClosedOnApproval,
+} from '../policy/run-origin';
 import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import {
@@ -50,6 +54,7 @@ import {
 } from './terminal-tool-specs';
 import {
   isExternalGroupChannel,
+  isInteractiveTrustedOwnerRun,
   isNativeGroupChatRun,
   isNonOwnerRun,
   isPrivateOwnerNativeGroupChat,
@@ -687,6 +692,8 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
           ownerSkillEligible &&
           execution.prepared.metadata?.planMode !== true &&
           !shouldFailClosedOnApproval(execution.run) &&
+          !isInternalMetaExecutionRun(execution.run) &&
+          !isForcedStrictExecutionRun(execution.run, execution.prepared.metadata) &&
           access.ws.allowWorkspaceWrite !== false;
         return {
           ...(skillDirs.length > 0 ? { allowedSkillDirs: skillDirs } : {}),
@@ -837,6 +844,14 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       policy: access.ws.policy,
       principalPolicy,
     });
+    const currentInteractiveTrustedOwner = isInteractiveTrustedOwnerRun({
+      store,
+      run: execution.run,
+      policy: access.ws.policy,
+      principalPolicy,
+      metadata: execution.prepared.metadata,
+      allowWorkspaceWrite: access.ws.allowWorkspaceWrite,
+    });
     const parsed = parseToolArguments(
       TERMINAL_WRITE_SPEC.name,
       terminalWriteSchema,
@@ -866,7 +881,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       ownBotSandboxPath: session.ownBotSandboxPath,
       allowedSkillDirs: session.allowedSkillDirs,
       canMutateOwnerSkillAndSandbox: session.canMutateOwnerSkillAndSandbox,
-      currentTrustedOwnerBypass,
+      currentTrustedOwnerBypass: currentInteractiveTrustedOwner,
     });
 
     // Assess stdin command risk; require explicit approval (or reject if unapproved) for dangerous,

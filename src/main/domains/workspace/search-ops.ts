@@ -91,6 +91,7 @@ export async function executeListFiles(
     run: execution.run,
     policy: ws.policy,
     principalPolicy,
+    metadata: execution.prepared.metadata,
     planMode: execution.prepared.metadata?.planMode === true,
     allowWorkspaceWrite: ws.allowWorkspaceWrite,
   });
@@ -458,6 +459,7 @@ export async function executeSearchFiles(
     run: execution.run,
     policy: ws.policy,
     principalPolicy,
+    metadata: execution.prepared.metadata,
     planMode: execution.prepared.metadata?.planMode === true,
     allowWorkspaceWrite: ws.allowWorkspaceWrite,
   });

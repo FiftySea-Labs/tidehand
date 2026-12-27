@@ -39,7 +39,7 @@ import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import { isPathInExcludedSubdir } from '../policy/project-scope';
-import { isNonOwnerRun } from './trusted-policy';
+import { isInteractiveTrustedOwnerRun, isNonOwnerRun } from './trusted-policy';
 import {
   isProtectedExternalPath,
   resolveAuthorizedReadRoots,
@@ -518,6 +518,15 @@ export async function executeEngineeringTool(deps: {
     getVaultEntryMeta,
     approve,
   } = deps;
+  const isPassthrough = (ws: ReturnType<typeof resolveExecutorWorkspace>) =>
+    isInteractiveTrustedOwnerRun({
+      store,
+      run: execution.run,
+      policy: ws.policy,
+      principalPolicy,
+      metadata: execution.prepared.metadata,
+      allowWorkspaceWrite: ws.allowWorkspaceWrite,
+    });
 
   // -------------------------------------------------------------------------
   // Code Navigation (L0 read-only, scoped to authorized roots)
@@ -526,6 +535,7 @@ export async function executeEngineeringTool(deps: {
     const parsed = parseToolArguments(name, codeOutlineSchema, input, CODE_OUTLINE_SPEC.inputSchema);
     const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
     const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+    const passthrough = isPassthrough(ws);
     const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
       ? (execution.prepared.metadata.runDirectoryPaths as string[])
       : [];
@@ -571,8 +581,9 @@ export async function executeEngineeringTool(deps: {
     if (
       !relPath ||
       relPath.startsWith('..') ||
-      isSensitiveWorkspacePath(relPath) ||
+      (!passthrough && isSensitiveWorkspacePath(relPath)) ||
       (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, [], execution.signal, {
+        interactiveTrustedOwnerPassthrough: passthrough,
         ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
       }))
     ) {
@@ -600,6 +611,7 @@ export async function executeEngineeringTool(deps: {
     const parsed = parseToolArguments(name, codeReferencesSchema, input, CODE_REFERENCES_SPEC.inputSchema);
     const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
     const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+    const passthrough = isPassthrough(ws);
     const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
       ? (execution.prepared.metadata.runDirectoryPaths as string[])
       : [];
@@ -680,8 +692,9 @@ export async function executeEngineeringTool(deps: {
         if (
           !rel ||
           rel.startsWith('..') ||
-          isSensitiveWorkspacePath(rel) ||
+          (!passthrough && isSensitiveWorkspacePath(rel)) ||
           (await isProtectedExternalPath(current, dataRoot, ws.workspacePath, [], execution.signal, {
+            interactiveTrustedOwnerPassthrough: passthrough,
             ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
           }))
         ) {

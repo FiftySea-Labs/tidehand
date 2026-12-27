@@ -19,7 +19,11 @@ import {
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
-import { shouldFailClosedOnApproval } from '../policy/run-origin';
+import {
+  isForcedStrictExecutionRun,
+  isInternalMetaExecutionRun,
+  shouldFailClosedOnApproval,
+} from '../policy/run-origin';
 import {
   isSensitivePath,
   isWithinWorkspace,
@@ -352,20 +356,8 @@ export function resolveExecutionProfile(params: {
     run.request.trigger === 'group_message';
   const privateOwnerGroup =
     isNativeGroupChat && !effectiveNonOwner && !isGroupChannel && params.privateOwnerGroup === true;
-  const isInternalMetaRun =
-    run.request.trigger === 'memory_review' ||
-    run.request.trigger === 'memory_curation' ||
-    run.request.trigger === 'flow_retrospective' ||
-    run.request.trigger === 'flow_builder' ||
-    run.request.trigger === 'session_title' ||
-    run.request.trigger === 'follow_up' ||
-    run.request.trigger === 'proactive' ||
-    run.request.origin?.readOnlyOnly === true;
-  const forcedStrict =
-    run.request.origin?.toolExecutionMode === 'host_controlled_strict' ||
-    meta.toolExecutionMode === 'host_controlled_strict' ||
-    (run.request.origin?.ephemeralSubagent === true &&
-      (run.request.origin?.mountWorkspace === false || run.request.origin?.subagentHasCustomToolFilter === true));
+  const isInternalMetaRun = isInternalMetaExecutionRun(run);
+  const forcedStrict = isForcedStrictExecutionRun(run, meta);
 
   const allowNativeFileWrites = !planMode && (run.request.executor.kind === 'bot' || meta.allowWorkspaceWrite === true);
 

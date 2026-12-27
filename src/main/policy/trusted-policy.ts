@@ -3,8 +3,10 @@ import type { Data, ExecutorPermissionPolicy, Item, Run, Store } from '../../sha
 import { STORE_TABLES } from '../../shared/store-tables';
 import { hasNonOwnerGroupSessionUserMessage } from '../storage/indexed-queries';
 import {
+  isForcedStrictExecutionRun,
   isInteractiveBotMessage,
   isInteractiveDelegationCall,
+  isInternalMetaExecutionRun,
   isUnattendedFailClosedRun,
   shouldFailClosedOnApproval,
 } from './run-origin';
@@ -437,12 +439,18 @@ export function isInteractiveTrustedOwnerRun(params: {
   run: Run;
   policy: ExecutorPermissionPolicy;
   principalPolicy?: PolicyPrincipalLike & { readonly capabilities?: { readonly allowTrustedMode?: boolean } };
+  metadata?: Record<string, unknown>;
   planMode?: boolean;
   allowWorkspaceWrite?: boolean;
 }): boolean {
   if (params.policy !== 'trusted') return false;
-  if (params.planMode === true || params.allowWorkspaceWrite === false) return false;
+  if (params.planMode === true || params.metadata?.planMode === true || params.allowWorkspaceWrite === false) {
+    return false;
+  }
   if (shouldFailClosedOnApproval(params.run)) return false;
+  if (isInternalMetaExecutionRun(params.run) || isForcedStrictExecutionRun(params.run, params.metadata)) {
+    return false;
+  }
   if (isNonOwnerRun(params.run, params.principalPolicy)) return false;
   if (isExternalGroupChannel(params.run)) return false;
   const isNativeGroupChat = isNativeGroupChatRun(params.run);

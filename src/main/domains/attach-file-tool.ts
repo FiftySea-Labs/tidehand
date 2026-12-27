@@ -19,12 +19,13 @@ import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { safeRealpath } from './safe-realpath';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
+import { isExternalGroupChannel, isInteractiveTrustedOwnerRun, isNonOwnerRun } from './trusted-policy';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import {
   isProtectedExternalPath,
   resolveAuthorizedReadRoots,
   resolveExecutorWorkspace,
+  resolveTrustedExternalReadTarget,
   type ReadGrantRow,
 } from './workspace-tools';
 import { getTrustedDefaultDirectoryPaths } from './workspace/path-policy';
@@ -111,6 +112,15 @@ export async function resolveAuthorizedFileForExport(
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+  const interactiveTrustedOwnerPassthrough = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    metadata: execution.prepared.metadata,
+    planMode: execution.prepared.metadata?.planMode === true,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
+  });
   const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
   const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
@@ -166,7 +176,23 @@ export async function resolveAuthorizedFileForExport(
     throw new HostError('RESOURCE_UNREADABLE');
   }
 
-  const matchedRoot = roots.find((entry) => within(entry.root, realPath));
+  let matchedRoot = roots.find((entry) => within(entry.root, realPath));
+  if (!matchedRoot && isAbsolute(requestedPath) && interactiveTrustedOwnerPassthrough) {
+    const trustedTarget = await resolveTrustedExternalReadTarget(
+      requestedPath,
+      ws,
+      execution.run,
+      principalPolicy,
+      dataRoot,
+      [],
+      execution.signal,
+      { store, interactiveTrustedOwnerPassthrough },
+    );
+    if (trustedTarget) {
+      realPath = trustedTarget.realPath;
+      matchedRoot = trustedTarget.matchedRoot;
+    }
+  }
   if (!matchedRoot) {
     if (!isAbsolute(requestedPath)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     throw new HostError('TOOL_PERMISSION_REQUIRED', {
@@ -193,8 +219,9 @@ export async function resolveAuthorizedFileForExport(
   if (
     !relPath ||
     relPath.startsWith('..') ||
-    isSensitiveWorkspacePath(relPath) ||
+    (!interactiveTrustedOwnerPassthrough && isSensitiveWorkspacePath(relPath)) ||
     (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, [], execution.signal, {
+      interactiveTrustedOwnerPassthrough,
       ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
     }))
   ) {

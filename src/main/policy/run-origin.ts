@@ -32,6 +32,37 @@ export function shouldFailClosedOnApproval(run: Run): boolean {
 }
 
 /**
+ * Returns true when a run is an internal/background meta-execution (memory review/curation,
+ * follow-up, proactive check-in, flow builder/retrospective, session title, or read-only
+ * subagent) that must always run in `host_controlled_strict` mode.
+ */
+export function isInternalMetaExecutionRun(run: Run): boolean {
+  return (
+    run.request.trigger === 'memory_review' ||
+    run.request.trigger === 'memory_curation' ||
+    run.request.trigger === 'flow_retrospective' ||
+    run.request.trigger === 'flow_builder' ||
+    run.request.trigger === 'session_title' ||
+    run.request.trigger === 'follow_up' ||
+    run.request.trigger === 'proactive' ||
+    run.request.origin?.readOnlyOnly === true
+  );
+}
+
+/**
+ * Returns true when a run is explicitly forced into `host_controlled_strict` mode
+ * via origin/prepared metadata or restricted ephemeral subagent configuration.
+ */
+export function isForcedStrictExecutionRun(run: Run, metadata?: Record<string, unknown>): boolean {
+  return (
+    run.request.origin?.toolExecutionMode === 'host_controlled_strict' ||
+    metadata?.toolExecutionMode === 'host_controlled_strict' ||
+    (run.request.origin?.ephemeralSubagent === true &&
+      (run.request.origin?.mountWorkspace === false || run.request.origin?.subagentHasCustomToolFilter === true))
+  );
+}
+
+/**
  * Returns true only for genuine interactive human-initiated `bot_message` turns
  * (excluding webhook, wait_wake, watcher, schedule, proactive, or unattended runs).
  */
