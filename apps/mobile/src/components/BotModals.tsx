@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -20,8 +20,10 @@ import {
 } from '@tidehand/composer-kit';
 import type { MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
 import {
+  buildMobileRouteRowSelection,
   buildSelectionWithOptions,
   filterActiveModelCatalog,
+  filterSelectableMobileRoutes,
   formatEffortLabel,
   formatModelConnectionMeta,
   resolveEffectiveModelSelection,
@@ -669,7 +671,10 @@ export interface ModelPickerContentProps {
   onClear?: () => void;
   promoteLabel?: string;
   onPromoteToDefault?: () => void;
-  onSelect: (selection: Record<string, unknown>, options?: ModelPickerSelectOptions) => void;
+  onSelect: (
+    selection: Record<string, unknown>,
+    options?: ModelPickerSelectOptions,
+  ) => void | boolean | Promise<boolean> | Promise<void>;
 }
 
 /**
@@ -693,6 +698,9 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
 
   const [effort, setEffort] = useState<MobileEffortLevel>(resolved.effort);
   const [fast, setFast] = useState(resolved.fast);
+  const latestResolvedRef = useRef({ effort: resolved.effort, fast: resolved.fast });
+  latestResolvedRef.current = { effort: resolved.effort, fast: resolved.fast };
+  const optionWriteSeqRef = useRef(0);
 
   useEffect(() => {
     if (props.active !== false) {
@@ -717,29 +725,56 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
   );
   const canApplyOptionImmediately = Boolean(activeSelection && !resolved.unavailable);
 
+  function commitImmediateOption(nextSelection: Record<string, unknown>) {
+    const seq = ++optionWriteSeqRef.current;
+    void Promise.resolve()
+      .then(() => props.onSelect(nextSelection, { keepOpen: true }))
+      .then(
+        (result) => {
+          if (result === false && optionWriteSeqRef.current === seq) {
+            setEffort(latestResolvedRef.current.effort);
+            setFast(latestResolvedRef.current.fast);
+          }
+        },
+        () => {
+          if (optionWriteSeqRef.current === seq) {
+            setEffort(latestResolvedRef.current.effort);
+            setFast(latestResolvedRef.current.fast);
+          }
+        },
+      );
+  }
+
   function handleSelectEffort(nextEffort: MobileEffortLevel) {
-    if (nextEffort.toLowerCase() === effort.toLowerCase()) return;
+    if (nextEffort === effort) return;
+    const nextFast = capabilities.supportsFast ? fast : false;
     setEffort(nextEffort);
+    if (nextFast !== fast) setFast(nextFast);
     void Haptics.selectionAsync().catch(() => {});
     if (canApplyOptionImmediately && activeSelection) {
-      props.onSelect(
+      commitImmediateOption(
         buildSelectionWithOptions(activeSelection, {
           effort: nextEffort,
-          fast: capabilities.supportsFast ? fast : false,
+          fast: nextFast,
         }),
-        { keepOpen: true },
       );
     }
   }
 
   function handleToggleFast() {
     const nextFast = !fast;
+    if (nextFast && !capabilities.supportsFast) return;
+    const nextEffort = props.excludeOptInEfforts && effort.trim().toLowerCase() === 'persistent' ? '' : effort;
     setFast(nextFast);
+    if (nextEffort !== effort) setEffort(nextEffort);
     void Haptics.selectionAsync().catch(() => {});
     if (canApplyOptionImmediately && activeSelection) {
-      props.onSelect(buildSelectionWithOptions(activeSelection, { effort, fast: nextFast }), {
-        keepOpen: true,
-      });
+      commitImmediateOption(
+        buildSelectionWithOptions(activeSelection, {
+          effort: nextEffort,
+          fast: nextFast,
+        }),
+      );
     }
   }
 
@@ -760,7 +795,10 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
     currentMetaParts.push(tMobile(props.language, 'mobile.bots.botOverride'));
   }
 
-  const routes = activeCatalog?.routes ?? [];
+  const routes = useMemo(
+    () => filterSelectableMobileRoutes(activeCatalog?.routes ?? [], activeSelection),
+    [activeCatalog?.routes, activeSelection],
+  );
   const models = activeCatalog?.models ?? [];
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -967,11 +1005,7 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
                 onPress={() =>
                   props.onSelect(
                     resolvePickerRowSelectionPayload({
-                      targetSelection: {
-                        kind:
-                          route.kind === 'provider' || route.kind === 'providerRoute' ? 'providerRoute' : 'modelRoute',
-                        routeId: route.id,
-                      },
+                      targetSelection: buildMobileRouteRowSelection(route, activeSelection),
                       isCurrentlySelected: isSelected,
                       hasActiveSelection: canApplyOptionImmediately,
                       effort,

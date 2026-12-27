@@ -48,6 +48,8 @@ export interface SelectionModelCapabilities {
   supportsFast: boolean;
   /** True when the Fast mode chip should be rendered (supported or currently enabled on the selection). */
   showFastToggle: boolean;
+  /** True when matched models came from a legacy scrubbed catalog that omitted the `efforts` field entirely. */
+  capabilitiesUnknown: boolean;
 }
 
 export function normalizeEffort(value: unknown): MobileEffortLevel {
@@ -185,6 +187,7 @@ export function resolveSelectionModelCapabilities(
   const supportsFast = matchedModels.some((m) => m.fast === true);
   const showFastToggle = supportsFast || selection?.fast === true;
   const defaultEffort = matchedModels.map((m) => normalizeEffort(m.defaultEffort)).find((e) => Boolean(e)) || undefined;
+  const capabilitiesUnknown = matchedModels.length > 0 && matchedModels.every((m) => m.efforts === undefined);
 
   return {
     supportedEfforts,
@@ -192,6 +195,73 @@ export function resolveSelectionModelCapabilities(
     ...(defaultEffort ? { defaultEffort } : {}),
     supportsFast,
     showFastToggle,
+    capabilitiesUnknown,
+  };
+}
+
+/**
+ * Formats a concise human-readable model summary including short effort and Fast tags
+ * (used by Flow/Schedule form rows and composer pills).
+ */
+export function formatResolvedModelSummary(
+  resolved: Pick<ResolvedMobileModelSelection, 'label' | 'effort' | 'fast'>,
+  language: MobileLanguage,
+): string {
+  const parts = [resolved.label];
+  const shortEffort = formatEffortLabel(resolved.effort, language, true);
+  if (shortEffort) parts.push(shortEffort);
+  if (resolved.fast) parts.push(tMobile(language, 'mobile.bots.fast'));
+  return parts.join(' · ');
+}
+
+/**
+ * Filters routes for Mobile's flat route list: `modelRoute` entries are always selectable,
+ * whereas `providerRoute` pools require an explicit `modelKey` and are only retained when
+ * matching an already-active `providerRoute` selection (preserving its `modelKey`).
+ */
+export function filterSelectableMobileRoutes<TRoute extends { id: string; kind?: string }>(
+  routes: readonly TRoute[],
+  activeSelection: Record<string, unknown> | undefined,
+): TRoute[] {
+  const activeRouteId =
+    activeSelection?.kind === 'providerRoute' &&
+    typeof activeSelection.routeId === 'string' &&
+    typeof activeSelection.modelKey === 'string' &&
+    activeSelection.modelKey.trim().length > 0
+      ? activeSelection.routeId
+      : undefined;
+  return routes.filter((route) => {
+    const isProviderPool = route.kind === 'provider' || route.kind === 'providerRoute';
+    if (!isProviderPool) return true;
+    return activeRouteId !== undefined && route.id === activeRouteId;
+  });
+}
+
+/**
+ * Builds the canonical target selection for a tapped route row, preserving `modelKey`
+ * for an active `providerRoute` pool so host validation never rejects it.
+ */
+export function buildMobileRouteRowSelection(
+  route: { id: string; kind?: string },
+  activeSelection: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const isProviderPool = route.kind === 'provider' || route.kind === 'providerRoute';
+  if (
+    isProviderPool &&
+    activeSelection?.kind === 'providerRoute' &&
+    activeSelection.routeId === route.id &&
+    typeof activeSelection.modelKey === 'string' &&
+    activeSelection.modelKey.trim().length > 0
+  ) {
+    return {
+      kind: 'providerRoute',
+      routeId: route.id,
+      modelKey: activeSelection.modelKey,
+    };
+  }
+  return {
+    kind: 'modelRoute',
+    routeId: route.id,
   };
 }
 
@@ -216,7 +286,8 @@ export function buildSelectionWithOptions(
  * Builds the selection payload when tapping a model or route row in `InlineModelPickerContent`.
  * Switching to a different model resets stale effort/fast (matching Desktop `ModelPicker.tsx`);
  * tapping the already-selected model or picking a first model from an unset state preserves
- * only options supported by the target model.
+ * only options supported by the target model (aligning effort casing to the model's declared tier,
+ * and preserving existing effort on legacy scrubbed catalogs where `efforts` was omitted).
  */
 export function resolvePickerRowSelectionPayload(params: {
   targetSelection: Record<string, unknown>;
@@ -234,10 +305,12 @@ export function resolvePickerRowSelectionPayload(params: {
     excludeOptInEfforts: params.excludeOptInEfforts,
   });
   const normalizedEffort = normalizeEffort(params.effort);
+  const matchedTier = normalizedEffort
+    ? caps.supportedEfforts.find((tier) => tier.toLowerCase() === normalizedEffort.toLowerCase())
+    : undefined;
+  const allowLegacyOptIn = !params.excludeOptInEfforts || normalizedEffort.toLowerCase() !== 'persistent';
   const compatibleEffort =
-    normalizedEffort && caps.supportedEfforts.some((tier) => tier.toLowerCase() === normalizedEffort.toLowerCase())
-      ? normalizedEffort
-      : '';
+    matchedTier ?? (caps.capabilitiesUnknown && normalizedEffort && allowLegacyOptIn ? normalizedEffort : '');
   const compatibleFast = params.fast === true && caps.supportsFast;
   return buildSelectionWithOptions(params.targetSelection, {
     effort: compatibleEffort,

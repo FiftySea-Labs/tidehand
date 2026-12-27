@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Alert } from 'react-native';
 import type { MobileModelCatalog } from '../../features/bots/botChatStore';
 import { buildFlowPrivilegeSaveInput } from '../../features/flows/flowPrivilegeHelpers';
@@ -29,20 +30,50 @@ export function FlowPermissionSheet(props: {
   onClose: () => void;
 }) {
   const { flow } = props;
+  const latestFlowRef = useRef<MobileFlowSummary | null | undefined>(flow);
+  if (
+    flow &&
+    (!latestFlowRef.current ||
+      latestFlowRef.current.id !== flow.id ||
+      (flow.version ?? 0) >= (latestFlowRef.current.version ?? 0))
+  ) {
+    latestFlowRef.current = flow;
+  } else if (!flow) {
+    latestFlowRef.current = flow;
+  }
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+
   if (!flow) return null;
   const showPermission = props.mode ? props.mode === 'permission' : props.visible === true;
   const showCapabilities = props.mode === 'capabilities';
   const showNotifyGuard = props.mode === 'notifyGuard';
   const showModel = props.mode === 'model';
 
-  async function saveModelSelection(selection: Record<string, unknown> | null, options?: { keepOpen?: boolean }) {
-    if (!flow || !props.canEdit) return;
+  async function saveModelSelection(
+    selection: Record<string, unknown> | null,
+    options?: { keepOpen?: boolean },
+  ): Promise<boolean> {
+    if (!latestFlowRef.current || !props.canEdit) return false;
+    const prevQueue = saveQueueRef.current;
+    let releaseQueue!: () => void;
+    saveQueueRef.current = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
+    await prevQueue;
     try {
-      const updated = await props.saveFlow(buildFlowPrivilegeSaveInput(flow, { selection }));
-      if (updated) props.onUpdated(updated);
+      const currentFlow = latestFlowRef.current;
+      if (!currentFlow || !props.canEdit) return false;
+      const updated = await props.saveFlow(buildFlowPrivilegeSaveInput(currentFlow, { selection }));
+      if (!updated) return false;
+      latestFlowRef.current = updated;
+      props.onUpdated(updated);
       if (!options?.keepOpen) props.onClose();
+      return true;
     } catch (err) {
       Alert.alert(tMobile(props.language, 'mobile.flows.defaultModel'), formatRemoteErrorMessage(err, props.language));
+      return false;
+    } finally {
+      releaseQueue();
     }
   }
 
@@ -96,7 +127,7 @@ export function FlowPermissionSheet(props: {
         allowClear
         clearLabel={tMobile(props.language, 'mobile.flows.followWorkspaceDefault')}
         onClear={() => void saveModelSelection(null)}
-        onSelect={(selection, options) => void saveModelSelection(selection, options)}
+        onSelect={(selection, options) => saveModelSelection(selection, options)}
         onClose={props.onClose}
       />
     </>

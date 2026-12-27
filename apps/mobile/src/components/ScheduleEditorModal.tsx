@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileBotSummary, MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
-import { resolveEffectiveModelSelection } from '../features/bots/modelSelection';
+import { formatResolvedModelSummary, resolveEffectiveModelSelection } from '../features/bots/modelSelection';
 import {
   buildInitialFlowInputValues,
   type MobileFlowInputField,
@@ -459,11 +459,12 @@ export function ScheduleEditorModal(props: {
   );
   const resolvedModelLabel = useMemo(() => {
     if (!modelOverride) return tMobile(props.language, 'mobile.flows.followTargetDefault');
-    return resolveEffectiveModelSelection({
+    const resolved = resolveEffectiveModelSelection({
       botSelection: modelOverride,
       catalog: modelCatalog,
       language: props.language,
-    }).label;
+    });
+    return formatResolvedModelSummary(resolved, props.language);
   }, [modelCatalog, modelOverride, props.language]);
 
   async function handlePickFlowInputFile(field: MobileFlowInputField) {

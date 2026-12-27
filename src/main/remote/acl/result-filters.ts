@@ -1055,14 +1055,17 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         typeof item.connectionId === 'string' && stepCommittedConnectionIds.has(item.connectionId)
           ? { streamingMode: 'step-committed' as const }
           : {};
+      const sanitizeEffortToken = (value: unknown): string | undefined => {
+        if (typeof value !== 'string') return undefined;
+        const trimmed = value.trim();
+        if (!trimmed || trimmed.length > 64 || /[\u0000-\u001f\u007f]/u.test(trimmed)) return undefined;
+        return trimmed;
+      };
       const capabilityFieldsFor = (item: Record<string, unknown>) => {
         const efforts = Array.isArray(item.efforts)
-          ? item.efforts.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+          ? item.efforts.map(sanitizeEffortToken).filter((value): value is string => value !== undefined)
           : undefined;
-        const defaultEffort =
-          typeof item.defaultEffort === 'string' && item.defaultEffort.trim().length > 0
-            ? item.defaultEffort.trim()
-            : undefined;
+        const defaultEffort = sanitizeEffortToken(item.defaultEffort);
         return {
           ...(efforts !== undefined ? { efforts } : {}),
           ...(defaultEffort !== undefined ? { defaultEffort } : {}),

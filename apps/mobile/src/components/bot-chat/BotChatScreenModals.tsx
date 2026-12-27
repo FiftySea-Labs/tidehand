@@ -490,9 +490,13 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
                 catalog: modelCatalog,
                 language,
               });
-              void setConversationModelOverride(plan.botId, plan.sessionId, plan.selection)
+              return setConversationModelOverride(plan.botId, plan.sessionId, plan.selection)
                 .then((updated) => {
-                  if (updated && !updated.modelOverride) {
+                  if (updated === undefined) {
+                    setSelectedModelKey(resolvedModelSelection.selectionKey);
+                    return false;
+                  }
+                  if (!updated.modelOverride) {
                     flashNotice(
                       tMobile(
                         language,
@@ -508,11 +512,12 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
                       ),
                     );
                   }
-                  return getConversationContext(plan.botId, plan.sessionId)
+                  void getConversationContext(plan.botId, plan.sessionId)
                     .then((snap) => setSessionContextSnap(snap))
                     .catch(() => {
                       // Best-effort context gauge refresh after session model switch.
                     });
+                  return true;
                 })
                 .catch((err) => {
                   setSelectedModelKey(resolvedModelSelection.selectionKey);
@@ -522,8 +527,10 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
                   } else {
                     flashNotice(formatRemoteErrorMessage(err, language));
                   }
+                  return false;
                 });
-            } else if (plan.kind === 'stage_draft') {
+            }
+            if (plan.kind === 'stage_draft') {
               setDraftModelOverride?.(plan.normalizedOverride);
               if (plan.normalizedOverride) {
                 setSelectedModelKey(plan.selectionKey);
@@ -538,13 +545,25 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
                 setSelectedModelKey(botDefaultSelection.selectionKey);
                 flashNotice(tMobile(language, 'mobile.bots.sessionModelResetDone'));
               }
-            } else if (plan.kind === 'persist_bot_default') {
-              setSelectedModelKey(plan.selectionKey);
-              void selectBotModel(plan.botId, plan.selection).catch((err) => {
-                setSelectedModelKey(resolvedModelSelection.selectionKey);
-                flashNotice(formatRemoteErrorMessage(err, language));
-              });
+              return true;
             }
+            if (plan.kind === 'persist_bot_default') {
+              setSelectedModelKey(plan.selectionKey);
+              return selectBotModel(plan.botId, plan.selection)
+                .then((committed) => {
+                  if (committed === false) {
+                    setSelectedModelKey(resolvedModelSelection.selectionKey);
+                    return false;
+                  }
+                  return true;
+                })
+                .catch((err) => {
+                  setSelectedModelKey(resolvedModelSelection.selectionKey);
+                  flashNotice(formatRemoteErrorMessage(err, language));
+                  return false;
+                });
+            }
+            return false;
           }}
           onClose={() => {
             setShowModels(false);
