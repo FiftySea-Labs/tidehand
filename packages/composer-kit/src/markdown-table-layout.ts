@@ -188,6 +188,7 @@ export function computeMarkdownTableLayout(
   }
 
   const naturalWidths: number[] = [];
+  const minWidths: number[] = [];
   const isCompactIndexCol: boolean[] = [];
 
   for (let c = 0; c < colCount; c += 1) {
@@ -210,11 +211,44 @@ export function computeMarkdownTableLayout(
     const minW = compact
       ? MOBILE_MIN_NARROW_COL_WIDTH
       : Math.max(MOBILE_MIN_TEXT_COL_WIDTH, Math.min(180, maxTokenPx + cellExtra));
+    minWidths.push(minW);
     naturalWidths.push(Math.max(minW, Math.min(MOBILE_MAX_COL_WIDTH, maxTextPx + cellExtra)));
   }
 
   const naturalTotal = naturalWidths.reduce((sum, w) => sum + w, 0);
   const safeContainer = Math.max(0, Math.floor(containerWidth));
+
+  // Two-column tables on mobile fit cleanly inside the viewport whenever both columns can
+  // stay above their indivisible-token minimums, adapting directionally for key/value and
+  // wide-left/compact-right layouts while preserving horizontal scroll for unbreakable tokens.
+  if (colCount === 2 && safeContainer >= 240 && naturalTotal > safeContainer) {
+    const min0 = minWidths[0]!;
+    const min1 = minWidths[1]!;
+    if (min0 + min1 <= safeContainer) {
+      if (naturalWidths[1]! <= Math.floor(safeContainer * 0.35)) {
+        const col1 = Math.max(min1, naturalWidths[1]!);
+        const col0 = safeContainer - col1;
+        if (col0 >= min0) {
+          return {
+            columnWidths: [col0, col1],
+            totalWidth: safeContainer,
+            overflows: false,
+          };
+        }
+      } else {
+        const labelCap = Math.max(MOBILE_MIN_TEXT_COL_WIDTH, Math.floor(safeContainer * 0.42));
+        const col0 = Math.max(min0, Math.min(naturalWidths[0]!, labelCap));
+        const col1 = safeContainer - col0;
+        if (col1 >= Math.max(140, min1)) {
+          return {
+            columnWidths: [col0, col1],
+            totalWidth: safeContainer,
+            overflows: false,
+          };
+        }
+      }
+    }
+  }
 
   if (safeContainer <= 0 || naturalTotal >= safeContainer) {
     return {

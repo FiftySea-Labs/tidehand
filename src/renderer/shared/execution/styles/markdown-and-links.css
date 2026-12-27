@@ -81,24 +81,38 @@
 /* Rich Markdown rendering */
 .md-content {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
   max-width: 100%;
   font-size: var(--text-chat);
-  line-height: 1.68;
+  line-height: 1.72;
+  color: var(--prose-body, var(--text));
 }
 .md-prose {
   min-width: 0;
+  color: var(--prose-body, var(--text));
+  text-autospace: normal;
+  line-break: strict;
+  font-kerning: normal;
+  font-feature-settings: "kern" 1;
 }
 .md-prose-block {
   min-width: 0;
 }
+.md-prose > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6),
+.md-prose-block > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
+  max-width: var(--prose-measure, 100%);
+}
 .md-prose > .md-prose-block + .md-prose-block,
 .md-prose > * + * {
-  margin-top: 10px;
+  margin-top: 14px;
 }
 .md-prose-block > * + * {
-  margin-top: 10px;
+  margin-top: 14px;
+}
+.md-prose :is(h1, h2, h3, h4) + *,
+.md-prose-block:has(> :is(h1, h2, h3, h4):last-child) + .md-prose-block {
+  margin-top: 6px;
 }
 .th-stream-chunk {
   animation: thStreamReveal var(--motion-stream-reveal) var(--ease-out) both;
@@ -186,32 +200,57 @@
   animation: none;
   opacity: 0.65;
 }
+.md-prose strong,
+.md-prose b {
+  color: var(--text);
+  font-weight: 600;
+}
 .md-prose h1,
 .md-prose h2,
 .md-prose h3,
 .md-prose h4 {
+  color: var(--text);
   font-weight: 600;
-  line-height: 1.35;
-  margin-top: 20px;
-  margin-bottom: 6px;
+  line-height: 1.38;
+  margin-top: 1.4em;
+  margin-bottom: 0.35em;
 }
 .md-prose h1 {
-  font-size: 18px;
+  font-size: 1.38em;
+  letter-spacing: -0.02em;
+  margin-top: 1.25em;
+  margin-bottom: 0.45em;
 }
 .md-prose h2 {
-  font-size: 16px;
-  margin-top: 22px;
+  font-size: 1.22em;
+  letter-spacing: -0.015em;
+  margin-top: 1.38em;
+  margin-bottom: 0.4em;
 }
 .md-prose h3 {
-  font-size: 15px;
-  margin-top: 20px;
+  font-size: 1.11em;
+  letter-spacing: -0.01em;
+  margin-top: 1.26em;
+  margin-bottom: 0.35em;
+}
+.md-prose h4 {
+  font-size: 1.03em;
+  margin-top: 1.15em;
+  margin-bottom: 0.3em;
+}
+.md-content > .md-prose:first-child > :is(h1, h2, h3, h4):first-child,
+.md-content > .md-prose:first-child > .md-prose-block:first-child > :is(h1, h2, h3, h4):first-child {
+  margin-top: 0;
 }
 .md-prose ul,
 .md-prose ol {
   padding-left: 20px;
 }
 .md-prose li + li {
-  margin-top: 8px;
+  margin-top: 6px;
+}
+.md-prose li > :is(ul, ol) {
+  margin-top: 4px;
 }
 .md-prose .katex {
   font-size: 1.06em;
@@ -225,18 +264,28 @@
   padding: 2px 0;
 }
 .md-prose blockquote {
-  margin: 8px 0;
-  padding: 4px 12px;
+  margin: 14px 0;
+  padding: 2px 0 2px 14px;
   border-left: 2px solid var(--field-line);
   color: var(--muted);
+  font-style: normal;
 }
 .md-prose code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
-  padding: 1.5px 5.5px;
+  font-size: 0.84em;
+  padding: 0.08em 0.36em;
   border-radius: 5px;
-  background: var(--quiet);
+  background: var(--inline-code-bg, var(--quiet));
+  color: var(--prose-code-text, var(--text));
+  border: 0;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.md-prose :is(strong, b, h1, h2, h3, h4) code {
   color: var(--text);
+}
+:root[data-contrast="high"] .md-prose code {
+  border: 1px solid var(--field-line);
 }
 /* Hybrid Layered Inline Article Links (Style A):
  * - Prose web/mail links keep inherited ink with a leading 1.5px icon and subtle persistent underline.
@@ -570,11 +619,11 @@
 }
 .md-table :is(th, td) code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
-  padding: 1px 5px;
+  font-size: 0.84em;
+  padding: 0.06em 0.34em;
   border-radius: 5px;
-  background: var(--quiet);
-  color: var(--text);
+  background: var(--inline-code-bg, var(--quiet));
+  color: var(--prose-code-text, var(--text));
 }
 .md-table :is(th, td) .katex {
   font-size: 1.04em;

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SandboxedWebView } from '../rich-content/SandboxedWebView';
 import { normalizeMobileActionCard, normalizeProactiveFeedbackBlock } from '@tidehand/remote-protocol';
 import {
@@ -102,6 +102,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     ...(a2uiSpec?.initialValues ?? {}),
   }));
   const [submittedLabel, setSubmittedLabel] = useState<string | null>(persistedSubmittedLabel);
+  const [submittedExpanded, setSubmittedExpanded] = useState<boolean>(false);
   const [dismissed, setDismissed] = useState<boolean>(
     !persistedSubmittedLabel &&
       (persistedDismissed || (isInlineMarkdownBlock && readInlineDismissedMobile(inlineStorageKey))),
@@ -124,6 +125,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
       prevPersistedDismissedRef.current = persistedDismissed;
       setFieldValues({ ...(a2uiSpec?.initialValues ?? {}) });
       setSubmittedLabel(persistedSubmittedLabel);
+      setSubmittedExpanded(false);
       setDismissed(
         !persistedSubmittedLabel &&
           (persistedDismissed || (isInlineMarkdownBlock && readInlineDismissedMobile(inlineStorageKey))),
@@ -133,7 +135,10 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
       return;
     }
     if (persistedSubmittedLabel) {
-      setSubmittedLabel(persistedSubmittedLabel);
+      setSubmittedLabel((prev) => {
+        if (!prev) setSubmittedExpanded(false);
+        return persistedSubmittedLabel;
+      });
       setDismissed(false);
       prevPersistedDismissedRef.current = false;
     } else if (persistedDismissed !== prevPersistedDismissedRef.current) {
@@ -353,6 +358,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         groupSessionId: props.groupSessionId,
       });
       if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmittedExpanded(false);
         setSubmittedLabel(cardAction.actionLabel);
       }
     } catch (err) {
@@ -412,21 +418,72 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     );
   }
 
+  const isSubmitted = Boolean(submittedLabel);
+  const hasSubmittedDetails = Boolean(a2uiSpec.description || (a2uiSpec.images && a2uiSpec.images.length > 0));
+  const showSubmittedBody = !isSubmitted || (submittedExpanded && hasSubmittedDetails);
+
   return (
     <View
       style={[
         styles.card,
-        { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.border, borderRadius: 18 },
+        {
+          backgroundColor: isSubmitted ? theme.colors.surfaceL2 : theme.colors.surfaceL3,
+          borderColor: theme.colors.border,
+          borderRadius: isSubmitted ? 14 : 18,
+        },
       ]}
     >
       <View
-        style={[styles.banner, { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border }]}
+        style={[
+          styles.banner,
+          {
+            backgroundColor: isSubmitted ? 'transparent' : theme.colors.surfaceL2,
+            borderBottomColor: theme.colors.border,
+            borderBottomWidth: showSubmittedBody ? StyleSheet.hairlineWidth : 0,
+          },
+        ]}
       >
-        <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+        <Text
+          style={{
+            color: isSubmitted ? theme.colors.textSecondary : theme.colors.text,
+            fontSize: 13,
+            fontWeight: '600',
+            flex: 1,
+          }}
+          numberOfLines={1}
+        >
           {a2uiSpec.title}
         </Text>
         {submittedLabel ? (
-          <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>✓ {submittedLabel}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, maxWidth: '62%' }}>
+            <Text
+              numberOfLines={1}
+              style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600', flexShrink: 1 }}
+            >
+              ✓ {submittedLabel}
+            </Text>
+            {hasSubmittedDetails ? (
+              <Pressable
+                onPress={() => setSubmittedExpanded((v) => !v)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: submittedExpanded }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}
+              >
+                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '500' }}>
+                  {submittedExpanded
+                    ? tMobile(language, 'common.longMsg.collapse')
+                    : tMobile(language, 'common.action.viewDetails')}
+                </Text>
+                <Reicon
+                  name={submittedExpanded ? 'chevronUp' : 'chevronDown'}
+                  color={theme.colors.muted}
+                  size={12}
+                  boxSize={14}
+                />
+              </Pressable>
+            ) : null}
+          </View>
         ) : !props.disabled && !submitting ? (
           <Pressable
             onPress={() => void toggleDismiss(true)}
@@ -438,37 +495,193 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
           </Pressable>
         ) : null}
       </View>
-      <View style={styles.body}>
-        {a2uiSpec.description ? (
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, lineHeight: 20 }}>
-            {a2uiSpec.description}
-          </Text>
-        ) : null}
+      {showSubmittedBody ? (
+        <View style={styles.body}>
+          {a2uiSpec.description ? (
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 13, lineHeight: 19 }}>
+              {a2uiSpec.description}
+            </Text>
+          ) : null}
 
-        {a2uiSpec.images && a2uiSpec.images.length > 0 ? (
-          <View style={{ gap: 8 }}>
-            {a2uiSpec.images.map((img) => (
-              <MobileMarkdownImage
-                key={img.id}
-                alt={img.alt ?? ''}
-                url={img.url}
-                language={language}
-                remoteImagesEnabled={false}
-              />
-            ))}
-          </View>
-        ) : null}
+          {a2uiSpec.images && a2uiSpec.images.length > 0 ? (
+            <View style={{ gap: 8 }}>
+              {a2uiSpec.images.map((img) => (
+                <MobileMarkdownImage
+                  key={img.id}
+                  alt={img.alt ?? ''}
+                  url={img.url}
+                  language={language}
+                  remoteImagesEnabled={false}
+                />
+              ))}
+            </View>
+          ) : null}
 
-        {submittedLabel ? null : (
-          <>
-            {a2uiSpec.fields.map((field) => {
-              const rawVal = fieldValues[field.id];
-              if (field.kind === 'single_select' || field.kind === 'multi_select') {
-                const selectedList = Array.isArray(rawVal)
-                  ? rawVal.map(String)
-                  : typeof rawVal === 'string' && rawVal
-                    ? [rawVal]
-                    : [];
+          {submittedLabel ? null : (
+            <>
+              {a2uiSpec.fields.map((field) => {
+                const rawVal = fieldValues[field.id];
+                if (field.kind === 'single_select' || field.kind === 'multi_select') {
+                  const selectedList = Array.isArray(rawVal)
+                    ? rawVal.map(String)
+                    : typeof rawVal === 'string' && rawVal
+                      ? [rawVal]
+                      : [];
+                  return (
+                    <View key={field.id} style={{ gap: 6 }}>
+                      {field.label ? (
+                        <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                          {field.label}
+                          {field.required ? ' *' : ''}
+                        </Text>
+                      ) : null}
+                      <View style={styles.optionRow}>
+                        {(field.options ?? []).map((opt) => {
+                          const active = selectedList.includes(opt.value);
+                          return (
+                            <Pressable
+                              key={opt.value}
+                              disabled={locked}
+                              onPress={() => {
+                                if (field.kind === 'single_select') {
+                                  setFieldValue(field.id, a2uiSpec.isStructured ? [opt.value] : opt.value);
+                                } else {
+                                  const next = active
+                                    ? selectedList.filter((item) => item !== opt.value)
+                                    : [...selectedList, opt.value];
+                                  setFieldValue(field.id, next);
+                                }
+                              }}
+                              style={[
+                                styles.optionChip,
+                                {
+                                  backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                                  borderColor: active ? theme.colors.accent : theme.colors.border,
+                                },
+                              ]}
+                            >
+                              <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
+                                {active ? `✓ ${opt.label}` : opt.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  );
+                }
+                if (field.kind === 'slider') {
+                  const min = field.min ?? 0;
+                  const max = field.max ?? min + 100;
+                  const step = field.step ?? 1;
+                  const currentNum =
+                    typeof rawVal === 'number' && Number.isFinite(rawVal)
+                      ? rawVal
+                      : typeof rawVal === 'string' && rawVal.trim() && Number.isFinite(Number(rawVal))
+                        ? Number(rawVal)
+                        : min;
+                  const clamped = Math.max(min, Math.min(max, currentNum));
+                  const pct = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
+                  const adjust = (delta: number) => {
+                    const next = Math.max(min, Math.min(max, Number((clamped + delta).toFixed(6))));
+                    setFieldValue(field.id, next);
+                  };
+                  return (
+                    <View key={field.id} style={{ gap: 6 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                          {field.label}
+                          {field.required ? ' *' : ''}
+                        </Text>
+                        <Text
+                          style={{
+                            color: theme.colors.text,
+                            fontSize: 12.5,
+                            fontWeight: '600',
+                            fontVariant: ['tabular-nums'],
+                          }}
+                        >
+                          {clamped}
+                        </Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                        <Pressable
+                          disabled={locked || clamped <= min}
+                          onPress={() => adjust(-step)}
+                          style={[
+                            styles.optionChip,
+                            {
+                              minWidth: 34,
+                              alignItems: 'center',
+                              backgroundColor: theme.colors.quiet,
+                              borderColor: theme.colors.border,
+                              opacity: locked || clamped <= min ? 0.45 : 1,
+                            },
+                          ]}
+                        >
+                          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>−</Text>
+                        </Pressable>
+                        <View
+                          style={{
+                            flex: 1,
+                            height: 6,
+                            borderRadius: 3,
+                            backgroundColor: theme.colors.quiet,
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: `${pct}%`,
+                              height: '100%',
+                              backgroundColor: theme.colors.accent,
+                              borderRadius: 3,
+                            }}
+                          />
+                        </View>
+                        <Pressable
+                          disabled={locked || clamped >= max}
+                          onPress={() => adjust(step)}
+                          style={[
+                            styles.optionChip,
+                            {
+                              minWidth: 34,
+                              alignItems: 'center',
+                              backgroundColor: theme.colors.quiet,
+                              borderColor: theme.colors.border,
+                              opacity: locked || clamped >= max ? 0.45 : 1,
+                            },
+                          ]}
+                        >
+                          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>+</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                }
+                if (field.kind === 'toggle') {
+                  const checked = rawVal === true;
+                  return (
+                    <Pressable
+                      key={field.id}
+                      disabled={locked}
+                      onPress={() => setFieldValue(field.id, !checked)}
+                      style={[
+                        styles.optionChip,
+                        {
+                          alignSelf: 'flex-start',
+                          backgroundColor: checked ? theme.colors.selected : theme.colors.quiet,
+                          borderColor: checked ? theme.colors.accent : theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: checked ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
+                        {checked ? `✓ ${field.label}` : field.label}
+                      </Text>
+                    </Pressable>
+                  );
+                }
+                const strVal = typeof rawVal === 'string' ? rawVal : typeof rawVal === 'number' ? String(rawVal) : '';
                 return (
                   <View key={field.id} style={{ gap: 6 }}>
                     {field.label ? (
@@ -477,227 +690,73 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
                         {field.required ? ' *' : ''}
                       </Text>
                     ) : null}
-                    <View style={styles.optionRow}>
-                      {(field.options ?? []).map((opt) => {
-                        const active = selectedList.includes(opt.value);
-                        return (
-                          <Pressable
-                            key={opt.value}
-                            disabled={locked}
-                            onPress={() => {
-                              if (field.kind === 'single_select') {
-                                setFieldValue(field.id, a2uiSpec.isStructured ? [opt.value] : opt.value);
-                              } else {
-                                const next = active
-                                  ? selectedList.filter((item) => item !== opt.value)
-                                  : [...selectedList, opt.value];
-                                setFieldValue(field.id, next);
-                              }
-                            }}
-                            style={[
-                              styles.optionChip,
-                              {
-                                backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                                borderColor: active ? theme.colors.accent : theme.colors.border,
-                              },
-                            ]}
-                          >
-                            <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
-                              {active ? `✓ ${opt.label}` : opt.label}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                );
-              }
-              if (field.kind === 'slider') {
-                const min = field.min ?? 0;
-                const max = field.max ?? min + 100;
-                const step = field.step ?? 1;
-                const currentNum =
-                  typeof rawVal === 'number' && Number.isFinite(rawVal)
-                    ? rawVal
-                    : typeof rawVal === 'string' && rawVal.trim() && Number.isFinite(Number(rawVal))
-                      ? Number(rawVal)
-                      : min;
-                const clamped = Math.max(min, Math.min(max, currentNum));
-                const pct = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
-                const adjust = (delta: number) => {
-                  const next = Math.max(min, Math.min(max, Number((clamped + delta).toFixed(6))));
-                  setFieldValue(field.id, next);
-                };
-                return (
-                  <View key={field.id} style={{ gap: 6 }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
-                        {field.label}
-                        {field.required ? ' *' : ''}
-                      </Text>
-                      <Text
-                        style={{
+                    <TextInput
+                      value={strVal}
+                      editable={!locked}
+                      multiline={field.kind === 'textarea'}
+                      keyboardType={field.kind === 'number' ? 'numeric' : 'default'}
+                      onChangeText={(txt) => setFieldValue(field.id, txt)}
+                      placeholder={field.placeholder || translateMobile(language, 'attentionInputPlaceholder')}
+                      placeholderTextColor={theme.colors.muted}
+                      style={[
+                        styles.inputBox,
+                        {
+                          backgroundColor: theme.colors.background,
+                          borderColor: theme.colors.fieldBorder,
                           color: theme.colors.text,
-                          fontSize: 12.5,
-                          fontWeight: '600',
-                          fontVariant: ['tabular-nums'],
-                        }}
-                      >
-                        {clamped}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                      <Pressable
-                        disabled={locked || clamped <= min}
-                        onPress={() => adjust(-step)}
-                        style={[
-                          styles.optionChip,
-                          {
-                            minWidth: 34,
-                            alignItems: 'center',
-                            backgroundColor: theme.colors.quiet,
-                            borderColor: theme.colors.border,
-                            opacity: locked || clamped <= min ? 0.45 : 1,
-                          },
-                        ]}
-                      >
-                        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>−</Text>
-                      </Pressable>
-                      <View
-                        style={{
-                          flex: 1,
-                          height: 6,
-                          borderRadius: 3,
-                          backgroundColor: theme.colors.quiet,
-                          overflow: 'hidden',
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: `${pct}%`,
-                            height: '100%',
-                            backgroundColor: theme.colors.accent,
-                            borderRadius: 3,
-                          }}
-                        />
-                      </View>
-                      <Pressable
-                        disabled={locked || clamped >= max}
-                        onPress={() => adjust(step)}
-                        style={[
-                          styles.optionChip,
-                          {
-                            minWidth: 34,
-                            alignItems: 'center',
-                            backgroundColor: theme.colors.quiet,
-                            borderColor: theme.colors.border,
-                            opacity: locked || clamped >= max ? 0.45 : 1,
-                          },
-                        ]}
-                      >
-                        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>+</Text>
-                      </Pressable>
-                    </View>
+                          fontSize: theme.typography.base,
+                          ...(field.kind === 'textarea' ? { minHeight: 72, textAlignVertical: 'top' } : {}),
+                        },
+                      ]}
+                    />
                   </View>
                 );
-              }
-              if (field.kind === 'toggle') {
-                const checked = rawVal === true;
-                return (
+              })}
+
+              {submitError ? <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{submitError}</Text> : null}
+
+              <View style={styles.actions}>
+                {a2uiSpec.actions.map((act) => (
                   <Pressable
-                    key={field.id}
+                    key={act.sourceComponentId}
                     disabled={locked}
-                    onPress={() => setFieldValue(field.id, !checked)}
+                    onPress={() => void fireAction(act)}
                     style={[
-                      styles.optionChip,
+                      styles.btn,
                       {
-                        alignSelf: 'flex-start',
-                        backgroundColor: checked ? theme.colors.selected : theme.colors.quiet,
-                        borderColor: checked ? theme.colors.accent : theme.colors.border,
+                        backgroundColor:
+                          act.style === 'danger'
+                            ? theme.colors.dangerBg
+                            : act.style === 'primary'
+                              ? theme.colors.ctaNeutral
+                              : theme.colors.quiet,
+                        borderRadius: theme.radius.pill,
+                        opacity: locked ? 0.6 : 1,
+                        flex: 1,
                       },
                     ]}
                   >
-                    <Text style={{ color: checked ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
-                      {checked ? `✓ ${field.label}` : field.label}
+                    <Text
+                      style={{
+                        color:
+                          act.style === 'danger'
+                            ? theme.colors.dangerFg
+                            : act.style === 'primary'
+                              ? theme.colors.onCtaNeutral
+                              : theme.colors.text,
+                        fontSize: 13.5,
+                        fontWeight: '600',
+                      }}
+                    >
+                      {act.label}
                     </Text>
                   </Pressable>
-                );
-              }
-              const strVal = typeof rawVal === 'string' ? rawVal : typeof rawVal === 'number' ? String(rawVal) : '';
-              return (
-                <View key={field.id} style={{ gap: 6 }}>
-                  {field.label ? (
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
-                      {field.label}
-                      {field.required ? ' *' : ''}
-                    </Text>
-                  ) : null}
-                  <TextInput
-                    value={strVal}
-                    editable={!locked}
-                    multiline={field.kind === 'textarea'}
-                    keyboardType={field.kind === 'number' ? 'numeric' : 'default'}
-                    onChangeText={(txt) => setFieldValue(field.id, txt)}
-                    placeholder={field.placeholder || translateMobile(language, 'attentionInputPlaceholder')}
-                    placeholderTextColor={theme.colors.muted}
-                    style={[
-                      styles.inputBox,
-                      {
-                        backgroundColor: theme.colors.background,
-                        borderColor: theme.colors.fieldBorder,
-                        color: theme.colors.text,
-                        fontSize: theme.typography.base,
-                        ...(field.kind === 'textarea' ? { minHeight: 72, textAlignVertical: 'top' } : {}),
-                      },
-                    ]}
-                  />
-                </View>
-              );
-            })}
-
-            {submitError ? <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{submitError}</Text> : null}
-
-            <View style={styles.actions}>
-              {a2uiSpec.actions.map((act) => (
-                <Pressable
-                  key={act.sourceComponentId}
-                  disabled={locked}
-                  onPress={() => void fireAction(act)}
-                  style={[
-                    styles.btn,
-                    {
-                      backgroundColor:
-                        act.style === 'danger'
-                          ? theme.colors.dangerBg
-                          : act.style === 'primary'
-                            ? theme.colors.ctaNeutral
-                            : theme.colors.quiet,
-                      borderRadius: theme.radius.pill,
-                      opacity: locked ? 0.6 : 1,
-                      flex: 1,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color:
-                        act.style === 'danger'
-                          ? theme.colors.dangerFg
-                          : act.style === 'primary'
-                            ? theme.colors.onCtaNeutral
-                            : theme.colors.text,
-                      fontSize: 13.5,
-                      fontWeight: '600',
-                    }}
-                  >
-                    {act.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </>
-        )}
-      </View>
+                ))}
+              </View>
+            </>
+          )}
+        </View>
+      ) : null}
     </View>
   );
 });

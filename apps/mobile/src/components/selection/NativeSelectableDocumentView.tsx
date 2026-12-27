@@ -10,7 +10,7 @@ import {
   type SelectableSelectionEvent,
   type SelectableThemePalette,
 } from 'tidehand-selectable-text';
-import { resolveInlineCodeBackground } from '../../features/bots/inlineTextLayout';
+import { resolveBodyTextTypography, resolveInlineCodeBackground } from '../../features/bots/inlineTextLayout';
 import { sanitizeSelectedText } from '../../features/selection/sanitizeSelectedText';
 import { selectableSegmentsToPlainText } from '../../features/selection/selectableDocumentProjection';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -18,7 +18,8 @@ import type { MobileTheme } from '../../theme/tokens';
 
 export function buildSelectableThemePalette(theme: MobileTheme): SelectableThemePalette {
   return {
-    text: theme.colors.text,
+    text: theme.colors.proseBody,
+    textStrong: theme.colors.text,
     textSecondary: theme.colors.textSecondary,
     muted: theme.colors.muted,
     accent: theme.colors.accent,
@@ -50,7 +51,8 @@ export const NativeSelectableDocumentView = React.memo(function NativeSelectable
 ) {
   const { theme } = useMobileTheme();
   const palette = useMemo(() => buildSelectableThemePalette(theme), [theme]);
-  const baseFontSize = Math.round(theme.typography.base) + 1;
+  const bodyTypography = resolveBodyTextTypography(theme.typography.base, theme.density);
+  const baseFontSize = bodyTypography.fontSize;
   const nativeReady = isNativeSelectableDocumentAvailable();
   const fallbackPlain = useMemo(
     () => (nativeReady ? '' : selectableSegmentsToPlainText(props.segments)),
@@ -101,9 +103,9 @@ export const NativeSelectableDocumentView = React.memo(function NativeSelectable
           style={[
             styles.fallbackText,
             {
-              color: theme.colors.text,
-              fontSize: baseFontSize,
-              lineHeight: Math.max(24, baseFontSize + 10),
+              color: theme.colors.proseBody,
+              fontSize: bodyTypography.fontSize,
+              lineHeight: bodyTypography.lineHeight,
             },
           ]}
         />
@@ -113,9 +115,9 @@ export const NativeSelectableDocumentView = React.memo(function NativeSelectable
           style={[
             styles.fallbackText,
             {
-              color: theme.colors.text,
-              fontSize: baseFontSize,
-              lineHeight: Math.max(24, baseFontSize + 10),
+              color: theme.colors.proseBody,
+              fontSize: bodyTypography.fontSize,
+              lineHeight: bodyTypography.lineHeight,
             },
           ]}
         >

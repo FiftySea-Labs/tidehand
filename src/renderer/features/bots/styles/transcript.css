@@ -447,7 +447,12 @@ a.message-trigger-meta.is-link:focus-visible .icon {
 .message-bubble > p,
 .message-copy > p {
   font-size: var(--text-chat);
-  line-height: 1.68;
+  line-height: 1.72;
+  color: var(--prose-body, var(--text));
+}
+.message-copy > .message-bubble + .message-ui-blocks,
+.message-copy > .msg-attachment-gallery + .message-ui-blocks {
+  margin-top: 10px;
 }
 .message-streaming-wait {
   padding: 4px 2px;

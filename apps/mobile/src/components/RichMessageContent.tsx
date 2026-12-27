@@ -8,10 +8,12 @@ import type { A2uiSurfaceActionInput } from '../features/attention/attentionStor
 import type { InlineMarkdownSpan, RichListItem } from '../features/bots/botChatStore';
 import { tableToCsv } from '../features/bots/codeHighlight';
 import {
+  MOBILE_LIST_INDENT,
   resolveBlockquoteTypography,
   resolveBodyTextTypography,
   resolveListItemTypography,
   resolveListMarkerTextLayout,
+  resolveMobileProseRhythm,
   resolveTaskCheckboxTopMargin,
 } from '../features/bots/inlineTextLayout';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
@@ -411,13 +413,14 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
     }
 
     if (block.kind === 'heading') {
+      const proseRhythm = resolveMobileProseRhythm(theme.density);
       const size =
         block.level === 1
-          ? theme.typography.heading + 3
+          ? theme.typography.base + 7
           : block.level === 2
-            ? theme.typography.heading + 1
+            ? theme.typography.base + 5
             : block.level === 3
-              ? theme.typography.base + 2
+              ? theme.typography.base + 3
               : block.level === 4
                 ? theme.typography.base + 1
                 : block.level === 5
@@ -425,10 +428,12 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                   : Math.max(12, theme.typography.base - 1);
       const weight = block.level >= 4 ? '600' : '700';
       const headingColor = block.level >= 5 ? theme.colors.textSecondary : theme.colors.text;
+      const topGap = bIdx > 0 ? (block.level <= 2 ? proseRhythm.headingTopMajor : proseRhythm.headingTopMinor) : 0;
+      const bottomPull = !isTailBlock ? proseRhythm.headingBottomPull : 0;
       return (
         <View
           collapsable={!onHeadingLayout}
-          style={bIdx > 0 ? styles.headingBlockWithTopSpace : undefined}
+          style={topGap > 0 || bottomPull < 0 ? { marginTop: topGap, marginBottom: bottomPull } : undefined}
           onLayout={onHeadingLayout ? (e) => onHeadingLayout(bIdx, e.nativeEvent.layout.y) : undefined}
         >
           <InlineMarkdownText
@@ -436,6 +441,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             fontSize={size}
             lineHeight={size + 8}
             color={headingColor}
+            strongColor={headingColor}
             fontWeight={weight}
             selectable={selectable}
             tailWordFade={tailWordFade}
@@ -531,7 +537,8 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
     }
 
     if (block.kind === 'list') {
-      const listTypography = resolveListItemTypography(theme.typography.base);
+      const proseRhythm = resolveMobileProseRhythm(theme.density);
+      const listTypography = resolveListItemTypography(theme.typography.base, theme.density);
       const markerLayout = resolveListMarkerTextLayout(Platform.OS, listTypography.lineHeight);
       const taskTopMargin = resolveTaskCheckboxTopMargin(listTypography.lineHeight);
       const listItems: RichListItem[] =
@@ -545,10 +552,18 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             }));
       let localTaskOffset = 0;
       return (
-        <View style={styles.list}>
+        <View style={{ gap: proseRhythm.listGap }}>
           {listItems.map((item, idx) => {
             const isLastItem = idx === listItems.length - 1;
             const currentTaskIndex = item.checked !== undefined ? (props.taskBaseIndex ?? 0) + localTaskOffset++ : -1;
+            const orderedNumber = item.index ?? idx + 1;
+            const markerWidth = item.ordered
+              ? orderedNumber >= 1000
+                ? MOBILE_LIST_INDENT.orderedExtraWide
+                : orderedNumber >= 100
+                  ? MOBILE_LIST_INDENT.orderedWide
+                  : MOBILE_LIST_INDENT.ordered
+              : MOBILE_LIST_INDENT.unordered;
             const taskBoxStyle = [
               styles.taskBox,
               {
@@ -561,7 +576,13 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
               <Reicon name="check" color={theme.colors.onAction} size={10} boxSize={12} />
             ) : null;
             return (
-              <View key={idx} style={[styles.listRow, item.depth > 0 ? { paddingLeft: item.depth * 16 } : undefined]}>
+              <View
+                key={idx}
+                style={[
+                  styles.listRow,
+                  item.depth > 0 ? { paddingLeft: item.depth * MOBILE_LIST_INDENT.nestedStep } : undefined,
+                ]}
+              >
                 {item.checked !== undefined ? (
                   props.onToggleTaskCheckbox ? (
                     <Pressable
@@ -579,14 +600,14 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                 ) : (
                   <Text
                     style={{
-                      color: theme.colors.muted,
+                      color: theme.colors.textSecondary,
                       fontSize: theme.typography.base,
-                      width: item.ordered ? 24 : 18,
+                      width: markerWidth,
                       fontVariant: ['tabular-nums'],
                       ...markerLayout,
                     }}
                   >
-                    {item.ordered ? `${item.index ?? idx + 1}.` : item.depth % 2 === 1 ? '◦' : '•'}
+                    {item.ordered ? `${orderedNumber}.` : item.depth % 2 === 1 ? '◦' : '•'}
                   </Text>
                 )}
                 <View style={{ flex: 1, minWidth: 0 }}>
@@ -594,7 +615,8 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                     text={item.text}
                     fontSize={listTypography.fontSize}
                     lineHeight={listTypography.lineHeight}
-                    color={item.checked ? theme.colors.muted : theme.colors.text}
+                    color={item.checked ? theme.colors.muted : theme.colors.proseBody}
+                    strongColor={item.checked ? theme.colors.muted : theme.colors.text}
                     selectable={selectable}
                     tailWordFade={Boolean(tailWordFade && isLastItem)}
                     initialTailSettled={initialTailSettled}
@@ -617,7 +639,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
       );
     }
 
-    const bodyTypography = resolveBodyTextTypography(theme.typography.base);
+    const bodyTypography = resolveBodyTextTypography(theme.typography.base, theme.density);
     const paraSpans = parseInlineSpansCached(block.text, { cache: cacheInlineSpans });
     const hasInlineImage = paraSpans.some((s) => s.kind === 'image');
     if (hasInlineImage) {
@@ -661,7 +683,8 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                 spans={chunk.spans}
                 fontSize={bodyTypography.fontSize}
                 lineHeight={bodyTypography.lineHeight}
-                color={theme.colors.text}
+                color={theme.colors.proseBody}
+                strongColor={theme.colors.text}
                 selectable={selectable}
                 tailWordFade={Boolean(tailWordFade && isLastChunk)}
                 initialTailSettled={initialTailSettled}
@@ -688,7 +711,8 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
         spans={paraSpans}
         fontSize={bodyTypography.fontSize}
         lineHeight={bodyTypography.lineHeight}
-        color={theme.colors.text}
+        color={theme.colors.proseBody}
+        strongColor={theme.colors.text}
         selectable={selectable}
         tailWordFade={tailWordFade}
         initialTailSettled={initialTailSettled}
@@ -823,7 +847,8 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
     return offsets;
   }, [blocks]);
 
-  const bodyTypography = resolveBodyTextTypography(theme.typography.base);
+  const proseRhythm = resolveMobileProseRhythm(theme.density);
+  const bodyTypography = resolveBodyTextTypography(theme.typography.base, theme.density);
   const useIosNativeInlineRuns =
     Platform.OS === 'ios' && !isStreaming && selectable && isNativeInlineSelectableTextAvailable();
   const groupedBlocks = useMemo(
@@ -832,15 +857,23 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
         enabled: useIosNativeInlineRuns,
         hasPdfCitations: Boolean(props.onOpenPdfCitation),
         trackHeadings: Boolean(onHeadingLayout),
+        density: theme.density,
       }),
-    [blocks, onHeadingLayout, props.onOpenPdfCitation, useIosNativeInlineRuns],
+    [blocks, onHeadingLayout, props.onOpenPdfCitation, theme.density, useIosNativeInlineRuns],
   );
 
   return (
     <StreamRevealProvider>
-      <View style={styles.root} onLayout={onRootLayout ? handleRootLayout : undefined}>
+      <View style={{ gap: proseRhythm.blockGap }} onLayout={onRootLayout ? handleRootLayout : undefined}>
         {groupedBlocks.map((group) => {
           if (group.kind === 'inline_native_run') {
+            const firstBlock = group.blocks[0];
+            const leadingHeadingTop =
+              group.startBlockIndex > 0 && firstBlock?.kind === 'heading'
+                ? firstBlock.level <= 2
+                  ? proseRhythm.headingTopMajor
+                  : proseRhythm.headingTopMinor
+                : 0;
             return (
               <InlineNativeSelectableRun
                 key={`native-run-${group.startBlockIndex}`}
@@ -848,11 +881,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                 baseFontSize={bodyTypography.fontSize}
                 lineHeight={bodyTypography.lineHeight}
                 selectable={selectable}
-                style={
-                  group.startBlockIndex > 0 && group.blocks[0]?.kind === 'heading'
-                    ? styles.headingBlockWithTopSpace
-                    : undefined
-                }
+                style={leadingHeadingTop > 0 ? { marginTop: leadingHeadingTop } : undefined}
               />
             );
           }

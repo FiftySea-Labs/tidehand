@@ -7,6 +7,7 @@ import {
 import { MarkdownContent } from '../../src/renderer/shared/execution/MarkdownContent';
 import { MessageSteps } from '../../src/renderer/shared/execution/MessageSteps';
 import {
+  formatInlineCodeHtml,
   getMarkdownCacheStats,
   renderInlineCellHtml,
   renderProseHtml,
@@ -209,5 +210,19 @@ describe('MarkdownContent math currency guard, remend streaming, and interactive
     expect(merged.text).toBe('最终回复：完成。');
     expect(merged.stepNotes?.length).toBe(1);
     expect(merged.stepNotes?.[0]?.text).toBe('先扫描 12-08 已删除清单。');
+  });
+
+  it('inserts display-only <wbr> break hints into long inline code tokens without altering short code spans', () => {
+    expect(formatInlineCodeHtml('/data')).toBe('/data');
+    expect(formatInlineCodeHtml('config.properties')).toBe('config.properties');
+    const longPath = '/opt/app/backups/archive-data-backup-20260101-120000.tar.gz';
+    const html = formatInlineCodeHtml(longPath);
+    expect(html).toContain('/<wbr>');
+    expect(html).toContain('-<wbr>');
+    expect(html.replace(/<wbr>/g, '')).toBe(longPath);
+
+    const rendered = renderProseHtml(`Backup to \`${longPath}\` and \`worker-daemon.service\``, false, 'Load');
+    expect(rendered).toContain('<code>/<wbr>opt/<wbr>app/<wbr>backups/');
+    expect(rendered).toContain('<code>worker-<wbr>daemon.service</code>');
   });
 });

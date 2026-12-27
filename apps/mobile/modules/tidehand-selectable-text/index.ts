@@ -35,6 +35,7 @@ export interface SelectableSegment {
 
 export interface SelectableThemePalette {
   text: string;
+  textStrong?: string;
   textSecondary: string;
   muted: string;
   accent: string;

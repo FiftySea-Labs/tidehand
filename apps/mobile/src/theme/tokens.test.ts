@@ -2,12 +2,49 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   colorWithZeroAlpha,
+  hexContrastRatio,
   MOBILE_BRAND_COLORS,
   MOBILE_GLASS_COLORS,
   MOBILE_OVERLAY_COLORS,
+  MOBILE_PRESETS,
   MOBILE_SYNTAX_COLORS,
   resolveMobileTheme,
+  type MobileThemePresetId,
 } from './tokens';
+
+test('resolveMobileTheme proseBody passes WCAG AAA contrast and snaps to text under high contrast', () => {
+  const presets = Object.keys(MOBILE_PRESETS) as MobileThemePresetId[];
+  for (const presetId of presets) {
+    for (const scheme of ['light', 'dark'] as const) {
+      const theme = resolveMobileTheme({
+        mode: scheme,
+        systemScheme: scheme,
+        presetId,
+        accent: 'theme',
+        fontSize: 'default',
+        density: 'standard',
+      });
+      const ratio = hexContrastRatio(theme.colors.proseBody, theme.colors.surface);
+      assert.ok(ratio >= 10, `${presetId}/${scheme} proseBody contrast ${ratio.toFixed(2)} < 10`);
+      if (presetId === 'high-contrast') {
+        assert.equal(theme.colors.proseBody, theme.colors.text);
+      } else {
+        assert.notEqual(theme.colors.proseBody, theme.colors.text);
+      }
+      assert.ok(theme.colors.inlineCodeBg.startsWith('rgba('));
+    }
+  }
+  const boosted = resolveMobileTheme({
+    mode: 'light',
+    systemScheme: 'light',
+    presetId: 'stone',
+    accent: 'theme',
+    fontSize: 'default',
+    density: 'standard',
+    highContrastBoost: true,
+  });
+  assert.equal(boosted.colors.proseBody, boosted.colors.text);
+});
 
 test('resolveMobileTheme exposes dual-mode glass, syntax, and overlay semantic tokens', () => {
   const light = resolveMobileTheme({

@@ -1,5 +1,7 @@
 package com.fiftysea.tidehand.mobile.selectabletext
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Rect
 import android.os.Handler
@@ -97,11 +99,23 @@ class TideHandSelectableTextModule : Module() {
         }
 
         override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-          val matched = itemIds.firstOrNull { it.first == item.itemId }?.second
-            ?: return previous?.onActionItemClicked(mode, item) ?: false
           val text = view.text ?: ""
           val start = minOf(view.selectionStart, view.selectionEnd).coerceIn(0, text.length)
           val end = maxOf(view.selectionStart, view.selectionEnd).coerceIn(start, text.length)
+          if (item.itemId == android.R.id.copy) {
+            if (end > start) {
+              val clean = sanitizeSelectableText(text.subSequence(start, end))
+              val cm = view.context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+              cm?.setPrimaryClip(ClipData.newPlainText("TideHand", clean))
+            }
+            mode.finish()
+            if (text is Spannable) {
+              Selection.removeSelection(text)
+            }
+            return true
+          }
+          val matched = itemIds.firstOrNull { it.first == item.itemId }?.second
+            ?: return previous?.onActionItemClicked(mode, item) ?: false
           if (bindings[registration]?.callback === this && end > start) {
             val selected = sanitizeSelectableText(text.subSequence(start, end))
             if (selected.isNotBlank()) {

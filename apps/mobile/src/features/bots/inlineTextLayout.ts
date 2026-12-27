@@ -1,4 +1,23 @@
 export type InlineTextFontWeight = '400' | '500' | '600' | '700';
+export type MobileProseDensity = 'compact' | 'standard' | 'spacious';
+
+export interface MobileProseRhythm {
+  blockGap: number;
+  listGap: number;
+  headingTopMajor: number;
+  headingTopMinor: number;
+  headingBottomPull: number;
+  cardTopGap: number;
+}
+
+export const MOBILE_LIST_INDENT = {
+  unordered: 15,
+  ordered: 20,
+  orderedWide: 26,
+  orderedExtraWide: 32,
+  task: 24,
+  nestedStep: 12,
+} as const;
 
 export interface InlineMarkdownTextLayoutInput {
   platform: string;
@@ -73,7 +92,7 @@ function roundHalf(value: number): number {
 export function resolveInlineMarkdownTextLayout(input: InlineMarkdownTextLayoutInput): InlineMarkdownTextLayout {
   const isAndroid = input.platform === 'android';
   const fontSize = input.fontSize;
-  const inlineCodeFontSize = Math.max(12, Math.floor(fontSize - 1.5));
+  const inlineCodeFontSize = Math.max(12, Math.round(fontSize * 0.84));
 
   return {
     ...(isAndroid ? { textBreakStrategy: 'simple' as const } : {}),
@@ -89,31 +108,80 @@ export function resolveInlineMarkdownTextLayout(input: InlineMarkdownTextLayoutI
 }
 
 /**
- * Extra top spacing applied to non-first Markdown headings (`root.gap` 10pt + 6pt = 16pt)
- * so section headings visually group with the content below them across both RN `<Text>`
- * and native iOS `UITextView` inline runs.
+ * Resolves density-aware vertical prose rhythm for Mobile Markdown blocks so paragraphs,
+ * list items, headings, and follow-up cards form a distinct 4-step breathing hierarchy.
  */
-export const MOBILE_HEADING_TOP_MARGIN = 6;
+export function resolveMobileProseRhythm(density: MobileProseDensity = 'standard'): MobileProseRhythm {
+  if (density === 'compact') {
+    return {
+      blockGap: 10,
+      listGap: 5,
+      headingTopMajor: 8,
+      headingTopMinor: 6,
+      headingBottomPull: -3,
+      cardTopGap: 12,
+    };
+  }
+  if (density === 'spacious') {
+    return {
+      blockGap: 16,
+      listGap: 8,
+      headingTopMajor: 12,
+      headingTopMinor: 10,
+      headingBottomPull: -6,
+      cardTopGap: 18,
+    };
+  }
+  return {
+    blockGap: 13,
+    listGap: 6,
+    headingTopMajor: 10,
+    headingTopMinor: 8,
+    headingBottomPull: -5,
+    cardTopGap: 16,
+  };
+}
 
 /**
- * Integer-dp body prose & list item typography aligned across all 4 Mobile font-size presets
- * (`small`: 14/24, `default`: 15/25, `large`: 16/26, `xlarge`: 17/27) and Desktop `--text-chat`,
- * giving CJK + Latin prose comfortable breathing room while avoiding `.5dp` ceil-rounding drift
- * across Android display densities.
+ * Inserts display-only zero-width break opportunities (`\u200B`) after path/flag
+ * separators inside long inline code tokens (>= 16 chars) so narrow mobile lines wrap
+ * cleanly without leaving large ragged whitespace gaps on preceding lines.
+ * Stripped on copy by `stripInvisibleTextArtifacts` and native selection sanitizers.
  */
-export function resolveBodyTextTypography(baseFontSize: number): ListItemTypography {
+export function insertSoftBreakHintsForLongCode(raw: string): string {
+  if (raw.length < 16 || !/[/\\\-=]/.test(raw)) {
+    return raw;
+  }
+  return raw.replace(/([/\\=]|(?<=[A-Za-z0-9])-(?=[A-Za-z0-9]))/g, '$1\u200B');
+}
+
+/**
+ * Integer-dp body prose & list item typography calibrated across all 4 Mobile font-size
+ * presets (`small`: 14/23, `default`: 15/25, `large`: 16/26, `xlarge`: 17/27 at standard
+ * density) so larger font presets tighten their leading ratio slightly for narrow screens
+ * while avoiding `.5dp` ceil-rounding drift across Android display densities.
+ */
+export function resolveBodyTextTypography(
+  baseFontSize: number,
+  density: MobileProseDensity = 'standard',
+): ListItemTypography {
   const fontSize = Math.round(baseFontSize) + 1;
+  const baseLineHeight = fontSize <= 14 ? 23 : fontSize === 15 ? 25 : fontSize === 16 ? 26 : 27;
+  const densityDelta = density === 'compact' ? -1 : density === 'spacious' ? 1 : 0;
   return {
     fontSize,
-    lineHeight: Math.max(24, fontSize + 10),
+    lineHeight: Math.max(fontSize + 8, baseLineHeight + densityDelta),
   };
 }
 
 /**
  * Alias retained for list-item callers sharing the unified body prose typography scale.
  */
-export function resolveListItemTypography(baseFontSize: number): ListItemTypography {
-  return resolveBodyTextTypography(baseFontSize);
+export function resolveListItemTypography(
+  baseFontSize: number,
+  density: MobileProseDensity = 'standard',
+): ListItemTypography {
+  return resolveBodyTextTypography(baseFontSize, density);
 }
 
 /**
@@ -285,8 +353,9 @@ export function resolveInlineLinkIconMetrics(input: {
  */
 export function resolveInlineCodeBackground(theme: {
   scheme: 'light' | 'dark';
-  colors: { quiet: string; selected: string };
+  colors: { quiet: string; selected: string; inlineCodeBg?: string };
 }): string {
+  if (theme.colors.inlineCodeBg) return theme.colors.inlineCodeBg;
   return theme.scheme === 'light' ? theme.colors.selected : theme.colors.quiet;
 }
 

@@ -2,8 +2,6 @@ import { StyleSheet } from 'react-native';
 import { INLINE_CHIP_PADDING_VERTICAL } from '../../features/bots/inlineTextLayout';
 
 export const richMessageContentStyles = StyleSheet.create({
-  root: { gap: 10 },
-  headingBlockWithTopSpace: { marginTop: 6 },
   hr: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 4 },
   mathBlock: {
     borderRadius: 12,
@@ -38,7 +36,6 @@ export const richMessageContentStyles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
   },
-  list: { gap: 6 },
   listRow: { flexDirection: 'row', alignItems: 'flex-start' },
   taskBox: {
     width: 15,

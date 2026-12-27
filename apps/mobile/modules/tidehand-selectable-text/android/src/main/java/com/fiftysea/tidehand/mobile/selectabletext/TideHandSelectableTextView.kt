@@ -1,5 +1,7 @@
 package com.fiftysea.tidehand.mobile.selectabletext
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Rect
 import android.os.Build
@@ -159,6 +161,22 @@ class TideHandSelectableTextView(context: Context) : AppCompatTextView(context) 
     onSelectionChangedCallback?.invoke(start, end, selected, hasSelection)
   }
 
+  override fun onTextContextMenuItem(id: Int): Boolean {
+    if (id == android.R.id.copy) {
+      val current = text ?: ""
+      val start = minOf(selectionStart, selectionEnd).coerceIn(0, current.length)
+      val end = maxOf(selectionStart, selectionEnd).coerceIn(start, current.length)
+      if (end > start) {
+        val clean = sanitizeSelectableText(current.subSequence(start, end))
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("TideHand", clean))
+        clearTextSelection()
+        return true
+      }
+    }
+    return super.onTextContextMenuItem(id)
+  }
+
   private fun installActionModeCallback() {
     customSelectionActionModeCallback = object : ActionMode.Callback2() {
       private fun populateMenu(menu: Menu) {
@@ -190,10 +208,20 @@ class TideHandSelectableTextView(context: Context) : AppCompatTextView(context) 
       }
 
       override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-        val actionId = menuItemIdToActionId[item.itemId] ?: return false
         val current = text ?: ""
         val start = minOf(selectionStart, selectionEnd).coerceIn(0, current.length)
         val end = maxOf(selectionStart, selectionEnd).coerceIn(start, current.length)
+        if (item.itemId == android.R.id.copy) {
+          if (end > start) {
+            val clean = sanitizeSelectableText(current.subSequence(start, end))
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("TideHand", clean))
+          }
+          mode.finish()
+          clearTextSelection()
+          return true
+        }
+        val actionId = menuItemIdToActionId[item.itemId] ?: return false
         if (end > start) {
           val selected = sanitizeSelectableText(current.subSequence(start, end))
           if (selected.isNotBlank()) {

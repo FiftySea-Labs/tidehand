@@ -217,18 +217,19 @@ test('projectTextToSelectableSegments preserves H1-H6, single-newline block spac
     false,
   );
 
-  // Full H4-H6 mapping and heading top breathing space (16pt after previous block).
+  // Full H4-H6 mapping and heading top breathing space (13pt blockGap + 8pt minor heading top = 21pt).
   const h4 = segments.find((s) => s.style === 'heading4');
   const h5 = segments.find((s) => s.style === 'heading5');
   const h6 = segments.find((s) => s.style === 'heading6');
   assert.equal(h4?.text, 'Section Four');
-  assert.equal(h4?.paragraphSpacingBefore, 16);
+  assert.equal(h4?.paragraphSpacingBefore, 21);
   assert.equal(h5?.text, 'Section Five');
-  assert.equal(h5?.paragraphSpacingBefore, 16);
+  assert.equal(h5?.paragraphSpacingBefore, 21);
   assert.equal(h6?.text, 'Section Six');
-  assert.equal(h6?.paragraphSpacingBefore, 16);
+  assert.equal(h6?.paragraphSpacingBefore, 21);
 
-  // List markers use dedicated 'list_marker' style (never 'muted'), tab alignment, hangingIndent, and 6pt item gaps.
+  // List markers use dedicated 'list_marker' style, compact mobile indents (15/20pt, 12pt nested),
+  // tight heading-follow binding (8pt after heading), 13pt block gap, and 6pt item gaps.
   const markers = segments.filter((s) => s.style === 'list_marker');
   assert.deepEqual(
     markers.map((m) => ({
@@ -238,17 +239,17 @@ test('projectTextToSelectableSegments preserves H1-H6, single-newline block spac
       spacing: m.paragraphSpacingBefore,
     })),
     [
-      { text: '•\t', indent: undefined, hangingIndent: 18, spacing: 10 },
-      { text: '•\t', indent: undefined, hangingIndent: 18, spacing: 6 },
-      { text: '◦\t', indent: 16, hangingIndent: 18, spacing: 6 },
-      { text: '1.\t', indent: undefined, hangingIndent: 24, spacing: 10 },
-      { text: '2.\t', indent: undefined, hangingIndent: 24, spacing: 6 },
+      { text: '•\t', indent: undefined, hangingIndent: 15, spacing: 8 },
+      { text: '•\t', indent: undefined, hangingIndent: 15, spacing: 6 },
+      { text: '◦\t', indent: 12, hangingIndent: 15, spacing: 6 },
+      { text: '1.\t', indent: undefined, hangingIndent: 20, spacing: 13 },
+      { text: '2.\t', indent: undefined, hangingIndent: 20, spacing: 6 },
     ],
   );
 
-  // Continuation line inside list item aligns under prose start (indent + hangingIndent = 18).
+  // Continuation line inside list item aligns under prose start (indent + hangingIndent = 15).
   const cont = segments.find((s) => s.text === 'continuation line');
-  assert.equal(cont?.indent, 18);
+  assert.equal(cont?.indent, 15);
   assert.equal(cont?.hangingIndent, undefined);
 
   // Plain-text conversion turns alignment tabs into single spaces for clean clipboard output.
@@ -279,11 +280,11 @@ test('projectTextToSelectableSegments preserves tabs in code/plain modes, wide o
   const checkedCont = segments.find((s) => s.text === 'continuation of checked task');
   assert.equal(checkedFirst?.style, 'muted_body');
   assert.equal(checkedCont?.style, 'muted_body');
-  assert.equal(checkedCont?.indent, 26);
+  assert.equal(checkedCont?.indent, 24);
 
   // Wide 3-digit and 4-digit ordered markers reserve generous hanging indents.
   const marker100 = segments.find((s) => s.style === 'list_marker' && s.text === '100.\t');
   const marker1000 = segments.find((s) => s.style === 'list_marker' && s.text === '1000.\t');
-  assert.equal(marker100?.hangingIndent, 34);
-  assert.equal(marker1000?.hangingIndent, 42);
+  assert.equal(marker100?.hangingIndent, 26);
+  assert.equal(marker1000?.hangingIndent, 32);
 });

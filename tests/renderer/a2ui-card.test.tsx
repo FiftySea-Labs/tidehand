@@ -159,10 +159,24 @@ describe('A2uiCard', () => {
       { id: 'notify', label: 'Notify team channel', valueText: 'On' },
     ]);
 
-    // Card transitions into submitted/locked state after resolution with readable button label.
+    // Card transitions into calm collapsed L2 submitted state with readable button label.
+    const cardEl = view.container.querySelector('.a2ui-card');
+    expect(cardEl?.classList.contains('is-submitted')).toBe(true);
+    expect(cardEl?.classList.contains('is-submitted-collapsed')).toBe(true);
     expect(view.container.querySelector('.a2ui-submitted-pill')?.textContent).toContain('Confirm release');
-    expect(textInput.disabled).toBe(true);
-    expect(submitBtn.disabled).toBe(true);
+    expect(view.container.querySelector('.a2ui-card-body')).toBeNull();
+
+    // Expanding details reveals the locked form values without allowing re-submission.
+    const detailsToggle = view.container.querySelector('button.a2ui-details-toggle') as HTMLButtonElement;
+    expect(detailsToggle).not.toBeNull();
+    detailsToggle.click();
+    await flushUi();
+
+    expect(cardEl?.classList.contains('is-submitted-collapsed')).toBe(false);
+    const expandedInput = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const expandedSubmit = view.container.querySelector('button.a2ui-btn.is-primary') as HTMLButtonElement;
+    expect(expandedInput.disabled).toBe(true);
+    expect(expandedSubmit.disabled).toBe(true);
   });
 
   it('renders A2UI v0.9 createSurface, updateComponents, and updateDataModel envelopes', async () => {

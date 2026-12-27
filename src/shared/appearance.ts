@@ -160,7 +160,7 @@ export const DEFAULT_CODE_FONT_STACK = "'SF Mono', ui-monospace, Menlo, Monaco, 
 
 export const CHAT_WIDTH_MEASURE_PX: Record<ChatWidthPreset, number> = {
   standard: 700,
-  wide: 940,
+  wide: 880,
 };
 
 export const FONT_SIZE_SCALE: Record<FontSizePreset, { base: number; heading: number; code: number; chat: number }> = {
@@ -1059,6 +1059,19 @@ export function resolveAppearanceTokens(
     : resolvedScheme === 'dark'
       ? 'rgba(255, 129, 122, 0.42)'
       : 'rgba(197, 45, 40, 0.34)';
+  const proseBody = resolvedHighContrast
+    ? surface.text
+    : mixHexColors(surface.text, surface.surface, resolvedScheme === 'dark' ? 0.12 : 0.13);
+  const proseCodeText = resolvedHighContrast
+    ? surface.codeText
+    : mixHexColors(surface.codeText, surface.surface, resolvedScheme === 'dark' ? 0.08 : 0.09);
+  const parsedTextRgb = parseHexColor(surface.text);
+  const inlineCodeBg = resolvedHighContrast
+    ? surface.quiet
+    : parsedTextRgb
+      ? `rgba(${parsedTextRgb.r}, ${parsedTextRgb.g}, ${parsedTextRgb.b}, ${resolvedScheme === 'dark' ? 0.085 : 0.055})`
+      : surface.quiet;
+  const proseMeasure = preference.chatWidth === 'wide' ? '720px' : '100%';
 
   const tokens: Record<string, string> = {
     '--surface': surface.surface,
@@ -1074,6 +1087,8 @@ export function resolveAppearanceTokens(
     '--field-line': boostedFieldLine,
     '--field-line-focus': surface.fieldLineFocus,
     '--text': surface.text,
+    '--prose-body': proseBody,
+    '--prose-code-text': proseCodeText,
     '--text-secondary': surface.textSecondary,
     '--muted': boostedMuted,
     '--text-disabled': surface.textDisabled,
@@ -1092,6 +1107,7 @@ export function resolveAppearanceTokens(
     '--on-cta-neutral': onCtaNeutral,
     '--danger-border-soft': dangerBorderSoft,
     '--code-bg': surface.codeBg,
+    '--inline-code-bg': inlineCodeBg,
     '--code-header-bg': surface.codeHeaderBg,
     '--code-border': resolvedHighContrast ? boostedFieldLine : surface.codeBorder,
     '--code-text': surface.codeText,
@@ -1115,6 +1131,7 @@ export function resolveAppearanceTokens(
     '--space-chat-gap': `${densityScale.chatGap}px`,
     '--space-page-top': `${densityScale.pagePadY}px`,
     '--workspace-measure': `${measurePx}px`,
+    '--prose-measure': proseMeasure,
     '--motion-scale': resolvedReducedMotion ? '0' : '1',
     '--duration-fast': resolvedReducedMotion ? '0ms' : '120ms',
     '--duration-normal': resolvedReducedMotion ? '0ms' : '140ms',
