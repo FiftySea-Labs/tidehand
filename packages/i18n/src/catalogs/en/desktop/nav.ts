@@ -114,7 +114,10 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.filterByGroup': 'Filter by group',
   'desktop.nav.collapsedGroupUnread': '{count} unread',
   'desktop.nav.groupTrustedDowngradeNotice':
-    "Permissions: Private owner-only group chats inherit each member's permission policy (desktop control and screen capture stay protected); once shared with others, writes and sensitive tools automatically require approval.",
+    "Permissions: Host owner turns execute on an isolated owner lane and inherit each member's permission policy (desktop control and screen capture stay protected); non-owner turns run on isolated guest lanes with controlled approvals.",
+  'desktop.nav.groupSharedLaneSummary':
+    'Sharing: Shared with {sources} · Owner turns keep an isolated lane with member permissions; guest turns stay isolated and approval-gated.',
+  'desktop.nav.groupSharedSourceProject': 'Project "{project}" ({member})',
   'desktop.nav.maxHops': 'Max steps',
   'desktop.nav.maxHopsOption': '{count} steps',
   'desktop.nav.allowBotHandoff': 'Allow BOTs to @mention each other',

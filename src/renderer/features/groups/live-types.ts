@@ -39,6 +39,19 @@ export type GroupDefaultResponder = 'lead' | 'mentions_only' | 'auto';
 export type GroupDispatchMode = 'parallel' | 'sequential';
 export type GroupRoutingReason = 'mention' | 'mention_all' | 'reply' | 'lead' | 'auto' | 'handoff';
 
+export interface GroupSharingSource {
+  kind: 'group_grant' | 'project_shared';
+  principalId: string;
+  principalName: string;
+  projectId?: string;
+  projectName?: string;
+}
+
+export interface GroupSharingSummary {
+  isShared: boolean;
+  sources: GroupSharingSource[];
+}
+
 export interface GroupChat {
   id: string;
   version: number;
@@ -52,6 +65,7 @@ export interface GroupChat {
   dispatchMode?: GroupDispatchMode;
   maxHops?: number;
   instructions?: string;
+  sharingSummary?: GroupSharingSummary;
   archived: boolean;
   createdAt: number;
   updatedAt: number;

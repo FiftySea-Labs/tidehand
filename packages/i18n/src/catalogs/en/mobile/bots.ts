@@ -503,7 +503,10 @@ export const enMobileBots = defineMessages('mobile.bots', {
     'Allows this Flow to create and modify files inside its workspace on your Mac host.',
   'mobile.bots.trustAndAllow': 'Always allow (Full access)',
   'mobile.bots.groupTrustedDowngradeNotice':
-    "Permissions: Private owner-only group chats inherit each member's permission policy (desktop control and screen capture stay protected); once shared with others, writes and sensitive tools automatically require approval.",
+    "Permissions: Host owner turns execute on an isolated owner lane and inherit each member's permission policy (desktop control and screen capture stay protected); non-owner turns run on isolated guest lanes with controlled approvals.",
+  'mobile.bots.groupSharedLaneSummary':
+    'Sharing: Shared with {sources} · Owner turns keep an isolated lane with member permissions; guest turns stay isolated and approval-gated.',
+  'mobile.bots.groupSharedSourceProject': 'Project "{project}" ({member})',
   'mobile.bots.rewindRestoreFilesToggle': 'Also revert workspace file changes',
   'mobile.bots.rewindRestoreFilesHint': '{count} file(s) will be restored to their state before this message.',
   'mobile.bots.rewindConflictDefaultOffHint':

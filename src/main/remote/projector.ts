@@ -12,6 +12,7 @@ import {
   stripMapProgressItemsFromResult,
 } from './projector-map-helpers';
 import { projectRemoteControlActionRow } from './control-action-projection';
+import { projectGroupActionResult } from './group-projector';
 
 /**
  * Keys that must never leave the Mac host over the remote protocol because they
@@ -539,7 +540,8 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
     out.steeredIntoRunId = run.steeredIntoRunId;
   }
 
-  const isFailedDetail = options.includeFailedDetail === true && (status === 'failed' || status === 'interrupted');
+  const isFailedDetail =
+    options.includeFailedDetail === true && (status === 'failed' || status === 'interrupted' || status === 'partial');
   if (isActive || isFailedDetail) {
     if (typeof run.reasoning === 'string' && run.reasoning.length > 0) {
       out.reasoning = truncateSanitizedText(run.reasoning, isActive ? ACTIVE_RUN_REASONING_MAX_CHARS : 4_000);
@@ -1149,24 +1151,12 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
     };
   }
 
-  if (action === 'groupChats.sessions.list' && Array.isArray(value)) {
-    return value.map((entry) => {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return sanitizeGenericValue(entry);
-      const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = entry as Record<string, unknown>;
-      return sanitizeGenericValue(rest);
-    });
-  }
-
-  if (
-    action.startsWith('groupChats.sessions.') &&
-    value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    ('botCursors' in (value as Record<string, unknown>) || 'botCompactions' in (value as Record<string, unknown>))
-  ) {
-    const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = value as Record<string, unknown>;
-    return sanitizeGenericValue(rest);
-  }
+  const groupProjected = projectGroupActionResult(action, value, {
+    projectRunSummary,
+    sanitizeGenericValue,
+    sanitizeFreeText,
+  });
+  if (groupProjected.handled) return groupProjected.result;
 
   return sanitizeGenericValue(value);
 }

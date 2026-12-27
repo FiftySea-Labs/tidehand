@@ -434,6 +434,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   restoreGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
   deleteGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
   retryGroupMemberRun: (runId: string) => Promise<void>;
+  dismissGroupFailedRun: (groupSessionId: string, botId: string | undefined, runId: string) => Promise<void>;
   getGroupRound: (roundId: string) => Promise<MobileGroupRound | null>;
   listModels: () => Promise<MobileModelCatalog>;
   selectBotModel: (botId: string, selection: Record<string, unknown>) => Promise<void>;

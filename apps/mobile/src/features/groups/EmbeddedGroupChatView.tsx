@@ -148,6 +148,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     cancelGroupRound,
     cancelGroupMemberRun,
     retryGroupMemberRun,
+    dismissGroupFailedRun,
     updateGroupChat,
     updateGroupChatMembers,
     archiveGroupChat,
@@ -558,22 +559,30 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     }
   }
 
+  const failedGroupRuns = useRunStreamStore((s) =>
+    activeSessionId ? s.failedRunsByGroupSession[activeSessionId] : undefined,
+  );
+  const [retryingFailedRunId, setRetryingFailedRunId] = useState<string | null>(null);
+
   const displayMessages = useMemo(() => {
-    if (!liveGroupRunSignature) return messages;
-    const liveEntries: MobileLiveGroupRowIdentity[] = liveGroupRunSignature.split('\u0000').map((part) => {
-      const [runId, botId, roundId, startedAtRaw] = part.split('\u0001');
-      const resolvedBotId = botId || undefined;
-      const startedAt = startedAtRaw ? Number(startedAtRaw) : undefined;
-      return {
-        runId: runId!,
-        botId: resolvedBotId,
-        botName: resolvedBotId ? botsById.get(resolvedBotId)?.name : undefined,
-        roundId: roundId || undefined,
-        startedAt: Number.isFinite(startedAt) ? startedAt : undefined,
-      };
-    });
-    return buildDisplayGroupMessages(messages, liveEntries);
-  }, [botsById, liveGroupRunSignature, messages]);
+    const failedList = failedGroupRuns ?? [];
+    if (!liveGroupRunSignature && failedList.length === 0) return messages;
+    const liveEntries: MobileLiveGroupRowIdentity[] = liveGroupRunSignature
+      ? liveGroupRunSignature.split('\u0000').map((part) => {
+          const [runId, botId, roundId, startedAtRaw] = part.split('\u0001');
+          const resolvedBotId = botId || undefined;
+          const startedAt = startedAtRaw ? Number(startedAtRaw) : undefined;
+          return {
+            runId: runId!,
+            botId: resolvedBotId,
+            botName: resolvedBotId ? botsById.get(resolvedBotId)?.name : undefined,
+            roundId: roundId || undefined,
+            startedAt: Number.isFinite(startedAt) ? startedAt : undefined,
+          };
+        })
+      : [];
+    return buildDisplayGroupMessages(messages, liveEntries, failedList);
+  }, [botsById, failedGroupRuns, liveGroupRunSignature, messages]);
 
   const groupScrollKey = decodedId && activeSessionId ? `${decodedId}:${activeSessionId}` : undefined;
   const groupTailActivityKey = useMemo(() => {
@@ -798,9 +807,25 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   }, []);
   const handleRetryBotReply = useCallback(
     (rid: string) => {
-      void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language), 'error'));
+      setRetryingFailedRunId(rid);
+      void retryGroupMemberRun(rid)
+        .catch((err) => flashNotice(formatRemoteErrorMessage(err, language), 'error'))
+        .finally(() => setRetryingFailedRunId((cur) => (cur === rid ? null : cur)));
     },
     [flashNotice, language, retryGroupMemberRun],
+  );
+  const handleDismissFailedRun = useCallback(
+    (botId: string | undefined, runId: string) => {
+      if (!activeSessionId) return;
+      void dismissGroupFailedRun(activeSessionId, botId, runId);
+    },
+    [activeSessionId, dismissGroupFailedRun],
+  );
+  const handleInspectFailedRun = useCallback(
+    (runId: string) => {
+      router.push(`/runs/${encodeURIComponent(runId)}`);
+    },
+    [router],
   );
 
   const handleOpenGroupAttachmentRow = useCallback(
@@ -864,6 +889,9 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             onQuoteSelection={handleQuoteSelectionMessage}
             onSelectText={groupSelection.handleOpenSelectTextMessage}
             onRetryBotReply={handleRetryBotReply}
+            onDismissFailedRun={handleDismissFailedRun}
+            onInspectFailedRun={handleInspectFailedRun}
+            retryingFailedRunId={retryingFailedRunId}
             onCancelMemberRun={cancelGroupMemberRun}
             onDownloadAttachment={downloadAttachment}
             onResolveImageUri={handleResolveGroupImageUri}

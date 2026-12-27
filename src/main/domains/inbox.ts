@@ -808,13 +808,20 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           if (!adapters.invokeAction) throw new HostError('ACTION_UNSUPPORTED');
           let retryRunId: string | undefined;
           if (live.kind === 'failed_bot_turn') {
-            const retried = (await adapters.invokeAction('conversations.retry', {
-              botId: live.payload.botId,
-              sessionId: live.payload.sessionId,
-              runId: live.payload.runId,
-              requestId: `inbox-retry-${randomUUID()}`,
-              ...(origin ? { origin } : {}),
-            })) as { runId?: unknown; id?: unknown } | undefined;
+            const retried =
+              live.entity.kind === 'group'
+                ? ((await adapters.invokeAction('groupChats.retry', {
+                    runId: live.payload.runId,
+                    requestId: `inbox-retry-${randomUUID()}`,
+                    ...(origin ? { origin } : {}),
+                  })) as { runId?: unknown; id?: unknown } | undefined)
+                : ((await adapters.invokeAction('conversations.retry', {
+                    botId: live.payload.botId,
+                    sessionId: live.payload.sessionId,
+                    runId: live.payload.runId,
+                    requestId: `inbox-retry-${randomUUID()}`,
+                    ...(origin ? { origin } : {}),
+                  })) as { runId?: unknown; id?: unknown } | undefined);
             retryRunId =
               typeof retried?.runId === 'string' && retried.runId.trim()
                 ? retried.runId.trim()

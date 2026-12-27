@@ -115,7 +115,10 @@ export const zhCNDesktopNav: ExactTranslation<typeof enDesktopNav> = {
   'desktop.nav.filterByGroup': '按分组筛选',
   'desktop.nav.collapsedGroupUnread': '{count} 条未读',
   'desktop.nav.groupTrustedDowngradeNotice':
-    '权限说明：仅本人独享的私有群直接继承成员助手各自权限（桌面控制与截屏仍受保护）；一旦共享给他人，写操作与敏感工具将自动降级为统一审批。',
+    '权限说明：主机管理员本人发起的群聊对话走独立泳道并直接继承成员助手各自权限（桌面控制与截屏仍受保护）；非本人成员走独立隔离泳道并统一受控审批。',
+  'desktop.nav.groupSharedLaneSummary':
+    '共享状态：已与 {sources} 共享 · 本人对话走独立高权泳道，访客对话自动隔离受控。',
+  'desktop.nav.groupSharedSourceProject': '项目「{project}」（{member}）',
   'desktop.nav.maxHops': '最多步数',
   'desktop.nav.maxHopsOption': '{count} 步',
   'desktop.nav.allowBotHandoff': '允许群内助手 @ 别的助手',

@@ -38,13 +38,15 @@ import type {
   MobileFlowSummary,
   MobileScheduleSummary,
 } from '../../features/flows/flowStore';
-import type {
-  MobileBotGroup,
-  MobileGroupChat,
-  MobileGroupMessage,
-  MobileGroupRound,
-  MobileGroupSession,
-  MobileSidebarPrefs,
+import {
+  normalizeMobileGroupFailedRun,
+  type MobileBotGroup,
+  type MobileGroupChat,
+  type MobileGroupFailedRun,
+  type MobileGroupMessage,
+  type MobileGroupRound,
+  type MobileGroupSession,
+  type MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import {
@@ -477,13 +479,19 @@ export function handleGroupSessionsChangedTopicEvent(
         .getState()
         .activeRunsByGroupSession[sid]?.find((entry) => entry.roundId)?.roundId;
       void ctx.rpc
-        .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
+        .invoke<{ items: MobileGroupMessage[]; failedRuns?: unknown[] }>('groupChats.messages.page', {
           groupChatId: payloadGroupId,
           groupSessionId: sid,
           limit: 80,
         })
         .then((page) => {
           if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+          if (Array.isArray(page?.failedRuns)) {
+            const normalizedFailed = page.failedRuns
+              .map(normalizeMobileGroupFailedRun)
+              .filter((entry): entry is MobileGroupFailedRun => Boolean(entry));
+            useRunStreamStore.getState().setGroupSessionFailedRuns(sid, normalizedFailed);
+          }
           let latestMessageRoundId: string | undefined;
           if (page?.items) {
             for (let i = page.items.length - 1; i >= 0; i -= 1) {
@@ -651,6 +659,38 @@ export function handleSettledRunTargetRefresh(params: {
     } else if (settledStatus === 'succeeded') {
       useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
     }
+  } else if (target.kind === 'group') {
+    if (settledStatus === 'failed' || settledStatus === 'interrupted') {
+      const errCode =
+        typeof payload.error === 'string' && payload.error.trim()
+          ? payload.error.trim()
+          : snap?.error || 'EXECUTION_FAILED';
+      const errDetail =
+        payload.errorDetail && typeof payload.errorDetail === 'object' && !Array.isArray(payload.errorDetail)
+          ? (payload.errorDetail as Record<string, unknown>)
+          : snap?.errorDetail;
+      const botId = target.botId ?? '';
+      const botName =
+        (botId ? useRosterStore.getState().bots.find((b) => b.id === botId)?.name : undefined) ?? botId ?? 'BOT';
+      if (botId) {
+        useRunStreamStore.getState().upsertGroupSessionFailedRun(target.groupSessionId, {
+          runId,
+          status: settledStatus,
+          error: errCode,
+          ...(errDetail ? { errorDetail: errDetail } : {}),
+          ...(typeof snap?.startedAt === 'number' ? { startedAt: snap.startedAt } : {}),
+          endedAt: snap?.endedAt ?? Date.now(),
+          ...(snap?.reasoningText ? { reasoningText: snap.reasoningText } : {}),
+          ...(snap?.steps?.length ? { steps: snap.steps } : {}),
+          ...(snap?.stepNotes?.length ? { stepNotes: snap.stepNotes } : {}),
+          botId,
+          botName,
+          ...(target.roundId ? { groupRoundId: target.roundId } : {}),
+          retryable: true,
+          source: 'live',
+        });
+      }
+    }
   }
 
   const materialized = materializeOptimisticSettledTarget({
@@ -709,13 +749,19 @@ export function handleSettledRunTargetRefresh(params: {
       });
     }
     void ctx.rpc
-      .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
+      .invoke<{ items: MobileGroupMessage[]; failedRuns?: unknown[] }>('groupChats.messages.page', {
         groupChatId: target.groupChatId,
         groupSessionId: target.groupSessionId,
         limit: 80,
       })
       .then((page) => {
         if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+        if (Array.isArray(page?.failedRuns)) {
+          const normalizedFailed = page.failedRuns
+            .map(normalizeMobileGroupFailedRun)
+            .filter((entry): entry is MobileGroupFailedRun => Boolean(entry));
+          useRunStreamStore.getState().setGroupSessionFailedRuns(target.groupSessionId, normalizedFailed);
+        }
         if (page?.items) {
           ctx.setProjectedGroupMessages(target.groupSessionId, page.items);
           ctx.runPageCacheWrite(ctx.hostId, () =>
@@ -851,16 +897,46 @@ export function reconcileCaughtTerminalRunTarget(params: {
         .catch(() => {});
     }
   } else if (target?.kind === 'group' && !isRunStatusActive(caught.status)) {
+    if (caught.status === 'failed' || caught.status === 'interrupted') {
+      const botId = target.botId ?? '';
+      const botName =
+        (botId ? useRosterStore.getState().bots.find((b) => b.id === botId)?.name : undefined) ?? botId ?? 'BOT';
+      if (botId) {
+        useRunStreamStore.getState().upsertGroupSessionFailedRun(target.groupSessionId, {
+          runId,
+          status: caught.status,
+          error: caught.error || 'EXECUTION_FAILED',
+          ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
+          ...(typeof caught.startedAt === 'number' ? { startedAt: caught.startedAt } : {}),
+          endedAt: caught.endedAt ?? Date.now(),
+          ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
+          ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
+          ...(caught.stepNotes?.length ? { stepNotes: caught.stepNotes } : {}),
+          botId,
+          botName,
+          ...(target.roundId ? { groupRoundId: target.roundId } : {}),
+          retryable: true,
+          source: 'live',
+        });
+      }
+    }
     if (!deferClear) clearRunTarget(runId);
     void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
     void rpc
-      .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
+      .invoke<{ items: MobileGroupMessage[]; failedRuns?: unknown[] }>('groupChats.messages.page', {
         groupChatId: target.groupChatId,
         groupSessionId: target.groupSessionId,
         limit: 80,
       })
       .then((page) => {
-        if (activeHostRef.current?.hostId === hostId && page?.items) {
+        if (activeHostRef.current?.hostId !== hostId) return;
+        if (Array.isArray(page?.failedRuns)) {
+          const normalizedFailed = page.failedRuns
+            .map(normalizeMobileGroupFailedRun)
+            .filter((entry): entry is MobileGroupFailedRun => Boolean(entry));
+          useRunStreamStore.getState().setGroupSessionFailedRuns(target.groupSessionId, normalizedFailed);
+        }
+        if (page?.items) {
           setProjectedGroupMessages(target.groupSessionId, page.items);
         }
       })

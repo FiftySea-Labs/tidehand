@@ -19,6 +19,7 @@ import {
 } from '../../shared/active-entity-runs';
 import type { Data, Item, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { summarizeGroupSharing, type GroupSharingSummary } from '../policy/trusted-policy';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -50,6 +51,7 @@ export interface EnrichedGroupChatFields {
   unreadCount: number;
   lastActivityAt: number;
   lastMessagePreview?: string;
+  sharingSummary?: GroupSharingSummary;
 }
 
 export interface EnrichedFlowFields {
@@ -499,6 +501,7 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
       unreadCount: unreadByGroup.get(row.id) ?? 0,
       lastActivityAt,
       ...(msg?.text ? { lastMessagePreview: msg.text } : {}),
+      ...(!policy ? { sharingSummary: summarizeGroupSharing(store, row.id) } : {}),
     };
   });
 }

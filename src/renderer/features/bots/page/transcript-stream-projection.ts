@@ -21,6 +21,7 @@ export interface UnifiedGroupTranscriptItem {
   run?: Run;
   streaming: boolean;
   settledFromStream: boolean;
+  failedRun?: boolean;
 }
 
 export function deterministicRunMessageId(runId: string): string {
@@ -303,23 +304,117 @@ export function projectBotTranscriptWithStream(params: {
   return items;
 }
 
+function resolveGroupTriggerMessageId(run: Run): string | undefined {
+  const original =
+    typeof run.request.input?.originalUserMessageId === 'string' && run.request.input.originalUserMessageId.trim()
+      ? run.request.input.originalUserMessageId.trim()
+      : undefined;
+  if (original) return original;
+  return typeof run.request.input?.messageId === 'string' && run.request.input.messageId.trim()
+    ? run.request.input.messageId.trim()
+    : undefined;
+}
+
 /**
- * Projects persisted group chat messages together with live or recently-settled
- * member runs under deterministic `id = run:<runId>` identities.
+ * Selects non-dismissed, non-superseded failed/interrupted/empty-partial member runs
+ * in a group session that did not persist a BOT message, ordered chronologically.
+ */
+export function selectDesktopGroupFailedRuns(params: {
+  sessionRuns: readonly Run[];
+  transcript: readonly GroupMessage[];
+  dismissedRunIds?: ReadonlySet<string>;
+}): Run[] {
+  const { sessionRuns, transcript, dismissedRunIds } = params;
+  const persistedRunIds = new Set<string>();
+  for (const msg of transcript) {
+    if (msg.runId) persistedRunIds.add(msg.runId);
+  }
+  const desc = [...sessionRuns].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || b.id.localeCompare(a.id));
+  const latestKeySeen = new Set<string>();
+  const out: Run[] = [];
+  for (const run of desc) {
+    if (run.request.trigger !== 'group_message' || run.request.executor.kind !== 'bot') continue;
+    const botId = run.request.executor.id;
+    const triggerMsgId = resolveGroupTriggerMessageId(run);
+    const dedupeKey = `${triggerMsgId ?? run.request.target.groupRoundId ?? run.id}:${botId}`;
+    if (latestKeySeen.has(dedupeKey)) continue;
+    latestKeySeen.add(dedupeKey);
+
+    const hasContent =
+      persistedRunIds.has(run.id) ||
+      (run.status === 'partial' && Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0));
+    const isDisplayFailure =
+      run.status === 'failed' || run.status === 'interrupted' || (run.status === 'partial' && !hasContent);
+    if (!isDisplayFailure || hasContent) continue;
+    if (run.errorDismissed === true || dismissedRunIds?.has(run.id)) continue;
+    out.push(run);
+    if (out.length >= 10) break;
+  }
+  out.reverse();
+  return out;
+}
+
+function findGroupFailedRunInsertIndex(items: readonly UnifiedGroupTranscriptItem[], run: Run): number {
+  const triggerMsgId = resolveGroupTriggerMessageId(run);
+  const roundId = run.request.target.groupRoundId;
+  if (!triggerMsgId && !roundId) return items.length;
+  let anchorIdx = -1;
+  if (triggerMsgId) {
+    anchorIdx = items.findIndex((item) => item.message.id === triggerMsgId);
+  }
+  if (anchorIdx === -1 && roundId) {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]!.message.roundId === roundId) {
+        anchorIdx = i;
+        break;
+      }
+    }
+  }
+  if (anchorIdx === -1) return items.length;
+  let insertIdx = anchorIdx + 1;
+  while (insertIdx < items.length) {
+    const next = items[insertIdx]!;
+    if (next.message.sender.kind === 'user') break;
+    if (
+      (roundId && next.message.roundId === roundId) ||
+      (next.failedRun && next.run && resolveGroupTriggerMessageId(next.run) === triggerMsgId)
+    ) {
+      insertIdx += 1;
+      continue;
+    }
+    break;
+  }
+  return insertIdx;
+}
+
+/**
+ * Projects persisted group chat messages together with live, recently-settled,
+ * and failed member runs under deterministic identities.
  */
 export function projectGroupTranscriptWithStreams(params: {
   transcript: readonly GroupMessage[];
   runsById: ReadonlyMap<string, Run>;
   liveRuns: readonly Run[];
   heldRuns: readonly Run[];
+  failedRuns?: readonly Run[];
   groupChatId: string;
   groupSessionId: string;
   botsById: ReadonlyMap<string, Bot>;
   streamedRunIds?: ReadonlySet<string>;
   previous?: readonly UnifiedGroupTranscriptItem[];
 }): UnifiedGroupTranscriptItem[] {
-  const { transcript, runsById, liveRuns, heldRuns, groupChatId, groupSessionId, botsById, streamedRunIds, previous } =
-    params;
+  const {
+    transcript,
+    runsById,
+    liveRuns,
+    heldRuns,
+    failedRuns = [],
+    groupChatId,
+    groupSessionId,
+    botsById,
+    streamedRunIds,
+    previous,
+  } = params;
   const prevById = previous?.length ? new Map(previous.map((item) => [item.id, item])) : undefined;
   const items: UnifiedGroupTranscriptItem[] = transcript.map((message) => {
     const run = message.runId ? runsById.get(message.runId) : undefined;
@@ -375,6 +470,31 @@ export function projectGroupTranscriptWithStreams(params: {
         streaming: false,
         settledFromStream: true,
       });
+    }
+  }
+
+  for (const run of failedRuns) {
+    if (seenRunIds.has(run.id) || hasPersistedGroupMessageForRun(transcript, run.id)) continue;
+    seenRunIds.add(run.id);
+    nextSeq += 1;
+    const failedId = `failed-run:${run.id}`;
+    const prev = prevById?.get(failedId);
+    const failedItem: UnifiedGroupTranscriptItem =
+      prev?.failedRun && prev.run === run
+        ? prev
+        : {
+            id: failedId,
+            message: buildSyntheticGroupMessage(run, groupChatId, groupSessionId, botsById, nextSeq),
+            run,
+            streaming: false,
+            settledFromStream: Boolean(streamedRunIds?.has(run.id)),
+            failedRun: true,
+          };
+    const insertIdx = findGroupFailedRunInsertIndex(items, run);
+    if (insertIdx < items.length) {
+      items.splice(insertIdx, 0, failedItem);
+    } else {
+      items.push(failedItem);
     }
   }
 

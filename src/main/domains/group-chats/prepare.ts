@@ -17,7 +17,10 @@ import {
   buildGroupHistoryTurns,
   buildGroupRosterLines,
   freezeGroupTurnSnapshots,
+  readGroupLaneCompaction,
+  readGroupLaneCursor,
   renderGroupUserMessageWithAttachments,
+  resolveGroupSessionLane,
   resolveGroupTurnAttachments,
   resolveTriggerCardAction,
   selectGroupDeltaWindow,
@@ -71,6 +74,7 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
       botId: bot.id,
     });
     const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+    const laneInfo = resolveGroupSessionLane(run.request.origin?.principalId, callerPolicy);
 
     const visibleMemberBots = eligibleMembersForPrincipal(groupChat, callerPolicy, false);
     const rosterLines = buildGroupRosterLines({
@@ -88,11 +92,7 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
       .map((id) => store.get<Bot>(STORE_TABLES.bots, id)?.name)
       .filter((name): name is string => Boolean(name));
 
-    const cursor: GroupBotCursor = session.botCursors?.[bot.id] ?? {
-      lastDeliveredSeq: 0,
-      summaryVersion: 0,
-      harnessEpoch: 0,
-    };
+    const cursor: GroupBotCursor = readGroupLaneCursor(session, bot.id, laneInfo);
 
     const groupProbes = getCapabilityProbes?.();
     const effectiveWs = resolveExecutorWorkspace(store, run, callerPolicy, groupProbes?.dataRoot);
@@ -127,6 +127,7 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
         store,
         botId: bot.id,
         groupSessionId,
+        ...(laneInfo.laneSuffix ? { laneScopeKey: laneInfo.laneSuffix } : {}),
         cursor: targetCursor,
         workspacePath: effectiveWorkspacePath,
         liveWorkspaceDoc,
@@ -144,8 +145,7 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
     const allMessages = listSessionMessages(groupChatId, groupSessionId);
     const handoffNotes = collectGroupSessionHandoffNotes(session, allMessages);
 
-    const canUseSharedCompaction = !nonOwnerRun || visibleMemberBots.length >= groupChat.memberBotIds.length;
-    const initialCompaction = canUseSharedCompaction ? session.botCompactions?.[bot.id] : undefined;
+    const initialCompaction = readGroupLaneCompaction(session, bot.id, laneInfo);
     const handoffGuidance = buildGroupHandoffContextGuidance({
       groupChat,
       selfBotId: bot.id,
@@ -228,6 +228,7 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
           botId: bot.id,
           groupChatId,
           groupSessionId,
+          ...(laneInfo.laneSuffix ? { laneSuffix: laneInfo.laneSuffix } : {}),
           cursor: targetCursor,
           frozenSnapshot: frozenGroupMemory?.snapshot,
           currentMemoryEpoch: remembered.epoch,
@@ -244,34 +245,30 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
       });
     let { current, currentParts } = buildCurrentUserMessage(cursor);
 
-    const compactionCheck = canUseSharedCompaction
-      ? await groupAutoCompactor.maybeCompactBeforeTurn({
-          groupSessionId,
-          botId: bot.id,
-          botName: bot.name,
-          allowExtendedContextWindow: bot.allowExtendedContextWindow,
-          selection: activeSelection,
-          windowTokens,
-          allMessages,
-          callerPolicy,
-          visibleBotIds,
-          renderedSystem,
-          currentUserText: current,
-        })
-      : { compacted: false, compaction: undefined };
+    const compactionCheck = await groupAutoCompactor.maybeCompactBeforeTurn({
+      groupSessionId,
+      botId: bot.id,
+      botName: bot.name,
+      laneInfo,
+      allowExtendedContextWindow: bot.allowExtendedContextWindow,
+      selection: activeSelection,
+      windowTokens,
+      allMessages,
+      callerPolicy,
+      visibleBotIds,
+      renderedSystem,
+      currentUserText: current,
+    });
     const compactionChanged =
-      canUseSharedCompaction &&
-      (compactionCheck.compacted ||
-        (compactionCheck.compaction !== undefined &&
-          (compactionCheck.compaction.summary !== initialCompaction?.summary ||
-            compactionCheck.compaction.coveredUntilSeq !== initialCompaction?.coveredUntilSeq)));
+      compactionCheck.compacted ||
+      (compactionCheck.compaction !== undefined &&
+        (compactionCheck.compaction.summary !== initialCompaction?.summary ||
+          compactionCheck.compaction.coveredUntilSeq !== initialCompaction?.coveredUntilSeq));
     const refreshedSession = compactionChanged
       ? (store.get<GroupSession>(STORE_TABLES.group_sessions, groupSessionId) ?? session)
       : session;
-    const effectiveCursor: GroupBotCursor = refreshedSession.botCursors?.[bot.id] ?? cursor;
-    const activeCompaction = canUseSharedCompaction
-      ? (compactionCheck.compaction ?? refreshedSession.botCompactions?.[bot.id])
-      : undefined;
+    const effectiveCursor: GroupBotCursor = readGroupLaneCursor(refreshedSession, bot.id, laneInfo);
+    const activeCompaction = compactionCheck.compaction ?? readGroupLaneCompaction(refreshedSession, bot.id, laneInfo);
     if (compactionChanged) {
       // Re-freeze memory and workspace snapshots under the updated harnessEpoch so the
       // compaction turn and subsequent turns share an identical cacheable system prefix.
@@ -302,7 +299,9 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
       currentUserText: current,
       windowTokens,
     });
-    const sessionRef = `group:${groupSessionId}:${effectiveCursor.harnessEpoch}`;
+    const sessionRef = laneInfo.laneSuffix
+      ? `group:${groupSessionId}:${laneInfo.laneSuffix}:${effectiveCursor.harnessEpoch}`
+      : `group:${groupSessionId}:${effectiveCursor.harnessEpoch}`;
     return {
       messages: [
         { role: 'system', content: renderedSystem },
@@ -320,7 +319,8 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
         groupChatId,
         groupVersion: groupChat.version,
         harnessEpoch: effectiveCursor.harnessEpoch,
-        ...(nonOwnerRun ? { nonOwner: true, principalId: callerPolicy?.id } : {}),
+        lane: laneInfo.lane,
+        ...(laneInfo.lane === 'guest' ? { nonOwner: true, principalId: laneInfo.principalId } : {}),
       }),
       metadata: {
         botId: bot.id,
@@ -329,6 +329,8 @@ export function createGroupChatPreparer(deps: CreateGroupChatPreparerDeps) {
         groupChatVersion: groupChat.version,
         groupSessionId,
         groupRoundId,
+        groupLane: laneInfo.lane,
+        ...(laneInfo.lane === 'guest' ? { groupLanePrincipalId: laneInfo.principalId } : {}),
         handoffSystem,
         triggerMessageId,
         nextCursorSeq,

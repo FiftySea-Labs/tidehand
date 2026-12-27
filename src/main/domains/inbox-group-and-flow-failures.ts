@@ -6,6 +6,9 @@
 import { makeInboxItemId, type InboxEntityRef, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import type { Item, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { resolveRunPrincipalId } from '../remote/acl';
+import type { GroupChat, GroupSession } from './group-chat-types';
+import { isGroupRunRetryEligible } from './group-chats/failed-runs';
 import { clipInboxText as clip, formatInboxRunFailureText, type InboxSourceContext } from './inbox-types';
 
 type GroupSessionRow = Item & {
@@ -229,6 +232,22 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
         const rawSummary = formatInboxRunFailureText(run, `Run ${run.status}`);
         const attributedSummary = clip(botName ? `${botName}: ${rawSummary}` : rawSummary);
         const itemRef = botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`;
+        const groupChatRecord = ctx.store.get<GroupChat>(STORE_TABLES.group_chats, groupChatId);
+        const fullGroupSession = ctx.store.get<GroupSession>(STORE_TABLES.group_sessions, groupSessionId);
+        // `runs` may come from lightweight `queryInboxRunProjections` (which omits `request.input`);
+        // load the full run record by primary key so trigger message & retry eligibility check accurately.
+        const fullRun = ctx.store.get<Run>(STORE_TABLES.runs, run.id) ?? run;
+        const canRetryGroupTurn = Boolean(
+          groupChatRecord &&
+            fullGroupSession &&
+            isGroupRunRetryEligible({
+              store: ctx.store,
+              groupChat: groupChatRecord,
+              session: fullGroupSession,
+              run: fullRun,
+              callerPrincipalId: resolveRunPrincipalId(fullRun),
+            }),
+        );
         items.push({
           id: makeInboxItemId('failed_bot_turn', itemRef),
           kind: 'failed_bot_turn',
@@ -239,7 +258,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
           fingerprint: `grouprun:${run.id}:${run.status}`,
           availability: 'all',
           blocking: false,
-          batchActions: ['dismiss'],
+          batchActions: canRetryGroupTurn ? ['dismiss', 'retry_run'] : ['dismiss'],
           entity: {
             kind: 'group',
             id: groupChatId,

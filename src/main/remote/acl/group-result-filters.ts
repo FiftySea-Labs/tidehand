@@ -78,12 +78,13 @@ export function filterGroupRoundForPolicy(store: Store, policy: PrincipalAclPoli
 
 /**
  * Filters a `groupChats.messages.page` response for a non-owner principal: drops messages
- * authored by unreadable BOTs, removes `memoryReads`, and strips `fromBotId` + `handoffNote`
- * from `routingMeta` whenever `fromBotId` references a BOT the principal cannot read.
+ * authored by unreadable BOTs, removes `memoryReads`, strips `fromBotId` + `handoffNote`
+ * from `routingMeta` whenever `fromBotId` references an unreadable BOT, and filters
+ * `failedRuns` to readable authorized member BOTs.
  */
-export function filterGroupMessagesPageForPolicy(policy: PrincipalAclPolicy, value: unknown): unknown {
+export function filterGroupMessagesPageForPolicy(policy: PrincipalAclPolicy, value: unknown, store?: Store): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const page = value as { items?: unknown[]; nextBeforeSeq?: number };
+  const page = value as { items?: unknown[]; nextBeforeSeq?: number; failedRuns?: unknown[] };
   const filteredItems = Array.isArray(page.items)
     ? page.items
         .filter((entry) => {
@@ -113,5 +114,21 @@ export function filterGroupMessagesPageForPolicy(policy: PrincipalAclPolicy, val
           return stripped;
         })
     : [];
-  return { ...page, items: filteredItems };
+  if (!Array.isArray(page.failedRuns)) {
+    return { ...page, items: filteredItems };
+  }
+  const filteredFailedRuns = page.failedRuns.filter((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const rec = entry as Run & { botId?: string };
+    const botId =
+      typeof rec.botId === 'string' && rec.botId
+        ? rec.botId
+        : rec.request?.executor?.kind === 'bot'
+          ? rec.request.executor.id
+          : undefined;
+    if (botId && !isBotReadable(getBotGrantMode(policy, botId))) return false;
+    if (store && rec.request && !resolveRunAccess(store, policy, rec).readable) return false;
+    return true;
+  });
+  return { ...page, items: filteredItems, failedRuns: filteredFailedRuns };
 }

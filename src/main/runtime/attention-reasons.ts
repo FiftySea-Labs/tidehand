@@ -50,6 +50,16 @@ export function mapAttentionReasonCode(code: string | undefined, chatType?: stri
         'attention.reason.groupChatMutation',
         'Triggered from a group chat. Host owner confirmation is required.',
       );
+    case 'GROUP_GUEST_LANE_APPROVAL':
+      return loc(
+        'attention.reason.groupGuestLane',
+        'Triggered from a shared group guest lane. Full access is disabled for non-owner runs.',
+      );
+    case 'GROUP_INACTIVE_SESSION_APPROVAL':
+      return loc(
+        'attention.reason.groupInactiveSession',
+        'This group chat or session is archived or inactive, so Full access inheritance is disabled.',
+      );
     case 'OAUTH_AUTHORIZE_PAGE':
       return loc('attention.reason.oauthPage', 'Target page is an OAuth sign-in or authorization page.');
     case 'LOCALHOST_ACCESS_REVIEW':

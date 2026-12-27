@@ -49,9 +49,11 @@ import { toast } from '../../ui/toast';
 import type { EmbeddedChatSlots } from '../bots/EmbeddedBotChatPane';
 import type { Bot } from '../bots/live-types';
 import { createRemoteGroupRunOverlay, mergeRemoteRunOverlay } from '../bots/page/createRemoteRunOverlay';
+import { persistGroupFailedTurnDismiss } from '../bots/page/dismissFailedBotTurn';
 import {
   createDesktopGroupRunStreamHold,
   projectGroupTranscriptWithStreams,
+  selectDesktopGroupFailedRuns,
 } from '../bots/page/transcript-stream-projection';
 import { createGroupOptimisticSend } from './createGroupOptimisticSend';
 import { dispatchGroupA2uiAction } from './group-chat-actions';
@@ -245,12 +247,24 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     transcript: () => transcript(),
   });
 
+  const [dismissedFailedRunIds, setDismissedFailedRunIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [retryingRunId, setRetryingRunId] = createSignal<string | undefined>(undefined);
+
+  const failedMemberRuns = createMemo(() =>
+    selectDesktopGroupFailedRuns({
+      sessionRuns: sessionRuns(),
+      transcript: transcript(),
+      dismissedRunIds: dismissedFailedRunIds(),
+    }),
+  );
+
   const unifiedTranscript = createMemo<ReturnType<typeof projectGroupTranscriptWithStreams>>((prev) =>
     projectGroupTranscriptWithStreams({
       transcript: transcript(),
       runsById: runsById(),
       liveRuns: liveStreamingRuns(),
       heldRuns: groupStreamHold.heldRuns(),
+      failedRuns: failedMemberRuns(),
       groupChatId: props.groupChat.id,
       groupSessionId: selectedSessionId() ?? '',
       botsById: botsById(),
@@ -508,10 +522,6 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     void action.execute(() => invoke('groupChats.cancelRound', { roundId: rid }), refreshHostViews);
   }
 
-  function retryMemberRun(runId: string) {
-    void action.execute(() => invoke('groupChats.retry', { runId, requestId: requestId() }), refreshHostViews);
-  }
-
   async function copyMessage(msg: GroupMessage) {
     const plain = msg.sender.kind === 'user' ? resolveUserMessagePlainDisplayText(msg, cardDisplayOpts()) : msg.text;
     try {
@@ -575,7 +585,18 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
       onToggleFoldBot={(id, folded) => setFoldedBotIds((prev) => ({ ...prev, [id]: folded }))}
       onCopyMessage={(msg) => void copyMessage(msg)}
       onReply={setReplyTo}
-      onRetryMemberRun={retryMemberRun}
+      onRetryMemberRun={(runId) => {
+        setRetryingRunId(runId);
+        void action
+          .execute(() => invoke('groupChats.retry', { runId, requestId: requestId() }), refreshHostViews)
+          .finally(() => setRetryingRunId((cur) => (cur === runId ? undefined : cur)));
+      }}
+      onDismissFailedRun={(failedRun) => {
+        setDismissedFailedRunIds((prev) => new Set([...prev, failedRun.id]));
+        const botId = failedRun.request.executor.kind === 'bot' ? failedRun.request.executor.id : undefined;
+        persistGroupFailedTurnDismiss(selectedSessionId(), botId, failedRun.id);
+      }}
+      retryingRunId={retryingRunId()}
       onPreviewAttachment={setPreviewAttachment}
       onShareMenuOpenChange={(msgId, open) =>
         setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))

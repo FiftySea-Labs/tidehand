@@ -369,6 +369,11 @@ export function buildAttentionPresentation(
   if (details.approvalRoute === 'owner_dm_only') {
     pushReason(mapAttentionReasonCode('GROUP_CHAT_MUTATION_APPROVAL'));
   }
+  if (details.groupLaneDowngradeReason === 'guest_lane') {
+    pushReason(mapAttentionReasonCode('GROUP_GUEST_LANE_APPROVAL'));
+  } else if (details.groupLaneDowngradeReason === 'group_or_session_inactive') {
+    pushReason(mapAttentionReasonCode('GROUP_INACTIVE_SESSION_APPROVAL'));
+  }
   pushReason(resolveAutoReviewAttentionReason(details));
   const chatTypeRaw = asString(args?.chatType) ?? asString(details.chatType);
   pushReason(mapAttentionReasonCode(reasonCode, chatTypeRaw));

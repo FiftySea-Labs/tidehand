@@ -14,3 +14,22 @@ export function persistFailedTurnDismiss(sessionId: string | undefined, runId: s
     })
     .catch(() => {});
 }
+
+/**
+ * Persists dismissal of a failed group-chat member turn into the host Unified Inbox
+ * triage ledger so dismissing inside the group chat clears Inbox and vice versa.
+ */
+export function persistGroupFailedTurnDismiss(
+  groupSessionId: string | undefined,
+  botId: string | undefined,
+  runId: string,
+): void {
+  const ref = groupSessionId ? (botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`) : undefined;
+  const itemIds = [...(ref ? [`failed_bot_turn:${ref}`] : []), `switch_offer:${runId}`];
+  if (itemIds.length === 0) return;
+  void invoke('inbox.dismiss', { itemIds })
+    .then(() => {
+      refreshHostScopes(['inbox_triage', 'runs', 'attention_requests']);
+    })
+    .catch(() => {});
+}

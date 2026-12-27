@@ -76,6 +76,8 @@ export const zhCNAttention = {
   'attention.reason.shellUnsandboxed': '该命令将在工作区沙箱隔离之外运行。',
   'attention.reason.shellTargetedWriteUnlock': '批准后将向目标技能/助手目录开放写入权限：{dirs}。',
   'attention.reason.groupChatMutation': '由群聊触发的写操作，需由宿主本人确认。',
+  'attention.reason.groupGuestLane': '由共享群的访客泳道触发，非本人运行不继承完全访问权限。',
+  'attention.reason.groupInactiveSession': '该群聊或会话已归档或未激活，已关闭完全访问继承。',
   'attention.reason.oauthPage': '目标页面为 OAuth 登录或第三方授权页面。',
   'attention.reason.localhostAccess': '请求访问本机回环地址（localhost）上的服务。',
   'attention.reason.privateNetwork': '请求访问内网或私有网络地址。',

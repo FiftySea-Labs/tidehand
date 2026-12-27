@@ -14,8 +14,14 @@ import {
   isUnattendedFailClosedRun,
   PRESERVED_PARENT_ORIGIN_FIELDS,
   requiresConfirmationUnderTrusted,
+  resolveGroupLanePolicy,
   resolveTrustedOwnerBypass,
+  summarizeGroupSharing,
   TRUSTED_SAFETY_FLOOR_CATEGORIES,
+  type GroupLaneDowngradeReason,
+  type GroupLanePolicyResolution,
+  type GroupSharingSource,
+  type GroupSharingSummary,
   type TrustedSafetyFloorCategory,
 } from '../policy/trusted-policy';
 import { isOwnerPolicy, OWNER_PRINCIPAL_ID, resolveRunPrincipalId, type PrincipalAclPolicy } from '../remote/acl';
@@ -36,8 +42,14 @@ export {
   isUnattendedFailClosedRun,
   PRESERVED_PARENT_ORIGIN_FIELDS,
   requiresConfirmationUnderTrusted,
+  resolveGroupLanePolicy,
   resolveTrustedOwnerBypass,
+  summarizeGroupSharing,
   TRUSTED_SAFETY_FLOOR_CATEGORIES,
+  type GroupLaneDowngradeReason,
+  type GroupLanePolicyResolution,
+  type GroupSharingSource,
+  type GroupSharingSummary,
   type TrustedSafetyFloorCategory,
 };
 

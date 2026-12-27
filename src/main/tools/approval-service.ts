@@ -33,6 +33,7 @@ import {
   normalizeExecutorPermissionPolicy,
   permissionPolicyRank,
   resolveEffectiveExecutorPolicy,
+  resolveGroupLanePolicy,
 } from '../policy/trusted-policy';
 import { principalSecurityDigest, type PrincipalAclPolicy } from '../remote/acl';
 import { buildAttentionPresentation } from '../runtime/attention-presenter';
@@ -662,9 +663,8 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
   ): Data {
     const { run } = execution;
     const isNativeGroupChat = isNativeGroupChatRun(run);
-    const privateOwnerGroup = isNativeGroupChat
-      ? isPrivateOwnerNativeGroupChat(store, run, resolveRunPolicy(run))
-      : false;
+    const groupLanePolicy = isNativeGroupChat ? resolveGroupLanePolicy(store, run, resolveRunPolicy(run)) : undefined;
+    const privateOwnerGroup = groupLanePolicy?.ownerLaneInherited === true;
     const executorBot =
       run.request.executor.kind === 'bot'
         ? store.get<Item & { name?: string }>(STORE_TABLES.bots, run.request.executor.id)
@@ -701,6 +701,8 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
             groupChatId,
             ...(groupChatName ? { groupChatName } : {}),
             ...(privateOwnerGroup ? { privateOwnerGroup: true } : {}),
+            ...(groupLanePolicy?.lane ? { groupLane: groupLanePolicy.lane } : {}),
+            ...(groupLanePolicy?.downgradeReason ? { groupLaneDowngradeReason: groupLanePolicy.downgradeReason } : {}),
           }
         : {}),
       ...(run.request.origin?.scheduleId ? { scheduleId: run.request.origin.scheduleId } : {}),

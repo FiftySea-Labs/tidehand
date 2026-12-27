@@ -11,6 +11,7 @@ import { isOwnerPolicy, type createRemoteService, type RemoteAclStore } from '..
 import {
   canAccessGroupSession,
   canAccessSession,
+  canWriteGroupSession,
   canWriteSession,
   evaluateAttentionAccess,
   filterAuthorizedGroupMembers,
@@ -20,6 +21,7 @@ import {
   isBotReadable,
   isBotWritable,
   isGroupReadable,
+  isGroupWritable,
   OWNER_PRINCIPAL_ID,
   resolveRunAccess,
   resolveRunPrincipalId,
@@ -223,6 +225,39 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
               return getFlowGrantMode(policy, item.entity.id) === 'run';
             }
             if (item.kind === 'failed_bot_turn') {
+              const failedRunId =
+                typeof item.payload?.runId === 'string' && item.payload.runId.trim()
+                  ? item.payload.runId.trim()
+                  : typeof item.entity.runId === 'string' && item.entity.runId.trim()
+                    ? item.entity.runId.trim()
+                    : '';
+              const failedRun = failedRunId ? store.get<Run>(STORE_TABLES.runs, failedRunId) : undefined;
+              if (!failedRun || resolveRunPrincipalId(failedRun) !== policy.id) return false;
+              if (item.entity.kind === 'group') {
+                const groupMode = getGroupGrantMode(policy, item.entity.id);
+                if (!isGroupWritable(groupMode)) return false;
+                const gc = store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, item.entity.id);
+                if (!gc) return false;
+                const targetBotId =
+                  failedRun.request.executor.kind === 'bot' ? failedRun.request.executor.id : undefined;
+                if (
+                  !targetBotId ||
+                  !filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], true).includes(targetBotId)
+                ) {
+                  return false;
+                }
+                const groupSessionId = typeof item.entity.sessionId === 'string' ? item.entity.sessionId.trim() : '';
+                const gSess = groupSessionId
+                  ? store.get<
+                      Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+                    >(STORE_TABLES.group_sessions, groupSessionId)
+                  : undefined;
+                return Boolean(
+                  gSess &&
+                    gSess.groupChatId === item.entity.id &&
+                    canWriteGroupSession(policy, groupMode, gSess, { store, groupChatId: item.entity.id }),
+                );
+              }
               const mode = getBotGrantMode(policy, item.entity.id);
               if (!isBotWritable(mode)) return false;
               const sessionId = typeof item.entity.sessionId === 'string' ? item.entity.sessionId.trim() : '';
@@ -232,20 +267,11 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
                     sessionId,
                   )
                 : undefined;
-              if (
-                !sess ||
-                sess.botId !== item.entity.id ||
-                !canWriteSession(policy, mode, sess, { store, botId: item.entity.id })
-              )
-                return false;
-              const failedRunId =
-                typeof item.payload?.runId === 'string' && item.payload.runId.trim()
-                  ? item.payload.runId.trim()
-                  : typeof item.entity.runId === 'string' && item.entity.runId.trim()
-                    ? item.entity.runId.trim()
-                    : '';
-              const failedRun = failedRunId ? store.get<Run>(STORE_TABLES.runs, failedRunId) : undefined;
-              return Boolean(failedRun && resolveRunPrincipalId(failedRun) === policy.id);
+              return Boolean(
+                sess &&
+                  sess.botId === item.entity.id &&
+                  canWriteSession(policy, mode, sess, { store, botId: item.entity.id }),
+              );
             }
             return false;
           }

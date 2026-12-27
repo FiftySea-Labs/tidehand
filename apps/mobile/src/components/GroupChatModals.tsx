@@ -627,7 +627,20 @@ export function GroupInspectorModal(props: {
             </View>
 
             <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}>
-              {tMobile(props.language, 'mobile.bots.groupTrustedDowngradeNotice')}
+              {gc.sharingSummary?.isShared && gc.sharingSummary.sources.length > 0
+                ? tMobile(props.language, 'mobile.bots.groupSharedLaneSummary', {
+                    sources: gc.sharingSummary.sources
+                      .map((src) =>
+                        src.kind === 'project_shared' && src.projectName
+                          ? tMobile(props.language, 'mobile.bots.groupSharedSourceProject', {
+                              project: src.projectName,
+                              member: src.principalName,
+                            })
+                          : src.principalName,
+                      )
+                      .join(', '),
+                  })
+                : tMobile(props.language, 'mobile.bots.groupTrustedDowngradeNotice')}
             </Text>
 
             {props.canManage ? (

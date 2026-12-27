@@ -12,7 +12,9 @@ import {
   buildGroupSendFingerprint,
   parseGroupContextRefs,
   parseGroupSendInputs,
+  readGroupLaneCursor,
   resolveGroupReplyTarget,
+  resolveGroupSessionLane,
   resolveGroupUserDisplayName,
   resolveOriginData,
   resolveOriginPrincipal,
@@ -324,7 +326,8 @@ export function createGroupChatMessageHandlers(deps: CreateGroupChatMessageHandl
         }
         const bot = getActiveBot(failedRun.request.executor.id);
         if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
-        assertGroupRetryEligible(failedRun, triggerMessage, session.botCursors?.[bot.id]);
+        const laneInfo = resolveGroupSessionLane(principalId, resolveCallerPolicy(principalId));
+        assertGroupRetryEligible(failedRun, triggerMessage, readGroupLaneCursor(session, bot.id, laneInfo));
         const reason = (failedRun.request.input?.routingReason as GroupRoutingReason | undefined) ?? 'lead';
         const contextRefs = parseGroupContextRefs(failedRun.request.input?.contextRefs);
         const originalUserMessageId =

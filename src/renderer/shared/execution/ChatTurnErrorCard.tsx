@@ -1,6 +1,7 @@
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { formatToolDenialSummary, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
+import type { JSX } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
@@ -56,6 +57,8 @@ function formatDurationCompact(ms: number | undefined): string | undefined {
 export function ChatTurnErrorCard(props: {
   run: Run;
   retrying?: boolean;
+  actorName?: string;
+  actorAvatar?: JSX.Element;
   hasSessionModelOverride?: boolean;
   onResetModelAndRetry?: () => void;
   onRetry?: () => void;
@@ -98,7 +101,8 @@ export function ChatTurnErrorCard(props: {
     );
   const isRemoteRestricted = () =>
     errorCode() === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || errorCode() === 'REMOTE_PRIVILEGE_REQUIRED';
-  const isRetryableTrigger = () => props.run.request.trigger === 'bot_message';
+  const isRetryableTrigger = () =>
+    props.run.request.trigger === 'bot_message' || props.run.request.trigger === 'group_message';
   const showRetryAction = () => Boolean(props.onRetry && !isRemoteRestricted() && isRetryableTrigger());
   const showEditAndResendAction = () => Boolean(props.onEditAndResend && isRetryableTrigger());
 
@@ -171,6 +175,17 @@ export function ChatTurnErrorCard(props: {
 
   return (
     <div class={['chat-error-wrap', { 'has-trigger-boundary': Boolean(failedTrigger()) }]}>
+      <Show when={props.actorName}>
+        {(actorName) => (
+          <div class="message-author group-failed-author">
+            <Show when={props.actorAvatar}>{(avatar) => avatar()}</Show>
+            <span>{actorName()}</span>
+            <Show when={failedTimestampMs()}>
+              {(ts) => <time class="chat-error-trigger-time">{timestamp(ts(), language())}</time>}
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={failedTrigger()}>
         {(trigger) => (
           <div class="chat-error-trigger-bar">

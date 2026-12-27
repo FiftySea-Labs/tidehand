@@ -586,3 +586,103 @@ test('P1-2: handleSettledRunTargetRefresh and handleGroupSessionsChangedTopicEve
     resetAllRemoteStores();
   }
 });
+
+test('buildDisplayGroupMessages anchors failed member runs beneath trigger message and handleSettledRunTargetRefresh preserves live steps on failure', async () => {
+  resetAllRemoteStores();
+  try {
+    useRosterStore.getState().patch({
+      bots: [{ id: 'bot-a', name: 'Alpha', role: 'Analyst', version: 1, archived: false } as never],
+    });
+    const baseMsgs: MobileGroupMessage[] = [
+      {
+        id: 'gm-u1',
+        seq: 1,
+        sender: { kind: 'user', displayName: 'You' },
+        text: 'Check holdings',
+        createdAt: 1000,
+      },
+      {
+        id: 'gm-u2',
+        seq: 2,
+        sender: { kind: 'user', displayName: 'You' },
+        text: 'Follow-up question',
+        createdAt: 3000,
+      },
+    ];
+    const display = buildDisplayGroupMessages(
+      baseMsgs,
+      [],
+      [
+        {
+          runId: 'grun-fail-1',
+          status: 'failed',
+          error: 'MODEL_TOOL_DENIED',
+          botId: 'bot-a',
+          botName: 'Alpha',
+          triggerMessageId: 'gm-u1',
+          groupRoundId: 'rd-1',
+          retryable: true,
+          endedAt: 1500,
+        },
+      ],
+    );
+    assert.deepEqual(
+      display.map((m) => m.id),
+      ['gm-u1', 'failed-run:grun-fail-1', 'gm-u2'],
+    );
+    assert.equal(display[1]?.failedRun?.botName, 'Alpha');
+
+    // Settling a live streaming group run as failed atomically populates failedRunsByGroupSession with steps before clearRunTarget.
+    const ctx = {
+      hostId: 'host-1',
+      activeHostRef: { current: { hostId: 'host-1' } },
+      pageEtagBySessionRef: { current: new Map() },
+      nextBeforeSeqRef: { current: {} },
+      setHasMoreBySession: () => {},
+      setProjectedSessionMessages: () => {},
+      setProjectedGroupMessages: () => {},
+      runPageCacheWrite: () => {},
+      workspaceCache: { saveSessionSnapshot: async () => {}, saveGroupSessionSnapshot: async () => {} },
+      rpc: {
+        invoke: async () => ({ items: baseMsgs, failedRuns: [] }),
+      },
+    } as unknown as HostTopicEventContext;
+
+    handleSettledRunTargetRefresh({
+      ctx,
+      runId: 'grun-live-fail',
+      target: {
+        kind: 'group',
+        groupChatId: 'gc-1',
+        groupSessionId: 'gs-live-fail',
+        roundId: 'rd-live',
+        botId: 'bot-a',
+      },
+      payload: { status: 'failed', error: 'MODEL_TOOL_DENIED' },
+      snap: makeStream({
+        runId: 'grun-live-fail',
+        status: 'failed',
+        error: 'MODEL_TOOL_DENIED',
+        reasoningText: 'Checked 10 API pages.',
+        steps: [
+          {
+            id: 'st-1',
+            kind: 'tool',
+            name: 'http_request',
+            label: 'GET invest.example.com',
+            status: 'confirmed',
+          } as never,
+        ],
+      }),
+      clearRunTarget: () => {},
+    });
+
+    const recorded = useRunStreamStore.getState().failedRunsByGroupSession['gs-live-fail'];
+    assert.equal(recorded?.length, 1);
+    assert.equal(recorded?.[0]?.runId, 'grun-live-fail');
+    assert.equal(recorded?.[0]?.steps?.length, 1);
+    assert.equal(recorded?.[0]?.reasoningText, 'Checked 10 API pages.');
+  } finally {
+    resetAllRemoteStores();
+  }
+});
