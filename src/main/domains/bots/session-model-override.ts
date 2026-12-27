@@ -1,17 +1,25 @@
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { HostError, type Data, type ModelSelection, type Run, type Store } from '../../../shared/host';
+import {
+  HostError,
+  isSupersededSteerRun,
+  type Data,
+  type ModelSelection,
+  type Run,
+  type Store,
+} from '../../../shared/host';
 import { selectionsEqual } from '../../../shared/model-selection';
 import { savedDefaultSelection } from '../../models/handoff-policy';
 import { readSubagentRoleSlot } from '../../models/role-routing';
 import { defaultSelection } from '../../models/settings';
 import { canAccessSession, createRemoteAclStore, getBotGrantMode, OWNER_PRINCIPAL_ID } from '../../remote/acl';
+import { queryRunsForBot } from '../../storage/indexed-queries';
 import { selection as parseSelectionInput, text } from '../common';
 import {
   sanitizeSessionReadFieldsForPrincipal,
   withSessionMarkedUnread,
   withSessionReadCursor,
 } from '../entity-list-enrichment';
-import type { Bot, Session } from './types';
+import { isInternalProactiveReflectionRun, type Bot, type Session } from './types';
 
 export { selectionsEqual };
 
@@ -254,6 +262,17 @@ export function applySessionPlanMode(
   });
 }
 
+function resolveLatestBotSessionErrorAt(store: Store, botId: string, sessionId: string): number {
+  const sRuns = queryRunsForBot(store, botId).filter(
+    (r) => r.request.target.sessionId === sessionId && !isInternalProactiveReflectionRun(r) && !isSupersededSteerRun(r),
+  );
+  if (sRuns.length === 0) return 0;
+  sRuns.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  const latestRun = sRuns[0];
+  if (!latestRun || (latestRun.status !== 'failed' && latestRun.status !== 'interrupted')) return 0;
+  return latestRun.endedAt ?? latestRun.createdAt ?? 0;
+}
+
 export function applySessionMarkRead(
   deps: Pick<SessionModelOverrideDeps, 'store' | 'getSession'>,
   input: Data,
@@ -270,9 +289,11 @@ export function applySessionMarkRead(
         ? origin.principalId.trim()
         : OWNER_PRINCIPAL_ID;
     const session = deps.getSession(botId, sessionId);
+    const latestErrorAt = resolveLatestBotSessionErrorAt(deps.store, botId, sessionId);
+    const watermarkFloor = Math.max(session.lastAssistantMessageAt ?? 0, latestErrorAt) || undefined;
     const updated = deps.store.put<Session>(
       STORE_TABLES.bot_sessions,
-      withSessionReadCursor(session, callerPrincipalId, session.lastAssistantMessageAt),
+      withSessionReadCursor(session, callerPrincipalId, watermarkFloor),
     );
     return sanitizeSessionReadFieldsForPrincipal(updated, callerPrincipalId);
   });
@@ -281,7 +302,7 @@ export function applySessionMarkRead(
 export function applySessionMarkUnread(
   deps: Pick<SessionModelOverrideDeps, 'store' | 'getSession'>,
   input: Data,
-): Session | undefined {
+): (Session & { latestActivityAt?: number }) | undefined {
   return deps.store.transaction(() => {
     const botId = text(input.botId, 'botId', 200);
     const explicitSessionId =
@@ -321,10 +342,13 @@ export function applySessionMarkUnread(
     ) {
       return undefined;
     }
+    const latestErrorAt = resolveLatestBotSessionErrorAt(deps.store, botId, session.id);
+    const latestActivityAt = Math.max(session.lastAssistantMessageAt ?? 0, latestErrorAt);
     const updated = deps.store.put<Session>(
       STORE_TABLES.bot_sessions,
       withSessionMarkedUnread(session, callerPrincipalId, session.lastAssistantMessageAt),
     );
-    return sanitizeSessionReadFieldsForPrincipal(updated, callerPrincipalId);
+    const sanitized = sanitizeSessionReadFieldsForPrincipal(updated, callerPrincipalId);
+    return latestActivityAt > 0 ? { ...sanitized, latestActivityAt } : sanitized;
   });
 }

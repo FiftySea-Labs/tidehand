@@ -104,6 +104,26 @@ export function selectLatestGroupRoundMemberRuns(sessionRuns: readonly Run[]): {
 }
 
 /**
+ * Selects the failed/interrupted member run with the latest end timestamp in a group
+ * session's most recent round (optionally strictly after `afterTs`).
+ */
+export function selectLatestGroupRoundFailedRun(
+  sessionRuns: readonly Run[],
+  afterTs?: number,
+): { run: Run; errorAt: number } | undefined {
+  let latest: { run: Run; errorAt: number } | undefined;
+  for (const run of selectLatestGroupRoundMemberRuns(sessionRuns).runs) {
+    if (run.status !== 'failed' && run.status !== 'interrupted') continue;
+    const errorAt = run.endedAt ?? run.createdAt ?? 0;
+    if (typeof afterTs === 'number' && errorAt <= afterTs) continue;
+    if (!latest || errorAt > latest.errorAt || (errorAt === latest.errorAt && run.id > latest.run.id)) {
+      latest = { run, errorAt };
+    }
+  }
+  return latest;
+}
+
+/**
  * Collects actionable `switch_offer` and `failed_bot_turn` items for active Group Chat
  * sessions and dedicated `purpose === 'schedule'` BOT sessions.
  */

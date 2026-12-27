@@ -15,7 +15,11 @@ import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canCreateGroupSessionForHost } from '../../app/remote-privilege-gates';
 import { matchesAppShortcut } from '../../app/shortcuts';
-import { useForegroundAutoMarkRead } from '../../app/unread-suppression';
+import {
+  resolveSessionLatestReadActivityAt,
+  resolveSessionUnreadFlag,
+  useForegroundAutoMarkRead,
+} from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty } from '../../ui/components';
@@ -434,14 +438,9 @@ export function GroupChatPage(props: {
     kind: 'group',
     entityId: () => props.groupChat.id,
     sessionId: selectedSessionId,
-    unread: () => {
-      const s = activeGroupSession();
-      const hasLegacy = Boolean(s?.lastBotMessageAt && (!s.lastReadAt || s.lastBotMessageAt > s.lastReadAt));
-      return typeof s?.runtimeSummary?.hasUnreadMessage === 'boolean'
-        ? s.runtimeSummary.hasUnreadMessage
-        : Boolean(s?.runtimeSummary?.unreadDone) || hasLegacy;
-    },
-    latestReplyAt: () => activeGroupSession()?.lastBotMessageAt,
+    unread: () => resolveSessionUnreadFlag(activeGroupSession(), activeGroupSession()?.lastBotMessageAt),
+    latestReplyAt: () =>
+      resolveSessionLatestReadActivityAt(activeGroupSession(), activeGroupSession()?.lastBotMessageAt),
     windowFocused,
   });
 

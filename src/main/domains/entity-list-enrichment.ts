@@ -36,7 +36,9 @@ import {
   queryLatestPreviewMessagesForBotSessions,
   queryLatestPreviewMessagesForGroupSessions,
   queryLatestRunForExecutor,
+  queryRunsForGroupChat,
 } from '../storage/indexed-queries';
+import { selectLatestGroupRoundFailedRun } from './inbox-group-and-flow-failures';
 
 export interface EnrichedBotFields {
   unreadCount: number;
@@ -223,12 +225,21 @@ export function applyGroupSessionReadState<T extends GroupSessionLike>(
   if (policy && groupMode !== null && !canAccessGroupSession(policy, groupMode, session, { store, groupChatId })) {
     return undefined;
   }
+  const groupSessionRuns = queryRunsForGroupChat(store, groupChatId).filter(
+    (r) => (r.request.target.groupSessionId ?? r.request.target.sessionId) === session.id,
+  );
+  const latestErrorAt = selectLatestGroupRoundFailedRun(groupSessionRuns)?.errorAt ?? 0;
+  const watermarkFloor = Math.max(session.lastBotMessageAt ?? 0, latestErrorAt) || undefined;
   const next =
     mode === 'read'
-      ? withSessionReadCursor(session, principalId, session.lastBotMessageAt)
+      ? withSessionReadCursor(session, principalId, watermarkFloor)
       : withSessionMarkedUnread(session, principalId, session.lastBotMessageAt);
   const saved = store.put<T>(table, next);
-  return sanitizeSessionReadFieldsForPrincipal(saved, principalId);
+  const sanitized = sanitizeSessionReadFieldsForPrincipal(saved, principalId);
+  if (mode === 'unread' && watermarkFloor) {
+    return { ...sanitized, latestActivityAt: watermarkFloor };
+  }
+  return sanitized;
 }
 
 /**

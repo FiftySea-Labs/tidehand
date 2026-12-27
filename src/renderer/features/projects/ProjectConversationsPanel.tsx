@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
+import { beginManualMarkUnreadSuppression } from '../../app/unread-suppression';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, Empty, Field, Modal } from '../../ui/components';
@@ -308,18 +309,45 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
 
   async function handleToggleReadState(conv: ProjectConversationSummary) {
     setMenuSessionId(undefined);
-    const isUnread = Boolean(conv.runtimeSummary?.unreadDone || conv.runtimeSummary?.hasUnreadMessage);
+    const isUnread = Boolean(
+      conv.runtimeSummary?.unreadDone ||
+        conv.runtimeSummary?.hasUnreadMessage ||
+        conv.runtimeSummary?.state === 'error',
+    );
     await rowAction.execute(async () => {
-      if (conv.kind === 'bot') {
-        await invoke(isUnread ? 'conversations.markRead' : 'conversations.markUnread', {
-          botId: conv.entityId,
-          sessionId: conv.sessionId,
-        });
-      } else {
-        await invoke(isUnread ? 'groupChats.sessions.markRead' : 'groupChats.sessions.markUnread', {
-          groupChatId: conv.entityId,
-          groupSessionId: conv.sessionId,
-        });
+      if (isUnread) {
+        if (conv.kind === 'bot') {
+          await invoke('conversations.markRead', {
+            botId: conv.entityId,
+            sessionId: conv.sessionId,
+          });
+        } else {
+          await invoke('groupChats.sessions.markRead', {
+            groupChatId: conv.entityId,
+            groupSessionId: conv.sessionId,
+          });
+        }
+        return;
+      }
+      const latch = beginManualMarkUnreadSuppression(conv.kind, conv.entityId, conv.sessionId);
+      try {
+        const res = await invoke<{
+          id?: string;
+          lastAssistantMessageAt?: number;
+          lastBotMessageAt?: number;
+          latestActivityAt?: number;
+        } | null>(
+          conv.kind === 'bot' ? 'conversations.markUnread' : 'groupChats.sessions.markUnread',
+          conv.kind === 'bot'
+            ? { botId: conv.entityId, sessionId: conv.sessionId }
+            : { groupChatId: conv.entityId, groupSessionId: conv.sessionId },
+        );
+        const replyAt = conv.kind === 'bot' ? res?.lastAssistantMessageAt : res?.lastBotMessageAt;
+        const activityAt = Math.max(replyAt ?? 0, res?.latestActivityAt ?? 0) || undefined;
+        latch.confirm(res?.id ?? conv.sessionId, activityAt);
+      } catch (err) {
+        latch.rollback();
+        throw err;
       }
     }, refreshAll);
   }

@@ -10,7 +10,7 @@
       "realWaits": 0
     },
     "apps/mobile/src/mobile-capability-system-skills.test.ts": {
-      "sourceReads": 7,
+      "sourceReads": 6,
       "realWaits": 0
     },
     "apps/mobile/src/mobile-conversation-nav.test.ts": {

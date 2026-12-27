@@ -408,6 +408,7 @@ export function GroupSessionPopover(props: {
                 <For each={visibleSessions()}>
                   {(sess) => {
                     const st = () => sess.runtimeSummary?.state ?? 'idle';
+                    const queuedCount = () => sess.runtimeSummary?.queuedCount ?? 0;
                     const isCurrent = () => sess.id === props.selected;
                     const menuOpen = () => menuSessionId() === sess.id;
                     return (
@@ -439,7 +440,14 @@ export function GroupSessionPopover(props: {
                           }}
                         >
                           <Show when={st() !== 'idle'}>
-                            <span class={`session-state-dot is-${st()}`} aria-hidden="true" />
+                            <Show
+                              when={st() === 'error'}
+                              fallback={<span class={`session-state-dot is-${st()}`} aria-hidden="true" />}
+                            >
+                              <span class="session-row-leading-icon is-error" aria-hidden="true">
+                                <Icon name="alertCircle" size="xs" />
+                              </span>
+                            </Show>
                           </Show>
                           <span class="session-row-title-line">
                             <Show when={isCurrent() && st() === 'idle'}>
@@ -460,6 +468,12 @@ export function GroupSessionPopover(props: {
                                   <span class="session-project-badge-name">{projectName()}</span>
                                 </span>
                               )}
+                            </Show>
+                            <Show when={st() === 'awaiting'}>
+                              <span class="session-status-pill is-awaiting">{t('common.session.statusAwaiting')}</span>
+                            </Show>
+                            <Show when={st() === 'running' && queuedCount() > 0}>
+                              <span class="session-status-pill is-queue">+{queuedCount()}</span>
                             </Show>
                             <Show when={sess.pinned}>
                               <span class="session-fork-badge">{t('common.session.groupPinned')}</span>

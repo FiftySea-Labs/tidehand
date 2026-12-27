@@ -13,6 +13,7 @@ import { GroupDispatchModeControls } from './group-chat/GroupDispatchModeControl
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { SessionProjectBadge } from './SessionProjectBadge';
+import { SessionStateIndicator } from './SessionStateIndicator';
 
 /**
  * Create a new multi-BOT Group Chat (`groupChats.save`) OR invite additional BOTs
@@ -815,16 +816,7 @@ export function GroupInspectorModal(props: {
                 .map((sess, idx) => {
                   const active = sess.id === props.activeSessionId;
                   const st = sess.runtimeSummary?.state ?? 'idle';
-                  const dotColor =
-                    st === 'awaiting'
-                      ? theme.colors.warning
-                      : st === 'error'
-                        ? theme.colors.danger
-                        : st === 'running'
-                          ? theme.colors.accent
-                          : st === 'unread_done'
-                            ? theme.colors.success
-                            : null;
+                  const queuedCount = sess.runtimeSummary?.queuedCount ?? 0;
                   const menuOpen = sessionMenuId === sess.id;
                   const isRenaming = renamingSessionId === sess.id;
                   return (
@@ -889,9 +881,7 @@ export function GroupInspectorModal(props: {
                             }}
                             style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}
                           >
-                            {dotColor ? (
-                              <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dotColor }} />
-                            ) : null}
+                            <SessionStateIndicator state={st} />
                             <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                               <Text
                                 style={{
@@ -917,6 +907,33 @@ export function GroupInspectorModal(props: {
                               <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
                                 {tMobile(props.language, 'common.session.groupPinned')}
                               </Text>
+                            ) : null}
+                            {st === 'awaiting' ? (
+                              <View
+                                style={{
+                                  paddingHorizontal: 7,
+                                  paddingVertical: 2,
+                                  borderRadius: 999,
+                                  backgroundColor: theme.colors.warningBg,
+                                }}
+                              >
+                                <Text style={{ color: theme.colors.warningFg, fontSize: 10.5, fontWeight: '600' }}>
+                                  {tMobile(props.language, 'common.session.statusAwaiting')}
+                                </Text>
+                              </View>
+                            ) : st === 'running' && queuedCount > 0 ? (
+                              <View
+                                style={{
+                                  paddingHorizontal: 7,
+                                  paddingVertical: 2,
+                                  borderRadius: 999,
+                                  backgroundColor: theme.colors.accentWash,
+                                }}
+                              >
+                                <Text style={{ color: theme.colors.accent, fontSize: 10.5, fontWeight: '600' }}>
+                                  +{queuedCount}
+                                </Text>
+                              </View>
                             ) : null}
                             {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
                           </Pressable>

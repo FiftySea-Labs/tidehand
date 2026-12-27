@@ -66,9 +66,10 @@ export function listBotConversations(
       }
       const latestRun = sRuns.find((r) => !isSupersededSteerRun(r));
       const principalLastReadAt = resolveSessionReadCursor(row, callerPrincipalId);
+      const latestRunErrorAt = latestRun?.endedAt ?? latestRun?.createdAt ?? 0;
       const hasRecentError =
         Boolean(latestRun && (latestRun.status === 'failed' || latestRun.status === 'interrupted')) &&
-        (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
+        latestRunErrorAt > principalLastReadAt;
       const hasUnreadMessage =
         typeof row.lastAssistantMessageAt === 'number' && row.lastAssistantMessageAt > principalLastReadAt;
       const unreadDone = !isRunning && hasUnreadMessage;
@@ -87,6 +88,7 @@ export function listBotConversations(
         ...(row.planMode ? { planMode: true } : {}),
         ...(row.pinned ? { pinned: true } : {}),
         ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
+        ...(hasRecentError && latestRunErrorAt > 0 ? { lastErrorAt: latestRunErrorAt } : {}),
       };
       return {
         ...row,

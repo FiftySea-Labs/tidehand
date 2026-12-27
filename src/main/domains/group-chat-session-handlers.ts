@@ -18,7 +18,7 @@ import {
   type GroupRound,
   type GroupSession,
 } from './group-chat-types';
-import { selectLatestGroupRoundMemberRuns } from './inbox-group-and-flow-failures';
+import { selectLatestGroupRoundFailedRun } from './inbox-group-and-flow-failures';
 import { removeSessionMemorySnapshots } from './memory-prompt';
 import { validateExplicitProjectSessionCreate } from './projects/rollover';
 
@@ -108,12 +108,10 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
             pendingAttentionCount += Math.max(mapped, waitingFallback);
           }
           const principalLastReadAt = entityEnrichment.resolveSessionReadCursor(s, callerPrincipalId);
-          const recentFailedRun = selectLatestGroupRoundMemberRuns(sRuns).runs.find(
-            (r) =>
-              (r.status === 'failed' || r.status === 'interrupted') &&
-              (r.endedAt ?? r.createdAt ?? 0) > principalLastReadAt,
-          );
-          const hasRecentError = Boolean(recentFailedRun);
+          const recentFailed = selectLatestGroupRoundFailedRun(sRuns, principalLastReadAt);
+          const recentFailedRun = recentFailed?.run;
+          const hasRecentError = Boolean(recentFailed);
+          const recentFailedRunAt = recentFailed?.errorAt ?? 0;
           const hasUnreadMessage = typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > principalLastReadAt;
           const unreadDone = !isRunning && hasUnreadMessage;
           const runtimeSummary: ConversationRuntimeSummary = {
@@ -129,6 +127,7 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
             hasUnreadMessage,
             ...(s.pinned ? { pinned: true } : {}),
             ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
+            ...(hasRecentError && recentFailedRunAt > 0 ? { lastErrorAt: recentFailedRunAt } : {}),
           };
           return {
             ...stripInternalGroupSessionFields(s),

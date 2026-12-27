@@ -33,7 +33,7 @@ import {
 import { queryPendingAttentionRecords, queryRunsForBot, queryRunsForGroupChat } from '../../storage/indexed-queries';
 import { isInternalProactiveReflectionRun, redactSecretTokens } from '../bots/types';
 import { resolveSessionReadCursor } from '../entity-list-enrichment';
-import { selectLatestGroupRoundMemberRuns } from '../inbox-group-and-flow-failures';
+import { selectLatestGroupRoundFailedRun } from '../inbox-group-and-flow-failures';
 import { isNativeGroupChatRun } from '../trusted-policy';
 import { readProjectManifest } from './manifest';
 
@@ -598,9 +598,10 @@ export function listProjectConversations(
     }
     const latestRun = sRuns.find((r) => !isSupersededSteerRun(r));
     const principalLastReadAt = resolveSessionReadCursor(session, callerPrincipalId);
+    const latestRunErrorAt = latestRun?.endedAt ?? latestRun?.createdAt ?? 0;
     const hasRecentError =
       Boolean(latestRun && (latestRun.status === 'failed' || latestRun.status === 'interrupted')) &&
-      (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
+      latestRunErrorAt > principalLastReadAt;
     const hasUnreadMessage =
       typeof session.lastAssistantMessageAt === 'number' && session.lastAssistantMessageAt > principalLastReadAt;
     const unreadDone = !isRunning && hasUnreadMessage;
@@ -618,6 +619,7 @@ export function listProjectConversations(
       ...(session.planMode ? { planMode: true } : {}),
       ...(session.pinned ? { pinned: true } : {}),
       ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
+      ...(hasRecentError && latestRunErrorAt > 0 ? { lastErrorAt: latestRunErrorAt } : {}),
     };
 
     results.push({
@@ -663,11 +665,10 @@ export function listProjectConversations(
       pendingAttentionCount += Math.max(mapped, waitingFallback);
     }
     const principalLastReadAt = resolveSessionReadCursor(gSession, callerPrincipalId);
-    const recentFailedRun = selectLatestGroupRoundMemberRuns(sRuns).runs.find(
-      (r) =>
-        (r.status === 'failed' || r.status === 'interrupted') && (r.endedAt ?? r.createdAt ?? 0) > principalLastReadAt,
-    );
-    const hasRecentError = Boolean(recentFailedRun);
+    const recentFailed = selectLatestGroupRoundFailedRun(sRuns, principalLastReadAt);
+    const recentFailedRun = recentFailed?.run;
+    const hasRecentError = Boolean(recentFailed);
+    const recentFailedRunAt = recentFailed?.errorAt ?? 0;
     const hasUnreadMessage =
       typeof gSession.lastBotMessageAt === 'number' && gSession.lastBotMessageAt > principalLastReadAt;
     const unreadDone = !isRunning && hasUnreadMessage;
@@ -684,6 +685,7 @@ export function listProjectConversations(
       hasUnreadMessage,
       ...(gSession.pinned ? { pinned: true } : {}),
       ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
+      ...(hasRecentError && recentFailedRunAt > 0 ? { lastErrorAt: recentFailedRunAt } : {}),
     };
 
     results.push({

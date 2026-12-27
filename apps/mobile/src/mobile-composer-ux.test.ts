@@ -173,3 +173,24 @@ test('Mobile mid-sentence caret inference preserves trigger detection in middle 
   assert.equal(trigger.end, 7);
   assert.equal(trigger.query, '');
 });
+
+test('resolveSessionStateIndicatorSpec distinguishes error icon, reduceMotion-aware running pulse, and status dots', async () => {
+  const { resolveSessionStateIndicatorSpec } = await import('./components/sessionStateIndicatorSpec');
+  assert.deepEqual(resolveSessionStateIndicatorSpec('idle', false), { kind: 'none' });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('error', false), {
+    kind: 'icon',
+    icon: 'alertCircle',
+    tone: 'danger',
+    size: 14,
+  });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('draft', false), {
+    kind: 'icon',
+    icon: 'edit',
+    tone: 'muted',
+    size: 13,
+  });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('running', false), { kind: 'running', pulse: true });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('running', true), { kind: 'running', pulse: false });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('awaiting', false), { kind: 'dot', tone: 'warning' });
+  assert.deepEqual(resolveSessionStateIndicatorSpec('unread_done', false), { kind: 'dot', tone: 'success' });
+});

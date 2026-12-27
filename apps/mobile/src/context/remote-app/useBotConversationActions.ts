@@ -2,7 +2,11 @@ import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Localization from 'expo-localization';
-import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
+import {
+  clearSessionRuntimeSummaryOnRead,
+  type MentionCandidate,
+  type StructuredContextRef,
+} from '@tidehand/composer-kit';
 import type {
   MessageCardActionMeta,
   MobileLocationSnapshot,
@@ -291,12 +295,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
                   lastReadAt: Math.max(c.lastReadAt ?? 0, readWatermark),
                   ...(c.runtimeSummary
                     ? {
-                        runtimeSummary: {
-                          ...c.runtimeSummary,
-                          unreadDone: false,
-                          hasUnreadMessage: false,
-                          state: c.runtimeSummary.state === 'unread_done' ? 'idle' : c.runtimeSummary.state,
-                        },
+                        runtimeSummary: clearSessionRuntimeSummaryOnRead(c.runtimeSummary),
                       }
                     : {}),
                 }

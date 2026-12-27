@@ -389,6 +389,7 @@
 :root[data-ambient-paused="true"] .entity-avatar-ambient-breath > .entity-avatar-core,
 :root[data-ambient-paused="true"] .project-dirty-dot,
 :root[data-ambient-paused="true"] .project-identity-status-dot.is-running,
+:root[data-ambient-paused="true"] .session-state-dot.is-running,
 :root[data-ambient-paused="true"] .island-avatar-dot--running {
   animation-play-state: paused;
 }
@@ -410,7 +411,8 @@
 :root[data-motion="reduce"] .select-menu-popover[data-state="exiting"],
 :root[data-motion="reduce"] .inspector-scrim,
 :root[data-motion="reduce"] .ps-backdrop[data-state="exiting"],
-:root[data-motion="reduce"] .ps-dirty-bar-wrap[data-state="exiting"] {
+:root[data-motion="reduce"] .ps-dirty-bar-wrap[data-state="exiting"],
+:root[data-motion="reduce"] .session-state-dot.is-running {
   animation: none;
   transition: none;
 }
@@ -424,7 +426,8 @@
   .select-menu-popover[data-state="exiting"],
   .inspector-scrim,
   .ps-backdrop[data-state="exiting"],
-  .ps-dirty-bar-wrap[data-state="exiting"] {
+  .ps-dirty-bar-wrap[data-state="exiting"],
+  .session-state-dot.is-running {
     animation: none;
     transition: none;
   }

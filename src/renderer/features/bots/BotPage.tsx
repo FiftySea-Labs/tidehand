@@ -6,7 +6,11 @@ import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canCreateBotSessionForHost, canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { createBotQuickNewSessionController, stageDroppedBotFiles } from './page/useBotQuickNewSession';
-import { resolveSessionUnreadFlag, useForegroundAutoMarkRead } from '../../app/unread-suppression';
+import {
+  resolveSessionLatestReadActivityAt,
+  resolveSessionUnreadFlag,
+  useForegroundAutoMarkRead,
+} from '../../app/unread-suppression';
 import { WorkspaceLayout } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
@@ -513,7 +517,7 @@ export function BotPage(props: BotPageProps) {
     entityId: () => props.bot.id,
     sessionId: selected,
     unread: () => resolveSessionUnreadFlag(session(), session()?.lastAssistantMessageAt),
-    latestReplyAt: () => session()?.lastAssistantMessageAt,
+    latestReplyAt: () => resolveSessionLatestReadActivityAt(session(), session()?.lastAssistantMessageAt),
     windowFocused,
   });
 

@@ -21,6 +21,8 @@ export interface ConversationRuntimeSummary {
   planMode?: boolean;
   pinned?: boolean;
   lastError?: string;
+  /** Timestamp (ms) of the latest failed/interrupted run when `hasRecentError` is true. */
+  lastErrorAt?: number;
 }
 
 export interface ConversationStatusSignals {
@@ -58,6 +60,33 @@ export function mergeLocalDraftIntoRuntimeState(
   const hostState = summary?.state ?? 'idle';
   if (hostState !== 'idle') return hostState;
   return hasLocalDraft ? 'draft' : 'idle';
+}
+
+/**
+ * Optimistically clears read-acknowledged indicators (`unread_done`, `hasUnreadMessage`,
+ * and `error` / `lastError` / `lastErrorAt`) after a session is marked read while
+ * preserving active `awaiting` and `running` states.
+ */
+export function clearSessionRuntimeSummaryOnRead(
+  summary: ConversationRuntimeSummary | undefined,
+  options?: { isRunning?: boolean },
+): ConversationRuntimeSummary | undefined {
+  if (!summary) return summary;
+  const nextState: ConversationRuntimeState =
+    summary.state === 'unread_done'
+      ? 'idle'
+      : summary.state === 'error'
+        ? options?.isRunning || summary.queuedCount > 0
+          ? 'running'
+          : 'idle'
+        : summary.state;
+  const { lastError: _lastError, lastErrorAt: _lastErrorAt, ...rest } = summary;
+  return {
+    ...rest,
+    unreadDone: false,
+    hasUnreadMessage: false,
+    state: nextState,
+  };
 }
 
 export function matchesSessionFilter(

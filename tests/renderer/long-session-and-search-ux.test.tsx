@@ -7,6 +7,8 @@ import {
   isAutoMarkReadSuppressed,
   registerActiveViewedSession,
   resetUnreadSuppressionState,
+  resolveSessionLatestReadActivityAt,
+  resolveSessionUnreadFlag,
 } from '../../src/renderer/app/unread-suppression';
 import {
   canReclaimOlderPages,
@@ -474,5 +476,41 @@ describe('CR Blocking 2, M4 & Minor #5: unread suppression latch, older-page rec
     expect(cancelSpy).toHaveBeenCalledWith(777);
     rafSpy.mockRestore();
     cancelSpy.mockRestore();
+  });
+
+  it('auto-marks viewed error sessions read even when hasUnreadMessage is false and tracks lastErrorAt', () => {
+    const errorOnlySession = {
+      lastReadAt: 5_000,
+      runtimeSummary: {
+        state: 'error',
+        unreadDone: false,
+        hasUnreadMessage: false,
+        lastErrorAt: 9_000,
+      },
+    };
+    expect(resolveSessionUnreadFlag(errorOnlySession, 4_000)).toBe(true);
+    expect(resolveSessionLatestReadActivityAt(errorOnlySession, 4_000)).toBe(9_000);
+    expect(
+      resolveSessionUnreadFlag(
+        { lastReadAt: 5_000, runtimeSummary: { state: 'idle', unreadDone: false, hasUnreadMessage: false } },
+        4_000,
+      ),
+    ).toBe(false);
+
+    // Manual "Mark as unread" suppression must hold when lastErrorAt > lastAssistantMessageAt
+    // once confirmed with the host's latestActivityAt, and release only on strictly newer activity.
+    resetUnreadSuppressionState();
+    const unregister = registerActiveViewedSession('bot', 'bot-err', 'sess-err');
+    try {
+      const latch = beginManualMarkUnreadSuppression('bot', 'bot-err', 'sess-err');
+      latch.confirm('sess-err', Math.max(10_000, 20_000));
+      const latestActivity = resolveSessionLatestReadActivityAt({ runtimeSummary: { lastErrorAt: 20_000 } }, 10_000);
+      expect(latestActivity).toBe(20_000);
+      expect(isAutoMarkReadSuppressed('bot', 'bot-err', 'sess-err', latestActivity)).toBe(true);
+      expect(isAutoMarkReadSuppressed('bot', 'bot-err', 'sess-err', 20_001)).toBe(false);
+    } finally {
+      unregister();
+      resetUnreadSuppressionState();
+    }
   });
 });

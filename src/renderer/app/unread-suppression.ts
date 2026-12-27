@@ -171,13 +171,29 @@ export function resetUnreadSuppressionState(): void {
 }
 
 export function resolveSessionUnreadFlag(
-  session: { lastReadAt?: number; runtimeSummary?: { hasUnreadMessage?: boolean; unreadDone?: boolean } } | undefined,
+  session:
+    | {
+        lastReadAt?: number;
+        runtimeSummary?: { state?: string; hasUnreadMessage?: boolean; unreadDone?: boolean };
+      }
+    | undefined,
   latestReplyAt: number | undefined,
 ): boolean {
+  if (session?.runtimeSummary?.state === 'error') return true;
   const hasUnread = Boolean(latestReplyAt && (!session?.lastReadAt || latestReplyAt > session.lastReadAt));
   return typeof session?.runtimeSummary?.hasUnreadMessage === 'boolean'
     ? session.runtimeSummary.hasUnreadMessage
     : Boolean(session?.runtimeSummary?.unreadDone) || hasUnread;
+}
+
+export function resolveSessionLatestReadActivityAt(
+  session: { runtimeSummary?: { lastErrorAt?: number } } | undefined,
+  latestReplyAt: number | undefined,
+): number | undefined {
+  const errAt = typeof session?.runtimeSummary?.lastErrorAt === 'number' ? session.runtimeSummary.lastErrorAt : 0;
+  const replyAt = typeof latestReplyAt === 'number' ? latestReplyAt : 0;
+  const maxAt = Math.max(replyAt, errAt);
+  return maxAt > 0 ? maxAt : undefined;
 }
 
 /**

@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useCallback, useMemo, useRef } from 'react';
-import type { StructuredContextRef } from '@tidehand/composer-kit';
+import { clearSessionRuntimeSummaryOnRead, type StructuredContextRef } from '@tidehand/composer-kit';
 import {
   RemoteProtocolError,
   type MessageCardActionMeta,
@@ -39,7 +39,7 @@ import {
   computeNextEntityUnreadCountAfterRead,
   extractAuthoritativeReadWatermark,
 } from '../../features/inbox/unreadSyncHelpers';
-import { useAttentionStore, useChatStore } from '../../stores/remoteStores';
+import { useAttentionStore, useChatStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 
 export interface GroupChatAndRosterActionDeps {
@@ -741,6 +741,8 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         const currentInbox = activeHostId
           ? (attentionState.unifiedInboxByHost[activeHostId] ?? attentionState.unifiedInbox)
           : attentionState.unifiedInbox;
+        const hasActiveGroupRun =
+          (useRunStreamStore.getState().activeRunsByGroupSession[groupSessionId]?.length ?? 0) > 0;
         setGroupSessionsByChat((prev) => ({
           ...prev,
           [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
@@ -750,12 +752,9 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
                   lastReadAt: Math.max(s.lastReadAt ?? 0, readWatermark),
                   ...(s.runtimeSummary
                     ? {
-                        runtimeSummary: {
-                          ...s.runtimeSummary,
-                          unreadDone: false,
-                          hasUnreadMessage: false,
-                          state: s.runtimeSummary.state === 'unread_done' ? 'idle' : s.runtimeSummary.state,
-                        },
+                        runtimeSummary: clearSessionRuntimeSummaryOnRead(s.runtimeSummary, {
+                          isRunning: hasActiveGroupRun,
+                        }),
                       }
                     : {}),
                 }

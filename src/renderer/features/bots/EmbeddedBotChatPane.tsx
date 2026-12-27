@@ -14,7 +14,13 @@ import {
   requestId,
 } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
+import {
+  resolveSessionLatestReadActivityAt,
+  resolveSessionUnreadFlag,
+  useForegroundAutoMarkRead,
+} from '../../app/unread-suppression';
 import { usePreferences } from '../../i18n/preferences';
+import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
 import { useSessionTypingSignal } from './useTypingSignal';
 import {
   collectA2uiBlocksFromMessages,
@@ -168,6 +174,15 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     onMergeAssist: (prompt) => setDraft(prompt),
   });
   const session = createMemo(() => resolvedSessions().find((s) => s.id === resolvedSessionId()));
+  const windowFocused = useDocumentVisibleFocused();
+  useForegroundAutoMarkRead({
+    kind: 'bot',
+    entityId: () => props.bot.id,
+    sessionId: resolvedSessionId,
+    unread: () => resolveSessionUnreadFlag(session(), session()?.lastAssistantMessageAt),
+    latestReplyAt: () => resolveSessionLatestReadActivityAt(session(), session()?.lastAssistantMessageAt),
+    windowFocused,
+  });
 
   const messages = createHostQuery<ConversationPage>(
     'conversations.page',

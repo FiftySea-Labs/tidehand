@@ -41,7 +41,12 @@ export function ProjectConversationRow(props: {
   const [contextPoint, setContextPoint] = createSignal<AnchorPoint | undefined>(undefined);
 
   const isSystem = () => props.systemRecord || Boolean(props.conv.purpose && props.conv.purpose !== 'chat');
-  const isUnread = () => Boolean(props.conv.runtimeSummary?.unreadDone || props.conv.runtimeSummary?.hasUnreadMessage);
+  const isUnread = () =>
+    Boolean(
+      props.conv.runtimeSummary?.unreadDone ||
+        props.conv.runtimeSummary?.hasUnreadMessage ||
+        props.conv.runtimeSummary?.state === 'error',
+    );
   const queuedCount = () => props.conv.runtimeSummary?.queuedCount ?? 0;
   const contextPercent = () => props.conv.runtimeSummary?.contextPercent;
   const hasTopMenuActions = () =>
@@ -112,7 +117,16 @@ export function ProjectConversationRow(props: {
             >
               <Show
                 when={props.runtimeState === 'draft'}
-                fallback={<span class={`session-state-dot is-${props.runtimeState}`} aria-hidden="true" />}
+                fallback={
+                  <Show
+                    when={props.runtimeState === 'error'}
+                    fallback={<span class={`session-state-dot is-${props.runtimeState}`} aria-hidden="true" />}
+                  >
+                    <span class="session-row-leading-icon is-error" aria-hidden="true">
+                      <Icon name="alertCircle" size="xs" />
+                    </span>
+                  </Show>
+                }
               >
                 <span class="session-row-leading-icon is-draft">
                   <Icon name="edit" size="xs" />

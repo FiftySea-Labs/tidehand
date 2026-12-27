@@ -12,9 +12,10 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { formatSessionDisplayTitle } from '@tidehand/remote-protocol';
-import type { ConversationRuntimeState, SessionFilterTab } from '@tidehand/composer-kit';
+import type { SessionFilterTab } from '@tidehand/composer-kit';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../components/Reicon';
+import { SessionStateIndicator } from '../../components/SessionStateIndicator';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
@@ -268,17 +269,6 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
     [editTitle, props, runRowTask],
   );
 
-  const stateDotColor = useCallback(
-    (state: ConversationRuntimeState): string | null => {
-      if (state === 'awaiting') return theme.colors.warning;
-      if (state === 'error') return theme.colors.danger;
-      if (state === 'running') return theme.colors.accent;
-      if (state === 'unread_done') return theme.colors.success;
-      return null;
-    },
-    [theme.colors],
-  );
-
   const canManage = props.canManageSessions !== false;
   const canExport = props.canExportSessions !== false;
   const timeLabels = useMemo(
@@ -307,7 +297,6 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
       const isBusy = busyId === conv.sessionId;
       const isSystem = Boolean(conv.purpose && conv.purpose !== 'chat');
       const st = resolveProjectConversationState(conv, props.draftSessionId);
-      const dotColor = stateDotColor(st);
       const queuedCount = conv.runtimeSummary?.queuedCount ?? 0;
       const sourceTag =
         conv.purpose === 'schedule'
@@ -407,7 +396,7 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
                     pressed && !active ? { backgroundColor: theme.colors.quiet } : null,
                   ]}
                 >
-                  {dotColor ? <View style={[styles.stateDot, { backgroundColor: dotColor }]} /> : null}
+                  <SessionStateIndicator state={st} />
                   <View style={styles.rowTitleCol}>
                     <View style={styles.rowTitleTop}>
                       <Text
@@ -596,7 +585,6 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
       runRowTask,
       showMemberFilters,
       showSheetNotice,
-      stateDotColor,
       theme,
       timeLabels,
     ],

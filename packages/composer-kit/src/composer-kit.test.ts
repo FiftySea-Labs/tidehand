@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   applyMobileTextChangeWithAtomicMentions,
   buildAssistantFoldSummary,
+  clearSessionRuntimeSummaryOnRead,
   collectUniqueContextRefs,
   detectComposerTrigger,
   estimateVisualLines,
@@ -225,6 +226,71 @@ test('slash command catalog, long-message heuristics, and 6-state status arbiter
       'attention',
     ),
     true,
+  );
+
+  // clearSessionRuntimeSummaryOnRead clears both unread_done and error (including lastError/lastErrorAt)
+  // while preserving awaiting and downgrading error -> running when active/queued runs remain.
+  assert.deepEqual(
+    clearSessionRuntimeSummaryOnRead({
+      state: 'error',
+      queuedCount: 0,
+      pendingAttentionCount: 0,
+      unreadDone: false,
+      hasUnreadMessage: false,
+      lastError: 'MODEL_TOOL_DENIED',
+      lastErrorAt: 5_000,
+    }),
+    {
+      state: 'idle',
+      queuedCount: 0,
+      pendingAttentionCount: 0,
+      unreadDone: false,
+      hasUnreadMessage: false,
+    },
+  );
+  assert.equal(
+    clearSessionRuntimeSummaryOnRead(
+      {
+        state: 'error',
+        queuedCount: 0,
+        pendingAttentionCount: 0,
+        unreadDone: false,
+        lastError: 'PARTIAL_BOT_FAILED',
+        lastErrorAt: 5_000,
+      },
+      { isRunning: true },
+    )?.state,
+    'running',
+  );
+  assert.equal(
+    clearSessionRuntimeSummaryOnRead({
+      state: 'error',
+      queuedCount: 1,
+      pendingAttentionCount: 0,
+      unreadDone: false,
+      lastError: 'PREV_FAILED',
+      lastErrorAt: 5_000,
+    })?.state,
+    'running',
+  );
+  assert.equal(
+    clearSessionRuntimeSummaryOnRead({
+      state: 'awaiting',
+      queuedCount: 0,
+      pendingAttentionCount: 1,
+      unreadDone: false,
+    })?.state,
+    'awaiting',
+  );
+  assert.equal(
+    clearSessionRuntimeSummaryOnRead({
+      state: 'unread_done',
+      queuedCount: 0,
+      pendingAttentionCount: 0,
+      unreadDone: true,
+      hasUnreadMessage: true,
+    })?.state,
+    'idle',
   );
 });
 

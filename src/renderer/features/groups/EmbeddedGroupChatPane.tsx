@@ -12,7 +12,13 @@ import {
   requestId,
 } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
+import {
+  resolveSessionLatestReadActivityAt,
+  resolveSessionUnreadFlag,
+  useForegroundAutoMarkRead,
+} from '../../app/unread-suppression';
 import { usePreferences } from '../../i18n/preferences';
+import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
 import {
   collectA2uiBlocksFromMessages,
   resolveUserMessagePlainDisplayText,
@@ -87,6 +93,15 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     props.projectId ? props.sessionId : (props.sessionId ?? activeGroupSessions()[0]?.id ?? sessions.data()?.[0]?.id),
   );
   const selectedSession = createMemo(() => (sessions.data() ?? []).find((s) => s.id === selectedSessionId()));
+  const windowFocused = useDocumentVisibleFocused();
+  useForegroundAutoMarkRead({
+    kind: 'group',
+    entityId: () => props.groupChat.id,
+    sessionId: selectedSessionId,
+    unread: () => resolveSessionUnreadFlag(selectedSession(), selectedSession()?.lastBotMessageAt),
+    latestReplyAt: () => resolveSessionLatestReadActivityAt(selectedSession(), selectedSession()?.lastBotMessageAt),
+    windowFocused,
+  });
   const readOnly = createMemo(() => Boolean(props.groupChat.archived || selectedSession()?.archived));
 
   const messages = createHostQuery<GroupMessagePage>(
