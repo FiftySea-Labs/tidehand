@@ -219,9 +219,23 @@ test('Session-scoped dual workspace: Project session (default sandbox BOT) uses 
     assert.equal(trustedApproveCount, 0);
     assert.equal(readFileSync(join(botSandbox, 'trusted-write.md'), 'utf8'), 'trusted ok');
 
-    // Even under `trusted`, reading via symlink into sibling BOT sandbox is HARD-BLOCKED with SENSITIVE_PATH_BLOCKED.
+    // Under interactive Owner `trusted`, passthrough applies; under unattended schedule or `workspace_auto`,
+    // reading via symlink into sibling BOT sandbox and writing to sibling sandbox remain HARD-BLOCKED.
+    const unattendedSchedExec = {
+      run: {
+        ...projRun,
+        id: 'run-sched-dual',
+        request: {
+          ...projRun.request,
+          trigger: 'schedule',
+          origin: { kind: 'schedule', unattended: true },
+        },
+      },
+      prepared: { metadata: { projectId: project.id, workspacePath: project.rootPath } },
+      signal: new AbortController().signal,
+    } as unknown as Execution;
     await assert.rejects(
-      () => executeReadFile(store, exec, [], { path: escapeLink }, ownerPolicy, dataRoot),
+      () => executeReadFile(store, unattendedSchedExec, [], { path: escapeLink }, ownerPolicy, dataRoot),
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
 
@@ -229,7 +243,7 @@ test('Session-scoped dual workspace: Project session (default sandbox BOT) uses 
       () =>
         executeWorkspaceWrite(
           store,
-          exec,
+          unattendedSchedExec,
           'write_file',
           { path: join(siblingSandbox, 'pwn.txt'), content: 'nope' },
           () => {},
@@ -833,9 +847,9 @@ test('CR P0/P1 regressions: trusted shell zero-floor escapes, ancestor dataRoot,
     );
     assert.equal(shellReferencesHostStateDir(`cat "${dbTarget}"`, dataRoot, projA.rootPath, dirname(dataRoot)), true);
 
-    // P0-1 #1 & #2 (precision Owner data-root boundary): Unsandboxed `trusted` shell allows Owner
-    // workspace operations (`mkdir -p`, `cat`) strictly inside `ownBotSandboxPath`, while STILL
-    // hard-blocking `ln -s ../..` symlink pivots, sibling BOTs, Vault, and DB access.
+    // P0-1 #1 & #2: Interactive Owner `trusted` shell passes straight through without application-layer
+    // path/shell blacklists, while unattended `schedule` (`trusted`) STILL hard-blocks sibling BOTs,
+    // `ln -s ../..` symlink pivots, Vault, and DB access.
     const ownSandboxSetupPrep = await prepareShellExecution({
       store,
       execution: prjAExec,
@@ -845,11 +859,24 @@ test('CR P0/P1 regressions: trusted shell zero-floor escapes, ancestor dataRoot,
       dataRoot,
     });
     assert.equal(ownSandboxSetupPrep.mustApprove, false);
+    const prjASchedExec = {
+      run: {
+        ...prjAExec.run,
+        id: 'run-prja-sched',
+        request: {
+          ...prjAExec.run.request,
+          trigger: 'schedule',
+          origin: { kind: 'schedule', unattended: true },
+        },
+      },
+      prepared: prjAExec.prepared,
+      signal: new AbortController().signal,
+    } as unknown as Execution;
     await assert.rejects(
       () =>
         prepareShellExecution({
           store,
-          execution: prjAExec,
+          execution: prjASchedExec,
           toolName: 'run_shell',
           command: `cat "${join(dataRoot, 'bots', 'other-bot-id', 'secret.txt')}"`,
           principalPolicy: ownerPolicy,
@@ -861,7 +888,7 @@ test('CR P0/P1 regressions: trusted shell zero-floor escapes, ancestor dataRoot,
       () =>
         prepareShellExecution({
           store,
-          execution: prjAExec,
+          execution: prjASchedExec,
           toolName: 'run_shell',
           command: `ln -s ../.. "${join(botSandbox, 'pivot')}"`,
           principalPolicy: ownerPolicy,

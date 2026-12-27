@@ -14,13 +14,16 @@ import { canPromptEachTimeForDevSensitivePath, evaluateSensitivePathReview } fro
 import {
   shellReferencesHardProtectedHostAsset,
   shellReferencesHostStateDir,
-  shellReferencesOwnerTrustedForbiddenTarget,
   shellTargetsDirectory,
 } from '../policy/host-state-guard';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
-import { shouldFailClosedOnApproval } from '../policy/run-origin';
+import {
+  isForcedStrictExecutionRun,
+  isInternalMetaExecutionRun,
+  shouldFailClosedOnApproval,
+} from '../policy/run-origin';
 import {
   isSensitivePath,
   isWithinWorkspace,
@@ -353,20 +356,8 @@ export function resolveExecutionProfile(params: {
     run.request.trigger === 'group_message';
   const privateOwnerGroup =
     isNativeGroupChat && !effectiveNonOwner && !isGroupChannel && params.privateOwnerGroup === true;
-  const isInternalMetaRun =
-    run.request.trigger === 'memory_review' ||
-    run.request.trigger === 'memory_curation' ||
-    run.request.trigger === 'flow_retrospective' ||
-    run.request.trigger === 'flow_builder' ||
-    run.request.trigger === 'session_title' ||
-    run.request.trigger === 'follow_up' ||
-    run.request.trigger === 'proactive' ||
-    run.request.origin?.readOnlyOnly === true;
-  const forcedStrict =
-    run.request.origin?.toolExecutionMode === 'host_controlled_strict' ||
-    meta.toolExecutionMode === 'host_controlled_strict' ||
-    (run.request.origin?.ephemeralSubagent === true &&
-      (run.request.origin?.mountWorkspace === false || run.request.origin?.subagentHasCustomToolFilter === true));
+  const isInternalMetaRun = isInternalMetaExecutionRun(run);
+  const forcedStrict = isForcedStrictExecutionRun(run, meta);
 
   const allowNativeFileWrites = !planMode && (run.request.executor.kind === 'bot' || meta.allowWorkspaceWrite === true);
 
@@ -565,6 +556,18 @@ export function canMutateOwnerSkillAndSandbox(profile: ToolExecutionProfile | un
 }
 
 /**
+ * Returns true only for interactive Owner Full Access (`trusted`) profiles
+ * (Owner 1:1 BOT, verified private owner group, interactive writable manual Flow,
+ * or Owner IM DM). Under this tier, application-layer path/shell security blacklists
+ * are bypassed directly while preserving explicit capability toggles (`allowShell`,
+ * `computerUseEnabled`, `planMode`, `projectProtections`) and keeping full isolation
+ * active for all non-owner, group, unattended, and non-`trusted` runs.
+ */
+export function isInteractiveTrustedOwnerProfile(profile: ToolExecutionProfile | undefined): boolean {
+  return isTrustedOwnerExecutionProfile(profile) && canMutateOwnerSkillAndSandbox(profile);
+}
+
+/**
  * Evaluates a native CLI tool invocation (Claude `PreToolUse` / `canUseTool`
  * or Codex `requestApproval`) against TideHand's unified security and permission policy.
  */
@@ -662,9 +665,12 @@ export function evaluateNativeToolDecision(params: {
     ...(canMutateOwnerSkillAndSandboxFlag && effectiveAllowedSkillDirs ? effectiveAllowedSkillDirs : []),
   ];
   // Owner `trusted` profiles span both `native_owner` and `native_confined_workspace`
-  // (owner Flows, schedules, owner IM DMs), while preserving `host_controlled_strict`
-  // isolation, Plan Mode, and zero-floor hard denials (`dataRoot`, Keychains, runtime tokens).
+  // (owner Flows, schedules, owner IM DMs). Interactive Owner Full Access (`interactiveTrustedOwner`)
+  // passes straight through without application-layer path/shell security blacklists, while
+  // unattended `trusted`, Plan Mode, read-only Flows, `ask`, `workspace_auto`, and `host_controlled_strict`
+  // keep full host-state and credential isolation enforced.
   const trustedOwnerProfile = isTrustedOwnerExecutionProfile(profile);
+  const interactiveTrustedOwner = isInteractiveTrustedOwnerProfile(profile);
   const paths = extractPathsFromToolInput(input, cwd);
   if (isWrite && effectiveAllowedSkillDirs?.length && !canMutateOwnerSkillAndSandboxFlag) {
     for (const target of paths) {
@@ -678,7 +684,7 @@ export function evaluateNativeToolDecision(params: {
     }
   }
   let requiresSensitivePathPrompt = false;
-  if (profile.denySensitivePaths) {
+  if (profile.denySensitivePaths && !interactiveTrustedOwner) {
     const readAllowlist = !isWrite && !isUnknownTool ? profile.allowedReadFiles : undefined;
     const allowSafeSshConfig = !isWrite && !isUnknownTool && trustedOwnerProfile;
     const pathAllowedDataRootDirs =
@@ -757,31 +763,15 @@ export function evaluateNativeToolDecision(params: {
   const effectiveShellCwd = typeof input.cwd === 'string' && input.cwd.trim() ? resolve(cwd, input.cwd.trim()) : cwd;
 
   const checkShellDataRootDenial = (targetCmd: string): NativeToolDecision | undefined => {
+    if (interactiveTrustedOwner) {
+      return undefined;
+    }
     if (shellReferencesHardProtectedHostAsset(targetCmd)) {
       return {
         action: 'deny',
         denialCode: 'data_root_protected',
         reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal database or secret key.',
       };
-    }
-    const interactiveTrustedOwner = trustedOwnerProfile && canMutateOwnerSkillAndSandboxFlag;
-    if (interactiveTrustedOwner) {
-      if (
-        shellReferencesOwnerTrustedForbiddenTarget(
-          targetCmd,
-          effectiveDataRoot,
-          effectiveShellCwd,
-          cwd,
-          hostStateGuardOptions,
-        )
-      ) {
-        return {
-          action: 'deny',
-          denialCode: 'data_root_protected',
-          reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal host state or isolated sibling data.',
-        };
-      }
-      return undefined;
     }
 
     // For read-only / unattended runs where managed skills may NOT be mutated, permit
@@ -840,7 +830,7 @@ export function evaluateNativeToolDecision(params: {
           reason: `MACOS_HEADLESS_CHROME_BLOCKED: ${headlessChrome.reason} Use built-in tools instead: html_preview, docs_render_pdf, or browser_screenshot.`,
         };
       }
-      if (profile.denySensitivePaths) {
+      if (profile.denySensitivePaths && !interactiveTrustedOwner) {
         if (RUNTIME_TOKEN_SHELL_RE.test(rawCmd)) {
           return {
             action: 'deny',
@@ -904,7 +894,7 @@ export function evaluateNativeToolDecision(params: {
         reason: `MACOS_HEADLESS_CHROME_BLOCKED: ${headlessChrome.reason} Use built-in tools instead: html_preview, docs_render_pdf, or browser_screenshot.`,
       };
     }
-    if (profile.denySensitivePaths) {
+    if (profile.denySensitivePaths && !interactiveTrustedOwner) {
       if (RUNTIME_TOKEN_SHELL_RE.test(cmd)) {
         return {
           action: 'deny',

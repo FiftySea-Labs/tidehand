@@ -327,10 +327,14 @@ test('B-43: Shell Guard blocks cp/mv -t, destructive inline interpreter payloads
     assert.equal(SENSITIVE_SHELL_RE.test(sensitiveCmd), true, `Expected SENSITIVE_SHELL_RE match for: ${sensitiveCmd}`);
   }
 
-  // 4. Token-level <dataRoot> obfuscation resistance.
+  // 4. Token-level <dataRoot> obfuscation resistance (enforced on unattended/confined profiles).
   const dataRoot = join(homedir(), 'Library', 'Application Support', 'TideHand');
   const botWs = join(dataRoot, 'bots', 'bot-1');
-  const profile = makeTrustedProfile(botWs);
+  const profile = {
+    ...makeTrustedProfile(botWs),
+    mode: 'native_confined_workspace' as const,
+    failClosedOnApproval: true,
+  };
   for (const evasive of [
     'cd ~ && cat "Library/Application Support/TideHand/tidehand.db"',
     'cat "$HOME/Library/Application Support/TideHand/bots/other/note.txt"',

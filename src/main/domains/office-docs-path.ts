@@ -6,7 +6,7 @@ import { isPathInExcludedSubdir, isPathInImmutableDir, isProjectMetadataRelPath 
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { within } from './skills';
-import { isNonOwnerRun } from './trusted-policy';
+import { isInteractiveTrustedOwnerRun, isNonOwnerRun } from './trusted-policy';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import {
   getRunReadFilePaths,
@@ -25,17 +25,28 @@ export async function assertReadableDocSafePath(params: {
   dataRoot?: string;
   workspacePath?: string;
   ownBotSandboxPath?: string;
+  interactiveTrustedOwnerPassthrough?: boolean;
   runReadFilePaths: readonly string[];
   signal: AbortSignal;
 }): Promise<void> {
-  const { relPath, realPath, isAttachmentRead, dataRoot, workspacePath, ownBotSandboxPath, runReadFilePaths, signal } =
-    params;
+  const {
+    relPath,
+    realPath,
+    isAttachmentRead,
+    dataRoot,
+    workspacePath,
+    ownBotSandboxPath,
+    interactiveTrustedOwnerPassthrough,
+    runReadFilePaths,
+    signal,
+  } = params;
   if (
     !relPath ||
     relPath.startsWith('..') ||
-    (!isAttachmentRead && isSensitiveWorkspacePath(relPath)) ||
+    (!isAttachmentRead && !interactiveTrustedOwnerPassthrough && isSensitiveWorkspacePath(relPath)) ||
     (!isAttachmentRead &&
       (await isProtectedExternalPath(realPath, dataRoot, workspacePath, runReadFilePaths, signal, {
+        interactiveTrustedOwnerPassthrough,
         ...(ownBotSandboxPath ? { allowedDataRootDirs: [ownBotSandboxPath] } : {}),
       })))
   ) {
@@ -166,6 +177,15 @@ export async function resolveReadableDocPath(
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const runReadFilePaths = getRunReadFilePaths(execution);
+  const interactiveTrustedOwnerPassthrough = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    metadata: execution.prepared.metadata,
+    planMode: execution.prepared.metadata?.planMode === true,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
+  });
   const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
     nonOwner: isNonOwnerRun(execution.run, principalPolicy),
@@ -215,7 +235,7 @@ export async function resolveReadableDocPath(
         dataRoot,
         runReadFilePaths,
         execution.signal,
-        { store },
+        { store, interactiveTrustedOwnerPassthrough },
       );
       if (trustedTarget) {
         matchedRoot = trustedTarget.matchedRoot;
@@ -249,6 +269,7 @@ export async function resolveReadableDocPath(
     dataRoot,
     workspacePath: ws.workspacePath,
     ownBotSandboxPath: ws.ownBotSandboxPath,
+    interactiveTrustedOwnerPassthrough,
     runReadFilePaths,
     signal: execution.signal,
   });

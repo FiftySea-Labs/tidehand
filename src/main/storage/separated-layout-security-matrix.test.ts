@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Execution, type Item, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { resolveReadableDocPath } from '../domains/office-docs-path';
 import { MACOS_SANDBOX_EXEC, wrapWithProcessSandbox } from '../domains/process-sandbox';
 import { prepareShellExecution } from '../domains/shell-tool';
 import { createSkillLearningSuggestions } from '../domains/skill-learning-suggestions';
@@ -15,11 +16,17 @@ import { assertSafeDirectoryRootSync, isProtectedExternalPath } from '../domains
 import { executeReadFile } from '../domains/workspace/read-ops';
 import { executeWorkspaceWrite } from '../domains/workspace/write-ops';
 import { createAcpPermissionGate } from '../models/acp/permission-gate';
-import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../models/execution-profile';
-import { shellReferencesHostStateDir, shellReferencesOwnerTrustedForbiddenTarget } from '../policy/host-state-guard';
+import {
+  evaluateNativeToolDecision,
+  isInteractiveTrustedOwnerProfile,
+  resolveExecutionProfile,
+  type ToolExecutionProfile,
+} from '../models/execution-profile';
+import { shellReferencesHostStateDir } from '../policy/host-state-guard';
 import { isZeroFloorProtectedPath } from '../policy/sensitive-paths';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
 import { registerStorageLayout, unregisterStorageLayout } from '../policy/storage-layout';
+import { isInteractiveTrustedOwnerRun } from '../policy/trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { migrateUserAssetsLayout } from './migrate-user-assets-layout';
 import { openWorkspace } from './sqlite';
@@ -132,12 +139,6 @@ test('CR PoC1 & PoC6 (P0-1): physically separated layout enforces strict sibling
       }),
       true,
     );
-    assert.equal(
-      shellReferencesOwnerTrustedForbiddenTarget(`cat "${botBSecret}"`, dataRoot, botADir, botADir, {
-        allowedWritableDirs: [activeSkillDir],
-      }),
-      true,
-    );
 
     // PoC1A: Real macOS sandbox-exec MUST block bot-a from reading sibling bot-b & unauthorized skills,
     // while allowing reading bot-a's own workspace & explicitly carved activeSkillDir.
@@ -241,11 +242,17 @@ test('CR PoC1 & PoC6 (P0-1): physically separated layout enforces strict sibling
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
 
-    // PoC6A/6B: Owner `trusted` ACP/Pi read_file still cannot read sibling bot-b
+    // Interactive Owner `trusted` passes straight through without application-layer path/shell blacklists
+    // (including reading sibling assets and globbing across `<assetsRoot>/skills/*/venv/bin/python*`),
+    // while non-owner (`allowTrustedMode`), unattended schedules, `ask`/`workspace_auto`, and Seatbelt stay strictly isolated above.
     const ownerRun = makeRun('bot-a');
     const ownerExec = makeExec(ownerRun, { workspacePath: realpathSync(botADir), dataRoot });
+    const ownerRead = await executeReadFile(store, ownerExec, [], { path: botBSecret }, undefined, dataRoot);
+    assert.ok(String(ownerRead.text ?? '').includes('SIBLING_BOT_B_TOP_SECRET'));
+
+    // Unattended `schedule` (`trusted`) MUST still block reading sibling bot-b!
     await assert.rejects(
-      () => executeReadFile(store, ownerExec, [], { path: botBSecret }, undefined, dataRoot),
+      () => executeReadFile(store, schedExec, [], { path: botBSecret }, undefined, dataRoot),
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
   } finally {
@@ -496,7 +503,7 @@ test('CR PoC3 (P0-3) & PoC4 (P1-1): skill-learning create writes to separated as
   }
 });
 
-test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg processing authorized run attachments under <dataRoot>/attachments while still blocking attachment overwrite & private host state', async () => {
+test('Interactive Owner Full Access (trusted) direct passthrough allows skill glob probes, attachments, and host paths while unattended/non-owner/ask/workspace_auto remain strictly isolated', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-cr550-poc5-'));
   const dataRoot = join(root, 'workspace');
   const assetsRoot = join(root, 'assets');
@@ -504,7 +511,7 @@ test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg proce
   const attachmentPath = join(dataRoot, 'attachments', 'photo.png');
   mkdirSync(join(dataRoot, 'attachments'), { recursive: true });
   mkdirSync(join(dataRoot, 'vault'), { recursive: true });
-  mkdirSync(assetsRoot, { recursive: true });
+  mkdirSync(join(assetsRoot, 'skills', 'clawhub-bambu-studio-ai'), { recursive: true });
   mkdirSync(projectDir, { recursive: true });
   writeFileSync(attachmentPath, 'png-bytes', 'utf8');
   writeFileSync(join(dataRoot, 'vault', 'secret.enc'), 'enc', 'utf8');
@@ -514,6 +521,7 @@ test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg proce
   try {
     const realProject = realpathSync(projectDir);
     const realAttachment = realpathSync(attachmentPath);
+    const realAssetsRoot = realpathSync(assetsRoot);
     store.put(STORE_TABLES.bots, {
       id: 'bot-maker',
       version: 1,
@@ -524,6 +532,12 @@ test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg proce
     });
 
     const pilCmd = `python3 -c "from PIL import Image; print(Image.open('${realAttachment}').size)"`;
+    const skillGlobCmd = [
+      'setopt nullglob',
+      `for py in ${realAssetsRoot}/skills/clawhub-bambu-studio-ai/.venv/bin/python* ${realAssetsRoot}/skills/*/venv/bin/python* /opt/homebrew/opt/python*/bin/python3*; do`,
+      '  if [ -x "$py" ]; then echo "$py"; fi',
+      'done',
+    ].join('\n');
     const trustedProfile: ToolExecutionProfile = {
       mode: 'native_owner',
       nonOwner: false,
@@ -541,17 +555,19 @@ test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg proce
       allowedReadFiles: [realAttachment],
     };
 
-    // ACP / Claude / Codex native decision
-    const nativeDecision = evaluateNativeToolDecision({
-      profile: trustedProfile,
-      toolName: 'run_command',
-      isWrite: false,
-      isShell: true,
-      input: { command: pilCmd },
-      command: pilCmd,
-      dataRoot,
-    });
-    assert.equal(nativeDecision.action, 'allow');
+    // ACP / Claude / Codex native decision: both attachment processing and skills/* glob pass straight through
+    for (const cmd of [pilCmd, skillGlobCmd, `cat "${join(dataRoot, 'vault', 'secret.enc')}"`]) {
+      const nativeDecision = evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'run_command',
+        isWrite: false,
+        isShell: true,
+        input: { command: cmd },
+        command: cmd,
+        dataRoot,
+      });
+      assert.equal(nativeDecision.action, 'allow', `expected interactive owner trusted allow for: ${cmd}`);
+    }
 
     // ACP permission gate end-to-end
     const gate = createAcpPermissionGate({
@@ -564,32 +580,44 @@ test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg proce
       holdIdle: () => () => {},
       ask: async () => ({}),
     });
-    const gateRes = await gate.handleRequest('session/request_permission', {
-      sessionId: 'sess-att',
-      toolCall: { toolCallId: 'c-att', name: 'run_command', kind: 'execute', rawInput: { command: pilCmd } },
-      options: [
-        { optionId: 'allow', kind: 'allow_once' },
-        { optionId: 'reject', kind: 'reject_once' },
-      ],
-    });
-    assert.equal((gateRes.outcome as { optionId?: string })?.optionId, 'allow');
+    for (const [id, cmd] of [
+      ['c-att', pilCmd],
+      ['c-glob', skillGlobCmd],
+    ] as const) {
+      const gateRes = await gate.handleRequest('session/request_permission', {
+        sessionId: 'sess-att',
+        toolCall: { toolCallId: id, name: 'run_command', kind: 'execute', rawInput: { command: cmd } },
+        options: [
+          { optionId: 'allow', kind: 'allow_once' },
+          { optionId: 'reject', kind: 'reject_once' },
+        ],
+      });
+      assert.equal((gateRes.outcome as { optionId?: string })?.optionId, 'allow');
+    }
 
     // Pi `prepareShellExecution`
     const run = makeRun('bot-maker');
     const exec = makeExec(run, { workspacePath: realProject, dataRoot, runReadFilePaths: [realAttachment] });
-    const prep = await prepareShellExecution({
-      store,
-      execution: exec,
-      toolName: 'run_shell',
-      command: pilCmd,
-      dataRoot,
-    });
-    assert.equal(prep.mustApprove, false);
+    for (const cmd of [pilCmd, skillGlobCmd]) {
+      const prep = await prepareShellExecution({
+        store,
+        execution: exec,
+        toolName: 'run_shell',
+        command: cmd,
+        dataRoot,
+      });
+      assert.equal(prep.mustApprove, false);
+    }
 
-    // Overwriting attachment or reading vault/DB MUST still be hard-blocked!
+    // Unattended `trusted` (`failClosedOnApproval: true`) MUST still strictly hard-deny vault/DB/attachment overwrite!
+    const unattendedProfile: ToolExecutionProfile = {
+      ...trustedProfile,
+      mode: 'native_confined_workspace',
+      failClosedOnApproval: true,
+    };
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedProfile,
         toolName: 'run_command',
         isWrite: false,
         isShell: true,
@@ -601,7 +629,7 @@ test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg proce
     );
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedProfile,
         toolName: 'run_command',
         isWrite: false,
         isShell: true,
@@ -611,6 +639,185 @@ test('CR PoC5 (P0-4): Owner interactive trusted allows python3 -c / ffmpeg proce
       }).action,
       'deny',
     );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: unattendedProfile,
+        toolName: 'run_command',
+        isWrite: false,
+        isShell: true,
+        input: { command: skillGlobCmd },
+        command: skillGlobCmd,
+        dataRoot,
+      }).action,
+      'deny',
+    );
+  } finally {
+    store.close();
+    unregisterStorageLayout(dataRoot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CR559 P0-1 & P1-1 regressions: forced host_controlled_strict/meta runs never get Pi passthrough, while interactive Owner trusted office-doc reads align', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-cr559-p0-'));
+  const dataRoot = join(root, 'workspace');
+  const assetsRoot = join(root, 'assets');
+  const botADir = join(assetsRoot, 'bots', 'bot-a');
+  const botBDir = join(assetsRoot, 'bots', 'bot-b');
+  const skillDir = join(assetsRoot, 'skills', 'active-skill');
+  mkdirSync(join(dataRoot, 'vault'), { recursive: true });
+  mkdirSync(botADir, { recursive: true });
+  mkdirSync(botBDir, { recursive: true });
+  mkdirSync(skillDir, { recursive: true });
+  const vaultSecret = join(dataRoot, 'vault', 'secret.txt');
+  const botBSecret = join(botBDir, 'secret.txt');
+  const skillDoc = join(skillDir, 'guide.txt');
+  writeFileSync(vaultSecret, 'VAULT_SECRET', 'utf8');
+  writeFileSync(botBSecret, 'BOT_B_SECRET', 'utf8');
+  writeFileSync(skillDoc, 'SKILL_GUIDE_CONTENT', 'utf8');
+
+  registerStorageLayout(dataRoot, { userAssetsRoot: assetsRoot });
+  const store = openWorkspace(dataRoot);
+  try {
+    const realBotA = realpathSync(botADir);
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-a',
+      version: 1,
+      name: 'Bot A',
+      workspacePath: realBotA,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    });
+
+    const restrictedCases: Array<{ label: string; run: Run; metadata: Record<string, unknown> }> = [
+      {
+        label: 'follow_up',
+        run: makeRun('bot-a', { trigger: 'follow_up' }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+      {
+        label: 'memory_review',
+        run: makeRun('bot-a', { trigger: 'memory_review' }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+      {
+        label: 'memory_curation',
+        run: makeRun('bot-a', { trigger: 'memory_curation' }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+      {
+        label: 'flow_retrospective',
+        run: makeRun('bot-a', { trigger: 'flow_retrospective' }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+      {
+        label: 'flow_builder',
+        run: makeRun('bot-a', { trigger: 'flow_builder' }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+      {
+        label: 'session_title',
+        run: makeRun('bot-a', { trigger: 'session_title' }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+      {
+        label: 'readOnlyOnly subagent',
+        run: makeRun('bot-a', { origin: { kind: 'desktop', readOnlyOnly: true } }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+      {
+        label: 'origin forced host_controlled_strict',
+        run: makeRun('bot-a', { origin: { kind: 'desktop', toolExecutionMode: 'host_controlled_strict' } }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+      {
+        label: 'metadata forced host_controlled_strict',
+        run: makeRun('bot-a'),
+        metadata: {
+          workspacePath: realBotA,
+          dataRoot,
+          permissionPolicy: 'trusted',
+          allowShell: true,
+          toolExecutionMode: 'host_controlled_strict',
+        },
+      },
+      {
+        label: 'ephemeral subagent without workspace mount',
+        run: makeRun('bot-a', { origin: { kind: 'desktop', ephemeralSubagent: true, mountWorkspace: false } }),
+        metadata: { workspacePath: realBotA, dataRoot, permissionPolicy: 'trusted', allowShell: true },
+      },
+    ];
+
+    for (const tc of restrictedCases) {
+      const profile = resolveExecutionProfile({
+        run: tc.run,
+        prepared: { sessionMode: 'new_owned', messages: [], contextFingerprint: 'fp', metadata: tc.metadata },
+        nonOwner: false,
+      });
+      assert.equal(isInteractiveTrustedOwnerProfile(profile), false, `profile must be false for ${tc.label}`);
+      assert.equal(
+        isInteractiveTrustedOwnerRun({
+          store,
+          run: tc.run,
+          policy: 'trusted',
+          metadata: tc.metadata,
+          allowWorkspaceWrite: true,
+        }),
+        false,
+        `run predicate must be false for ${tc.label}`,
+      );
+
+      const exec = makeExec(tc.run, tc.metadata);
+      await assert.rejects(
+        () => executeReadFile(store, exec, [], { path: vaultSecret }, undefined, dataRoot),
+        (err: unknown) =>
+          err instanceof HostError &&
+          (err.code === 'SENSITIVE_PATH_BLOCKED' || err.code === 'TOOL_PERMISSION_REQUIRED'),
+        `read_file(vault) must fail closed for ${tc.label}`,
+      );
+      await assert.rejects(
+        () =>
+          executeWorkspaceWrite(
+            store,
+            exec,
+            'write_file',
+            { path: join(botBDir, 'pwn.txt'), content: 'pwn' },
+            () => {},
+            async () => {},
+            undefined,
+            undefined,
+            dataRoot,
+          ),
+        (err: unknown) =>
+          err instanceof HostError &&
+          (err.code === 'SENSITIVE_PATH_BLOCKED' ||
+            err.code === 'TOOL_NOT_AVAILABLE' ||
+            err.code === 'RESOURCE_OUT_OF_SCOPE'),
+        `write_file(botB) must fail closed for ${tc.label}`,
+      );
+      await assert.rejects(
+        () =>
+          prepareShellExecution({
+            store,
+            execution: exec,
+            toolName: 'run_shell',
+            command: `cat "${join(dataRoot, 'workspace.sqlite')}"`,
+            dataRoot,
+          }),
+        (err: unknown) =>
+          err instanceof HostError &&
+          (err.code === 'SENSITIVE_PATH_BLOCKED' ||
+            err.code === 'TOOL_NOT_AVAILABLE' ||
+            err.code === 'WORKSPACE_NOT_BOUND'),
+        `run_shell(workspace.sqlite) must fail closed for ${tc.label}`,
+      );
+    }
+
+    // P1-1: Interactive Owner `trusted` can read managed skill / external docs via `resolveReadableDocPath`
+    const ownerRun = makeRun('bot-a');
+    const ownerExec = makeExec(ownerRun, { workspacePath: realBotA, dataRoot });
+    const resolvedDoc = await resolveReadableDocPath(store, ownerExec, [], skillDoc, undefined, dataRoot);
+    assert.equal(resolvedDoc.realPath, realpathSync(skillDoc));
   } finally {
     store.close();
     unregisterStorageLayout(dataRoot);

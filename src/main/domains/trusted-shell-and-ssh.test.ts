@@ -330,14 +330,22 @@ test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile
     })) as { text: string };
     assert.match(pub.text, /ssh-ed25519/);
 
-    // Owner Full access (`trusted`) allows non-Keychain host dev paths (including ~/.ssh private keys),
-    // while zero-floor protections (`dataRoot`, `Library/Keychains`, DB/token files) remain hard-blocked.
+    // Interactive Owner Full access (`trusted`) passes straight through without application-layer path blacklists,
+    // while unattended `schedule` (`trusted`) keeps zero-floor DB isolation hard-blocked.
     const priv = (await domains.callTool(exec, 'att-r', 'r3', 'read_file', {
       path: join(sshDir, 'id_ed25519'),
     })) as { text: string };
     assert.ok(priv.text.length > 0);
+    const schedRun = runtime.runs.start({
+      ...run.request,
+      requestId: 'req-read-ssh-sched',
+      trigger: 'schedule',
+      origin: { kind: 'schedule', unattended: true },
+    });
+    const schedPrepared = await domains.prepare(schedRun);
+    const schedExec = makeFakeExecution(schedRun, schedPrepared, async () => ({ decision: 'deny' }));
     await assert.rejects(
-      domains.callTool(exec, 'att-r', 'r4', 'read_file', { path: join(dataRoot, 'workspace.sqlite') }),
+      domains.callTool(schedExec, 'att-r', 'r4', 'read_file', { path: join(dataRoot, 'workspace.sqlite') }),
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
 
@@ -398,7 +406,7 @@ test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile
     );
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: { ...trustedProfile, mode: 'native_confined_workspace', failClosedOnApproval: true },
         toolName: 'Bash',
         isWrite: false,
         isShell: true,
@@ -743,9 +751,14 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
       },
       nonOwner: false,
     });
+    const unattendedTrustedProfile = {
+      ...trustedProfile,
+      mode: 'native_confined_workspace' as const,
+      failClosedOnApproval: true,
+    };
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedTrustedProfile,
         toolName: 'Read',
         isWrite: false,
         isShell: false,
@@ -753,7 +766,7 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
         dataRoot,
       }).action,
       'deny',
-      'Symlink .ssh/config -> dataRoot/workspace.sqlite must be denied',
+      'Symlink .ssh/config -> dataRoot/workspace.sqlite must be denied for unattended trusted',
     );
     const symlinkKnownHostsDecision = evaluateNativeToolDecision({
       profile: { ...trustedProfile, permissionPolicy: 'workspace_auto' },
@@ -772,7 +785,7 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
     assert.equal(symlinkKnownHostsDecision.sessionScopeKey, undefined);
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedTrustedProfile,
         toolName: 'Read',
         isWrite: false,
         isShell: false,
@@ -784,7 +797,7 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
     );
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedTrustedProfile,
         toolName: 'Read',
         isWrite: false,
         isShell: false,
@@ -792,7 +805,7 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
         dataRoot,
       }).action,
       'deny',
-      'Library/Keychains path must be denied even if ending in .ssh/config',
+      'Library/Keychains path must be denied even if ending in .ssh/config under unattended trusted',
     );
 
     // 2. CR Blocker #2 + Suggestion #3: CanonicalizeHostname must NEVER spawn nslookup; spaced Include + negated Host + 256 cap.

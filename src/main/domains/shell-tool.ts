@@ -17,7 +17,6 @@ import { limitProcessOutputDrain } from '../models/process';
 import {
   shellReferencesHardProtectedHostAsset,
   shellReferencesHostStateDir,
-  shellReferencesOwnerTrustedForbiddenTarget,
   shellTargetsDirectory,
 } from '../policy/host-state-guard';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
@@ -37,9 +36,14 @@ import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan 
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
-import { shouldFailClosedOnApproval } from '../policy/run-origin';
+import {
+  isForcedStrictExecutionRun,
+  isInternalMetaExecutionRun,
+  shouldFailClosedOnApproval,
+} from '../policy/run-origin';
 import {
   isExternalGroupChannel,
+  isInteractiveTrustedOwnerRun,
   isNativeGroupChatRun,
   isNonOwnerRun,
   isPrivateOwnerNativeGroupChat,
@@ -436,6 +440,8 @@ export async function prepareShellExecution(params: {
     isOwnerSkillEligible &&
     execution.prepared.metadata?.planMode !== true &&
     !shouldFailClosedOnApproval(execution.run) &&
+    !isInternalMetaExecutionRun(execution.run) &&
+    !isForcedStrictExecutionRun(execution.run, execution.prepared.metadata) &&
     ws.allowWorkspaceWrite !== false;
   const hostStateWritableDirs = [
     ...(canMutateOwnerSkillAndSandbox && ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : []),
@@ -475,63 +481,61 @@ export async function prepareShellExecution(params: {
     });
   }
 
-  // Hard zero-floor invariants across ALL permission tiers (including owner `trusted` mode):
-  // never allow shell commands to access macOS Keychains, runtime OAuth/ACP tokens, or
-  // TideHand's internal dataRoot / SQLite database files when running unsandboxed.
-  if (RUNTIME_TOKEN_SHELL_RE.test(command)) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED', {
-      reason: 'Shell commands cannot access protected runtime OAuth or ACP token files.',
-    });
-  }
-  if (shellReferencesKeychain(command, realCwd)) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED', {
-      reason: 'Shell commands cannot access macOS Keychains.',
-    });
-  }
-  // Keep zero-floor hard-denies (`tidehand.db*`, `workspace.sqlite*`, `master.key`, `vault/`,
-  // host private state under `dataRoot`, and read-only Skill protection for unattended/read-only
-  // runs) enforced while letting eligible Owner interactive runs operate freely inside their
-  // physically separated managed Skill dirs and own BOT sandbox.
-  if (shellReferencesHardProtectedHostAsset(command)) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED', {
-      reason: 'Shell commands cannot access TideHand internal database or secret key files.',
-    });
-  }
-  const interactiveTrustedOwner = !nonOwner && trustedOwnerBypass && canMutateOwnerSkillAndSandbox;
+  // Interactive Owner Full Access (`trusted`) passes straight through without
+  // application-layer path/shell security blacklists (aligned with native CLI engines).
+  // All other contexts (non-owner, external/shared groups, unattended schedules/Flows,
+  // Plan Mode, read-only Flows, `ask`, `workspace_auto`) keep strict zero-floor guards
+  // and OS Seatbelt confinement enforced.
+  const interactiveTrustedOwner = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    metadata: execution.prepared.metadata,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
+  });
   let verifiedReadOnlySkillExec = false;
-  if (
-    !canMutateOwnerSkillAndSandbox &&
-    allowedSkillDirs.length > 0 &&
-    allowedSkillDirs.some((dir) => shellTargetsDirectory(command, realCwd, dir))
-  ) {
-    if (!isReadOnlySkillScriptExecution(command, realCwd, allowedSkillDirs)) {
+  if (!interactiveTrustedOwner) {
+    if (RUNTIME_TOKEN_SHELL_RE.test(command)) {
       throw new HostError('SENSITIVE_PATH_BLOCKED', {
-        reason: 'Managed Skill directories are read-only for unattended, Plan Mode, or read-only runs.',
+        reason: 'Shell commands cannot access protected runtime OAuth or ACP token files.',
       });
     }
-    verifiedReadOnlySkillExec = true;
-  }
-  if (!plan.sandboxed) {
-    const effectiveShellGuardOptions =
-      verifiedReadOnlySkillExec && allowedSkillDirs.length > 0
-        ? {
-            ...hostStateGuardOptions,
-            allowedWritableDirs: [...(hostStateGuardOptions.allowedWritableDirs ?? []), ...allowedSkillDirs],
-          }
-        : hostStateGuardOptions;
-    const blocked = interactiveTrustedOwner
-      ? shellReferencesOwnerTrustedForbiddenTarget(
-          command,
-          dataRoot,
-          realCwd,
-          realWorkspace,
-          effectiveShellGuardOptions,
-        )
-      : shellReferencesHostStateDir(command, dataRoot, realCwd, realWorkspace, effectiveShellGuardOptions);
-    if (blocked) {
+    if (shellReferencesKeychain(command, realCwd)) {
       throw new HostError('SENSITIVE_PATH_BLOCKED', {
-        reason: 'Shell commands cannot access TideHand internal data storage or database files.',
+        reason: 'Shell commands cannot access macOS Keychains.',
       });
+    }
+    if (shellReferencesHardProtectedHostAsset(command)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED', {
+        reason: 'Shell commands cannot access TideHand internal database or secret key files.',
+      });
+    }
+    if (
+      !canMutateOwnerSkillAndSandbox &&
+      allowedSkillDirs.length > 0 &&
+      allowedSkillDirs.some((dir) => shellTargetsDirectory(command, realCwd, dir))
+    ) {
+      if (!isReadOnlySkillScriptExecution(command, realCwd, allowedSkillDirs)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED', {
+          reason: 'Managed Skill directories are read-only for unattended, Plan Mode, or read-only runs.',
+        });
+      }
+      verifiedReadOnlySkillExec = true;
+    }
+    if (!plan.sandboxed) {
+      const effectiveShellGuardOptions =
+        verifiedReadOnlySkillExec && allowedSkillDirs.length > 0
+          ? {
+              ...hostStateGuardOptions,
+              allowedWritableDirs: [...(hostStateGuardOptions.allowedWritableDirs ?? []), ...allowedSkillDirs],
+            }
+          : hostStateGuardOptions;
+      if (shellReferencesHostStateDir(command, dataRoot, realCwd, realWorkspace, effectiveShellGuardOptions)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED', {
+          reason: 'Shell commands cannot access TideHand internal data storage or database files.',
+        });
+      }
     }
   }
 

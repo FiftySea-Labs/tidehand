@@ -463,7 +463,8 @@ test('G2 & G4: ACP permission gate prompts instead of hard-denying out-of-worksp
     assert.equal((trustedSkillWriteRes.outcome as { optionId?: string })?.optionId, 'allow');
     assert.equal(skillTrustedPrompts.length, 0);
 
-    // Zero-floor sibling BOT & DB still hard-denied even under Owner trusted!
+    // Interactive Owner trusted passes straight through without application-layer path/shell blacklists,
+    // while unattended trusted (`failClosedOnApproval: true`) still hard-denies DB access!
     const trustedDbRes = await skillTrustedGate.handleRequest('session/request_permission', {
       sessionId: 'sess-parity-skill-trusted',
       toolCall: {
@@ -474,8 +475,38 @@ test('G2 & G4: ACP permission gate prompts instead of hard-denying out-of-worksp
       },
       options: opts,
     });
-    assert.equal((trustedDbRes.outcome as { optionId?: string })?.optionId, 'reject');
-    assert.equal(skillTrustedGate.getRejectedPermissions().at(-1)?.reason, 'data_root_protected');
+    assert.equal((trustedDbRes.outcome as { optionId?: string })?.optionId, 'allow');
+
+    const unattendedDbGate = createAcpPermissionGate({
+      sessionId: 'sess-parity-skill-unattended',
+      cwd: projectRoot,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^run_command$/u],
+      executionProfile: {
+        ...profile,
+        mode: 'native_confined_workspace',
+        permissionPolicy: 'trusted',
+        workspacePath: projectRoot,
+        ownBotSandboxPath: workspacePath,
+        allowedSkillDirs: [skillDir],
+        failClosedOnApproval: true,
+      },
+      dataRoot,
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const unattendedDbRes = await unattendedDbGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-parity-skill-unattended',
+      toolCall: {
+        toolCallId: 'c-db-unattended',
+        name: 'run_command',
+        kind: 'execute',
+        rawInput: { command: `cat "${dbFile}"` },
+      },
+      options: opts,
+    });
+    assert.equal((unattendedDbRes.outcome as { optionId?: string })?.optionId, 'reject');
+    assert.equal(unattendedDbGate.getRejectedPermissions().at(-1)?.reason, 'data_root_protected');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

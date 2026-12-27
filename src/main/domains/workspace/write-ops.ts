@@ -13,12 +13,17 @@ import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import {
   isExternalGroupChannel,
+  isInteractiveTrustedOwnerRun,
   isNativeGroupChatRun,
   isNonOwnerRun,
   isPrivateOwnerNativeGroupChat,
   resolveTrustedOwnerBypass,
 } from '../trusted-policy';
-import { shouldFailClosedOnApproval } from '../../policy/run-origin';
+import {
+  isForcedStrictExecutionRun,
+  isInternalMetaExecutionRun,
+  shouldFailClosedOnApproval,
+} from '../../policy/run-origin';
 import { collectActiveManagedSkillDirs } from '../../policy/skill-paths';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
 import {
@@ -129,7 +134,9 @@ export async function executeWorkspaceWrite(
     !isGroupChannel &&
     (!isNativeGroupChat || privateOwnerGroup) &&
     execution.prepared.metadata?.planMode !== true &&
-    !shouldFailClosedOnApproval(execution.run);
+    !shouldFailClosedOnApproval(execution.run) &&
+    !isInternalMetaExecutionRun(execution.run) &&
+    !isForcedStrictExecutionRun(execution.run, execution.prepared.metadata);
   const ownerWritableSkillDirs = canWriteOwnerManagedSkillDirs
     ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
     : [];
@@ -139,6 +146,15 @@ export async function executeWorkspaceWrite(
     run: execution.run,
     policy: ws.policy,
     principalPolicy,
+  });
+  const interactiveTrustedOwnerPassthrough = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    metadata: execution.prepared.metadata,
+    planMode: execution.prepared.metadata?.planMode === true,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
   });
   const lexicallyInsideWorkspace = within(realWorkspace, candidate);
 
@@ -239,6 +255,7 @@ export async function executeWorkspaceWrite(
       if (
         await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal, {
           trustedOwnerBypass,
+          interactiveTrustedOwnerPassthrough,
           ...(allowedDataRootDirs ? { allowedDataRootDirs } : {}),
         })
       ) {
@@ -278,6 +295,7 @@ export async function executeWorkspaceWrite(
       (isInsideWorkspace &&
         ((await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal, {
           trustedOwnerBypass: true,
+          interactiveTrustedOwnerPassthrough,
         })) ||
           (!trustedOwnerBypass &&
             (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))))

@@ -411,34 +411,51 @@ test('ACP protocol & permission-gate: edit_file Target snippet guard, search_web
     });
     assert.equal((outsideReadRes.outcome as Data).optionId, 'allow');
 
-    // CR P0-1 regressions: trusted Owner MUST NOT read/write staged OAuth token, settings.json, or ~/.gemini,
-    // while strictly scoped mcp/tidehand JSON spillover reads remain allowed.
-    const stagedTokenRead = await trustedGate.handleRequest('session/request_permission', {
-      sessionId: 'sess-trusted',
+    // Interactive Owner trusted passes straight through; unattended trusted & workspace_auto MUST still
+    // block staged OAuth token, settings.json, and ~/.gemini while allowing mcp/tidehand JSON spillover reads.
+    const unattendedGate = createAcpPermissionGate({
+      sessionId: 'sess-unattended',
+      cwd: ws,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^read_file$/u, /^write_file$/u, /^edit_file$/u, /^run_command$/u, /^search[_-]?web$/iu],
+      spilloverReadOnlyDirs: spilloverRoots,
+      protectedRuntimeDirs: [geminiDir],
+      executionProfile: makeProfile(ws, {
+        mode: 'native_confined_workspace',
+        permissionPolicy: 'trusted',
+        failClosedOnApproval: true,
+        dataRoot,
+      }),
+      dataRoot,
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const stagedTokenRead = await unattendedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-unattended',
       toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: stagedToken } },
       options: opts,
     });
     assert.equal((stagedTokenRead.outcome as Data).optionId, 'deny');
-    const stagedTokenWrite = await trustedGate.handleRequest('session/request_permission', {
-      sessionId: 'sess-trusted',
+    const stagedTokenWrite = await unattendedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-unattended',
       toolCall: { name: 'write_file', kind: 'edit', rawInput: { Path: stagedToken, Content: 'pwn' } },
       options: opts,
     });
     assert.equal((stagedTokenWrite.outcome as Data).optionId, 'deny');
-    const stagedSettingsRead = await trustedGate.handleRequest('session/request_permission', {
-      sessionId: 'sess-trusted',
+    const stagedSettingsRead = await unattendedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-unattended',
       toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: stagedSettings } },
       options: opts,
     });
     assert.equal((stagedSettingsRead.outcome as Data).optionId, 'deny');
-    const tokenShellCmd = await trustedGate.handleRequest('session/request_permission', {
-      sessionId: 'sess-trusted',
+    const tokenShellCmd = await unattendedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-unattended',
       toolCall: { name: 'run_command', kind: 'execute', rawInput: { CommandLine: `cat ${stagedToken}` } },
       options: opts,
     });
     assert.equal((tokenShellCmd.outcome as Data).optionId, 'deny');
-    const mcpSchemaRead = await trustedGate.handleRequest('session/request_permission', {
-      sessionId: 'sess-trusted',
+    const mcpSchemaRead = await unattendedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-unattended',
       toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: mcpSchemaFile } },
       options: opts,
     });
@@ -495,8 +512,8 @@ test('ACP protocol & permission-gate: edit_file Target snippet guard, search_web
     });
     assert.equal((pureSearchNoProf.outcome as Data).optionId, 'allow');
 
-    const dataRootReadRes = await trustedGate.handleRequest('session/request_permission', {
-      sessionId: 'sess-trusted',
+    const dataRootReadRes = await unattendedGate.handleRequest('session/request_permission', {
+      sessionId: 'sess-unattended',
       toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: dataFile } },
       options: opts,
     });

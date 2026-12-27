@@ -1021,11 +1021,12 @@ test('CR PoC-4: read_image respects Flow browserProfile disabled mode and isolat
         err instanceof HostError && (err.code === 'RESOURCE_OUT_OF_SCOPE' || err.code === 'TOOL_PERMISSION_REQUIRED'),
     );
 
-    // Flow B: browserProfile enabled -> captures ownShot via browser_screenshot and can inspect ONLY ownShot.
+    // Flow B: browserProfile enabled -> captures ownShot via browser_screenshot and can inspect ONLY ownShot
+    // under workspace_auto / unattended isolation.
     const browserFlow = domains.handlers['flows.save']!({
       name: 'Browser Flow',
       goal: 'Take screenshot and inspect it.',
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
       browserProfile: { mode: 'default' },
       steps: [{ id: 's1', kind: 'instruction', instruction: 'Capture and inspect.', required: true }],
       output: 'Done.',

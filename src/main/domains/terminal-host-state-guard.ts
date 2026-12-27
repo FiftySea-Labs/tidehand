@@ -2,7 +2,6 @@ import { HostError } from '../../shared/host';
 import {
   shellReferencesHardProtectedHostAsset,
   shellReferencesHostStateDir,
-  shellReferencesOwnerTrustedForbiddenTarget,
   shellTargetsDirectory,
 } from '../policy/host-state-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
@@ -12,6 +11,10 @@ import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-
 /**
  * Enforces zero-floor host-state, Keychain, OAuth token, and read-only managed Skill
  * stdin guards for interactive background terminal sessions.
+ *
+ * Interactive Owner Full Access (`currentTrustedOwnerBypass && canMutateOwnerSkillAndSandbox`)
+ * passes straight through without application-layer stdin path/shell blacklists, while all
+ * non-trusted, unattended, read-only, non-owner, and group runs stay strictly guarded.
  */
 export function assertTerminalStdinHostStateGuards(params: {
   payloads: readonly string[];
@@ -35,6 +38,11 @@ export function assertTerminalStdinHostStateGuards(params: {
     canMutateOwnerSkillAndSandbox,
     currentTrustedOwnerBypass,
   } = params;
+
+  const interactiveTrustedTerminal = currentTrustedOwnerBypass && Boolean(canMutateOwnerSkillAndSandbox);
+  if (interactiveTrustedTerminal) {
+    return;
+  }
 
   if (payloads.some((p) => RUNTIME_TOKEN_SHELL_RE.test(p))) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', {
@@ -63,7 +71,6 @@ export function assertTerminalStdinHostStateGuards(params: {
     ...(terminalWritableDirs.length ? { allowedWritableDirs: terminalWritableDirs } : {}),
   };
 
-  const interactiveTrustedTerminal = currentTrustedOwnerBypass && Boolean(canMutateOwnerSkillAndSandbox);
   let verifiedReadOnlySkillStdin = false;
   if (
     !canMutateOwnerSkillAndSandbox &&
@@ -95,9 +102,7 @@ export function assertTerminalStdinHostStateGuards(params: {
       : baseGuardOptions;
 
   const refsHostState = payloads.some((p) =>
-    interactiveTrustedTerminal
-      ? shellReferencesOwnerTrustedForbiddenTarget(p, dataRoot, trackedCwd, realWorkspace, effectiveOptions)
-      : shellReferencesHostStateDir(p, dataRoot, trackedCwd, realWorkspace, effectiveOptions),
+    shellReferencesHostStateDir(p, dataRoot, trackedCwd, realWorkspace, effectiveOptions),
   );
   if (refsHostState) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', {
