@@ -56,10 +56,10 @@ import {
 } from './protocol';
 import type { AcpSessionPool, WarmAcpSession } from './session-pool';
 import type { SpilloverReadOnlyRoot } from './spillover-guard';
+import { createAcpTurnSteerController } from './steer-controller';
 import { AcpUpdateTranslator } from './translator';
 
 const log = createLogger('models:acp');
-const PROMPT_STEER_ACK_WINDOW_MS = 500;
 
 /**
  * Resolves the inactivity watchdog for an ACP `session/prompt` turn.
@@ -875,35 +875,30 @@ export async function executeAcpTurn(
       let strictToolRecoveryAttempts = 0;
       let rejectionWatermark = 0;
       let recoveredFromRejections: RejectedAcpPermission[] = [];
-      let finishing = false;
-      type PendingSteerEntry = { promise: Promise<Data> };
-      const pendingSteerEntries: PendingSteerEntry[] = [];
-      let currentPromptDone: Promise<void> = Promise.resolve();
+      const steerController = createAcpTurnSteerController({
+        client: activeClient,
+        sessionId: activeSessionId,
+        capabilities,
+        signal: input.signal,
+        promptExtraParams,
+        hasPendingPermissionRequests: () => permissionGate.hasPendingRequests(),
+      });
 
-      const trackPromptDone = (promise: Promise<Data>) => {
-        let done!: () => void;
-        currentPromptDone = new Promise<void>((resolve) => {
-          done = resolve;
-        });
-        void promise.then(
-          () => done(),
-          () => done(),
-        );
-      };
-
-      const attachPromptHandlers = (promptPromise: Promise<Data>) => {
-        trackPromptDone(promptPromise);
+      const attachPromptHandlers = (promptPromise: Promise<Data>, doneSignal?: Promise<void>) => {
+        steerController.trackActivePrompt(promptPromise, doneSignal);
         void promptPromise.then(
           (answer) => {
             const normalized = normalizeAcpUsage(answer.usage);
             if (normalized) {
               promptUsage = { ...(promptUsage ?? {}), ...normalized };
             }
-            if (!input.signal.aborted && pendingSteerEntries.length > 0) {
-              const nextSteer = pendingSteerEntries.shift()!;
-              complete.touch();
-              attachPromptHandlers(nextSteer.promise);
-              return;
+            if (!input.signal.aborted && activeClient.isAlive()) {
+              const nextSteer = steerController.shiftNextSteer();
+              if (nextSteer) {
+                complete.touch();
+                attachPromptHandlers(nextSteer.promise, nextSteer.done);
+                return;
+              }
             }
             const gatewayError = profile.externalGateway?.error();
             const gatewayOk = !profile.externalGateway || (!gatewayError && profile.externalGateway.started());
@@ -932,7 +927,7 @@ export async function executeAcpTurn(
               return;
             }
 
-            finishing = true;
+            steerController.markFinishing();
             translator.finish();
             const effectiveRejections = recentRejections.length > 0 ? recentRejections : recoveredFromRejections;
             const cancelledAfterRejection =
@@ -998,13 +993,15 @@ export async function executeAcpTurn(
             }
           },
           (error) => {
-            if (!input.signal.aborted && activeClient.isAlive() && pendingSteerEntries.length > 0) {
-              const nextSteer = pendingSteerEntries.shift()!;
-              complete.touch();
-              attachPromptHandlers(nextSteer.promise);
-              return;
+            if (!input.signal.aborted && activeClient.isAlive()) {
+              const nextSteer = steerController.shiftNextSteer();
+              if (nextSteer) {
+                complete.touch();
+                attachPromptHandlers(nextSteer.promise, nextSteer.done);
+                return;
+              }
             }
-            finishing = true;
+            steerController.markFinishing();
             complete.reject(profile.classifyError ? profile.classifyError(error) : defaultClassifyPromptError(error));
           },
         );
@@ -1025,106 +1022,9 @@ export async function executeAcpTurn(
 
       dispatchPrompt(promptBlocks);
 
-      if (capabilities.explicitSteer || capabilities.promptSteer) {
-        input.onSteerReady?.(async (steered) => {
-          if (
-            input.signal.aborted ||
-            finishing ||
-            !activeSessionId ||
-            !activeClient.isAlive() ||
-            permissionGate.hasPendingRequests()
-          ) {
-            return false;
-          }
-          const payload = [{ type: 'text', text: wrapPromptEnvelope([steered]) }];
-          if (capabilities.explicitSteer) {
-            try {
-              await activeClient.call('_session/steering', { sessionId: activeSessionId, prompt: payload }, 15_000);
-              if (finishing || input.signal.aborted) return false;
-              translator.noteSteerBoundary();
-              return true;
-            } catch (error) {
-              log.warn('ACP explicit steering RPC rejected; falling back to queue', {
-                sessionId: activeSessionId,
-                error: error instanceof Error ? error.message : String(error),
-              });
-              return false;
-            }
-          }
-          if (capabilities.promptSteer) {
-            const priorPromptDone = currentPromptDone;
-            const steerCall = activeClient.call(
-              'session/prompt',
-              {
-                sessionId: activeSessionId,
-                prompt: payload,
-                ...(promptExtraParams ?? {}),
-              },
-              Number.POSITIVE_INFINITY,
-            );
-            const entry: PendingSteerEntry = { promise: steerCall };
-            pendingSteerEntries.push(entry);
-            // Attach a no-op rejection observer immediately so pre/post-ack failures never surface as unhandled rejections.
-            void steerCall.catch(() => {});
-            const removePending = () => {
-              const idx = pendingSteerEntries.indexOf(entry);
-              if (idx >= 0) pendingSteerEntries.splice(idx, 1);
-            };
-            let ackTimer: ReturnType<typeof setTimeout> | undefined;
-            let onAbort: (() => void) | undefined;
-            let ackSettled = false;
-            try {
-              const accepted = await Promise.race<boolean>([
-                priorPromptDone.then(() => {
-                  if (input.signal.aborted || finishing || !activeClient.isAlive()) return false;
-                  ackSettled = true;
-                  return true;
-                }),
-                steerCall.then(
-                  () => {
-                    ackSettled = true;
-                    return true;
-                  },
-                  (error) => {
-                    log.warn(
-                      ackSettled
-                        ? 'ACP promptSteer RPC settled with error after ack window'
-                        : 'ACP promptSteer RPC rejected; falling back to queue',
-                      {
-                        sessionId: activeSessionId,
-                        error: error instanceof Error ? error.message : String(error),
-                      },
-                    );
-                    return false;
-                  },
-                ),
-                new Promise<boolean>((resolve) => {
-                  onAbort = () => resolve(false);
-                  if (input.signal.aborted || finishing) {
-                    resolve(false);
-                    return;
-                  }
-                  input.signal.addEventListener('abort', onAbort, { once: true });
-                  ackTimer = setTimeout(() => {
-                    const ok = activeClient.isAlive() && !input.signal.aborted && !finishing;
-                    if (ok) ackSettled = true;
-                    resolve(ok);
-                  }, PROMPT_STEER_ACK_WINDOW_MS);
-                }),
-              ]);
-              if (accepted) {
-                translator.noteSteerBoundary();
-                return true;
-              }
-              removePending();
-              return false;
-            } finally {
-              if (ackTimer !== undefined) clearTimeout(ackTimer);
-              if (onAbort) input.signal.removeEventListener('abort', onAbort);
-            }
-          }
-          return false;
-        });
+      const steerHandler = steerController.createSteerHandler();
+      if (steerHandler) {
+        input.onSteerReady?.(steerHandler);
       }
 
       const result = await complete.promise;

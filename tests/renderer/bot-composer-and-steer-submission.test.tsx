@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { refreshHostViews } from '../../src/renderer/app/host';
 import type { Run } from '../../src/shared/host';
 import { BotComposer } from '../../src/renderer/features/bots/BotComposer';
 import { BotPage } from '../../src/renderer/features/bots/BotPage';
@@ -332,7 +333,8 @@ describe('BotComposer submission rollback and BotPage steer requestId / fallback
   it('shows Steer button for reported steer capability (Antigravity) and renders L1 live-steer rail during streaming only', async () => {
     const bot = makeBot();
     const session = makeSession();
-    const activeRun: Run = {
+    let settled = false;
+    const baseRun: Run = {
       ...makeRunningRun(),
       text: 'Long streaming reply in progress...',
       steeredInputs: [{ id: 'steer-live-1', text: 'Focus on the second option', createdAt: Date.now() }],
@@ -353,7 +355,7 @@ describe('BotComposer submission rollback and BotPage steer requestId / fallback
                 seq: 1,
                 role: 'user',
                 text: 'Initial request',
-                runId: activeRun.id,
+                runId: baseRun.id,
                 createdAt: 90,
               },
               {
@@ -363,14 +365,31 @@ describe('BotComposer submission rollback and BotPage steer requestId / fallback
                 seq: 2,
                 role: 'user',
                 text: 'Focus on the second option',
-                runId: activeRun.id,
+                runId: baseRun.id,
                 steered: true,
                 createdAt: 95,
               },
+              ...(settled
+                ? [
+                    {
+                      id: `run:${baseRun.id}`,
+                      botId: bot.id,
+                      sessionId: session.id,
+                      seq: 3,
+                      role: 'assistant',
+                      text: 'Final settled reply.',
+                      runId: baseRun.id,
+                      userMessageId: 'm-1',
+                      createdAt: 100,
+                    },
+                  ]
+                : []),
             ],
             hasMore: false,
           }),
-          'runs.list': () => [activeRun],
+          'runs.list': () => [
+            settled ? { ...baseRun, status: 'succeeded', text: 'Final settled reply.', endedAt: Date.now() } : baseRun,
+          ],
           'runs.steerCapability': () => ({ mode: 'reported', supported: true }),
           'models.list': () => ({ connections: [], routes: [], defaults: {} }),
           'bots.list': () => [bot],
@@ -400,5 +419,12 @@ describe('BotComposer submission rollback and BotPage steer requestId / fallback
     const liveRail = view.container.querySelector<HTMLElement>('[data-testid="live-steer-rail"]');
     expect(liveRail).toBeTruthy();
     expect(liveRail!.textContent).toContain('Focus on the second option');
+
+    // 3. Once the run settles, the L1 live-steer rail retires cleanly while the persisted steered user bubble stays.
+    settled = true;
+    refreshHostViews();
+    await flushUi(10);
+    expect(view.container.querySelector('[data-testid="live-steer-rail"]')).toBeNull();
+    expect(view.container.querySelector('.message-steered-tag')).toBeTruthy();
   });
 });

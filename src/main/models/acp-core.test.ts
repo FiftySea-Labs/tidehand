@@ -2026,22 +2026,25 @@ rl.on('line', (line) => {
         }, 30);
         return;
       }
-      // Accept concurrent steer: finish prompt #1 and stream the steered answer under prompt #2.
+      // Accept concurrent steer: finish previous prompt and stream the steered answer under this prompt.
       const prevId = activePromptId;
       activePromptId = msg.id;
       send({ jsonrpc: '2.0', id: prevId, result: { stopReason: 'end_turn' } });
+      const label = text.includes('Second steer') ? ' | Steered two' : ' | Steered one';
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: msg.params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: label } },
+        },
+      });
+      const delayMs = text.includes('First of two') ? 45 : 25;
       setTimeout(() => {
-        send({
-          jsonrpc: '2.0',
-          method: 'session/update',
-          params: {
-            sessionId: msg.params.sessionId,
-            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Steered answer' } },
-          },
-        });
+        if (activePromptId !== msg.id) return;
         activePromptId = null;
         send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
-      }, 25);
+      }, delayMs);
       return;
     }
     activePromptId = msg.id;
@@ -2075,10 +2078,19 @@ rl.on('line', (line) => {
     authMode: 'subscription',
   });
 
-  const runTurn = async (promptText: string, steerText: string, handle?: string) => {
+  const runTurn = async (promptText: string, steerTexts: string[], handle?: string) => {
     const chunks: string[] = [];
     let steerHandler: ((m: { role: 'user'; content: string }) => Promise<boolean>) | undefined;
-    let steerPromise: Promise<boolean> | undefined;
+    let steerPromise: Promise<boolean[]> | undefined;
+    const triggerSteers = (fn: (m: { role: 'user'; content: string }) => Promise<boolean>) => {
+      steerPromise = (async () => {
+        const results: boolean[] = [];
+        for (const text of steerTexts) {
+          results.push(await fn({ role: 'user', content: text }));
+        }
+        return results;
+      })();
+    };
     const output = await executeAcpTurn(
       processes,
       {
@@ -2095,7 +2107,7 @@ rl.on('line', (line) => {
         delta: (chunk) => {
           chunks.push(chunk);
           if (!steerPromise && steerHandler) {
-            steerPromise = steerHandler({ role: 'user', content: steerText });
+            triggerSteers(steerHandler);
           }
         },
         callTool: async () => ({}),
@@ -2103,7 +2115,7 @@ rl.on('line', (line) => {
         onSteerReady: (fn) => {
           steerHandler = fn;
           if (chunks.length > 0 && !steerPromise && fn) {
-            steerPromise = fn({ role: 'user', content: steerText });
+            triggerSteers(fn);
           }
         },
       },
@@ -2120,21 +2132,26 @@ rl.on('line', (line) => {
       },
       pool,
     );
-    const steerOk = steerPromise ? await steerPromise : false;
-    return { output, steerOk, chunks };
+    const steerResults = steerPromise ? await steerPromise : [];
+    return { output, steerResults, chunks };
   };
 
   try {
-    // 1. Cold start: prompt #1 streams 'Initial half', concurrent steer prompt #2 closes prompt #1 and drains 'Steered answer'.
-    const first = await runTurn('Hello', 'Pivot now');
-    equal(first.steerOk, true);
-    equal(first.output.text, 'Initial half\n\nSteered answer');
+    // 1. Cold start: prompt #1 streams 'Initial half', concurrent steer prompt #2 closes prompt #1 and drains ' | Steered one'.
+    const first = await runTurn('Hello', ['Pivot now']);
+    deepEqual(first.steerResults, [true]);
+    equal(first.output.text, 'Initial half | Steered one');
     equal(first.output.handle, 'sess-steer-1');
 
     // 2. Warm pool hit: retains promptSteer capability and handles pre-ack rejection cleanly without dropping prompt #1.
-    const second = await runTurn('REJECT_STEER', 'Busy steer', first.output.handle);
-    equal(second.steerOk, false);
+    const second = await runTurn('REJECT_STEER', ['Busy steer'], first.output.handle);
+    deepEqual(second.steerResults, [false]);
     equal(second.output.text, 'Initial half');
+
+    // 3. Consecutive steers chain onto each predecessor prompt and drain in FIFO order.
+    const third = await runTurn('Multi steer', ['First of two', 'Second steer'], first.output.handle);
+    deepEqual(third.steerResults, [true, true]);
+    equal(third.output.text, 'Initial half | Steered one | Steered two');
   } finally {
     pool.close();
     await processes.close();

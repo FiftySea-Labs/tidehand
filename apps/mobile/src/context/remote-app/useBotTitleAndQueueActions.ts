@@ -98,8 +98,7 @@ export function useBotTitleAndQueueActions<
 
   const promoteQueuedToSteer = useCallback(
     async (sessionId: string, runId: string): Promise<PromoteQueuedToSteerResult> => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl) return { delivery: 'queued', runId };
+      const ctrl = requireOnline(chatCtrlRef.current);
       const existingQueued = (useChatStore.getState().queuedBySession[sessionId] ?? []).find(
         (item) => item.runId === runId,
       );
@@ -153,8 +152,10 @@ export function useBotTitleAndQueueActions<
           ...(messageId ? { messageId } : {}),
         };
       }
-      // Fallback queued: preserve the entry and prioritize it to the head of the queue list.
-      setQueuedBySession((prev) => prioritizeQueuedSessionRun(prev, sessionId, runId));
+      // Fallback queued: preserve the entry and prioritize it to the head unless host kept cross-principal ordering.
+      if (normalized.reason !== 'CROSS_PRINCIPAL_ACTIVE_TURN') {
+        setQueuedBySession((prev) => prioritizeQueuedSessionRun(prev, sessionId, runId));
+      }
       return {
         delivery: 'queued',
         runId: normalized.runId || runId,
@@ -165,6 +166,7 @@ export function useBotTitleAndQueueActions<
       activeHostRef,
       chatCtrlRef,
       nextBeforeSeqRef,
+      requireOnline,
       setHasMoreBySession,
       setMessagesBySession,
       setProjectedSessionMessages,

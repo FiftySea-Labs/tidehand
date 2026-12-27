@@ -472,7 +472,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
       const run = activeRun();
       const latest = latestRun();
       const streamingMarker = run
-        ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
+        ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}:${run.steeredInputs?.length ?? 0}`
         : '';
       const tailChromeMarker = [
         !run && isFailedDisplayRun(latest) ? `err:${latest!.id}` : '',

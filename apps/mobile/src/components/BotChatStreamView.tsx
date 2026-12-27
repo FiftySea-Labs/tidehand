@@ -423,10 +423,13 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                         void props
                           .onPromoteQueuedToSteer(props.sessionId!, q.runId)
                           .then((res) => {
-                            if (!res || res.delivery === 'steered') {
+                            if (!res) return;
+                            if (res.delivery === 'steered') {
                               props.onNotice(translateMobile(props.language, 'chatSteeredHint'));
                             } else if (res.reason === 'STEER_UNSUPPORTED') {
                               props.onNotice(tMobile(props.language, 'mobile.bots.prioritizedToNextTurnEngine'));
+                            } else if (res.reason === 'CROSS_PRINCIPAL_ACTIVE_TURN') {
+                              props.onNotice(translateMobile(props.language, 'chatQueuedHint'));
                             } else {
                               props.onNotice(tMobile(props.language, 'mobile.bots.queuedFirstForNextTurn'));
                             }
