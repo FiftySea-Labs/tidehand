@@ -629,6 +629,8 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
         refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
         if (res.delivery === 'steered') {
           emitNotice(t('desktop.bots.steeredActiveTurn2'));
+        } else if (res.delivery === 'queued' && res.reason === 'STEER_UNSUPPORTED') {
+          emitNotice(t('desktop.bots.engineDoesNotSupportMid'));
         } else if (res.delivery === 'queued') {
           emitNotice(t('desktop.bots.queuedFirstForNextTurn'));
         }

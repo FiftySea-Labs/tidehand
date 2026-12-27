@@ -44,6 +44,7 @@ export {
   ACP_CLIENT_CAPABILITIES,
   ACP_CLIENT_INFO,
   ACP_PROTOCOL_VERSION,
+  compareSemver,
   extractAcpToolName,
   extractAcpToolPaths,
   flattenAcpConfigValues,
@@ -52,6 +53,7 @@ export {
   parseAcpAgentCapabilities,
   parseAcpSessionOptions,
   type AcpAgentCapabilities,
+  type ParseAcpCapabilitiesOptions,
   type ParsedAcpSessionOptions,
 } from './protocol';
 export { AcpSessionPool, type AcpSessionPoolOptions, type WarmAcpSession } from './session-pool';

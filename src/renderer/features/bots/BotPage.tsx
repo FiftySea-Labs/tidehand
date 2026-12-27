@@ -470,7 +470,7 @@ export function BotPage(props: BotPageProps) {
       const interimLen = derived.interim().length;
       const run = derived.activeRun();
       const streamingMarker = run
-        ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
+        ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}:${run.steeredInputs?.length ?? 0}`
         : '';
       olderReclaim.sync({
         olderCount: commands.older().length,

@@ -172,6 +172,13 @@ export class AcpUpdateTranslator {
     this.turnPhase = 'tooling';
   }
 
+  /** Marks a mid-turn steer boundary so subsequent post-steer prose starts cleanly on a new paragraph. */
+  noteSteerBoundary(): void {
+    if (this.text.length > 0) {
+      this.needsParagraphBreak = true;
+    }
+  }
+
   private noteAssistantGenerationStart(): void {
     if (this.turnPhase === 'generating') return;
     this.turnPhase = 'generating';

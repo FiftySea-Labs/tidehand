@@ -939,6 +939,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
             : 'unsupported';
           if (outcome === 'steered') {
             let deliveredSteer = false;
+            let deliveredMessageId: string | undefined;
             store.transaction(() => {
               const refreshed = get(targetActiveRunId!);
               if (!refreshed || terminal(refreshed.status)) {
@@ -1027,12 +1028,17 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                 { steeredInputs: nextSteered },
                 { promotedRunId: id, messageId: steeredMessageId, text: queuedText.slice(0, 400) },
               );
+              deliveredMessageId = steeredMessageId;
               deliveredSteer = true;
             });
             promotingRuns.delete(id);
             publish();
             if (deliveredSteer) {
-              return { delivery: 'steered', runId: targetActiveRunId } satisfies SteerDeliveryResult;
+              return {
+                delivery: 'steered',
+                runId: targetActiveRunId,
+                ...(deliveredMessageId ? { messageId: deliveredMessageId } : {}),
+              } satisfies SteerDeliveryResult;
             }
             return {
               delivery: 'queued',

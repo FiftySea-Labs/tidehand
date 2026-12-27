@@ -138,6 +138,10 @@ export type AcpTurnProfile = {
   poolable?: boolean;
   /** Optional pool key suffix to partition connections with different configs/credentials. */
   poolKeySuffix?: string;
+  /** Minimum `agentInfo.version` supporting concurrent `session/prompt` mid-turn steering. */
+  steerByPromptSince?: string;
+  /** Optional `agentCapabilities._meta` flag indicating concurrent `session/prompt` mid-turn steering. */
+  steerByPromptCapability?: string;
   /** Optional custom `session/update` hook (e.g., OpenCode compaction loop breaker). */
   onCustomUpdate?(update: Data, controls: { reject(error: RunError): void; cancel(): void }): void;
   /** Optional custom error classifier for `session/prompt` or config RPC failures. */
@@ -494,7 +498,10 @@ export async function executeAcpTurn(
       if (profile.afterInitialize) {
         await profile.afterInitialize(client, hello);
       }
-      capabilities = parseAcpAgentCapabilities(hello);
+      capabilities = parseAcpAgentCapabilities(hello, {
+        steerByPromptSince: profile.steerByPromptSince,
+        steerByPromptCapability: profile.steerByPromptCapability,
+      });
 
       if (input.strictPermissionGate && capabilities.permissionGateSupported === false) {
         throw new HostError('MODEL_PERMISSION_GATE_UNSUPPORTED');
@@ -868,81 +875,74 @@ export async function executeAcpTurn(
       let strictToolRecoveryAttempts = 0;
       let rejectionWatermark = 0;
       let recoveredFromRejections: RejectedAcpPermission[] = [];
+      let finishing = false;
+      type PendingSteerEntry = { promise: Promise<Data> };
+      const pendingSteerEntries: PendingSteerEntry[] = [];
+      let currentPromptDone: Promise<void> = Promise.resolve();
 
-      const dispatchPrompt = (blocks: Data[]) => {
-        void activeClient
-          .call(
-            'session/prompt',
-            {
-              sessionId: activeSessionId,
-              prompt: blocks,
-              ...(promptExtraParams ?? {}),
-            },
-            Number.POSITIVE_INFINITY,
-          )
-          .then(
-            (answer) => {
-              const normalized = normalizeAcpUsage(answer.usage);
-              if (normalized) {
-                promptUsage = { ...(promptUsage ?? {}), ...normalized };
-              }
-              const gatewayError = profile.externalGateway?.error();
-              const gatewayOk = !profile.externalGateway || (!gatewayError && profile.externalGateway.started());
-              const rejectedPermissions = permissionGate.getRejectedPermissions();
-              const recentRejections = rejectedPermissions.slice(rejectionWatermark);
-              const canAttemptStrictRecovery =
-                isStrictExecutionMode &&
-                !input.signal.aborted &&
-                gatewayOk &&
-                !translator.accumulatedText.trim() &&
-                recentRejections.length > 0 &&
-                bridgeCallsSinceLastRejection === 0 &&
-                (answer.stopReason === 'end_turn' || answer.stopReason === 'cancelled') &&
-                strictToolRecoveryAttempts < 1 &&
-                isRecoverableStrictNativeRejection(recentRejections);
-              if (canAttemptStrictRecovery) {
-                strictToolRecoveryAttempts += 1;
-                recoveredFromRejections = recentRejections;
-                rejectionWatermark = rejectedPermissions.length;
-                log.info('ACP strict-mode native tool rejected; issuing single-shot session recovery prompt', {
-                  sessionId: activeSessionId,
-                  rejectedTools: recentRejections.map((r) => `${r.toolName ?? 'unknown'}(${r.reason})`),
-                });
-                complete.touch();
-                dispatchPrompt([{ type: 'text', text: buildStrictNativeToolRecoveryPrompt(recentRejections, bridge) }]);
-                return;
-              }
+      const trackPromptDone = (promise: Promise<Data>) => {
+        let done!: () => void;
+        currentPromptDone = new Promise<void>((resolve) => {
+          done = resolve;
+        });
+        void promise.then(
+          () => done(),
+          () => done(),
+        );
+      };
 
-              translator.finish();
-              const effectiveRejections = recentRejections.length > 0 ? recentRejections : recoveredFromRejections;
-              const cancelledAfterRejection =
-                !translator.accumulatedText.trim() &&
-                effectiveRejections.length > 0 &&
-                bridgeCallsSinceLastRejection === 0;
-              if (answer.stopReason === 'cancelled' && input.signal.aborted) {
-                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
-              } else if (answer.stopReason === 'end_turn' && gatewayOk) {
-                if (cancelledAfterRejection) {
-                  const toolDenial = buildToolDenialDetail(effectiveRejections);
-                  complete.reject(
-                    new RunError('MODEL_TOOL_DENIED', 'failed', false, {
-                      reason: 'ACP_PERMISSION_REJECTED',
-                      protocolMessage: formatRejectedPermissionsMessage(effectiveRejections),
-                      rejectedTools: effectiveRejections.slice(0, 5),
-                      ...(toolDenial ? { toolDenial } : {}),
-                    }),
-                  );
-                  return;
-                }
-                if (!profile.externalGateway?.alreadySent) input.accepted({ sessionId: activeSessionId });
-                const accountFingerprint = profile.resolveAccountFingerprint?.() ?? warmAccountFingerprint;
-                complete.resolve({
-                  text: translator.accumulatedText,
-                  usage: promptUsage,
-                  handle: isNonOwner || input.sessionMode === 'new_ephemeral' ? undefined : activeSessionId,
-                  ...(accountFingerprint ? { accountFingerprint } : {}),
-                });
-              } else if (answer.stopReason === 'cancelled' && gatewayOk && cancelledAfterRejection) {
+      const attachPromptHandlers = (promptPromise: Promise<Data>) => {
+        trackPromptDone(promptPromise);
+        void promptPromise.then(
+          (answer) => {
+            const normalized = normalizeAcpUsage(answer.usage);
+            if (normalized) {
+              promptUsage = { ...(promptUsage ?? {}), ...normalized };
+            }
+            if (!input.signal.aborted && pendingSteerEntries.length > 0) {
+              const nextSteer = pendingSteerEntries.shift()!;
+              complete.touch();
+              attachPromptHandlers(nextSteer.promise);
+              return;
+            }
+            const gatewayError = profile.externalGateway?.error();
+            const gatewayOk = !profile.externalGateway || (!gatewayError && profile.externalGateway.started());
+            const rejectedPermissions = permissionGate.getRejectedPermissions();
+            const recentRejections = rejectedPermissions.slice(rejectionWatermark);
+            const canAttemptStrictRecovery =
+              isStrictExecutionMode &&
+              !input.signal.aborted &&
+              gatewayOk &&
+              !translator.accumulatedText.trim() &&
+              recentRejections.length > 0 &&
+              bridgeCallsSinceLastRejection === 0 &&
+              (answer.stopReason === 'end_turn' || answer.stopReason === 'cancelled') &&
+              strictToolRecoveryAttempts < 1 &&
+              isRecoverableStrictNativeRejection(recentRejections);
+            if (canAttemptStrictRecovery) {
+              strictToolRecoveryAttempts += 1;
+              recoveredFromRejections = recentRejections;
+              rejectionWatermark = rejectedPermissions.length;
+              log.info('ACP strict-mode native tool rejected; issuing single-shot session recovery prompt', {
+                sessionId: activeSessionId,
+                rejectedTools: recentRejections.map((r) => `${r.toolName ?? 'unknown'}(${r.reason})`),
+              });
+              complete.touch();
+              dispatchPrompt([{ type: 'text', text: buildStrictNativeToolRecoveryPrompt(recentRejections, bridge) }]);
+              return;
+            }
+
+            finishing = true;
+            translator.finish();
+            const effectiveRejections = recentRejections.length > 0 ? recentRejections : recoveredFromRejections;
+            const cancelledAfterRejection =
+              !translator.accumulatedText.trim() &&
+              effectiveRejections.length > 0 &&
+              bridgeCallsSinceLastRejection === 0;
+            if (answer.stopReason === 'cancelled' && input.signal.aborted) {
+              complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+            } else if (answer.stopReason === 'end_turn' && gatewayOk) {
+              if (cancelledAfterRejection) {
                 const toolDenial = buildToolDenialDetail(effectiveRejections);
                 complete.reject(
                   new RunError('MODEL_TOOL_DENIED', 'failed', false, {
@@ -952,36 +952,75 @@ export async function executeAcpTurn(
                     ...(toolDenial ? { toolDenial } : {}),
                   }),
                 );
-              } else if (answer.stopReason === 'max_tokens') {
-                const outTokens = typeof promptUsage?.outputTokens === 'number' ? promptUsage.outputTokens : 0;
-                const reasonTokens = typeof promptUsage?.reasoningTokens === 'number' ? promptUsage.reasoningTokens : 0;
-                const totalOut = outTokens + reasonTokens;
-                const outputLimit =
-                  totalOut > 0
-                    ? {
-                        outputTokens: totalOut,
-                        ...(reasonTokens > 0 ? { reasoningTokens: reasonTokens } : {}),
-                        ...(reasonTokens > 0 && outTokens === 0 ? { reasoningDominated: true } : {}),
-                      }
-                    : undefined;
-                input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) });
-                complete.reject(
-                  new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
-                    reason: 'MAX_OUTPUT_TOKENS',
-                    ...(outputLimit ? { outputLimit } : {}),
-                  }),
-                );
-              } else {
-                const errCode =
-                  gatewayError ??
-                  (answer.stopReason === 'refusal' ? 'MODEL_CONTENT_FILTERED' : 'MODEL_PROVIDER_FAILED');
-                complete.reject(new RunError(errCode, 'failed'));
+                return;
               }
-            },
-            (error) => {
-              complete.reject(profile.classifyError ? profile.classifyError(error) : defaultClassifyPromptError(error));
-            },
-          );
+              if (!profile.externalGateway?.alreadySent) input.accepted({ sessionId: activeSessionId });
+              const accountFingerprint = profile.resolveAccountFingerprint?.() ?? warmAccountFingerprint;
+              complete.resolve({
+                text: translator.accumulatedText,
+                usage: promptUsage,
+                handle: isNonOwner || input.sessionMode === 'new_ephemeral' ? undefined : activeSessionId,
+                ...(accountFingerprint ? { accountFingerprint } : {}),
+              });
+            } else if (answer.stopReason === 'cancelled' && gatewayOk && cancelledAfterRejection) {
+              const toolDenial = buildToolDenialDetail(effectiveRejections);
+              complete.reject(
+                new RunError('MODEL_TOOL_DENIED', 'failed', false, {
+                  reason: 'ACP_PERMISSION_REJECTED',
+                  protocolMessage: formatRejectedPermissionsMessage(effectiveRejections),
+                  rejectedTools: effectiveRejections.slice(0, 5),
+                  ...(toolDenial ? { toolDenial } : {}),
+                }),
+              );
+            } else if (answer.stopReason === 'max_tokens') {
+              const outTokens = typeof promptUsage?.outputTokens === 'number' ? promptUsage.outputTokens : 0;
+              const reasonTokens = typeof promptUsage?.reasoningTokens === 'number' ? promptUsage.reasoningTokens : 0;
+              const totalOut = outTokens + reasonTokens;
+              const outputLimit =
+                totalOut > 0
+                  ? {
+                      outputTokens: totalOut,
+                      ...(reasonTokens > 0 ? { reasoningTokens: reasonTokens } : {}),
+                      ...(reasonTokens > 0 && outTokens === 0 ? { reasoningDominated: true } : {}),
+                    }
+                  : undefined;
+              input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) });
+              complete.reject(
+                new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
+                  reason: 'MAX_OUTPUT_TOKENS',
+                  ...(outputLimit ? { outputLimit } : {}),
+                }),
+              );
+            } else {
+              const errCode =
+                gatewayError ?? (answer.stopReason === 'refusal' ? 'MODEL_CONTENT_FILTERED' : 'MODEL_PROVIDER_FAILED');
+              complete.reject(new RunError(errCode, 'failed'));
+            }
+          },
+          (error) => {
+            if (!input.signal.aborted && activeClient.isAlive() && pendingSteerEntries.length > 0) {
+              const nextSteer = pendingSteerEntries.shift()!;
+              complete.touch();
+              attachPromptHandlers(nextSteer.promise);
+              return;
+            }
+            finishing = true;
+            complete.reject(profile.classifyError ? profile.classifyError(error) : defaultClassifyPromptError(error));
+          },
+        );
+      };
+
+      const dispatchPrompt = (blocks: Data[]) => {
+        const callPromise = activeClient.call(
+          'session/prompt',
+          {
+            sessionId: activeSessionId,
+            prompt: blocks,
+            ...(promptExtraParams ?? {}),
+          },
+          Number.POSITIVE_INFINITY,
+        );
+        attachPromptHandlers(callPromise);
       };
 
       dispatchPrompt(promptBlocks);
@@ -990,6 +1029,7 @@ export async function executeAcpTurn(
         input.onSteerReady?.(async (steered) => {
           if (
             input.signal.aborted ||
+            finishing ||
             !activeSessionId ||
             !activeClient.isAlive() ||
             permissionGate.hasPendingRequests()
@@ -1000,6 +1040,8 @@ export async function executeAcpTurn(
           if (capabilities.explicitSteer) {
             try {
               await activeClient.call('_session/steering', { sessionId: activeSessionId, prompt: payload }, 15_000);
+              if (finishing || input.signal.aborted) return false;
+              translator.noteSteerBoundary();
               return true;
             } catch (error) {
               log.warn('ACP explicit steering RPC rejected; falling back to queue', {
@@ -1010,18 +1052,39 @@ export async function executeAcpTurn(
             }
           }
           if (capabilities.promptSteer) {
+            const priorPromptDone = currentPromptDone;
             const steerCall = activeClient.call(
               'session/prompt',
-              { sessionId: activeSessionId, prompt: payload },
-              120_000,
+              {
+                sessionId: activeSessionId,
+                prompt: payload,
+                ...(promptExtraParams ?? {}),
+              },
+              Number.POSITIVE_INFINITY,
             );
+            const entry: PendingSteerEntry = { promise: steerCall };
+            pendingSteerEntries.push(entry);
+            // Attach a no-op rejection observer immediately so pre/post-ack failures never surface as unhandled rejections.
+            void steerCall.catch(() => {});
+            const removePending = () => {
+              const idx = pendingSteerEntries.indexOf(entry);
+              if (idx >= 0) pendingSteerEntries.splice(idx, 1);
+            };
             let ackTimer: ReturnType<typeof setTimeout> | undefined;
             let onAbort: (() => void) | undefined;
             let ackSettled = false;
             try {
-              return await Promise.race([
+              const accepted = await Promise.race<boolean>([
+                priorPromptDone.then(() => {
+                  if (input.signal.aborted || finishing || !activeClient.isAlive()) return false;
+                  ackSettled = true;
+                  return true;
+                }),
                 steerCall.then(
-                  () => true,
+                  () => {
+                    ackSettled = true;
+                    return true;
+                  },
                   (error) => {
                     log.warn(
                       ackSettled
@@ -1037,18 +1100,24 @@ export async function executeAcpTurn(
                 ),
                 new Promise<boolean>((resolve) => {
                   onAbort = () => resolve(false);
-                  if (input.signal.aborted) {
+                  if (input.signal.aborted || finishing) {
                     resolve(false);
                     return;
                   }
                   input.signal.addEventListener('abort', onAbort, { once: true });
                   ackTimer = setTimeout(() => {
-                    const accepted = activeClient.isAlive() && !input.signal.aborted;
-                    if (accepted) ackSettled = true;
-                    resolve(accepted);
+                    const ok = activeClient.isAlive() && !input.signal.aborted && !finishing;
+                    if (ok) ackSettled = true;
+                    resolve(ok);
                   }, PROMPT_STEER_ACK_WINDOW_MS);
                 }),
               ]);
+              if (accepted) {
+                translator.noteSteerBoundary();
+                return true;
+              }
+              removePending();
+              return false;
             } finally {
               if (ackTimer !== undefined) clearTimeout(ackTimer);
               if (onAbort) input.signal.removeEventListener('abort', onAbort);

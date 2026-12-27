@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
-import { hasVisibleRunActivity, shouldShowStreamingWait } from '@tidehand/composer-kit';
+import { hasVisibleRunActivity, renderMentionDisplayText, shouldShowStreamingWait } from '@tidehand/composer-kit';
 import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
 import {
   normalizeMessageTriggerMeta,
@@ -510,6 +510,23 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
                   onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
                 />
               ) : null}
+              {isLiveRow && (liveStream?.steeredInputs?.length ?? 0) > 0 ? (
+                <View
+                  testID={`botLiveSteerRail.${msg.id}`}
+                  style={[styles.liveSteerRail, { borderLeftColor: theme.colors.accent }]}
+                >
+                  {liveStream!.steeredInputs!.map((entry) => (
+                    <View key={entry.id} style={styles.liveSteerRow}>
+                      <Text style={[styles.liveSteerLabel, { color: theme.colors.accent }]} numberOfLines={1}>
+                        {tMobile(language, 'mobile.bots.liveSteerInjected')}
+                      </Text>
+                      <Text style={[styles.liveSteerText, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                        {renderMentionDisplayText(entry.text)}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
             </>
           )}
           {!isLiveRow && msg.attachments?.length ? (
@@ -611,6 +628,29 @@ const styles = StyleSheet.create({
   streamingWaitRow: { paddingVertical: 8 },
   assistantFlow: {
     gap: 10,
+  },
+  liveSteerRail: {
+    borderLeftWidth: 1.5,
+    paddingLeft: 10,
+    marginTop: 4,
+    gap: 4,
+  },
+  liveSteerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  liveSteerLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    lineHeight: 16,
+    flexShrink: 0,
+  },
+  liveSteerText: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    flex: 1,
+    minWidth: 0,
   },
   inlineChipRow: {
     flexDirection: 'row',

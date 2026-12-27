@@ -160,6 +160,19 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
                 { backgroundColor: theme.colors.selected, borderRadius: 20, maxWidth: props.userBubbleMaxWidth },
               ]}
             >
+              {msg.steered ? (
+                <View
+                  testID={`botUserSteeredTag.${msg.id}`}
+                  style={[
+                    styles.steeredTag,
+                    { backgroundColor: theme.colors.accentWash, borderColor: theme.colors.accent },
+                  ]}
+                >
+                  <Text style={[styles.steeredTagText, { color: theme.colors.accent }]} numberOfLines={1}>
+                    {tMobile(language, 'mobile.bots.steered')}
+                  </Text>
+                </View>
+              ) : null}
               {msg.attachments?.length ? (
                 <ChatAttachmentGallery
                   attachments={msg.attachments}
@@ -328,6 +341,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 11,
     gap: 8,
+  },
+  steeredTag: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  steeredTagText: {
+    fontSize: 11,
+    fontWeight: '600',
+    lineHeight: 14,
   },
   locationOnlyBubble: {
     flexDirection: 'row',

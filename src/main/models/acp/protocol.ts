@@ -34,8 +34,36 @@ export type AcpAgentCapabilities = {
   permissionGateSupported: boolean | undefined;
 };
 
-export function parseAcpAgentCapabilities(hello: Data): AcpAgentCapabilities {
+const SEMVER_PREFIX_RE = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$/u;
+
+/**
+ * Compares two semantic version strings (`major.minor.patch`, optional leading `v` or prerelease suffix).
+ * Returns `-1`, `0`, or `1`, or `undefined` when either value is not a valid semver prefix.
+ */
+export function compareSemver(a: string, b: string): number | undefined {
+  const ma = SEMVER_PREFIX_RE.exec(a.trim());
+  const mb = SEMVER_PREFIX_RE.exec(b.trim());
+  if (!ma || !mb) return undefined;
+  const partsA = [Number(ma[1]), Number(ma[2]), Number(ma[3] ?? '0')];
+  const partsB = [Number(mb[1]), Number(mb[2]), Number(mb[3] ?? '0')];
+  for (let i = 0; i < 3; i += 1) {
+    if (partsA[i]! !== partsB[i]!) {
+      return partsA[i]! > partsB[i]! ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
+export type ParseAcpCapabilitiesOptions = {
+  /** Minimum `agentInfo.version` known to support concurrent `session/prompt` mid-turn steering. */
+  steerByPromptSince?: string;
+  /** Optional `agentCapabilities._meta` boolean flag indicating concurrent `session/prompt` steering. */
+  steerByPromptCapability?: string;
+};
+
+export function parseAcpAgentCapabilities(hello: Data, options?: ParseAcpCapabilitiesOptions): AcpAgentCapabilities {
   const agentCaps = record(hello.agentCapabilities);
+  const agentInfo = record(hello.agentInfo);
   const mcpCaps = record(agentCaps.mcpCapabilities);
   const sessionCaps = record(agentCaps.sessionCapabilities);
   const promptCaps = record(agentCaps.promptCapabilities);
@@ -44,7 +72,14 @@ export function parseAcpAgentCapabilities(hello: Data): AcpAgentCapabilities {
   const gateMeta = record(meta.permissionGate);
 
   const explicitSteer = meta.steering === true || steeringMeta.supported === true || meta.sameTurnSteer === true;
-  const promptSteer = meta.steerByPrompt === true;
+  const agentVersion = str(agentInfo.version);
+  const promptSteerByVersion =
+    options?.steerByPromptSince !== undefined &&
+    agentVersion !== undefined &&
+    (compareSemver(agentVersion, options.steerByPromptSince) ?? -1) >= 0;
+  const promptSteerByCapability =
+    options?.steerByPromptCapability !== undefined && meta[options.steerByPromptCapability] === true;
+  const promptSteer = meta.steerByPrompt === true || promptSteerByCapability || promptSteerByVersion;
   const permissionGateSupported =
     typeof meta.permissionGate === 'boolean'
       ? meta.permissionGate

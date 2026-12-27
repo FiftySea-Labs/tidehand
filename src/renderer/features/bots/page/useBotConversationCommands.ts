@@ -136,6 +136,7 @@ export function useBotConversationCommands(params: UseBotConversationCommandsPar
         params.setStagedAttachments([]);
         params.setStagedAnnotations({});
         params.setReplyTo(undefined);
+        params.scrollController.pinToBottom();
         refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
         if (result.delivery === 'steered')
           params.showNotice(params.t('desktop.bots.steeredActiveTurn2'), undefined, 'success');

@@ -49,6 +49,24 @@ export function removeQueuedSessionRun(
 }
 
 /**
+ * Moves a queued run entry to the front of `queuedBySession[sessionId]` when a
+ * promote-to-steer request falls back to prioritized queueing.
+ */
+export function prioritizeQueuedSessionRun<T extends { runId: string }>(
+  prev: Record<string, T[]>,
+  sessionId: string,
+  runId: string,
+): Record<string, T[]> {
+  const list = prev[sessionId] ?? [];
+  const idx = list.findIndex((item) => item.runId === runId);
+  if (idx <= 0) return prev;
+  return {
+    ...prev,
+    [sessionId]: [list[idx]!, ...list.slice(0, idx), ...list.slice(idx + 1)],
+  };
+}
+
+/**
  * Decides whether a `steerOrQueue` fallback result (`delivery: 'queued'`) should be
  * tracked inside `queuedBySession` vs projected immediately as an active turn (e.g.,
  * when the previous run settled mid-RTT so the Host immediately started the new run).

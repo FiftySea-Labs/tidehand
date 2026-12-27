@@ -222,6 +222,7 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.starterPrompts': 'Starter prompts',
   'desktop.bots.starterPromptsUpTo4': 'Starter prompts (up to 4)',
   'desktop.bots.steer': 'Steer',
+  'desktop.bots.liveSteerInjected': 'Steered',
   'desktop.bots.steerActiveTurnOrPrioritize': 'Steer active turn (or prioritize next) while running',
   'desktop.bots.steerCurrentRunImmediatelyTab': 'Steer current run immediately (Tab)',
   'desktop.bots.steerNow': 'Steer now',

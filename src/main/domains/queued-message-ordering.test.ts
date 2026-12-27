@@ -513,11 +513,15 @@ test('promoteQueuedToSteer preserves reply/location metadata, quotes replyPrevie
       },
     });
     assert.equal(metaQueued.queued, true);
-    const promoted = await invoke<{ delivery: string; runId: string }>('runs.promoteQueuedToSteer', {
-      runId: metaQueued.runId,
-    });
+    const promoted = await invoke<{ delivery: string; runId: string; messageId?: string }>(
+      'runs.promoteQueuedToSteer',
+      {
+        runId: metaQueued.runId,
+      },
+    );
     assert.equal(promoted.delivery, 'steered');
     assert.equal(promoted.runId, r1.runId);
+    assert.equal(promoted.messageId, metaQueued.messageId);
     assert.equal(steeredPrompts.length, 1);
     assert.ok(
       steeredPrompts[0]?.includes('Replying to earlier message: "Turn one"'),

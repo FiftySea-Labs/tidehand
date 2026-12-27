@@ -14,6 +14,7 @@ import type { Connection, Secrets } from './types';
 import {
   AcpSessionPool,
   AcpUpdateTranslator,
+  compareSemver,
   createAcpPermissionGate,
   createAcpToolBridge,
   ensureDeepSeekHarnessHome,
@@ -23,6 +24,7 @@ import {
   LeadingThoughtSplitter,
   matchesAcpModelSelection,
   normalizeAcpUsage,
+  parseAcpAgentCapabilities,
   parseAcpSessionOptions,
   stableExposedToolName,
   toolCatalogFingerprint,
@@ -1936,4 +1938,206 @@ test('AcpUpdateTranslator prioritizes machine update.name over prefixed update.t
   ok(consumedNames.every((n) => n === 'mcp_tidehand_tidehand_list_files_a6706d54'));
   ok(loopError instanceof Error);
   equal((loopError as { code?: string }).code, 'MODEL_TOOL_LOOP');
+});
+
+test('parseAcpAgentCapabilities resolves steerByPromptSince semver gate and steerByPromptCapability', () => {
+  equal(compareSemver('1.5.30', '1.5.0'), 1);
+  equal(compareSemver('1.5.0', '1.5.0'), 0);
+  equal(compareSemver('1.4.9', '1.5.0'), -1);
+  equal(compareSemver('invalid', '1.5.0'), undefined);
+
+  const antigravityHello: Data = {
+    protocolVersion: 1,
+    agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' },
+    agentCapabilities: { _meta: { antigravity: { tier: true } } },
+  };
+  equal(parseAcpAgentCapabilities(antigravityHello).promptSteer, false);
+  equal(parseAcpAgentCapabilities(antigravityHello, { steerByPromptSince: '1.5.0' }).promptSteer, true);
+
+  const olderHello: Data = {
+    protocolVersion: 1,
+    agentInfo: { name: 'Antigravity ACP Server', version: '1.4.9' },
+    agentCapabilities: {},
+  };
+  equal(parseAcpAgentCapabilities(olderHello, { steerByPromptSince: '1.5.0' }).promptSteer, false);
+
+  const capHello: Data = {
+    protocolVersion: 1,
+    agentCapabilities: { _meta: { 'vendor/midTurnPrompts': true } },
+  };
+  equal(parseAcpAgentCapabilities(capHello, { steerByPromptCapability: 'vendor/midTurnPrompts' }).promptSteer, true);
+});
+
+test('executeAcpTurn enables concurrent session/prompt steering via steerByPromptSince, drains sequentially, and falls back on rejection', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-acp-steer-'));
+  const scriptPath = join(dir, 'fake-acp-steer.mjs');
+  const script = `
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let activePromptId = null;
+let rejectNextSteer = false;
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'Mock ACP Server', version: '1.5.30' },
+        agentCapabilities: {
+          sessionCapabilities: { resume: {} },
+          _meta: { antigravity: { tier: true } },
+        },
+      },
+    });
+    return;
+  }
+  if (msg.method === 'session/new' || msg.method === 'session/resume') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: msg.params?.sessionId || 'sess-steer-1',
+        configOptions: [
+          { id: 'model', category: 'model', currentValue: 'test-model', options: [{ value: 'test-model', name: 'Test' }] },
+        ],
+      },
+    });
+    return;
+  }
+  if (msg.method === 'session/set_config_option' || msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [] } });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const text = msg.params?.prompt?.[0]?.text || '';
+    if (activePromptId !== null) {
+      if (rejectNextSteer) {
+        rejectNextSteer = false;
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'busy' } });
+        setTimeout(() => {
+          const id = activePromptId;
+          activePromptId = null;
+          send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+        }, 30);
+        return;
+      }
+      // Accept concurrent steer: finish prompt #1 and stream the steered answer under prompt #2.
+      const prevId = activePromptId;
+      activePromptId = msg.id;
+      send({ jsonrpc: '2.0', id: prevId, result: { stopReason: 'end_turn' } });
+      setTimeout(() => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: msg.params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Steered answer' } },
+          },
+        });
+        activePromptId = null;
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }, 25);
+      return;
+    }
+    activePromptId = msg.id;
+    rejectNextSteer = text.includes('REJECT_STEER');
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: msg.params.sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Initial half' } },
+      },
+    });
+  }
+});
+`;
+  await writeFile(scriptPath, script, 'utf8');
+  const processes = new ChildProcesses();
+  const pool = new AcpSessionPool();
+  const nodeBin = (await resolveNodeExecutable()) ?? process.execPath;
+
+  const makeConn = (): Connection => ({
+    id: 'conn-acp-steer',
+    version: 1,
+    kind: 'antigravity',
+    name: 'Test ACP',
+    enabled: true,
+    configStatus: 'passed',
+    catalogStatus: 'passed',
+    authStatus: 'passed',
+    identityEpoch: 1,
+    authMode: 'subscription',
+  });
+
+  const runTurn = async (promptText: string, steerText: string, handle?: string) => {
+    const chunks: string[] = [];
+    let steerHandler: ((m: { role: 'user'; content: string }) => Promise<boolean>) | undefined;
+    let steerPromise: Promise<boolean> | undefined;
+    const output = await executeAcpTurn(
+      processes,
+      {
+        connection: makeConn(),
+        credentials: {},
+        modelId: 'test-model',
+        messages: [{ role: 'user', content: promptText }],
+        tools: [],
+        signal: new AbortController().signal,
+        sessionMode: 'resume_owned',
+        handle,
+        sent: () => {},
+        accepted: () => {},
+        delta: (chunk) => {
+          chunks.push(chunk);
+          if (!steerPromise && steerHandler) {
+            steerPromise = steerHandler({ role: 'user', content: steerText });
+          }
+        },
+        callTool: async () => ({}),
+        ask: async () => ({}),
+        onSteerReady: (fn) => {
+          steerHandler = fn;
+          if (chunks.length > 0 && !steerPromise && fn) {
+            steerPromise = fn({ role: 'user', content: steerText });
+          }
+        },
+      },
+      {
+        profileId: 'antigravity-steer-test',
+        poolable: true,
+        steerByPromptSince: '1.5.0',
+        prepareSpawn: async (tempDir) => ({
+          command: nodeBin,
+          args: [scriptPath],
+          cwd: join(tempDir, 'work'),
+          env: processEnv(tempDir, nodeBin, {}),
+        }),
+      },
+      pool,
+    );
+    const steerOk = steerPromise ? await steerPromise : false;
+    return { output, steerOk, chunks };
+  };
+
+  try {
+    // 1. Cold start: prompt #1 streams 'Initial half', concurrent steer prompt #2 closes prompt #1 and drains 'Steered answer'.
+    const first = await runTurn('Hello', 'Pivot now');
+    equal(first.steerOk, true);
+    equal(first.output.text, 'Initial half\n\nSteered answer');
+    equal(first.output.handle, 'sess-steer-1');
+
+    // 2. Warm pool hit: retains promptSteer capability and handles pre-ack rejection cleanly without dropping prompt #1.
+    const second = await runTurn('REJECT_STEER', 'Busy steer', first.output.handle);
+    equal(second.steerOk, false);
+    equal(second.output.text, 'Initial half');
+  } finally {
+    pool.close();
+    await processes.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

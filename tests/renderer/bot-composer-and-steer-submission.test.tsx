@@ -328,4 +328,77 @@ describe('BotComposer submission rollback and BotPage steer requestId / fallback
       expect(ids[1]).not.toBe(ids[0]);
     }
   });
+
+  it('shows Steer button for reported steer capability (Antigravity) and renders L1 live-steer rail during streaming only', async () => {
+    const bot = makeBot();
+    const session = makeSession();
+    const activeRun: Run = {
+      ...makeRunningRun(),
+      text: 'Long streaming reply in progress...',
+      steeredInputs: [{ id: 'steer-live-1', text: 'Focus on the second option', createdAt: Date.now() }],
+    };
+
+    view = renderWithProviders(
+      () => <BotPage bot={bot} sessionId={session.id} panel={{ open: false, overlay: false, toggle: () => {} }} />,
+      {
+        language: 'en',
+        handlers: {
+          'conversations.list': () => [session],
+          'conversations.page': () => ({
+            items: [
+              {
+                id: 'm-1',
+                botId: bot.id,
+                sessionId: session.id,
+                seq: 1,
+                role: 'user',
+                text: 'Initial request',
+                runId: activeRun.id,
+                createdAt: 90,
+              },
+              {
+                id: 'steer-live-1',
+                botId: bot.id,
+                sessionId: session.id,
+                seq: 2,
+                role: 'user',
+                text: 'Focus on the second option',
+                runId: activeRun.id,
+                steered: true,
+                createdAt: 95,
+              },
+            ],
+            hasMore: false,
+          }),
+          'runs.list': () => [activeRun],
+          'runs.steerCapability': () => ({ mode: 'reported', supported: true }),
+          'models.list': () => ({ connections: [], routes: [], defaults: {} }),
+          'bots.list': () => [bot],
+          'botGroups.list': () => [],
+          'skills.listForExecutor': () => ({ items: [] }),
+          'conversations.context': () => ({}),
+          'turnChanges.list': () => [],
+          'controlActions.list': () => [],
+          'attention.list': () => [],
+          'botTasks.list': () => [],
+        },
+      },
+    );
+    await flushUi(6);
+
+    // 1. Composer shows 'Steer' (not 'Next') for reported steer capability when user types mid-turn.
+    const editor = view.container.querySelector<HTMLElement>('[role="textbox"]');
+    expect(editor).toBeTruthy();
+    editor!.textContent = 'Another quick steer';
+    editor!.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi(3);
+    const steerBtn = view.container.querySelector<HTMLButtonElement>('.steer-button');
+    expect(steerBtn).toBeTruthy();
+    expect(steerBtn!.textContent).toContain('Steer');
+
+    // 2. Live streaming assistant row renders the frameless L1 live-steer rail at the bottom.
+    const liveRail = view.container.querySelector<HTMLElement>('[data-testid="live-steer-rail"]');
+    expect(liveRail).toBeTruthy();
+    expect(liveRail!.textContent).toContain('Focus on the second option');
+  });
 });
