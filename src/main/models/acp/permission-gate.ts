@@ -12,6 +12,7 @@ import {
   canMutateOwnerSkillAndSandbox,
   classifySensitivePathDenialCode,
   evaluateNativeToolDecision,
+  isInteractiveTrustedOwnerProfile,
   isPrivateOwnerGroupRevoked,
   isTrustedOwnerExecutionProfile,
   isWithinAnyDir,
@@ -683,6 +684,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
       !isExplicitReadOnlyKind;
     const liveProfile = resolveLiveExecutionProfile(options.executionProfile);
     const trustedOwner = isTrustedOwnerExecutionProfile(liveProfile);
+    const interactiveTrustedOwner = isInteractiveTrustedOwnerProfile(liveProfile);
     const ownerNonStrictProfile = Boolean(liveProfile && liveProfile.mode !== 'host_controlled_strict');
     const canMutateOwnerSkillDirs = canMutateOwnerSkillAndSandbox(liveProfile);
     const allowedReadFiles = !isWrite ? liveProfile?.allowedReadFiles : undefined;
@@ -695,10 +697,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     const effectiveDataRoot = options.dataRoot ?? options.executionProfile?.dataRoot;
     for (const target of paths) {
       const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
-      if (!resolvedTarget) return { allowed: false, reason: 'path_guard_denied' };
-      if (isInsideProtectedRuntimeDir(resolvedTarget)) return { allowed: false, reason: 'runtime_dir_protected' };
-      if (isWrite && allowedSkillDirs && !canMutateOwnerSkillDirs && isWithinAnyDir(resolvedTarget, allowedSkillDirs)) {
-        return { allowed: false, reason: 'readonly_dir_protected' };
+      if (!resolvedTarget) {
+        if (interactiveTrustedOwner) continue;
+        return { allowed: false, reason: 'path_guard_denied' };
       }
       if (isWrite && options.executionProfile?.projectProtections?.length) {
         for (const prj of options.executionProfile.projectProtections) {
@@ -713,6 +714,13 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             return { allowed: false, reason: 'immutable_dir_protected' };
           }
         }
+      }
+      if (interactiveTrustedOwner) {
+        continue;
+      }
+      if (isInsideProtectedRuntimeDir(resolvedTarget)) return { allowed: false, reason: 'runtime_dir_protected' };
+      if (isWrite && allowedSkillDirs && !canMutateOwnerSkillDirs && isWithinAnyDir(resolvedTarget, allowedSkillDirs)) {
+        return { allowed: false, reason: 'readonly_dir_protected' };
       }
       if (ownerNonStrictProfile) {
         // Hard-deny zero-floor protections (`dataRoot`, `Library/Keychains`, DB/token files) before

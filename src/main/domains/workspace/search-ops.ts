@@ -29,7 +29,12 @@ import {
   resolveTrustedExternalReadTarget,
   type ReadGrantRow,
 } from './path-policy';
-import { isExternalGroupChannel, isNonOwnerRun, resolveTrustedOwnerBypass } from '../trusted-policy';
+import {
+  isExternalGroupChannel,
+  isInteractiveTrustedOwnerRun,
+  isNonOwnerRun,
+  resolveTrustedOwnerBypass,
+} from '../trusted-policy';
 import {
   formatPreApprovalReadTarget,
   isAbsolutePathOutsideRoots,
@@ -80,6 +85,14 @@ export async function executeListFiles(
     run: execution.run,
     policy: ws.policy,
     principalPolicy,
+  });
+  const interactiveTrustedOwnerPassthrough = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    planMode: execution.prepared.metadata?.planMode === true,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
   });
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
@@ -139,7 +152,7 @@ export async function executeListFiles(
           dataRoot,
           runReadFilePaths,
           execution.signal,
-          { store },
+          { store, interactiveTrustedOwnerPassthrough },
         );
         if (!trustedTarget) throw error;
         resolvedDir = trustedTarget;
@@ -244,6 +257,7 @@ export async function executeListFiles(
         (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
         (await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
           trustedOwnerBypass,
+          interactiveTrustedOwnerPassthrough,
           ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
         }))
       ) {
@@ -439,6 +453,14 @@ export async function executeSearchFiles(
     policy: ws.policy,
     principalPolicy,
   });
+  const interactiveTrustedOwnerPassthrough = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    planMode: execution.prepared.metadata?.planMode === true,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
+  });
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
     nonOwner,
@@ -496,7 +518,7 @@ export async function executeSearchFiles(
           dataRoot,
           runReadFilePaths,
           execution.signal,
-          { store },
+          { store, interactiveTrustedOwnerPassthrough },
         );
         if (!trustedTarget) throw error;
         resolvedTarget = trustedTarget;
@@ -637,6 +659,7 @@ export async function executeSearchFiles(
           (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
           (await isProtectedExternalPath(realHit, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
             trustedOwnerBypass,
+            interactiveTrustedOwnerPassthrough,
             ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
           }))
         ) {
@@ -684,6 +707,7 @@ export async function executeSearchFiles(
       (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
       (await isProtectedExternalPath(realFile, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
         trustedOwnerBypass,
+        interactiveTrustedOwnerPassthrough,
         ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
       }))
     ) {
@@ -818,6 +842,7 @@ export async function executeSearchFiles(
       if (
         await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
           trustedOwnerBypass,
+          interactiveTrustedOwnerPassthrough,
           ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
         })
       ) {

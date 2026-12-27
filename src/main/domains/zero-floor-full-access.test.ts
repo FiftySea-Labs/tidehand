@@ -262,16 +262,20 @@ test('workspace read/write/search allow non-Keychain paths under owner Full acce
     )) as { matches: Array<{ path: string }> };
     assert.equal(searchRes.matches.length, 1);
 
-    // Zero-floor targets remain hard-blocked for read & write even under owner trusted
+    // Interactive Owner Full access passes straight through without application-layer path blacklists;
+    // unattended `schedule` (`trusted`) & `workspace_auto` & native group chats MUST keep Zero-Floor hard-blocked.
+    const unattendedTrustedExec = makeExecution(
+      makeRun('bot-trusted', { trigger: 'schedule', origin: { kind: 'schedule', unattended: true } }),
+    );
     for (const blocked of [dbFile, keychainFile]) {
       await assert.rejects(
-        executeReadFile(store, ownerTrustedExec, [], { path: blocked }, undefined, dataRoot),
+        executeReadFile(store, unattendedTrustedExec, [], { path: blocked }, undefined, dataRoot),
         (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
       );
       await assert.rejects(
         executeWorkspaceWrite(
           store,
-          ownerTrustedExec,
+          unattendedTrustedExec,
           'write_file',
           { path: blocked, content: 'overwrite' },
           () => {},
@@ -338,7 +342,8 @@ test('run_shell, execution-profile, and ACP enforce zero-floor Keychain/dataRoot
     const run = makeRun('bot-trusted');
     const exec = makeExecution(run, { runReadFilePaths: [generatedImage] });
 
-    // 1. run_shell allows archiving authorized run attachment, hard-blocks Keychain CLI & runtime token & tidehand.db
+    // 1. Interactive Owner `trusted` `run_shell` passes straight through; unattended `schedule` (`trusted`)
+    // hard-blocks Keychain CLI, runtime token, and tidehand.db while allowing authorized run attachment archiving.
     const prepOk = await prepareShellExecution({
       store,
       execution: exec,
@@ -348,6 +353,11 @@ test('run_shell, execution-profile, and ACP enforce zero-floor Keychain/dataRoot
     });
     assert.equal(prepOk.mustApprove, false);
 
+    const unattendedRun = makeRun('bot-trusted', {
+      trigger: 'schedule',
+      origin: { kind: 'schedule', unattended: true },
+    });
+    const unattendedExec = makeExecution(unattendedRun, { runReadFilePaths: [generatedImage] });
     for (const blockedCmd of [
       'security find-generic-password -s MySecret',
       `cat "${keychainFile}"`,
@@ -357,17 +367,18 @@ test('run_shell, execution-profile, and ACP enforce zero-floor Keychain/dataRoot
       await assert.rejects(
         prepareShellExecution({
           store,
-          execution: exec,
+          execution: unattendedExec,
           toolName: 'run_shell',
           command: blockedCmd,
           dataRoot,
         }),
         (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
-        `run_shell must hard-block: ${blockedCmd}`,
+        `unattended run_shell must hard-block: ${blockedCmd}`,
       );
     }
 
-    // 2. Native CLI execution-profile allows authorized attachment copy & unknown native tools, blocks Keychain & tidehand.db
+    // 2. Native CLI execution-profile: interactive Owner `trusted` passes straight through (including unknown tools),
+    // while unattended `trusted` (`failClosedOnApproval: true`) blocks Keychain & tidehand.db.
     const trustedProfile = {
       ...resolveExecutionProfile({
         run,
@@ -386,6 +397,11 @@ test('run_shell, execution-profile, and ACP enforce zero-floor Keychain/dataRoot
       }),
       dataRoot,
     };
+    const unattendedProfile = {
+      ...trustedProfile,
+      mode: 'native_confined_workspace' as const,
+      failClosedOnApproval: true,
+    };
 
     assert.equal(
       evaluateNativeToolDecision({
@@ -400,7 +416,7 @@ test('run_shell, execution-profile, and ACP enforce zero-floor Keychain/dataRoot
     );
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedProfile,
         toolName: 'Bash',
         isWrite: false,
         isShell: true,
@@ -422,7 +438,7 @@ test('run_shell, execution-profile, and ACP enforce zero-floor Keychain/dataRoot
       'allow',
     );
 
-    // 3. ACP permission gate aligns with owner trusted zero-floor protections
+    // 3. ACP permission gate: interactive Owner `trusted` passes straight through; unattended `trusted` enforces zero-floor
     const acpGate = createAcpPermissionGate({
       sessionId: 'acp-sess-1',
       cwd: ws,
@@ -441,9 +457,18 @@ test('run_shell, execution-profile, and ACP enforce zero-floor Keychain/dataRoot
     })) as { outcome: { outcome: string } };
     assert.equal(sshOutcome.outcome.outcome, 'selected');
 
+    const unattendedAcpGate = createAcpPermissionGate({
+      sessionId: 'acp-sess-unattended',
+      cwd: ws,
+      signal: new AbortController().signal,
+      executionProfile: unattendedProfile,
+      allowedNativeTools: [/^read$/i],
+      holdIdle: () => () => {},
+      ask: async () => ({ decision: 'deny' }),
+    });
     for (const [idx, blockedPath] of [dbFile, keychainFile].entries()) {
-      const blockedOutcome = (await acpGate.handleRequest('session/request_permission', {
-        sessionId: 'acp-sess-1',
+      const blockedOutcome = (await unattendedAcpGate.handleRequest('session/request_permission', {
+        sessionId: 'acp-sess-unattended',
         toolCall: {
           toolCallId: `tc-block-${idx}`,
           name: 'read',
@@ -453,7 +478,11 @@ test('run_shell, execution-profile, and ACP enforce zero-floor Keychain/dataRoot
         },
         options: allowOption,
       })) as { outcome: { outcome: string } };
-      assert.equal(blockedOutcome.outcome.outcome, 'cancelled', `ACP must cancel zero-floor path ${blockedPath}`);
+      assert.equal(
+        blockedOutcome.outcome.outcome,
+        'cancelled',
+        `Unattended ACP must cancel zero-floor path ${blockedPath}`,
+      );
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -498,7 +527,14 @@ test('terminal_start & terminal_write auto-allow interactive shells in owner Ful
       dataRoot,
     });
 
-    // Zero-floor Keychain / OAuth token / dataRoot commands remain hard-blocked even in owner Full access
+    // Interactive Owner Full access writes commands directly without stdin blacklists;
+    // mid-run downgrade TOCTOU test immediately re-gates and enforces zero-floor stdin guards!
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-1',
+      workspacePath: ws,
+      permissionPolicy: 'workspace_auto',
+      allowShell: true,
+    });
     for (const blockedStdin of [
       'security find-generic-password -s secret\n',
       'cat ~/antigravity-oauth-token\n',
@@ -514,14 +550,6 @@ test('terminal_start & terminal_write auto-allow interactive shells in owner Ful
         (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
       );
     }
-
-    // Mid-run downgrade TOCTOU test: lowering BOT to workspace_auto immediately gates subsequent writes
-    store.put(STORE_TABLES.bots, {
-      id: 'bot-1',
-      workspacePath: ws,
-      permissionPolicy: 'workspace_auto',
-      allowShell: true,
-    });
     await assert.rejects(
       manager.write({
         store,
@@ -566,10 +594,14 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
       },
     });
     const trustedRun = makeRun('bot-trusted');
-    const trustedExec = makeExecution(trustedRun);
+    const unattendedTrustedRun = makeRun('bot-trusted', {
+      trigger: 'schedule',
+      origin: { kind: 'schedule', unattended: true },
+    });
+    const unattendedTrustedExec = makeExecution(unattendedTrustedRun);
     const autoExec = makeExecution(makeRun('bot-auto'));
 
-    // 1. macOS APFS case-insensitive dataRoot bypass prevention (P0-1)
+    // 1. macOS APFS case-insensitive dataRoot bypass prevention (P0-1) on unattended/confined runs
     if (process.platform === 'darwin' || process.platform === 'win32') {
       const lowerVaultPath = join(lowerDataRoot, 'vault', 'secrets.enc');
       const lowerSiblingPath = join(lowerDataRoot, 'workspaces', 'bot-other', 'private.md');
@@ -585,7 +617,7 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
       await assert.rejects(
         prepareShellExecution({
           store,
-          execution: trustedExec,
+          execution: unattendedTrustedExec,
           toolName: 'run_shell',
           command: `cat "${lowerVaultPath}"`,
           dataRoot,
@@ -593,9 +625,9 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
         (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
       );
 
-      const trustedProfile = {
+      const unattendedTrustedProfile = {
         ...resolveExecutionProfile({
-          run: trustedRun,
+          run: unattendedTrustedRun,
           prepared: {
             sessionMode: 'new_owned',
             messages: [],
@@ -608,7 +640,7 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
       };
       assert.equal(
         evaluateNativeToolDecision({
-          profile: trustedProfile,
+          profile: unattendedTrustedProfile,
           toolName: 'Read',
           isWrite: false,
           isShell: false,
@@ -622,7 +654,7 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
         sessionId: 'acp-case-1',
         cwd: ownWs,
         signal: new AbortController().signal,
-        executionProfile: trustedProfile,
+        executionProfile: unattendedTrustedProfile,
         allowedNativeTools: [/^read$/i],
         holdIdle: () => () => {},
         ask: async () => ({ decision: 'deny' }),
@@ -641,7 +673,7 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
       assert.equal(acpRes.outcome.outcome, 'cancelled');
     }
 
-    // 2. Unclassified native CLI tool MUST still enforce zero-floor protections & read-only Flow guards (P0-2)
+    // 2. Unclassified native CLI tool MUST still enforce zero-floor protections on unattended trusted & read-only Flow guards (P0-2)
     const trustedProfile = {
       ...resolveExecutionProfile({
         run: trustedRun,
@@ -655,9 +687,14 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
       }),
       dataRoot,
     };
+    const unattendedProfile = {
+      ...trustedProfile,
+      mode: 'native_confined_workspace' as const,
+      failClosedOnApproval: true,
+    };
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedProfile,
         toolName: 'FutureTool',
         isWrite: false,
         isShell: false,
@@ -669,7 +706,7 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
     );
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedProfile,
         toolName: 'FutureTool',
         isWrite: false,
         isShell: false,
@@ -681,7 +718,7 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
     );
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: unattendedProfile,
         toolName: 'FutureTool',
         isWrite: false,
         isShell: false,
@@ -721,10 +758,10 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
       assert.equal(shellReferencesKeychain(evasion, ownWs), true, `shellReferencesKeychain must block: ${evasion}`);
     }
 
-    // Multi-write stateful terminal `cd ~/Library` followed by `cat Keychains/login.keychain-db` is caught
+    // Multi-write stateful terminal `cd ~/Library` followed by `cat Keychains/login.keychain-db` is caught on non-interactive/downgraded runs
     const started = await manager.start({
       store,
-      execution: trustedExec,
+      execution: unattendedTrustedExec,
       input: { command: 'sh', waitMs: 100 },
       intent: () => {},
       approveShell: async () => {},
@@ -733,21 +770,21 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
     const termId = String(started.terminalId);
     await manager.write({
       store,
-      execution: trustedExec,
+      execution: unattendedTrustedExec,
       input: { terminalId: termId, data: `cd "${join(fakeHome, 'Library')}"\n` },
       dataRoot,
     });
     await assert.rejects(
       manager.write({
         store,
-        execution: trustedExec,
+        execution: unattendedTrustedExec,
         input: { terminalId: termId, data: 'cat Keychains/login.keychain-db\n' },
         dataRoot,
       }),
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
 
-    // 4. Dangling & circular symlinks inside workspace are hard-denied under BOTH workspace_auto and trusted (P1-2 & P1-5)
+    // 4. Dangling & circular symlinks inside workspace are hard-denied under workspace_auto and unattended trusted (P1-2 & P1-5)
     const danglingToVault = join(ownWs, 'dangling-vault.txt');
     const danglingToKeychain = join(ownWs, 'dangling-kc.txt');
     const loopA = join(ownWs, 'loop-a.txt');
@@ -759,7 +796,7 @@ test('CR adversarial hardening: case-insensitive APFS dataRoot variants, Keychai
 
     assert.equal(isZeroFloorProtectedPath(loopA, dataRoot, ownWs), true);
     for (const targetName of ['dangling-vault.txt', 'dangling-kc.txt', 'loop-a.txt']) {
-      for (const execCase of [autoExec, trustedExec]) {
+      for (const execCase of [autoExec, unattendedTrustedExec]) {
         await assert.rejects(
           executeWorkspaceWrite(
             store,

@@ -14,6 +14,7 @@ import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import {
   isExternalGroupChannel,
+  isInteractiveTrustedOwnerRun,
   isNativeGroupChatRun,
   isNonOwnerRun,
   isPrivateOwnerNativeGroupChat,
@@ -347,6 +348,14 @@ export async function executeReadFile(
     policy: ws.policy,
     principalPolicy,
   });
+  const interactiveTrustedOwnerPassthrough = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    planMode: execution.prepared.metadata?.planMode === true,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
+  });
   const isNativeGroupChat = isNativeGroupChatRun(execution.run);
   const privateOwnerGroup = isNativeGroupChat
     ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
@@ -402,6 +411,7 @@ export async function executeReadFile(
             {
               allowSafeSshConfig: true,
               trustedOwnerBypass,
+              interactiveTrustedOwnerPassthrough,
               store,
               ...(allowedDataRootReadDirs.length ? { allowedDataRootDirs: allowedDataRootReadDirs } : {}),
             },
@@ -469,6 +479,7 @@ export async function executeReadFile(
       !isCodexSystemSkillRead &&
       (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
         trustedOwnerBypass,
+        interactiveTrustedOwnerPassthrough,
         ...(allowedDataRootReadDirs.length ? { allowedDataRootDirs: allowedDataRootReadDirs } : {}),
       })))
   ) {
@@ -609,6 +620,14 @@ export async function executeReadImage(
       policy: ws.policy,
       principalPolicy,
     });
+    const interactiveTrustedOwnerPassthrough = isInteractiveTrustedOwnerRun({
+      store,
+      run: execution.run,
+      policy: ws.policy,
+      principalPolicy,
+      planMode: execution.prepared.metadata?.planMode === true,
+      allowWorkspaceWrite: ws.allowWorkspaceWrite,
+    });
     const isNativeGroupChat = isNativeGroupChatRun(execution.run);
     const privateOwnerGroup = isNativeGroupChat
       ? isPrivateOwnerNativeGroupChat(store, execution.run, principalPolicy)
@@ -639,6 +658,7 @@ export async function executeReadImage(
           execution.signal,
           {
             trustedOwnerBypass,
+            interactiveTrustedOwnerPassthrough,
             store,
             ...(allowedDataRootReadDirs.length ? { allowedDataRootDirs: allowedDataRootReadDirs } : {}),
           },
@@ -691,6 +711,7 @@ export async function executeReadImage(
       (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
       (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, directAllowedFiles, execution.signal, {
         trustedOwnerBypass,
+        interactiveTrustedOwnerPassthrough,
         ...(allowedDataRootReadDirs.length ? { allowedDataRootDirs: allowedDataRootReadDirs } : {}),
       }))
     ) {

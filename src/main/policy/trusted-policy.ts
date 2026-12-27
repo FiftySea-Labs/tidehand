@@ -2,7 +2,12 @@ import { NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS } from '@tidehand/remote-proto
 import type { Data, ExecutorPermissionPolicy, Item, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { hasNonOwnerGroupSessionUserMessage } from '../storage/indexed-queries';
-import { isInteractiveBotMessage, isInteractiveDelegationCall, isUnattendedFailClosedRun } from './run-origin';
+import {
+  isInteractiveBotMessage,
+  isInteractiveDelegationCall,
+  isUnattendedFailClosedRun,
+  shouldFailClosedOnApproval,
+} from './run-origin';
 
 export { isInteractiveBotMessage, isInteractiveDelegationCall, isUnattendedFailClosedRun };
 
@@ -418,6 +423,33 @@ export function resolveTrustedOwnerBypass(params: {
     privateOwnerGroup,
     allowNonOwnerTrusted: params.principalPolicy?.capabilities?.allowTrustedMode === true,
   });
+}
+
+/**
+ * Returns true only for interactive Owner Full Access (`trusted`) runs —
+ * Owner 1:1 BOT conversations, Owner-exclusive private native multi-BOT groups,
+ * interactive writable manual Flows, and Owner IM DMs — strictly excluding
+ * non-owner runs (even with `allowTrustedMode`), external IM groups, shared
+ * native group chats, Plan Mode, read-only Flows, and fail-closed unattended/async runs.
+ */
+export function isInteractiveTrustedOwnerRun(params: {
+  store?: Store;
+  run: Run;
+  policy: ExecutorPermissionPolicy;
+  principalPolicy?: PolicyPrincipalLike & { readonly capabilities?: { readonly allowTrustedMode?: boolean } };
+  planMode?: boolean;
+  allowWorkspaceWrite?: boolean;
+}): boolean {
+  if (params.policy !== 'trusted') return false;
+  if (params.planMode === true || params.allowWorkspaceWrite === false) return false;
+  if (shouldFailClosedOnApproval(params.run)) return false;
+  if (isNonOwnerRun(params.run, params.principalPolicy)) return false;
+  if (isExternalGroupChannel(params.run)) return false;
+  const isNativeGroupChat = isNativeGroupChatRun(params.run);
+  if (isNativeGroupChat && !isPrivateOwnerNativeGroupChat(params.store, params.run, params.principalPolicy)) {
+    return false;
+  }
+  return true;
 }
 
 /**

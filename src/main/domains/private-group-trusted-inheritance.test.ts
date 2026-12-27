@@ -426,8 +426,23 @@ test('private owner native group inherits Full access for files/profile/TOCTOU w
     );
     assert.equal(writeApprovalCount, 0);
 
+    // Interactive owner-exclusive private group inherits Full access passthrough directly.
+    const dbRead = (await executeReadFile(store, exec, [], { path: protectedDb }, undefined, dataRoot)) as Data;
+    assert.ok(String(dbRead.text ?? dbRead.content ?? '').length >= 0);
+
+    // Unattended run on the same group still enforces strict Zero-Floor isolation.
+    const unattendedPrivateRun: Run = {
+      ...privateRun,
+      id: 'run-private-unattended',
+      request: {
+        ...privateRun.request,
+        trigger: 'schedule',
+        origin: { kind: 'schedule', unattended: true, isGroupChat: true },
+      },
+    };
+    const unattendedExec = makeFakeExecution(unattendedPrivateRun, prepared, async () => ({ decision: 'allow' }));
     await assert.rejects(
-      executeReadFile(store, exec, [], { path: protectedDb }, undefined, dataRoot),
+      executeReadFile(store, unattendedExec, [], { path: protectedDb }, undefined, dataRoot),
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
 

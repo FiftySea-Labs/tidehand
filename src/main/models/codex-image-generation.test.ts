@@ -583,9 +583,9 @@ rl.on('line', async (line) => {
     id: 'run-copy-test',
     request: {
       executor: { kind: 'bot', id: 'bot-game' },
-      trigger: 'bot_message',
+      trigger: 'schedule',
       target: { sessionId: 'sess-1' },
-      origin: { kind: 'desktop' },
+      origin: { kind: 'schedule', unattended: true },
     },
   } as unknown as Run;
   const profile = resolveExecutionProfile({

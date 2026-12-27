@@ -205,8 +205,16 @@ export async function isProtectedExternalPath(
   ownWorkspacePath?: string,
   allowedReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
-  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean; allowedDataRootDirs?: readonly string[] },
+  options?: {
+    allowSafeSshConfig?: boolean;
+    trustedOwnerBypass?: boolean;
+    interactiveTrustedOwnerPassthrough?: boolean;
+    allowedDataRootDirs?: readonly string[];
+  },
 ): Promise<boolean> {
+  if (options?.interactiveTrustedOwnerPassthrough === true) {
+    return false;
+  }
   const allowedDataRootDirs = options?.allowedDataRootDirs;
   if (isZeroFloorProtectedPath(realPath, dataRoot, ownWorkspacePath, allowedReadFilePaths, allowedDataRootDirs)) {
     return true;
@@ -338,6 +346,7 @@ export async function resolveTrustedExternalReadTarget(
   options?: {
     allowSafeSshConfig?: boolean;
     trustedOwnerBypass?: boolean;
+    interactiveTrustedOwnerPassthrough?: boolean;
     privateOwnerGroup?: boolean;
     store?: Store;
     allowedDataRootDirs?: readonly string[];

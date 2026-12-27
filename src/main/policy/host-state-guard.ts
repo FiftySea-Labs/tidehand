@@ -117,70 +117,13 @@ function extractRawPathCandidate(text: string, startIdx: number, prefixLen: numb
 }
 
 /**
- * Narrow, zero-false-positive check for Owner interactive Full Access (`trusted`) mode
- * with narrow sensitive-asset protection.
- *
- * Blocks only direct references to host SQLite DBs, `master.key`, and runtime OAuth/ACP
- * token filenames — never directory-tree blacklists or Bash syntax guessing on `uv`, `pip`,
- * `.venv` symlinks, or user-owned skills/BOT workspaces.
+ * Narrow, zero-false-positive check for explicit host SQLite DBs, `master.key`,
+ * and runtime OAuth/ACP token filenames. Used for non-interactive-owner-trusted
+ * runs (unattended `trusted`, `ask`, `workspace_auto`, non-owner, and group runs).
  */
 export function shellReferencesHardProtectedHostAsset(command: string): boolean {
   if (!command.trim()) return false;
   return HARD_PROTECTED_HOST_ASSET_RE.test(command);
-}
-
-/**
- * Narrow, zero-false-positive host-state guard for Owner interactive Full Access (`trusted`).
- *
- * Unlike non-trusted modes, Owner interactive Full Access allows ANY command/tool (including
- * `python3 -c`, `ffmpeg`, `pdftotext`, `.venv/bin/python`, `uv`, quotes, inline scripts) to
- * read/process explicitly authorized run attachments (`allowedReadFiles`) and operate freely
- * inside `ownWorkspacePath`, `allowedWritableDirs` (own BOT sandbox + active managed skills),
- * and any path outside isolated host containers — while still blocking hard-protected host
- * assets (`workspace.sqlite*`, `tidehand.db*`, `master.key`, runtime OAuth tokens), private
- * host state (`vault/`, `backups/`, `model-runtimes/`), and sibling BOT sandboxes / disabled skills.
- */
-export function shellReferencesOwnerTrustedForbiddenTarget(
-  command: string,
-  dataRoot: string | undefined,
-  cwd: string,
-  ownWorkspacePath?: string | readonly string[],
-  options?: HostStateGuardOptions,
-): boolean {
-  if (!command.trim()) return false;
-  if (HARD_PROTECTED_HOST_ASSET_RE.test(command)) return true;
-  if (!dataRoot) return false;
-
-  // Scrub exact authorized run-attachment file references (raw & realpath variants) so
-  // inline scripts (`python3 -c "...Image.open('<attachment>')..."`, `ffmpeg -i <attachment>`)
-  // are never falsely rejected by read-only consumer allowlists or `embedsDataRoot` checks,
-  // while still blocking output redirections (`>` / `>>`) targeting an attachment file.
-  let scrubbed = command;
-  if (options?.allowedReadFiles?.length) {
-    const attachmentVariants: string[] = [];
-    for (const filePath of options.allowedReadFiles) {
-      if (!filePath?.trim()) continue;
-      attachmentVariants.push(filePath.trim());
-      const resolved = resolveRealOrParent(filePath.trim());
-      if (resolved !== filePath.trim()) attachmentVariants.push(resolved);
-    }
-    // Sort longest first to avoid partial prefix replacement.
-    attachmentVariants.sort((a, b) => b.length - a.length);
-    for (const variant of attachmentVariants) {
-      const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      // Block output redirections writing into an attachment file.
-      if (new RegExp(`>\\s*['"]?${escaped}['"]?`, 'i').test(scrubbed)) {
-        return true;
-      }
-      scrubbed = scrubbed.replace(new RegExp(escaped, 'gi'), '__TIDEHAND_AUTHORIZED_ATTACHMENT__');
-    }
-  }
-
-  return shellReferencesHostStateDir(scrubbed, dataRoot, cwd, ownWorkspacePath, {
-    ...(options?.allowedReadFiles?.length ? { allowedReadFiles: options.allowedReadFiles } : {}),
-    ...(options?.allowedReadDirs?.length ? { allowedReadDirs: options.allowedReadDirs } : {}),
-    ...(options?.allowedWritableDirs?.length ? { allowedWritableDirs: options.allowedWritableDirs } : {}),
-  });
 }
 
 /**

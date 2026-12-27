@@ -13,6 +13,7 @@ import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import {
   isExternalGroupChannel,
+  isInteractiveTrustedOwnerRun,
   isNativeGroupChatRun,
   isNonOwnerRun,
   isPrivateOwnerNativeGroupChat,
@@ -140,6 +141,14 @@ export async function executeWorkspaceWrite(
     policy: ws.policy,
     principalPolicy,
   });
+  const interactiveTrustedOwnerPassthrough = isInteractiveTrustedOwnerRun({
+    store,
+    run: execution.run,
+    policy: ws.policy,
+    principalPolicy,
+    planMode: execution.prepared.metadata?.planMode === true,
+    allowWorkspaceWrite: ws.allowWorkspaceWrite,
+  });
   const lexicallyInsideWorkspace = within(realWorkspace, candidate);
 
   if (!lexicallyInsideWorkspace) {
@@ -239,6 +248,7 @@ export async function executeWorkspaceWrite(
       if (
         await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal, {
           trustedOwnerBypass,
+          interactiveTrustedOwnerPassthrough,
           ...(allowedDataRootDirs ? { allowedDataRootDirs } : {}),
         })
       ) {
@@ -278,6 +288,7 @@ export async function executeWorkspaceWrite(
       (isInsideWorkspace &&
         ((await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal, {
           trustedOwnerBypass: true,
+          interactiveTrustedOwnerPassthrough,
         })) ||
           (!trustedOwnerBypass &&
             (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))))

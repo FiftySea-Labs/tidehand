@@ -802,8 +802,16 @@ test('CR hardening: run_shell dataRoot guard, trusted MCP drift isolation, schem
       text: 'check db',
     }) as { runId: string };
     const shellRun = runtime.runs.get(shellSend.runId)!;
-    const shellPrepared = await domains.prepare(shellRun);
-    const shellExec = makeFakeExecution(shellRun, shellPrepared, async () => ({ decision: 'allow' }));
+    const unattendedShellRun = runtime.runs.start({
+      ...shellRun.request,
+      requestId: 'req-cr-shell-unattended',
+      trigger: 'schedule',
+      origin: { kind: 'schedule', unattended: true },
+    });
+    const unattendedShellPrepared = await domains.prepare(unattendedShellRun);
+    const shellExec = makeFakeExecution(unattendedShellRun, unattendedShellPrepared, async () => ({
+      decision: 'allow',
+    }));
     await assert.rejects(
       domains.callTool(shellExec, 'att-sh', 'tc-db', 'run_shell', {
         command: `cat "${join(dataDir, 'state.sqlite')}"`,
