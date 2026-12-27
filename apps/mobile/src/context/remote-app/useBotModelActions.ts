@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type {
   createBotChatController,
   MobileBotSummary,
@@ -23,7 +23,8 @@ export interface BotModelActionDeps {
 
 /**
  * Encapsulates BOT and per-session model selection + catalog reads with a
- * monotonic write fence so older RPC/snapshot echoes never clobber rapid switches.
+ * monotonic write fence and per-BOT serialization so rapid option switches
+ * never collide on stale `expectedVersion` values or bounce back on out-of-order echoes.
  */
 export function useBotModelActions(deps: BotModelActionDeps) {
   const {
@@ -36,6 +37,9 @@ export function useBotModelActions(deps: BotModelActionDeps) {
     setBots,
     setConversationsByBot,
   } = deps;
+
+  const botSelectQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const botVersionFloorRef = useRef<Map<string, number>>(new Map());
 
   const setConversationModelOverride = useCallback(
     async (botId: string, sessionId: string, selection: Record<string, unknown> | null) => {
@@ -121,31 +125,85 @@ export function useBotModelActions(deps: BotModelActionDeps) {
   }, [activeHostRef, chatCtrlRef, hostAccessRevisions, modelCatalogCache]);
 
   const selectBotModel = useCallback(
-    async (botId: string, selection: Record<string, unknown>) => {
-      if (!chatCtrlRef.current) return;
+    async (botId: string, selection: Record<string, unknown>): Promise<boolean> => {
+      if (!chatCtrlRef.current) return false;
       const hostId = activeHostRef.current?.hostId ?? '';
-      const bot = botsRef.current.find((b) => b.id === botId);
-      const previousSelection = bot?.selection;
+      const queueKey = `${hostId}\u0000${botId}`;
+      const previousSelection = botsRef.current.find((b) => b.id === botId)?.selection;
       const token = sharedModelSwitchWriteFence.beginWrite(`bot:${botId}`, selection, hostId);
       setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, selection } : b)));
+
+      const prevQueue = botSelectQueueRef.current.get(queueKey) ?? Promise.resolve();
+      let resolveQueueSlot!: () => void;
+      const nextQueue = new Promise<void>((resolve) => {
+        resolveQueueSlot = resolve;
+      });
+      botSelectQueueRef.current.set(queueKey, nextQueue);
+
+      await prevQueue;
+
       try {
-        await chatCtrlRef.current.selectModel(botId, selection, bot?.version);
+        const ctrl = chatCtrlRef.current;
+        if (!ctrl || (activeHostRef.current?.hostId ?? '') !== hostId) {
+          const isLatest = sharedModelSwitchWriteFence.finishWrite(token, false);
+          if (isLatest && (activeHostRef.current?.hostId ?? '') === hostId) {
+            setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, selection: previousSelection } : b)));
+          }
+          return false;
+        }
+        const liveBot = botsRef.current.find((b) => b.id === botId);
+        const cachedVersion = botVersionFloorRef.current.get(queueKey);
+        const expectedVersion =
+          liveBot?.version !== undefined || cachedVersion !== undefined
+            ? Math.max(liveBot?.version ?? 0, cachedVersion ?? 0)
+            : undefined;
+        const saved = (await ctrl.selectModel(botId, selection, expectedVersion)) as
+          | { version?: number }
+          | null
+          | undefined;
+        const committedVersion =
+          typeof saved?.version === 'number'
+            ? saved.version
+            : expectedVersion !== undefined
+              ? expectedVersion + 1
+              : undefined;
+        if (committedVersion !== undefined) {
+          botVersionFloorRef.current.set(queueKey, committedVersion);
+          setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, version: committedVersion } : b)));
+        }
         if (hostId) {
           hostAccessRevisions.bumpHost(hostId);
           modelCatalogCache.invalidateHost(hostId);
         }
         const isLatest = sharedModelSwitchWriteFence.finishWrite(token, true);
-        if (!isLatest || (activeHostRef.current?.hostId ?? '') !== hostId) return;
-        const updated = await chatCtrlRef.current.listBots().catch(() => null);
+        if (!isLatest || (activeHostRef.current?.hostId ?? '') !== hostId) return true;
+        const updated = await ctrl.listBots().catch(() => null);
         if (updated && (activeHostRef.current?.hostId ?? '') === hostId) {
-          setBots(sharedModelSwitchWriteFence.reconcileBotList(updated, hostId));
+          const reconciled = sharedModelSwitchWriteFence.reconcileBotList(updated, hostId);
+          const refreshedBot = reconciled.find((b) => b.id === botId);
+          if (typeof refreshedBot?.version === 'number') {
+            botVersionFloorRef.current.set(queueKey, refreshedBot.version);
+          }
+          setBots(reconciled);
         }
+        return true;
       } catch (err) {
         const isLatest = sharedModelSwitchWriteFence.finishWrite(token, false);
         if (isLatest && (activeHostRef.current?.hostId ?? '') === hostId) {
-          setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, selection: previousSelection } : b)));
+          botVersionFloorRef.current.delete(queueKey);
+          const refreshed = await chatCtrlRef.current?.listBots().catch(() => null);
+          if (refreshed && (activeHostRef.current?.hostId ?? '') === hostId) {
+            setBots(sharedModelSwitchWriteFence.reconcileBotList(refreshed, hostId));
+          } else {
+            setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, selection: previousSelection } : b)));
+          }
         }
         throw err;
+      } finally {
+        if (botSelectQueueRef.current.get(queueKey) === nextQueue) {
+          botSelectQueueRef.current.delete(queueKey);
+        }
+        resolveQueueSlot();
       }
     },
     [activeHostRef, botsRef, chatCtrlRef, hostAccessRevisions, modelCatalogCache, setBots],

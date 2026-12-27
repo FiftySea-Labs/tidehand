@@ -738,7 +738,25 @@ test('AC-M18-ACP: non-owner models.list scrubs owner connections while forwardin
         },
       ],
       models: [
-        { id: 'deepseek-v4-pro', modelId: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', connectionId: 'conn-dsh' },
+        {
+          id: 'deepseek-v4-pro',
+          modelId: 'deepseek-v4-pro',
+          name: 'DeepSeek V4 Pro',
+          connectionId: 'conn-dsh',
+          efforts: ['low', '  medium  ', '', 'bad\u0000tier', 'high'],
+          defaultEffort: '  medium  ',
+          fast: true,
+          fastTier: 'priority-secret-tier',
+          secretId: 'secret-should-not-leak',
+        },
+        {
+          id: 'non-fast-model',
+          modelId: 'non-fast-model',
+          name: 'Non Fast Model',
+          connectionId: 'conn-dsh',
+          efforts: [],
+          fast: false,
+        },
       ],
       routes: [{ id: 'r1', name: 'Owner Route' }],
     }),
@@ -761,7 +779,33 @@ test('AC-M18-ACP: non-owner models.list scrubs owner connections while forwardin
     assert.equal(scrubbed.models.length, 1);
     assert.equal(scrubbed.models[0].modelId, 'deepseek-v4-pro');
     assert.equal(scrubbed.models[0].streamingMode, 'step-committed');
+    assert.deepEqual(scrubbed.models[0].efforts, ['low', 'medium', 'high']);
+    assert.equal(scrubbed.models[0].defaultEffort, 'medium');
+    assert.equal(scrubbed.models[0].fast, true);
+    assert.equal(scrubbed.models[0].fastTier, undefined);
+    assert.equal(scrubbed.models[0].secretId, undefined);
     assert.equal(scrubbed.models[0].connectionId, undefined);
+
+    // Grant canSelectBotModel: exposes both selectable models with sanitized efforts/fast while still scrubbing connections/secrets.
+    h.store.put(REMOTE_PRINCIPALS_TABLE, {
+      ...h.momPolicy,
+      capabilities: { ...h.momPolicy.capabilities, canSelectBotModel: true },
+    });
+    const selectableRes = await h.gateway.dispatchInvoke(h.momPhone, 'models.list', {});
+    assert.equal(selectableRes.ok, true);
+    const selectable = selectableRes.value as {
+      connections: unknown[];
+      routes: unknown[];
+      models: Array<Record<string, unknown>>;
+    };
+    assert.deepEqual(selectable.connections, []);
+    assert.deepEqual(selectable.routes, []);
+    assert.equal(selectable.models.length, 2);
+    const nonFast = selectable.models.find((m) => m.modelId === 'non-fast-model');
+    assert.ok(nonFast);
+    assert.deepEqual(nonFast.efforts, []);
+    assert.equal('fast' in nonFast, false);
+    assert.equal(nonFast.connectionId, 'conn-dsh');
   } finally {
     h.cleanup();
   }

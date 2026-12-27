@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { MobileModelCatalog } from '../features/bots/botChatStore';
-import { resolveEffectiveModelSelection } from '../features/bots/modelSelection';
+import { formatResolvedModelSummary, resolveEffectiveModelSelection } from '../features/bots/modelSelection';
 import {
   buildInitialFlowInputValues,
   prepareFlowInputPayload,
@@ -74,11 +74,12 @@ export function FlowRunInputSheet(props: {
 
   const resolvedModelLabel = useMemo(() => {
     if (!modelOverride) return tMobile(props.language, 'mobile.flows.followFlowDefault');
-    return resolveEffectiveModelSelection({
+    const resolved = resolveEffectiveModelSelection({
       botSelection: modelOverride,
       catalog: effectiveCatalog,
       language: props.language,
-    }).label;
+    });
+    return formatResolvedModelSummary(resolved, props.language);
   }, [effectiveCatalog, modelOverride, props.language]);
 
   async function handleOpenModelPicker() {
@@ -176,15 +177,17 @@ export function FlowRunInputSheet(props: {
               language={props.language}
               catalog={effectiveCatalog}
               botSelection={modelOverride ?? flow.selection}
+              hasOverride={Boolean(modelOverride)}
+              excludeOptInEfforts
               allowClear
               clearLabel={tMobile(props.language, 'mobile.flows.followFlowDefault')}
               onClear={() => {
                 setModelOverride(undefined);
                 setSubView('form');
               }}
-              onSelect={(selection) => {
+              onSelect={(selection, options) => {
                 setModelOverride(selection);
-                setSubView('form');
+                if (!options?.keepOpen) setSubView('form');
               }}
             />
           </>

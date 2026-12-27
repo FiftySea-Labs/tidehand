@@ -1055,6 +1055,23 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         typeof item.connectionId === 'string' && stepCommittedConnectionIds.has(item.connectionId)
           ? { streamingMode: 'step-committed' as const }
           : {};
+      const sanitizeEffortToken = (value: unknown): string | undefined => {
+        if (typeof value !== 'string') return undefined;
+        const trimmed = value.trim();
+        if (!trimmed || trimmed.length > 64 || /[\u0000-\u001f\u007f]/u.test(trimmed)) return undefined;
+        return trimmed;
+      };
+      const capabilityFieldsFor = (item: Record<string, unknown>) => {
+        const efforts = Array.isArray(item.efforts)
+          ? item.efforts.map(sanitizeEffortToken).filter((value): value is string => value !== undefined)
+          : undefined;
+        const defaultEffort = sanitizeEffortToken(item.defaultEffort);
+        return {
+          ...(efforts !== undefined ? { efforts } : {}),
+          ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+          ...(item.fast === true ? { fast: true as const } : {}),
+        };
+      };
       const filteredModels = policy.capabilities.canSelectBotModel
         ? rawModels.map((m) => {
             const item = m as Record<string, unknown>;
@@ -1064,6 +1081,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
               modelId: item.modelId,
               connectionId: item.connectionId,
               ...stepModeFor(item),
+              ...capabilityFieldsFor(item),
             };
           })
         : rawModels
@@ -1074,7 +1092,13 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             )
             .map((m) => {
               const item = m as Record<string, unknown>;
-              return { id: item.id, name: item.name, modelId: item.modelId, ...stepModeFor(item) };
+              return {
+                id: item.id,
+                name: item.name,
+                modelId: item.modelId,
+                ...stepModeFor(item),
+                ...capabilityFieldsFor(item),
+              };
             });
       return {
         connections: [],

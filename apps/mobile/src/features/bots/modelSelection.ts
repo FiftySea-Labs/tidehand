@@ -10,12 +10,16 @@ export function formatCompactTokens(tokens: number | undefined | null): string {
   });
 }
 
-export type MobileEffortLevel = '' | 'low' | 'medium' | 'high';
+export type MobileEffortLevel = string;
 export type MobileStreamingMode = 'token' | 'step-committed';
+
+const CANONICAL_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 
 export interface ResolvedMobileModelSelection {
   /** Normalized selection key used to match list rows in ModelPickerModal. */
   selectionKey?: string;
+  /** Resolved raw selection payload for the active model/route (used when updating effort/fast in place). */
+  selection?: Record<string, unknown>;
   /** Human-readable model or route label. */
   label: string;
   /** Connection or route category label. */
@@ -33,15 +37,285 @@ export interface ResolvedMobileModelSelection {
   unavailable: boolean;
 }
 
-export function formatEffortLabel(effort: MobileEffortLevel, language: MobileLanguage, short = false): string | null {
-  if (!effort) return null;
-  if (effort === 'low') return tMobile(language, short ? 'mobile.effort.short.low' : 'mobile.effort.low');
-  if (effort === 'medium') return tMobile(language, short ? 'mobile.effort.short.medium' : 'mobile.effort.medium');
-  return tMobile(language, short ? 'mobile.effort.short.high' : 'mobile.effort.high');
+export interface SelectionModelCapabilities {
+  /** Supported reasoning effort tiers declared by the matched active model(s). */
+  supportedEfforts: string[];
+  /** Effort tiers to display in pickers (supported tiers plus any persisted selection effort so it remains clearable). */
+  displayEfforts: string[];
+  /** Default reasoning effort declared by the primary matched model, if any. */
+  defaultEffort?: string;
+  /** True when at least one matched active model advertises Fast mode support. */
+  supportsFast: boolean;
+  /** True when the Fast mode chip should be rendered (supported or currently enabled on the selection). */
+  showFastToggle: boolean;
+  /** True when matched models came from a legacy scrubbed catalog that omitted the `efforts` field entirely. */
+  capabilitiesUnknown: boolean;
 }
 
-function normalizeEffort(value: unknown): MobileEffortLevel {
-  return value === 'low' || value === 'medium' || value === 'high' ? value : '';
+export function normalizeEffort(value: unknown): MobileEffortLevel {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'none') return '';
+  return trimmed;
+}
+
+export function formatEffortLabel(effort: MobileEffortLevel, language: MobileLanguage, short = false): string | null {
+  const normalized = normalizeEffort(effort);
+  if (!normalized) return null;
+  switch (normalized.toLowerCase()) {
+    case 'minimal':
+      return tMobile(language, short ? 'mobile.effort.short.minimal' : 'mobile.effort.minimal');
+    case 'low':
+      return tMobile(language, short ? 'mobile.effort.short.low' : 'mobile.effort.low');
+    case 'medium':
+      return tMobile(language, short ? 'mobile.effort.short.medium' : 'mobile.effort.medium');
+    case 'high':
+      return tMobile(language, short ? 'mobile.effort.short.high' : 'mobile.effort.high');
+    case 'xhigh':
+      return tMobile(language, short ? 'mobile.effort.short.xhigh' : 'mobile.effort.xhigh');
+    case 'max':
+      return tMobile(language, short ? 'mobile.effort.short.max' : 'mobile.effort.max');
+    case 'ultra':
+      return tMobile(language, short ? 'mobile.effort.short.ultra' : 'mobile.effort.ultra');
+    case 'persistent':
+      return tMobile(language, short ? 'mobile.effort.short.persistent' : 'mobile.effort.persistent');
+    default:
+      return normalized;
+  }
+}
+
+function orderEfforts(rawEfforts: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const item of rawEfforts) {
+    const normalized = normalizeEffort(item);
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(normalized);
+  }
+  const canonicalRank = new Map<string, number>(CANONICAL_EFFORT_ORDER.map((tier, idx) => [tier, idx]));
+  return unique.sort((a, b) => {
+    const rankA = canonicalRank.get(a.toLowerCase());
+    const rankB = canonicalRank.get(b.toLowerCase());
+    if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
+    if (rankA !== undefined) return -1;
+    if (rankB !== undefined) return 1;
+    return 0;
+  });
+}
+
+function resolveCatalogModelsForSelection(
+  selection: Record<string, unknown> | undefined,
+  catalog: MobileModelCatalog | null,
+): MobileModelCatalog['models'] {
+  if (!selection || typeof selection.kind !== 'string') return [];
+  const filtered = filterActiveModelCatalog(catalog);
+  if (!filtered) return [];
+
+  if (selection.kind === 'direct') {
+    const connectionId = typeof selection.connectionId === 'string' ? selection.connectionId : '';
+    const modelId = typeof selection.modelId === 'string' ? selection.modelId : '';
+    if (!modelId) return [];
+    return filtered.models.filter(
+      (m) =>
+        (m.id === modelId || m.modelId === modelId) &&
+        (!m.connectionId || !connectionId || m.connectionId === connectionId),
+    );
+  }
+
+  if (selection.kind === 'modelRoute' || selection.kind === 'providerRoute') {
+    const routeId = typeof selection.routeId === 'string' ? selection.routeId : '';
+    const route = filtered.routes.find((r) => r.id === routeId);
+    if (!route) return [];
+    const modelKey = typeof selection.modelKey === 'string' ? selection.modelKey : undefined;
+    const activeConnIds = new Set(filtered.connections.map((c) => c.id));
+    if (Array.isArray(route.candidates) && route.candidates.length > 0) {
+      const matched: MobileModelCatalog['models'] = [];
+      for (const candidate of route.candidates) {
+        if (candidate.enabled === false) continue;
+        if (filtered.connections.length > 0 && !activeConnIds.has(candidate.connectionId)) continue;
+        for (const model of filtered.models) {
+          if (model.connectionId !== candidate.connectionId) continue;
+          if (selection.kind === 'providerRoute') {
+            if (!modelKey || model.modelKey === modelKey) matched.push(model);
+          } else if (!candidate.modelId || model.id === candidate.modelId || model.modelId === candidate.modelId) {
+            matched.push(model);
+          }
+        }
+      }
+      return matched;
+    }
+    if (Array.isArray(route.connectionIds) && route.connectionIds.length > 0) {
+      const connSet = new Set(route.connectionIds);
+      return filtered.models.filter(
+        (m) =>
+          typeof m.connectionId === 'string' &&
+          connSet.has(m.connectionId) &&
+          (selection.kind !== 'providerRoute' || !modelKey || m.modelKey === modelKey),
+      );
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Resolves reasoning effort and Fast mode capabilities for a direct model or route selection,
+ * mirroring Desktop `ModelPicker.tsx` so Mobile never offers unsupported tiers that fail dispatch.
+ */
+export function resolveSelectionModelCapabilities(
+  selection: Record<string, unknown> | undefined,
+  catalog: MobileModelCatalog | null,
+  options?: { excludeOptInEfforts?: boolean },
+): SelectionModelCapabilities {
+  const matchedModels = resolveCatalogModelsForSelection(selection, catalog);
+  const excludeOptIn = options?.excludeOptInEfforts === true;
+  const allowTier = (tier: string) => !excludeOptIn || tier.trim().toLowerCase() !== 'persistent';
+
+  const supportedEfforts = orderEfforts(
+    matchedModels.flatMap((m) => (Array.isArray(m.efforts) ? m.efforts : [])),
+  ).filter(allowTier);
+
+  const currentEffort = normalizeEffort(selection?.effort);
+  const displayEfforts = orderEfforts([
+    ...supportedEfforts,
+    ...(currentEffort && allowTier(currentEffort) ? [currentEffort] : []),
+  ]);
+
+  const supportsFast = matchedModels.some((m) => m.fast === true);
+  const showFastToggle = supportsFast || selection?.fast === true;
+  const defaultEffort = matchedModels.map((m) => normalizeEffort(m.defaultEffort)).find((e) => Boolean(e)) || undefined;
+  const capabilitiesUnknown = matchedModels.length > 0 && matchedModels.every((m) => m.efforts === undefined);
+
+  return {
+    supportedEfforts,
+    displayEfforts,
+    ...(defaultEffort ? { defaultEffort } : {}),
+    supportsFast,
+    showFastToggle,
+    capabilitiesUnknown,
+  };
+}
+
+/**
+ * Formats a concise human-readable model summary including short effort and Fast tags
+ * (used by Flow/Schedule form rows and composer pills).
+ */
+export function formatResolvedModelSummary(
+  resolved: Pick<ResolvedMobileModelSelection, 'label' | 'effort' | 'fast'>,
+  language: MobileLanguage,
+): string {
+  const parts = [resolved.label];
+  const shortEffort = formatEffortLabel(resolved.effort, language, true);
+  if (shortEffort) parts.push(shortEffort);
+  if (resolved.fast) parts.push(tMobile(language, 'mobile.bots.fast'));
+  return parts.join(' · ');
+}
+
+/**
+ * Filters routes for Mobile's flat route list: `modelRoute` entries are always selectable,
+ * whereas `providerRoute` pools require an explicit `modelKey` and are only retained when
+ * matching an already-active `providerRoute` selection (preserving its `modelKey`).
+ */
+export function filterSelectableMobileRoutes<TRoute extends { id: string; kind?: string }>(
+  routes: readonly TRoute[],
+  activeSelection: Record<string, unknown> | undefined,
+): TRoute[] {
+  const activeRouteId =
+    activeSelection?.kind === 'providerRoute' &&
+    typeof activeSelection.routeId === 'string' &&
+    typeof activeSelection.modelKey === 'string' &&
+    activeSelection.modelKey.trim().length > 0
+      ? activeSelection.routeId
+      : undefined;
+  return routes.filter((route) => {
+    const isProviderPool = route.kind === 'provider' || route.kind === 'providerRoute';
+    if (!isProviderPool) return true;
+    return activeRouteId !== undefined && route.id === activeRouteId;
+  });
+}
+
+/**
+ * Builds the canonical target selection for a tapped route row, preserving `modelKey`
+ * for an active `providerRoute` pool so host validation never rejects it.
+ */
+export function buildMobileRouteRowSelection(
+  route: { id: string; kind?: string },
+  activeSelection: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const isProviderPool = route.kind === 'provider' || route.kind === 'providerRoute';
+  if (
+    isProviderPool &&
+    activeSelection?.kind === 'providerRoute' &&
+    activeSelection.routeId === route.id &&
+    typeof activeSelection.modelKey === 'string' &&
+    activeSelection.modelKey.trim().length > 0
+  ) {
+    return {
+      kind: 'providerRoute',
+      routeId: route.id,
+      modelKey: activeSelection.modelKey,
+    };
+  }
+  return {
+    kind: 'modelRoute',
+    routeId: route.id,
+  };
+}
+
+/**
+ * Produces an updated selection payload with normalized `effort` and `fast` fields,
+ * cleanly omitting unset flags instead of leaving empty/false properties behind.
+ */
+export function buildSelectionWithOptions(
+  baseSelection: Record<string, unknown>,
+  options: { effort?: MobileEffortLevel; fast?: boolean },
+): Record<string, unknown> {
+  const { effort: _prevEffort, fast: _prevFast, ...rest } = baseSelection;
+  const nextEffort = normalizeEffort(options.effort);
+  return {
+    ...rest,
+    ...(nextEffort ? { effort: nextEffort } : {}),
+    ...(options.fast === true ? { fast: true } : {}),
+  };
+}
+
+/**
+ * Builds the selection payload when tapping a model or route row in `InlineModelPickerContent`.
+ * Switching to a different model resets stale effort/fast (matching Desktop `ModelPicker.tsx`);
+ * tapping the already-selected model or picking a first model from an unset state preserves
+ * only options supported by the target model (aligning effort casing to the model's declared tier,
+ * and preserving existing effort on legacy scrubbed catalogs where `efforts` was omitted).
+ */
+export function resolvePickerRowSelectionPayload(params: {
+  targetSelection: Record<string, unknown>;
+  isCurrentlySelected: boolean;
+  hasActiveSelection: boolean;
+  effort: MobileEffortLevel;
+  fast: boolean;
+  catalog: MobileModelCatalog | null;
+  excludeOptInEfforts?: boolean;
+}): Record<string, unknown> {
+  if (!params.isCurrentlySelected && params.hasActiveSelection) {
+    return buildSelectionWithOptions(params.targetSelection, { effort: '', fast: false });
+  }
+  const caps = resolveSelectionModelCapabilities(params.targetSelection, params.catalog, {
+    excludeOptInEfforts: params.excludeOptInEfforts,
+  });
+  const normalizedEffort = normalizeEffort(params.effort);
+  const matchedTier = normalizedEffort
+    ? caps.supportedEfforts.find((tier) => tier.toLowerCase() === normalizedEffort.toLowerCase())
+    : undefined;
+  const allowLegacyOptIn = !params.excludeOptInEfforts || normalizedEffort.toLowerCase() !== 'persistent';
+  const compatibleEffort =
+    matchedTier ?? (caps.capabilitiesUnknown && normalizedEffort && allowLegacyOptIn ? normalizedEffort : '');
+  const compatibleFast = params.fast === true && caps.supportsFast;
+  return buildSelectionWithOptions(params.targetSelection, {
+    effort: compatibleEffort,
+    fast: compatibleFast,
+  });
 }
 
 /**
@@ -168,6 +442,7 @@ export function resolveEffectiveModelSelection(params: {
       const streamingMode = conn?.pluginCapabilities?.streamingMode ?? matched.streamingMode;
       return {
         selectionKey,
+        selection: raw,
         label: matched.label || matched.name || matched.id,
         providerName: conn?.name,
         ...(streamingMode ? { streamingMode } : {}),
@@ -183,6 +458,7 @@ export function resolveEffectiveModelSelection(params: {
     const streamingMode = conn?.pluginCapabilities?.streamingMode;
     return {
       selectionKey,
+      selection: raw,
       label: modelId || tMobile(language, 'mobile.bots.unavailableModel'),
       providerName: conn?.name,
       ...(streamingMode ? { streamingMode } : {}),
@@ -208,6 +484,7 @@ export function resolveEffectiveModelSelection(params: {
       const streamingMode = primaryConn?.pluginCapabilities?.streamingMode;
       return {
         selectionKey,
+        selection: raw,
         label: modelKey ? `${matchedRoute.name} · ${modelKey.split('/').pop() ?? modelKey}` : matchedRoute.name,
         providerName: tMobile(language, 'mobile.bots.route'),
         ...(streamingMode ? { streamingMode } : {}),
@@ -221,6 +498,7 @@ export function resolveEffectiveModelSelection(params: {
     }
     return {
       selectionKey,
+      selection: raw,
       label: modelKey?.split('/').pop() || routeId || tMobile(language, 'mobile.bots.unavailableRoute'),
       providerName: tMobile(language, 'mobile.bots.route'),
       effort,
@@ -231,6 +509,7 @@ export function resolveEffectiveModelSelection(params: {
   }
 
   return {
+    selection: raw,
     label: tMobile(language, 'mobile.bots.defaultModel'),
     effort,
     fast,

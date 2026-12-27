@@ -172,6 +172,9 @@ export interface MobileModelCatalog {
     modelKey?: string;
     supplierLabel?: string;
     streamingMode?: 'token' | 'step-committed';
+    efforts?: string[];
+    defaultEffort?: string;
+    fast?: boolean;
     disabled?: boolean;
     hidden?: boolean;
     available?: boolean;
@@ -183,7 +186,7 @@ export interface MobileModelCatalog {
     enabled?: boolean;
     available?: boolean;
     connectionIds?: string[];
-    candidates?: Array<{ connectionId: string; enabled?: boolean }>;
+    candidates?: Array<{ connectionId: string; modelId?: string; enabled?: boolean; effort?: string }>;
   }>;
   selection?: Record<string, unknown>;
   botSelection?: Record<string, unknown>;

@@ -446,7 +446,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   dismissGroupFailedRun: (groupSessionId: string, botId: string | undefined, runId: string) => Promise<void>;
   getGroupRound: (roundId: string) => Promise<MobileGroupRound | null>;
   listModels: () => Promise<MobileModelCatalog>;
-  selectBotModel: (botId: string, selection: Record<string, unknown>) => Promise<void>;
+  selectBotModel: (botId: string, selection: Record<string, unknown>) => Promise<boolean> | Promise<void>;
   listControlActions: (params: {
     botId?: string;
     sessionId?: string;
