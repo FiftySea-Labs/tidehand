@@ -12,6 +12,7 @@ struct SelectableSegmentInput {
 
 struct SelectableThemePalette {
   let text: UIColor
+  let textStrong: UIColor
   let textSecondary: UIColor
   let muted: UIColor
   let accent: UIColor
@@ -21,8 +22,10 @@ struct SelectableThemePalette {
   let selectionTint: UIColor
 
   static func from(dict: [String: Any]?) -> SelectableThemePalette {
-    SelectableThemePalette(
-      text: parseColor(dict?["text"] as? String) ?? UIColor.label,
+    let baseText = parseColor(dict?["text"] as? String) ?? UIColor.label
+    return SelectableThemePalette(
+      text: baseText,
+      textStrong: parseColor(dict?["textStrong"] as? String) ?? baseText,
       textSecondary: parseColor(dict?["textSecondary"] as? String) ?? UIColor.secondaryLabel,
       muted: parseColor(dict?["muted"] as? String) ?? UIColor.tertiaryLabel,
       accent: parseColor(dict?["accent"] as? String) ?? UIColor.systemBlue,
@@ -48,6 +51,7 @@ func sanitizeSelectableText(_ raw: String) -> String {
   if raw.isEmpty { return "" }
   var clean = raw
     .replacingOccurrences(of: "\u{FFFC}", with: "")
+    .replacingOccurrences(of: "\u{200B}", with: "")
     .replacingOccurrences(of: "\u{2060}", with: "")
     .replacingOccurrences(of: "\r\n", with: "\n")
     .replacingOccurrences(of: "\r", with: "\n")
@@ -214,21 +218,25 @@ func buildSelectableAttributedString(
       let sz = (clampedBase + 6) * scale
       fontSize = sz
       font = resolveFont(size: sz, weight: .bold)
+      color = palette.textStrong
       lineHeight = (clampedBase + 6 + 8) * scale
     case "heading2":
       let sz = (clampedBase + 4) * scale
       fontSize = sz
       font = resolveFont(size: sz, weight: .bold)
+      color = palette.textStrong
       lineHeight = (clampedBase + 4 + 8) * scale
     case "heading3":
-      let sz = (clampedBase + 1) * scale
+      let sz = (clampedBase + 2) * scale
       fontSize = sz
       font = resolveFont(size: sz, weight: .bold)
-      lineHeight = (clampedBase + 1 + 8) * scale
+      color = palette.textStrong
+      lineHeight = (clampedBase + 2 + 8) * scale
     case "heading4":
       let sz = clampedBase * scale
       fontSize = sz
       font = resolveFont(size: sz, weight: .semibold)
+      color = palette.textStrong
       lineHeight = (clampedBase + 8) * scale
     case "heading5":
       let unscaled = max(12, clampedBase - 1)
@@ -246,16 +254,18 @@ func buildSelectableAttributedString(
       lineHeight = (unscaled + 8) * scale
     case "bold":
       font = resolveFont(size: scaledBase, weight: .bold)
+      color = palette.textStrong
     case "italic":
       font = resolveFont(size: scaledBase, weight: .regular, italic: true)
     case "bold_italic":
       font = resolveFont(size: scaledBase, weight: .bold, italic: true)
+      color = palette.textStrong
     case "strike":
       font = resolveFont(size: scaledBase, weight: .regular)
       color = palette.muted
       strike = true
     case "inline_code":
-      let sz = max(12, floor(clampedBase - 1.5)) * scale
+      let sz = max(12, round(clampedBase * 0.84)) * scale
       fontSize = sz
       font = resolveFont(size: sz, weight: .regular, mono: true)
       color = palette.codeText
@@ -283,7 +293,7 @@ func buildSelectableAttributedString(
       let sz = unscaled * scale
       fontSize = sz
       font = resolveFont(size: sz, weight: .regular)
-      color = palette.muted
+      color = palette.textSecondary
       lineHeight = bodyLineHeight
     case "muted_body":
       font = resolveFont(size: scaledBase, weight: .regular)
@@ -324,7 +334,28 @@ func buildSelectableAttributedString(
     }
 
     let start = result.length
-    result.append(NSAttributedString(string: seg.text, attributes: attrs))
+    if seg.style == "inline_code", bgColor != nil, seg.text.contains(" ") {
+      // Avoid TextKit painting trailing wrapped whitespace with `.backgroundColor` to the right margin.
+      var noBgAttrs = attrs
+      noBgAttrs.removeValue(forKey: .backgroundColor)
+      var tokenStart = seg.text.startIndex
+      var inSpaces = seg.text[tokenStart] == " "
+      var idx = seg.text.index(after: tokenStart)
+      while idx < seg.text.endIndex {
+        let isSpace = seg.text[idx] == " "
+        if isSpace != inSpaces {
+          let chunk = String(seg.text[tokenStart..<idx])
+          result.append(NSAttributedString(string: chunk, attributes: inSpaces ? noBgAttrs : attrs))
+          tokenStart = idx
+          inSpaces = isSpace
+        }
+        idx = seg.text.index(after: idx)
+      }
+      let tail = String(seg.text[tokenStart..<seg.text.endIndex])
+      result.append(NSAttributedString(string: tail, attributes: inSpaces ? noBgAttrs : attrs))
+    } else {
+      result.append(NSAttributedString(string: seg.text, attributes: attrs))
+    }
     let len = result.length - start
     if len > 0 {
       var markerWidth: CGFloat = 0

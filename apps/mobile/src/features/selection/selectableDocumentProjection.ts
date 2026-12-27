@@ -1,7 +1,12 @@
 import { classifyInlineLink, renderMentionDisplayText, splitMentionSegments } from '@tidehand/composer-kit';
 import type { SelectableSegment, SelectableSegmentStyle } from 'tidehand-selectable-text';
 import { stripOuterInlineMarkdown, type InlineMarkdownSpan, type RichListItem } from '../bots/botChatStore';
-import { MOBILE_HEADING_TOP_MARGIN } from '../bots/inlineTextLayout';
+import {
+  MOBILE_LIST_INDENT,
+  resolveMobileProseRhythm,
+  type MobileProseDensity,
+  type MobileProseRhythm,
+} from '../bots/inlineTextLayout';
 import { parseInlineSpansCached, parseRichBlocksCached } from '../bots/richContentCache';
 import type { RichContentBlock } from '../bots/richMarkdownBlocks';
 import { sanitizeSelectedText, stripInvisibleTextArtifacts } from './sanitizeSelectedText';
@@ -9,14 +14,11 @@ import { sanitizeSelectedText, stripInvisibleTextArtifacts } from './sanitizeSel
 export const LIGHTWEIGHT_PROJECTION_CHAR_LIMIT = 24_000;
 export const MAX_INLINE_NATIVE_RUN_CHARS = 4_000;
 
-const BLOCK_PARAGRAPH_SPACING = 10;
-const HEADING_PARAGRAPH_SPACING = BLOCK_PARAGRAPH_SPACING + MOBILE_HEADING_TOP_MARGIN;
-const LIST_ITEM_PARAGRAPH_SPACING = 6;
-const UNORDERED_MARKER_HANGING_INDENT = 18;
-const ORDERED_MARKER_HANGING_INDENT = 24;
-const WIDE_ORDERED_MARKER_HANGING_INDENT = 34;
-const EXTRA_WIDE_ORDERED_MARKER_HANGING_INDENT = 42;
-const TASK_MARKER_HANGING_INDENT = 26;
+const UNORDERED_MARKER_HANGING_INDENT = MOBILE_LIST_INDENT.unordered;
+const ORDERED_MARKER_HANGING_INDENT = MOBILE_LIST_INDENT.ordered;
+const WIDE_ORDERED_MARKER_HANGING_INDENT = MOBILE_LIST_INDENT.orderedWide;
+const EXTRA_WIDE_ORDERED_MARKER_HANGING_INDENT = MOBILE_LIST_INDENT.orderedExtraWide;
+const TASK_MARKER_HANGING_INDENT = MOBILE_LIST_INDENT.task;
 
 interface SegmentLayoutExtra {
   indent?: number;
@@ -189,9 +191,19 @@ function headingStyleForLevel(level: number): SelectableSegmentStyle {
   return 'heading6';
 }
 
-function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock, isFirstBlock: boolean): void {
+function appendBlockToSegments(
+  out: SelectableSegment[],
+  block: RichContentBlock,
+  isFirstBlock: boolean,
+  rhythm: MobileProseRhythm,
+  prevBlockKind?: RichContentBlock['kind'],
+): void {
   const hasPrevious = !isFirstBlock && out.length > 0;
-  const blockGap = hasPrevious ? BLOCK_PARAGRAPH_SPACING : 0;
+  const blockGap = hasPrevious
+    ? prevBlockKind === 'heading'
+      ? Math.max(6, rhythm.blockGap + rhythm.headingBottomPull)
+      : rhythm.blockGap
+    : 0;
   const pushGap = () => {
     if (hasPrevious) {
       pushSegment(out, '\n', 'body');
@@ -244,7 +256,8 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
   if (block.kind === 'heading') {
     pushGap();
     const style = headingStyleForLevel(block.level);
-    const headingGap = hasPrevious ? HEADING_PARAGRAPH_SPACING : 0;
+    const headingTopExtra = block.level <= 2 ? rhythm.headingTopMajor : rhythm.headingTopMinor;
+    const headingGap = hasPrevious ? rhythm.blockGap + headingTopExtra : 0;
     appendRichInlineText(out, block.text, style, headingGap > 0 ? { paragraphSpacingBefore: headingGap } : undefined);
     return;
   }
@@ -302,7 +315,7 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
       if (idx > 0) {
         pushSegment(out, '\n', 'body');
       }
-      const indent = item.depth > 0 ? item.depth * 16 : 0;
+      const indent = item.depth > 0 ? item.depth * MOBILE_LIST_INDENT.nestedStep : 0;
       const orderedNumber = item.index ?? idx + 1;
       const hangingIndent =
         item.checked !== undefined
@@ -324,7 +337,7 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
             : item.depth % 2 === 1
               ? '◦\t'
               : '•\t';
-      const spacingBefore = idx === 0 ? blockGap : LIST_ITEM_PARAGRAPH_SPACING;
+      const spacingBefore = idx === 0 ? blockGap : rhythm.listGap;
       const markerExtra: SegmentLayoutExtra = {
         ...(indent > 0 ? { indent } : {}),
         hangingIndent,
@@ -363,9 +376,10 @@ export type SelectableProjectionMode = 'markdown' | 'code' | 'plain';
  */
 export function projectTextToSelectableSegments(
   rawText: string,
-  options?: { mode?: SelectableProjectionMode },
+  options?: { mode?: SelectableProjectionMode; density?: MobileProseDensity },
 ): SelectableSegment[] {
   const mode = options?.mode ?? 'markdown';
+  const rhythm = resolveMobileProseRhythm(options?.density);
   const cleaned = stripInvisibleTextArtifacts(rawText);
   if (!cleaned.trim()) return [];
 
@@ -386,7 +400,7 @@ export function projectTextToSelectableSegments(
 
   const out: SelectableSegment[] = [];
   blocks.forEach((block, idx) => {
-    appendBlockToSegments(out, block, idx === 0);
+    appendBlockToSegments(out, block, idx === 0, rhythm, idx > 0 ? blocks[idx - 1]?.kind : undefined);
   });
   return out;
 }
@@ -482,12 +496,14 @@ export function groupInlineSelectableMarkdownBlocks(
     hasPdfCitations?: boolean;
     trackHeadings?: boolean;
     maxRunChars?: number;
+    density?: MobileProseDensity;
   },
 ): InlineSelectableBlockGroup[] {
   if (!options?.enabled || blocks.length === 0) {
     return blocks.map((block, blockIndex) => ({ kind: 'standard_block', blockIndex, block }));
   }
 
+  const rhythm = resolveMobileProseRhythm(options.density);
   const maxChars = options.maxRunChars ?? MAX_INLINE_NATIVE_RUN_CHARS;
   const groups: InlineSelectableBlockGroup[] = [];
   let pendingBlocks: RichContentBlock[] = [];
@@ -498,7 +514,7 @@ export function groupInlineSelectableMarkdownBlocks(
     if (pendingBlocks.length === 0) return;
     const segments: SelectableSegment[] = [];
     pendingBlocks.forEach((b, idx) => {
-      appendBlockToSegments(segments, b, idx === 0);
+      appendBlockToSegments(segments, b, idx === 0, rhythm, idx > 0 ? pendingBlocks[idx - 1]?.kind : undefined);
     });
     groups.push({
       kind: 'inline_native_run',

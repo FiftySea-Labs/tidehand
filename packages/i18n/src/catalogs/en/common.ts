@@ -49,6 +49,7 @@ export const enCommon = defineMessages('common', {
   'common.action.submit': 'Submit',
   'common.action.connect': 'Connect',
   'common.action.preview': 'Preview',
+  'common.action.viewDetails': 'View details',
   'common.action.export': 'Export',
   'common.action.import': 'Import',
   'common.action.dismiss': 'Dismiss',

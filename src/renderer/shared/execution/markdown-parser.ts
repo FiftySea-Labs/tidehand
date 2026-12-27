@@ -208,6 +208,19 @@ export interface MarkdownParserOptions {
   enableLinkFavicons?: boolean;
 }
 
+/**
+ * Inserts display-only `<wbr>` break opportunities into long inline code tokens
+ * (paths, commands, flags, key=value pairs) so lines wrap at semantic boundaries
+ * without introducing copyable characters into clipboard selections.
+ */
+export function formatInlineCodeHtml(raw: string): string {
+  const escaped = escapeHtml(raw);
+  if (raw.length < 16 || !/[/\\\-_.=]/.test(raw)) {
+    return escaped;
+  }
+  return escaped.replace(/([/\\=]|(?<=[A-Za-z0-9])-(?=[A-Za-z0-9]))/g, '$1<wbr>');
+}
+
 export function createMarkdownParser(allowRemoteImages: boolean, options?: MarkdownParserOptions): Marked {
   const enableLinkFavicons = options?.enableLinkFavicons === true;
   const parser = new Marked({ gfm: true, breaks: true });
@@ -265,6 +278,9 @@ export function createMarkdownParser(allowRemoteImages: boolean, options?: Markd
       // Escape raw HTML so model output can never execute arbitrary scripts or break layout.
       html(token: Tokens.HTML | Tokens.Tag) {
         return escapeHtml(token.text);
+      },
+      codespan(token: Tokens.Codespan) {
+        return `<code>${formatInlineCodeHtml(token.text)}</code>`;
       },
       heading(token: Tokens.Heading) {
         const inner = this.parser.parseInline(token.tokens);

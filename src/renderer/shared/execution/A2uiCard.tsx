@@ -89,6 +89,7 @@ export function A2uiCard(props: {
   const surface = createMemo(() => buildA2uiSurface(props.block.messages, props.block.surfaceId));
   const [model, setModel] = createSignal<Record<string, unknown>>({});
   const [submitted, setSubmitted] = createSignal(props.block.submittedAction);
+  const [submittedExpanded, setSubmittedExpanded] = createSignal(false);
   const [dismissed, setDismissed] = createSignal(Boolean(props.block.dismissedAt));
   const [submitting, setSubmitting] = createSignal(false);
   const [validationError, setValidationError] = createSignal<string>();
@@ -193,6 +194,7 @@ export function A2uiCard(props: {
         initializedInstanceKey = key;
         prevPersistedDismissed = persistedDismissed;
         setSubmitted(persisted);
+        setSubmittedExpanded(false);
         setDismissed(persisted ? false : persistedDismissed || (isInline && readInlineDismissed(inlineKey)));
         setSubmitting(false);
         const existingDraft = !persisted && !persistedDismissed ? unsentFormDraftStore.peek(draftParts) : undefined;
@@ -202,6 +204,7 @@ export function A2uiCard(props: {
       } else {
         if (persisted) {
           unsentFormDraftStore.clear(draftParts);
+          if (!submitted()) setSubmittedExpanded(false);
           setSubmitted(persisted);
           setDismissed(false);
           prevPersistedDismissed = false;
@@ -318,6 +321,7 @@ export function A2uiCard(props: {
       await props.onAction?.(payload, summary, activeBlockId, submission.cardAction, submission.displayText);
       unsentFormDraftStore.clear(draftKeyParts());
       if (initializedInstanceKey === activeInstanceKey) {
+        setSubmittedExpanded(false);
         setSubmitted({
           name: payload.name,
           actionLabel: submission.cardAction.actionLabel,
@@ -644,7 +648,16 @@ export function A2uiCard(props: {
         </section>
       }
     >
-      <section class="a2ui-card" aria-label={surface().title ?? t('desktop.execution.interactiveCard')}>
+      <section
+        class={[
+          'a2ui-card',
+          {
+            'is-submitted': Boolean(submitted()),
+            'is-submitted-collapsed': Boolean(submitted()) && !submittedExpanded(),
+          },
+        ]}
+        aria-label={surface().title ?? t('desktop.execution.interactiveCard')}
+      >
         <div class="a2ui-card-head">
           <span class="a2ui-card-tag">
             <Icon name="sparkles" />
@@ -673,33 +686,46 @@ export function A2uiCard(props: {
               }
             >
               {(done) => (
-                <span class="a2ui-submitted-pill">
-                  <Icon name="check" />
-                  <span>
-                    {t('desktop.execution.submitted')} · {done().actionLabel ?? done().summary ?? done().name}
+                <>
+                  <span class="a2ui-submitted-pill">
+                    <Icon name="check" />
+                    <span>
+                      {t('desktop.execution.submitted')} · {done().actionLabel ?? done().summary ?? done().name}
+                    </span>
                   </span>
-                </span>
+                  <button
+                    type="button"
+                    class="a2ui-details-toggle"
+                    aria-expanded={submittedExpanded() ? 'true' : 'false'}
+                    onClick={() => setSubmittedExpanded((open) => !open)}
+                  >
+                    <span>{submittedExpanded() ? t('common.longMsg.collapse') : t('desktop.bots.viewDetails')}</span>
+                    <Icon name={submittedExpanded() ? 'up' : 'down'} size="xs" />
+                  </button>
+                </>
               )}
             </Show>
           </div>
         </div>
-        <div class="a2ui-card-body">
-          <Show when={surface().rootId} fallback={<p class="muted">{t('desktop.execution.waitingForCardLayout')}</p>}>
-            {(rootId) => <>{() => renderNode(rootId())}</>}
-          </Show>
-          <Show when={validationError() || submitError()}>
-            {(msg) => (
-              <p class="a2ui-error" role="alert">
-                {msg()}
-              </p>
-            )}
-          </Show>
-          <Show when={props.disabled === true && !submitted() && !dismissed() && retainedDraft()}>
-            {(draft) => (
-              <UnsentFormDraftPanel draft={draft()} onDismiss={() => unsentFormDraftStore.clear(draftKeyParts())} />
-            )}
-          </Show>
-        </div>
+        <Show when={!submitted() || submittedExpanded()}>
+          <div class="a2ui-card-body">
+            <Show when={surface().rootId} fallback={<p class="muted">{t('desktop.execution.waitingForCardLayout')}</p>}>
+              {(rootId) => <>{() => renderNode(rootId())}</>}
+            </Show>
+            <Show when={validationError() || submitError()}>
+              {(msg) => (
+                <p class="a2ui-error" role="alert">
+                  {msg()}
+                </p>
+              )}
+            </Show>
+            <Show when={props.disabled === true && !submitted() && !dismissed() && retainedDraft()}>
+              {(draft) => (
+                <UnsentFormDraftPanel draft={draft()} onDismiss={() => unsentFormDraftStore.clear(draftKeyParts())} />
+              )}
+            </Show>
+          </div>
+        </Show>
       </section>
     </Show>
   );

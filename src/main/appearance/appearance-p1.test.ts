@@ -185,7 +185,8 @@ test('appearance service supports import/autoFix/export/delete, single-variant l
     const styled = service.getBootstrapSnapshot({ dark: false, highContrast: false, reducedMotion: false });
     assert.match(styled.tokens['--font-sans'], /^"Inter", /);
     assert.match(styled.tokens['--font-mono'], /^"JetBrains Mono", /);
-    assert.equal(styled.tokens['--workspace-measure'], '940px');
+    assert.equal(styled.tokens['--workspace-measure'], '880px');
+    assert.equal(styled.tokens['--prose-measure'], '720px');
     assert.equal(styled.preference.sidebarVibrancy, true);
     assert.equal('chatStyle' in styled.preference, false);
     assert.equal(styled.tokens['--motion-instant'], '80ms');

@@ -50,6 +50,7 @@ export const zhCNCommon: ExactTranslation<typeof enCommon> = {
   'common.action.submit': '提交',
   'common.action.connect': '接入',
   'common.action.preview': '预览',
+  'common.action.viewDetails': '查看详情',
   'common.action.export': '导出',
   'common.action.import': '导入',
   'common.action.dismiss': '关闭',

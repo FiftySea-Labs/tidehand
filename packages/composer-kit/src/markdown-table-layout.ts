@@ -188,6 +188,7 @@ export function computeMarkdownTableLayout(
   }
 
   const naturalWidths: number[] = [];
+  const minWidths: number[] = [];
   const isCompactIndexCol: boolean[] = [];
 
   for (let c = 0; c < colCount; c += 1) {
@@ -210,11 +211,27 @@ export function computeMarkdownTableLayout(
     const minW = compact
       ? MOBILE_MIN_NARROW_COL_WIDTH
       : Math.max(MOBILE_MIN_TEXT_COL_WIDTH, Math.min(180, maxTokenPx + cellExtra));
+    minWidths.push(minW);
     naturalWidths.push(Math.max(minW, Math.min(MOBILE_MAX_COL_WIDTH, maxTextPx + cellExtra)));
   }
 
   const naturalTotal = naturalWidths.reduce((sum, w) => sum + w, 0);
   const safeContainer = Math.max(0, Math.floor(containerWidth));
+
+  // Two-column key/value tables on mobile should wrap prose cleanly inside the viewport
+  // instead of overflowing horizontally and clipping the trailing characters of column 2.
+  if (colCount === 2 && safeContainer >= 240 && naturalTotal > safeContainer) {
+    const labelCap = Math.max(MOBILE_MIN_TEXT_COL_WIDTH, Math.floor(safeContainer * 0.42));
+    const col0 = Math.min(naturalWidths[0]!, labelCap);
+    const col1 = safeContainer - col0;
+    if (col1 >= 140) {
+      return {
+        columnWidths: [col0, col1],
+        totalWidth: safeContainer,
+        overflows: false,
+      };
+    }
+  }
 
   if (safeContainer <= 0 || naturalTotal >= safeContainer) {
     return {

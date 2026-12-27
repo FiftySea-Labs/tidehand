@@ -3,6 +3,8 @@ import test from 'node:test';
 import { extractMobileA2uiCardSpec } from '../attention/attentionStore';
 import { parseInlineSpans } from './inlineMarkdownSpans';
 import {
+  insertSoftBreakHintsForLongCode,
+  MOBILE_LIST_INDENT,
   resolveBlockquoteTypography,
   resolveBodyTextTypography,
   resolveInlineAttachmentTranslateY,
@@ -15,9 +17,11 @@ import {
   resolveInlineMentionMetrics,
   resolveListItemTypography,
   resolveListMarkerTextLayout,
+  resolveMobileProseRhythm,
   resolveTaskCheckboxTopMargin,
   resolveUserBubbleTypography,
 } from './inlineTextLayout';
+import { sanitizeSelectedText, stripInvisibleTextArtifacts } from '../selection/sanitizeSelectedText';
 import { parseMermaidLite } from './mermaidLite';
 import { parseRichBlocks } from './richMarkdownBlocks';
 
@@ -276,7 +280,7 @@ test('inlineTextLayout normalizes Android text measurement props and integer-dp 
   });
   assert.equal(androidHeading.style.fontWeight, '700');
   assert.deepEqual(androidHeading.style.fontVariant, ['tabular-nums']);
-  assert.equal(androidHeading.inlineCodeFontSize, 14);
+  assert.equal(androidHeading.inlineCodeFontSize, 13);
 
   const iosBody = resolveInlineMarkdownTextLayout({
     platform: 'ios',
@@ -293,20 +297,42 @@ test('inlineTextLayout normalizes Android text measurement props and integer-dp 
     assert.equal(Number.isInteger(typo.fontSize), true);
     assert.equal(Number.isInteger(typo.lineHeight), true);
     assert.equal(typo.fontSize, base + 1);
-    assert.ok(typo.lineHeight >= 24);
+    assert.ok(typo.lineHeight >= 23);
   }
 
   assert.deepEqual(resolveListMarkerTextLayout('android', 24), { lineHeight: 24, includeFontPadding: false });
   assert.deepEqual(resolveListMarkerTextLayout('ios', 24), { lineHeight: 24 });
 
-  // Body paragraphs and list items share identical typography across all 4 font-size presets.
+  // Body paragraphs and list items share identical typography across all 4 font-size presets,
+  // tightening leading ratios gently at larger presets while keeping integer-dp metrics.
   for (const base of [13, 14, 15, 16]) {
     assert.deepEqual(resolveBodyTextTypography(base), resolveListItemTypography(base));
   }
-  assert.deepEqual(resolveBodyTextTypography(13), { fontSize: 14, lineHeight: 24 });
+  assert.deepEqual(resolveBodyTextTypography(13), { fontSize: 14, lineHeight: 23 });
   assert.deepEqual(resolveBodyTextTypography(14), { fontSize: 15, lineHeight: 25 });
   assert.deepEqual(resolveBodyTextTypography(15), { fontSize: 16, lineHeight: 26 });
   assert.deepEqual(resolveBodyTextTypography(16), { fontSize: 17, lineHeight: 27 });
+  assert.deepEqual(resolveBodyTextTypography(14, 'compact'), { fontSize: 15, lineHeight: 24 });
+  assert.deepEqual(resolveBodyTextTypography(14, 'spacious'), { fontSize: 15, lineHeight: 26 });
+
+  // Density rhythm keeps clear separation between list items, paragraphs, and headings.
+  const stdRhythm = resolveMobileProseRhythm('standard');
+  assert.ok(stdRhythm.listGap < stdRhythm.blockGap);
+  assert.ok(stdRhythm.headingTopMajor > stdRhythm.headingTopMinor);
+  assert.ok(stdRhythm.headingBottomPull < 0);
+  assert.ok(resolveMobileProseRhythm('compact').blockGap < stdRhythm.blockGap);
+  assert.ok(resolveMobileProseRhythm('spacious').blockGap > stdRhythm.blockGap);
+  assert.equal(MOBILE_LIST_INDENT.unordered, 15);
+  assert.equal(MOBILE_LIST_INDENT.nestedStep, 12);
+
+  // Long inline code paths/flags get display-only ZWSP break hints that sanitizeSelectedText strips cleanly.
+  const longPath = '/opt/tidehand-relay/relay-data-backup-20261227-105840.tar.gz';
+  const hinted = insertSoftBreakHintsForLongCode(longPath);
+  assert.ok(hinted.includes('/\u200B'));
+  assert.ok(hinted.includes('-\u200B'));
+  assert.equal(stripInvisibleTextArtifacts(hinted), longPath);
+  assert.equal(sanitizeSelectedText(hinted), longPath);
+  assert.equal(insertSoftBreakHintsForLongCode('/data'), '/data');
 
   // Inline link chip <Text> nodes get Android includeFontPadding: false and scaled lineHeight.
   assert.deepEqual(resolveInlineChipTextLayout('android', 13), {

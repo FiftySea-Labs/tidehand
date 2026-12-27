@@ -56,6 +56,21 @@ test('computeMarkdownTableLayout preserves PR #521 13pt mobile headroom for Comp
   assert.ok((layout.columnWidths[2] ?? 0) >= 104);
 });
 
+test('computeMarkdownTableLayout fits 2-column key-value tables inside narrow mobile viewports without clipping', () => {
+  const layout = computeMarkdownTableLayout(
+    ['项目', '状态'],
+    [
+      ['`/v1/join` 公网 TLS', '经 nginx 19132 → 127.0.0.1:19134 返回同上 ✅'],
+      ['扩展包', '`Avaritia: ULTIMATE 1.9.0` 行为包加载正常；启动日志唯一 WARN 是原有的提示'],
+    ],
+    358,
+  );
+  assert.equal(layout.overflows, false);
+  assert.equal(layout.totalWidth, 358);
+  assert.equal((layout.columnWidths[0] ?? 0) + (layout.columnWidths[1] ?? 0), 358);
+  assert.ok((layout.columnWidths[1] ?? 0) >= 200);
+});
+
 test('serializeTableToCsv escapes quotes and commas cleanly', () => {
   const csv = serializeTableToCsv(['Item', 'Price'], [['**Widget, "Pro"**', '$12.08']]);
   assert.equal(csv, 'Item,Price\n"Widget, ""Pro""",$12.08');

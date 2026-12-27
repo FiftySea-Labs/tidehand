@@ -37,6 +37,7 @@ data class SelectableMenuActionInput(
 
 data class SelectableThemePalette(
   val text: Int,
+  val textStrong: Int,
   val textSecondary: Int,
   val muted: Int,
   val accent: Int,
@@ -47,8 +48,10 @@ data class SelectableThemePalette(
 ) {
   companion object {
     fun fromMap(map: Map<String, Any?>?): SelectableThemePalette {
+      val baseText = parseColor(map?.get("text") as? String) ?: Color.parseColor("#1C1B1A")
       return SelectableThemePalette(
-        text = parseColor(map?.get("text") as? String) ?: Color.parseColor("#1C1B1A"),
+        text = baseText,
+        textStrong = parseColor(map?.get("textStrong") as? String) ?: baseText,
         textSecondary = parseColor(map?.get("textSecondary") as? String) ?: Color.parseColor("#5C5852"),
         muted = parseColor(map?.get("muted") as? String) ?: Color.parseColor("#8A857E"),
         accent = parseColor(map?.get("accent") as? String) ?: Color.parseColor("#C94630"),
@@ -86,6 +89,7 @@ fun sanitizeSelectableText(raw: CharSequence?): String {
   if (raw == null || raw.isEmpty()) return ""
   val normalized = raw.toString()
     .replace("\uFFFC", "")
+    .replace("\u200B", "")
     .replace("\u2060", "")
     .replace("\r\n", "\n")
     .replace("\r", "\n")
@@ -224,18 +228,22 @@ fun buildSelectableSpannable(
     when (seg.style) {
       "heading1" -> {
         sizeDp = clampedBase + 6f
+        fgColor = palette.textStrong
         styleFlag = Typeface.BOLD
       }
       "heading2" -> {
         sizeDp = clampedBase + 4f
+        fgColor = palette.textStrong
         styleFlag = Typeface.BOLD
       }
       "heading3" -> {
-        sizeDp = clampedBase + 1f
+        sizeDp = clampedBase + 2f
+        fgColor = palette.textStrong
         styleFlag = Typeface.BOLD
       }
       "heading4" -> {
         sizeDp = clampedBase
+        fgColor = palette.textStrong
         styleFlag = Typeface.BOLD
       }
       "heading5" -> {
@@ -248,15 +256,21 @@ fun buildSelectableSpannable(
         fgColor = palette.textSecondary
         styleFlag = Typeface.BOLD
       }
-      "bold" -> styleFlag = Typeface.BOLD
+      "bold" -> {
+        fgColor = palette.textStrong
+        styleFlag = Typeface.BOLD
+      }
       "italic" -> styleFlag = Typeface.ITALIC
-      "bold_italic" -> styleFlag = Typeface.BOLD_ITALIC
+      "bold_italic" -> {
+        fgColor = palette.textStrong
+        styleFlag = Typeface.BOLD_ITALIC
+      }
       "strike" -> {
         fgColor = palette.muted
         strike = true
       }
       "inline_code" -> {
-        sizeDp = (clampedBase - 1.5f).coerceAtLeast(12f)
+        sizeDp = kotlin.math.round(clampedBase * 0.84f).coerceAtLeast(12f)
         fgColor = palette.codeText
         bgColor = palette.codeBg
         monospace = true
@@ -280,7 +294,7 @@ fun buildSelectableSpannable(
       }
       "list_marker" -> {
         sizeDp = (clampedBase - 1f).coerceAtLeast(12f)
-        fgColor = palette.muted
+        fgColor = palette.textSecondary
       }
       "muted_body" -> {
         fgColor = palette.muted

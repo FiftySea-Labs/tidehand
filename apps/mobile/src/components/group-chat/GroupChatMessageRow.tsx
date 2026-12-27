@@ -602,21 +602,25 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
               onOpenAttachment={props.onOpenAttachment}
             />
           ) : null}
-          {uiBlocks.map((block, idx) => (
-            <InteractiveUiBlockCard
-              key={typeof block.id === 'string' && block.id ? block.id : `${msg.id}-ui-${idx}`}
-              block={block}
-              language={language}
-              runId={msg.runId}
-              messageId={msg.id}
-              groupChatId={props.groupChatId}
-              groupSessionId={props.groupSessionId}
-              disabled={isLiveRow}
-              canDownloadAttachments={props.allowDownloadAttach}
-              onDownloadAttachment={props.onDownloadAttachment}
-              onSubmitA2ui={props.onSubmitA2ui}
-            />
-          ))}
+          {uiBlocks.length > 0 ? (
+            <View style={revealed.text.trim() ? { marginTop: 8, gap: 10 } : { gap: 10 }}>
+              {uiBlocks.map((block, idx) => (
+                <InteractiveUiBlockCard
+                  key={typeof block.id === 'string' && block.id ? block.id : `${msg.id}-ui-${idx}`}
+                  block={block}
+                  language={language}
+                  runId={msg.runId}
+                  messageId={msg.id}
+                  groupChatId={props.groupChatId}
+                  groupSessionId={props.groupSessionId}
+                  disabled={isLiveRow}
+                  canDownloadAttachments={props.allowDownloadAttach}
+                  onDownloadAttachment={props.onDownloadAttachment}
+                  onSubmitA2ui={props.onSubmitA2ui}
+                />
+              ))}
+            </View>
+          ) : null}
           {!effectiveLiveVisual && !botSummary && !isShareSelecting ? (
             <MessageActionBar
               actions={primaryActions}

@@ -58,6 +58,10 @@ export interface MobileStatusTokens {
 }
 
 export interface MobileConversationTokens {
+  /** Softened prose ink (~87-88% of `text`) so headings and bold anchors stand out effortlessly. */
+  proseBody: string;
+  /** Subtle borderless fill for inline code runs across light and dark canvases. */
+  inlineCodeBg: string;
   /** Theme-aware neutral inverse primary CTA fill inside conversation cards. */
   ctaNeutral: string;
   /** High-contrast foreground text on `ctaNeutral`. */
@@ -506,6 +510,13 @@ export function resolveMobileTheme(options: {
   const effectiveHighContrast = highContrastBoost || options.presetId === 'high-contrast';
   const statusColors = MOBILE_STATUS_COLORS[scheme];
   const conversationTokens: MobileConversationTokens = {
+    proseBody: effectiveHighContrast
+      ? boostedSurface.text
+      : mixMobileHex(boostedSurface.text, boostedSurface.surface, scheme === 'dark' ? 0.12 : 0.13),
+    inlineCodeBg: hexWithAlpha(
+      boostedSurface.text,
+      effectiveHighContrast ? (scheme === 'dark' ? 0.16 : 0.11) : scheme === 'dark' ? 0.09 : 0.055,
+    ),
     ctaNeutral: boostedSurface.text,
     onCtaNeutral: scheme === 'dark' ? boostedSurface.surface : '#ffffff',
     surfaceL2: mixMobileHex(boostedSurface.surface, boostedSurface.quiet, 0.55),
@@ -545,6 +556,14 @@ export function resolveMobileTheme(options: {
     space: MOBILE_DENSITY_SPACE[density],
     radius: { sm: 8, md: 12, lg: 18, xl: 24, pill: 9999 },
   };
+}
+
+export function hexWithAlpha(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return hex;
+  const n = Number.parseInt(clean, 16);
+  const clamped = Math.max(0, Math.min(1, alpha));
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${clamped})`;
 }
 
 export function mixMobileHex(hexA: string, hexB: string, weightB: number): string {

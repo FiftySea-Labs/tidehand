@@ -10,6 +10,7 @@ import {
   type InlineMarkdownSpan,
 } from '../../features/bots/botChatStore';
 import {
+  insertSoftBreakHintsForLongCode,
   resolveInlineChipMetrics,
   resolveInlineChipSurface,
   resolveInlineCodeBackground,
@@ -38,6 +39,8 @@ export interface InlineMarkdownTextProps {
   fontSize: number;
   lineHeight: number;
   color: string;
+  /** Optional higher-contrast ink for nested `**bold**` spans inside softened body prose. */
+  strongColor?: string;
   fontWeight?: '400' | '500' | '600' | '700';
   tabularNums?: boolean;
   selectable?: boolean;
@@ -178,27 +181,34 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
     return <React.Fragment key={keyPrefix}>{text}</React.Fragment>;
   };
 
-  const renderSpanNodes = (list: readonly InlineMarkdownSpan[], keyPrefix: string, isRoot: boolean): React.ReactNode =>
+  const strongInk = props.strongColor ?? theme.colors.text;
+
+  const renderSpanNodes = (
+    list: readonly InlineMarkdownSpan[],
+    keyPrefix: string,
+    isRoot: boolean,
+    inStrong = false,
+  ): React.ReactNode =>
     list.map((span, idx) => {
       const spanKey = `${keyPrefix}${idx}`;
       if (span.kind === 'bold_italic') {
         return (
-          <Text key={spanKey} style={{ fontWeight: '700', fontStyle: 'italic' }}>
-            {span.children ? renderSpanNodes(span.children, `${spanKey}-`, false) : span.text}
+          <Text key={spanKey} style={{ fontWeight: '700', fontStyle: 'italic', color: strongInk }}>
+            {span.children ? renderSpanNodes(span.children, `${spanKey}-`, false, true) : span.text}
           </Text>
         );
       }
       if (span.kind === 'bold') {
         return (
-          <Text key={spanKey} style={{ fontWeight: '700' }}>
-            {span.children ? renderSpanNodes(span.children, `${spanKey}-`, false) : span.text}
+          <Text key={spanKey} style={{ fontWeight: '700', color: strongInk }}>
+            {span.children ? renderSpanNodes(span.children, `${spanKey}-`, false, true) : span.text}
           </Text>
         );
       }
       if (span.kind === 'italic') {
         return (
           <Text key={spanKey} style={{ fontStyle: 'italic' }}>
-            {span.children ? renderSpanNodes(span.children, `${spanKey}-`, false) : span.text}
+            {span.children ? renderSpanNodes(span.children, `${spanKey}-`, false, inStrong) : span.text}
           </Text>
         );
       }
@@ -208,7 +218,7 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
       if (span.kind === 'strike') {
         return (
           <Text key={spanKey} style={{ textDecorationLine: 'line-through', color: theme.colors.muted }}>
-            {span.children ? renderSpanNodes(span.children, `${spanKey}-`, false) : span.text}
+            {span.children ? renderSpanNodes(span.children, `${spanKey}-`, false, inStrong) : span.text}
           </Text>
         );
       }
@@ -246,18 +256,48 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
         );
       }
       if (span.kind === 'code') {
+        const displayCode = insertSoftBreakHintsForLongCode(span.text);
+        const codeColor = inStrong ? strongInk : theme.colors.codeText;
+        const codeBaseStyle = {
+          fontFamily: theme.typography.fontMono,
+          fontSize: textLayout.inlineCodeFontSize,
+          fontWeight: '400' as const,
+          color: codeColor,
+        };
+        // On iOS/Android Fabric, a `<Text style={{ backgroundColor }}>` that wraps at an internal
+        // ASCII space paints trailing whitespace all the way to the right margin. Rendering space
+        // delimiters without `backgroundColor` eliminates blank gray stripes while keeping copy clean.
+        if (displayCode.includes(' ')) {
+          const parts = displayCode.split(/( +)/);
+          const lastNonEmptyIdx = parts.reduce((acc, p, i) => (p.length > 0 ? i : acc), -1);
+          const firstNonEmptyIdx = parts.findIndex((p) => p.length > 0);
+          return (
+            <Text key={spanKey} style={codeBaseStyle}>
+              {parts.map((part, pIdx) => {
+                if (!part) return null;
+                if (/^ +$/.test(part)) {
+                  return <React.Fragment key={`${spanKey}-sp-${pIdx}`}>{part}</React.Fragment>;
+                }
+                const prefix = pIdx === firstNonEmptyIdx ? '\u202F\u2060' : '';
+                const suffix = pIdx === lastNonEmptyIdx ? '\u2060\u202F' : '';
+                return (
+                  <Text key={`${spanKey}-tok-${pIdx}`} style={{ ...codeBaseStyle, backgroundColor: inlineCodeBg }}>
+                    {`${prefix}${part}${suffix}`}
+                  </Text>
+                );
+              })}
+            </Text>
+          );
+        }
         return (
           <Text
             key={spanKey}
             style={{
-              fontFamily: theme.typography.fontMono,
-              fontSize: textLayout.inlineCodeFontSize,
-              fontWeight: '400',
+              ...codeBaseStyle,
               backgroundColor: inlineCodeBg,
-              color: theme.colors.codeText,
             }}
           >
-            {`\u202F\u2060${span.text}\u2060\u202F`}
+            {`\u202F\u2060${displayCode}\u2060\u202F`}
           </Text>
         );
       }

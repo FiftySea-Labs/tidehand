@@ -18,7 +18,8 @@ import type { MobileTheme } from '../../theme/tokens';
 
 export function buildSelectableThemePalette(theme: MobileTheme): SelectableThemePalette {
   return {
-    text: theme.colors.text,
+    text: theme.colors.proseBody,
+    textStrong: theme.colors.text,
     textSecondary: theme.colors.textSecondary,
     muted: theme.colors.muted,
     accent: theme.colors.accent,

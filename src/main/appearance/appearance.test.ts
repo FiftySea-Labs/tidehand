@@ -54,6 +54,14 @@ test('all builtin presets and curated accents pass WCAG 2.1 contrast thresholds'
           accentOnSurface >= 4.5,
           `${themeId}/${scheme}/${accentId} accent on surface contrast ${accentOnSurface.toFixed(2)} < 4.5`,
         );
+        const proseBodyOnSurface = contrastRatio(resolved.tokens['--prose-body'], resolved.tokens['--surface']);
+        assert.ok(
+          proseBodyOnSurface >= 10.0,
+          `${themeId}/${scheme}/${accentId} prose-body on surface contrast ${proseBodyOnSurface.toFixed(2)} < 10.0`,
+        );
+        if (preset.highContrastNative) {
+          assert.equal(resolved.tokens['--prose-body'], resolved.tokens['--text']);
+        }
         const onActionOnAction = contrastRatio(resolved.tokens['--on-action'], resolved.tokens['--action']);
         assert.ok(
           onActionOnAction >= 4.5,
@@ -98,6 +106,17 @@ test('high contrast boost and reduce motion tokens resolve accurately', () => {
   assert.equal(boosted.tokens['--duration-fast'], '0ms');
   assert.equal(boosted.tokens['--text-base'], '16px');
   assert.equal(boosted.tokens['--space-row-min'], '48px');
+  assert.equal(boosted.tokens['--prose-body'], boosted.tokens['--text']);
+  assert.equal(boosted.tokens['--workspace-measure'], '700px');
+  assert.equal(boosted.tokens['--prose-measure'], '100%');
+
+  const wide = resolveAppearanceTokens(
+    { ...DEFAULT_APPEARANCE_PREFERENCE, chatWidth: 'wide' },
+    { dark: false, highContrast: false, reducedMotion: false },
+  );
+  assert.equal(wide.tokens['--workspace-measure'], '880px');
+  assert.equal(wide.tokens['--prose-measure'], '720px');
+  assert.notEqual(wide.tokens['--prose-body'], wide.tokens['--text']);
   const css = serializeAppearanceCssVars(boosted.tokens, boosted.resolvedScheme);
   assert.match(css, /^:root,:root\[data-theme="light"\],:root\[data-theme="dark"\]\{color-scheme:dark;/);
   assert.ok(!css.includes('undefined'));

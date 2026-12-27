@@ -63,6 +63,7 @@
   --space-chat-gap: 18px;
   --space-page-top: 52px;
   --workspace-measure: 700px;
+  --prose-measure: 100%;
   --workspace-inset: 28px;
   --motion-scale: 1;
   --duration-fast: 120ms;
@@ -163,6 +164,8 @@
 
   /* 2. Text */
   --text: #181818;
+  --prose-body: #363636;
+  --prose-code-text: #33312f;
   --text-secondary: #3d3a37;
   --muted: #6a6a6a;
   --text-disabled: #8d8882;
@@ -206,6 +209,7 @@
 
   /* 6. Code, Syntax & Diff */
   --code-bg: #f6f4f0;
+  --inline-code-bg: rgba(24, 24, 24, 0.055);
   --code-header-bg: #efece6;
   --code-border: rgba(24, 24, 24, 0.09);
   --code-text: #1f1d1b;
@@ -323,6 +327,8 @@
   --island-progress-track: rgba(255, 255, 255, 0.1);
   --island-cutout: #1c1b1a;
   --text: #f4f2ef;
+  --prose-body: #d9d7d4;
+  --prose-code-text: #dddad6;
   --svg-light-canvas: #f7f6f4;
   --text-secondary: #d8d3cd;
   --muted: #a69f99;
@@ -359,6 +365,7 @@
   --status-info-bg: #192a42;
   --status-info-fg: #b2d4ff;
   --code-bg: #1c1a19;
+  --inline-code-bg: rgba(244, 242, 239, 0.085);
   --code-header-bg: #23201e;
   --code-border: rgba(255, 255, 255, 0.1);
   --code-text: #efece8;
@@ -418,6 +425,9 @@
 }
 
 :root[data-contrast="high"] {
+  --prose-body: var(--text);
+  --prose-code-text: var(--code-text);
+  --inline-code-bg: var(--quiet);
   --rim-l3: none;
   --island-glass-bg: var(--surface-l3);
   --island-glass-bg-hover: var(--hover);

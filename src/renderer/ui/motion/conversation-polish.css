@@ -77,14 +77,8 @@
   color: var(--muted);
 }
 .md-prose li::marker {
-  color: var(--muted);
+  color: color-mix(in srgb, var(--muted) 72%, var(--text));
   font-variant-numeric: tabular-nums;
-}
-:root .md-prose code {
-  font-size: 0.85em;
-  padding: 1px 5.5px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
 }
 :root .md-table tbody tr:hover td {
   background: var(--surface-l2);

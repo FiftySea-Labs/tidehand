@@ -7,6 +7,7 @@ import {
 import { MarkdownContent } from '../../src/renderer/shared/execution/MarkdownContent';
 import { MessageSteps } from '../../src/renderer/shared/execution/MessageSteps';
 import {
+  formatInlineCodeHtml,
   getMarkdownCacheStats,
   renderInlineCellHtml,
   renderProseHtml,
@@ -209,5 +210,19 @@ describe('MarkdownContent math currency guard, remend streaming, and interactive
     expect(merged.text).toBe('最终回复：完成。');
     expect(merged.stepNotes?.length).toBe(1);
     expect(merged.stepNotes?.[0]?.text).toBe('先扫描 12-08 已删除清单。');
+  });
+
+  it('inserts display-only <wbr> break hints into long inline code tokens without altering short code spans', () => {
+    expect(formatInlineCodeHtml('/data')).toBe('/data');
+    expect(formatInlineCodeHtml('server.properties')).toBe('server.properties');
+    const longPath = '/opt/tidehand-relay/relay-data-backup-20261227-105840.tar.gz';
+    const html = formatInlineCodeHtml(longPath);
+    expect(html).toContain('/<wbr>');
+    expect(html).toContain('-<wbr>');
+    expect(html.replace(/<wbr>/g, '')).toBe(longPath);
+
+    const rendered = renderProseHtml(`备份到 \`${longPath}\` 与 \`bedrock-server.service\``, false, 'Load');
+    expect(rendered).toContain('<code>/<wbr>opt/<wbr>tidehand-<wbr>relay/');
+    expect(rendered).toContain('<code>bedrock-<wbr>server.service</code>');
   });
 });
