@@ -219,7 +219,7 @@ export async function resolveAuthorizedFileForExport(
   if (
     !relPath ||
     relPath.startsWith('..') ||
-    (!interactiveTrustedOwnerPassthrough && isSensitiveWorkspacePath(relPath)) ||
+    isSensitiveWorkspacePath(relPath) ||
     (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, [], execution.signal, {
       interactiveTrustedOwnerPassthrough,
       ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
