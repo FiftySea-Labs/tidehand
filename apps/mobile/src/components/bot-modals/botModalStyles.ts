@@ -115,11 +115,6 @@ export const botModalStyles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 999,
   },
-  stateDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
   metaPill: {
     paddingHorizontal: 7,
     paddingVertical: 2,

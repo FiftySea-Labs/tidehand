@@ -253,9 +253,11 @@ export function EntityActionsProvider(
               id?: string;
               lastAssistantMessageAt?: number;
               lastBotMessageAt?: number;
+              latestActivityAt?: number;
             } | null>(rpc, payload);
             const replyAt = kind === 'bot' ? res?.lastAssistantMessageAt : res?.lastBotMessageAt;
-            latch.confirm(res?.id ?? sessionId, replyAt);
+            const activityAt = Math.max(replyAt ?? 0, res?.latestActivityAt ?? 0) || undefined;
+            latch.confirm(res?.id ?? sessionId, activityAt);
             return res;
           } catch (err) {
             latch.rollback();

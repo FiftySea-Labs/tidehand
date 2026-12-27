@@ -153,11 +153,6 @@ export const mobileProjectConversationsStyles = StyleSheet.create({
     paddingVertical: 6,
     fontSize: 14,
   },
-  stateDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
   metaPill: {
     paddingHorizontal: 7,
     paddingVertical: 2,

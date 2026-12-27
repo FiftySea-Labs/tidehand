@@ -33,7 +33,7 @@ import {
 import { queryPendingAttentionRecords, queryRunsForBot, queryRunsForGroupChat } from '../../storage/indexed-queries';
 import { isInternalProactiveReflectionRun, redactSecretTokens } from '../bots/types';
 import { resolveSessionReadCursor } from '../entity-list-enrichment';
-import { selectLatestGroupRoundMemberRuns } from '../inbox-group-and-flow-failures';
+import { selectLatestGroupRoundFailedRun } from '../inbox-group-and-flow-failures';
 import { isNativeGroupChatRun } from '../trusted-policy';
 import { readProjectManifest } from './manifest';
 
@@ -665,12 +665,10 @@ export function listProjectConversations(
       pendingAttentionCount += Math.max(mapped, waitingFallback);
     }
     const principalLastReadAt = resolveSessionReadCursor(gSession, callerPrincipalId);
-    const recentFailedRun = selectLatestGroupRoundMemberRuns(sRuns).runs.find(
-      (r) =>
-        (r.status === 'failed' || r.status === 'interrupted') && (r.endedAt ?? r.createdAt ?? 0) > principalLastReadAt,
-    );
-    const hasRecentError = Boolean(recentFailedRun);
-    const recentFailedRunAt = recentFailedRun?.endedAt ?? recentFailedRun?.createdAt ?? 0;
+    const recentFailed = selectLatestGroupRoundFailedRun(sRuns, principalLastReadAt);
+    const recentFailedRun = recentFailed?.run;
+    const hasRecentError = Boolean(recentFailed);
+    const recentFailedRunAt = recentFailed?.errorAt ?? 0;
     const hasUnreadMessage =
       typeof gSession.lastBotMessageAt === 'number' && gSession.lastBotMessageAt > principalLastReadAt;
     const unreadDone = !isRunning && hasUnreadMessage;

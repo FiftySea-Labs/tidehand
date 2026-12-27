@@ -62,7 +62,9 @@ export function MobileProjectConvActionPanel(props: {
   const { theme, language, conv, runtimeState: st, isSystem, canManage, canExport, canSaveToNote } = props;
   const c = theme.colors;
   const ctxPct = conv.runtimeSummary?.contextPercent;
-  const isUnread = Boolean(conv.runtimeSummary?.unreadDone || conv.runtimeSummary?.hasUnreadMessage);
+  const isUnread = Boolean(
+    conv.runtimeSummary?.unreadDone || conv.runtimeSummary?.hasUnreadMessage || conv.runtimeSummary?.state === 'error',
+  );
 
   const hasTopSection = Boolean(
     (canManage && st === 'running' && props.onStop) ||

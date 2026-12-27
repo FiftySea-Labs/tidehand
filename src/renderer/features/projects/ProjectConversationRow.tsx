@@ -41,7 +41,12 @@ export function ProjectConversationRow(props: {
   const [contextPoint, setContextPoint] = createSignal<AnchorPoint | undefined>(undefined);
 
   const isSystem = () => props.systemRecord || Boolean(props.conv.purpose && props.conv.purpose !== 'chat');
-  const isUnread = () => Boolean(props.conv.runtimeSummary?.unreadDone || props.conv.runtimeSummary?.hasUnreadMessage);
+  const isUnread = () =>
+    Boolean(
+      props.conv.runtimeSummary?.unreadDone ||
+        props.conv.runtimeSummary?.hasUnreadMessage ||
+        props.conv.runtimeSummary?.state === 'error',
+    );
   const queuedCount = () => props.conv.runtimeSummary?.queuedCount ?? 0;
   const contextPercent = () => props.conv.runtimeSummary?.contextPercent;
   const hasTopMenuActions = () =>

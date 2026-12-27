@@ -293,7 +293,8 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
     assert.equal(listIdle.find((s) => s.id === sess.id)?.runtimeSummary?.state, 'idle');
     assert.equal(listIdle.find((s) => s.id === sess.id)?.runtimeSummary?.hasUnreadMessage, false);
 
-    // Failed run with no new assistant reply enters state='error' with lastErrorAt and clears on markRead.
+    // Failed run with no new assistant reply enters state='error' with lastErrorAt and clears on markRead
+    // directly (even when failedEndedAt is slightly ahead of wall clock due to NTP rollback).
     const failedSent = (await h.domains.handlers['conversations.send']({
       botId: b1.id,
       sessionId: sess.id,
@@ -320,19 +321,12 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
     assert.equal(rowError?.runtimeSummary?.lastError, 'MODEL_TOOL_DENIED');
     assert.equal(rowError?.runtimeSummary?.lastErrorAt, failedEndedAt);
 
-    // Advance read cursor past failedEndedAt via markRead (wait >=50ms or advance via future monotonic clock).
-    const rawFailedSess = h.store.get<{
-      id: string;
-      version: number;
-      lastReadAt?: number;
-      readByPrincipal?: Record<string, number>;
-    }>('bot_sessions', sess.id)!;
-    h.store.put('bot_sessions', {
-      ...rawFailedSess,
-      lastReadAt: failedEndedAt + 1,
-      readByPrincipal: { ...(rawFailedSess.readByPrincipal ?? {}), owner: failedEndedAt + 1 },
-    });
-    await h.domains.handlers['conversations.markRead']({ botId: b1.id, sessionId: sess.id });
+    // markRead itself advances lastReadAt >= failedEndedAt without manual DB mutation.
+    const markReadAfterErr = (await h.domains.handlers['conversations.markRead']({
+      botId: b1.id,
+      sessionId: sess.id,
+    })) as { lastReadAt?: number };
+    assert.ok((markReadAfterErr.lastReadAt ?? 0) >= failedEndedAt);
     const listCleared = (await h.domains.handlers['conversations.list']({
       botId: b1.id,
     })) as Array<{
@@ -343,6 +337,14 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
     assert.equal(rowCleared?.runtimeSummary?.state, 'idle');
     assert.equal(rowCleared?.runtimeSummary?.lastError, undefined);
     assert.equal(rowCleared?.runtimeSummary?.lastErrorAt, undefined);
+
+    // Manual markUnread surfaces latestActivityAt >= failedEndedAt so foreground suppression holds.
+    const markUnreadAfterErr = (await h.domains.handlers['conversations.markUnread']({
+      botId: b1.id,
+      sessionId: sess.id,
+    })) as { latestActivityAt?: number };
+    assert.ok((markUnreadAfterErr.latestActivityAt ?? 0) >= failedEndedAt);
+    await h.domains.handlers['conversations.markRead']({ botId: b1.id, sessionId: sess.id });
 
     // markRead must remain strictly monotonic even if existing read cursor is ahead of wall clock (NTP rollback).
     const futureCursor = Date.now() + 60_000;
@@ -390,6 +392,57 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
     assert.equal(gsList[0]?.title, '架构评审');
     assert.equal(gsList[0]?.pinned, true);
     assert.equal(gsList[0]?.runtimeSummary?.state, 'idle');
+
+    // Multi-member group round failures report the max endedAt across failed members and clear via markRead
+    // even when endedAt is ahead of wall clock (NTP rollback).
+    const roundBase = Date.now() + 100;
+    h.store.put<Run>('runs', {
+      id: 'grp-fail-bot-a',
+      version: 1,
+      status: 'failed',
+      error: 'LATE_ERROR_A',
+      createdAt: roundBase,
+      endedAt: roundBase + 5_000,
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: b1.id },
+        target: { groupChatId: gc.id, groupSessionId: gs.id, groupRoundId: 'round-max-err' },
+      },
+    } as unknown as Run);
+    h.store.put<Run>('runs', {
+      id: 'grp-fail-bot-b',
+      version: 1,
+      status: 'failed',
+      error: 'EARLY_ERROR_B',
+      createdAt: roundBase + 10,
+      endedAt: roundBase + 500,
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: b2.id },
+        target: { groupChatId: gc.id, groupSessionId: gs.id, groupRoundId: 'round-max-err' },
+      },
+    } as unknown as Run);
+    const gsErrList = (await h.domains.handlers['groupChats.sessions.list']({
+      groupChatId: gc.id,
+    })) as Array<{ id: string; runtimeSummary?: { state: string; lastError?: string; lastErrorAt?: number } }>;
+    const gsErrRow = gsErrList.find((s) => s.id === gs.id);
+    assert.equal(gsErrRow?.runtimeSummary?.state, 'error');
+    assert.equal(gsErrRow?.runtimeSummary?.lastError, 'LATE_ERROR_A');
+    assert.equal(gsErrRow?.runtimeSummary?.lastErrorAt, roundBase + 5_000);
+
+    await h.domains.handlers['groupChats.sessions.markRead']({ groupChatId: gc.id, groupSessionId: gs.id });
+    const gsClearedList = (await h.domains.handlers['groupChats.sessions.list']({
+      groupChatId: gc.id,
+    })) as Array<{ id: string; runtimeSummary?: { state: string; lastError?: string; lastErrorAt?: number } }>;
+    assert.equal(gsClearedList.find((s) => s.id === gs.id)?.runtimeSummary?.state, 'idle');
+    assert.equal(gsClearedList.find((s) => s.id === gs.id)?.runtimeSummary?.lastErrorAt, undefined);
+
+    const gsUnreadRes = (await h.domains.handlers['groupChats.sessions.markUnread']({
+      groupChatId: gc.id,
+      groupSessionId: gs.id,
+    })) as { latestActivityAt?: number } | undefined;
+    assert.equal(gsUnreadRes?.latestActivityAt, roundBase + 5_000);
+    await h.domains.handlers['groupChats.sessions.markRead']({ groupChatId: gc.id, groupSessionId: gs.id });
 
     await h.domains.handlers['groupChats.sessions.archive']({ groupChatId: gc.id, groupSessionId: gs.id });
     const archivedList = (await h.domains.handlers['groupChats.sessions.list']({
