@@ -173,3 +173,22 @@ test('Mobile mid-sentence caret inference preserves trigger detection in middle 
   assert.equal(trigger.end, 7);
   assert.equal(trigger.query, '');
 });
+
+test('Mobile conversation sheets share SessionStateIndicator with distinct error icon and reduceMotion-aware running pulse', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const mobileSrc = dirname(fileURLToPath(import.meta.url));
+  const indicator = readFileSync(join(mobileSrc, 'components/SessionStateIndicator.tsx'), 'utf8');
+  assert.match(indicator, /name="alertCircle"/);
+  assert.match(indicator, /theme\.reduceMotion/);
+  assert.match(indicator, /theme\.colors\.accentWash/);
+  for (const rel of [
+    'components/BotModals.tsx',
+    'components/GroupChatModals.tsx',
+    'features/projects/MobileProjectConversationsSheet.tsx',
+  ]) {
+    const src = readFileSync(join(mobileSrc, rel), 'utf8');
+    assert.match(src, /<SessionStateIndicator\s+state=\{st\}\s*\/>/, `${rel} should render SessionStateIndicator`);
+  }
+});

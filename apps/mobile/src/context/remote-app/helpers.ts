@@ -99,7 +99,8 @@ function areRuntimeSummariesEqual(
     a.contextPercent === b.contextPercent &&
     a.planMode === b.planMode &&
     a.pinned === b.pinned &&
-    a.lastError === b.lastError
+    a.lastError === b.lastError &&
+    a.lastErrorAt === b.lastErrorAt
   );
 }
 

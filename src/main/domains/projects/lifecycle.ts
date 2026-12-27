@@ -598,9 +598,10 @@ export function listProjectConversations(
     }
     const latestRun = sRuns.find((r) => !isSupersededSteerRun(r));
     const principalLastReadAt = resolveSessionReadCursor(session, callerPrincipalId);
+    const latestRunErrorAt = latestRun?.endedAt ?? latestRun?.createdAt ?? 0;
     const hasRecentError =
       Boolean(latestRun && (latestRun.status === 'failed' || latestRun.status === 'interrupted')) &&
-      (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
+      latestRunErrorAt > principalLastReadAt;
     const hasUnreadMessage =
       typeof session.lastAssistantMessageAt === 'number' && session.lastAssistantMessageAt > principalLastReadAt;
     const unreadDone = !isRunning && hasUnreadMessage;
@@ -618,6 +619,7 @@ export function listProjectConversations(
       ...(session.planMode ? { planMode: true } : {}),
       ...(session.pinned ? { pinned: true } : {}),
       ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
+      ...(hasRecentError && latestRunErrorAt > 0 ? { lastErrorAt: latestRunErrorAt } : {}),
     };
 
     results.push({
@@ -668,6 +670,7 @@ export function listProjectConversations(
         (r.status === 'failed' || r.status === 'interrupted') && (r.endedAt ?? r.createdAt ?? 0) > principalLastReadAt,
     );
     const hasRecentError = Boolean(recentFailedRun);
+    const recentFailedRunAt = recentFailedRun?.endedAt ?? recentFailedRun?.createdAt ?? 0;
     const hasUnreadMessage =
       typeof gSession.lastBotMessageAt === 'number' && gSession.lastBotMessageAt > principalLastReadAt;
     const unreadDone = !isRunning && hasUnreadMessage;
@@ -684,6 +687,7 @@ export function listProjectConversations(
       hasUnreadMessage,
       ...(gSession.pinned ? { pinned: true } : {}),
       ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
+      ...(hasRecentError && recentFailedRunAt > 0 ? { lastErrorAt: recentFailedRunAt } : {}),
     };
 
     results.push({

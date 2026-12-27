@@ -14,10 +14,10 @@ export type UnreadEntityKind = 'bot' | 'group';
  * Returns true when a BOT or Group Chat session currently holds an unread assistant/bot
  * reply for the signed-in principal, even if another run is actively executing.
  */
-export function shouldAutoMarkSessionRead(
+export function hasUnreadSessionReply(
   session:
     | {
-        runtimeSummary?: Pick<ConversationRuntimeSummary, 'unreadDone' | 'hasUnreadMessage'>;
+        runtimeSummary?: Partial<Pick<ConversationRuntimeSummary, 'unreadDone' | 'hasUnreadMessage'>>;
         lastAssistantMessageAt?: number;
         lastBotMessageAt?: number;
         lastReadAt?: number;
@@ -44,6 +44,28 @@ export function shouldAutoMarkSessionRead(
 }
 
 /**
+ * Returns true when a BOT or Group Chat session should automatically invoke `markRead`
+ * upon being viewed in the foreground: either it holds an unread assistant/bot reply
+ * OR an unacknowledged recent run error (`runtimeSummary.state === 'error'`).
+ */
+export function shouldAutoMarkSessionRead(
+  session:
+    | {
+        runtimeSummary?: Partial<Pick<ConversationRuntimeSummary, 'state' | 'unreadDone' | 'hasUnreadMessage'>>;
+        lastAssistantMessageAt?: number;
+        lastBotMessageAt?: number;
+        lastReadAt?: number;
+      }
+    | undefined,
+): boolean {
+  if (!session) return false;
+  if (session.runtimeSummary?.state === 'error') {
+    return true;
+  }
+  return hasUnreadSessionReply(session);
+}
+
+/**
  * Computes the strict local visible read watermark for optimistic/offline `markRead`
  * WITHOUT using `Date.now()` or `inboxSnapshot.generatedAt`.
  *
@@ -64,6 +86,7 @@ export function computeLocalVisibleReadWatermark(params: {
     lastAssistantMessageAt?: number;
     lastBotMessageAt?: number;
     lastReadAt?: number;
+    runtimeSummary?: Pick<ConversationRuntimeSummary, 'lastErrorAt'>;
   };
   inboxSnapshot?: UnifiedInboxSnapshot | null;
   cachedMessages?: readonly {
@@ -83,6 +106,7 @@ export function computeLocalVisibleReadWatermark(params: {
   take(params.session?.lastAssistantMessageAt);
   take(params.session?.lastBotMessageAt);
   take(params.session?.lastReadAt);
+  take(params.session?.runtimeSummary?.lastErrorAt);
 
   if (params.inboxSnapshot?.unreadConversations) {
     for (const entry of params.inboxSnapshot.unreadConversations) {
@@ -297,7 +321,7 @@ export function computeNextEntityUnreadCountAfterRead(params: {
     let remaining = 0;
     for (const sess of entitySessions) {
       if (sess.archived || sess.id === sessionId) continue;
-      if (shouldAutoMarkSessionRead(sess)) remaining += 1;
+      if (hasUnreadSessionReply(sess)) remaining += 1;
     }
     return remaining;
   }

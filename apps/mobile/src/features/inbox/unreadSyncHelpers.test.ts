@@ -11,6 +11,7 @@ import {
   computeNextEntityUnreadCountAfterRead,
   extractAuthoritativeReadWatermark,
   findPreferredUnreadSessionId,
+  hasUnreadSessionReply,
   reconcileRosterUnreadFromInbox,
   shouldAutoMarkSessionRead,
 } from './unreadSyncHelpers';
@@ -94,6 +95,16 @@ test('shouldAutoMarkSessionRead handles unreadDone, running-session hasUnreadMes
   // Legacy host fallback without runtimeSummary.
   assert.equal(shouldAutoMarkSessionRead({ lastAssistantMessageAt: 5_000, lastReadAt: 4_000 }), true);
   assert.equal(shouldAutoMarkSessionRead({ lastAssistantMessageAt: 5_000, lastReadAt: 5_000 }), false);
+
+  // Unacknowledged recent run error (state === 'error') MUST trigger auto-markRead even when
+  // hasUnreadMessage is false (failed turn emitted no assistant reply), without inflating unread reply count.
+  const errorOnlySession = {
+    lastAssistantMessageAt: 4_000,
+    lastReadAt: 5_000,
+    runtimeSummary: { state: 'error' as const, unreadDone: false, hasUnreadMessage: false },
+  };
+  assert.equal(shouldAutoMarkSessionRead(errorOnlySession), true);
+  assert.equal(hasUnreadSessionReply(errorOnlySession), false);
 });
 
 test('computeLocalVisibleReadWatermark never uses Date.now() or snapshot.generatedAt and returns 0 when unknown', () => {
@@ -394,4 +405,54 @@ test('areBotConversationsEqual and areGroupSessionsEqual detect runtimeSummary u
     },
   };
   assert.equal(areGroupSessionsEqual([baseGroup], [nextGroup]), false);
+});
+
+test('computeLocalVisibleReadWatermark includes runtimeSummary.lastErrorAt and unreadCount fallback ignores error-only siblings', () => {
+  assert.equal(
+    computeLocalVisibleReadWatermark({
+      entityKind: 'bot',
+      entityId: 'bot-1',
+      sessionId: 'sess-err',
+      session: {
+        lastAssistantMessageAt: 4_000,
+        lastReadAt: 5_000,
+        runtimeSummary: { lastErrorAt: 9_500 },
+      },
+    }),
+    9_500,
+  );
+
+  // Sibling error-only session must NOT be counted as an unread assistant reply.
+  assert.equal(
+    computeNextEntityUnreadCountAfterRead({
+      entityKind: 'bot',
+      entityId: 'bot-1',
+      sessionId: 'sess-1',
+      currentUnreadCount: 1,
+      nextInboxSnapshot: null,
+      entitySessions: [
+        {
+          id: 'sess-1',
+          runtimeSummary: {
+            state: 'unread_done',
+            queuedCount: 0,
+            pendingAttentionCount: 0,
+            unreadDone: true,
+            hasUnreadMessage: true,
+          },
+        },
+        {
+          id: 'sess-err',
+          runtimeSummary: {
+            state: 'error',
+            queuedCount: 0,
+            pendingAttentionCount: 0,
+            unreadDone: false,
+            hasUnreadMessage: false,
+          },
+        },
+      ],
+    }),
+    0,
+  );
 });

@@ -114,6 +114,7 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
               (r.endedAt ?? r.createdAt ?? 0) > principalLastReadAt,
           );
           const hasRecentError = Boolean(recentFailedRun);
+          const recentFailedRunAt = recentFailedRun?.endedAt ?? recentFailedRun?.createdAt ?? 0;
           const hasUnreadMessage = typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > principalLastReadAt;
           const unreadDone = !isRunning && hasUnreadMessage;
           const runtimeSummary: ConversationRuntimeSummary = {
@@ -129,6 +130,7 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
             hasUnreadMessage,
             ...(s.pinned ? { pinned: true } : {}),
             ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
+            ...(hasRecentError && recentFailedRunAt > 0 ? { lastErrorAt: recentFailedRunAt } : {}),
           };
           return {
             ...stripInternalGroupSessionFields(s),

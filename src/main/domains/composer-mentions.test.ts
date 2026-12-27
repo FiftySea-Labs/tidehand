@@ -293,6 +293,57 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
     assert.equal(listIdle.find((s) => s.id === sess.id)?.runtimeSummary?.state, 'idle');
     assert.equal(listIdle.find((s) => s.id === sess.id)?.runtimeSummary?.hasUnreadMessage, false);
 
+    // Failed run with no new assistant reply enters state='error' with lastErrorAt and clears on markRead.
+    const failedSent = (await h.domains.handlers['conversations.send']({
+      botId: b1.id,
+      sessionId: sess.id,
+      requestId: 'req-status-fail-1',
+      text: 'continue after error',
+    })) as { runId: string };
+    const failedRun = h.store.get<Run>('runs', failedSent.runId)!;
+    const failedEndedAt = Date.now() + 50;
+    h.store.put<Run>('runs', {
+      ...failedRun,
+      status: 'failed',
+      error: 'MODEL_TOOL_DENIED',
+      endedAt: failedEndedAt,
+    });
+    const listError = (await h.domains.handlers['conversations.list']({
+      botId: b1.id,
+    })) as Array<{
+      id: string;
+      runtimeSummary?: { state: string; hasUnreadMessage?: boolean; lastError?: string; lastErrorAt?: number };
+    }>;
+    const rowError = listError.find((s) => s.id === sess.id);
+    assert.equal(rowError?.runtimeSummary?.state, 'error');
+    assert.equal(rowError?.runtimeSummary?.hasUnreadMessage, false);
+    assert.equal(rowError?.runtimeSummary?.lastError, 'MODEL_TOOL_DENIED');
+    assert.equal(rowError?.runtimeSummary?.lastErrorAt, failedEndedAt);
+
+    // Advance read cursor past failedEndedAt via markRead (wait >=50ms or advance via future monotonic clock).
+    const rawFailedSess = h.store.get<{
+      id: string;
+      version: number;
+      lastReadAt?: number;
+      readByPrincipal?: Record<string, number>;
+    }>('bot_sessions', sess.id)!;
+    h.store.put('bot_sessions', {
+      ...rawFailedSess,
+      lastReadAt: failedEndedAt + 1,
+      readByPrincipal: { ...(rawFailedSess.readByPrincipal ?? {}), owner: failedEndedAt + 1 },
+    });
+    await h.domains.handlers['conversations.markRead']({ botId: b1.id, sessionId: sess.id });
+    const listCleared = (await h.domains.handlers['conversations.list']({
+      botId: b1.id,
+    })) as Array<{
+      id: string;
+      runtimeSummary?: { state: string; lastError?: string; lastErrorAt?: number };
+    }>;
+    const rowCleared = listCleared.find((s) => s.id === sess.id);
+    assert.equal(rowCleared?.runtimeSummary?.state, 'idle');
+    assert.equal(rowCleared?.runtimeSummary?.lastError, undefined);
+    assert.equal(rowCleared?.runtimeSummary?.lastErrorAt, undefined);
+
     // markRead must remain strictly monotonic even if existing read cursor is ahead of wall clock (NTP rollback).
     const futureCursor = Date.now() + 60_000;
     const rawSess = h.store.get<{

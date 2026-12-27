@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useCallback, useMemo, useRef } from 'react';
-import type { StructuredContextRef } from '@tidehand/composer-kit';
+import { clearSessionRuntimeSummaryOnRead, type StructuredContextRef } from '@tidehand/composer-kit';
 import {
   RemoteProtocolError,
   type MessageCardActionMeta,
@@ -750,12 +750,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
                   lastReadAt: Math.max(s.lastReadAt ?? 0, readWatermark),
                   ...(s.runtimeSummary
                     ? {
-                        runtimeSummary: {
-                          ...s.runtimeSummary,
-                          unreadDone: false,
-                          hasUnreadMessage: false,
-                          state: s.runtimeSummary.state === 'unread_done' ? 'idle' : s.runtimeSummary.state,
-                        },
+                        runtimeSummary: clearSessionRuntimeSummaryOnRead(s.runtimeSummary),
                       }
                     : {}),
                 }

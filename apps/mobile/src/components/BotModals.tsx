@@ -33,6 +33,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { SessionProjectBadge } from './SessionProjectBadge';
+import { SessionStateIndicator } from './SessionStateIndicator';
 import { botModalStyles as styles } from './bot-modals/botModalStyles';
 import { SessionRegenerateTitlePill } from './bot-modals/SessionRegenerateTitlePill';
 import {
@@ -177,17 +178,6 @@ export function SessionSwitcherModal(props: {
     });
   }
 
-  const stateDotColor = useCallback(
-    (state: ConversationRuntimeState): string | null => {
-      if (state === 'awaiting') return theme.colors.warning;
-      if (state === 'error') return theme.colors.danger;
-      if (state === 'running') return theme.colors.accent;
-      if (state === 'unread_done') return theme.colors.success;
-      return null;
-    },
-    [theme.colors],
-  );
-
   const keyExtractor = useCallback((conv: MobileConversationItem) => conv.id, []);
 
   const renderConversationRow = useCallback(
@@ -198,7 +188,6 @@ export function SessionSwitcherModal(props: {
       const isBusy = busyId === conv.id;
       const isSystem = Boolean(conv.purpose && conv.purpose !== 'chat');
       const st = effectiveState(conv);
-      const dotColor = stateDotColor(st);
       const queuedCount = conv.runtimeSummary?.queuedCount ?? 0;
       const ctxPct = conv.runtimeSummary?.contextPercent;
       const sourceTag =
@@ -278,7 +267,7 @@ export function SessionSwitcherModal(props: {
                     pressed && !active ? { backgroundColor: theme.colors.quiet } : null,
                   ]}
                 >
-                  {dotColor ? <View style={[styles.stateDot, { backgroundColor: dotColor }]} /> : null}
+                  <SessionStateIndicator state={st} />
                   <View style={styles.sessionTitleCluster}>
                     <Text
                       style={{
@@ -526,17 +515,7 @@ export function SessionSwitcherModal(props: {
         </View>
       );
     },
-    [
-      busyId,
-      chatConversations.length,
-      editTitle,
-      editingId,
-      effectiveState,
-      menuSessionId,
-      props,
-      stateDotColor,
-      theme,
-    ],
+    [busyId, chatConversations.length, editTitle, editingId, effectiveState, menuSessionId, props, theme],
   );
 
   const filterTabs: Array<{ id: SessionFilterTab; label: string; count: number }> = [

@@ -335,7 +335,9 @@ export function scopeSessionRuntimeSummaryForPolicy<T extends Record<string, unk
 
   const isRunning =
     rawSummary.state === 'running' || rawSummary.state === 'awaiting' || (rawSummary.queuedCount ?? 0) > 0;
-  const hasRecentError = typeof rawSummary.lastError === 'string' && rawSummary.lastError.length > 0;
+  const hasRecentError =
+    (typeof rawSummary.lastError === 'string' && rawSummary.lastError.length > 0) ||
+    (typeof rawSummary.lastErrorAt === 'number' && rawSummary.lastErrorAt > 0);
   const nextState = resolveConversationRuntimeState({
     pendingAttentionCount: actionableCount,
     hasRecentError,

@@ -439,7 +439,14 @@ export function GroupSessionPopover(props: {
                           }}
                         >
                           <Show when={st() !== 'idle'}>
-                            <span class={`session-state-dot is-${st()}`} aria-hidden="true" />
+                            <Show
+                              when={st() === 'error'}
+                              fallback={<span class={`session-state-dot is-${st()}`} aria-hidden="true" />}
+                            >
+                              <span class="session-row-leading-icon is-error" aria-hidden="true">
+                                <Icon name="alertCircle" size="xs" />
+                              </span>
+                            </Show>
                           </Show>
                           <span class="session-row-title-line">
                             <Show when={isCurrent() && st() === 'idle'}>

@@ -112,7 +112,16 @@ export function ProjectConversationRow(props: {
             >
               <Show
                 when={props.runtimeState === 'draft'}
-                fallback={<span class={`session-state-dot is-${props.runtimeState}`} aria-hidden="true" />}
+                fallback={
+                  <Show
+                    when={props.runtimeState === 'error'}
+                    fallback={<span class={`session-state-dot is-${props.runtimeState}`} aria-hidden="true" />}
+                  >
+                    <span class="session-row-leading-icon is-error" aria-hidden="true">
+                      <Icon name="alertCircle" size="xs" />
+                    </span>
+                  </Show>
+                }
               >
                 <span class="session-row-leading-icon is-draft">
                   <Icon name="edit" size="xs" />
