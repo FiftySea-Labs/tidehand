@@ -185,6 +185,63 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
     return { ok: true, value: resultValue };
   },
 
+  'workspace.downloadInit': async (ctx, input, device, policy) => {
+    const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+    const fileToken =
+      typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
+    const relativePath =
+      typeof input.relativePath === 'string' && input.relativePath.trim()
+        ? input.relativePath.trim()
+        : typeof input.path === 'string' && input.path.trim()
+          ? input.path.trim()
+          : '';
+    if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
+    if (!fileToken && !relativePath) {
+      return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'relativePath' } } };
+    }
+
+    const origin = ctx.buildAuthoritativeOrigin(device, policy);
+    const loaded = await ctx.invokeHostAction('workspace.downloadInit', {
+      botId,
+      ...(fileToken ? { fileToken } : {}),
+      ...(relativePath ? { relativePath } : {}),
+      ...(typeof input.sessionId === 'string' ? { sessionId: input.sessionId } : {}),
+      origin,
+    });
+    if (!loaded.ok || !loaded.value || typeof loaded.value !== 'object') {
+      return loaded;
+    }
+
+    const file = loaded.value as {
+      relativePath?: string;
+      name?: string;
+      mimeType?: string;
+      bytes?: Buffer;
+    };
+    if (!Buffer.isBuffer(file.bytes) || !file.name) {
+      return { ok: false, error: { code: 'RESOURCE_UNREADABLE' } };
+    }
+    try {
+      const chunkSize = typeof input.chunkSize === 'number' ? input.chunkSize : undefined;
+      const variant = typeof input.variant === 'string' ? input.variant : undefined;
+      const caps = device.capabilities ?? ctx.negotiatedCapabilities(device.deviceId);
+      const value = await ctx.transferManager.initWorkspaceFileDownload(device.deviceId, {
+        botId,
+        relPath: file.relativePath || file.name,
+        name: file.name,
+        mimeType: file.mimeType || 'application/octet-stream',
+        bytes: file.bytes,
+        chunkSize,
+        variant,
+        allowVideoVariant: caps.has(VIDEO_PREVIEW_CAPABILITY),
+      });
+      return { ok: true, value };
+    } catch (error) {
+      if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
+      return { ok: false, error: { code: 'APPLICATION_ERROR' } };
+    }
+  },
+
   'projects.files.downloadInit': async (ctx, input, device, policy) => {
     const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
     const rawRelPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';

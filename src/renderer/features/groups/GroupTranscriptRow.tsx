@@ -70,7 +70,7 @@ export interface GroupTranscriptRowProps {
   retryingRunId?: string;
   onPreviewAttachment: (att: AttachmentMeta) => void;
   onShareMenuOpenChange: (msgId: string, open: boolean) => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onA2uiAction: (
     messageId: string,
@@ -227,7 +227,12 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
                 <>
                   <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
                     <p class="live-wrap">
-                      <MentionInlineText text={msg().text} highlightAllBroadcast botsById={props.botsById} />
+                      <MentionInlineText
+                        text={msg().text}
+                        highlightAllBroadcast
+                        botsById={props.botsById}
+                        onOpenLocalPath={props.onOpenLocalPath ? (p) => props.onOpenLocalPath!(p) : undefined}
+                      />
                     </p>
                     <Show when={isCollapsed()}>
                       <div class="user-msg-fold-mask" aria-hidden="true" />
@@ -431,7 +436,9 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
                     scopeKey={msg().id}
                     workspaceOwner={{ kind: 'bot', id: senderBot().id }}
                     disabled={props.readOnly || isStreaming()}
-                    onOpenLocalPath={props.onOpenLocalPath}
+                    onOpenLocalPath={
+                      props.onOpenLocalPath ? (p) => props.onOpenLocalPath!(p, senderBot().id) : undefined
+                    }
                     onOpenPdfCitation={props.onOpenPdfCitation}
                     onA2uiAction={(act, summary, blockId, cardAction, displayText) =>
                       props.onA2uiAction(msg().id, msg().runId, act, summary, blockId, cardAction, displayText)

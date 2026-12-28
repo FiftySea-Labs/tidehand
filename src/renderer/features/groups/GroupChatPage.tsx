@@ -75,6 +75,7 @@ import { GroupInspector } from './GroupInspector';
 import { GroupSequentialTrail } from './GroupSequentialTrail';
 import { GroupSessionPopover } from './GroupSessionPopover';
 import { GroupTranscriptRow } from './GroupTranscriptRow';
+import { ChatLocalFilePreviewHost, createChatLocalFilePreview } from '../bots/files/ChatLocalFilePreviewHost';
 import {
   renderMentionDisplayText,
   type BotGroup,
@@ -139,6 +140,12 @@ export function GroupChatPage(props: {
   const [expandedUserIds, setExpandedUserIds] = createSignal<Record<string, boolean>>({});
   const [foldedBotIds, setFoldedBotIds] = createSignal<Record<string, boolean>>({});
   const [previewAttachment, setPreviewAttachment] = createSignal<AttachmentMeta>();
+  const localFilePreview = createChatLocalFilePreview({
+    botId: () => memberBots()[0]?.id,
+    sessionId: () => selectedSessionId(),
+    fallbackBotIds: () => memberBots().map((b) => b.id),
+    archived: () => readOnly(),
+  });
   const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
   const [navKeepMessageId, setNavKeepMessageId] = createSignal<string | null>(null);
   const [pinnedJumpId, setPinnedJumpId] = createSignal<string | undefined>(undefined);
@@ -726,6 +733,7 @@ export function GroupChatPage(props: {
         onDismissFailedRun={dismissFailedMemberRun}
         retryingRunId={retryingRunId()}
         onPreviewAttachment={setPreviewAttachment}
+        onOpenLocalPath={(rawPath, senderBotId) => localFilePreview.openLocalPath(rawPath, senderBotId)}
         onShareMenuOpenChange={(msgId, open) =>
           setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))
         }
@@ -925,6 +933,7 @@ export function GroupChatPage(props: {
           />
         )}
       </Show>
+      <ChatLocalFilePreviewHost controller={localFilePreview} />
       <ConversationSharePreviewModal controller={groupShare} />
     </WorkspaceLayout>
   );

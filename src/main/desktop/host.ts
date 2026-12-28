@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { app, clipboard, dialog, powerMonitor, powerSaveBlocker, screen, shell, systemPreferences } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  powerMonitor,
+  powerSaveBlocker,
+  screen,
+  shell,
+  systemPreferences,
+} from 'electron';
 import type { HostChangeDetail } from '../../shared/host';
 import { createCoreHost, type CoreHostAdapters, type CoreHostPlatformHooks } from '../core/host';
 import type { MacPermissionsSnapshot } from '../integrations/computer-use';
@@ -98,6 +108,13 @@ function createElectronPlatformHooks(
     },
     showItemInFolder: (targetPath) => {
       shell.showItemInFolder(targetPath);
+    },
+    previewFile: (targetPath, displayName) => {
+      if (process.platform !== 'darwin') return false;
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      if (!win || win.isDestroyed()) return false;
+      win.previewFile(targetPath, displayName);
+      return true;
     },
     trashItem: async (targetPath) => {
       await shell.trashItem(targetPath);

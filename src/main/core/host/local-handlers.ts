@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, relative, resolve } from 'node:path';
-import { classifyLocalImageHref } from '@tidehand/composer-kit';
+import { classifyLocalImageHref, isDangerousExecutableFileName } from '@tidehand/composer-kit';
+import { MAX_ATTACHMENT_BYTES } from '../../../shared/attachments';
 import { findAppCatalogEntry } from '../../../shared/app-catalog';
 import { HostError, type Data, type Handlers, type ObjectRef, type Runs, type Store } from '../../../shared/host';
 import { isSystemPermissionSettingsArea } from '../../../shared/system-permissions';
@@ -11,7 +12,12 @@ import { registerArtifactView } from '../../desktop/artifact-sandbox';
 import { registerMcpAppView } from '../../desktop/mcp-sandbox';
 import { registerPreviewBuffer, registerPreviewFile, registerPreviewFromDataUrl } from '../../desktop/preview-protocol';
 import { classifyAttachment } from '../../domains/attachments';
-import { buildUnifiedFilePreview } from '../../domains/file-preview';
+import {
+  buildUnifiedFilePreview,
+  isInlinePlayableAudio,
+  MAX_LOCAL_AUDIO_PREVIEW_BYTES,
+} from '../../domains/file-preview';
+import { isHardBlockedPreviewPath } from '../../domains/workspace-file-resolver';
 import { createElectronOffscreenRenderer } from '../../domains/html-offscreen-renderer';
 import { validateImageBuffer } from '../../domains/image-validation';
 import { PROJECT_AUDIO_EXT_MIMES } from '../../domains/projects/audio-transcribe';
@@ -327,15 +333,22 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
 
     'previewProtocol.registerWorkspaceFile': (input) => {
       if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+      const fileToken =
+        typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
       const requested =
         typeof input.path === 'string' && input.path.trim()
           ? input.path.trim()
           : typeof input.relativePath === 'string' && input.relativePath.trim()
             ? input.relativePath.trim()
             : '';
-      if (!requested) throw new HostError('INVALID_INPUT');
+      if (!fileToken && !requested) throw new HostError('INVALID_INPUT');
       if (!domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
-      const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false);
+      const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
+        ...(fileToken ? { fileToken } : {}),
+      });
+      if (isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
       let info: import('node:fs').Stats;
       try {
         info = statSync(resolved.realPath);
@@ -343,12 +356,14 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         throw new HostError('RESOURCE_UNREADABLE');
       }
       if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
-      const maxWorkspacePreviewBytes = 50 * 1024 * 1024;
+      const fileName = basename(resolved.realPath);
+      const classified = classifyAttachment(fileName);
+      const maxWorkspacePreviewBytes = isInlinePlayableAudio(fileName, classified.mimeType)
+        ? MAX_LOCAL_AUDIO_PREVIEW_BYTES
+        : MAX_ATTACHMENT_BYTES;
       if (info.size > maxWorkspacePreviewBytes) {
         throw new HostError('FILE_TOO_LARGE', { maxBytes: maxWorkspacePreviewBytes });
       }
-      const fileName = basename(resolved.realPath);
-      const classified = classifyAttachment(fileName);
       return registerPreviewFile({
         filePath: resolved.realPath,
         name: fileName,
@@ -561,6 +576,8 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
 
     'workspace.revealOrOpen': async (input) => {
       if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+      const fileToken =
+        typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
       const requested =
         typeof input.path === 'string'
           ? input.path.trim()
@@ -569,15 +586,25 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
             : '';
       const mode = input.mode === 'openSystem' ? 'openSystem' : 'reveal';
       if (!domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
-      const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false);
+      const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
+        ...(fileToken ? { fileToken } : {}),
+      });
+      if (isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
       const info = statSync(resolved.realPath);
 
       if (mode === 'openSystem') {
-        if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
-        if (info.isFile()) {
-          const classified = classifyAttachment(basename(resolved.realPath));
-          if (classified.dangerous) throw new HostError('DANGEROUS_FILE_BLOCKED');
+        const mustRevealOnly =
+          resolved.isExternal === true ||
+          isDangerousExecutableFileName(resolved.realPath) ||
+          (info.isFile() && classifyAttachment(basename(resolved.realPath)).dangerous);
+        if (mustRevealOnly) {
+          if (!platform.showItemInFolder) throw new HostError('DANGEROUS_FILE_BLOCKED');
+          platform.showItemInFolder(resolved.realPath);
+          return { ok: true, revealed: true, downgradedToReveal: true };
         }
+        if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
         const ok = await platform.openPath(resolved.realPath);
         return { ok, opened: ok };
       }
@@ -590,6 +617,28 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
       platform.showItemInFolder(resolved.realPath);
       return { ok: true, revealed: true };
+    },
+
+    'workspace.quickLook': (input) => {
+      if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+      if (!platform.previewFile || !domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
+      const fileToken =
+        typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
+      const requested =
+        typeof input.path === 'string'
+          ? input.path.trim()
+          : typeof input.relativePath === 'string'
+            ? input.relativePath.trim()
+            : '';
+      if (!fileToken && !requested) throw new HostError('INVALID_INPUT');
+      const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
+        ...(fileToken ? { fileToken } : {}),
+      });
+      if (isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
+      const opened = platform.previewFile(resolved.realPath, basename(resolved.realPath));
+      return { ok: opened, opened };
     },
 
     'attachments.reveal': async (input) => {

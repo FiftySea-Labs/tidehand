@@ -153,6 +153,7 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
   numberOfLines?: number;
   selectable?: boolean;
   highlightAllBroadcast?: boolean;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onTextLayout?: (e: NativeSyntheticEvent<TextLayoutEventData>) => void;
 }) {
   const { theme } = useMobileTheme();
@@ -184,7 +185,7 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
         if (seg.kind !== 'mention') {
           return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
         }
-        return (
+        const pill = (
           <InlineMentionPill
             key={idx}
             mentionKind={seg.mentionKind}
@@ -196,6 +197,15 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
             standalone={isStandaloneMentionsOnly}
           />
         );
+        if ((seg.mentionKind === 'file' || seg.mentionKind === 'dir') && seg.id && props.onOpenLocalPath) {
+          const target = seg.mentionKind === 'dir' && !seg.id.endsWith('/') ? `${seg.id}/` : seg.id;
+          return (
+            <Text key={idx} onPress={() => void props.onOpenLocalPath?.(target)}>
+              {pill}
+            </Text>
+          );
+        }
+        return pill;
       })}
     </AndroidSelectionMenuText>
   );

@@ -414,6 +414,284 @@ export async function readRemoteWorkspaceImage(
   return client.invoke('remote.workspaceReadImage', { botId, relativePath });
 }
 
+export interface MobileWorkspaceResolveFileResult {
+  found: boolean;
+  entryKind?: 'file' | 'directory';
+  ambiguous?: boolean;
+  candidates?: Array<{ displayPath: string; relativePath: string }>;
+  fileToken?: string;
+  relativePath?: string;
+  displayPath?: string;
+  name?: string;
+  mimeType?: string;
+  bytes?: number;
+  mtimeMs?: number;
+  previewKind?:
+    | 'image'
+    | 'video'
+    | 'audio'
+    | 'pdf'
+    | 'epub'
+    | 'markdown'
+    | 'text'
+    | 'html'
+    | 'sheet'
+    | 'docx'
+    | 'pptx'
+    | 'unsupported';
+  isExternal?: boolean;
+  lineStart?: number;
+  lineEnd?: number;
+  reason?: string;
+}
+
+export interface MobileWorkspacePreviewFileResult {
+  path: string;
+  relativePath?: string;
+  displayPath: string;
+  name: string;
+  mimeType?: string;
+  bytes: number;
+  mtimeMs?: number;
+  writable: boolean;
+  editable: boolean;
+  isExternal?: boolean;
+  fileToken?: string;
+  previewKind:
+    | 'image'
+    | 'video'
+    | 'audio'
+    | 'pdf'
+    | 'epub'
+    | 'markdown'
+    | 'text'
+    | 'html'
+    | 'sheet'
+    | 'docx'
+    | 'pptx'
+    | 'unsupported';
+  dataUrl?: string;
+  text?: string;
+  renderedHtml?: string;
+  language?: string;
+  truncated?: boolean;
+  sheet?: { activeSheet: string; sheets: string[]; rows: string[][]; truncated?: boolean };
+  docx?: {
+    paragraphs: string[];
+    blocks?: Array<{
+      kind: 'heading' | 'paragraph' | 'table' | 'comment';
+      level?: number;
+      text?: string;
+      author?: string;
+      rows?: string[][];
+    }>;
+    truncated?: boolean;
+  };
+  pptx?: {
+    slides: Array<{ index: number; title: string; lines: string[]; tables?: string[][][]; notes?: string }>;
+    truncated?: boolean;
+  };
+  epub?: {
+    title?: string;
+    totalChapters: number;
+    activeChapter: number;
+    chapterTitle?: string;
+    blocks: Array<{
+      kind: 'heading' | 'paragraph' | 'blockquote' | 'list_item' | 'table';
+      text?: string;
+      rows?: string[][];
+      hasHeaderRow?: boolean;
+    }>;
+    truncated?: boolean;
+  };
+  reason?: string;
+}
+
+export interface MobileProjectResolveFileResult {
+  found: boolean;
+  relPath?: string;
+  entryKind?: 'file' | 'directory';
+  ambiguous?: boolean;
+  candidates?: Array<{ displayPath: string; relativePath: string }>;
+  lineStart?: number;
+  lineEnd?: number;
+  source?: string;
+}
+
+export async function resolveRemoteWorkspaceFile(
+  client: RemoteRpcClient,
+  params: { botId: string; query: string; sessionId?: string },
+): Promise<MobileWorkspaceResolveFileResult> {
+  return client.invoke<MobileWorkspaceResolveFileResult>('workspace.resolveFile', {
+    botId: params.botId,
+    query: params.query,
+    ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+  });
+}
+
+export async function previewRemoteWorkspaceFile(
+  client: RemoteRpcClient,
+  params: {
+    botId: string;
+    relativePath?: string;
+    fileToken?: string;
+    sessionId?: string;
+    sheet?: string;
+    chapter?: number;
+  },
+): Promise<MobileWorkspacePreviewFileResult> {
+  return client.invoke<MobileWorkspacePreviewFileResult>('workspace.previewFile', {
+    botId: params.botId,
+    ...(params.fileToken ? { fileToken: params.fileToken } : {}),
+    ...(params.relativePath ? { relativePath: params.relativePath } : {}),
+    ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+    ...(params.sheet ? { sheet: params.sheet } : {}),
+    ...(typeof params.chapter === 'number' ? { chapter: params.chapter } : {}),
+  });
+}
+
+export async function resolveRemoteProjectFile(
+  client: RemoteRpcClient,
+  params: { projectId: string; query: string; sessionId?: string },
+): Promise<MobileProjectResolveFileResult> {
+  return client.invoke<MobileProjectResolveFileResult>('projects.files.resolve', {
+    projectId: params.projectId,
+    query: params.query,
+    ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+  });
+}
+
+/**
+ * Downloads a workspace file (PDF, image, video, audio, or binary original up to 50 MiB)
+ * via E2EE chunked pull (`workspace.downloadInit` + `remote.transferPullChunk`) with
+ * per-chunk and full-file SHA-256 verification.
+ */
+export async function downloadWorkspaceFileChunked(
+  client: RemoteRpcClient,
+  params: {
+    botId: string;
+    relativePath?: string;
+    fileToken?: string;
+    sessionId?: string;
+    variant?: 'original' | 'playable_mp4';
+    chunkSize?: number;
+    transport?: TransportMode | string;
+    signal?: AbortSignal;
+    onInit?: (info: { totalBytes: number; totalChunks: number; transcoded?: boolean }) => void;
+    onProgress?: (
+      percent: number,
+      receivedChunks: number,
+      totalChunks: number,
+      details?: ChunkedDownloadProgress,
+    ) => void;
+  },
+): Promise<ChunkedDownloadResult> {
+  throwIfAborted(params.signal);
+  const init = await client.invoke<{
+    transferId: string;
+    name: string;
+    mimeType: string;
+    bytes: number;
+    originalBytes?: number;
+    transcoded?: boolean;
+    sha256: string;
+    chunkSize: number;
+    totalChunks: number;
+  }>('workspace.downloadInit', {
+    botId: params.botId,
+    ...(params.fileToken ? { fileToken: params.fileToken } : {}),
+    ...(params.relativePath ? { relativePath: params.relativePath } : {}),
+    ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+    ...(params.variant ? { variant: params.variant } : {}),
+    ...(params.chunkSize ? { chunkSize: params.chunkSize } : {}),
+  });
+  let hostCancelSent = false;
+  const cancelOnHost = () => {
+    if (hostCancelSent) return;
+    hostCancelSent = true;
+    void client.invoke('remote.transferCancel', { transferId: init.transferId }).catch(() => {});
+  };
+  throwIfAborted(params.signal, cancelOnHost);
+
+  params.onInit?.({
+    totalBytes: init.bytes,
+    totalChunks: init.totalChunks,
+    transcoded: init.transcoded,
+  });
+
+  const chunks: Array<Uint8Array | undefined> = new Array(init.totalChunks);
+  let totalLen = 0;
+  let completed = 0;
+  let nextIdx = 0;
+  const concurrency = Math.min(resolveMobileDownloadConcurrency(params.transport), Math.max(1, init.totalChunks));
+
+  const worker = async () => {
+    while (nextIdx < init.totalChunks) {
+      throwIfAborted(params.signal, cancelOnHost);
+      const i = nextIdx++;
+      const part = await client.invoke<{
+        transferId: string;
+        index: number;
+        total: number;
+        dataB64: string;
+        sha256: string;
+      }>('remote.transferPullChunk', { transferId: init.transferId, index: i });
+      throwIfAborted(params.signal, cancelOnHost);
+
+      const data = base64ToBytes(part.dataB64);
+      let actualChunkHash: string;
+      try {
+        actualChunkHash = await computeMobileSha256Hex(data, { signal: params.signal });
+      } catch (err) {
+        if (params.signal?.aborted) cancelOnHost();
+        throw err;
+      }
+      throwIfAborted(params.signal, cancelOnHost);
+      if (actualChunkHash !== part.sha256.toLowerCase()) {
+        throw new RemoteProtocolError('CHECKSUM_MISMATCH', { chunkIndex: i });
+      }
+      chunks[i] = data;
+      totalLen += data.byteLength;
+      completed += 1;
+      const pct = Math.min(100, Math.round((completed / Math.max(1, init.totalChunks)) * 100));
+      params.onProgress?.(pct, completed, init.totalChunks, {
+        percent: pct,
+        receivedChunks: completed,
+        totalChunks: init.totalChunks,
+        downloadedBytes: totalLen,
+        totalBytes: init.bytes,
+      });
+    }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  } catch (err) {
+    if (params.signal?.aborted) cancelOnHost();
+    throw err;
+  }
+
+  const combined = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const fullHash = await computeMobileSha256Hex(combined, { signal: params.signal });
+  if (fullHash !== init.sha256.toLowerCase()) {
+    throw new RemoteProtocolError('CHECKSUM_MISMATCH', { scope: 'full' });
+  }
+  return {
+    name: init.name,
+    mimeType: init.mimeType,
+    bytes: combined,
+    sha256: fullHash,
+    ...(typeof init.originalBytes === 'number' ? { originalBytes: init.originalBytes } : {}),
+    ...(typeof init.transcoded === 'boolean' ? { transcoded: init.transcoded } : {}),
+  };
+}
+
 export interface MobileWorkspaceFileEntry {
   path: string;
   displayPath: string;

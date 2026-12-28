@@ -2,6 +2,7 @@ import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import type {
   LibraryPreviewDocxData,
+  LibraryPreviewEpubData,
   LibraryPreviewPptxData,
   LibraryPreviewSheetData,
 } from '../../../../shared/library';
@@ -15,11 +16,30 @@ import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Loading } from '../../../ui/live';
 import { toast } from '../../../ui/toast';
 import { formatFileBytes, formatFullFileTimestamp, utf8ToBase64, type WorkspaceTreeEntry } from './file-format';
+import {
+  WorkspaceAudioPreviewView,
+  WorkspaceCodePreviewView,
+  WorkspaceEpubPreviewView,
+} from './WorkspacePreviewMediaViews';
+import '../styles/workspace-file-preview.css';
 
-type PreviewKind = 'image' | 'video' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
+type PreviewKind =
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'pdf'
+  | 'epub'
+  | 'markdown'
+  | 'text'
+  | 'html'
+  | 'sheet'
+  | 'docx'
+  | 'pptx'
+  | 'unsupported';
 
 export interface WorkspaceFilePreviewData {
   path: string;
+  relativePath?: string;
   displayPath: string;
   name: string;
   mimeType?: string;
@@ -27,6 +47,8 @@ export interface WorkspaceFilePreviewData {
   mtimeMs?: number;
   writable: boolean;
   editable: boolean;
+  isExternal?: boolean;
+  fileToken?: string;
   previewKind: PreviewKind;
   dataUrl?: string;
   text?: string;
@@ -35,24 +57,35 @@ export interface WorkspaceFilePreviewData {
   sheet?: LibraryPreviewSheetData;
   docx?: LibraryPreviewDocxData;
   pptx?: LibraryPreviewPptxData;
+  epub?: LibraryPreviewEpubData;
   renderedHtml?: string;
   blockedExternalCount?: number;
   blockedExternalOrigins?: string[];
   reason?: string;
 }
 
+const isMacDesktop = () => typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+
 /**
  * Unified workspace file preview & lightweight editor modal.
- * Supports images/SVG, local PDF streaming (`tidehand-preview://`), Markdown (rendered/edit),
- * zero-egress HTML sandbox, Office documents (XLSX/CSV/TSV/DOCX/PPTX), and UTF-8 code/text
- * editing with Cmd/Ctrl+S save and quick Finder/External/Copy/@-mention actions.
+ * Supports images/SVG, local & remote PDF/audio/video streaming (`tidehand-preview://`),
+ * Markdown (rendered/edit), zero-egress HTML sandbox, Office documents (XLSX/CSV/TSV/DOCX/PPTX),
+ * EPUB chapters, line-numbered code preview with `:line` jump highlighting, macOS Quick Look,
+ * and UTF-8 lightweight editing with Cmd/Ctrl+S save.
  */
 export function WorkspaceFilePreviewModal(props: {
   botId: string;
+  sessionId?: string;
   entry: WorkspaceTreeEntry;
+  fileToken?: string;
+  isExternal?: boolean;
+  isOutsideProject?: boolean;
+  initialLineStart?: number;
+  initialLineEnd?: number;
   archived?: boolean;
   canMention: boolean;
   onInsertMention?: (entry: WorkspaceTreeEntry) => void;
+  onLocateInSidebar?: (entry: WorkspaceTreeEntry) => void;
   onReveal?: (entry: WorkspaceTreeEntry) => void;
   onOpenExternal?: (entry: WorkspaceTreeEntry) => void;
   onCopyPath?: (entry: WorkspaceTreeEntry, mode: 'relative' | 'absolute') => void;
@@ -65,97 +98,74 @@ export function WorkspaceFilePreviewModal(props: {
   const [loading, setLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal<unknown>();
   const [selectedSheet, setSelectedSheet] = createSignal<string | undefined>();
+  const [selectedChapter, setSelectedChapter] = createSignal<number | undefined>();
   const [viewMode, setViewMode] = createSignal<'preview' | 'edit'>('preview');
   const [draft, setDraft] = createSignal('');
   const [savedFlag, setSavedFlag] = createSignal(false);
+  const [imageUrl, setImageUrl] = createSignal<string>();
   const [imageError, setImageError] = createSignal(false);
   const [pdfUrl, setPdfUrl] = createSignal<string>();
   const [pdfError, setPdfError] = createSignal(false);
   const [videoUrl, setVideoUrl] = createSignal<string>();
   const [videoError, setVideoError] = createSignal(false);
+  const [audioUrl, setAudioUrl] = createSignal<string>();
+  const [audioError, setAudioError] = createSignal(false);
   const [allowExternalAssets, setAllowExternalAssets] = createSignal(false);
   const saveAction = createHostAction();
 
   let fetchEpoch = 0;
 
-  async function loadPreview(sheet?: string) {
+  async function loadPreview(sheet?: string, chapter?: number) {
     const epoch = ++fetchEpoch;
     setLoading(true);
     setLoadError(undefined);
     setImageError(false);
     setPdfError(false);
     setVideoError(false);
+    setAudioError(false);
     setAllowExternalAssets(false);
-    const loadForPath = async (targetPath: string, relPath: string) => {
-      if (remote.isRemote()) {
-        const res = await invoke<{
-          path: string;
-          displayPath: string;
-          name: string;
-          text: string;
-          bytes: number;
-          writable: boolean;
-        }>('workspace.readFile', {
-          botId: props.botId,
-          path: targetPath,
-          relativePath: relPath,
-        });
-        if (epoch !== fetchEpoch) return;
-        const isMd = /\.(md|markdown|mdx)$/i.test(res.name);
-        const isHtml = /\.html?$/i.test(res.name);
-        const external = isHtml ? detectExternalHtmlResources(res.text) : { count: 0, origins: [] };
-        const payload: WorkspaceFilePreviewData = {
-          path: res.path,
-          displayPath: res.displayPath,
-          name: res.name,
-          bytes: res.bytes,
-          mtimeMs: props.entry.mtimeMs,
-          writable: false,
-          editable: false,
-          previewKind: isMd ? 'markdown' : isHtml ? 'html' : 'text',
-          text: res.text,
-          ...(external.count > 0
-            ? { blockedExternalCount: external.count, blockedExternalOrigins: external.origins }
-            : {}),
-        };
-        setData(payload);
-        setDraft(res.text);
-        setViewMode(isMd || isHtml ? 'preview' : 'edit');
-        return;
-      }
-
+    const loadForPath = async (targetPath: string, relPath: string, token?: string) => {
       const res = await invoke<WorkspaceFilePreviewData>('workspace.previewFile', {
         botId: props.botId,
-        path: targetPath,
-        relativePath: relPath,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+        ...(token ? { fileToken: token } : { path: targetPath, relativePath: relPath }),
         ...(sheet ? { sheet } : {}),
+        ...(chapter ? { chapter } : {}),
       });
       if (epoch !== fetchEpoch) return;
       setData(res);
       setDraft(res.text ?? '');
       setSavedFlag(false);
-      // Default text/code files directly into editor view; Markdown/HTML/SVG open in rendered preview.
-      if (res.previewKind === 'text') {
-        setViewMode('edit');
-      } else {
-        setViewMode('preview');
-      }
+      // Open all formats (including code/text) in clean read-only preview mode first;
+      // users explicitly switch to Edit mode when modifying writable workspace files.
+      setViewMode('preview');
     };
 
     try {
-      await loadForPath(props.entry.path || props.entry.displayPath, props.entry.displayPath);
+      await loadForPath(props.entry.path || props.entry.displayPath, props.entry.displayPath, props.fileToken);
     } catch (err) {
       if (epoch !== fetchEpoch) return;
       const query = props.entry.displayPath || props.entry.path;
-      if (query) {
+      if (query && !props.fileToken) {
         try {
-          const resolved = await invoke<{ found: boolean; path?: string; relativePath?: string }>(
-            'workspace.resolveSessionFile',
-            { botId: props.botId, query },
-          );
+          const resolved = await invoke<{
+            found: boolean;
+            path?: string;
+            relativePath?: string;
+            displayPath?: string;
+            fileToken?: string;
+          }>('workspace.resolveFile', {
+            botId: props.botId,
+            ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+            query,
+          });
           if (epoch !== fetchEpoch) return;
-          if (resolved.found && resolved.path) {
-            await loadForPath(resolved.path, resolved.relativePath ?? query);
+          if (resolved.found && (resolved.fileToken || resolved.path || resolved.relativePath)) {
+            await loadForPath(
+              resolved.path ?? resolved.relativePath ?? query,
+              resolved.relativePath ?? resolved.displayPath ?? query,
+              resolved.fileToken,
+            );
             return;
           }
         } catch {
@@ -169,22 +179,72 @@ export function WorkspaceFilePreviewModal(props: {
   }
 
   createEffect(
-    () => ({ path: props.entry.displayPath, sheet: selectedSheet() }),
-    ({ sheet }) => {
-      void loadPreview(sheet);
+    () => ({
+      path: props.entry.displayPath,
+      token: props.fileToken,
+      sheet: selectedSheet(),
+      chapter: selectedChapter(),
+    }),
+    ({ sheet, chapter }) => {
+      void loadPreview(sheet, chapter);
     },
   );
 
-  // Register local PDFs via `tidehand-preview://` for smooth streaming up to 30 MiB.
+  // Register large remote images (`TRANSFER_REQUIRED`) via `tidehand-preview://`.
   createEffect(
     () => ({
       kind: data()?.previewKind,
-      path: data()?.path,
+      dataUrl: data()?.dataUrl,
+      reason: data()?.reason,
+      path: data()?.relativePath ?? data()?.path,
+      fileToken: data()?.fileToken ?? props.fileToken,
+    }),
+    ({ kind, dataUrl, reason, path, fileToken }) => {
+      if (kind !== 'image') {
+        setImageUrl(undefined);
+        return;
+      }
+      if (dataUrl) {
+        setImageUrl(dataUrl);
+        setImageError(false);
+        return;
+      }
+      if (reason !== 'TRANSFER_REQUIRED' || (!path && !fileToken)) {
+        setImageUrl(undefined);
+        return;
+      }
+      let cancelled = false;
+      setImageError(false);
+      void invoke<{ url: string }>('previewProtocol.registerWorkspaceFile', {
+        botId: props.botId,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+        ...(fileToken ? { fileToken } : { relativePath: path, path }),
+      })
+        .then((res) => {
+          if (!cancelled) setImageUrl(res.url);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setImageUrl(undefined);
+            setImageError(true);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
+  // Register local & remote PDFs via `tidehand-preview://` for smooth streaming up to 30 MiB.
+  createEffect(
+    () => ({
+      kind: data()?.previewKind,
+      path: data()?.relativePath ?? data()?.path,
+      fileToken: data()?.fileToken ?? props.fileToken,
       dataUrl: data()?.dataUrl,
       name: data()?.name,
-      isRemote: remote.isRemote(),
     }),
-    ({ kind, path, dataUrl, name, isRemote }) => {
+    ({ kind, path, fileToken, dataUrl, name }) => {
       if (kind !== 'pdf') {
         setPdfUrl(undefined);
         setPdfError(false);
@@ -193,16 +253,17 @@ export function WorkspaceFilePreviewModal(props: {
       let cancelled = false;
       setPdfError(false);
       const register = async () => {
-        if (!isRemote && path) {
-          return invoke<{ url: string }>('previewProtocol.registerWorkspaceFile', {
-            botId: props.botId,
-            path,
-          });
-        }
         if (dataUrl) {
           return invoke<{ url: string }>('previewProtocol.registerDataUrl', {
             dataUrl,
             name: name || 'document.pdf',
+          });
+        }
+        if (fileToken || path) {
+          return invoke<{ url: string }>('previewProtocol.registerWorkspaceFile', {
+            botId: props.botId,
+            ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+            ...(fileToken ? { fileToken } : { relativePath: path, path }),
           });
         }
         throw new Error('PDF_UNAVAILABLE');
@@ -223,15 +284,15 @@ export function WorkspaceFilePreviewModal(props: {
     },
   );
 
-  // Register local videos via `tidehand-preview://` for smooth HTTP Range streaming up to 50 MiB.
+  // Register local & remote videos via `tidehand-preview://` for smooth HTTP Range streaming.
   createEffect(
     () => ({
       kind: data()?.previewKind,
-      path: data()?.path,
-      isRemote: remote.isRemote(),
+      path: data()?.relativePath ?? data()?.path,
+      fileToken: data()?.fileToken ?? props.fileToken,
     }),
-    ({ kind, path, isRemote }) => {
-      if (kind !== 'video' || isRemote || !path) {
+    ({ kind, path, fileToken }) => {
+      if (kind !== 'video' || (!path && !fileToken)) {
         setVideoUrl(undefined);
         setVideoError(false);
         return;
@@ -240,7 +301,8 @@ export function WorkspaceFilePreviewModal(props: {
       setVideoError(false);
       void invoke<{ url: string }>('previewProtocol.registerWorkspaceFile', {
         botId: props.botId,
-        path,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+        ...(fileToken ? { fileToken } : { relativePath: path, path }),
       })
         .then((res) => {
           if (!cancelled) setVideoUrl(res.url);
@@ -257,7 +319,42 @@ export function WorkspaceFilePreviewModal(props: {
     },
   );
 
-  const canEdit = () => Boolean(data()?.editable && !props.archived && !remote.isRemote());
+  // Register local & remote audio via `tidehand-preview://` for smooth Range playback.
+  createEffect(
+    () => ({
+      kind: data()?.previewKind,
+      path: data()?.relativePath ?? data()?.path,
+      fileToken: data()?.fileToken ?? props.fileToken,
+    }),
+    ({ kind, path, fileToken }) => {
+      if (kind !== 'audio' || (!path && !fileToken)) {
+        setAudioUrl(undefined);
+        setAudioError(false);
+        return;
+      }
+      let cancelled = false;
+      setAudioError(false);
+      void invoke<{ url: string }>('previewProtocol.registerWorkspaceFile', {
+        botId: props.botId,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+        ...(fileToken ? { fileToken } : { relativePath: path, path }),
+      })
+        .then((res) => {
+          if (!cancelled) setAudioUrl(res.url);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setAudioUrl(undefined);
+            setAudioError(true);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
+  const canEdit = () => Boolean(data()?.editable && !props.archived && !remote.isRemote() && !props.isExternal);
   const isDirty = () => canEdit() && draft() !== (data()?.text ?? '');
   const hasDualMode = () => {
     const d = data();
@@ -265,9 +362,22 @@ export function WorkspaceFilePreviewModal(props: {
     return (
       d.previewKind === 'markdown' ||
       d.previewKind === 'html' ||
+      (d.previewKind === 'text' && canEdit()) ||
       (d.previewKind === 'image' && typeof d.text === 'string')
     );
   };
+  const canQuickLook = () => !remote.isRemote() && isMacDesktop() && Boolean(data());
+
+  function triggerQuickLook() {
+    const f = data();
+    if (!f) return;
+    void invoke('workspace.quickLook', {
+      botId: props.botId,
+      ...(f.fileToken || props.fileToken
+        ? { fileToken: f.fileToken ?? props.fileToken }
+        : { path: f.path, relativePath: f.relativePath ?? props.entry.displayPath }),
+    }).catch(() => {});
+  }
 
   const htmlPreviewContent = createMemo(() => {
     const f = data();
@@ -364,6 +474,16 @@ export function WorkspaceFilePreviewModal(props: {
             <span class={['workspace-preview-status-dot', canEdit() ? 'is-editable' : '']} />
             <span>{canEdit() ? t('desktop.bots.editable') : t('common.state.readOnly')}</span>
           </span>
+          <Show when={props.isOutsideProject || props.isExternal || data()?.isExternal}>
+            <span class="muted" aria-hidden="true">
+              ·
+            </span>
+            <span class="muted">
+              {props.isOutsideProject
+                ? t('desktop.bots.filesOutsideProjectTag')
+                : t('desktop.bots.filesOutsideWorkspaceTag')}
+            </span>
+          </Show>
           <Show when={data()}>
             {(file) => (
               <>
@@ -428,6 +548,31 @@ export function WorkspaceFilePreviewModal(props: {
               </span>
             </button>
           </Show>
+          <Show when={!props.isExternal && !data()?.isExternal && props.onLocateInSidebar}>
+            <button
+              type="button"
+              class="icon-button workspace-preview-tool-btn"
+              title={t('desktop.bots.filesLocateInSidebar')}
+              aria-label={t('desktop.bots.filesLocateInSidebar')}
+              onClick={() => {
+                props.onLocateInSidebar?.(props.entry);
+                props.onClose();
+              }}
+            >
+              <Icon name="sidebarRight" size="sm" />
+            </button>
+          </Show>
+          <Show when={canQuickLook()}>
+            <button
+              type="button"
+              class="icon-button workspace-preview-tool-btn"
+              title={t('desktop.bots.filesQuickLook')}
+              aria-label={t('desktop.bots.filesQuickLook')}
+              onClick={triggerQuickLook}
+            >
+              <Icon name="eye" size="sm" />
+            </button>
+          </Show>
           <Show when={props.onCopyPath}>
             <button
               type="button"
@@ -489,6 +634,9 @@ export function WorkspaceFilePreviewModal(props: {
                       </p>
                       <Show when={!remote.isRemote()}>
                         <div class="workspace-preview-fallback-actions">
+                          <Show when={canQuickLook()}>
+                            <Action onClick={triggerQuickLook}>{t('desktop.bots.filesQuickLook')}</Action>
+                          </Show>
                           <Show when={props.onReveal}>
                             <Action onClick={() => props.onReveal?.(props.entry)}>
                               {t('desktop.execution.showInFinder')}
@@ -504,25 +652,49 @@ export function WorkspaceFilePreviewModal(props: {
                     </div>
                   }
                 >
-                  <Match when={file().previewKind === 'image' && file().dataUrl}>
+                  <Match when={file().previewKind === 'image'}>
                     <Show
-                      when={!imageError()}
+                      when={imageUrl() && !imageError()}
                       fallback={
-                        <div class="workspace-preview-fallback">
-                          <Icon name="alertCircle" size="md" />
-                          <p class="muted">{t('common.media.imageDecodeFailed')}</p>
-                        </div>
+                        <Show when={imageError()} fallback={<Loading active />}>
+                          <div class="workspace-preview-fallback">
+                            <Icon name="alertCircle" size="md" />
+                            <p class="muted">{t('common.media.imageDecodeFailed')}</p>
+                          </div>
+                        </Show>
                       }
                     >
                       <div class="workspace-preview-image-wrap">
                         <img
-                          src={file().dataUrl}
+                          src={imageUrl()}
                           alt={file().name}
                           class="workspace-preview-image"
                           onError={() => setImageError(true)}
                         />
                       </div>
                     </Show>
+                  </Match>
+
+                  <Match when={file().previewKind === 'audio'}>
+                    <WorkspaceAudioPreviewView
+                      name={file().name}
+                      audioUrl={audioUrl()}
+                      audioError={audioError()}
+                      onError={() => setAudioError(true)}
+                    />
+                  </Match>
+
+                  <Match when={file().previewKind === 'epub' && file().epub}>
+                    <WorkspaceEpubPreviewView epub={file().epub!} onSelectChapter={(ch) => setSelectedChapter(ch)} />
+                  </Match>
+
+                  <Match when={file().previewKind === 'text' && typeof file().text === 'string'}>
+                    <WorkspaceCodePreviewView
+                      text={draft()}
+                      truncated={file().truncated}
+                      lineStart={props.initialLineStart}
+                      lineEnd={props.initialLineEnd}
+                    />
                   </Match>
 
                   <Match when={file().previewKind === 'video'}>

@@ -83,7 +83,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
   onFoldChange?: (messageId: string, folded: boolean) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
 }) {
   const { theme } = useMobileTheme();
@@ -347,6 +347,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                         text={msg.text}
                         selectable={!isUserCollapsed && !isShareSelecting}
                         highlightAllBroadcast
+                        onOpenLocalPath={props.onOpenLocalPath ? (p) => props.onOpenLocalPath!(p) : undefined}
                         numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
                         style={{
                           color: theme.colors.text,
@@ -614,7 +615,9 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                   selectable={!effectiveLiveVisual && !isShareSelecting}
                   onSubmitA2ui={handleSubmitRichA2ui}
                   onOpenPdfCitation={props.onOpenPdfCitation}
-                  onOpenLocalPath={props.onOpenLocalPath}
+                  onOpenLocalPath={
+                    props.onOpenLocalPath ? (p) => props.onOpenLocalPath!(p, msg.sender.botId) : undefined
+                  }
                   onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
                   onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
                 />

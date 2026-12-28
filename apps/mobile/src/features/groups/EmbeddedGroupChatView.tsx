@@ -12,6 +12,8 @@ import type { SlashCommandSpec, StructuredContextRef } from '@tidehand/composer-
 import { collectA2uiBlocksFromMessages } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../components/AdaptiveTabletShell';
 import { ArtifactPreviewModal } from '../../components/ArtifactPreviewModal';
+import { MobileAmbiguousFileSheet } from '../../components/MobileAmbiguousFileSheet';
+import { useMobileLocalFilePreview } from '../files/useMobileLocalFilePreview';
 import { ChatNavigationSheet } from '../../components/ChatNavigationSheet';
 import { GroupInspectorModal } from '../../components/GroupChatModals';
 import { MobileConversationShareHost } from '../../components/bot-chat/MobileConversationShareHost';
@@ -100,7 +102,7 @@ export interface EmbeddedGroupChatViewProps {
   ) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onDraftCleared?: () => void;
 }
 
@@ -169,6 +171,11 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     submitA2uiAction,
     downloadAttachment,
     downloadAttachmentPreview,
+    readWorkspaceFile,
+    readWorkspaceImage,
+    resolveWorkspaceFile,
+    previewWorkspaceFile,
+    downloadWorkspaceFile,
   } = useRemoteActions();
 
   const decodedId = typeof groupId === 'string' ? decodeURIComponent(groupId) : '';
@@ -661,6 +668,28 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     flashNotice,
   });
 
+  const memberBotIds = useMemo(() => memberBots.map((b) => b.id), [memberBots]);
+  const localFilePreview = useMobileLocalFilePreview({
+    botId: memberBotIds[0],
+    sessionId: activeSessionId,
+    fallbackBotIds: memberBotIds,
+    language,
+    hostCapabilities,
+    setArtifactPreview,
+    resolveWorkspaceFile,
+    previewWorkspaceFile,
+    downloadWorkspaceFile,
+    readWorkspaceFile,
+    readWorkspaceImage,
+  });
+  const handleOpenLocalPath = useCallback(
+    (rawPath: string, senderBotId?: string) =>
+      props.onOpenLocalPath
+        ? props.onOpenLocalPath(rawPath, senderBotId)
+        : localFilePreview.openLocalPath(rawPath, senderBotId),
+    [localFilePreview, props.onOpenLocalPath],
+  );
+
   const sessionA2uiBlocks = useMemo(() => collectA2uiBlocksFromMessages(messages), [messages]);
   const handleQuoteSelectionMessage = useCallback((targetMsg: MobileGroupMessage, excerpt: string) => {
     const clean = excerpt.trim();
@@ -929,7 +958,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             onReadAloudUnavailable={handleReadAloudUnavailable}
             onSubmitA2ui={submitA2uiAction}
             onOpenPdfCitation={props.onOpenPdfCitation}
-            onOpenLocalPath={props.onOpenLocalPath}
+            onOpenLocalPath={handleOpenLocalPath}
             onRespondAttention={respondAttention}
             onLoadFullPayload={getAttentionFullPayload}
             onCancelAttentionRequest={cancelAttentionRequest}
@@ -1106,6 +1135,12 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
 
       <ChatNavigationSheet controller={chatNav} language={language} />
       <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
+      <MobileAmbiguousFileSheet
+        state={localFilePreview.ambiguousState}
+        language={language}
+        onSelect={localFilePreview.handleSelectAmbiguousCandidate}
+        onClose={localFilePreview.closeAmbiguous}
+      />
       <MobileConversationShareHost
         controller={groupShare}
         language={language}

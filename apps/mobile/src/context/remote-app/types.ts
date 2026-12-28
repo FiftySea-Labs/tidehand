@@ -676,6 +676,49 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     botId: string,
     relativePath: string,
   ) => Promise<{ relativePath: string; name: string; mimeType: string; bytes: number; base64: string }>;
+  resolveWorkspaceFile: (params: {
+    botId: string;
+    query: string;
+    sessionId?: string;
+  }) => Promise<import('../../features/files/diffAndFilesStore').MobileWorkspaceResolveFileResult>;
+  previewWorkspaceFile: (params: {
+    botId: string;
+    relativePath?: string;
+    fileToken?: string;
+    sessionId?: string;
+    sheet?: string;
+    chapter?: number;
+  }) => Promise<import('../../features/files/diffAndFilesStore').MobileWorkspacePreviewFileResult>;
+  downloadWorkspaceFile: (params: {
+    botId: string;
+    relativePath?: string;
+    fileToken?: string;
+    sessionId?: string;
+    nameHint?: string;
+    mimeHint?: string;
+    mtimeMs?: number;
+    variant?: 'original' | 'playable_mp4';
+    signal?: AbortSignal;
+    onDetailedProgress?: (details: {
+      percent: number;
+      receivedChunks: number;
+      totalChunks: number;
+      downloadedBytes: number;
+      totalBytes: number;
+    }) => void;
+  }) => Promise<{
+    name: string;
+    mimeType: string;
+    localUri: string;
+    originalBytes?: number;
+    transcoded?: boolean;
+    cached?: boolean;
+  }>;
+  resolveProjectFile: (params: {
+    projectId: string;
+    query: string;
+    sessionId?: string;
+  }) => Promise<import('../../features/files/diffAndFilesStore').MobileProjectResolveFileResult>;
   listTurnChanges: (
     params: { botId: string; sessionId: string } | { flowId: string; runId?: string },
   ) => Promise<MobileTurnChangeSetSummary[]>;

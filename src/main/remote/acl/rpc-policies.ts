@@ -43,6 +43,7 @@ import {
   evalGroupSessionOwnerWritePolicy,
   evalGroupSessionQuotaWritePolicy,
   evalRunsQueueMergePolicy,
+  WORKSPACE_BOT_READ_ACTIONS,
   evalSteerActivePolicy,
   evalSwitchOfferRespondPolicy,
   evalAttachmentPreviewPolicy,
@@ -686,9 +687,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     kind: 'bot_read',
     optionalSession: true,
   }),
-  ruleEntries(['workspace.listFiles', 'remote.workspaceReadFile', 'remote.workspaceReadImage', 'workspace.tree'], {
-    kind: 'workspace_bot_read',
-  }),
+  ruleEntries(WORKSPACE_BOT_READ_ACTIONS, { kind: 'workspace_bot_read' }),
   ruleEntries(['conversations.page', 'conversations.exportMarkdown'], {
     kind: 'session',
     requireWrite: false,

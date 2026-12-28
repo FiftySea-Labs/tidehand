@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import type { MobileProjectResolveFileResult } from '../files/diffAndFilesStore';
 import { cachePinnedProjectFile } from './offlineCache';
 import type {
   MobileProjectBacklinkEntry,
@@ -11,6 +12,7 @@ import { getSharedProjectOfflineCache, type ProjectCacheSecurityFence } from './
 
 export function useProjectLocalLinkOpener(params: {
   projectId?: string;
+  sessionId?: string;
   folderLabel?: string;
   cacheFence: ProjectCacheSecurityFence | null;
   pinnedFiles?: readonly string[];
@@ -18,8 +20,14 @@ export function useProjectLocalLinkOpener(params: {
   fileSort: 'name' | 'recent';
   isOnline: boolean;
   supportsV2: boolean;
+  supportsWorkspacePreviewV1?: boolean;
   useWideSplit: boolean;
   confirmLeaveIfDirty: (action: () => void) => void;
+  resolveProjectFile?: (params: {
+    projectId: string;
+    query: string;
+    sessionId?: string;
+  }) => Promise<MobileProjectResolveFileResult>;
   readProjectFile: OpenProjectLocalLinkParams['readProjectFile'];
   listProjectDir: OpenProjectLocalLinkParams['listProjectDir'];
   listProjectConversations: OpenProjectLocalLinkParams['listProjectConversations'];
@@ -32,9 +40,12 @@ export function useProjectLocalLinkOpener(params: {
   setDirData: (dir: MobileProjectDirResponse | null) => void;
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
   setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
+  onAmbiguousCandidates?: OpenProjectLocalLinkParams['onAmbiguousCandidates'];
+  onFallbackOutsideProject?: (rawPath: string, senderBotId?: string) => Promise<boolean>;
 }) {
   const {
     projectId,
+    sessionId,
     folderLabel,
     cacheFence,
     pinnedFiles,
@@ -42,8 +53,10 @@ export function useProjectLocalLinkOpener(params: {
     fileSort,
     isOnline,
     supportsV2,
+    supportsWorkspacePreviewV1,
     useWideSplit,
     confirmLeaveIfDirty,
+    resolveProjectFile,
     readProjectFile,
     listProjectDir,
     listProjectConversations,
@@ -56,43 +69,54 @@ export function useProjectLocalLinkOpener(params: {
     setDirData,
     setPhoneTab,
     setPadRailTab,
+    onAmbiguousCandidates,
+    onFallbackOutsideProject,
   } = params;
 
   return useCallback(
-    (rawPath: string) =>
-      openProjectLocalLink({
+    async (rawPath: string, senderBotId?: string): Promise<boolean> => {
+      const openedInProject = await openProjectLocalLink({
         rawPath,
         projectId,
+        sessionId,
         folderLabel,
+        cacheFence,
         isOnline,
         supportsV2,
+        supportsWorkspacePreviewV1,
         dirFilter: fileFilter,
         dirSort: fileSort,
         includeFrontmatter: true,
+        resolveProjectFile,
         readProjectFile,
         listProjectDir,
         listProjectConversations,
         listProjectBacklinks,
-        onOpenedFile: ({ file, relatedConvs, backlinks }) => {
-          const cache = getSharedProjectOfflineCache();
-          if (cache && cacheFence && projectId) {
-            void cache.saveFile(cacheFence, projectId, file).catch(() => {});
-            if (pinnedFiles?.includes(file.relPath)) {
-              cachePinnedProjectFile(cacheFence.hostId, projectId, file);
+        onAmbiguousCandidates,
+        onOpenedFile: ({ file, relatedConvs, backlinks, offline }) => {
+          if (!offline) {
+            const cache = getSharedProjectOfflineCache();
+            if (cache && cacheFence && projectId) {
+              void cache.saveFile(cacheFence, projectId, file).catch(() => {});
+              if (pinnedFiles?.includes(file.relPath)) {
+                cachePinnedProjectFile(cacheFence.hostId, projectId, file);
+              }
             }
           }
           confirmLeaveIfDirty(() => {
             setOpenedFile(file);
-            setOpenedOffline(false);
+            setOpenedOffline(Boolean(offline));
             setRelatedConvs(relatedConvs);
             setBacklinks(backlinks);
             if (!useWideSplit) setPhoneTab('files');
           });
         },
-        onOpenedDir: (nextRelDir, nextDirData) => {
-          const cache = getSharedProjectOfflineCache();
-          if (cache && cacheFence && projectId && fileFilter === 'all' && fileSort === 'name') {
-            void cache.saveDir(cacheFence, projectId, nextRelDir, nextDirData).catch(() => {});
+        onOpenedDir: (nextRelDir, nextDirData, offline) => {
+          if (!offline) {
+            const cache = getSharedProjectOfflineCache();
+            if (cache && cacheFence && projectId && fileFilter === 'all' && fileSort === 'name') {
+              void cache.saveDir(cacheFence, projectId, nextRelDir, nextDirData).catch(() => {});
+            }
           }
           confirmLeaveIfDirty(() => {
             setRelDir(nextRelDir);
@@ -102,7 +126,13 @@ export function useProjectLocalLinkOpener(params: {
             else setPhoneTab('files');
           });
         },
-      }),
+      });
+      if (openedInProject) return true;
+      if (onFallbackOutsideProject) {
+        return onFallbackOutsideProject(rawPath, senderBotId);
+      }
+      return false;
+    },
     [
       cacheFence,
       confirmLeaveIfDirty,
@@ -113,9 +143,13 @@ export function useProjectLocalLinkOpener(params: {
       listProjectBacklinks,
       listProjectConversations,
       listProjectDir,
+      onAmbiguousCandidates,
+      onFallbackOutsideProject,
       pinnedFiles,
       projectId,
       readProjectFile,
+      resolveProjectFile,
+      sessionId,
       setBacklinks,
       setDirData,
       setOpenedFile,
@@ -125,6 +159,7 @@ export function useProjectLocalLinkOpener(params: {
       setRelDir,
       setRelatedConvs,
       supportsV2,
+      supportsWorkspacePreviewV1,
       useWideSplit,
     ],
   );

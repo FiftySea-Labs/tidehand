@@ -867,6 +867,7 @@ export const PROJECT_READ_ACTIONS = [
   'projects.schedules.list',
   'projects.files.classify',
   'projects.files.listDir',
+  'projects.files.resolve',
   'projects.files.read',
   'projects.files.pdfInfo',
   'projects.files.downloadInit',
@@ -882,6 +883,17 @@ export const PROJECT_READ_ACTIONS = [
   'projects.files.pdfAnnotations.list',
   'projects.spreadsheet.readSheet',
   'projects.spreadsheet.readCell',
+] as const;
+
+export const WORKSPACE_BOT_READ_ACTIONS = [
+  'workspace.listFiles',
+  'remote.workspaceReadFile',
+  'remote.workspaceReadImage',
+  'workspace.tree',
+  'workspace.resolveFile',
+  'workspace.previewFile',
+  'workspace.listDir',
+  'workspace.downloadInit',
 ] as const;
 
 export const PROJECT_COLLABORATE_ACTIONS = [

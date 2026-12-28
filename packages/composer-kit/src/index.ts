@@ -9,6 +9,7 @@ export * from './inline-links';
 export * from './link-favicon';
 export * from './latex-to-mathml';
 export * from './live-turn-indicator';
+export * from './local-file-target';
 export * from './local-image-href';
 export * from './long-message';
 export * from './markdown-commands';

@@ -19,6 +19,7 @@ export function MentionInlineText(props: {
   botsById?: ReadonlyMap<string, Bot>;
   attachments?: readonly AttachmentMeta[];
   onPreviewAttachment?: (att: AttachmentMeta) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onCopyPath?: (path: string) => void;
   onSelectSession?: (sessionId: string) => void;
 }) {
@@ -27,12 +28,25 @@ export function MentionInlineText(props: {
   );
   const attachmentsById = createMemo(() => new Map((props.attachments ?? []).map((att) => [att.id, att])));
 
+  function copyFallback(id: string) {
+    if (props.onCopyPath) {
+      props.onCopyPath(id);
+    } else {
+      void navigator.clipboard?.writeText(id).catch(() => {});
+    }
+  }
+
   function handleChipClick(kind: MentionKind, id: string) {
     if ((kind === 'file' || kind === 'dir') && id) {
-      if (props.onCopyPath) {
-        props.onCopyPath(id);
+      const target = kind === 'dir' && !id.endsWith('/') ? `${id}/` : id;
+      if (props.onOpenLocalPath) {
+        void Promise.resolve(props.onOpenLocalPath(target))
+          .then((opened) => {
+            if (!opened) copyFallback(id);
+          })
+          .catch(() => copyFallback(id));
       } else {
-        void navigator.clipboard?.writeText(id).catch(() => {});
+        copyFallback(id);
       }
       return;
     }

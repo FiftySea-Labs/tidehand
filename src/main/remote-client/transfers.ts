@@ -312,3 +312,30 @@ export async function downloadProjectFileFromRemoteHost(
   });
   return pullDownloadChunksConcurrently(rpc, init, input.concurrency ?? resolveTransferConcurrency(input.transport));
 }
+
+/**
+ * Pulls a workspace file (PDF, image, video, audio, or binary download up to 50 MiB)
+ * from the remote Host over E2EE chunked download (`workspace.downloadInit` +
+ * `remote.transferPullChunk`) with per-chunk and whole-file SHA-256 verification.
+ */
+export async function downloadWorkspaceFileFromRemoteHost(
+  rpc: RemoteRpcClient,
+  input: {
+    botId: string;
+    relativePath?: string;
+    fileToken?: string;
+    sessionId?: string;
+    variant?: string;
+    transport?: TransportMode | string;
+    concurrency?: number;
+  },
+): Promise<DownloadedRemoteArtifact> {
+  const init = await rpc.invoke<TransferInitDownloadResult>('workspace.downloadInit', {
+    botId: input.botId,
+    ...(input.relativePath ? { relativePath: input.relativePath } : {}),
+    ...(input.fileToken ? { fileToken: input.fileToken } : {}),
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    ...(input.variant ? { variant: input.variant } : {}),
+  });
+  return pullDownloadChunksConcurrently(rpc, init, input.concurrency ?? resolveTransferConcurrency(input.transport));
+}

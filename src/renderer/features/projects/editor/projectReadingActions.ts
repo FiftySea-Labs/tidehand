@@ -1,6 +1,7 @@
 import { createTwoFilesPatch } from 'diff';
 import {
   findOutlineHeadingByAnchor,
+  resolveProjectFileLinkCandidate,
   splitLinkTargetAndAnchor,
   toggleMarkdownTaskCheckboxAt,
 } from '@tidehand/composer-kit';
@@ -98,9 +99,36 @@ export async function resolveAndOpenProjectLink(params: {
  * Handles clicks inside Read-mode and Split-preview Markdown containers (wiki-links, `#heading`
  * anchors, relative project links, and interactive GFM task checkboxes).
  */
+export async function runAnalyzeOpenProjectImage(params: {
+  projectId: string;
+  relPath?: string;
+  language: string;
+  analyzing: boolean;
+  setAnalyzing: (next: boolean) => void;
+  onSuccess: (file: string) => void;
+  onError: (msg: string) => void;
+}): Promise<void> {
+  if (!params.relPath || params.analyzing) return;
+  params.setAnalyzing(true);
+  try {
+    const file = await analyzeProjectImageFile({
+      projectId: params.projectId,
+      relPath: params.relPath,
+      language: params.language,
+    });
+    params.onSuccess(file);
+  } catch (err) {
+    params.onError(err instanceof Error ? err.message : String(err));
+  } finally {
+    params.setAnalyzing(false);
+  }
+}
+
 export async function handleProjectReadingClick(params: {
   event: MouseEvent;
   projectId: string;
+  projectRootPath?: string;
+  folderLabel?: string;
   currentFile?: ProjectFileReadResult;
   canEdit: boolean;
   isMarkdown: boolean;
@@ -140,14 +168,24 @@ export async function handleProjectReadingClick(params: {
     }
   }
 
-  // Intercept relative file micro-chips (`data-copy-path`) inside project documents to navigate directly.
+  // Intercept project file micro-chips (`data-copy-path`), including project-root absolute paths.
   const copyPathEl = targetEl?.closest<HTMLElement>('[data-copy-path]');
   const copyPath = copyPathEl?.dataset.copyPath?.trim();
-  if (copyPath && !copyPath.startsWith('/') && !/^[a-zA-Z]:[\\/]/.test(copyPath)) {
-    params.event.preventDefault();
-    params.event.stopPropagation();
-    await params.onOpenTarget(copyPath);
-    return;
+  if (copyPath) {
+    const isRel = !copyPath.startsWith('/') && !/^[a-zA-Z]:[\\/]/.test(copyPath);
+    const resolvedCand = isRel
+      ? { relPath: copyPath }
+      : resolveProjectFileLinkCandidate({
+          rawPath: copyPath,
+          projectRootPath: params.projectRootPath,
+          folderLabel: params.folderLabel,
+        });
+    if (resolvedCand?.relPath) {
+      params.event.preventDefault();
+      params.event.stopPropagation();
+      await params.onOpenTarget(resolvedCand.relPath);
+      return;
+    }
   }
 
   if (!params.canEdit) return;

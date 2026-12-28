@@ -67,7 +67,7 @@ export interface GroupChatMessageListProps {
   onReadAloudUnavailable: () => void;
   onSubmitA2ui: GroupListActions['submitA2uiAction'];
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onRespondAttention: GroupListActions['respondAttention'];
   onLoadFullPayload: GroupListActions['getAttentionFullPayload'];
   onCancelAttentionRequest?: GroupListActions['cancelAttentionRequest'];

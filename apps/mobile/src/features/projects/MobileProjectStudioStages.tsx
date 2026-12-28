@@ -520,7 +520,7 @@ export function MobileProjectStudioChatStage(props: {
     meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
   ) => void;
   onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onRegisterDraftSetter: (setter: (value: string) => void) => void;
   onDraftCleared?: () => void;
 }) {

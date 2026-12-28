@@ -5,11 +5,13 @@ export interface ResolvedProjectFileLink {
   isExplicitDir: boolean;
   /** Optional 1-based line number extracted from `:line(:col)` or `#L<line>` suffix. */
   lineNumber?: number;
+  /** Optional 1-based end line number extracted from `:start-end` or `#L<start>-L<end>`. */
+  lineEnd?: number;
 }
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:\//;
-const COLON_LINE_RE = /:(\d+)(?::\d+)?(?:-\d+(?::\d+)?)?$/;
-const HASH_LINE_RE = /#L(\d+)(?:-L?\d+)?$/i;
+const COLON_LINE_RE = /:(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?$/;
+const HASH_LINE_RE = /#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i;
 const BLOCKED_SEGMENTS = new Set(['.tidehand', '.git']);
 
 function safeDecode(value: string): string {
@@ -69,14 +71,30 @@ export function resolveProjectFileLinkCandidate(params: {
   if (!raw) return null;
 
   let lineNumber: number | undefined;
+  let lineEnd: number | undefined;
 
-  if (/^file:\/\//i.test(raw)) {
+  if (/^sandbox:/i.test(raw)) {
+    raw = raw.slice('sandbox:'.length);
+    if (raw.startsWith('//')) raw = raw.replace(/^\/+/, '/');
+    const hashMatch = HASH_LINE_RE.exec(raw);
+    if (hashMatch) {
+      const n = Number.parseInt(hashMatch[1]!, 10);
+      if (Number.isInteger(n) && n >= 1) lineNumber = n;
+      const e = hashMatch[2] ? Number.parseInt(hashMatch[2], 10) : undefined;
+      if (e && lineNumber && e >= lineNumber) lineEnd = e;
+      raw = raw.slice(0, hashMatch.index);
+    }
+    raw = safeDecode(raw);
+    if (/^\/[A-Za-z]:\//.test(raw)) raw = raw.slice(1);
+  } else if (/^file:\/\//i.test(raw)) {
     try {
       const parsed = new URL(raw);
       const hashMatch = HASH_LINE_RE.exec(parsed.hash);
       if (hashMatch) {
         const n = Number.parseInt(hashMatch[1]!, 10);
         if (Number.isInteger(n) && n >= 1) lineNumber = n;
+        const e = hashMatch[2] ? Number.parseInt(hashMatch[2], 10) : undefined;
+        if (e && lineNumber && e >= lineNumber) lineEnd = e;
       }
       raw = safeDecode(parsed.pathname);
       if (/^\/[A-Za-z]:\//.test(raw)) raw = raw.slice(1);
@@ -88,10 +106,15 @@ export function resolveProjectFileLinkCandidate(params: {
     if (hashMatch) {
       const n = Number.parseInt(hashMatch[1]!, 10);
       if (Number.isInteger(n) && n >= 1) lineNumber = n;
+      const e = hashMatch[2] ? Number.parseInt(hashMatch[2], 10) : undefined;
+      if (e && lineNumber && e >= lineNumber) lineEnd = e;
       raw = raw.slice(0, hashMatch.index);
     }
   }
 
+  if (raw === '～' || raw.startsWith('～/') || raw.startsWith('～\\')) {
+    raw = `~${raw.slice(1)}`;
+  }
   raw = normalizeSlashes(raw);
 
   if (lineNumber === undefined) {
@@ -103,6 +126,8 @@ export function resolveProjectFileLinkCandidate(params: {
         const n = Number.parseInt(colonMatch[1]!, 10);
         if (Number.isInteger(n) && n >= 1) {
           lineNumber = n;
+          const e = colonMatch[2] ? Number.parseInt(colonMatch[2], 10) : undefined;
+          if (e && e >= n) lineEnd = e;
           raw = beforeColon;
         }
       }
@@ -124,6 +149,7 @@ export function resolveProjectFileLinkCandidate(params: {
       relPath,
       isExplicitDir: isExplicitDir || relPath === '',
       ...(lineNumber !== undefined ? { lineNumber } : {}),
+      ...(lineEnd !== undefined ? { lineEnd } : {}),
     };
   }
 
@@ -137,6 +163,7 @@ export function resolveProjectFileLinkCandidate(params: {
       relPath,
       isExplicitDir: isExplicitDir || relPath === '',
       ...(lineNumber !== undefined ? { lineNumber } : {}),
+      ...(lineEnd !== undefined ? { lineEnd } : {}),
     };
   }
 
@@ -154,6 +181,7 @@ export function resolveProjectFileLinkCandidate(params: {
           relPath: '',
           isExplicitDir: true,
           ...(lineNumber !== undefined ? { lineNumber } : {}),
+          ...(lineEnd !== undefined ? { lineEnd } : {}),
         };
       }
       if (lowerTrimmed.startsWith(`${lowerRoot}/`)) {
@@ -164,6 +192,7 @@ export function resolveProjectFileLinkCandidate(params: {
           relPath,
           isExplicitDir: isExplicitDir || relPath === '',
           ...(lineNumber !== undefined ? { lineNumber } : {}),
+          ...(lineEnd !== undefined ? { lineEnd } : {}),
         };
       }
       // Strictly outside known projectRootPath -> do not fall through to folderLabel heuristics.
@@ -194,6 +223,7 @@ export function resolveProjectFileLinkCandidate(params: {
       relPath: '',
       isExplicitDir: true,
       ...(lineNumber !== undefined ? { lineNumber } : {}),
+      ...(lineEnd !== undefined ? { lineEnd } : {}),
     };
   }
   const relPath = validateAndNormalizeRelPath(tailSegments.join('/'));

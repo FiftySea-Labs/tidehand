@@ -542,6 +542,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const {
     handleListWorkspaceFiles,
     handleReadWorkspaceFile,
+    localFilePreview,
     handleResolveLocalImage,
     handleResolveAttachmentImageUri,
     handleOpenMessageAttachment,
@@ -601,6 +602,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     applyTurnChangeAction,
     listRunArtifacts,
     downloadArtifact,
+    setShowWorkspaceFiles,
+    parentOnOpenLocalPath: props.onOpenLocalPath,
     onOpenScheduleEditor: allowCreateSchedule
       ? (rule) => {
           setEditingSchedule(rule);
@@ -908,7 +911,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onDownloadAttachment={downloadAttachment}
             onSubmitA2ui={submitA2uiAction}
             onOpenPdfCitation={props.onOpenPdfCitation}
-            onOpenLocalPath={props.onOpenLocalPath}
+            onOpenLocalPath={localFilePreview.handleOpenLocalPath}
             onPreviewArtifact={handlePreviewArtifactCb}
             onOpenDiff={handleOpenDiffCb}
             onUndoControlAction={handleUndoControlAction}
@@ -1144,6 +1147,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         setShowWorkspaceFiles={setShowWorkspaceFiles}
         onListWorkspaceFiles={handleListWorkspaceFiles}
         onReadWorkspaceFile={handleReadWorkspaceFile}
+        localFilePreview={localFilePreview}
         showInspector={showInspector}
         setShowInspector={setShowInspector}
         sessionContextSnap={sessionContextSnap}

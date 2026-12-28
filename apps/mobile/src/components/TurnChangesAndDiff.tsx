@@ -510,6 +510,7 @@ export function WorkspaceFilesModal(props: {
   onReadFile: (
     relativePath: string,
   ) => Promise<{ relativePath: string; bytes: number; text: string; truncated: boolean }>;
+  onPreviewFile?: (entry: MobileWorkspaceFileEntry) => void;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -579,6 +580,11 @@ export function WorkspaceFilesModal(props: {
   }, [props.visible, debouncedQuery]);
 
   async function openFile(entry: MobileWorkspaceFileEntry) {
+    if (props.onPreviewFile) {
+      props.onClose();
+      props.onPreviewFile(entry);
+      return;
+    }
     setReadError(null);
     try {
       const res = await props.onReadFile(entry.displayPath);

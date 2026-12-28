@@ -1,6 +1,7 @@
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -61,7 +62,6 @@ import { MobileProjectSecondaryLockScreen } from '../../../src/features/projects
 import { useProjectPdfCitations } from '../../../src/features/projects/useProjectPdfCitations';
 import { executeMobileProjectEntryDialog } from '../../../src/features/projects/projectEntrySubmit';
 import { useProjectDetailOperations } from '../../../src/features/projects/useProjectDetailOperations';
-import { useProjectLocalLinkOpener } from '../../../src/features/projects/useProjectLocalLinkOpener';
 import { useProjectWikiResolver } from '../../../src/features/projects/useProjectWikiResolver';
 import { tMobile } from '../../../src/i18n';
 import {
@@ -709,21 +709,22 @@ export default function ProjectDetailScreen() {
 
   const hasNudge = Boolean(nudge?.shouldNudge && nudgeDismissedFor !== nudge.newFileRelPath);
 
-  const handleOpenProjectLocalPath = useProjectLocalLinkOpener({
+  const { handleOpenProjectLocalPath, overlays: projectLocalPreviewOverlays } = useMobileProjectLocalLinkPreview({
     projectId,
-    folderLabel: detail?.folderLabel ?? detail?.project.folderLabel ?? rosterSummary?.folderLabel,
+    sessionId: effectiveSessionId,
+    detail,
+    rosterSummary,
+    activeEntity,
     cacheFence,
-    pinnedFiles: detail?.manifest?.pinnedFiles,
     fileFilter,
     fileSort,
     isOnline,
     supportsV2,
+    hostCapabilities,
     useWideSplit,
+    language,
     confirmLeaveIfDirty: fileEditing.confirmLeaveIfDirty,
-    readProjectFile,
-    listProjectDir,
-    listProjectConversations,
-    listProjectBacklinks,
+    openFileRelPath,
     setOpenedFile,
     setOpenedOffline,
     setRelatedConvs,
@@ -1186,6 +1187,7 @@ export default function ProjectDetailScreen() {
           onNavigateBack={() => router.back()}
           onPushRoute={(href) => router.push(href)}
         />
+        {projectLocalPreviewOverlays}
       </SafeAreaView>
     </MobileProjectSecondaryLockScreen>
   );

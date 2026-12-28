@@ -7,6 +7,7 @@ import {
   resolveScheduleAutoSessionTitle,
   SCHEDULE_AUTO_SESSION_CAPABILITY,
   VIDEO_PREVIEW_CAPABILITY,
+  WORKSPACE_PREVIEW_CAPABILITY,
 } from '@tidehand/remote-protocol';
 import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
@@ -19,6 +20,7 @@ import {
   downloadArtifactFromRemoteHost,
   downloadAttachmentFromRemoteHost,
   downloadProjectFileFromRemoteHost,
+  downloadWorkspaceFileFromRemoteHost,
 } from '../remote-client/transfers';
 import { MAX_PDF_DEEP_READ_BYTES } from '../domains/pdf-extract';
 import { registerPreviewBuffer } from './preview-protocol';
@@ -31,6 +33,7 @@ const BRIDGED_REMOTE_ACTIONS: ReadonlySet<string> = new Set([
   'library.preview',
   'library.revealOrOpen',
   'previewProtocol.registerProjectFile',
+  'previewProtocol.registerWorkspaceFile',
   'bots.save',
   'bots.archive',
   'bots.restore',
@@ -43,6 +46,7 @@ const BRIDGED_REMOTE_ACTIONS: ReadonlySet<string> = new Set([
   'schedules.save',
   'schedules.delete',
   'workspace.readFile',
+  'workspace.previewFile',
 ]);
 
 export function isDesktopRemoteBridgedAction(action: string): boolean {
@@ -457,6 +461,44 @@ export async function tryHandleDesktopRemoteBridgeAction(
     }
   }
 
+  if (action === 'previewProtocol.registerWorkspaceFile') {
+    const session = remoteClients.getSession(activeHostId);
+    if (!session) return { ok: false, error: { code: 'HOST_OFFLINE', details: { hostId: activeHostId } } };
+    const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+    const fileToken =
+      typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
+    const relativePath =
+      typeof input.relativePath === 'string' && input.relativePath.trim()
+        ? input.relativePath.trim()
+        : typeof input.path === 'string' && input.path.trim()
+          ? input.path.trim()
+          : '';
+    if (!botId || (!fileToken && !relativePath)) return { ok: false, error: { code: 'INVALID_INPUT' } };
+    try {
+      const downloaded = await downloadWorkspaceFileFromRemoteHost(session.rpc, {
+        botId,
+        ...(fileToken ? { fileToken } : {}),
+        ...(relativePath ? { relativePath } : {}),
+        ...(typeof input.sessionId === 'string' ? { sessionId: input.sessionId } : {}),
+        transport: session.route,
+      });
+      const classified = classifyAttachment(downloaded.name);
+      const mimeType =
+        downloaded.mimeType && downloaded.mimeType !== 'application/octet-stream'
+          ? downloaded.mimeType
+          : classified.mimeType;
+      const registered = registerPreviewBuffer({
+        bytes: downloaded.bytes,
+        name: downloaded.name,
+        mimeType,
+        maxBytes: MAX_ATTACHMENT_BYTES,
+      });
+      return { ok: true, value: registered };
+    } catch (error) {
+      return mapError(error);
+    }
+  }
+
   if (action === 'previewProtocol.registerProjectFile') {
     const session = remoteClients.getSession(activeHostId);
     if (!session) return { ok: false, error: { code: 'HOST_OFFLINE', details: { hostId: activeHostId } } };
@@ -575,6 +617,61 @@ export async function tryHandleDesktopRemoteBridgeAction(
       }
       const value = await remoteClients.invokeHost(activeHostId, targetAction, payload);
       return { ok: true, value };
+    } catch (error) {
+      return mapError(error);
+    }
+  }
+
+  if (action === 'workspace.previewFile') {
+    const session = remoteClients.getSession(activeHostId);
+    if (!session) return { ok: false, error: { code: 'HOST_OFFLINE', details: { hostId: activeHostId } } };
+    const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+    if (!botId) return { ok: false, error: { code: 'INVALID_INPUT' } };
+    try {
+      if (session.rpc.hasNegotiatedCapability?.(WORKSPACE_PREVIEW_CAPABILITY)) {
+        const value = await remoteClients.invokeHost(activeHostId, 'workspace.previewFile', input);
+        return { ok: true, value };
+      }
+      // Graceful fallback for older hosts without `workspace-preview-v1`.
+      const relativePath =
+        typeof input.relativePath === 'string' && input.relativePath.trim()
+          ? input.relativePath.trim()
+          : typeof input.path === 'string'
+            ? input.path.trim()
+            : '';
+      if (!relativePath) return { ok: false, error: { code: 'INVALID_INPUT' } };
+      const res = await remoteClients.invokeHost<{
+        relativePath?: string;
+        text?: string;
+        content?: string;
+        bytes?: number;
+        size?: number;
+      }>(activeHostId, 'remote.workspaceReadFile', { botId, relativePath });
+      const textContent =
+        typeof res?.text === 'string' ? res.text : typeof res?.content === 'string' ? res.content : '';
+      const resolvedPath = typeof res?.relativePath === 'string' && res.relativePath ? res.relativePath : relativePath;
+      const name = basename(resolvedPath.replace(/\\/g, '/')) || resolvedPath;
+      const isMd = /\.(md|markdown|mdx)$/i.test(name);
+      const isHtml = /\.html?$/i.test(name);
+      return {
+        ok: true,
+        value: {
+          path: resolvedPath,
+          relativePath: resolvedPath,
+          displayPath: resolvedPath,
+          name,
+          bytes:
+            typeof res?.bytes === 'number'
+              ? res.bytes
+              : typeof res?.size === 'number'
+                ? res.size
+                : Buffer.byteLength(textContent, 'utf8'),
+          writable: false,
+          editable: false,
+          previewKind: isMd ? 'markdown' : isHtml ? 'html' : 'text',
+          text: textContent,
+        },
+      };
     } catch (error) {
       return mapError(error);
     }

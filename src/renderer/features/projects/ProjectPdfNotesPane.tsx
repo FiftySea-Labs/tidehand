@@ -1,4 +1,8 @@
-import { computeMarkdownDocumentStats, findOutlineHeadingByAnchor } from '@tidehand/composer-kit';
+import {
+  computeMarkdownDocumentStats,
+  findOutlineHeadingByAnchor,
+  resolveProjectFileLinkCandidate,
+} from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
@@ -41,6 +45,7 @@ export function extractCitedPdfPages(markdown: string | undefined, currentPdfNam
 export function ProjectPdfNotesPane(props: {
   variant: 'split' | 'full';
   projectId: string;
+  projectRootPath?: string;
   file: ProjectFileReadResult;
   canWrite: boolean;
   saving: boolean;
@@ -190,11 +195,17 @@ export function ProjectPdfNotesPane(props: {
 
     const copyPathEl = targetEl?.closest<HTMLElement>('[data-copy-path]');
     const copyPath = copyPathEl?.dataset.copyPath?.trim();
-    if (copyPath && !copyPath.startsWith('/') && !/^[a-zA-Z]:[\\/]/.test(copyPath)) {
-      event.preventDefault();
-      event.stopPropagation();
-      props.onOpenLink(copyPath);
-      return;
+    if (copyPath) {
+      const isRel = !copyPath.startsWith('/') && !/^[a-zA-Z]:[\\/]/.test(copyPath);
+      const targetRel = isRel
+        ? copyPath
+        : resolveProjectFileLinkCandidate({ rawPath: copyPath, projectRootPath: props.projectRootPath })?.relPath;
+      if (targetRel) {
+        event.preventDefault();
+        event.stopPropagation();
+        props.onOpenLink(targetRel);
+        return;
+      }
     }
 
     if (!props.canWrite) return;

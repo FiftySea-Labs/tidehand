@@ -45,6 +45,7 @@ import { useBotInspectorDeepLinkEffect } from './page/bot-inspector-links';
 import { BotPageModals } from './page/BotPageModals';
 import { BotSplitWorkspace } from './page/BotSplitWorkspace';
 import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
+import { ChatLocalFilePreviewHost, createChatLocalFilePreview } from './files/ChatLocalFilePreviewHost';
 import { BotTerminalHost } from './page/BotTerminalHost';
 import { BotWorkspaceHeaderActions } from './page/BotWorkspaceHeaderActions';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
@@ -139,6 +140,20 @@ export function BotPage(props: BotPageProps) {
     setInspectorTab('memory');
     if (!props.panel.open) props.panel.toggle();
   };
+
+  const openFilesPanel = () => {
+    setRightRailMode('inspector');
+    setInspectorSubpage('none');
+    setInspectorTab('files');
+    if (!props.panel.open) props.panel.toggle();
+  };
+
+  const localFilePreview = createChatLocalFilePreview({
+    botId: () => props.bot.id,
+    sessionId: () => selected(),
+    archived: () => Boolean(props.bot.archived),
+    onLocateInSidebar: () => openFilesPanel(),
+  });
 
   function openSideQuestion(options?: { quote?: string; question?: string }) {
     if (options?.quote) setSideQuote(options.quote);
@@ -759,6 +774,7 @@ export function BotPage(props: BotPageProps) {
         }}
         onDelete={deleteMessage}
         onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
+        onOpenLocalPath={(rawPath) => localFilePreview.openLocalPath(rawPath)}
         onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
         onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
         onA2uiAction={commands.handleA2uiAction}
@@ -948,6 +964,7 @@ export function BotPage(props: BotPageProps) {
                 setSideEntries([]);
                 setSideQuote(undefined);
               }}
+              onOpenLocalPath={(rawPath) => localFilePreview.openLocalPath(rawPath)}
               onInsertFileMention={insertFileMention}
             />
           }
@@ -1116,6 +1133,7 @@ export function BotPage(props: BotPageProps) {
         onCloseDeleteConfirm={() => setDeleteConfirm(false)}
         share={share}
       />
+      <ChatLocalFilePreviewHost controller={localFilePreview} />
     </>
   );
 }

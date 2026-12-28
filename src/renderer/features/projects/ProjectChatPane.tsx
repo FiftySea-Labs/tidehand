@@ -61,7 +61,7 @@ export function ProjectChatPane(props: {
   onSelectEntry?: (sel: ProjectActiveSelection) => void;
   onOpenSettings?: () => void;
   onFilesMutated?: () => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   pendingPrompt?: { seq: number; prompt: string; sendImmediately?: boolean };
   chatMode: ProjectChatMode;

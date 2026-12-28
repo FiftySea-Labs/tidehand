@@ -1,3 +1,4 @@
+import { createEffect } from 'solid-js';
 import type { ProjectFsDeltaEvent, ProjectManifestV1 } from '../../../../shared/projects';
 import type { ProjectActiveSelection, ProjectConversationSummary, ProjectRecord } from '../live-types';
 import { isSpeechTtsSupported, isSpeakingProjectFile, speakProjectFile } from '../../bots/useSpeechTts';
@@ -17,6 +18,7 @@ export interface ProjectFileStageProps {
   lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
   pdfTargetPage?: number;
   pdfTargetPageSeq?: number;
+  lineJump?: { lineStart: number; lineEnd?: number; seq: number };
   onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
   onOpenConversation: (conv: ProjectConversationSummary) => void;
   onOpenSearchWithQuery?: (query: string) => void;
@@ -29,6 +31,30 @@ export interface ProjectFileStageProps {
 }
 
 const SPEECH_READABLE_EXTS = new Set(['.md', '.markdown', '.txt', '.rst', '.org', '.adoc']);
+
+export function runProjectFileLineJump(params: {
+  lineJump: () => { lineStart: number; lineEnd?: number; seq: number } | undefined;
+  selectionKind: () => 'file' | 'dir';
+  canEdit: () => boolean;
+  docMode: () => string;
+  setDocMode: (mode: 'source') => void;
+  setScrollLine: (line: number) => void;
+  setScrollLineSeq: (fn: (s: number) => number) => void;
+}) {
+  let lastSeq = 0;
+  createEffect(
+    () => ({ jump: params.lineJump(), kind: params.selectionKind() }),
+    ({ jump, kind }) => {
+      if (!jump || jump.seq === lastSeq || jump.lineStart < 1 || kind !== 'file') return;
+      lastSeq = jump.seq;
+      params.setScrollLine(jump.lineStart);
+      params.setScrollLineSeq((s) => s + 1);
+      if (params.docMode() === 'read' && params.canEdit()) {
+        params.setDocMode('source');
+      }
+    },
+  );
+}
 
 export function canSpeakProjectFile(file: ProjectFileReadResult | undefined): boolean {
   if (!file || !isSpeechTtsSupported()) return false;

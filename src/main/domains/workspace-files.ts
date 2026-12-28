@@ -20,9 +20,15 @@ import {
 } from './workspace-files-ops';
 import { createWorkspaceWatcher } from './workspace-watcher';
 import { resolveScopedBotSessionFile } from './session-file-history';
+import {
+  allocateUniqueRootLabel,
+  createBoundWorkspaceFileResolver,
+  resolveApprovedExternalTokenPath,
+  type WorkspaceResolveFileResult,
+} from './workspace-file-resolver';
 import { STORE_TABLES } from '../../shared/store-tables';
 
-export { validateWorkspaceEntryName, type WorkspaceFilePreviewPayload };
+export { validateWorkspaceEntryName, type WorkspaceFilePreviewPayload, type WorkspaceResolveFileResult };
 
 const IGNORED_NAMES = new Set([
   '.git',
@@ -92,23 +98,6 @@ type GrantRow = Item & {
   resourcePath?: string;
   revoked?: boolean;
 };
-
-function allocateUniqueRootLabel(usedLabels: Set<string>, candidateDir: string): string {
-  const base = basename(candidateDir) || candidateDir;
-  if (!usedLabels.has(base)) {
-    usedLabels.add(base);
-    return base;
-  }
-  for (let i = 2; i < 1000; i += 1) {
-    const suffixed = `${base} (${i})`;
-    if (!usedLabels.has(suffixed)) {
-      usedLabels.add(suffixed);
-      return suffixed;
-    }
-  }
-  usedLabels.add(candidateDir);
-  return candidateDir;
-}
 
 async function resolveApprovedRootsAsync(
   store: Store,
@@ -426,13 +415,29 @@ export function createWorkspaceFiles(
     botId: string,
     requestedPath: string,
     requireWritable = false,
+    opts?: { fileToken?: string; principalId?: string },
   ): {
     realPath: string;
     relPath: string;
     displayPath: string;
     matchedRoot: { root: string; label: string; writable: boolean };
     isRoot: boolean;
+    isExternal?: boolean;
   } {
+    if (opts?.fileToken) {
+      try {
+        return resolveApprovedExternalTokenPath(
+          botId,
+          opts.fileToken,
+          opts.principalId ?? OWNER_PRINCIPAL_ID,
+          requireWritable,
+        );
+      } catch (err) {
+        throw new HostError(
+          err instanceof Error && err.message === 'RESOURCE_OUT_OF_SCOPE' ? 'RESOURCE_OUT_OF_SCOPE' : 'FILE_NOT_FOUND',
+        );
+      }
+    }
     const bot = getBot(botId);
     const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
     if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
@@ -804,6 +809,15 @@ export function createWorkspaceFiles(
       dataRoot: options?.dataRoot,
       trashItem: options?.trashItem,
       notifyWorkspaceChanged: options?.notifyWorkspaceChanged,
+      resolveFileForInput: createBoundWorkspaceFileResolver({
+        store,
+        getBot: (id) => getBot(id) as { workspacePath?: string; permissionMode?: string },
+        extractPrincipalId,
+        resolveEffectiveBotWorkspacePath,
+        resolveApprovedRootsAsync: (id, ws) => resolveApprovedRootsAsync(store, id, ws),
+        resolveExclusionsForPrincipal: (pid) => resolveExclusionsForPrincipalInStore(store, options?.aclStore, pid),
+        buildExclusionPredicate,
+      }),
     }),
 
     'workspace.watchStart': (input) => {

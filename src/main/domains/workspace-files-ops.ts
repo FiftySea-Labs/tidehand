@@ -2,6 +2,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,17 +15,23 @@ import {
 } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative } from 'node:path';
+import { parseLocalFileTarget } from '@tidehand/composer-kit';
 import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { HostError, type Handlers } from '../../shared/host';
+import { redactOutboundText } from '../channels/redact';
 import { isSensitivePath } from '../policy/sensitive-paths';
+import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { classifyAttachment } from './attachments';
-import { optionalText, text } from './common';
+import { integer, optionalText, text } from './common';
 import {
   buildUnifiedFilePreview,
+  isInlinePlayableAudio,
   isInlinePlayableVideo,
+  MAX_EPUB_PREVIEW_BYTES,
   MAX_HTML_PREVIEW_BYTES,
   MAX_INLINE_BINARY_PREVIEW_BYTES,
   MAX_INLINE_TEXT_PREVIEW_BYTES,
+  MAX_LOCAL_AUDIO_PREVIEW_BYTES,
   MAX_LOCAL_PDF_PREVIEW_BYTES,
   MAX_OFFICE_PREVIEW_BYTES,
   MAX_REMOTE_HTML_PREVIEW_BYTES,
@@ -35,6 +42,11 @@ import {
 import { bundleWorkspaceHtmlPreview } from './projects/html-preview-bundle';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
+import {
+  isHardBlockedPreviewPath,
+  resolveOwnerExternalFileToken,
+  type WorkspaceResolveFileResult,
+} from './workspace-file-resolver';
 
 const MAX_LIGHT_EDIT_BYTES = 256 * 1024;
 const MAX_DROP_COPY_COUNT = 20;
@@ -61,6 +73,7 @@ export interface WorkspaceFileEntryLike {
 
 export type WorkspaceFilePreviewPayload = UnifiedFilePreviewBody & {
   path: string;
+  relativePath?: string;
   displayPath: string;
   name: string;
   mimeType: string;
@@ -68,6 +81,8 @@ export type WorkspaceFilePreviewPayload = UnifiedFilePreviewBody & {
   mtimeMs: number;
   writable: boolean;
   editable: boolean;
+  isExternal?: boolean;
+  fileToken?: string;
   renderedHtml?: string;
 };
 
@@ -99,6 +114,41 @@ function readBoundedFileBytes(filePath: string, maxBytes: number): Buffer {
   }
 }
 
+function readSafeBoundedBytesNoFollow(
+  filePath: string,
+  maxBytes: number,
+): { bytes: Buffer; info: import('node:fs').Stats } {
+  const openFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
+  const fd = openSync(filePath, openFlags);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+    if (info.size > maxBytes) {
+      throw new HostError('FILE_TOO_LARGE', { maxBytes, actualBytes: info.size });
+    }
+    const targetLen = Math.min(info.size, maxBytes);
+    const buf = Buffer.allocUnsafe(targetLen);
+    let offset = 0;
+    while (offset < targetLen) {
+      const read = readSync(fd, buf, offset, targetLen - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    return { bytes: offset === targetLen ? buf : buf.subarray(0, offset), info };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function extractCallerPrincipalId(input: Record<string, unknown>): string {
+  const origin = input.origin;
+  if (origin && typeof origin === 'object' && !Array.isArray(origin)) {
+    const raw = (origin as { principalId?: unknown }).principalId;
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  }
+  return OWNER_PRINCIPAL_ID;
+}
+
 export interface WorkspaceFileOpsDeps {
   getApprovedRoots: (botId: string, input?: Record<string, unknown>) => ApprovedWorkspaceRoot[];
   isExcludedForInput?: (botId: string, candidatePath: string, input?: Record<string, unknown>) => boolean;
@@ -117,6 +167,7 @@ export interface WorkspaceFileOpsDeps {
   dataRoot?: string;
   trashItem?: (targetPath: string) => Promise<void>;
   notifyWorkspaceChanged?: () => void;
+  resolveFileForInput?: (input: Record<string, unknown>) => Promise<WorkspaceResolveFileResult>;
 }
 
 /**
@@ -135,19 +186,57 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
     dataRoot,
     trashItem,
     notifyWorkspaceChanged,
+    resolveFileForInput,
   } = deps;
 
   return {
+    ...(resolveFileForInput
+      ? {
+          'workspace.resolveFile': (input): Promise<WorkspaceResolveFileResult> => resolveFileForInput(input),
+        }
+      : {}),
     'workspace.previewFile': (input): WorkspaceFilePreviewPayload => {
       const botId = text(input.botId, 'botId', 200);
-      const requested = optionalText(input.path, 'path', 4096) ?? text(input.relativePath, 'relativePath', 4096);
+      const fileToken = optionalText(input.fileToken, 'fileToken', 200);
+      const requestedRaw =
+        optionalText(input.path, 'path', 4096) ?? optionalText(input.relativePath, 'relativePath', 4096);
+      if (!fileToken && !requestedRaw) {
+        throw new HostError('INVALID_FIELD', { field: 'path' });
+      }
       const requestedSheet = optionalText(input.sheet, 'sheet', 160);
-      const isRemote = input.remote === true;
-      const roots = getApprovedRoots(botId, input);
-      if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
-      const { realPath, relPath, matchedRoot } = resolveTargetInRoots(requested, roots, false);
-      if (isExcludedForInput?.(botId, realPath, input)) {
-        throw new HostError('FILE_NOT_FOUND');
+      const requestedChapter = input.chapter !== undefined ? integer(input.chapter, 'chapter', 1, 10_000) : undefined;
+      const isRemote = input.remote === true || Boolean(input.origin);
+      const principalId = extractCallerPrincipalId(input);
+
+      let realPath: string;
+      let relPath = '';
+      let displayPath: string;
+      let matchedRoot: ApprovedWorkspaceRoot | undefined;
+      let isExternal = false;
+
+      if (fileToken) {
+        const extTarget = resolveOwnerExternalFileToken({ token: fileToken, botId, principalId });
+        if (!extTarget) throw new HostError('FILE_NOT_FOUND');
+        realPath = extTarget.realPath;
+        displayPath = extTarget.displayPath;
+        isExternal = true;
+      } else {
+        const parsedTarget = parseLocalFileTarget(requestedRaw!);
+        const requested = parsedTarget?.cleanPath ?? requestedRaw!;
+        const roots = getApprovedRoots(botId, input);
+        if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
+        const resolved = resolveTargetInRoots(requested, roots, false);
+        realPath = resolved.realPath;
+        relPath = resolved.relPath;
+        matchedRoot = resolved.matchedRoot;
+        displayPath = buildDisplayPath(roots, matchedRoot.label, relPath);
+        if (isExcludedForInput?.(botId, realPath, input)) {
+          throw new HostError('FILE_NOT_FOUND');
+        }
+      }
+
+      if (isHardBlockedPreviewPath(realPath, relPath || undefined)) {
+        throw new HostError(principalId === OWNER_PRINCIPAL_ID ? 'SENSITIVE_PATH_BLOCKED' : 'FILE_NOT_FOUND');
       }
 
       let info: import('node:fs').Stats;
@@ -161,26 +250,34 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       const name = basename(realPath);
       const ext = extname(name).toLowerCase();
       const classified = classifyAttachment(name);
-      const displayPath = buildDisplayPath(roots, matchedRoot.label, relPath);
       const mtimeMs = Math.round(info.mtimeMs);
 
       const isPdf = classified.mimeType === 'application/pdf' || ext === '.pdf';
       const isImage = classified.kind === 'image';
       const isVideo = isInlinePlayableVideo(name, classified.mimeType);
+      const isAudio = isInlinePlayableAudio(name, classified.mimeType);
       const isOffice = ext === '.xlsx' || ext === '.csv' || ext === '.tsv' || ext === '.docx' || ext === '.pptx';
-
+      const isEpub = ext === '.epub';
       const isHtml = ext === '.html' || ext === '.htm';
       let renderedHtml: string | undefined;
 
       let body: UnifiedFilePreviewBody;
       if (isVideo) {
-        if (!isRemote && info.size <= MAX_ATTACHMENT_BYTES) {
-          body = { previewKind: 'video' };
+        if (info.size > MAX_ATTACHMENT_BYTES) {
+          body = { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+        } else if (isRemote) {
+          body = { previewKind: 'video', reason: 'TRANSFER_REQUIRED' };
         } else {
-          body = {
-            previewKind: 'unsupported',
-            reason: info.size > MAX_ATTACHMENT_BYTES ? 'FILE_TOO_LARGE_FOR_PREVIEW' : 'BINARY_PREVIEW_UNSUPPORTED',
-          };
+          body = { previewKind: 'video' };
+        }
+      } else if (isAudio) {
+        const audioCap = isRemote ? MAX_ATTACHMENT_BYTES : MAX_LOCAL_AUDIO_PREVIEW_BYTES;
+        if (info.size > audioCap) {
+          body = { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+        } else if (isRemote) {
+          body = { previewKind: 'audio', reason: 'TRANSFER_REQUIRED' };
+        } else {
+          body = { previewKind: 'audio' };
         }
       } else if (isPdf) {
         if (!isRemote) {
@@ -192,20 +289,35 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
           body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), {
             isRemote: true,
           });
+        } else if (info.size <= MAX_LOCAL_PDF_PREVIEW_BYTES) {
+          body = { previewKind: 'pdf', reason: 'TRANSFER_REQUIRED' };
         } else {
           body = { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
         }
       } else if (isImage) {
         const limit = isRemote ? MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES : MAX_INLINE_BINARY_PREVIEW_BYTES;
-        body =
-          info.size <= limit
-            ? buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), { isRemote })
-            : { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+        if (info.size <= limit) {
+          body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), {
+            isRemote,
+          });
+        } else if (isRemote && info.size <= MAX_ATTACHMENT_BYTES) {
+          body = { previewKind: 'image', reason: 'TRANSFER_REQUIRED' };
+        } else {
+          body = { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+        }
       } else if (isOffice) {
         body =
           info.size <= MAX_OFFICE_PREVIEW_BYTES
             ? buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), {
                 requestedSheet,
+                isRemote,
+              })
+            : { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+      } else if (isEpub) {
+        body =
+          info.size <= MAX_EPUB_PREVIEW_BYTES
+            ? buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), {
+                requestedChapter,
                 isRemote,
               })
             : { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
@@ -219,7 +331,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         if (info.size > htmlCap) {
           body = { ...body, truncated: true };
         }
-        if (body.previewKind === 'html' && typeof body.text === 'string' && !body.truncated) {
+        if (body.previewKind === 'html' && typeof body.text === 'string' && !body.truncated && matchedRoot) {
           const bundled = bundleWorkspaceHtmlPreview({
             rootPath: matchedRoot.root,
             relPath,
@@ -252,11 +364,14 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         ) {
           body = { ...body, truncated: true };
         }
+        if (isRemote && typeof body.text === 'string') {
+          body = { ...body, text: redactOutboundText(body.text) };
+        }
       }
 
+      const writable = Boolean(matchedRoot?.writable) && !isRemote && !isExternal;
       const editable =
-        matchedRoot.writable &&
-        !isRemote &&
+        writable &&
         info.size <= MAX_LIGHT_EDIT_BYTES &&
         !body.truncated &&
         (body.previewKind === 'text' ||
@@ -266,15 +381,72 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
 
       return {
         ...body,
-        path: realPath,
+        path: isRemote ? displayPath : realPath,
+        ...(relPath ? { relativePath: relPath } : {}),
         displayPath,
         name,
         mimeType: classified.mimeType,
         bytes: info.size,
         mtimeMs,
-        writable: matchedRoot.writable && !isRemote,
+        writable,
         editable,
+        ...(isExternal ? { isExternal: true } : {}),
+        ...(fileToken ? { fileToken } : {}),
         ...(renderedHtml !== undefined ? { renderedHtml } : {}),
+      };
+    },
+
+    'workspace.downloadInit': (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const fileToken = optionalText(input.fileToken, 'fileToken', 200);
+      const requestedRaw =
+        optionalText(input.relativePath, 'relativePath', 4096) ?? optionalText(input.path, 'path', 4096);
+      if (!fileToken && !requestedRaw) {
+        throw new HostError('INVALID_FIELD', { field: 'relativePath' });
+      }
+      const principalId = extractCallerPrincipalId(input);
+
+      let realPath: string;
+      let relPath = '';
+      let displayPath: string;
+
+      if (fileToken) {
+        const extTarget = resolveOwnerExternalFileToken({ token: fileToken, botId, principalId });
+        if (!extTarget) throw new HostError('FILE_NOT_FOUND');
+        realPath = extTarget.realPath;
+        displayPath = extTarget.displayPath;
+      } else {
+        const parsedTarget = parseLocalFileTarget(requestedRaw!);
+        const requested = parsedTarget?.cleanPath ?? requestedRaw!;
+        const roots = getApprovedRoots(botId, input);
+        if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
+        const resolved = resolveTargetInRoots(requested, roots, false);
+        realPath = resolved.realPath;
+        relPath = resolved.relPath;
+        displayPath = buildDisplayPath(roots, resolved.matchedRoot.label, relPath);
+        if (isExcludedForInput?.(botId, realPath, input)) {
+          throw new HostError('FILE_NOT_FOUND');
+        }
+      }
+
+      if (isHardBlockedPreviewPath(realPath, relPath || undefined)) {
+        throw new HostError(principalId === OWNER_PRINCIPAL_ID ? 'SENSITIVE_PATH_BLOCKED' : 'FILE_NOT_FOUND');
+      }
+
+      const preStat = statSync(realPath);
+      const { bytes, info } = readSafeBoundedBytesNoFollow(realPath, MAX_ATTACHMENT_BYTES);
+      if (info.dev !== preStat.dev || info.ino !== preStat.ino) {
+        throw new HostError('RESOURCE_UNREADABLE');
+      }
+      const name = basename(realPath);
+      const classified = classifyAttachment(name);
+      return {
+        botId,
+        relativePath: relPath || displayPath,
+        displayPath,
+        name,
+        mimeType: classified.mimeType || 'application/octet-stream',
+        bytes,
       };
     },
 

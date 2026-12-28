@@ -434,6 +434,7 @@ export function MessageItem(props: {
                                 botsById={props.botsById}
                                 attachments={props.message.attachments}
                                 onPreviewAttachment={props.onPreviewAttachment}
+                                onOpenLocalPath={props.onOpenLocalPath}
                                 onSelectSession={props.onSelectSession}
                                 onCopyPath={(path) => {
                                   void navigator.clipboard

@@ -22,4 +22,18 @@ export const enMobileWorkspace = defineMessages('mobile.workspace', {
   'mobile.workspace.typeKeywordsToSearchThis': 'Type keywords to search this Mac',
   'mobile.workspace.useTheShareButtonAbove': 'Use the Share button above to open or save this file in a system app.',
   'mobile.workspace.zeroEgressCspSandboxExternal': 'Zero-egress CSP sandbox (external network & navigation blocked)',
+  'mobile.workspace.fileNotFound': 'File not found on host',
+  'mobile.workspace.fileSensitiveBlocked': 'Protected sensitive files cannot be previewed',
+  'mobile.workspace.fileOutsideProject': 'Outside project',
+  'mobile.workspace.fileOutsideWorkspace': 'Outside workspace',
+  'mobile.workspace.chooseFileToPreview': 'Choose file to preview',
+  'mobile.workspace.copyPath': 'Copy path',
+  'mobile.workspace.copyAll': 'Copy all',
+  'mobile.workspace.refresh': 'Refresh',
+  'mobile.workspace.downloadAndPreview': 'Download & preview ({size})',
+  'mobile.workspace.fileTooLargeMobile':
+    'This file ({size}) exceeds the 50 MB mobile transfer limit. View it on Desktop.',
+  'mobile.workspace.hostUpgradeForPreview': 'Upgrade your desktop Host to preview this file format on mobile.',
+  'mobile.workspace.previewTruncated': 'Showing first portion (read-only)',
+  'mobile.workspace.downloadAndShareOriginal': 'Download & share original',
 });
