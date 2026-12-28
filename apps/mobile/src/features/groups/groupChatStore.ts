@@ -127,6 +127,7 @@ export interface MobileGroupSession {
   updatedAt?: number;
   lastBotMessageAt?: number;
   lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
   pinned?: boolean;
   archived?: boolean;
   runtimeSummary?: ConversationRuntimeSummary;

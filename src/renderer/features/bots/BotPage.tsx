@@ -19,6 +19,7 @@ import { createKeyedEffect } from '../../ui/reactivity';
 import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
+import { createDesktopSessionUnreadAnchor } from '../../shared/execution/useDesktopUnreadAnchor';
 import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
 import { DesktopShareSelectionBar } from '../../shared/execution/ConversationShareOverlay';
@@ -170,7 +171,10 @@ export function BotPage(props: BotPageProps) {
 
   const canCreateSession = createMemo(() => canCreateBotSessionForHost(remote.activeHost(), props.bot));
 
-  const scrollController = createChatScrollController({ onPinnedChange: setPinnedAtBottom });
+  const scrollController = createChatScrollController({
+    onPinnedChange: setPinnedAtBottom,
+    anchorToMessage: (messageId) => virtualHandle?.alignMessageToTop(messageId) ?? false,
+  });
   scrollController.setVirtualOffsetResolver((msgId) => {
     const idx = virtualHandle?.resolveIndex(msgId) ?? -1;
     return idx >= 0 ? virtualHandle?.getItemStart(idx) : undefined;
@@ -254,7 +258,10 @@ export function BotPage(props: BotPageProps) {
       commands.setStarterSending(false);
       toast.dismiss('quick-new-return');
     },
-    pinToBottom: () => scrollController.pinToBottom(),
+    pinToBottom: () => {
+      unreadAnchor.clearForActiveSession();
+      scrollController.pinToBottom();
+    },
     onSessionResolved: (botIdAtSend, resolvedSessionId) => {
       if (resolvedSessionId !== selected() || !props.sessionId) {
         go(`bots/${botIdAtSend}/${resolvedSessionId}`);
@@ -262,6 +269,22 @@ export function BotPage(props: BotPageProps) {
     },
   });
   const transcript = optimisticSend.transcript;
+
+  const unreadAnchor = createDesktopSessionUnreadAnchor({
+    sessionKey: () => {
+      const sid = selected();
+      return sid ? `${props.bot.id}:${sid}` : undefined;
+    },
+    session,
+    latestReplyAt: () => session()?.lastAssistantMessageAt,
+    sessionsLoading: () => sessions.loading(),
+    candidates: () =>
+      transcript().map((msg) => ({
+        id: msg.id,
+        createdAt: msg.createdAt,
+        isUnreadCandidate: msg.role === 'assistant' && msg.kind !== 'compaction',
+      })),
+  });
 
   const derived = useBotSessionDerivedState({
     bot: () => props.bot,
@@ -489,6 +512,8 @@ export function BotPage(props: BotPageProps) {
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
+        initialAnchorMessageId: unreadAnchor.unreadDividerMessageId(),
+        initialReady: unreadAnchor.initialReady(),
         streaming: Boolean(run || interimLen > 0),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}:${tailChrome}`
@@ -751,6 +776,7 @@ export function BotPage(props: BotPageProps) {
         pinnedAtBottom={pinnedAtBottom()}
         centeredEmptyStage={isCenteredEmptyStage()}
         navKeepMessageId={navKeepMessageId()}
+        unreadDividerMessageId={unreadAnchor.unreadDividerMessageId()}
         hasActiveDecision={derived.hasPendingAskUser()}
         isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
         onVirtualizerReady={(handle) => {

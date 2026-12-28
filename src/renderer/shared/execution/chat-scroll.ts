@@ -17,6 +17,17 @@ export interface ChatScrollSnapshot {
   sessionKey: string | undefined;
   count: number;
   tailKey: string | undefined;
+  /**
+   * Optional message ID to align to the top on initial session open (e.g. first unread message).
+   * When omitted, initial open settles cleanly to the bottom.
+   */
+  initialAnchorMessageId?: string;
+  /**
+   * Optional readiness gate for initial settlement (defaults to `true`).
+   * Set to `false` while session metadata is still loading so `pendingInitial` waits
+   * before choosing between bottom-anchor and unread-start anchor.
+   */
+  initialReady?: boolean;
   /** True while an assistant reply is actively streaming. */
   streaming?: boolean;
   /** Optional originating user prompt message ID for the active streaming turn. */
@@ -25,7 +36,7 @@ export interface ChatScrollSnapshot {
   replyExceedsViewport?: boolean;
 }
 
-export type ChatScrollDecision = 'none' | 'initial-settle' | 'follow-tail' | 'turn-top-anchor';
+export type ChatScrollDecision = 'none' | 'initial-settle' | 'initial-anchor' | 'follow-tail' | 'turn-top-anchor';
 
 export interface ChatScrollState {
   /** Evaluate a reactive content update and decide how to position the viewport. */
@@ -46,6 +57,8 @@ export interface ChatScrollState {
   getTurnAnchorId(): string | undefined;
   /** True while the active session has not yet settled its first non-empty batch. */
   isPendingInitial(): boolean;
+  /** Returns the target message ID when the initial settlement chose `'initial-anchor'`. */
+  getInitialAnchorMessageId(): string | undefined;
 }
 
 export const DEFAULT_BOTTOM_THRESHOLD_PX = 144;
@@ -57,6 +70,7 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
   let pendingInitial = false;
   let pinnedToBottom = true;
   let lastTailKey: string | undefined;
+  let initialAnchorMessageId: string | undefined;
 
   return {
     onUpdate(snapshot) {
@@ -65,6 +79,7 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
         pendingInitial = Boolean(snapshot.sessionKey);
         pinnedToBottom = true;
         lastTailKey = undefined;
+        initialAnchorMessageId = undefined;
       }
 
       if (!activeSessionKey) {
@@ -72,10 +87,16 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
       }
 
       if (pendingInitial) {
-        if (snapshot.count > 0) {
+        if (snapshot.count > 0 && snapshot.initialReady !== false) {
           pendingInitial = false;
-          pinnedToBottom = true;
           lastTailKey = snapshot.tailKey;
+          if (snapshot.initialAnchorMessageId) {
+            pinnedToBottom = false;
+            initialAnchorMessageId = snapshot.initialAnchorMessageId;
+            return 'initial-anchor';
+          }
+          pinnedToBottom = true;
+          initialAnchorMessageId = undefined;
           return 'initial-settle';
         }
         return 'none';
@@ -99,10 +120,12 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
 
     onUserInterrupt() {
       pendingInitial = false;
+      initialAnchorMessageId = undefined;
     },
 
     pinToBottom() {
       pinnedToBottom = true;
+      initialAnchorMessageId = undefined;
     },
 
     onCollapseAtBottom(distanceFromBottom, thresholdPx = defaultThresholdPx) {
@@ -127,6 +150,10 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
 
     isPendingInitial() {
       return pendingInitial;
+    },
+
+    getInitialAnchorMessageId() {
+      return initialAnchorMessageId;
     },
   };
 }
@@ -160,6 +187,8 @@ export function createChatScrollController(options?: {
   thresholdPx?: number;
   initialSettleResizeWindowMs?: number;
   onPinnedChange?: (pinned: boolean) => void;
+  /** Aligns an initial unread-anchor message (and its divider) to the top of the scroll container. */
+  anchorToMessage?: (messageId: string) => boolean;
 }): ChatScrollController {
   const thresholdPx = options?.thresholdPx ?? DEFAULT_BOTTOM_THRESHOLD_PX;
   const initialSettleResizeWindowMs = options?.initialSettleResizeWindowMs ?? INITIAL_SETTLE_RESIZE_WINDOW_MS;
@@ -167,6 +196,8 @@ export function createChatScrollController(options?: {
 
   let element: HTMLElement | undefined;
   let pendingDecision: ChatScrollDecision = 'none';
+  let pendingAnchorMessageId: string | undefined;
+  let activeAnchorMessageId: string | undefined;
   let settleToken = 0;
   let programmaticDepth = 0;
   let programmaticUntil = 0;
@@ -217,6 +248,20 @@ export function createChatScrollController(options?: {
     }
   }
 
+  function alignAnchorNow(target: HTMLElement, messageId: string) {
+    const aligned = options?.anchorToMessage?.(messageId) ?? false;
+    if (!aligned) {
+      // Fallback to bottom when no anchor handler or message node is available.
+      scrollToBottomNow(target);
+      state.pinToBottom();
+      notifyPinned();
+      return;
+    }
+    const distance = Math.max(0, target.scrollHeight - target.scrollTop - target.clientHeight);
+    state.onUserScrollPosition(distance, thresholdPx);
+    notifyPinned();
+  }
+
   function smoothFollowBottom(target: HTMLElement, token: number) {
     let lastAt = performance.now();
     const step = () => {
@@ -265,20 +310,31 @@ export function createChatScrollController(options?: {
     return event.clientX >= rect.right - SCROLLBAR_GUTTER_PX;
   }
 
-  function runDecision(decision: ChatScrollDecision, smoothFollow = false) {
+  function runDecision(decision: ChatScrollDecision, smoothFollow = false, anchorMessageId?: string) {
     if (decision === 'none') return;
     if (!element) {
-      pendingDecision =
-        decision === 'initial-settle' || pendingDecision === 'initial-settle' ? 'initial-settle' : decision;
+      if (decision === 'initial-anchor') {
+        pendingDecision = 'initial-anchor';
+        pendingAnchorMessageId = anchorMessageId;
+      } else {
+        pendingDecision =
+          decision === 'initial-settle' || pendingDecision === 'initial-settle' || pendingDecision === 'initial-anchor'
+            ? pendingDecision === 'initial-anchor'
+              ? 'initial-anchor'
+              : 'initial-settle'
+            : decision;
+      }
       return;
     }
 
     const target = element;
     pendingDecision = 'none';
+    pendingAnchorMessageId = undefined;
     clearScheduled();
     const token = ++settleToken;
 
     if (decision === 'follow-tail') {
+      activeAnchorMessageId = undefined;
       if (smoothFollow && !isReducedMotionPreferred()) {
         smoothFollowBottom(target, token);
       } else {
@@ -291,9 +347,39 @@ export function createChatScrollController(options?: {
       return;
     }
 
+    if (decision === 'initial-anchor' && anchorMessageId) {
+      activeAnchorMessageId = anchorMessageId;
+      initialSettleUntil = Date.now() + initialSettleResizeWindowMs;
+      syncObservedContentChildren?.();
+
+      alignAnchorNow(target, anchorMessageId);
+      const raf1 = requestAnimationFrame(() => {
+        if (token !== settleToken || element !== target || activeAnchorMessageId !== anchorMessageId) return;
+        syncObservedContentChildren?.();
+        alignAnchorNow(target, anchorMessageId);
+        const raf2 = requestAnimationFrame(() => {
+          if (token !== settleToken || element !== target || activeAnchorMessageId !== anchorMessageId) return;
+          alignAnchorNow(target, anchorMessageId);
+        });
+        rafIds.push(raf2);
+      });
+      rafIds.push(raf1);
+
+      for (const delay of [80, 180, 400]) {
+        const tid = setTimeout(() => {
+          if (token !== settleToken || element !== target || activeAnchorMessageId !== anchorMessageId) return;
+          syncObservedContentChildren?.();
+          alignAnchorNow(target, anchorMessageId);
+        }, delay);
+        timerIds.push(tid);
+      }
+      return;
+    }
+
     // Initial settlement: jump immediately, keep ResizeObserver active across the
     // initial hydration window (images, Mermaid, virtualizer measurements, tail cards),
     // and run bounded frame/timer guards as `content-visibility: auto` resolves heights.
+    activeAnchorMessageId = undefined;
     initialSettleUntil = Date.now() + initialSettleResizeWindowMs;
     syncObservedContentChildren?.();
 
@@ -327,6 +413,8 @@ export function createChatScrollController(options?: {
     clearScheduled();
     programmaticUntil = 0;
     initialSettleUntil = 0;
+    activeAnchorMessageId = undefined;
+    pendingAnchorMessageId = undefined;
     state.onUserInterrupt();
     const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
     state.onUserScrollPosition(distance, thresholdPx);
@@ -350,7 +438,12 @@ export function createChatScrollController(options?: {
         if (programmaticDepth > 0 || Date.now() < programmaticUntil) return;
         const distance = next.scrollHeight - next.scrollTop - next.clientHeight;
         state.onUserScrollPosition(distance, thresholdPx);
-        if (!state.isPinned()) {
+        if (activeAnchorMessageId) {
+          activeAnchorMessageId = undefined;
+          initialSettleUntil = 0;
+          settleToken += 1;
+          clearScheduled();
+        } else if (!state.isPinned()) {
           initialSettleUntil = 0;
           settleToken += 1;
           clearScheduled();
@@ -359,7 +452,9 @@ export function createChatScrollController(options?: {
       };
 
       const onWheel = (event: WheelEvent) => {
-        if (event.deltaY < 0) cancelSettlementFromUser(next);
+        if (activeAnchorMessageId ? event.deltaY !== 0 : event.deltaY < 0) {
+          cancelSettlementFromUser(next);
+        }
       };
 
       const onPointerDown = (event: PointerEvent) => {
@@ -375,7 +470,13 @@ export function createChatScrollController(options?: {
       };
 
       const onKeyDown = (event: KeyboardEvent) => {
-        if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') {
+        if (
+          event.key === 'ArrowUp' ||
+          event.key === 'PageUp' ||
+          event.key === 'Home' ||
+          (activeAnchorMessageId &&
+            (event.key === 'ArrowDown' || event.key === 'PageDown' || event.key === 'End' || event.key === ' '))
+        ) {
           cancelSettlementFromUser(next);
         }
       };
@@ -420,10 +521,18 @@ export function createChatScrollController(options?: {
           const prevViewportHeight = lastViewportHeight;
           const nextViewportHeight = next.clientHeight;
           lastViewportHeight = nextViewportHeight;
-          if (!state.isPinned()) return;
-          const viewportShrank = prevViewportHeight > 0 && nextViewportHeight < prevViewportHeight - 1;
           const now = Date.now();
           const inInitialSettle = now <= initialSettleUntil;
+          if (activeAnchorMessageId) {
+            if (inInitialSettle) {
+              alignAnchorNow(next, activeAnchorMessageId);
+            } else {
+              activeAnchorMessageId = undefined;
+            }
+            return;
+          }
+          if (!state.isPinned()) return;
+          const viewportShrank = prevViewportHeight > 0 && nextViewportHeight < prevViewportHeight - 1;
           const inStreaming = now <= streamingActiveUntil;
           if (!viewportShrank && !inInitialSettle && !inStreaming) return;
           const remaining = Math.max(0, next.scrollHeight - next.clientHeight) - next.scrollTop;
@@ -451,7 +560,7 @@ export function createChatScrollController(options?: {
       };
 
       if (pendingDecision !== 'none') {
-        runDecision(pendingDecision);
+        runDecision(pendingDecision, false, pendingAnchorMessageId);
       } else if (hadPreviousElement && !state.isPendingInitial() && state.isPinned()) {
         // Re-settle when swapping scroll containers on an already-loaded pinned session
         // (for example, toggling split-pane view on Desktop); children may mount after `ref` runs.
@@ -467,11 +576,14 @@ export function createChatScrollController(options?: {
       const decision = state.onUpdate(snapshot);
       notifyPinned();
       if (decision !== 'none') {
-        runDecision(decision, Boolean(snapshot.streaming));
+        runDecision(decision, Boolean(snapshot.streaming), state.getInitialAnchorMessageId());
       }
     },
 
     pinToBottom(scrollNow = true) {
+      activeAnchorMessageId = undefined;
+      pendingAnchorMessageId = undefined;
+      initialSettleUntil = 0;
       state.pinToBottom();
       notifyPinned();
       if (scrollNow) {
@@ -484,6 +596,8 @@ export function createChatScrollController(options?: {
       clearScheduled();
       programmaticUntil = 0;
       initialSettleUntil = 0;
+      activeAnchorMessageId = undefined;
+      pendingAnchorMessageId = undefined;
       state.onUserInterrupt();
       state.onUserScrollPosition(Number.POSITIVE_INFINITY, thresholdPx);
       notifyPinned();
@@ -526,6 +640,8 @@ export function createChatScrollController(options?: {
       settleToken += 1;
       clearScheduled();
       initialSettleUntil = 0;
+      activeAnchorMessageId = undefined;
+      pendingAnchorMessageId = undefined;
       detachListeners?.();
       detachListeners = undefined;
       element = undefined;

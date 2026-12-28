@@ -89,6 +89,7 @@ export interface Conversation {
   modelOverrideUpdatedAt?: number;
   pinned?: boolean;
   lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
   lastAssistantMessageAt?: number;
   runtimeSummary?: ConversationRuntimeSummary;
   archived: boolean;

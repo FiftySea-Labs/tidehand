@@ -2,7 +2,7 @@
 
 ## Background
 
-Both TideHand Desktop and TideHand Mobile are designed to open every conversation (and switch between sessions) cleanly at the bottom (latest message), unless the user explicitly navigates to a target message (Library, Search, FindBar, TurnNavRail) or manually scrolls upward.
+Both TideHand Desktop and TideHand Mobile open already-read conversations (and switch between read sessions) cleanly at the bottom (latest message), unless the session has unread replies (see `docs/unread-anchor-and-remove-automated-collapse.md`, which anchors to the top of the first unread message with an L1 unread divider), the user explicitly navigates to a target message (Library, Search, FindBar, TurnNavRail), or the user manually scrolls upward.
 
 In practice, conversations occasionally opened partway up the transcript instead of at the bottom due to a combination of one Desktop auto-scroll override and several cross-platform timing/virtualization boundaries:
 

@@ -42,7 +42,6 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.scheduleIssueFailed': 'Failed',
   'desktop.operations.scheduleIssueMissed': 'Missed',
   'desktop.operations.scheduleIssueBlocked': 'Blocked',
-  'desktop.operations.scheduleQuietGroupSummary': '{count} automated check-in updates',
   'desktop.operations.externalChannelPush': 'External IM push',
   'desktop.operations.externalChannelAppOnly': 'TideHand only (default)',
   'desktop.operations.externalChannelBoundDm': 'Bound channel conversation',

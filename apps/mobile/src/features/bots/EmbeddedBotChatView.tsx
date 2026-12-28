@@ -652,6 +652,9 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const {
     listInstanceKey,
     initialScrollIndex,
+    maintainScrollAtEnd,
+    unreadDividerMessageId,
+    handleUserSend,
     loadingOlder,
     searchQuery,
     searchResults,
@@ -718,17 +721,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     onSessionResolved,
   });
 
-  const {
-    handleSelectSlashCommand,
-    handleSend,
-    handleSteer,
-    postSendGuard,
-    retryingFailedRunId,
-    handleRetryFailedRun,
-    handleEditFailedUserMessage,
-    handleInspectFailedRun,
-    handleDismissFailedRun,
-  } = useBotChatSlashAndSend({
+  const sendActions = useBotChatSlashAndSend({
     botId: botId ?? '',
     bot,
     draft,
@@ -748,7 +741,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     attachedLocation,
     composerKit,
     nearBottomRef,
-    onUserSend: scrollToBottom.onUserSend,
+    onUserSend: handleUserSend,
     inputRef,
     stopVoiceDictation,
     voiceDictatedRef,
@@ -841,7 +834,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     mergeQueuedRuns,
     reorderQueuedMessages,
     setConversationModelOverride,
-    handleRetryFailedRun,
+    handleRetryFailedRun: sendActions.handleRetryFailedRun,
     handleSelectSession,
     handleCreateSession,
     handleOpenModelPicker,
@@ -856,7 +849,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     canChat,
     canSend,
     canCreateSession,
-    onSend: () => void handleSend(),
+    onSend: () => void sendActions.handleSend(),
     onOpenSearch: openSearchModal,
     onCreateSession: handleCreateSessionCb,
   });
@@ -874,6 +867,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             sessionId={resolvedSessionId}
             messages={messages}
             initialScrollIndex={initialScrollIndex}
+            maintainScrollAtEnd={maintainScrollAtEnd}
+            unreadDividerMessageId={unreadDividerMessageId}
             hasMore={hasMore}
             loadingOlder={loadingOlder}
             starterPrompts={bot?.starterPrompts}
@@ -936,16 +931,16 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onMergeQueuedRuns={handleMergeQueuedRunsCb}
             onReorderQueuedMessages={handleReorderQueuedMessagesCb}
             onCancelRun={cancelRun}
-            retryingFailedRunId={retryingFailedRunId}
+            retryingFailedRunId={sendActions.retryingFailedRunId}
             hasSessionModelOverride={Boolean(activeConversation?.modelOverride)}
             onResetModelAndRetryFailedRun={
               canChat && botId && resolvedSessionId ? handleResetModelAndRetryFailedRunCb : undefined
             }
-            onRetryFailedRun={canChat ? handleRetryFailedRun : undefined}
-            onEditFailedUserMessage={canChat ? handleEditFailedUserMessage : undefined}
+            onRetryFailedRun={canChat ? sendActions.handleRetryFailedRun : undefined}
+            onEditFailedUserMessage={canChat ? sendActions.handleEditFailedUserMessage : undefined}
             onOpenSchedule={allowCreateSchedule ? handleOpenFailedSchedule : undefined}
-            onInspectFailedRun={handleInspectFailedRun}
-            onDismissFailedRun={handleDismissFailedRun}
+            onInspectFailedRun={sendActions.handleInspectFailedRun}
+            onDismissFailedRun={sendActions.handleDismissFailedRun}
             onOpenTriggerDetail={handleOpenTriggerDetail}
             onNotice={flashNotice}
             navController={chatNav}
@@ -1012,7 +1007,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
           pendingAskUser={pendingAskUser}
           extraContextRefCount={extraContextRefs?.length ?? 0}
           draft={draft}
-          postSendGuard={postSendGuard}
+          postSendGuard={sendActions.postSendGuard}
           inputRef={inputRef}
           composerFocused={composerFocused}
           onComposerCardHeightChange={setComposerCardHeight}
@@ -1046,15 +1041,15 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
               .then(() => setActiveDelegations((prev) => prev.filter((t) => t.id !== taskId)))
               .catch(() => {});
           }}
-          onSelectSlashCommand={handleSelectSlashCommand}
+          onSelectSlashCommand={sendActions.handleSelectSlashCommand}
           onOpenModelPicker={() => void handleOpenModelPicker()}
           onOpenInspector={() => void handleOpenInspector()}
           onOpenAttachSheet={() => setShowAttachSheet(true)}
           onPasteFiles={(files) => void handlePastedFiles(files)}
           onPasteError={handlePasteError}
           onComposerFocusChange={setComposerFocused}
-          onSend={() => void handleSend()}
-          onSteer={() => void handleSteer()}
+          onSend={() => void sendActions.handleSend()}
+          onSteer={() => void sendActions.handleSteer()}
         />
       </View>
 

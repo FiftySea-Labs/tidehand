@@ -79,6 +79,25 @@
   flex: 1;
   border-top: 1px solid var(--line);
 }
+.chat-unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 12px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  user-select: none;
+}
+.chat-unread-divider::before,
+.chat-unread-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+}
 
 .message-user-row {
   display: flex;

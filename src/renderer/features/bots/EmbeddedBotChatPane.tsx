@@ -31,6 +31,7 @@ import {
 } from '../../shared/execution/a2ui';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
+import { createDesktopSessionUnreadAnchor } from '../../shared/execution/useDesktopUnreadAnchor';
 import { registerActiveChatJumpHandler } from '../../shared/execution/chat-virtual-jump';
 import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
 import {
@@ -137,7 +138,10 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   const action = createHostAction();
   const stopAction = createHostAction();
   const compactAction = createHostAction();
-  const scrollController = createChatScrollController({ onPinnedChange: setPinnedAtBottom });
+  const scrollController = createChatScrollController({
+    onPinnedChange: setPinnedAtBottom,
+    anchorToMessage: (messageId) => virtualHandle?.alignMessageToTop(messageId) ?? false,
+  });
   onCleanup(() => scrollController.dispose());
 
   let inputEl: HTMLElement | undefined;
@@ -175,14 +179,6 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   });
   const session = createMemo(() => resolvedSessions().find((s) => s.id === resolvedSessionId()));
   const windowFocused = useDocumentVisibleFocused();
-  useForegroundAutoMarkRead({
-    kind: 'bot',
-    entityId: () => props.bot.id,
-    sessionId: resolvedSessionId,
-    unread: () => resolveSessionUnreadFlag(session(), session()?.lastAssistantMessageAt),
-    latestReplyAt: () => resolveSessionLatestReadActivityAt(session(), session()?.lastAssistantMessageAt),
-    windowFocused,
-  });
 
   const messages = createHostQuery<ConversationPage>(
     'conversations.page',
@@ -260,7 +256,10 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     setReplyTo,
     resolveAttachmentsWithBurnIn: resolveBurnIn,
     onAnnotationBurnFailed: () => emitNotice(t('desktop.bots.failedToRenderImageAnnotations')),
-    pinToBottom: () => scrollController.pinToBottom(),
+    pinToBottom: () => {
+      unreadAnchor.clearForActiveSession();
+      scrollController.pinToBottom();
+    },
     extraContextRefs: props.extraContextRefs,
     onSessionResolved: (_botId, nextSessionId, meta) => {
       props.onSessionResolved?.(nextSessionId, meta);
@@ -270,6 +269,31 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     },
   });
   const transcript = optimisticSend.transcript;
+
+  const unreadAnchor = createDesktopSessionUnreadAnchor({
+    sessionKey: () => {
+      const sid = resolvedSessionId();
+      return sid ? `${props.bot.id}:${sid}` : undefined;
+    },
+    session,
+    latestReplyAt: () => session()?.lastAssistantMessageAt,
+    sessionsLoading: () => props.sessions === undefined && ownSessionsQuery.loading(),
+    candidates: () =>
+      transcript().map((msg) => ({
+        id: msg.id,
+        createdAt: msg.createdAt,
+        isUnreadCandidate: msg.role === 'assistant' && msg.kind !== 'compaction',
+      })),
+  });
+
+  useForegroundAutoMarkRead({
+    kind: 'bot',
+    entityId: () => props.bot.id,
+    sessionId: resolvedSessionId,
+    unread: () => resolveSessionUnreadFlag(session(), session()?.lastAssistantMessageAt),
+    latestReplyAt: () => resolveSessionLatestReadActivityAt(session(), session()?.lastAssistantMessageAt),
+    windowFocused,
+  });
 
   const botsMap = createMemo(() => {
     if (props.botsById) return new Map(props.botsById);
@@ -483,6 +507,8 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
+        initialAnchorMessageId: unreadAnchor.unreadDividerMessageId(),
+        initialReady: unreadAnchor.initialReady(),
         streaming: Boolean(run || interimLen > 0),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}:${tailChromeMarker}`
@@ -842,6 +868,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
             scrollController={scrollController}
             pinnedAtBottom={pinnedAtBottom()}
             navKeepMessageId={navKeepMessageId()}
+            unreadDividerMessageId={unreadAnchor.unreadDividerMessageId()}
             hasActiveDecision={hasPendingAskUser()}
             isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
             onVirtualizerReady={(handle) => {

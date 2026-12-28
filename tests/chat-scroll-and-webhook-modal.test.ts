@@ -58,6 +58,66 @@ test('desktop chat scroll cancels pending initial settle when user interrupts ma
   assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 20, tailKey: 'm20:20:0:' }), 'none');
 });
 
+test('desktop chat scroll anchors to first unread message when initialAnchorMessageId is set and waits for initialReady', () => {
+  const state = createChatScrollState();
+
+  // Messages arrive while session metadata is still loading -> stay pending until initialReady flips true.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-unread',
+      count: 15,
+      tailKey: 'm15:15:0:',
+      initialReady: false,
+      initialAnchorMessageId: undefined,
+    }),
+    'none',
+  );
+  assert.equal(state.isPendingInitial(), true);
+
+  // Session metadata resolves with unread start at m11 -> return 'initial-anchor' and do not pin to bottom.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-unread',
+      count: 15,
+      tailKey: 'm15:15:0:',
+      initialReady: true,
+      initialAnchorMessageId: 'm11',
+    }),
+    'initial-anchor',
+  );
+  assert.equal(state.isPendingInitial(), false);
+  assert.equal(state.isPinned(), false);
+  assert.equal(state.getInitialAnchorMessageId(), 'm11');
+
+  // Sending a reply pins back to bottom and clears initialAnchorMessageId.
+  state.pinToBottom();
+  assert.equal(state.isPinned(), true);
+  assert.equal(state.getInitialAnchorMessageId(), undefined);
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-unread',
+      count: 16,
+      tailKey: 'm16:16:0:',
+      initialReady: true,
+    }),
+    'follow-tail',
+  );
+
+  // Switching to an already-read session (no initialAnchorMessageId) settles to bottom.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-read',
+      count: 8,
+      tailKey: 'r8:8:0:',
+      initialReady: true,
+      initialAnchorMessageId: undefined,
+    }),
+    'initial-settle',
+  );
+  assert.equal(state.isPinned(), true);
+  assert.equal(state.getInitialAnchorMessageId(), undefined);
+});
+
 test('webhook and group modals use canonical live-form and footer layout without unstyled form classes', () => {
   const files = [
     'src/renderer/features/operations/EntityAutomationSection.tsx',

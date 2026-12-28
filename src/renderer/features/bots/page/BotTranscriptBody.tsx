@@ -1,10 +1,5 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
-import {
-  deriveMessageTriggerMeta,
-  groupConsecutiveAutomatedMessages,
-  normalizeMessageTriggerMeta,
-} from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { isFailedDisplayRun, type ControlActionRecord, type Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
@@ -19,10 +14,12 @@ import {
 } from '../../../shared/execution/a2ui';
 import type { ChatScrollController } from '../../../shared/execution/chat-scroll';
 import {
+  alignVirtualizedMessageToTop,
   jumpToVirtualizedMessage,
   registerActiveChatJumpHandler,
   type ChatMessageJumpOptions,
 } from '../../../shared/execution/chat-virtual-jump';
+import { ChatUnreadDivider } from '../../../shared/execution/ChatUnreadDivider';
 import {
   calculateChatScrollMargin,
   createChatVirtualizer,
@@ -44,9 +41,6 @@ import { MessageItem } from '../MessageItem';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, TurnChangeSetSummary } from '../live-types';
 import {
   createDesktopBotRunStreamHold,
-  deterministicRunMessageId,
-  isDeliverableSettledRun,
-  orderBotTranscriptByTurnAnchor,
   projectBotTranscriptWithStream,
   type UnifiedBotTranscriptItem,
 } from './transcript-stream-projection';
@@ -60,6 +54,7 @@ export interface BotTranscriptVirtualHandle {
     options?: { align?: 'start' | 'center' | 'end' | 'auto'; behavior?: 'auto' | 'smooth' },
   ) => void;
   jumpToMessage: (messageId: string, options?: ChatMessageJumpOptions) => boolean;
+  alignMessageToTop: (messageId: string) => boolean;
   reconcileAfterReclaim: () => void;
   notifyScrollElementChanged: () => void;
 }
@@ -127,6 +122,7 @@ export interface BotTranscriptBodyProps {
   scrollController?: ChatScrollController;
   pinnedAtBottom?: boolean;
   navKeepMessageId?: string | null;
+  unreadDividerMessageId?: string;
   hasActiveDecision?: boolean;
   centeredEmptyStage?: boolean;
   isSettledOptimisticMessage?: (messageId: string) => boolean;
@@ -256,6 +252,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     }
     addId(props.activeMatchId);
     addId(props.navKeepMessageId);
+    addId(props.unreadDividerMessageId);
     addId(pinnedJumpId());
     if (props.hasActiveDecision) {
       addId(effectiveLastAssistantId());
@@ -339,6 +336,18 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
         highlight: options?.highlight,
         behavior: options?.behavior,
       }),
+    alignMessageToTop: (messageId) =>
+      alignVirtualizedMessageToTop({
+        scroller: props.getScrollElement?.(),
+        messageId,
+        index: itemIndexById().get(messageId) ?? -1,
+        isVirtualized: virtualizer.isVirtualized(),
+        pinMessageId: pinJumpTarget,
+        scrollToIndex: (idx, scrollOpts) => virtualizer.scrollToIndex(idx, scrollOpts),
+        adjustScrollTop: props.scrollController
+          ? (computeNextTop) => props.scrollController!.adjustScrollTopProgrammatically(computeNextTop)
+          : undefined,
+      }),
     reconcileAfterReclaim: () => {
       const valid = new Set(unifiedItems().map((item) => item.id));
       virtualizer.reconcileAfterReclaim(valid);
@@ -407,86 +416,11 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     return next;
   });
 
-  // Separate structural run grouping metadata (request trigger + failed error) from high-frequency
-  // streaming text/reasoning deltas so `automatedGrouping` skips O(N) work during active streaming.
-  type RunGroupingMeta = { request: Run['request']; failedError?: string };
-  const runGroupingMetaById = createMemo<ReadonlyMap<string, RunGroupingMeta>>((prev) => {
-    const runs = props.runsById;
-    let same = prev !== undefined && prev.size === runs.size;
-    if (same) {
-      for (const [id, run] of runs) {
-        const existing = prev!.get(id);
-        const failedError = run.status === 'failed' ? run.error || 'failed' : undefined;
-        if (!existing || existing.request !== run.request || existing.failedError !== failedError) {
-          same = false;
-          break;
-        }
-      }
-    }
-    if (same && prev) return prev;
-    const next = new Map<string, RunGroupingMeta>();
-    for (const [id, run] of runs) {
-      next.set(id, {
-        request: run.request,
-        failedError: run.status === 'failed' ? run.error || 'failed' : undefined,
-      });
-    }
-    return next;
-  });
-
-  type StreamGroupingEntry = {
-    runId: string;
-    request: Run['request'];
-    failedError?: string;
-    createdAt: number;
-    pending: boolean;
-  };
-  const streamGroupingEntries = createMemo<readonly StreamGroupingEntry[]>((prev) => {
-    const active = props.inProgress ? props.activeRun : undefined;
-    const held = streamHold.heldRun();
-    const next: StreamGroupingEntry[] = [];
-    if (held && held.id !== active?.id && isDeliverableSettledRun(held)) {
-      next.push({
-        runId: held.id,
-        request: held.request,
-        createdAt: held.startedAt ?? held.createdAt,
-        pending: false,
-      });
-    }
-    if (active) {
-      next.push({
-        runId: active.id,
-        request: active.request,
-        failedError: active.status === 'failed' ? active.error || 'failed' : undefined,
-        createdAt: active.startedAt ?? active.createdAt,
-        pending: true,
-      });
-    }
-    if (
-      prev &&
-      prev.length === next.length &&
-      prev.every(
-        (entry, idx) =>
-          entry.runId === next[idx]!.runId &&
-          entry.request === next[idx]!.request &&
-          entry.failedError === next[idx]!.failedError &&
-          entry.createdAt === next[idx]!.createdAt &&
-          entry.pending === next[idx]!.pending,
-      )
-    ) {
-      return prev;
-    }
-    return next;
-  });
-
-  const [expandedAutomatedGroups, setExpandedAutomatedGroups] = createSignal<Set<string>>(new Set());
-
-  // Reset transient per-session disclosure/jump state and reclaim stale virtualizer measurements
+  // Reset transient per-session jump state and reclaim stale virtualizer measurements
   // when reusing `BotPage` across BOT or session switches.
   createKeyedEffect(
     () => `${props.bot.id}:${props.sessionId ?? ''}`,
     () => {
-      setExpandedAutomatedGroups(new Set<string>());
       pinJumpTarget(undefined);
       queueMicrotask(() => {
         const valid = new Set(unifiedItems().map((item) => item.id));
@@ -494,167 +428,69 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
       });
     },
   );
-  const automatedGrouping = createMemo(() => {
-    const orderedTranscript = orderBotTranscriptByTurnAnchor(props.transcript);
-    const runMeta = runGroupingMetaById();
-    const persistedRunIds = new Set<string>();
-    const persistedIds = new Set<string>();
-    const candidates: Array<{
-      id: string;
-      role: ConversationMessage['role'];
-      kind?: ConversationMessage['kind'];
-      trigger?: ReturnType<typeof normalizeMessageTriggerMeta>;
-      pending: boolean;
-      error?: string;
-      createdAt: number;
-      runId?: string;
-    }> = orderedTranscript.map((msg) => {
-      persistedIds.add(msg.id);
-      if (msg.role === 'assistant' && msg.runId) persistedRunIds.add(msg.runId);
-      const meta = msg.runId ? runMeta.get(msg.runId) : undefined;
-      return {
-        id: msg.id,
-        role: msg.role,
-        kind: msg.kind,
-        trigger: normalizeMessageTriggerMeta(msg.trigger) ?? deriveMessageTriggerMeta(meta?.request),
-        pending: false,
-        error: meta?.failedError,
-        createdAt: msg.createdAt,
-        runId: msg.runId,
-      };
-    });
 
-    for (const streamEntry of streamGroupingEntries()) {
-      const syntheticId = deterministicRunMessageId(streamEntry.runId);
-      if (persistedIds.has(syntheticId) || persistedRunIds.has(streamEntry.runId)) continue;
-      const targetMsgId =
-        typeof streamEntry.request.input?.messageId === 'string' && streamEntry.request.input.messageId.trim()
-          ? streamEntry.request.input.messageId.trim()
-          : undefined;
-      let lastTurnUserIdx = -1;
-      for (let i = 0; i < candidates.length; i += 1) {
-        const c = candidates[i]!;
-        if (c.role !== 'user') continue;
-        if ((targetMsgId && c.id === targetMsgId) || c.runId === streamEntry.runId) lastTurnUserIdx = i;
-      }
-      const syntheticCandidate = {
-        id: syntheticId,
-        role: 'assistant' as const,
-        trigger: deriveMessageTriggerMeta(streamEntry.request),
-        pending: streamEntry.pending,
-        error: streamEntry.failedError,
-        createdAt: streamEntry.createdAt,
-        runId: streamEntry.runId,
-      };
-      if (lastTurnUserIdx >= 0 && lastTurnUserIdx + 1 < candidates.length) {
-        candidates.splice(lastTurnUserIdx + 1, 0, syntheticCandidate);
-      } else {
-        candidates.push(syntheticCandidate);
-      }
-    }
-
-    const grouped = groupConsecutiveAutomatedMessages(candidates);
-    const groupByHeadId = new Map<string, { groupId: string; count: number }>();
-    const hiddenMemberIds = new Set<string>();
-    const expanded = expandedAutomatedGroups();
-    for (const entry of grouped) {
-      if (entry.kind !== 'automated_collapsed_group') continue;
-      const head = entry.messages[0];
-      if (!head) continue;
-      groupByHeadId.set(head.id, { groupId: entry.groupId, count: entry.messages.length });
-      if (!expanded.has(entry.groupId)) {
-        for (const m of entry.messages) hiddenMemberIds.add(m.id);
-      }
-    }
-    return { groupByHeadId, hiddenMemberIds };
-  });
-
-  const toggleAutomatedGroup = (groupId: string) => {
-    setExpandedAutomatedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(groupId)) next.delete(groupId);
-      else next.add(groupId);
-      return next;
-    });
-  };
-
-  const renderMessageItem = (item: () => UnifiedBotTranscriptItem) => {
-    const groupMeta = () => automatedGrouping().groupByHeadId.get(item().id);
-    const isHiddenInCollapsedGroup = () =>
-      automatedGrouping().hiddenMemberIds.has(item().id) && !props.findMatchSet.has(item().id);
-    return (
-      <>
-        <Show when={groupMeta()}>
-          {(meta) => (
-            <button
-              type="button"
-              class="text-link automated-group-rail"
-              onClick={() => toggleAutomatedGroup(meta().groupId)}
-            >
-              {t('desktop.operations.scheduleQuietGroupSummary', { count: meta().count })}
-            </button>
-          )}
-        </Show>
-        <Show when={!isHiddenInCollapsedGroup()}>
-          <MessageItem
-            bot={props.bot}
-            botsById={props.botsById}
-            sessionId={props.sessionId}
-            message={item().message}
-            sessionA2uiBlocks={item().message.role === 'user' ? sessionA2uiBlocks() : undefined}
-            run={item().run}
-            streaming={item().streaming}
-            settledFromStream={item().settledFromStream}
-            settledFromOptimistic={
-              item().message.role === 'user' ? Boolean(props.isSettledOptimisticMessage?.(item().id)) : false
-            }
-            botLiveState={props.botLiveState}
-            isStepCommittedConnection={props.isStepCommittedConnection}
-            turnChangeSet={
-              !item().streaming && item().message.role === 'assistant' && item().message.runId
-                ? props.changeSetsByRunId.get(item().message.runId!)
-                : undefined
-            }
-            controlActions={
-              !item().streaming && item().message.role === 'assistant' && item().message.runId
-                ? props.controlActionsByRunId.get(item().message.runId!)
-                : undefined
-            }
-            isLastUser={item().id === props.lastUserMessageId}
-            isLatestAssistant={item().id === effectiveLastAssistantId()}
-            busy={props.inProgress}
-            archived={props.bot.archived || props.session?.archived}
-            searchHit={!item().streaming && props.findMatchSet.has(item().id)}
-            searchActive={!item().streaming && props.activeMatchId === item().id}
-            onReply={props.onReply}
-            onFork={props.onFork}
-            onRewind={props.onRewind}
-            onRetry={props.onRetryRun}
-            onEditResend={props.onEditResend}
-            onDelete={props.onDelete}
-            onPreviewAttachment={props.onPreviewAttachment}
-            onInspectDiff={props.onInspectDiff}
-            onSideQuestion={props.onSideQuestion}
-            onA2uiAction={props.onA2uiAction}
-            onMcpAppMessage={props.onSendMessage}
-            onReadyContinue={props.onSendMessage}
-            onOpenLocalPath={props.onOpenLocalPath}
-            onOpenPdfCitation={props.onOpenPdfCitation}
-            onOpenMemoryPanel={props.onOpenMemoryPanel}
-            onInsertDraft={props.onInsertDraft}
-            onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
-            onNotice={props.onNotice}
-            shareSelectMode={props.share?.selectMode()}
-            shareSelected={props.share?.selectedSet().has(item().id)}
-            onToggleShareSelect={props.share?.toggleMessage}
-            onShareText={props.share?.shareText}
-            onStartShareImage={props.share?.startLongImage}
-            onStepsCollapse={props.onStepsCollapse}
-          />
-        </Show>
-      </>
-    );
-  };
+  const renderMessageItem = (item: () => UnifiedBotTranscriptItem) => (
+    <>
+      <Show when={props.unreadDividerMessageId === item().id}>
+        <ChatUnreadDivider messageId={item().id} />
+      </Show>
+      <MessageItem
+        bot={props.bot}
+        botsById={props.botsById}
+        sessionId={props.sessionId}
+        message={item().message}
+        sessionA2uiBlocks={item().message.role === 'user' ? sessionA2uiBlocks() : undefined}
+        run={item().run}
+        streaming={item().streaming}
+        settledFromStream={item().settledFromStream}
+        settledFromOptimistic={
+          item().message.role === 'user' ? Boolean(props.isSettledOptimisticMessage?.(item().id)) : false
+        }
+        botLiveState={props.botLiveState}
+        isStepCommittedConnection={props.isStepCommittedConnection}
+        turnChangeSet={
+          !item().streaming && item().message.role === 'assistant' && item().message.runId
+            ? props.changeSetsByRunId.get(item().message.runId!)
+            : undefined
+        }
+        controlActions={
+          !item().streaming && item().message.role === 'assistant' && item().message.runId
+            ? props.controlActionsByRunId.get(item().message.runId!)
+            : undefined
+        }
+        isLastUser={item().id === props.lastUserMessageId}
+        isLatestAssistant={item().id === effectiveLastAssistantId()}
+        busy={props.inProgress}
+        archived={props.bot.archived || props.session?.archived}
+        searchHit={!item().streaming && props.findMatchSet.has(item().id)}
+        searchActive={!item().streaming && props.activeMatchId === item().id}
+        onReply={props.onReply}
+        onFork={props.onFork}
+        onRewind={props.onRewind}
+        onRetry={props.onRetryRun}
+        onEditResend={props.onEditResend}
+        onDelete={props.onDelete}
+        onPreviewAttachment={props.onPreviewAttachment}
+        onInspectDiff={props.onInspectDiff}
+        onSideQuestion={props.onSideQuestion}
+        onA2uiAction={props.onA2uiAction}
+        onMcpAppMessage={props.onSendMessage}
+        onReadyContinue={props.onSendMessage}
+        onOpenLocalPath={props.onOpenLocalPath}
+        onOpenPdfCitation={props.onOpenPdfCitation}
+        onOpenMemoryPanel={props.onOpenMemoryPanel}
+        onInsertDraft={props.onInsertDraft}
+        onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
+        onNotice={props.onNotice}
+        shareSelectMode={props.share?.selectMode()}
+        shareSelected={props.share?.selectedSet().has(item().id)}
+        onToggleShareSelect={props.share?.toggleMessage}
+        onShareText={props.share?.shareText}
+        onStartShareImage={props.share?.startLongImage}
+        onStepsCollapse={props.onStepsCollapse}
+      />
+    </>
+  );
 
   createEffect(
     () => resetRetryAction.error(),

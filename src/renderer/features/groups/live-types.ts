@@ -89,6 +89,7 @@ export interface GroupSession {
   completedSeq: number;
   pinned?: boolean;
   lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
   lastBotMessageAt?: number;
   runtimeSummary?: ConversationRuntimeSummary;
   archived: boolean;

@@ -36,6 +36,7 @@ import { AttentionCard } from './AttentionCard';
 import { MobileReadonlyApprovalBar, useMobileReadonlyApprovalTransitions } from './MobileReadonlyApprovalBar';
 import { ChatTurnErrorCard } from './ChatTurnErrorCard';
 import { Reicon } from './Reicon';
+import { MobileUnreadDivider } from './MobileUnreadDivider';
 import { BotChatMessageRow } from './bot-chat/BotChatMessageRow';
 import { BotChatTriggerBoundary } from './bot-chat/BotChatTriggerBoundary';
 
@@ -664,6 +665,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
               : undefined
           }
         >
+          {props.unreadDividerMessageId === msg.id ? <MobileUnreadDivider language={props.language} /> : null}
           <BotChatMessageRow
             msg={msg}
             prevMsg={prevMsg}
@@ -769,6 +771,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.sessionId,
       props.shareSelection,
       props.streamingMode,
+      props.unreadDividerMessageId,
       sessionA2uiBlocks,
     ],
   );
@@ -913,7 +916,12 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
   );
 
   const effectiveInitialScrollIndex =
-    displayMessages.length > 0 ? displayMessages.length - 1 : props.initialScrollIndex;
+    props.initialScrollIndex !== undefined
+      ? props.initialScrollIndex
+      : displayMessages.length > 0
+        ? displayMessages.length - 1
+        : undefined;
+  const shouldMaintainScrollAtEnd = props.maintainScrollAtEnd ?? displayMessages.length > 0;
 
   return (
     <LegendList
@@ -929,7 +937,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       getEstimatedItemSize={estimateBotMessageItemSize}
       initialScrollIndex={effectiveInitialScrollIndex}
       drawDistance={drawDistance}
-      maintainScrollAtEnd={displayMessages.length > 0}
+      maintainScrollAtEnd={shouldMaintainScrollAtEnd}
       maintainScrollAtEndThreshold={0.2}
       maintainVisibleContentPosition={displayMessages.length > 0}
       scrollEventThrottle={32}

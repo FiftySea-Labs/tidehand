@@ -7,7 +7,9 @@ import type { RemoteAppActionsValue } from '../../context/RemoteAppContext';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useChatStore } from '../../stores/remoteStores';
 import { useMobileInitialBottomScroll } from '../chat/useMobileInitialBottomScroll';
+import { useMobileSessionUnreadAnchor } from '../chat/useMobileSessionUnreadAnchor';
 import { useMobileScrollToBottom } from '../chat/useMobileScrollToBottom';
+import { computeJumpToRowViewOffset } from './mobileChatNavigationModel';
 import { shouldSettleRouteInit } from '../../context/remote-app/activeRunSyncHelpers';
 import { useKeyCommand } from '../keyboard/useKeyCommand';
 import { isSessionEmptyForCreation } from '../projects/projectConversationHelpers';
@@ -265,7 +267,21 @@ export function useEmbeddedBotChatNavigation(params: {
       }),
     [activeStreamMeta.runId, activeStreamMeta.status, inlineAttentions, isStreaming, messages, sessionFailedRun?.runId],
   );
-  const initialScrollIndex = displayMessageCount > 0 ? displayMessageCount - 1 : undefined;
+  const unreadAnchorCandidates = useMemo(
+    () =>
+      messages.map((m) => ({
+        id: m.id,
+        createdAt: m.createdAt,
+        isUnreadCandidate: m.role === 'assistant' && m.kind !== 'compaction',
+      })),
+    [messages],
+  );
+  const unreadAnchor = useMobileSessionUnreadAnchor({
+    sessionKey: sessionScrollKey,
+    session: activeConversation,
+    latestReplyAt: activeConversation?.lastAssistantMessageAt,
+    candidates: unreadAnchorCandidates,
+  });
 
   const initialBottom = useMobileInitialBottomScroll({
     entityId: botId || undefined,
@@ -273,9 +289,13 @@ export function useEmbeddedBotChatNavigation(params: {
     sessionScrollKey,
     displayCount: displayMessageCount,
     tailKey: tailActivityKey,
+    initialAnchorIndex: unreadAnchor.unreadAnchorIndex,
+    initialAnchorViewOffset: computeJumpToRowViewOffset(topChromeHeight),
     listRef,
     nearBottomRef,
   });
+  const initialScrollIndex = initialBottom.initialScrollIndex;
+  const maintainScrollAtEnd = initialBottom.maintainScrollAtEnd;
   const initialScrollRef = initialBottom.initialScrollRef;
 
   const navSourceMessages = useMemo(
@@ -561,9 +581,18 @@ export function useEmbeddedBotChatNavigation(params: {
     ],
   );
 
+  const handleUserSend = useCallback(() => {
+    unreadAnchor.clearForActiveSession();
+    initialBottom.onUserSend();
+    scrollToBottom.onUserSend();
+  }, [initialBottom, scrollToBottom, unreadAnchor]);
+
   return {
     listInstanceKey: initialBottom.listInstanceKey,
     initialScrollIndex,
+    maintainScrollAtEnd,
+    unreadDividerMessageId: unreadAnchor.unreadDividerMessageId,
+    handleUserSend,
     loadingOlder,
     searchQuery,
     searchResults,

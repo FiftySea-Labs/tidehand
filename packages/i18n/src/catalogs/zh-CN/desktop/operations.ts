@@ -41,7 +41,6 @@ export const zhCNDesktopOperations: ExactTranslation<typeof enDesktopOperations>
   'desktop.operations.scheduleIssueFailed': '执行失败',
   'desktop.operations.scheduleIssueMissed': '已错过',
   'desktop.operations.scheduleIssueBlocked': '被阻塞',
-  'desktop.operations.scheduleQuietGroupSummary': '已折叠 {count} 条连续定时巡检更新',
   'desktop.operations.externalChannelPush': '外部消息渠道推送',
   'desktop.operations.externalChannelAppOnly': '仅留在搭把手（默认）',
   'desktop.operations.externalChannelBoundDm': '当前绑定的外部渠道私聊',

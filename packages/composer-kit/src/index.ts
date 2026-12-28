@@ -28,6 +28,7 @@ export * from './speech-text';
 export * from './streaming-reveal';
 export * from './svg-markup';
 export * from './trigger';
+export * from './unread-anchor';
 export * from './web-brands';
 export * from './web-brand-vectors';
 export * from './wire';

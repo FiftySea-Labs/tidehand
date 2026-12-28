@@ -84,3 +84,53 @@ export function jumpToVirtualizedMessage(params: {
   });
   return true;
 }
+
+/**
+ * Aligns a message (and its optional preceding `[data-unread-anchor]` divider)
+ * to the top edge of the desktop scroll container with breathing clearance below
+ * the top scroll fade mask.
+ */
+export function alignVirtualizedMessageToTop(params: {
+  scroller: HTMLElement | undefined | null;
+  messageId: string;
+  index: number;
+  isVirtualized: boolean;
+  pinMessageId?: (id: string | undefined) => void;
+  scrollToIndex: (
+    index: number,
+    options?: { align?: 'start' | 'center' | 'end' | 'auto'; behavior?: 'auto' | 'smooth' },
+  ) => void;
+  adjustScrollTop?: (computeNextTop: (target: HTMLElement) => number) => void;
+  topOffsetPx?: number;
+}): boolean {
+  const { scroller, messageId, index, isVirtualized, pinMessageId, scrollToIndex, adjustScrollTop } = params;
+  const topOffsetPx = params.topOffsetPx ?? 16;
+  if (!scroller || index < 0) return false;
+
+  const escaped = escapeAttrValue(messageId);
+  const anchorNode =
+    scroller.querySelector(`[data-unread-anchor="${escaped}"]`) ??
+    scroller.querySelector(`[data-message-id="${escaped}"]`);
+
+  if (anchorNode) {
+    const applyTop = (target: HTMLElement) => {
+      const targetRect = target.getBoundingClientRect();
+      const nodeRect = anchorNode.getBoundingClientRect();
+      const maxTop = Math.max(0, target.scrollHeight - target.clientHeight);
+      const rawTop = target.scrollTop + (nodeRect.top - targetRect.top) - topOffsetPx;
+      return Math.min(maxTop, Math.max(0, Math.round(rawTop)));
+    };
+    if (adjustScrollTop) {
+      adjustScrollTop(applyTop);
+    } else {
+      scroller.scrollTop = applyTop(scroller);
+    }
+    return true;
+  }
+
+  if (!isVirtualized) return false;
+
+  pinMessageId?.(messageId);
+  scrollToIndex(index, { align: 'start', behavior: 'auto' });
+  return true;
+}

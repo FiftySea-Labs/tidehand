@@ -279,22 +279,28 @@ test('mobile BOT and group chat screens wire list reset keys, display-count init
   assert.match(streamSrc, /key=\{props\.listInstanceKey\}/);
   assert.match(streamSrc, /getEstimatedItemSize=\{estimateBotMessageItemSize\}/);
   assert.match(streamSrc, /initialScrollIndex=\{effectiveInitialScrollIndex\}/);
+  assert.match(streamSrc, /maintainScrollAtEnd=\{shouldMaintainScrollAtEnd\}/);
+  assert.match(streamSrc, /MobileUnreadDivider/);
   assert.match(streamSrc, /onScrollBeginDrag=\{props\.onScrollBeginDrag\}/);
   assert.match(streamSrc, /onContentSizeChange=\{props\.onContentSizeChange\}/);
 
   assert.match(botScreenSrc, /useMobileInitialBottomScroll\(/);
+  assert.match(botScreenSrc, /useMobileSessionUnreadAnchor\(/);
   assert.match(botScreenSrc, /listInstanceKey=\{listInstanceKey\}/);
   assert.match(botScreenSrc, /initialScrollIndex=\{initialScrollIndex\}/);
-  assert.match(botScreenSrc, /displayMessageCount > 0 \? displayMessageCount - 1 : undefined/);
+  assert.match(botScreenSrc, /maintainScrollAtEnd=\{maintainScrollAtEnd\}/);
+  assert.match(botScreenSrc, /unreadDividerMessageId=\{unreadDividerMessageId\}/);
+  assert.match(botScreenSrc, /initialAnchorIndex:\s*unreadAnchor\.unreadAnchorIndex/);
   assert.match(botScreenSrc, /scrollToEnd\(\{ animated: false \}\)/);
   assert.match(botScreenSrc, /createMobileInitialSettleScheduler/);
 
   assert.match(groupCombinedSrc, /useMobileInitialBottomScroll\(/);
+  assert.match(groupCombinedSrc, /useMobileSessionUnreadAnchor\(/);
   assert.match(groupCombinedSrc, /listInstanceKey=\{initialBottom\.listInstanceKey\}/);
   assert.match(groupCombinedSrc, /key=\{listInstanceKey\}/);
   assert.match(groupCombinedSrc, /getEstimatedItemSize=\{estimateGroupMessageItemSize\}/);
-  assert.match(
-    groupCombinedSrc,
-    /initialScrollIndex=\{displayMessages\.length > 0 \? displayMessages\.length - 1 : undefined\}/,
-  );
+  assert.match(groupCombinedSrc, /initialScrollIndex=\{initialBottom\.initialScrollIndex\}/);
+  assert.match(groupCombinedSrc, /maintainScrollAtEnd=\{initialBottom\.maintainScrollAtEnd\}/);
+  assert.match(groupCombinedSrc, /unreadDividerMessageId=\{groupUnreadAnchor\.unreadDividerMessageId\}/);
+  assert.match(groupCombinedSrc, /MobileUnreadDivider/);
 });
