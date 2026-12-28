@@ -1,6 +1,6 @@
 # Desktop Schedule & Modal ModelPicker Style Fix
 
-> **Scope**: Desktop shared `ModelPicker` (`src/renderer/features/settings/ModelPicker.tsx`, `src/renderer/features/settings/styles/model-picker.css`), Schedule and ModelPicker modal containers (`src/renderer/features/operations/DesktopSchedules.tsx`, `src/renderer/app/AppDialogs.tsx`, `src/renderer/features/flows/FlowStartModal.tsx`, `src/renderer/features/flows/flows.css`, `src/renderer/features/settings/ModelConnections.tsx`, `src/renderer/features/settings/BatchModelSwitchModal.tsx`), and regression tests.
+> **Scope**: Desktop shared `ModelPicker` (`src/renderer/features/settings/ModelPicker.tsx`, `src/renderer/features/settings/styles/model-picker.css`), Schedule and ModelPicker modal containers (`src/renderer/features/operations/DesktopSchedules.tsx`, `src/renderer/app/AppDialogs.tsx`, `src/renderer/app/EntityActionsContext.tsx`, `src/renderer/features/flows/page/FlowPageModals.tsx`, `src/renderer/features/flows/FlowStartModal.tsx`, `src/renderer/features/flows/flows.css`, `src/renderer/features/settings/ModelConnections.tsx`, `src/renderer/features/settings/BatchModelSwitchModal.tsx`), and regression tests.
 
 ## Root Cause
 
@@ -23,7 +23,7 @@
 2. **Scroll-into-view on inline expansion (`ModelPicker.tsx`)**:
    - When an inline `ModelPicker` (`!props.autoOpen`) transitions from closed to open, schedule `requestAnimationFrame` to call `panelRef.scrollIntoView({ block: 'nearest', behavior: isReducedMotion() ? 'auto' : 'smooth' })` so the expanded picker panel at the bottom of `ScheduleEditor` is immediately visible.
 3. **Consistent `modal-wide` (`680px`) hosting across Schedule & ModelPicker modals**:
-   - Apply `class="modal-wide"` to `DesktopSchedules.tsx` (duplicate, new, edit modals), `AppDialogs.tsx` (`newSchedule` / `newFlow`), `FlowStartModal.tsx` (when override picker is shown), `ModelConnections.tsx` (default model modal), and `BatchModelSwitchModal.tsx`.
+   - Apply `class="modal-wide"` to `DesktopSchedules.tsx` (duplicate, new, edit modals), `AppDialogs.tsx` (`newSchedule` / `newFlow`), `EntityActionsContext.tsx` and `FlowPageModals.tsx` (edit Flow basics modals), `FlowStartModal.tsx` (when override picker is shown), `ModelConnections.tsx` (default model modal), and `BatchModelSwitchModal.tsx`.
    - Fix `.flow-start-override` in `flows.css` (`justify-items: stretch` with `.flow-start-override > .text-link { justify-self: start; }`) and remove the redundant horizontal `.setting-row` / `.setting-label` wrapper around `ModelPicker` in `BatchModelSwitchModal.tsx`.
 
 ## Acceptance Criteria

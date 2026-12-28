@@ -162,8 +162,21 @@ export function ModelPicker(props: {
   let trigger: HTMLButtonElement | undefined;
   let panel: HTMLDivElement | undefined;
   let scrollFrame: number | undefined;
+  function cancelPendingScroll() {
+    if (scrollFrame !== undefined) {
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = undefined;
+    }
+  }
+  function closePanel(restoreFocus = false) {
+    cancelPendingScroll();
+    panel = undefined;
+    setOpen(false);
+    if (restoreFocus) trigger?.focus();
+  }
   onCleanup(() => {
-    if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
+    cancelPendingScroll();
+    panel = undefined;
   });
 
   const favoriteIds = () => new Set((catalog.data()?.pickerPrefs?.favorites ?? []).map(selectionId));
@@ -503,8 +516,7 @@ export function ModelPicker(props: {
       );
     }
     if (!props.autoOpen) {
-      setOpen(false);
-      trigger?.focus();
+      closePanel(true);
     }
   }
 
@@ -531,28 +543,25 @@ export function ModelPicker(props: {
             aria-expanded={open() ? 'true' : 'false'}
             onClick={() => {
               const nextOpen = !open();
-              if (nextOpen) {
-                setSearch('');
-                setDirect(props.selection?.kind === 'direct');
-                setHidden(false);
-                setBrowsed(sourceKey(props.selection) || sources()[0]?.key);
+              if (!nextOpen) {
+                closePanel();
+                return;
               }
-              setOpen(nextOpen);
-              if (scrollFrame !== undefined) {
-                cancelAnimationFrame(scrollFrame);
+              setSearch('');
+              setDirect(props.selection?.kind === 'direct');
+              setHidden(false);
+              setBrowsed(sourceKey(props.selection) || sources()[0]?.key);
+              setOpen(true);
+              cancelPendingScroll();
+              scrollFrame = requestAnimationFrame(() => {
                 scrollFrame = undefined;
-              }
-              if (nextOpen) {
-                scrollFrame = requestAnimationFrame(() => {
-                  scrollFrame = undefined;
-                  if (open() && panel?.isConnected && typeof panel.scrollIntoView === 'function') {
-                    panel.scrollIntoView({
-                      block: 'nearest',
-                      behavior: isReducedMotion() ? 'auto' : 'smooth',
-                    });
-                  }
-                });
-              }
+                if (open() && panel?.isConnected && typeof panel.scrollIntoView === 'function') {
+                  panel.scrollIntoView({
+                    block: 'nearest',
+                    behavior: isReducedMotion() ? 'auto' : 'smooth',
+                  });
+                }
+              });
             }}
           >
             <span>{modelLabel(catalog.data(), props.selection) || props.emptyLabel}</span>
@@ -571,8 +580,7 @@ export function ModelPicker(props: {
             if (!props.autoOpen && event.key === 'Escape') {
               event.preventDefault();
               event.stopPropagation();
-              setOpen(false);
-              trigger?.focus();
+              closePanel(true);
             }
           }}
         >
@@ -732,8 +740,7 @@ export function ModelPicker(props: {
                 onClick={() => {
                   props.onChange(undefined);
                   if (!props.autoOpen) {
-                    setOpen(false);
-                    trigger?.focus();
+                    closePanel(true);
                   }
                 }}
               >

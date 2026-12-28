@@ -43,6 +43,8 @@
   white-space: nowrap;
 }
 .model-picker-trigger > .icon {
+  width: 14px;
+  height: 14px;
   flex: none;
   color: var(--muted);
   transition:
@@ -195,7 +197,7 @@
 @media (hover: hover) {
   .picker-option-row .picker-star-btn.row-secondary {
     opacity: 0;
-    transition: opacity 120ms ease;
+    transition: opacity var(--motion-instant) var(--ease-out);
   }
   .picker-option-row:is(:hover, :focus-within) .picker-star-btn.row-secondary,
   .picker-option-row .picker-star-btn.row-secondary:focus-visible {

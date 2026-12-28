@@ -491,7 +491,7 @@ describe('Model-scoped Antigravity quota display', () => {
     expect(failedDetail.bridge.calls.filter((c) => c.action === 'models.refreshQuota')).toHaveLength(0);
   });
 
-  it('toggles aria-expanded and scrolls the expanded inline panel into view without throwing when closed early', async () => {
+  it('toggles aria-expanded, scrolls into view honoring reduced motion, and cancels pending rAF on close/unmount', async () => {
     const now = Date.now();
     const directory = makeAntigravityDirectory(now);
     const picker = renderWithProviders(
@@ -508,31 +508,80 @@ describe('Model-scoped Antigravity quota display', () => {
 
     const scrollCalls: ScrollIntoViewOptions[] = [];
     const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
-    HTMLElement.prototype.scrollIntoView = function (arg?: boolean | ScrollIntoViewOptions) {
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+    const prevMotionAttr = document.documentElement.getAttribute('data-motion');
+    let nextFrameId = 1;
+    const queuedFrames = new Map<number, FrameRequestCallback>();
+    const cancelledIds: number[] = [];
+
+    const flushRaf = () => {
+      const entries = [...queuedFrames.entries()];
+      queuedFrames.clear();
+      for (const [, cb] of entries) cb(performance.now());
+    };
+
+    HTMLElement.prototype.scrollIntoView = (arg?: boolean | ScrollIntoViewOptions) => {
       scrollCalls.push(typeof arg === 'object' && arg ? arg : {});
     };
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      const id = nextFrameId++;
+      queuedFrames.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id: number) => {
+      cancelledIds.push(id);
+      queuedFrames.delete(id);
+    };
     try {
+      // Normal expand schedules smooth scroll-into-view.
+      document.documentElement.removeAttribute('data-motion');
       trigger?.click();
-      await flushUi(2);
+      await flushUi(1);
       expect(trigger?.getAttribute('aria-expanded')).toBe('true');
       expect(picker.container.querySelector('.model-picker-panel')).toBeTruthy();
-
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+      flushRaf();
       expect(scrollCalls).toHaveLength(1);
-      expect(scrollCalls[0]?.block).toBe('nearest');
+      expect(scrollCalls[0]).toEqual({ block: 'nearest', behavior: 'smooth' });
 
-      // Closing immediately before rAF completes cancels the pending scroll cleanly.
+      // Closing immediately before rAF runs cancels the pending frame deterministically.
       trigger?.click();
       await flushUi(1);
       expect(trigger?.getAttribute('aria-expanded')).toBe('false');
       trigger?.click();
       await flushUi(1);
+      const pendingId = nextFrameId - 1;
       trigger?.click();
       await flushUi(1);
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(cancelledIds).toContain(pendingId);
+      flushRaf();
       expect(scrollCalls).toHaveLength(1);
+
+      // Reduced motion uses auto scroll behavior.
+      document.documentElement.setAttribute('data-motion', 'reduce');
+      trigger?.click();
+      await flushUi(1);
+      flushRaf();
+      expect(scrollCalls).toHaveLength(2);
+      expect(scrollCalls[1]).toEqual({ block: 'nearest', behavior: 'auto' });
+
+      // Unmounting with a pending rAF cancels it via onCleanup without firing scrollIntoView.
+      trigger?.click();
+      await flushUi(1);
+      trigger?.click();
+      await flushUi(1);
+      const unmountFrameId = nextFrameId - 1;
+      picker.unmount();
+      unmount = undefined;
+      expect(cancelledIds).toContain(unmountFrameId);
+      flushRaf();
+      expect(scrollCalls).toHaveLength(2);
     } finally {
       HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancelRaf;
+      if (prevMotionAttr === null) document.documentElement.removeAttribute('data-motion');
+      else document.documentElement.setAttribute('data-motion', prevMotionAttr);
     }
   });
 });
