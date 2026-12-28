@@ -16,11 +16,18 @@ name: Desktop Release
 #   - Linux (`x64` + `arm64`): `.AppImage`, `*-linux*.yml`.
 #   - Checksums & Notes: `SHA256SUMS.txt` + auto-generated release notes (`.github/release.yml`).
 #   - Stable tags (`vX.Y.Z`) set GitHub `Latest`; prereleases set `prerelease: true`.
+#   - Cloudflare R2 Mirror (non-draft, non-dry-run runs when R2 credentials are configured):
+#     automatically syncs versioned installers, `.blockmap` files, `releases-notes.json`,
+#     `SHA256SUMS.txt`, and platform manifests to `https://ota.tidehand.app/desktop`.
 #
 # Required Secrets (optional for unsigned/local verification):
 #   - macOS: `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_TEAM_ID`,
 #     `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`.
 #   - Windows: `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD`.
+#   - Cloudflare R2 Mirror (optional; skipped on forks without R2 credentials):
+#     `CLOUDFLARE_ACCOUNT_ID`, `MOBILE_OTA_R2_ACCESS_KEY_ID`,
+#     `MOBILE_OTA_R2_SECRET_ACCESS_KEY`; optional vars `MOBILE_OTA_R2_BUCKET`,
+#     `MOBILE_OTA_ASSETS_URL`.
 #   - Telemetry / Crash Reporting (optional; omitted in open-source community builds):
 #     vars `TIDEHAND_TELEMETRY_ENDPOINT`, `TIDEHAND_SENTRY_ORG`,
 #     `TIDEHAND_SENTRY_PROJECT_DESKTOP`; secrets `TIDEHAND_SENTRY_DSN_DESKTOP`,
@@ -41,6 +48,11 @@ on:
         description: Build and verify all desktop targets without uploading a GitHub Release
         required: false
         default: false
+        type: boolean
+      sync_r2_mirror:
+        description: Sync published desktop artifacts, manifests, and release notes to Cloudflare R2 mirror (skipped on draft/dry-run)
+        required: false
+        default: true
         type: boolean
 
 permissions:
@@ -305,3 +317,54 @@ jobs:
           make_latest: ${{ needs.validate-release.outputs.is_prerelease == 'true' && 'false' || 'true' }}
           generate_release_notes: true
           files: publish-dir/*
+      - name: Sync desktop artifacts & release notes to Cloudflare R2 mirror
+        if: ${{ (github.event_name != 'workflow_dispatch' || (inputs.dry_run != true && inputs.draft != true && inputs.sync_r2_mirror != false)) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.validate-release.outputs.version }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.validate-release.outputs.version) }}
+          MAC_MANIFEST: ${{ needs.validate-release.outputs.mac_manifest }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
+          MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
+          MOBILE_OTA_R2_BUCKET: ${{ vars.MOBILE_OTA_R2_BUCKET || 'tidehand-mobile-updates' }}
+          MOBILE_OTA_ASSETS_URL: ${{ vars.MOBILE_OTA_ASSETS_URL || 'https://ota.tidehand.app' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" || -z "$MOBILE_OTA_R2_ACCESS_KEY_ID" || -z "$MOBILE_OTA_R2_SECRET_ACCESS_KEY" ]]; then
+            echo "::notice::Skipping Cloudflare R2 desktop mirror sync (missing CLOUDFLARE_ACCOUNT_ID or MOBILE_OTA_R2_* credentials)."
+            exit 0
+          fi
+          ORIGIN_URL="${MOBILE_OTA_ASSETS_URL%/}"
+          ORIGIN_URL="${ORIGIN_URL%/assets}"
+          MIRROR_URL="${ORIGIN_URL}/desktop"
+
+          NOTES_FILE="$RUNNER_TEMP/desktop-release-notes-en.md"
+          gh release view "$RELEASE_TAG" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body // ""' > "$NOTES_FILE" || true
+          NOTES_ARGS=()
+          if [[ -s "$NOTES_FILE" ]]; then
+            NOTES_ARGS+=(--notes-en "$NOTES_FILE")
+          fi
+
+          node scripts/publish-desktop-mirror.mjs \
+            --dist-dir publish-dir \
+            --bucket "$MOBILE_OTA_R2_BUCKET" \
+            --prefix desktop \
+            --mirror-url "$MIRROR_URL" \
+            --version "$RELEASE_VERSION" \
+            "${NOTES_ARGS[@]}"
+
+          echo "Verifying uploaded desktop mirror artifacts & authoritative manifest..."
+          curl -fsSI --retry 3 "${MIRROR_URL}/TideHand-${RELEASE_VERSION}-mac-arm64.zip.blockmap" >/dev/null
+          node --input-type=module -e '
+            import { readR2MirrorText } from "./scripts/r2-mirror-io.mjs";
+            const text = await readR2MirrorText({
+              bucket: process.env.MOBILE_OTA_R2_BUCKET,
+              key: `desktop/${process.env.MAC_MANIFEST}`,
+            });
+            if (!text || !text.includes(`version: ${process.env.RELEASE_VERSION}`)) {
+              throw new Error(`Authoritative R2 manifest desktop/${process.env.MAC_MANIFEST} missing version ${process.env.RELEASE_VERSION}`);
+            }
+          '
+          echo "Verified ${MIRROR_URL}/${MAC_MANIFEST} -> version ${RELEASE_VERSION}"

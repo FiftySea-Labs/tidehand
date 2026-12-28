@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local release mirror uploader for TideHand Desktop updates (Cloudflare R2).
+ * Release mirror uploader for TideHand Desktop updates (Cloudflare R2).
  *
  * Publishes signed desktop artifacts from `--dist-dir` into the shared private
  * Cloudflare R2 bucket (`tidehand-mobile-updates`) under the `desktop/` prefix
@@ -9,21 +9,26 @@
  *   2. Aggregated `desktop/releases-notes.json` (retaining last 20 versions)
  *   3. Platform manifests (`desktop/latest-mac.yml`, `desktop/latest.yml`, `desktop/latest-linux*.yml`, `desktop/SHA256SUMS.txt`)
  *
+ * Uses S3-compatible R2 SigV4 automatically in CI (`CLOUDFLARE_ACCOUNT_ID`,
+ * `MOBILE_OTA_R2_ACCESS_KEY_ID`, `MOBILE_OTA_R2_SECRET_ACCESS_KEY`), or falls
+ * back to local `npx wrangler r2 object put/get --remote`.
+ *
  * Usage:
  *   node scripts/publish-desktop-mirror.mjs --dist-dir dist [--bucket tidehand-mobile-updates] [--prefix desktop] [--dry-run]
  *   node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-mobile-updates \
- *     --version 0.1.39 --notes-en notes-en.md --notes-zh notes-zh.md
+ *     --version 0.1.40 --notes-en notes-en.md --notes-zh notes-zh.md
  */
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readR2MirrorText, uploadR2MirrorFile } from './r2-mirror-io.mjs';
 
 const MAX_RELEASE_NOTES_ENTRIES = 20;
-const MANIFEST_RE = /^(?:latest|beta)(?:-mac|-linux|-linux-arm64)?\.yml$/;
-const ARTIFACT_RE =
-  /^TideHand-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:mac|win|linux)-(?:arm64|x64|universal)\.(?:zip|zip\.blockmap|dmg|exe|exe\.blockmap|AppImage)$/;
+export const MANIFEST_RE = /^(?:latest|beta)(?:-mac|-linux|-linux-arm64)?\.yml$/;
+export const ARTIFACT_RE =
+  /^TideHand-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:mac|win|linux)-(?:arm64|x64|x86_64|universal)\.(?:zip|zip\.blockmap|dmg|exe|exe\.blockmap|AppImage)$/;
 
 function parseArgs(argv) {
   const args = {
@@ -74,7 +79,7 @@ function extractManifestArtifactRefs(manifestYaml) {
   return refs;
 }
 
-function assertManifestPayloadsPresent(distPath, manifestFiles, payloadSet) {
+export function assertManifestPayloadsPresent(distPath, manifestFiles, payloadSet) {
   for (const manifestName of manifestFiles) {
     if (!MANIFEST_RE.test(manifestName)) continue;
     const content = readFileSync(join(distPath, manifestName), 'utf8');
@@ -106,35 +111,46 @@ function cacheControlFor(name) {
   return 'public, max-age=60, stale-while-revalidate=60';
 }
 
-function uploadObject(bucket, prefix, fileName, filePath, dryRun) {
-  const key = objectKeyFor(prefix, fileName);
-  const ct = contentTypeFor(fileName);
-  const cc = cacheControlFor(fileName);
-  const cmdArgs = [
-    'wrangler',
-    'r2',
-    'object',
-    'put',
-    `${bucket}/${key}`,
-    '--file',
+async function uploadObject(bucket, prefix, fileName, filePath, dryRun) {
+  await uploadR2MirrorFile({
+    bucket,
+    key: objectKeyFor(prefix, fileName),
     filePath,
-    '--content-type',
-    ct,
-    '--cache-control',
-    cc,
-    '--remote',
-  ];
-  if (dryRun) {
-    console.info(`[dry-run] npx ${cmdArgs.join(' ')}`);
-    return;
-  }
-  const result = spawnSync('npx', cmdArgs, { stdio: 'inherit' });
-  if (result.status !== 0) {
-    throw new Error(`Failed uploading ${key} to R2 bucket ${bucket} (exit ${result.status ?? 'unknown'})`);
-  }
+    contentType: contentTypeFor(fileName),
+    cacheControl: cacheControlFor(fileName),
+    dryRun,
+  });
 }
 
-async function fetchExistingReleaseNotes(mirrorUrl, allowResetNotes) {
+async function fetchExistingReleaseNotes(bucket, prefix, mirrorUrl, allowResetNotes, dryRun) {
+  if (!dryRun) {
+    const key = objectKeyFor(prefix, 'releases-notes.json');
+    let rawText;
+    try {
+      rawText = await readR2MirrorText({ bucket, key });
+    } catch (error) {
+      if (allowResetNotes) return [];
+      throw new Error(
+        `Failed to read authoritative ${key} directly from R2 bucket ${bucket}: ${error instanceof Error ? error.message : String(error)}. Pass --allow-reset-notes to overwrite history intentionally.`,
+      );
+    }
+    if (rawText === null) return [];
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch (error) {
+      if (allowResetNotes) return [];
+      throw new Error(
+        `Existing ${key} in R2 bucket ${bucket} is malformed JSON: ${error instanceof Error ? error.message : String(error)}. Pass --allow-reset-notes to rebuild.`,
+      );
+    }
+    if (!Array.isArray(data?.releases)) {
+      if (allowResetNotes) return [];
+      throw new Error(`Existing ${key} in R2 bucket ${bucket} is missing a "releases" array.`);
+    }
+    return data.releases;
+  }
+
   const endpoint = `${mirrorUrl.replace(/\/+$/, '')}/releases-notes.json`;
   let res;
   try {
@@ -208,7 +224,7 @@ async function main() {
   );
 
   for (const name of payloadFiles) {
-    uploadObject(args.bucket, args.prefix, name, join(distPath, name), args.dryRun);
+    await uploadObject(args.bucket, args.prefix, name, join(distPath, name), args.dryRun);
   }
 
   const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
@@ -217,7 +233,13 @@ async function main() {
   const notesZh = args.notesZhFile ? readFileSync(args.notesZhFile, 'utf8').trim() : '';
 
   if (targetVersion && (notesEn || notesZh)) {
-    const existing = await fetchExistingReleaseNotes(args.mirrorUrl, args.allowResetNotes);
+    const existing = await fetchExistingReleaseNotes(
+      args.bucket,
+      args.prefix,
+      args.mirrorUrl,
+      args.allowResetNotes,
+      args.dryRun,
+    );
     const filtered = existing.filter((item) => item && item.version !== targetVersion);
     const nextEntry = {
       version: targetVersion,
@@ -238,14 +260,14 @@ async function main() {
     const notesPath = join(scratchDir, 'releases-notes.json');
     try {
       writeFileSync(notesPath, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
-      uploadObject(args.bucket, args.prefix, 'releases-notes.json', notesPath, args.dryRun);
+      await uploadObject(args.bucket, args.prefix, 'releases-notes.json', notesPath, args.dryRun);
     } finally {
       rmSync(scratchDir, { recursive: true, force: true });
     }
   }
 
   for (const name of manifestFiles) {
-    uploadObject(args.bucket, args.prefix, name, join(distPath, name), args.dryRun);
+    await uploadObject(args.bucket, args.prefix, name, join(distPath, name), args.dryRun);
   }
 
   console.info(
@@ -253,4 +275,10 @@ async function main() {
   );
 }
 
-await main();
+const isEntrypoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntrypoint) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

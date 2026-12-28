@@ -20,6 +20,8 @@ import {
   updateMobileAppConfig,
   updatePackageJsonVersion,
 } from '../scripts/prepare-release.mjs';
+import { ARTIFACT_RE as DESKTOP_MIRROR_ARTIFACT_RE } from '../scripts/publish-desktop-mirror.mjs';
+import { buildR2MirrorSigV4Headers, encodeR2ObjectKey, resolveR2S3Config } from '../scripts/r2-mirror-io.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 
@@ -208,7 +210,7 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
   }
 
   // Desktop release enables automatic release notes, SHA256SUMS, concurrency lock, manual tag_name,
-  // .p8 key file materialization, Team ID verification, and runner-temp key cleanup.
+  // .p8 key file materialization, Team ID verification, runner-temp key cleanup, and R2 mirror sync.
   const desktopRelease = readWf('release.yml');
   assert.match(desktopRelease, /generate_release_notes:\s*true/);
   assert.match(desktopRelease, /SHA256SUMS\.txt/);
@@ -218,6 +220,9 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
   assert.match(desktopRelease, /APPLE_API_KEY:\s*\$\{\{\s*env\.APPLE_API_KEY_PATH\s*\}\}/);
   assert.match(desktopRelease, /rm -f "\$RUNNER_TEMP\/AuthKey\.p8"/);
   assert.doesNotMatch(desktopRelease, /APPLE_API_KEY:\s*\$\{\{\s*secrets\.APPLE_API_KEY\s*\}\}/);
+  assert.match(desktopRelease, /sync_r2_mirror:/);
+  assert.match(desktopRelease, /publish-desktop-mirror\.mjs/);
+  assert.match(desktopRelease, /MOBILE_OTA_R2_ACCESS_KEY_ID/);
 
   // Mobile, OTA, and Relay all upload to GitHub Release with `make_latest: false`.
   for (const name of ['release-mobile.yml', 'mobile-ota.yml', 'publish-relay-docker.yml']) {
@@ -226,7 +231,8 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
     assert.match(content, /make_latest:\s*false/, `${name} must not override desktop Latest release badge`);
   }
 
-  // Mobile release uploads unsigned iOS IPA using our stripping/packaging script and guards TestFlight/Android-only profiles.
+  // Mobile release uploads unsigned iOS IPA using our stripping/packaging script, guards TestFlight/Android-only
+  // profiles, and syncs non-draft production-apk artifacts + policy.json to the Cloudflare R2 mirror.
   const mobileRelease = readWf('release-mobile.yml');
   assert.match(mobileRelease, /package-unsigned-ios-ipa\.mjs/);
   assert.match(mobileRelease, /unsigned\.ipa/);
@@ -236,6 +242,12 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
   assert.match(mobileRelease, /inputs\.profile == 'preview' \|\| inputs\.profile == 'production-apk'/);
   assert.match(mobileRelease, /EAS_SLUG:\s*\$\{\{\s*vars\.EAS_SLUG \|\| 'tidehand'\s*\}\}/);
   assert.doesNotMatch(mobileRelease, /EAS_SLUG:\s*\$\{\{\s*vars\.EAS_SLUG\s*\}\}/);
+  assert.match(mobileRelease, /sync_r2_mirror:/);
+  assert.match(mobileRelease, /publish-android-mirror\.mjs/);
+  assert.match(
+    mobileRelease,
+    /if: inputs\.profile == 'production-apk' && inputs\.publish_github_release == true && inputs\.release_draft != true && inputs\.sync_r2_mirror != false/,
+  );
 
   // Mobile OTA workflow passes platform & canonical EAS_SLUG fallback, resolves Android production APK + AAB
   // variants, and supports validated optional `extra_runtime_versions` transition targeting.
@@ -380,5 +392,55 @@ test('parseApksignerSchemes and assertRequiredApksignerSchemes enforce v1 + v2 +
   assert.throws(
     () => assertDirectApkInstallPermission(parseAapt2UsesPermissions(playBadging)),
     /missing android\.permission\.REQUEST_INSTALL_PACKAGES/,
+  );
+});
+
+test('desktop mirror artifact allowlist and R2 SigV4 transport helper cover all release targets', () => {
+  for (const valid of [
+    'TideHand-0.1.40-mac-arm64.zip',
+    'TideHand-0.1.40-mac-arm64.zip.blockmap',
+    'TideHand-0.1.40-mac-x64.dmg',
+    'TideHand-0.1.40-win-x64.exe',
+    'TideHand-0.1.40-win-x64.exe.blockmap',
+    'TideHand-0.1.40-linux-x86_64.AppImage',
+    'TideHand-0.1.40-linux-arm64.AppImage',
+  ]) {
+    assert.match(valid, DESKTOP_MIRROR_ARTIFACT_RE, `Expected desktop mirror allowlist to accept ${valid}`);
+  }
+  assert.doesNotMatch('arbitrary.exe', DESKTOP_MIRROR_ARTIFACT_RE);
+  assert.doesNotMatch('../policy.json', DESKTOP_MIRROR_ARTIFACT_RE);
+
+  assert.equal(resolveR2S3Config({}), null);
+  const s3 = resolveR2S3Config({
+    CLOUDFLARE_ACCOUNT_ID: 'acc123',
+    MOBILE_OTA_R2_ACCESS_KEY_ID: 'ak_test',
+    MOBILE_OTA_R2_SECRET_ACCESS_KEY: 'sk_test',
+  });
+  assert.deepEqual(s3, {
+    accountId: 'acc123',
+    accessKeyId: 'ak_test',
+    secretAccessKey: 'sk_test',
+    endpoint: 'https://acc123.r2.cloudflarestorage.com',
+    region: 'auto',
+  });
+  assert.equal(encodeR2ObjectKey('/desktop/TideHand 0.1.40.zip'), 'desktop/TideHand%200.1.40.zip');
+
+  const headers = buildR2MirrorSigV4Headers({
+    method: 'PUT',
+    url: new URL('https://acc123.r2.cloudflarestorage.com/tidehand-mobile-updates/desktop/latest-mac.yml'),
+    payloadHash: 'UNSIGNED-PAYLOAD',
+    contentType: 'text/yaml; charset=utf-8',
+    cacheControl: 'public, max-age=60, stale-while-revalidate=60',
+    accessKeyId: 'ak_test',
+    secretAccessKey: 'sk_test',
+    now: new Date('2026-12-28T12:00:00.000Z'),
+  });
+  assert.equal(headers['x-amz-content-sha256'], 'UNSIGNED-PAYLOAD');
+  assert.equal(headers['x-amz-date'], '20261228T120000Z');
+  assert.equal(headers['content-type'], 'text/yaml; charset=utf-8');
+  assert.equal(headers['cache-control'], 'public, max-age=60, stale-while-revalidate=60');
+  assert.match(
+    headers.authorization,
+    /^AWS4-HMAC-SHA256 Credential=ak_test\/20261228\/auto\/s3\/aws4_request, SignedHeaders=cache-control;content-type;host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/,
   );
 });

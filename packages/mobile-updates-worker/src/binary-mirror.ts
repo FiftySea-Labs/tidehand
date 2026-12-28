@@ -36,7 +36,7 @@ export interface BinaryMirrorBucket {
 const DESKTOP_MANIFEST_RE = /^(?:latest|beta)(?:-mac|-linux|-linux-arm64)?\.yml$/;
 const DESKTOP_METADATA_FILES = new Set(['releases-notes.json', 'SHA256SUMS.txt']);
 const DESKTOP_ARTIFACT_RE =
-  /^TideHand-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:mac|win|linux)-(?:arm64|x64|universal)\.(?:zip|zip\.blockmap|dmg|exe|exe\.blockmap|AppImage)$/;
+  /^TideHand-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:mac|win|linux)-(?:arm64|x64|x86_64|universal)\.(?:zip|zip\.blockmap|dmg|exe|exe\.blockmap|AppImage)$/;
 
 const ANDROID_APK_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk(?:\.sha256)?$/;
 const DEBUG_OR_UNSIGNED_APK_RE = /(?:^|[-_.])(?:debug|unsigned)(?:[-_.]|\.apk(?:\.sha256)?$)/i;

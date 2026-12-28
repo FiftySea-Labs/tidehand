@@ -66,6 +66,17 @@ test('resolveBinaryArtifactKey enforces strict prefix isolation and desktop/andr
   equal(blockmap.key, 'desktop/TideHand-0.1.39-mac-arm64.zip.blockmap');
   equal(blockmap.immutable, true);
 
+  const linuxX86 = resolveBinaryArtifactKey('/desktop/TideHand-0.1.40-linux-x86_64.AppImage');
+  ok(linuxX86);
+  equal(linuxX86.key, 'desktop/TideHand-0.1.40-linux-x86_64.AppImage');
+  equal(linuxX86.immutable, true);
+  equal(linuxX86.contentType, 'application/octet-stream');
+
+  const linuxArm = resolveBinaryArtifactKey('/desktop/TideHand-0.1.40-linux-arm64.AppImage');
+  ok(linuxArm);
+  equal(linuxArm.key, 'desktop/TideHand-0.1.40-linux-arm64.AppImage');
+  equal(linuxArm.immutable, true);
+
   const apk = resolveBinaryArtifactKey('/android/tidehand-mobile-0.1.25-android-production-apk.apk');
   ok(apk);
   equal(apk.key, 'android/tidehand-mobile-0.1.25-android-production-apk.apk');
