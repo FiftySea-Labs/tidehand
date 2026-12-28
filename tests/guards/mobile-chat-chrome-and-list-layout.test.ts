@@ -92,7 +92,8 @@ test('Mobile BOT and Group chat screens wire shared scroll-to-bottom controller,
   assert.match(botCombinedSrc, /scrollToBottom\.onScrollBeginDrag\(\)/);
   assert.match(botCombinedSrc, /scrollToBottom\.onContentSizeChange\(width, height\)/);
   assert.match(botCombinedSrc, /scrollToBottomRef\.current\?\.onKeyboardOpenFollow\(\)/);
-  assert.match(botCombinedSrc, /onUserSend:\s*scrollToBottom\.onUserSend/);
+  assert.match(botCombinedSrc, /onUserSend:\s*handleUserSend/);
+  assert.match(botCombinedSrc, /scrollToBottom\.onUserSend\(\)/);
 
   assert.match(groupScreenSrc, /useMobileScrollToBottom\(/);
   assert.match(groupScreenSrc, /<MobileScrollToBottomButton/);
