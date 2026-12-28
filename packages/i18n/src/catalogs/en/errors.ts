@@ -576,6 +576,38 @@ export const enErrors = defineMessages('errors', {
     'This project has privacy isolation enabled. Confirm explicitly before granting remote member access.',
   'errors.host.PROJECT_PRIVACY_ISOLATED_HAS_ACTIVE_SHARES':
     'This project is currently shared with other members. Confirm revoking existing shares to enable privacy isolation.',
+  'errors.host.BACKUP_INSUFFICIENT_SPACE':
+    'Not enough free disk space on the target drive to complete this backup operation.',
+  'errors.host.BACKUP_DIR_UNAVAILABLE':
+    'The configured backup folder is currently unavailable. Reconnect the drive or reset to the default location.',
+  'errors.host.BACKUP_PATH_INVALID': 'Please choose a valid local folder (symlinks and files are not allowed).',
+  'errors.host.BACKUP_PATH_OVERLAPS_DATA':
+    'The backup folder cannot overlap TideHand’s data directory or user assets folder.',
+  'errors.host.BACKUP_PATH_SYSTEM_DIR': 'System folders and your home root cannot be used directly as a backup folder.',
+  'errors.host.BACKUP_PATH_NOT_WRITABLE': 'TideHand does not have write permission for the selected backup folder.',
+  'errors.host.BACKUP_PATH_NOT_AUTHORIZED': 'Please select the backup folder again using the system folder picker.',
+  'errors.host.BACKUP_CORRUPT': 'This backup snapshot failed integrity verification and cannot be restored safely.',
+  'errors.host.BACKUP_NOT_FOUND': 'The selected backup snapshot could not be found.',
+  'errors.host.INVALID_BACKUP_ID': 'Invalid backup snapshot identifier.',
+  'errors.host.BACKUP_FAILED': 'Could not create the backup snapshot. Check disk space and permissions, then retry.',
+  'errors.host.RESTORE_FAILED': 'Could not restore the selected backup snapshot.',
+  'errors.host.DELETE_FAILED': 'Could not delete the selected backup snapshot.',
+  'errors.host.RECLAIM_INSUFFICIENT_SPACE':
+    'Not enough free disk space to compact the database safely. Free up disk space and try again.',
+  'errors.host.RECLAIM_FAILED': 'Could not compact the database right now. Try again when active tasks finish.',
+  'errors.host.MIGRATION_PASSPHRASE_TOO_SHORT': 'Passphrase must be at least 8 characters.',
+  'errors.host.MIGRATION_PASSPHRASE_REQUIRED': 'Enter the passphrase used when exporting this migration archive.',
+  'errors.host.MIGRATION_INVALID_PASSPHRASE': 'Incorrect passphrase or corrupted encrypted archive. Please try again.',
+  'errors.host.MIGRATION_FILE_NOT_FOUND': 'The selected migration archive file could not be found.',
+  'errors.host.MIGRATION_INVALID_ARCHIVE': 'This file is not a valid TideHand migration archive (.thbackup).',
+  'errors.host.MIGRATION_UNSUPPORTED_FORMAT': 'This migration archive uses an unsupported format version.',
+  'errors.host.MIGRATION_NEWER_SCHEMA':
+    'This migration archive was created by a newer version of TideHand. Update TideHand first, then import again.',
+  'errors.host.MIGRATION_UNSAFE_ARCHIVE': 'Blocked an unsafe archive containing invalid paths or symbolic links.',
+  'errors.host.MIGRATION_CORRUPT': 'The migration archive failed checksum or database integrity verification.',
+  'errors.host.MIGRATION_PATH_NOT_AUTHORIZED': 'Please choose the migration archive again using the file picker.',
+  'errors.host.MIGRATION_EXPORT_FAILED': 'Could not export the workspace migration archive.',
+  'errors.host.MIGRATION_IMPORT_FAILED': 'Could not import the workspace migration archive.',
   'errors.turn.openSystemSettings': 'Open System Settings',
   'errors.turn.macPermissionHint':
     'Enable {target} access for TideHand in macOS System Settings on your Mac, then retry.',

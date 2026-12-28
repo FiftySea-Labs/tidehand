@@ -19,6 +19,9 @@ const INTERACTIVE_DIALOG_ACTIONS = new Set([
   'artifacts.export',
   'library.revealOrOpen',
   'diagnostics.exportBundle',
+  'diagnostics.pickBackupLocation',
+  'diagnostics.exportMigrationArchive',
+  'diagnostics.pickAndInspectMigrationArchive',
   'usage.export',
   'models.pickImportFile',
   'models.importFromFile',
@@ -40,6 +43,13 @@ const LONG_RUNNING_ACTIONS = new Set([
   'flows.builder.send',
   'onboarding.planBlueprint',
   'systemPermissions.request',
+  'diagnostics.createBackup',
+  'diagnostics.restoreBackup',
+  'diagnostics.setBackupLocation',
+  'diagnostics.resetBackupLocation',
+  'diagnostics.reclaimDatabaseSpace',
+  'diagnostics.importMigrationArchive',
+  'diagnostics.getStorageOverview',
 ]);
 
 const DEFAULT_MAX_STRING_CHARS = 800_000;

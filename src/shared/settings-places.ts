@@ -362,7 +362,15 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'permissions.encryptedVault',
     'permissions.trustedLan',
   ],
-  data: ['data.location', 'data.botWorkspaces', 'data.portableZip', 'data.workspaceBackups'],
+  data: [
+    'data.storageOverview',
+    'data.location',
+    'data.botWorkspaces',
+    'data.backupLocation',
+    'data.workspaceBackups',
+    'data.workspaceMigration',
+    'data.portableZip',
+  ],
   updates: [
     'updates.status',
     'updates.channel',

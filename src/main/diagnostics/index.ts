@@ -39,6 +39,20 @@ import {
   pruneOldBackups,
   restoreFromBackup,
 } from '../storage/backup';
+import {
+  resetBackupLocation,
+  resolveActiveBackupDir,
+  setBackupLocation,
+  validateBackupDirectory,
+} from '../storage/backup-location';
+import { collectWorkspaceStorageOverview, reclaimWorkspaceDatabaseSpace } from '../storage/storage-stats';
+import {
+  exportWorkspaceMigrationArchive,
+  formatMigrationArchiveFileName,
+  importWorkspaceMigrationArchive,
+  inspectWorkspaceMigrationArchive,
+} from '../storage/workspace-migration';
+import type { SecretBackend } from '../core/secrets';
 import type { WorkspaceStore } from '../storage/sqlite';
 import { resolveMainBuildCommit } from '../core/build-info';
 
@@ -52,17 +66,23 @@ export interface DiagnosticsDesktopHooks {
   openPath(targetPath: string): Promise<boolean>;
   openExternalUrl(url: string): Promise<boolean>;
   copyToClipboard(text: string): boolean;
+  pickDirectory?: () => Promise<string | undefined>;
+  pickMigrationArchive?: () => Promise<string | undefined>;
+  saveMigrationArchivePath?: (defaultFileName: string) => Promise<string | undefined>;
+  showItemInFolder?: (targetPath: string) => void;
   getEventLoopDelayMs?: () => { p50: number; p95: number; max: number } | undefined;
 }
 
 export interface CreateDiagnosticsServiceOptions {
   root: string;
+  userDataDir?: string;
   logDir: string;
   crashDumpsDir: string;
   store: Store;
   appVersion: string;
   gitCommit?: string;
   isPackaged: boolean;
+  secretBackend?: SecretBackend;
   hooks: DiagnosticsDesktopHooks;
   now?: () => number;
 }
@@ -170,7 +190,7 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
     if (res.removedFiles > 0) {
       diagLog.info('Cleaned up expired log files', res);
     }
-    const pruned = pruneOldBackups(options.root);
+    const pruned = pruneOldBackups(options.root, { userDataDir: options.userDataDir });
     if (pruned.removedBackups > 0 || pruned.removedPreRestores > 0) {
       diagLog.info('Pruned old workspace backups', pruned);
     }
@@ -281,6 +301,9 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
     };
   }
 
+  const pickedBackupDirPairs = new Map<string, string[]>();
+  const pickedMigrationArchives = new Set<string>();
+
   const handlers: Handlers = {
     'diagnostics.getState': () => getState(),
 
@@ -333,28 +356,56 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
 
     'diagnostics.traceSummary': () => trace.summarize(),
 
-    'diagnostics.listBackups': () => listMigrationBackups(options.root),
+    'diagnostics.listBackups': () => listMigrationBackups(options.root, { userDataDir: options.userDataDir }),
 
-    'diagnostics.createBackup': () => {
+    'diagnostics.createBackup': (input) => {
       const db = (options.store as WorkspaceStore).db;
       if (!db) throw new HostError('STORAGE_UNAVAILABLE');
       const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
       const schemaVersion = typeof row?.user_version === 'number' ? row.user_version : 0;
-      const created = createManualBackup(db, options.root, schemaVersion);
-      diagLog.info('Created manual workspace backup', { id: created.id, sqliteBytes: created.sqliteBytes });
-      return { backup: created, backups: listMigrationBackups(options.root) };
+      const includeBotWorkspaces = input?.includeBotWorkspaces === true;
+      try {
+        const created = createManualBackup(db, options.root, schemaVersion, {
+          userDataDir: options.userDataDir,
+          includeBotWorkspaces,
+          appVersion: options.appVersion,
+        });
+        diagLog.info('Created manual workspace backup', {
+          id: created.id,
+          sqliteBytes: created.sqliteBytes,
+          totalBytes: created.totalBytes,
+          includeBotWorkspaces,
+        });
+        return {
+          backup: created,
+          backups: listMigrationBackups(options.root, { userDataDir: options.userDataDir }),
+        };
+      } catch (error) {
+        const code = error instanceof Error ? error.message : 'BACKUP_FAILED';
+        throw new HostError(
+          code === 'BACKUP_INSUFFICIENT_SPACE' ||
+            code === 'BACKUP_DIR_UNAVAILABLE' ||
+            code === 'BACKUP_PATH_NOT_WRITABLE'
+            ? code
+            : 'BACKUP_FAILED',
+        );
+      }
     },
 
     'diagnostics.restoreBackup': (input) => {
       const backupId = typeof input.backupId === 'string' ? input.backupId.trim() : '';
       if (!backupId) throw new HostError('INVALID_INPUT', { field: 'backupId' });
       try {
-        const result = restoreFromBackup(options.root, backupId);
+        const result = restoreFromBackup(options.root, backupId, { userDataDir: options.userDataDir });
         diagLog.warn('Restored workspace backup; app restart required', { backupId });
         return { ...result, requiresRestart: true };
       } catch (error) {
         const code = error instanceof Error ? error.message : 'RESTORE_FAILED';
-        throw new HostError(code === 'BACKUP_NOT_FOUND' || code === 'INVALID_BACKUP_ID' ? code : 'RESTORE_FAILED');
+        throw new HostError(
+          code === 'BACKUP_NOT_FOUND' || code === 'INVALID_BACKUP_ID' || code === 'BACKUP_CORRUPT'
+            ? code
+            : 'RESTORE_FAILED',
+        );
       }
     },
 
@@ -362,12 +413,202 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       const backupId = typeof input.backupId === 'string' ? input.backupId.trim() : '';
       if (!backupId) throw new HostError('INVALID_INPUT', { field: 'backupId' });
       try {
-        const result = deleteBackup(options.root, backupId);
+        const result = deleteBackup(options.root, backupId, { userDataDir: options.userDataDir });
         diagLog.info('Deleted workspace backup', { backupId });
-        return { ...result, backups: listMigrationBackups(options.root) };
+        return {
+          ...result,
+          backups: listMigrationBackups(options.root, { userDataDir: options.userDataDir }),
+        };
       } catch (error) {
         const code = error instanceof Error ? error.message : 'DELETE_FAILED';
         throw new HostError(code === 'BACKUP_NOT_FOUND' || code === 'INVALID_BACKUP_ID' ? code : 'DELETE_FAILED');
+      }
+    },
+
+    'diagnostics.getBackupLocation': () => resolveActiveBackupDir(options.root, { userDataDir: options.userDataDir }),
+
+    'diagnostics.pickBackupLocation': async () => {
+      if (!options.hooks.pickDirectory) throw new HostError('ACTION_UNSUPPORTED');
+      const selectedPath = await options.hooks.pickDirectory();
+      if (!selectedPath) return { canceled: true };
+      const validated = validateBackupDirectory(options.root, selectedPath, { allowCreate: false });
+      const current = resolveActiveBackupDir(options.root, { userDataDir: options.userDataDir });
+      if (!validated.valid || !validated.resolvedDir) {
+        return {
+          canceled: false,
+          selectedPath,
+          errorCode: validated.errorCode ?? 'BACKUP_PATH_INVALID',
+        };
+      }
+      const pair = [selectedPath, validated.resolvedDir];
+      pickedBackupDirPairs.set(selectedPath, pair);
+      pickedBackupDirPairs.set(validated.resolvedDir, pair);
+      return {
+        canceled: false,
+        selectedPath,
+        resolvedPath: validated.resolvedDir,
+        willUseSubdir: validated.willUseSubdir === true,
+        existingBackupCount: current.existingBackupCount,
+      };
+    },
+
+    'diagnostics.setBackupLocation': (input) => {
+      const dirPath = typeof input.dirPath === 'string' ? input.dirPath.trim() : '';
+      const mode = input.mode === 'move' ? 'move' : 'new_only';
+      if (!dirPath) throw new HostError('INVALID_INPUT', { field: 'dirPath' });
+      const authorizedPair = pickedBackupDirPairs.get(dirPath);
+      if (options.hooks.pickDirectory && !authorizedPair) {
+        throw new HostError('BACKUP_PATH_NOT_AUTHORIZED');
+      }
+      try {
+        const res = setBackupLocation(options.root, dirPath, {
+          mode,
+          userDataDir: options.userDataDir,
+        });
+        if (authorizedPair) {
+          for (const entry of authorizedPair) pickedBackupDirPairs.delete(entry);
+        }
+        diagLog.info('Updated workspace backup location', {
+          activeDir: res.location.activeDir,
+          mode,
+          movedCount: res.movedCount,
+        });
+        return res;
+      } catch (error) {
+        const code = error instanceof Error ? error.message : 'BACKUP_PATH_INVALID';
+        throw new HostError(code);
+      }
+    },
+
+    'diagnostics.resetBackupLocation': (input) => {
+      const mode = input?.mode === 'move' ? 'move' : 'new_only';
+      const res = resetBackupLocation(options.root, {
+        mode,
+        userDataDir: options.userDataDir,
+      });
+      diagLog.info('Reset workspace backup location to default', {
+        mode,
+        movedCount: res.movedCount,
+      });
+      return res;
+    },
+
+    'diagnostics.openBackupLocation': async () => {
+      const loc = resolveActiveBackupDir(options.root, { userDataDir: options.userDataDir });
+      if (!loc.available) throw new HostError(loc.unavailableReason ?? 'BACKUP_DIR_UNAVAILABLE');
+      mkdirSync(loc.activeDir, { recursive: true, mode: 0o700 });
+      const opened = await options.hooks.openPath(loc.activeDir);
+      return { opened, path: loc.activeDir };
+    },
+
+    'diagnostics.getStorageOverview': () =>
+      collectWorkspaceStorageOverview({
+        dataRoot: options.root,
+        userDataDir: options.userDataDir,
+        db: (options.store as WorkspaceStore).db,
+      }),
+
+    'diagnostics.reclaimDatabaseSpace': () => {
+      const db = (options.store as WorkspaceStore).db;
+      if (!db) throw new HostError('STORAGE_UNAVAILABLE');
+      try {
+        const result = reclaimWorkspaceDatabaseSpace({ dataRoot: options.root, db });
+        diagLog.info('Reclaimed SQLite database space', { ...result });
+        return result;
+      } catch (error) {
+        const code = error instanceof Error ? error.message : 'RECLAIM_FAILED';
+        throw new HostError(code === 'RECLAIM_INSUFFICIENT_SPACE' ? code : 'RECLAIM_FAILED');
+      }
+    },
+
+    'diagnostics.exportMigrationArchive': async (input) => {
+      const db = (options.store as WorkspaceStore).db;
+      if (!db) throw new HostError('STORAGE_UNAVAILABLE');
+      if (!options.hooks.saveMigrationArchivePath) throw new HostError('ACTION_UNSUPPORTED');
+      const includeSecrets = input?.includeSecrets === true;
+      const includeBotWorkspaces = input?.includeBotWorkspaces === true;
+      const passphrase = typeof input?.passphrase === 'string' ? input.passphrase : '';
+
+      const destPath = await options.hooks.saveMigrationArchivePath(formatMigrationArchiveFileName(now()));
+      if (!destPath) {
+        return {
+          saved: false,
+          canceled: true,
+          encrypted: passphrase.length > 0,
+          includesSecrets: includeSecrets,
+          includesBotWorkspaces: includeBotWorkspaces,
+        };
+      }
+      try {
+        const result = await exportWorkspaceMigrationArchive({
+          db,
+          dataRoot: options.root,
+          destPath,
+          appVersion: options.appVersion,
+          includeSecrets,
+          passphrase,
+          includeBotWorkspaces,
+          secretBackend: options.secretBackend,
+        });
+        options.hooks.showItemInFolder?.(destPath);
+        diagLog.info('Exported cross-machine workspace migration archive', {
+          totalBytes: result.totalBytes,
+          encrypted: result.encrypted,
+          includesSecrets: result.includesSecrets,
+          includesBotWorkspaces: result.includesBotWorkspaces,
+        });
+        return result;
+      } catch (error) {
+        const code = error instanceof Error ? error.message : 'MIGRATION_EXPORT_FAILED';
+        throw new HostError(code);
+      }
+    },
+
+    'diagnostics.pickAndInspectMigrationArchive': async () => {
+      if (!options.hooks.pickMigrationArchive) throw new HostError('ACTION_UNSUPPORTED');
+      const picked = await options.hooks.pickMigrationArchive();
+      if (!picked) {
+        return {
+          canceled: true,
+          valid: false,
+          encrypted: false,
+          includesSecrets: false,
+          includesBotWorkspaces: false,
+        };
+      }
+      const inspected = await inspectWorkspaceMigrationArchive(picked);
+      if (inspected.valid) {
+        pickedMigrationArchives.add(picked);
+      }
+      return inspected;
+    },
+
+    'diagnostics.importMigrationArchive': async (input) => {
+      const archivePath = typeof input?.archivePath === 'string' ? input.archivePath.trim() : '';
+      const passphrase = typeof input?.passphrase === 'string' ? input.passphrase : undefined;
+      if (!archivePath) throw new HostError('INVALID_INPUT', { field: 'archivePath' });
+      if (options.hooks.pickMigrationArchive && !pickedMigrationArchives.has(archivePath)) {
+        throw new HostError('MIGRATION_PATH_NOT_AUTHORIZED');
+      }
+      try {
+        const result = await importWorkspaceMigrationArchive({
+          archivePath,
+          dataRoot: options.root,
+          passphrase,
+          secretBackend: options.secretBackend,
+        });
+        pickedMigrationArchives.delete(archivePath);
+        diagLog.warn('Imported cross-machine workspace migration archive; app restart required', {
+          restoredSecrets: result.restoredSecrets,
+          skippedSecrets: result.skippedSecrets,
+          restoredAttachments: result.restoredAttachments,
+          restoredSkills: result.restoredSkills,
+          restoredBotWorkspaces: result.restoredBotWorkspaces,
+        });
+        return result;
+      } catch (error) {
+        const code = error instanceof Error ? error.message : 'MIGRATION_IMPORT_FAILED';
+        throw new HostError(code);
       }
     },
 

@@ -305,7 +305,7 @@ export function openStartupRecoveryWindow(options: StartupRecoveryOptions): Prom
     };
 
     const render = (notice?: string) => {
-      const backups = listMigrationBackups(options.root);
+      const backups = listMigrationBackups(options.root, { includeFallbackDefault: true });
       const html = buildRecoveryHtml({
         language: options.language,
         dark: nativeTheme.shouldUseDarkColors,
@@ -399,7 +399,7 @@ export function openStartupRecoveryWindow(options: StartupRecoveryOptions): Prom
         return;
       }
       if (action === 'restore') {
-        const backups = listMigrationBackups(options.root);
+        const backups = listMigrationBackups(options.root, { includeFallbackDefault: true });
         const latest = backups[0];
         if (!latest) {
           render(t('main.recovery.noticeNoBackup'));
