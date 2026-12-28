@@ -1,16 +1,15 @@
 import { realpathSync, statSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
-import { relative, sep } from 'node:path';
 import type { Item, Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { allocateUniqueRootLabel } from './workspace-file-resolver';
 import {
+  buildProjectScopeGuardPredicate,
   doesPathContainExcludedSubdir,
   findAllProjectsForExecutor,
   isExecutorBoundToProject,
   isPathInExcludedSubdir,
-  isProjectMetadataRelPath,
 } from '../policy/project-scope';
 import {
   getProjectExcludedSubdirs,
@@ -109,49 +108,13 @@ export function buildWorkspaceProjectScopeGuardPredicate(
   aclStore: Pick<RemoteAclStore, 'resolvePolicy'> | undefined,
   principalId: string,
 ): ((candidatePath: string) => boolean) | undefined {
-  if (typeof store.list !== 'function') return undefined;
-  const activeProjects = store
-    .list<ProjectRecord>(STORE_TABLES.projects)
-    .filter((p) => !p.archived && Boolean(p.rootPath));
-  if (activeProjects.length === 0) return undefined;
-
   const isOwner = isWorkspacePrincipalOwnerInStore(aclStore, principalId);
   const policy = !isOwner && aclStore ? aclStore.resolvePolicy(principalId) : undefined;
-
-  const projectEntries = activeProjects.map((project) => {
-    let realRoot = project.rootPath;
-    try {
-      realRoot = realpathSync(project.rootPath);
-    } catch {
-      // Keep raw root if temporarily unreachable.
-    }
-    const readable = isOwner || !policy || isProjectReadable(getProjectGrantMode(policy, project.id));
-    const excludedSubdirs = !isOwner && policy && readable ? getProjectExcludedSubdirs(policy, project.id) : [];
-    return { realRoot, rawRoot: project.rootPath, readable, excludedSubdirs };
+  return buildProjectScopeGuardPredicate({
+    store,
+    isProjectReadable: (projectId) => isOwner || !policy || isProjectReadable(getProjectGrantMode(policy, projectId)),
+    getProjectExcludedSubdirs: (projectId) => (!isOwner && policy ? getProjectExcludedSubdirs(policy, projectId) : []),
   });
-
-  return (candidatePath: string) => {
-    let resolved = candidatePath;
-    try {
-      resolved = realpathSync(candidatePath);
-    } catch {
-      // Keep lexical path when probing non-existent targets.
-    }
-    for (const entry of projectEntries) {
-      if (!within(entry.realRoot, resolved) && !within(entry.realRoot, candidatePath)) continue;
-      if (!entry.readable) return true;
-      const rel = relative(entry.realRoot, resolved).split(sep).join('/');
-      if (rel && isProjectMetadataRelPath(rel)) return true;
-      if (
-        entry.excludedSubdirs.length > 0 &&
-        (isPathInExcludedSubdir(entry.rawRoot, candidatePath, entry.excludedSubdirs) ||
-          isPathInExcludedSubdir(entry.realRoot, resolved, entry.excludedSubdirs))
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
 }
 
 export function buildWorkspaceExclusionPredicate(

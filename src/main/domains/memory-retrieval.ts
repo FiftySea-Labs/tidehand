@@ -1,5 +1,6 @@
 import type { MemoryTier, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryMemoriesForBot } from '../storage/domain-indexed-queries';
 import { parseTimeBoundMs } from '../storage/fts-query';
 import { fuseReciprocalRank, type RrfRankedItem } from '../storage/hybrid-rank';
 import { deleteVectorEmbeddingsForEntity, getVectorBackendForStore } from '../storage/vector-store';
@@ -72,7 +73,7 @@ export function searchEffectiveBotMemories(
   const beforeMs = parseTimeBoundMs(bounds?.before, 'end', nowMs);
   const matches = needle
     ? lookupText<Memory>(store, STORE_TABLES.memories, botId, needle, 'text')
-    : store.list<Memory>(STORE_TABLES.memories);
+    : queryMemoriesForBot<Memory>(store, botId);
   const filtered = matches.map(normalizeMemoryRecord).filter((row) => {
     if (row.botId !== botId || !isMemoryEffectiveForPrompt(row, localToday)) return false;
     if (afterMs !== undefined && row.updatedAt < afterMs) return false;
@@ -167,7 +168,7 @@ export async function searchEffectiveBotMemoriesHybrid(
 
   const lexicalRaw = needle
     ? lookupText<Memory>(store, STORE_TABLES.memories, botId, needle, 'text')
-    : store.list<Memory>(STORE_TABLES.memories);
+    : queryMemoriesForBot<Memory>(store, botId);
   const lexicalFiltered = lexicalRaw.map(normalizeMemoryRecord).filter(isEligible);
   if (!needle) {
     lexicalFiltered.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
@@ -260,10 +261,9 @@ export function listEffectiveBotMemoriesPage(
 ): { memories: EffectiveMemoryLookupItem[]; hasMore: boolean; nextCursor: string | null } {
   const localToday = localDateString(nowMs);
   const cap = Math.max(1, Math.min(20, Math.trunc(limit)));
-  const active = store
-    .list<Memory>(STORE_TABLES.memories)
+  const active = queryMemoriesForBot<Memory>(store, botId)
     .map(normalizeMemoryRecord)
-    .filter((row) => row.botId === botId && isMemoryEffectiveForPrompt(row, localToday))
+    .filter((row) => isMemoryEffectiveForPrompt(row, localToday))
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   const startIndex = cursor ? Math.max(0, active.findIndex((row) => row.id === cursor) + 1) : 0;
   const slice = active.slice(startIndex, startIndex + cap + 1);

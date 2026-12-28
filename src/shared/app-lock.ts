@@ -30,8 +30,6 @@ export const DEFAULT_APP_LOCK_CONFIG: AppLockConfig = {
   lockOnSuspend: true,
 };
 
-export const APP_LOCK_TIMEOUT_OPTIONS: readonly AppLockTimeout[] = ['off', 'immediate', '1m', '5m', '15m'] as const;
-
 export const APP_LOCK_TIMEOUT_SECONDS: Readonly<Record<AppLockTimeout, number>> = {
   off: 0,
   immediate: 0,

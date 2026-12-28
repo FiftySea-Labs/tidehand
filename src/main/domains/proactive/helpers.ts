@@ -18,8 +18,10 @@ import {
   type ProactiveRhythm,
   type QuietHoursConfig,
 } from '@tidehand/remote-protocol';
-import type { Item, Run, Store } from '../../../shared/host';
+import type { Item, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryMessagesBySessionIds } from '../../storage/domain-indexed-queries';
+import { queryActiveRunsByTrigger, queryAllSessionMessages } from '../../storage/indexed-queries';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl/types';
 import type { Bot, Message, Session } from '../bots';
 import { SCHEDULE_DIGESTS_TABLE } from '../bots/schedule-digests';
@@ -254,19 +256,9 @@ export function isInChatCooldown(
 ): { inCooldown: boolean; resumeAtMs?: number; lastUserMessageAt?: number } {
   const cooldownMs = Math.max(0, cooldownMinutes) * 60_000;
   // Active interactive user run on this BOT? Defer.
-  const activeInteractive = store
-    .list<Run>(STORE_TABLES.runs)
-    .some(
-      (r) =>
-        r.request.executor.kind === 'bot' &&
-        r.request.executor.id === botId &&
-        r.request.trigger === 'bot_message' &&
-        r.status !== 'succeeded' &&
-        r.status !== 'partial' &&
-        r.status !== 'failed' &&
-        r.status !== 'cancelled' &&
-        r.status !== 'interrupted',
-    );
+  const activeInteractive = queryActiveRunsByTrigger(store, 'bot_message', botId).some(
+    (r) => r.request.executor.kind === 'bot',
+  );
   if (activeInteractive) {
     return { inCooldown: true, resumeAtMs: nowMs + Math.max(5 * 60_000, cooldownMs) };
   }
@@ -279,9 +271,8 @@ export function isInChatCooldown(
   );
   if (ownerSessionIds.size === 0) return { inCooldown: false };
 
-  const recentUserMsgs = store
-    .list<Message>(STORE_TABLES.messages)
-    .filter((m) => m.botId === botId && ownerSessionIds.has(m.sessionId) && m.role === 'user')
+  const recentUserMsgs = queryMessagesBySessionIds<Message>(store, [...ownerSessionIds])
+    .filter((m) => m.botId === botId && m.role === 'user')
     .sort((a, b) => b.createdAt - a.createdAt);
   const lastUserMessageAt = recentUserMsgs[0]?.createdAt;
   if (cooldownMs > 0 && typeof lastUserMessageAt === 'number' && nowMs - lastUserMessageAt < cooldownMs) {
@@ -307,9 +298,7 @@ export function hasUnreadProactiveMessage(store: Store, botId: string): boolean 
       ? session.readByPrincipal[OWNER_PRINCIPAL_ID]!
       : 0;
   const effectiveLastReadAt = Math.max(legacyReadAt, ownerReadAt);
-  const messages = store
-    .list<Message>(STORE_TABLES.messages)
-    .filter((m) => m.botId === botId && m.sessionId === session.id && m.role === 'assistant');
+  const messages = queryAllSessionMessages<Message>(store, botId, session.id).filter((m) => m.role === 'assistant');
   return messages.some((m) => {
     if (m.createdAt <= effectiveLastReadAt) return false;
     const isProactiveTrigger = m.trigger?.kind === 'proactive_heartbeat' || m.trigger?.kind === 'proactive_notice';
@@ -354,12 +343,9 @@ export function buildProactiveContextPacket(params: {
   const chatLines: string[] = [];
   if (session) {
     const cutoff = nowMs - RECENT_CHAT_WINDOW_MS;
-    const recent = store
-      .list<Message>(STORE_TABLES.messages)
+    const recent = queryAllSessionMessages<Message>(store, bot.id, session.id)
       .filter(
         (m) =>
-          m.botId === bot.id &&
-          m.sessionId === session.id &&
           (m.role === 'user' || m.role === 'assistant') &&
           m.createdAt >= cutoff &&
           typeof m.text === 'string' &&

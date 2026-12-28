@@ -2,6 +2,7 @@ import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
 import { HostError, type AttachmentMeta, type Data, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { object, optionalText, text } from '../domains/common';
+import { queryAttachmentsByRunId } from '../storage/domain-indexed-queries';
 import { DINGTALK_MEDIA_MAX_BYTES, DingTalkChannelDriver } from './dingtalk';
 import { DISCORD_MEDIA_MAX_OUTBOUND_BYTES, DiscordChannelDriver } from './discord';
 import { FEISHU_MEDIA_MAX_BYTES, FeishuChannelDriver } from './feishu';
@@ -102,8 +103,8 @@ export function createChannelScheduleDeliveryHooks(deps: {
       };
       const msg = deps.store.get<{ id: string; attachments?: AttachmentMeta[] }>(STORE_TABLES.messages, `run:${runId}`);
       for (const att of msg?.attachments ?? []) addMeta(att);
-      for (const att of deps.store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
-        if (att.runId === runId && att.origin !== 'upload') addMeta(att);
+      for (const att of queryAttachmentsByRunId<AttachmentMeta>(deps.store, runId)) {
+        if (att.origin !== 'upload') addMeta(att);
       }
       return out;
     },

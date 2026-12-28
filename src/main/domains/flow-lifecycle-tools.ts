@@ -11,6 +11,7 @@ import { hasFlowStaticDelegationWidened } from '../policy/schedule-readiness';
 import { isShellAllowed } from '../policy/shell-policy';
 import { resolveRealOrParent } from '../policy/sensitive-paths';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryFlowHistory } from '../storage/indexed-queries';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   HostError,
@@ -483,17 +484,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     }
     const flow = flows().active(parsed.flowId);
     const limit = parsed.limit ?? 10;
-    const rows = store
-      .list<Run>(STORE_TABLES.runs)
-      .filter(
-        (r) =>
-          r.request.executor.kind === 'flow' &&
-          r.request.executor.id === flow.id &&
-          r.request.trigger !== 'flow_builder' &&
-          r.request.trigger !== 'flow_retrospective',
-      )
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, limit);
+    const rows = queryFlowHistory(store, flow.id, undefined, limit);
     intent();
     return {
       flowId: flow.id,

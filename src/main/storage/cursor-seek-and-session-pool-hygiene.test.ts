@@ -21,7 +21,7 @@ import {
 import { createElectronOffscreenRenderer } from '../domains/html-offscreen-renderer';
 import { renderPdfPagesToPng } from '../domains/pdf-page-renderer';
 import { queryFlowHistory } from './indexed-queries';
-import { openWorkspace } from './sqlite';
+import { CURRENT_SCHEMA_VERSION, openWorkspace } from './sqlite';
 
 class FakeSession extends EventEmitter implements EphemeralSessionLike {
   wipeCalls = 0;
@@ -126,8 +126,8 @@ test('SQLite queryFlowHistory uses row-value cursor seek on idx_records_runs_exe
 
   assert.equal(
     (store.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-    25,
-    'expected Migration 25 schema version',
+    CURRENT_SCHEMA_VERSION,
+    'expected latest schema version',
   );
 
   const makeFlowRun = (id: string, createdAt: number, flowId = 'flow-1'): Run => ({

@@ -6,6 +6,7 @@ import { MAX_ATTACHMENT_BYTES } from '../../../shared/attachments';
 import { findAppCatalogEntry } from '../../../shared/app-catalog';
 import { HostError, type Data, type Handlers, type ObjectRef, type Runs, type Store } from '../../../shared/host';
 import { isSystemPermissionSettingsArea } from '../../../shared/system-permissions';
+import { findArtifactByRunAndName, queryArtifactsByRunId } from '../../storage/domain-indexed-queries';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { providerPreset } from '../../../shared/provider-presets';
 import { registerArtifactView } from '../../desktop/artifact-sandbox';
@@ -688,7 +689,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
 
     'artifacts.list': (input) => {
       if (typeof input.runId !== 'string' || !runs.get(input.runId)) throw new HostError('NOT_FOUND');
-      return store.list(STORE_TABLES.artifacts).filter((artifact) => artifact.runId === input.runId);
+      return queryArtifactsByRunId(store, input.runId);
     },
 
     'artifacts.read': (input) => {
@@ -745,9 +746,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!run || (run.status !== 'succeeded' && run.status !== 'partial') || !run.text) {
         throw new HostError('RESULT_UNAVAILABLE');
       }
-      const existing = store
-        .list(STORE_TABLES.artifacts)
-        .find((item) => item.runId === run.id && item.name === 'result.txt');
+      const existing = findArtifactByRunAndName(store, run.id, 'result.txt');
       if (existing) return existing;
       return artifacts.publish(run.id, 'result.txt', Buffer.from(run.text));
     },

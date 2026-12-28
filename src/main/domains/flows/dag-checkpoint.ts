@@ -10,6 +10,7 @@
 import type { FlowStepExecutionState } from '../../../shared/flow-graph';
 import type { Data, Execution, Run, Runs, RunUsage, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryRunsForFlow } from '../../storage/domain-indexed-queries';
 import { digest, terminal } from '../common';
 
 export const MAX_CHECKPOINT_STEP_OUTPUT_CHARS = 16_000;
@@ -625,11 +626,9 @@ export function loadPriorStepCandidates(params: {
   anyVersion: Record<string, PriorStepCandidate>;
 } {
   const { store, flowId, currentRunId, definitionVersion, inputDigest } = params;
-  const candidates = store
-    .list<Run>(STORE_TABLES.runs)
+  const candidates = queryRunsForFlow(store, flowId)
     .map((run) => {
       if (run.id === currentRunId) return null;
-      if (run.request.executor.kind !== 'flow' || run.request.executor.id !== flowId) return null;
       const checkpoint = readRunDagCheckpoint(run);
       const liveSteps = parseStepResultsRecord(run.result?.stepResults);
       // Accept terminal runs with stepResults OR any run (including mid-flight crashed runs) with a durable dagCheckpoint.

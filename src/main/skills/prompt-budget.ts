@@ -8,7 +8,6 @@
  */
 
 export const MAX_SKILL_DESCRIPTION_CODEPOINTS = 160;
-export const MAX_SKILL_CATALOG_DESCRIPTION_CHARS = 4_800;
 
 const XML_ENTITY_MAP: Readonly<Record<string, string>> = {
   amp: '&',

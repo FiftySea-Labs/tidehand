@@ -1,5 +1,6 @@
 import type { Data, PreparedRun, Run, Runs, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryRunsBySession } from '../../storage/domain-indexed-queries';
 import { defaultSelection } from '../../models/settings';
 import { extractReportedContextTokens, latestCompaction } from '../context';
 import type { createBotAutoCompactor } from './auto-compaction';
@@ -71,16 +72,8 @@ export function resolveLatestSettledSessionTokens(
       }
     }
   } else {
-    recent = store
-      .list<Run>(STORE_TABLES.runs)
-      .filter(
-        (r) =>
-          r.request.executor.kind === 'bot' &&
-          r.request.executor.id === botId &&
-          r.request.target.sessionId === sessionId &&
-          r.status === 'succeeded' &&
-          isConversationContextRun(r),
-      )
+    recent = queryRunsBySession(store, sessionId, botId)
+      .filter((r) => r.status === 'succeeded' && isConversationContextRun(r))
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
   }
   if (!recent) return undefined;

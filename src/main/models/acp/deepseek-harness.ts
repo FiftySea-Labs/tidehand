@@ -18,7 +18,6 @@ export const DEEPSEEK_HARNESS_ENGINE_ID = 'dsh';
 export const DEEPSEEK_HARNESS_PRESET_ID = 'deepseek-harness';
 export const DEEPSEEK_HARNESS_MIN_NODE_VERSION = '24.9.0';
 export const DEEPSEEK_HARNESS_INSTALL_COMMAND = 'npm i -g @deepseek-ai/dsh';
-export const DEEPSEEK_HARNESS_NODE_INSTALL_COMMAND = deepSeekNodeInstallCommand();
 
 export function deepSeekNodeInstallCommand(platform: NodeJS.Platform = process.platform): string {
   if (platform === 'win32') return 'winget install OpenJS.NodeJS';

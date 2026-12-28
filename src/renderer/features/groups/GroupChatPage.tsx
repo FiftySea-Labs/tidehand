@@ -1,16 +1,7 @@
-import { deriveTurnNavEntries, hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { AttachmentMeta, Run } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
-import {
-  activeRunStatuses,
-  createHostAction,
-  createHostQuery,
-  HostFailure,
-  invoke,
-  refreshHostViews,
-  requestId,
-} from '../../app/host';
+import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews, requestId } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canCreateGroupSessionForHost } from '../../app/remote-privilege-gates';
@@ -34,14 +25,7 @@ import {
 } from '../../shared/execution/chat-virtual-jump';
 import { ChatUnreadDivider } from '../../shared/execution/ChatUnreadDivider';
 import { createDesktopSessionUnreadAnchor } from '../../shared/execution/useDesktopUnreadAnchor';
-import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
-import {
-  calculateChatScrollMargin,
-  createChatVirtualizer,
-  estimateChatMessageHeight,
-} from '../../shared/execution/createChatVirtualizer';
 import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
-import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
 import {
   ConversationSharePreviewModal,
   createDesktopConversationShare,
@@ -61,14 +45,9 @@ import { dispatchGroupA2uiAction } from './group-chat-actions';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import type { Bot } from '../bots/live-types';
-import { createRemoteGroupRunOverlay, mergeRemoteRunOverlay } from '../bots/page/createRemoteRunOverlay';
+import { createRemoteGroupRunOverlay } from '../bots/page/createRemoteRunOverlay';
 import { persistGroupFailedTurnDismiss } from '../bots/page/dismissFailedBotTurn';
 import { createGroupOptimisticSend } from './createGroupOptimisticSend';
-import {
-  createDesktopGroupRunStreamHold,
-  projectGroupTranscriptWithStreams,
-  selectDesktopGroupFailedRuns,
-} from '../bots/page/transcript-stream-projection';
 import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
 import { GroupInspector } from './GroupInspector';
@@ -82,9 +61,9 @@ import {
   type GroupChat,
   type GroupMessage,
   type GroupMessagePage,
-  type GroupRound,
   type GroupSession,
 } from './live-types';
+import { createGroupChatTranscriptModel } from './use-group-chat-transcript';
 import type { ProjectListItem } from '../projects/live-types';
 import '../../shared/execution/execution.css';
 import '../bots/bots.css';
@@ -147,10 +126,9 @@ export function GroupChatPage(props: {
     archived: () => readOnly(),
   });
   const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
-  const [navKeepMessageId, setNavKeepMessageId] = createSignal<string | null>(null);
   const [pinnedJumpId, setPinnedJumpId] = createSignal<string | undefined>(undefined);
-  const [virtualScrollMargin, setVirtualScrollMargin] = createSignal(0);
   let virtualRootEl: HTMLDivElement | undefined;
+  let groupScrollEl: HTMLDivElement | undefined;
   let pinClearTimer: ReturnType<typeof setTimeout> | undefined;
   const scrollController = createChatScrollController({
     thresholdPx: 120,
@@ -234,218 +212,40 @@ export function GroupChatPage(props: {
       if (prev !== undefined) optimisticSend.clearSendError();
     },
   );
-  const navTurns = createMemo(() =>
-    deriveTurnNavEntries(
-      transcript().map((msg) => ({
-        id: msg.id,
-        role: msg.sender.kind === 'user' ? 'user' : msg.sender.kind === 'system' ? 'system' : 'assistant',
-        text: msg.text,
-        createdAt: msg.createdAt,
-        senderLabel: msg.sender.kind === 'user' ? msg.sender.displayName || undefined : undefined,
-        attachmentNames: msg.attachments?.map((att) => att.name),
-        attachmentCount: msg.attachments?.length ?? 0,
-      })),
-    ),
-  );
-  const navGuide = createConversationNavGuide({
-    sessionKey: () => (selectedSessionId() ? `${props.groupChat.id}:${selectedSessionId()}` : undefined),
-    turns: navTurns,
+  const {
+    sessionRuns,
+    activeRuns,
+    activeRoundId,
+    activeRound,
+    liveStreamingRuns,
+    setDismissedFailedRunIds,
+    retryingRunId,
+    setRetryingRunId,
+    canRetryFailedRun,
+    unifiedTranscript,
+    lastBotItemId,
+    unifiedIndexById,
+    unifiedById,
+    groupVirtualizer,
+    syncGroupScrollMargin,
+    navGuide,
+  } = createGroupChatTranscriptModel({
+    groupChatId: () => props.groupChat.id,
+    selectedSessionId,
+    runs: () => runs.data(),
+    remoteLiveByRun,
+    transcript,
+    messagesData: () => messages.data(),
+    botsById,
+    readOnly: () => readOnly(),
     scrollController,
-    adapter: createVirtualConversationNavAdapter({
-      resolveIndex: (msgId, fallback) => unifiedIndexById().get(msgId) ?? fallback,
-      getItemStart: (index) => groupVirtualizer.itemStart(index) ?? null,
-      scrollToIndex: (index, opts) => groupVirtualizer.scrollToIndex(index, opts),
-      onKeepMessageChange: setNavKeepMessageId,
-    }),
-    refreshKey: () => {
-      const items = transcript();
-      const tail = items.at(-1);
-      return `${items.length}:${activeRuns().length}:${tail?.id ?? ''}`;
-    },
+    pinnedAtBottom,
+    pinnedJumpId,
+    unreadDividerMessageId: () => unreadAnchor.unreadDividerMessageId(),
+    getScrollElement: () => groupScrollEl,
+    getVirtualRootElement: () => virtualRootEl,
+    navSessionKey: () => (selectedSessionId() ? `${props.groupChat.id}:${selectedSessionId()}` : undefined),
   });
-
-  const sessionRuns = createMemo(() => {
-    const sid = selectedSessionId();
-    if (!sid) return [] as Run[];
-    const live = remoteLiveByRun();
-    return (runs.data() ?? [])
-      .filter(
-        (r) =>
-          r.request.trigger === 'group_message' &&
-          r.request.target.groupChatId === props.groupChat.id &&
-          r.request.target.groupSessionId === sid,
-      )
-      .map((r) => mergeRemoteRunOverlay(r, live[r.id]))
-      .sort((a, b) => a.createdAt - b.createdAt);
-  });
-
-  const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
-  const activeRuns = createMemo(() => sessionRuns().filter((r) => activeRunStatuses.has(r.status)));
-  const activeRoundId = createMemo(() => activeRuns()[0]?.request.target.groupRoundId);
-  const activeRound = createHostQuery<GroupRound>(
-    'groupChats.rounds.get',
-    () => (activeRoundId() ? { roundId: activeRoundId() } : undefined),
-    true,
-    { scopes: ['group_rounds', 'runs'] },
-  );
-
-  const liveStreamingRuns = createMemo(() => {
-    const settledRunIds = new Set(
-      transcript()
-        .map((m) => m.runId)
-        .filter(Boolean),
-    );
-    return activeRuns().filter((r) => !settledRunIds.has(r.id));
-  });
-
-  const groupStreamHold = createDesktopGroupRunStreamHold({
-    sessionKey: () => (selectedSessionId() ? `${props.groupChat.id}:${selectedSessionId()}` : props.groupChat.id),
-    liveRuns: () => liveStreamingRuns(),
-    runsById: () => runsById(),
-    transcript: () => transcript(),
-  });
-
-  const [dismissedFailedRunIds, setDismissedFailedRunIds] = createSignal<ReadonlySet<string>>(new Set());
-  const [retryingRunId, setRetryingRunId] = createSignal<string | undefined>(undefined);
-
-  const failedRunRetryableById = createMemo(() => {
-    const map = new Map<string, boolean>();
-    for (const entry of messages.data()?.failedRuns ?? []) {
-      if (entry?.id && typeof entry.retryable === 'boolean') {
-        map.set(entry.id, entry.retryable);
-      }
-    }
-    return map;
-  });
-
-  const canRetryFailedRun = (runId: string): boolean => {
-    if (readOnly()) return false;
-    const map = failedRunRetryableById();
-    if (map.has(runId)) return map.get(runId) === true;
-    // When host `groupChats.messages.page` does not supply `failedRuns` (older hosts), fall back to writable state.
-    return messages.data()?.failedRuns === undefined;
-  };
-
-  const failedMemberRuns = createMemo(() =>
-    selectDesktopGroupFailedRuns({
-      sessionRuns: sessionRuns(),
-      transcript: transcript(),
-      dismissedRunIds: dismissedFailedRunIds(),
-    }),
-  );
-
-  const unifiedTranscript = createMemo<ReturnType<typeof projectGroupTranscriptWithStreams>>((prev) =>
-    projectGroupTranscriptWithStreams({
-      transcript: transcript(),
-      runsById: runsById(),
-      liveRuns: liveStreamingRuns(),
-      heldRuns: groupStreamHold.heldRuns(),
-      failedRuns: failedMemberRuns(),
-      groupChatId: props.groupChat.id,
-      groupSessionId: selectedSessionId() ?? '',
-      botsById: botsById(),
-      streamedRunIds: groupStreamHold.streamedRunIds,
-      previous: prev,
-    }),
-  );
-
-  const lastBotItemId = createMemo(() => {
-    const items = unifiedTranscript();
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      if (items[i]!.message.sender.kind === 'bot' && !items[i]!.failedRun) return items[i]!.id;
-    }
-    return undefined;
-  });
-
-  const unifiedIndexById = createMemo(() => {
-    const map = new Map<string, number>();
-    const items = unifiedTranscript();
-    for (let i = 0; i < items.length; i += 1) {
-      map.set(items[i]!.id, i);
-    }
-    return map;
-  });
-
-  const unifiedById = createMemo(() => {
-    const map = new Map<string, ReturnType<typeof unifiedTranscript>[number]>();
-    const items = unifiedTranscript();
-    for (let i = 0; i < items.length; i += 1) {
-      map.set(items[i]!.id, items[i]!);
-    }
-    return map;
-  });
-
-  const lastUserItemId = createMemo(() => {
-    const items = unifiedTranscript();
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      if (items[i]!.message.sender.kind === 'user') return items[i]!.id;
-    }
-    return undefined;
-  });
-
-  const groupKeptIndexes = createMemo(() => {
-    const items = unifiedTranscript();
-    if (items.length === 0) return [] as number[];
-    const idxMap = unifiedIndexById();
-    const kept = new Set<number>();
-    const addId = (id: string | null | undefined) => {
-      if (!id) return;
-      const idx = idxMap.get(id);
-      if (idx !== undefined) kept.add(idx);
-    };
-    addId(scrollController.getTurnAnchorId());
-    if (activeRuns().length > 0) {
-      addId(lastUserItemId());
-    }
-    addId(navKeepMessageId());
-    addId(unreadAnchor.unreadDividerMessageId());
-    addId(pinnedJumpId());
-    for (let i = 0; i < items.length; i += 1) {
-      const entry = items[i]!;
-      if (entry.streaming || entry.run?.status === 'waiting_approval' || entry.run?.status === 'waiting_input') {
-        kept.add(i);
-      }
-    }
-    return [...kept];
-  });
-
-  let groupScrollEl: HTMLDivElement | undefined;
-
-  const groupVirtualizer = createChatVirtualizer<HTMLElement, HTMLDivElement>({
-    count: () => unifiedTranscript().length,
-    getScrollElement: () => groupScrollEl ?? null,
-    estimateSize: (index) => {
-      const entry = unifiedTranscript()[index];
-      if (!entry) return 120;
-      const msg = entry.message;
-      const role = msg.sender.kind === 'user' ? 'user' : msg.sender.kind === 'system' ? 'system' : 'assistant';
-      return estimateChatMessageHeight({
-        role,
-        textLength: msg.text.length,
-        attachmentCount: msg.attachments?.length ?? 0,
-        uiBlockCount: msg.uiBlocks?.length ?? entry.run?.uiBlocks?.length ?? 0,
-        hasSteps: hasVisibleRunActivity({
-          reasoning: entry.run?.reasoning,
-          steps: entry.run?.steps,
-          stepNotes: entry.run?.stepNotes,
-        }),
-      });
-    },
-    getItemKey: (index) => unifiedTranscript()[index]?.id ?? `group-row:${index}`,
-    scrollMargin: virtualScrollMargin,
-    keptIndexes: groupKeptIndexes,
-    stickToLatest: () => pinnedAtBottom(),
-    adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
-  });
-
-  scrollController.setVirtualOffsetResolver((msgId) => {
-    const idx = unifiedIndexById().get(msgId) ?? -1;
-    return idx >= 0 ? groupVirtualizer.itemStart(idx) : undefined;
-  });
-
-  function syncGroupScrollMargin() {
-    setVirtualScrollMargin(calculateChatScrollMargin(groupScrollEl, virtualRootEl));
-  }
 
   function bindScrollRef(el: HTMLDivElement) {
     groupScrollEl = el;

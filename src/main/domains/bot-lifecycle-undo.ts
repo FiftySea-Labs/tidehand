@@ -1,14 +1,14 @@
 import { resolveBotAvatar } from '@tidehand/avatar-kit';
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { HostError, type Data, type Item, type Run, type Store } from '../../shared/host';
+import { HostError, type Data, type Item, type Store } from '../../shared/host';
 import { nextPoint, type Timing } from '../schedules/calendar';
 import { BOT_GROUPS_TABLE, type BotGroup, type createBotGroups } from './bot-groups';
 import type { Bot, Bots } from './bots';
-import { terminal } from './common';
 import { isShellAllowed } from './shell-tool';
 import { within } from './skills';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { hasActiveRunForBot } from '../storage/domain-indexed-queries';
 
 export const MAX_AGENTS_MD_BYTES = 64_000;
 
@@ -55,11 +55,7 @@ export function writeWorkspaceAgentsMd(workspacePath: string, content: string | 
 }
 
 export function isBotBusy(store: Store, botId: string): boolean {
-  return store
-    .list<Run>(STORE_TABLES.runs)
-    .some(
-      (row) => row.request.executor.kind === 'bot' && row.request.executor.id === botId && !terminal.has(row.status),
-    );
+  return hasActiveRunForBot(store, botId);
 }
 
 /**

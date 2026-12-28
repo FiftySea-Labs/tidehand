@@ -29,6 +29,7 @@ import {
   type UiBlock,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryActiveRunsByTrigger } from '../storage/indexed-queries';
 import { isSessionInPrivacyIsolatedProject } from '../policy/project-privacy';
 import type { Bots, Bot, Message, Session } from './bots';
 import { bool, id, optionalText, text, version } from './common';
@@ -363,22 +364,13 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
   }
 
   function hasActiveProactiveRun(botId: string): boolean {
-    return store
-      .list<Run>(STORE_TABLES.runs)
-      .some(
-        (r) =>
-          r.request.executor.kind === 'bot' &&
-          r.request.executor.id === botId &&
-          r.request.trigger === 'proactive' &&
-          (r.request.origin?.kind === 'heartbeat' ||
-            r.request.origin?.kind === 'heartbeat_bootstrap' ||
-            r.request.origin?.kind === 'loop_capture') &&
-          r.status !== 'succeeded' &&
-          r.status !== 'partial' &&
-          r.status !== 'failed' &&
-          r.status !== 'cancelled' &&
-          r.status !== 'interrupted',
-      );
+    return queryActiveRunsByTrigger(store, 'proactive', botId).some(
+      (r) =>
+        r.request.executor.kind === 'bot' &&
+        (r.request.origin?.kind === 'heartbeat' ||
+          r.request.origin?.kind === 'heartbeat_bootstrap' ||
+          r.request.origin?.kind === 'loop_capture'),
+    );
   }
 
   function computeNextWake(cfg: ProactiveConfigRecord, nowMs: number): number | undefined {

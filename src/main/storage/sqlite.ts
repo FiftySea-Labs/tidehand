@@ -637,6 +637,34 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   `CREATE INDEX IF NOT EXISTS idx_records_runs_created
     ON records(scope, json_extract(body, '$.createdAt') DESC)
     WHERE scope = 'runs' AND json_extract(body, '$.createdAt') IS NOT NULL;`,
+  // Migration 26: Additive partial expression indexes to eliminate remaining full-table scans on attachments, child runs, and session-scoped messages.
+  `CREATE INDEX IF NOT EXISTS idx_records_attachments_run
+    ON records(json_extract(body, '$.runId'))
+    WHERE scope = 'attachments' AND json_extract(body, '$.runId') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_attachments_session
+    ON records(json_extract(body, '$.sessionId'))
+    WHERE scope = 'attachments' AND json_extract(body, '$.sessionId') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_attachments_group_session
+    ON records(json_extract(body, '$.groupChatId'), json_extract(body, '$.sessionId'))
+    WHERE scope = 'attachments' AND json_extract(body, '$.groupChatId') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_attachments_sha256
+    ON records(json_extract(body, '$.sha256'))
+    WHERE scope = 'attachments' AND json_extract(body, '$.sha256') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_attachments_bot
+    ON records(json_extract(body, '$.botId'))
+    WHERE scope = 'attachments' AND json_extract(body, '$.botId') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_runs_parent
+    ON records(json_extract(body, '$.request.parentRunId'))
+    WHERE scope = 'runs' AND json_extract(body, '$.request.parentRunId') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_messages_session_only
+    ON records(json_extract(body, '$.sessionId'), json_extract(body, '$.seq'))
+    WHERE scope = 'messages';
+  CREATE INDEX IF NOT EXISTS idx_records_group_messages_session_only
+    ON records(json_extract(body, '$.groupSessionId'), json_extract(body, '$.seq'))
+    WHERE scope = 'group_messages';
+  CREATE INDEX IF NOT EXISTS idx_records_memories_bot
+    ON records(json_extract(body, '$.botId'))
+    WHERE scope = 'memories';`,
 ];
 
 export const CURRENT_SCHEMA_VERSION = migrations.length;

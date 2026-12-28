@@ -28,19 +28,23 @@ function getDb(store: Store): DatabaseSync | undefined {
 const SAFE_PATH_RE = /^[a-zA-Z0-9_.]+$/u;
 const SAFE_LITERAL_RE = /^[a-zA-Z0-9_:-]+$/u;
 
-type QueryPredicate =
+export type QueryPredicate =
   | { op: 'eq'; path: string; value: string | number | boolean; sqlLiteral?: boolean }
   | { op: 'neq_or_null'; path: string; value: string }
   | { op: 'lt'; path: string; value: number }
+  | { op: 'gt'; path: string; value: number }
+  | { op: 'gte'; path: string; value: number }
+  | { op: 'is_null_or_empty'; path: string }
+  | { op: 'exists'; path: string }
   | { op: 'in'; path: string; values: readonly string[]; sqlLiterals?: boolean }
   | { op: 'before_created_id'; createdAt: number; id: string };
 
-interface QueryOrder {
+export interface QueryOrder {
   path: string;
   dir: 'ASC' | 'DESC';
 }
 
-interface IndexedQuerySpec {
+export interface IndexedQuerySpec {
   scope: StoreTableName;
   where?: readonly QueryPredicate[];
   orderBy?: readonly QueryOrder[];
@@ -88,6 +92,17 @@ function compileWhere(spec: IndexedQuerySpec): { sql: string; params: Array<stri
     } else if (pred.op === 'lt') {
       conds.push(`${sqlExprForPath(pred.path)} < ?`);
       params.push(pred.value);
+    } else if (pred.op === 'gt') {
+      conds.push(`${sqlExprForPath(pred.path)} > ?`);
+      params.push(pred.value);
+    } else if (pred.op === 'gte') {
+      conds.push(`${sqlExprForPath(pred.path)} >= ?`);
+      params.push(pred.value);
+    } else if (pred.op === 'is_null_or_empty') {
+      const expr = sqlExprForPath(pred.path);
+      conds.push(`(${expr} IS NULL OR ${expr} = '')`);
+    } else if (pred.op === 'exists') {
+      conds.push(`${sqlExprForPath(pred.path)} IS NOT NULL`);
     } else if (pred.op === 'in') {
       if (pred.values.length === 0) {
         conds.push('1 = 0');
@@ -120,6 +135,18 @@ function matchesPredicates(record: unknown, predicates: readonly QueryPredicate[
     } else if (pred.op === 'lt') {
       const val = readJsonPath(record, pred.path);
       if (typeof val !== 'number' || !(val < pred.value)) return false;
+    } else if (pred.op === 'gt') {
+      const val = readJsonPath(record, pred.path);
+      if (typeof val !== 'number' || !(val > pred.value)) return false;
+    } else if (pred.op === 'gte') {
+      const val = readJsonPath(record, pred.path);
+      if (typeof val !== 'number' || !(val >= pred.value)) return false;
+    } else if (pred.op === 'is_null_or_empty') {
+      const val = readJsonPath(record, pred.path);
+      if (val !== null && val !== undefined && val !== '') return false;
+    } else if (pred.op === 'exists') {
+      const val = readJsonPath(record, pred.path);
+      if (val === null || val === undefined) return false;
     } else if (pred.op === 'in') {
       const val = readJsonPath(record, pred.path);
       if (typeof val !== 'string' || !pred.values.includes(val)) return false;
@@ -156,7 +183,7 @@ function compareByOrders(a: unknown, b: unknown, orders: readonly QueryOrder[]):
  * queries when `store.db` is available (preserving partial expression index hits)
  * and evaluates the exact same `spec` in memory for lightweight test stores.
  */
-function executeIndexedQuery<T extends Item>(store: Store, spec: IndexedQuerySpec): T[] {
+export function executeIndexedQuery<T extends Item>(store: Store, spec: IndexedQuerySpec): T[] {
   const db = getDb(store);
   if (db) {
     const { sql: whereSql, params } = compileWhere(spec);
@@ -180,7 +207,7 @@ function executeIndexedQuery<T extends Item>(store: Store, spec: IndexedQuerySpe
   return typeof spec.limit === 'number' ? matches.slice(0, spec.limit) : matches;
 }
 
-function countIndexedRecords(store: Store, spec: Pick<IndexedQuerySpec, 'scope' | 'where'>): number {
+export function countIndexedRecords(store: Store, spec: Pick<IndexedQuerySpec, 'scope' | 'where'>): number {
   const db = getDb(store);
   if (db) {
     const { sql: whereSql, params } = compileWhere(spec);
@@ -191,6 +218,17 @@ function countIndexedRecords(store: Store, spec: Pick<IndexedQuerySpec, 'scope' 
   }
   const predicates = spec.where ?? [];
   return store.list<Item>(spec.scope).filter((row) => matchesPredicates(row, predicates)).length;
+}
+
+export function hasAnyIndexedRecord(store: Store, spec: Pick<IndexedQuerySpec, 'scope' | 'where'>): boolean {
+  const db = getDb(store);
+  if (db) {
+    const { sql: whereSql, params } = compileWhere(spec);
+    const row = prepareCached(db, `SELECT 1 AS found FROM records WHERE ${whereSql} LIMIT 1`).get(...params);
+    return row !== undefined;
+  }
+  const predicates = spec.where ?? [];
+  return store.list<Item>(spec.scope).some((row) => matchesPredicates(row, predicates));
 }
 
 /**

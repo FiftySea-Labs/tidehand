@@ -188,14 +188,6 @@ export function clearPdfRuntimeCaches(): void {
 }
 
 /**
- * Test-only override for deterministic unit tests without Metro/Expo asset resolution.
- */
-export function setPdfWebViewRuntimeForTest(override: PdfWebViewRuntime | null): void {
-  cachedRuntime = override;
-  inflightLoad = null;
-}
-
-/**
  * Test-only override for deterministic CMap bridge tests.
  */
 export function setPdfCMapBundleForTest(override: PdfCMapBundle | null): void {

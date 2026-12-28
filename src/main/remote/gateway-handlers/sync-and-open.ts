@@ -2,6 +2,7 @@ import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
 import { type ActiveEntityRunInput, collectActiveEntityRunsFromList } from '../../../shared/active-entity-runs';
 import { isFailedDisplayRun, isSupersededSteerRun, type HostResponse, type Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryActiveRuns } from '../../storage/indexed-queries';
 import { isOwnerPolicy, isRunWaitingOnlyOnDelegatedApproval } from '../acl';
 import { projectRemoteResult } from '../projector';
 import { rewriteRemotePayloadProjectLinks } from '../project-link-rewrite';
@@ -298,12 +299,10 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     };
 
     const collectActiveEntityRuns = (flowStepsById: ReadonlyMap<string, number>) => {
-      const rawActiveRuns = ctx.store
-        .list<Run>(STORE_TABLES.runs)
-        .filter(
-          (run) =>
-            isActiveRunStatus(run.status) && !isInternalProactiveReflection(run) && !isEphemeralSubagentChildRun(run),
-        );
+      const rawActiveRuns = queryActiveRuns(ctx.store).filter(
+        (run) =>
+          isActiveRunStatus(run.status) && !isInternalProactiveReflection(run) && !isEphemeralSubagentChildRun(run),
+      );
       const scopedActiveRuns = ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', {}, rawActiveRuns);
       const normalized = Array.isArray(scopedActiveRuns)
         ? (scopedActiveRuns as Run[]).map((run) =>

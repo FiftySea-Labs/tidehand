@@ -1,6 +1,6 @@
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import type { Item, Store } from '../../../shared/host';
-import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryAllSessionMessages } from '../../storage/indexed-queries';
 
 export const MAX_PARENT_SUMMARY_CHARS = 12_000;
 const MAX_PARENT_SUMMARY_MESSAGES = 16;
@@ -107,12 +107,13 @@ export function buildSanitizedParentSummary(
   maxChars = MAX_PARENT_SUMMARY_CHARS,
 ): string | undefined {
   if (!sessionId) return undefined;
-  const rows = store
-    .list<StoredTranscriptRow>(STORE_TABLES.messages)
+  const rows = queryAllSessionMessages<StoredTranscriptRow & { botId: string; sessionId: string; seq: number }>(
+    store,
+    botId,
+    sessionId,
+  )
     .filter(
       (msg) =>
-        msg.botId === botId &&
-        msg.sessionId === sessionId &&
         (msg.role === 'user' || msg.role === 'assistant') &&
         msg.kind !== 'delegation_result' &&
         typeof msg.text === 'string' &&

@@ -35,11 +35,6 @@ export function isPinyinMatcherReady(): boolean {
   return pinyinReady();
 }
 
-export function setPinyinMatcherForTest(fn: PinyinMatchFn | null): void {
-  loadedMatch = fn;
-  setPinyinReady(Boolean(fn));
-}
-
 const ASCII_QUERY_RE = /^[a-z0-9]{2,32}$/i;
 const HAS_HAN_RE = /\p{Script=Han}/u;
 

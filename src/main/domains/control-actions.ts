@@ -9,13 +9,13 @@ import {
   type Data,
   type Handlers,
   type Item,
-  type Run,
   type Store,
 } from '../../shared/host';
 import type { ProjectMemoryProposalRecord, ProjectRecord } from '../../shared/projects';
 import { deleteProjectMemoryFile, readProjectMemoryFile, writeProjectMemoryFile } from './projects/memory';
 import { nextPoint, type Timing } from '../schedules/calendar';
 import { queryControlActions } from '../storage/indexed-queries';
+import { hasAnyRunForFlow } from '../storage/domain-indexed-queries';
 import { id, optionalText, text } from './common';
 
 export const CONTROL_ACTIONS_TABLE = 'control_actions';
@@ -185,9 +185,7 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
             reason: 'This Flow was modified after creation and cannot be undone here.',
           });
         }
-        const hasRuns = store
-          .list<Run>(STORE_TABLES.runs)
-          .some((run) => run.request.executor.kind === 'flow' && run.request.executor.id === current.id);
+        const hasRuns = hasAnyRunForFlow(store, current.id);
         if (hasRuns) {
           throw new HostError('CONTROL_ACTION_STALE', {
             reason: 'This Flow already has execution history and cannot be undone here.',

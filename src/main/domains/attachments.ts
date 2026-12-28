@@ -34,6 +34,11 @@ import {
   type ImageAnnotationSummary,
 } from '../../shared/image-annotation';
 import { STORE_TABLES } from '../../shared/store-tables';
+import {
+  queryAttachmentsByGroupChat,
+  queryAttachmentsByGroupSession,
+  queryAttachmentsBySession,
+} from '../storage/domain-indexed-queries';
 import { object, optionalText, text } from './common';
 import { parseImageDimensions } from './image-dimensions';
 import { safeRealpathSync } from './safe-realpath';
@@ -583,25 +588,21 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
 
   function removeSessionAttachments(botId: string, sessionId: string): void {
     const owner: ObjectRef = { kind: 'bot', id: botId };
-    for (const meta of store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
-      if (!matchesOwner(meta, owner) || meta.sessionId !== sessionId) continue;
+    for (const meta of queryAttachmentsBySession<AttachmentMeta>(store, sessionId)) {
+      if (!matchesOwner(meta, owner)) continue;
       purgeAttachmentRecord(meta);
     }
   }
 
   function removeGroupSessionAttachments(groupChatId: string, groupSessionId: string): void {
-    for (const meta of store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
-      if (meta.groupChatId === groupChatId && meta.sessionId === groupSessionId) {
-        purgeAttachmentRecord(meta);
-      }
+    for (const meta of queryAttachmentsByGroupSession<AttachmentMeta>(store, groupChatId, groupSessionId)) {
+      purgeAttachmentRecord(meta);
     }
   }
 
   function removeGroupAttachments(groupChatId: string): void {
-    for (const meta of store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
-      if (meta.groupChatId === groupChatId) {
-        purgeAttachmentRecord(meta);
-      }
+    for (const meta of queryAttachmentsByGroupChat<AttachmentMeta>(store, groupChatId)) {
+      purgeAttachmentRecord(meta);
     }
   }
 

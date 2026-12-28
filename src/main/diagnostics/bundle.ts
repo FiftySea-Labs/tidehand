@@ -29,6 +29,8 @@ import {
   type WorkspaceDbStats,
 } from '../../shared/diagnostics';
 import type { Data, Item, Run, Store } from '../../shared/host';
+import { executeIndexedQuery, queryRecentToolReceiptsByRunIds } from '../storage/indexed-queries';
+import { queryRecentRunsBounded } from '../storage/domain-indexed-queries';
 import { EXPORT_EXCLUDED_SUMMARY, isScopeExportAllowed } from './allowlist';
 import { buildErrorRef } from './error-ref';
 import { redactText, redactValue, type RedactOptions } from './redact';
@@ -328,23 +330,6 @@ function buildRuntimeTopology(store: Store, redactOptions: RedactOptions): Data 
 }
 
 function buildRecentRunsSummary(store: Store, focusRunId: string | undefined, redactOptions: RedactOptions): Data[] {
-  let runs: Run[] = [];
-  try {
-    runs = store.list<Run>(STORE_TABLES.runs);
-  } catch {
-    return [];
-  }
-  const receipts = (() => {
-    try {
-      return store.list<
-        Item & { runId?: string; toolName?: string; status?: string; error?: string; updatedAt?: number }
-      >(STORE_TABLES.tool_receipts);
-    } catch {
-      return [];
-    }
-  })();
-
-  const sorted = [...runs].sort((a, b) => b.createdAt - a.createdAt);
   const selected: Run[] = [];
   const seen = new Set<string>();
 
@@ -354,23 +339,57 @@ function buildRecentRunsSummary(store: Store, focusRunId: string | undefined, re
     selected.push(run);
   };
 
-  if (focusRunId) {
-    const focus = runs.find((r) => r.id === focusRunId);
-    pick(focus);
-    if (focus?.request.parentRunId) pick(runs.find((r) => r.id === focus.request.parentRunId));
-    for (const child of sorted) {
-      if (child.request.parentRunId === focusRunId) pick(child);
+  try {
+    if (focusRunId) {
+      const focus = store.get<Run>(STORE_TABLES.runs, focusRunId);
+      pick(focus);
+      if (focus?.request.parentRunId) {
+        pick(store.get<Run>(STORE_TABLES.runs, focus.request.parentRunId));
+      }
+      const children = executeIndexedQuery<Run>(store, {
+        scope: STORE_TABLES.runs,
+        where: [{ op: 'eq', path: 'request.parentRunId', value: focusRunId }],
+        orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+        limit: 20,
+      });
+      for (const child of children) pick(child);
     }
+    // Prioritize failed/interrupted runs so troubleshooting evidence is preserved.
+    if (selected.length < 20) {
+      for (const status of ['failed', 'interrupted'] as const) {
+        const failedRows = executeIndexedQuery<Run>(store, {
+          scope: STORE_TABLES.runs,
+          where: [{ op: 'eq', path: 'status', value: status, sqlLiteral: true }],
+          orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+          limit: 20,
+        });
+        for (const run of failedRows) {
+          if (selected.length >= 20) break;
+          pick(run);
+        }
+      }
+    }
+    if (selected.length < 20) {
+      for (const run of queryRecentRunsBounded(store, 20)) {
+        if (selected.length >= 20) break;
+        pick(run);
+      }
+    }
+  } catch {
+    return [];
   }
-  // Prioritize failed/interrupted runs so troubleshooting evidence is preserved.
-  for (const run of sorted) {
-    if (selected.length >= 20) break;
-    if (run.status === 'failed' || run.status === 'interrupted') pick(run);
-  }
-  for (const run of sorted) {
-    if (selected.length >= 20) break;
-    pick(run);
-  }
+
+  const receipts = (() => {
+    try {
+      return queryRecentToolReceiptsByRunIds(
+        store,
+        selected.map((r) => r.id),
+        100,
+      );
+    } catch {
+      return [];
+    }
+  })();
 
   return selected.map((run) => {
     const runReceipts = receipts

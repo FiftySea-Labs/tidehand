@@ -85,7 +85,8 @@ function projectBot(bot: Record<string, unknown>): Record<string, unknown> {
 }
 
 function sanitizeGenericValue(value: unknown, depth = 0): unknown {
-  if (depth > 20 || value === null || value === undefined) return value;
+  if (value === null || value === undefined) return value;
+  if (depth > 20) return undefined;
   if (typeof value === 'string') return sanitizeFreeText(value);
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (Array.isArray(value)) return value.map((item) => sanitizeGenericValue(item, depth + 1));

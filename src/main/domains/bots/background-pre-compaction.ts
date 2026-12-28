@@ -1,5 +1,6 @@
-import type { Item, ModelSelection, Run, Store } from '../../../shared/host';
+import type { Item, ModelSelection, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryRunsBySession } from '../../storage/domain-indexed-queries';
 import { isLoopbackUrl } from '../../models/magpie';
 import { modelRoutes } from '../../models/provider-pools';
 import { defaultSelection } from '../../models/settings';
@@ -148,8 +149,8 @@ function hasPendingAttentionForSession(store: Store, sessionId: string, sessionR
 function isSessionBusyOrWaiting(store: Store, sessionId: string, isCompacting: boolean): boolean {
   if (isCompacting) return true;
   const sessionRunIds = new Set<string>();
-  for (const run of store.list<Run>(STORE_TABLES.runs)) {
-    if (run.request.executor.kind !== 'bot' || run.request.target.sessionId !== sessionId) continue;
+  for (const run of queryRunsBySession(store, sessionId)) {
+    if (run.request.executor.kind !== 'bot') continue;
     sessionRunIds.add(run.id);
     if (!terminal.has(run.status)) return true;
   }

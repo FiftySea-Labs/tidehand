@@ -36,7 +36,7 @@ import { createRemoteAclStore } from '../remote/acl';
 import { createManualBackup, restoreFromBackup } from './backup';
 import { collectWorkspaceDbStats } from './db-stats';
 import { fuseReciprocalRank } from './hybrid-rank';
-import { openWorkspace } from './sqlite';
+import { CURRENT_SCHEMA_VERSION, openWorkspace } from './sqlite';
 import { cosineDotInt8, getVectorBackendForStore, MIN_COSINE_SIMILARITY, quantizeUnitInt8 } from './vector-store';
 
 function createMemorySecrets(): Secrets {
@@ -164,7 +164,10 @@ describe('P2-1: Local Hybrid Semantic Retrieval', () => {
       let storeClosed = false;
       const store = openWorkspace(dir);
       try {
-        assert.equal((store.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 25);
+        assert.equal(
+          (store.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+          CURRENT_SCHEMA_VERSION,
+        );
         assert.equal(existsSync(join(dir, 'backups')), false, 'Migration 22 must satisfy skipBackup: true');
 
         const backend = getVectorBackendForStore(store)!;

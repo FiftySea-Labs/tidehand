@@ -16,6 +16,7 @@ import {
 } from './memory-model';
 import { formatUserProfilePromptText } from './user-profile';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryMemoriesForBot } from '../storage/domain-indexed-queries';
 
 const WINDOW_MEMORY_SHARE = 0.02;
 const MIN_WINDOW_MEMORY_TOKENS = 512;
@@ -270,9 +271,8 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
           newlyExpiredMap.set(item.id, item.until);
         }
       }
-      for (const row of params.store.list<Memory>(STORE_TABLES.memories)) {
+      for (const row of queryMemoriesForBot<Memory>(params.store, params.botId)) {
         if (
-          row.botId === params.botId &&
           effectiveStatus(row) === 'active' &&
           effectiveTier(row) === 'essential' &&
           row.until &&

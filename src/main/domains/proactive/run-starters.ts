@@ -7,6 +7,7 @@
 import { isInQuietHours, type ProactiveAuditLogPublic, type QuietHoursConfig } from '@tidehand/remote-protocol';
 import type { ModelSelection, Runs, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryAllSessionMessages } from '../../storage/indexed-queries';
 import { isSessionInPrivacyIsolatedProject } from '../../policy/project-privacy';
 import type { Bot, Message, Session } from '../bots';
 import { id } from '../common';
@@ -194,12 +195,9 @@ export function startProactiveLoopCapture(
 
   const state = store.get<LoopCaptureStateRecord>(loopCaptureStateTable, botId);
   const since = state?.lastCapturedAt ?? 0;
-  const deltaMsgs = store
-    .list<Message>(STORE_TABLES.messages)
+  const deltaMsgs = queryAllSessionMessages<Message>(store, botId, sessionId)
     .filter(
       (m) =>
-        m.botId === botId &&
-        m.sessionId === sessionId &&
         (m.role === 'user' || m.role === 'assistant') &&
         m.createdAt > since &&
         typeof m.text === 'string' &&

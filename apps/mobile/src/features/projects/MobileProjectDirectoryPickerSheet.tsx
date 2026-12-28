@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
-import { SafeModal } from '../../components/SafeModal';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import type { MobileTheme } from '../../theme/tokens';
 import type { MobileProjectDirResponse, MobileProjectFileEntry } from './projectClient';
 
 export interface MobileProjectDirectoryPickerContentProps {
@@ -157,34 +156,7 @@ export function MobileProjectDirectoryPickerContent(props: MobileProjectDirector
   );
 }
 
-export function MobileProjectDirectoryPickerSheet(
-  props: Omit<MobileProjectDirectoryPickerContentProps, 'onDone'> & {
-    visible: boolean;
-    onClose: () => void;
-  },
-) {
-  const c = props.theme.colors;
-  return (
-    <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
-      <View style={[styles.backdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={props.onClose} />
-        <View style={[styles.card, { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder }]}>
-          <MobileProjectDirectoryPickerContent {...props} onDone={props.onClose} />
-        </View>
-      </View>
-    </SafeModal>
-  );
-}
-
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, justifyContent: 'flex-end' },
-  card: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxHeight: '78%',
-    padding: 16,
-  },
   inlineWrap: { gap: 10 },
   head: {
     flexDirection: 'row',

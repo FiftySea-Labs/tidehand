@@ -30,7 +30,7 @@ import {
   type ProjectSyncEnvFlags,
 } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { readBoundedFile } from '../platform/safe-fs';
+import { readBoundedFile, within } from '../platform/safe-fs';
 import { resolveRealOrParentStrict } from './sensitive-paths';
 
 const COMPANION_NOTES_SUFFIX = '.notes.md';
@@ -542,5 +542,58 @@ export function classifyProjectFileCapability(params: {
     editable: false,
     aiReadOnly: immutableCheck.blocked,
     reason: 'This file format does not support inline preview; open it in its default application.',
+  };
+}
+
+/**
+ * Builds a single-source-of-truth project-scope path exclusion predicate shared by
+ * both `domains/workspace-files-scope.ts` and `remote/project-link-rewrite.ts`:
+ * blocks `.tidehand/` metadata for all callers and blocks unauthorized projects or
+ * caller `excludedSubdirs` for non-owners.
+ */
+export function buildProjectScopeGuardPredicate(params: {
+  store: Store;
+  isProjectReadable: (projectId: string) => boolean;
+  getProjectExcludedSubdirs: (projectId: string) => readonly string[];
+}): ((candidatePath: string) => boolean) | undefined {
+  if (typeof params.store.list !== 'function') return undefined;
+  const activeProjects = params.store
+    .list<ProjectRecord>(STORE_TABLES.projects)
+    .filter((p) => !p.archived && Boolean(p.rootPath));
+  if (activeProjects.length === 0) return undefined;
+
+  const projectEntries = activeProjects.map((project) => {
+    let realRoot = project.rootPath;
+    try {
+      realRoot = realpathSync(project.rootPath);
+    } catch {
+      // Keep raw root if temporarily unreachable.
+    }
+    const readable = params.isProjectReadable(project.id);
+    const excludedSubdirs = readable ? params.getProjectExcludedSubdirs(project.id) : [];
+    return { realRoot, rawRoot: project.rootPath, readable, excludedSubdirs };
+  });
+
+  return (candidatePath: string) => {
+    let resolved = candidatePath;
+    try {
+      resolved = realpathSync(candidatePath);
+    } catch {
+      // Keep lexical path when probing non-existent targets.
+    }
+    for (const entry of projectEntries) {
+      if (!within(entry.realRoot, resolved) && !within(entry.realRoot, candidatePath)) continue;
+      if (!entry.readable) return true;
+      const rel = relative(entry.realRoot, resolved).split(sep).join('/');
+      if (rel && isProjectMetadataRelPath(rel)) return true;
+      if (
+        entry.excludedSubdirs.length > 0 &&
+        (isPathInExcludedSubdir(entry.rawRoot, candidatePath, entry.excludedSubdirs) ||
+          isPathInExcludedSubdir(entry.realRoot, resolved, entry.excludedSubdirs))
+      ) {
+        return true;
+      }
+    }
+    return false;
   };
 }

@@ -262,14 +262,17 @@ describe('conversation-nav DOM helpers & scroll controller integration', () => {
     for (const rel of [
       'src/renderer/features/bots/BotPage.tsx',
       'src/renderer/features/bots/EmbeddedBotChatPane.tsx',
-      'src/renderer/features/groups/GroupChatPage.tsx',
+      'src/renderer/features/groups/use-group-chat-transcript.ts',
     ]) {
       const src = readFileSync(join(process.cwd(), rel), 'utf8');
       assert.match(src, /refreshKey:/, `${rel} should bind refreshKey into createConversationNavGuide`);
     }
-    const groupSrc = readFileSync(join(process.cwd(), 'src/renderer/features/groups/GroupChatPage.tsx'), 'utf8');
-    assert.match(groupSrc, /attachmentNames:/);
-    assert.match(groupSrc, /attachmentCount:/);
+    const groupTranscriptSrc = readFileSync(
+      join(process.cwd(), 'src/renderer/features/groups/use-group-chat-transcript.ts'),
+      'utf8',
+    );
+    assert.match(groupTranscriptSrc, /attachmentNames:/);
+    assert.match(groupTranscriptSrc, /attachmentCount:/);
   });
 
   it('virtual conversation adapter projects off-screen turn tops, delegates scrollToIndex, and pins active replies', () => {

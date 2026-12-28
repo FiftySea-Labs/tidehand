@@ -233,10 +233,12 @@ export function parseLocalFileTarget(raw: string | null | undefined): ParsedLoca
   // Strip remote-projected relative sentinels (`file:///__tidehand_project__/...` or
   // `file:///__tidehand_workspace__/...`, including post-`classifyInlineLink` decoded forms)
   // back into safe relative workspace/project paths.
+  let strippedRemoteSentinel = false;
   for (const sentinel of REMOTE_RELATIVE_SENTINELS) {
     if (cleanPath === sentinel) {
       cleanPath = '.';
       isExplicitDir = true;
+      strippedRemoteSentinel = true;
       break;
     }
     if (cleanPath.startsWith(`${sentinel}/`)) {
@@ -247,12 +249,18 @@ export function parseLocalFileTarget(raw: string | null | undefined): ParsedLoca
       } else {
         cleanPath = tail;
       }
+      strippedRemoteSentinel = true;
       break;
     }
   }
 
   const isHomeRelative = cleanPath === '~' || cleanPath.startsWith('~/');
   const isAbsolute = cleanPath.startsWith('/') || WINDOWS_DRIVE_RE.test(cleanPath);
+
+  // Remote relative sentinels must NEVER elevate into absolute or home-relative host paths.
+  if (strippedRemoteSentinel && (isAbsolute || isHomeRelative)) {
+    return null;
+  }
 
   // Reject `..` traversal in relative paths (absolute paths are validated via realpath containment on the host).
   if (!isAbsolute && !isHomeRelative) {

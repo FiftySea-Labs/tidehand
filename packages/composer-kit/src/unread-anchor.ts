@@ -158,7 +158,7 @@ export function createSessionUnreadEntryTracker(options?: {
           };
         } else if (!snapshot.hadUnread && !lockedNoPromotion) {
           const cursorAdvanced =
-            cursorNow !== undefined && snapshot.readCursor !== undefined && cursorNow > snapshot.readCursor;
+            cursorNow !== undefined && (snapshot.readCursor === undefined || cursorNow > snapshot.readCursor);
           if (cursorAdvanced || now() - enteredAtMs > promotionWindowMs) {
             lockedNoPromotion = true;
           } else if (unreadNow) {

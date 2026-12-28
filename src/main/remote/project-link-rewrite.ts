@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { parseLocalFileTarget, resolveProjectFileLinkCandidate } from '@tidehand/composer-kit';
 import type { Data, Item, Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
@@ -11,10 +11,10 @@ import {
   type PreviewPathPolicyOptions,
 } from '../policy/preview-path-policy';
 import {
+  buildProjectScopeGuardPredicate,
   findAllProjectsForExecutor,
   isExecutorBoundToProject,
   isPathInExcludedSubdir,
-  isProjectMetadataRelPath,
 } from '../policy/project-scope';
 import { resolveRealOrParentStrict } from '../policy/sensitive-paths';
 import {
@@ -82,10 +82,18 @@ function matchLexicalRootRel(rootPath: string, candidatePath: string): string | 
  */
 export function rewriteProjectLinksInMarkdown(
   text: string,
-  scope: { projectRootPath: string; excludedSubdirs: readonly string[] },
+  scope: { projectRootPath: string; excludedSubdirs: readonly string[]; dataRoot?: string },
 ): string {
   if (!text || (!text.includes('](') && !text.includes('file://'))) return text;
-  const { projectRootPath, excludedSubdirs } = scope;
+  const { projectRootPath, excludedSubdirs, dataRoot } = scope;
+  let realProjectRoot = resolve(projectRootPath);
+  try {
+    if (existsSync(realProjectRoot)) realProjectRoot = realpathSync(realProjectRoot);
+  } catch {
+    // Keep lexical root when project folder is temporarily unreachable.
+  }
+  const policyOpts: PreviewPathPolicyOptions = { dataRoot, workspacePath: realProjectRoot };
+
   return text.replace(MARKDOWN_LINK_TARGET_RE, (fullMatch, rawHref: string) => {
     const isFileScheme = /^file:\/\//i.test(rawHref);
     const isAbsLike = isFileScheme || rawHref.startsWith('/') || /^[A-Za-z]:[\\/]/.test(rawHref);
@@ -104,9 +112,34 @@ export function rewriteProjectLinksInMarkdown(
       return fullMatch;
     }
 
+    const rel = resolved.relPath;
+    if (rel) {
+      const candidateAbs = resolve(projectRootPath, rel);
+      if (isHardBlockedPreviewPath(candidateAbs, rel, policyOpts)) return fullMatch;
+      try {
+        if (existsSync(candidateAbs)) {
+          const realTarget = realpathSync(candidateAbs);
+          if (!within(realProjectRoot, realTarget)) return fullMatch;
+          if (isHardBlockedPreviewPath(realTarget, rel, policyOpts)) return fullMatch;
+          if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(realProjectRoot, realTarget, excludedSubdirs)) {
+            return fullMatch;
+          }
+        } else {
+          try {
+            if (lstatSync(candidateAbs).isSymbolicLink()) return fullMatch;
+          } catch {
+            // Path does not exist; check ancestor symlinks below.
+          }
+          const parentReal = resolveRealOrParentStrict(candidateAbs);
+          if (existsSync(realProjectRoot) && !within(realProjectRoot, parentReal)) return fullMatch;
+        }
+      } catch {
+        return fullMatch;
+      }
+    }
+
     const suffixMatch = SUFFIX_RE.exec(rawHref);
     const suffix = suffixMatch?.[1] ?? '';
-    const rel = resolved.relPath;
     const dirSlash = resolved.isExplicitDir && rel ? '/' : '';
 
     if (!rel) {
@@ -278,47 +311,12 @@ function buildRemoteWorkspaceExclusionPredicate(
   store: Store,
   policy: PrincipalAclPolicy,
 ): ((candidatePath: string) => boolean) | undefined {
-  if (typeof store.list !== 'function') return undefined;
-  const activeProjects = store
-    .list<ProjectRecord>(STORE_TABLES.projects)
-    .filter((p) => !p.archived && Boolean(p.rootPath));
-  if (activeProjects.length === 0) return undefined;
-
   const owner = isOwnerPolicy(policy);
-  const projectEntries = activeProjects.map((project) => {
-    let realRoot = project.rootPath;
-    try {
-      realRoot = realpathSync(project.rootPath);
-    } catch {
-      // Keep raw root if temporarily unreachable.
-    }
-    const readable = owner || isProjectReadable(getProjectGrantMode(policy, project.id));
-    const excludedSubdirs = !owner && readable ? getProjectExcludedSubdirs(policy, project.id) : [];
-    return { realRoot, rawRoot: project.rootPath, readable, excludedSubdirs };
+  return buildProjectScopeGuardPredicate({
+    store,
+    isProjectReadable: (projectId) => owner || isProjectReadable(getProjectGrantMode(policy, projectId)),
+    getProjectExcludedSubdirs: (projectId) => (owner ? [] : getProjectExcludedSubdirs(policy, projectId)),
   });
-
-  return (candidatePath: string) => {
-    let resolved = candidatePath;
-    try {
-      resolved = realpathSync(candidatePath);
-    } catch {
-      // Keep lexical path when probing non-existent targets.
-    }
-    for (const entry of projectEntries) {
-      if (!within(entry.realRoot, resolved) && !within(entry.realRoot, candidatePath)) continue;
-      if (!entry.readable) return true;
-      const rel = relative(entry.realRoot, resolved).split(sep).join('/');
-      if (rel && isProjectMetadataRelPath(rel)) return true;
-      if (
-        entry.excludedSubdirs.length > 0 &&
-        (isPathInExcludedSubdir(entry.rawRoot, candidatePath, entry.excludedSubdirs) ||
-          isPathInExcludedSubdir(entry.realRoot, resolved, entry.excludedSubdirs))
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
 }
 
 function resolveRemoteBotWorkspaceRoots(

@@ -211,6 +211,7 @@ export interface StoreTableRecordMap {
   memory_session_snapshots: Item & { botId?: string; sessionId?: string; compactionKey?: string };
   messages: StoredMessageRecord;
   model_cache_compat: Item & { routeKey?: string; allowPromptCache?: boolean };
+  model_connection_quota: Item & { connectionId?: string; observedAt?: number; blocked?: boolean };
   model_connections: Item & { kind?: string; name?: string; enabled?: boolean };
   model_routes: Item & { name?: string; kind?: string; candidates?: Data[] };
   model_settings: Item;
@@ -329,6 +330,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'memory_session_snapshots',
   'messages',
   'model_cache_compat',
+  'model_connection_quota',
   'model_connections',
   'model_routes',
   'model_settings',
