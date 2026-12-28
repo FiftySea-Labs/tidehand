@@ -60,6 +60,7 @@ export interface MobileConversationItem {
   updatedAt?: number;
   lastAssistantMessageAt?: number;
   lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
   archived?: boolean;
   pinned?: boolean;
   planMode?: boolean;

@@ -7,6 +7,7 @@ import {
   createInitialBottomScrollTracker,
   createMobileChatListResetKeyTracker,
   createMobileInitialSettleScheduler,
+  createMobileUnreadAnchorCoordinator,
   deriveMobileBotScrollTailState,
   estimateMobileMessageHeight,
 } from './features/bots/initialScrollBottom';
@@ -279,22 +280,66 @@ test('mobile BOT and group chat screens wire list reset keys, display-count init
   assert.match(streamSrc, /key=\{props\.listInstanceKey\}/);
   assert.match(streamSrc, /getEstimatedItemSize=\{estimateBotMessageItemSize\}/);
   assert.match(streamSrc, /initialScrollIndex=\{effectiveInitialScrollIndex\}/);
+  assert.match(streamSrc, /maintainScrollAtEnd=\{shouldMaintainScrollAtEnd\}/);
+  assert.match(streamSrc, /MobileUnreadDivider/);
   assert.match(streamSrc, /onScrollBeginDrag=\{props\.onScrollBeginDrag\}/);
   assert.match(streamSrc, /onContentSizeChange=\{props\.onContentSizeChange\}/);
 
   assert.match(botScreenSrc, /useMobileInitialBottomScroll\(/);
+  assert.match(botScreenSrc, /useMobileSessionUnreadAnchor\(/);
   assert.match(botScreenSrc, /listInstanceKey=\{listInstanceKey\}/);
   assert.match(botScreenSrc, /initialScrollIndex=\{initialScrollIndex\}/);
-  assert.match(botScreenSrc, /displayMessageCount > 0 \? displayMessageCount - 1 : undefined/);
+  assert.match(botScreenSrc, /maintainScrollAtEnd=\{maintainScrollAtEnd\}/);
+  assert.match(botScreenSrc, /unreadDividerMessageId=\{unreadDividerMessageId\}/);
+  assert.match(botScreenSrc, /initialAnchorIndex:\s*unreadAnchor\.unreadAnchorIndex/);
+  assert.match(botScreenSrc, /onBeforeJumpToBottom:\s*initialBottom\.onBeforeNavigate/);
   assert.match(botScreenSrc, /scrollToEnd\(\{ animated: false \}\)/);
   assert.match(botScreenSrc, /createMobileInitialSettleScheduler/);
 
   assert.match(groupCombinedSrc, /useMobileInitialBottomScroll\(/);
+  assert.match(groupCombinedSrc, /useMobileSessionUnreadAnchor\(/);
+  assert.match(groupCombinedSrc, /onBeforeJumpToBottom:\s*initialBottom\.onBeforeNavigate/);
   assert.match(groupCombinedSrc, /listInstanceKey=\{initialBottom\.listInstanceKey\}/);
   assert.match(groupCombinedSrc, /key=\{listInstanceKey\}/);
   assert.match(groupCombinedSrc, /getEstimatedItemSize=\{estimateGroupMessageItemSize\}/);
-  assert.match(
-    groupCombinedSrc,
-    /initialScrollIndex=\{displayMessages\.length > 0 \? displayMessages\.length - 1 : undefined\}/,
-  );
+  assert.match(groupCombinedSrc, /initialScrollIndex=\{initialBottom\.initialScrollIndex\}/);
+  assert.match(groupCombinedSrc, /maintainScrollAtEnd=\{initialBottom\.maintainScrollAtEnd\}/);
+  assert.match(groupCombinedSrc, /unreadDividerMessageId=\{groupUnreadAnchor\.unreadDividerMessageId\}/);
+  assert.match(groupCombinedSrc, /MobileUnreadDivider/);
+});
+
+test('mobile unread anchor coordinator handles late-arriving session metadata, jump-to-bottom cancel, and session switches', () => {
+  const coordinator = createMobileUnreadAnchorCoordinator();
+
+  // Frame 0: cached messages render before session metadata resolves -> no anchor yet.
+  assert.deepEqual(coordinator.evaluate({ sessionKey: 'bot-1:s1', displayCount: 20, initialAnchorIndex: undefined }), {
+    action: 'none',
+  });
+
+  // Frame 1: session metadata resolves with first unread at index 14 -> anchors once even when tail didn't change.
+  assert.deepEqual(coordinator.evaluate({ sessionKey: 'bot-1:s1', displayCount: 20, initialAnchorIndex: 14 }), {
+    action: 'anchor',
+    index: 14,
+  });
+  assert.equal(coordinator.isSettledOrInterrupted(), true);
+
+  // Subsequent re-renders on the same session must NOT re-trigger anchor.
+  assert.deepEqual(coordinator.evaluate({ sessionKey: 'bot-1:s1', displayCount: 21, initialAnchorIndex: 14 }), {
+    action: 'none',
+  });
+
+  // Switching to a second session resets latch; tapping Jump-to-Bottom or dragging before metadata arrives blocks anchoring.
+  assert.deepEqual(coordinator.evaluate({ sessionKey: 'bot-1:s2', displayCount: 15, initialAnchorIndex: undefined }), {
+    action: 'none',
+  });
+  coordinator.onInterrupt();
+  assert.deepEqual(coordinator.evaluate({ sessionKey: 'bot-1:s2', displayCount: 15, initialAnchorIndex: 9 }), {
+    action: 'none',
+  });
+
+  // Switching to a third session with immediate unread messages anchors cleanly.
+  assert.deepEqual(coordinator.evaluate({ sessionKey: 'bot-1:s3', displayCount: 30, initialAnchorIndex: 22 }), {
+    action: 'anchor',
+    index: 22,
+  });
 });

@@ -45,6 +45,7 @@ export interface UseBotConversationCommandsParams {
   send: (text: string, attachmentIds: string[]) => unknown;
   getScrollEl: () => HTMLDivElement | undefined;
   scrollController: ChatScrollController;
+  onClearUnreadAnchor?: () => void;
   showNotice: (text: string, action?: { label: string; onClick: () => void }, tone?: ToastTone) => void;
   t: DesktopTranslate;
 }
@@ -136,6 +137,7 @@ export function useBotConversationCommands(params: UseBotConversationCommandsPar
         params.setStagedAttachments([]);
         params.setStagedAnnotations({});
         params.setReplyTo(undefined);
+        params.onClearUnreadAnchor?.();
         params.scrollController.pinToBottom();
         refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
         if (result.delivery === 'steered')
@@ -291,6 +293,7 @@ export function useBotConversationCommands(params: UseBotConversationCommandsPar
       requestId: requestId(),
       invoke,
     });
+    params.onClearUnreadAnchor?.();
     params.scrollController.pinToBottom();
     if (result.sessionId !== params.selectedSessionId() || !params.routeSessionId()) {
       go(`bots/${params.bot().id}/${result.sessionId}`);

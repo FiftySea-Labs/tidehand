@@ -66,6 +66,8 @@ import {
 import { sendGroupMessageWithRollback } from '../../features/groups/groupSendHelper';
 import { useAutoMarkSessionRead } from '../../features/inbox/useAutoMarkSessionRead';
 import { useMobileInitialBottomScroll } from '../../features/chat/useMobileInitialBottomScroll';
+import { useMobileSessionUnreadAnchor } from '../../features/chat/useMobileSessionUnreadAnchor';
+import { computeJumpToRowViewOffset } from '../../features/bots/mobileChatNavigationModel';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../features/bots/sessionSwitchGuard';
 import { useGuardedGroupSessionCreate } from './useGuardedGroupSessionCreate';
 import { createModalTransitionController } from '../../features/ui/modalTransition';
@@ -496,6 +498,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             trayContextRefsCountRef.current = 0;
             composerKit.clearComposerState();
             setReplyTo(null);
+            onGroupUserSendCleanupRef.current?.();
             scrollToBottomRef.current?.onUserSend();
             releaseCommit();
           },
@@ -591,18 +594,42 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     return combined || undefined;
   }, [displayMessages, liveGroupRunSignature]);
 
-  // Land cleanly at the latest message when opening a group chat, switching sessions,
-  // or syncing newer tail messages after cached hydration.
+  const topChromeHeight = embedded ? 0 : insets.top + 56;
+
+  const groupUnreadCandidates = useMemo(
+    () =>
+      displayMessages.map((m) => ({
+        id: m.id,
+        createdAt: m.createdAt,
+        isUnreadCandidate: m.sender.kind === 'bot' && !m.failedRun && !m.streaming,
+      })),
+    [displayMessages],
+  );
+  const groupUnreadAnchor = useMobileSessionUnreadAnchor({
+    sessionKey: groupScrollKey,
+    session: activeSession,
+    latestReplyAt: activeSession?.lastBotMessageAt,
+    candidates: groupUnreadCandidates,
+  });
+
+  // Anchor unread sessions to the first unread bot reply; otherwise land cleanly at bottom.
   const initialBottom = useMobileInitialBottomScroll({
     entityId: decodedId || undefined,
     sessionId: activeSessionId,
     sessionScrollKey: groupScrollKey,
     displayCount: displayMessages.length,
     tailKey: groupTailActivityKey,
+    initialAnchorIndex: groupUnreadAnchor.unreadAnchorIndex,
+    initialAnchorViewOffset: computeJumpToRowViewOffset(topChromeHeight),
     listRef,
     nearBottomRef,
   });
   const initialScrollRef = initialBottom.initialScrollRef;
+  const onGroupUserSendCleanupRef = useRef<(() => void) | null>(null);
+  onGroupUserSendCleanupRef.current = () => {
+    groupUnreadAnchor.clearForActiveSession();
+    initialBottom.onUserSend();
+  };
 
   const { controller: groupShare, handleShareMessage: handleShareGroupMessage } = useMobileGroupConversationShare({
     messages,
@@ -700,7 +727,6 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     });
   }, [composerKit, onRegisterDraftSetter, setDraft]);
 
-  const topChromeHeight = embedded ? 0 : insets.top + 56;
   const bottomComposerClearance = resolveBottomComposerClearance({
     keyboardHeight: chatKeyboardHeight,
     bottomInset: insets.bottom,
@@ -741,6 +767,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     listRef,
     nearBottomRef,
     initialScrollRef,
+    onBeforeJumpToBottom: initialBottom.onBeforeNavigate,
   });
   const scrollToBottomRef = useRef(scrollToBottom);
   scrollToBottomRef.current = scrollToBottom;
@@ -867,6 +894,9 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             groupSessionId={activeSessionId}
             displayMessages={displayMessages}
             messages={messages}
+            initialScrollIndex={initialBottom.initialScrollIndex}
+            maintainScrollAtEnd={initialBottom.maintainScrollAtEnd}
+            unreadDividerMessageId={groupUnreadAnchor.unreadDividerMessageId}
             sessionA2uiBlocks={sessionA2uiBlocks}
             language={language}
             writable={writable}

@@ -1,5 +1,5 @@
 import { deriveTurnNavEntries, hasVisibleRunActivity } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { AttachmentMeta, Run } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
@@ -27,7 +27,13 @@ import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import { ErrorNotice, Loading } from '../../ui/live';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
-import { jumpToVirtualizedMessage, registerActiveChatJumpHandler } from '../../shared/execution/chat-virtual-jump';
+import {
+  alignVirtualizedMessageToTop,
+  jumpToVirtualizedMessage,
+  registerActiveChatJumpHandler,
+} from '../../shared/execution/chat-virtual-jump';
+import { ChatUnreadDivider } from '../../shared/execution/ChatUnreadDivider';
+import { createDesktopSessionUnreadAnchor } from '../../shared/execution/useDesktopUnreadAnchor';
 import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
 import {
   calculateChatScrollMargin,
@@ -139,7 +145,22 @@ export function GroupChatPage(props: {
   const [virtualScrollMargin, setVirtualScrollMargin] = createSignal(0);
   let virtualRootEl: HTMLDivElement | undefined;
   let pinClearTimer: ReturnType<typeof setTimeout> | undefined;
-  const scrollController = createChatScrollController({ thresholdPx: 120, onPinnedChange: setPinnedAtBottom });
+  const scrollController = createChatScrollController({
+    thresholdPx: 120,
+    onPinnedChange: setPinnedAtBottom,
+    anchorToMessage: (messageId) =>
+      untrack(() =>
+        alignVirtualizedMessageToTop({
+          scroller: groupScrollEl,
+          messageId,
+          index: unifiedIndexById().get(messageId) ?? -1,
+          isVirtualized: groupVirtualizer.isVirtualized(),
+          pinMessageId: pinJumpTarget,
+          scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+          adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
+        }),
+      ),
+  });
   onCleanup(() => {
     if (pinClearTimer) clearTimeout(pinClearTimer);
     scrollController.dispose();
@@ -173,7 +194,10 @@ export function GroupChatPage(props: {
     surfaceBlocks: () => sessionA2uiBlocks(),
     replyTo,
     setReplyTo,
-    pinToBottom: () => scrollController.pinToBottom(),
+    pinToBottom: () => {
+      unreadAnchor.clearForActiveSession();
+      scrollController.pinToBottom();
+    },
     onSessionResolved: (groupChatIdAtSend, resolvedSessionId) => {
       if (resolvedSessionId !== props.sessionId) {
         go(`groups/${groupChatIdAtSend}/${resolvedSessionId}`);
@@ -181,6 +205,22 @@ export function GroupChatPage(props: {
     },
   });
   const transcript = optimisticSend.transcript;
+  const activeGroupSession = createMemo(() => (sessions.data() ?? []).find((s) => s.id === selectedSessionId()));
+  const unreadAnchor = createDesktopSessionUnreadAnchor({
+    sessionKey: () => {
+      const sid = selectedSessionId();
+      return sid ? `${props.groupChat.id}:${sid}` : undefined;
+    },
+    session: activeGroupSession,
+    latestReplyAt: () => activeGroupSession()?.lastBotMessageAt,
+    sessionsLoading: () => sessions.loading(),
+    candidates: () =>
+      transcript().map((msg) => ({
+        id: msg.id,
+        createdAt: msg.createdAt,
+        isUnreadCandidate: msg.sender.kind === 'bot',
+      })),
+  });
   createEffect(
     () => `${props.groupChat.id}:${selectedSessionId() ?? ''}`,
     (_, prev) => {
@@ -351,6 +391,7 @@ export function GroupChatPage(props: {
       addId(lastUserItemId());
     }
     addId(navKeepMessageId());
+    addId(unreadAnchor.unreadDividerMessageId());
     addId(pinnedJumpId());
     for (let i = 0; i < items.length; i += 1) {
       const entry = items[i]!;
@@ -437,6 +478,8 @@ export function GroupChatPage(props: {
       return {
         sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,
         count: items.length + streaming.length,
+        initialAnchorMessageId: unreadAnchor.unreadDividerMessageId(),
+        initialReady: unreadAnchor.initialReady(),
         streaming: streaming.length > 0,
         tailKey: `${last?.id ?? ''}:${items.length}:${streamSig}`,
       };
@@ -465,7 +508,6 @@ export function GroupChatPage(props: {
   );
 
   const windowFocused = useDocumentVisibleFocused();
-  const activeGroupSession = createMemo(() => (sessions.data() ?? []).find((s) => s.id === selectedSessionId()));
   useForegroundAutoMarkRead({
     kind: 'group',
     entityId: () => props.groupChat.id,
@@ -508,6 +550,7 @@ export function GroupChatPage(props: {
       requestId: requestId(),
       invoke,
     });
+    unreadAnchor.clearForActiveSession();
     scrollController.pinToBottom();
     if (res.groupSessionId && res.groupSessionId !== props.sessionId) {
       go(`groups/${props.groupChat.id}/${res.groupSessionId}`);
@@ -656,34 +699,39 @@ export function GroupChatPage(props: {
   });
 
   const renderGroupMessageRow = (item: () => ReturnType<typeof unifiedTranscript>[number]) => (
-    <GroupTranscriptRow
-      entry={item()}
-      groupChatId={props.groupChat.id}
-      sessionId={selectedSessionId()}
-      botsById={botsById()}
-      lastBotItemId={lastBotItemId()}
-      readOnly={readOnly()}
-      sessionA2uiBlocks={sessionA2uiBlocks()}
-      copiedId={copiedId()}
-      shareMenuMsgId={shareMenuMsgId()}
-      expandedUserIds={expandedUserIds()}
-      foldedBotIds={foldedBotIds()}
-      share={groupShare}
-      isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
-      onToggleExpandUser={(id) => setExpandedUserIds((prev) => ({ ...prev, [id]: !prev[id] }))}
-      onToggleFoldBot={(id, folded) => setFoldedBotIds((prev) => ({ ...prev, [id]: folded }))}
-      onCopyMessage={(msg) => void copyMessage(msg)}
-      onReply={setReplyTo}
-      onRetryMemberRun={retryMemberRun}
-      canRetryFailedRun={canRetryFailedRun}
-      onDismissFailedRun={dismissFailedMemberRun}
-      retryingRunId={retryingRunId()}
-      onPreviewAttachment={setPreviewAttachment}
-      onShareMenuOpenChange={(msgId, open) =>
-        setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))
-      }
-      onA2uiAction={handleA2uiAction}
-    />
+    <>
+      <Show when={unreadAnchor.unreadDividerMessageId() === item().id}>
+        <ChatUnreadDivider messageId={item().id} />
+      </Show>
+      <GroupTranscriptRow
+        entry={item()}
+        groupChatId={props.groupChat.id}
+        sessionId={selectedSessionId()}
+        botsById={botsById()}
+        lastBotItemId={lastBotItemId()}
+        readOnly={readOnly()}
+        sessionA2uiBlocks={sessionA2uiBlocks()}
+        copiedId={copiedId()}
+        shareMenuMsgId={shareMenuMsgId()}
+        expandedUserIds={expandedUserIds()}
+        foldedBotIds={foldedBotIds()}
+        share={groupShare}
+        isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
+        onToggleExpandUser={(id) => setExpandedUserIds((prev) => ({ ...prev, [id]: !prev[id] }))}
+        onToggleFoldBot={(id, folded) => setFoldedBotIds((prev) => ({ ...prev, [id]: folded }))}
+        onCopyMessage={(msg) => void copyMessage(msg)}
+        onReply={setReplyTo}
+        onRetryMemberRun={retryMemberRun}
+        canRetryFailedRun={canRetryFailedRun}
+        onDismissFailedRun={dismissFailedMemberRun}
+        retryingRunId={retryingRunId()}
+        onPreviewAttachment={setPreviewAttachment}
+        onShareMenuOpenChange={(msgId, open) =>
+          setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))
+        }
+        onA2uiAction={handleA2uiAction}
+      />
+    </>
   );
 
   return (

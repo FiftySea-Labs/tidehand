@@ -58,6 +58,202 @@ test('desktop chat scroll cancels pending initial settle when user interrupts ma
   assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 20, tailKey: 'm20:20:0:' }), 'none');
 });
 
+test('desktop chat scroll anchors to first unread message when initialAnchorMessageId is set and waits for initialReady', () => {
+  const state = createChatScrollState();
+
+  // Messages arrive while session metadata is still loading -> stay pending until initialReady flips true.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-unread',
+      count: 15,
+      tailKey: 'm15:15:0:',
+      initialReady: false,
+      initialAnchorMessageId: undefined,
+    }),
+    'none',
+  );
+  assert.equal(state.isPendingInitial(), true);
+
+  // Session metadata resolves with unread start at m11 -> return 'initial-anchor' and do not pin to bottom.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-unread',
+      count: 15,
+      tailKey: 'm15:15:0:',
+      initialReady: true,
+      initialAnchorMessageId: 'm11',
+    }),
+    'initial-anchor',
+  );
+  assert.equal(state.isPendingInitial(), false);
+  assert.equal(state.isPinned(), false);
+  assert.equal(state.getInitialAnchorMessageId(), 'm11');
+
+  // Sending a reply pins back to bottom and clears initialAnchorMessageId.
+  state.pinToBottom();
+  assert.equal(state.isPinned(), true);
+  assert.equal(state.getInitialAnchorMessageId(), undefined);
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-unread',
+      count: 16,
+      tailKey: 'm16:16:0:',
+      initialReady: true,
+    }),
+    'follow-tail',
+  );
+
+  // Switching to an already-read session (no initialAnchorMessageId) settles to bottom.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-read',
+      count: 8,
+      tailKey: 'r8:8:0:',
+      initialReady: true,
+      initialAnchorMessageId: undefined,
+    }),
+    'initial-settle',
+  );
+  assert.equal(state.isPinned(), true);
+  assert.equal(state.getInitialAnchorMessageId(), undefined);
+});
+
+test('desktop chat scroll promotes stale SWR cache initial-settle to initial-anchor when unread replies arrive', () => {
+  const state = createChatScrollState();
+
+  // Frame 0: SWR cache renders yesterday's read messages [m1..m10] -> no unread ID yet.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-swr',
+      count: 10,
+      tailKey: 'm10:10:0:',
+      initialReady: true,
+      initialAnchorMessageId: undefined,
+    }),
+    'initial-settle',
+  );
+
+  // Frame 1: fresh page arrives with today's unread replies [m11, m12] before any user scroll.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-swr',
+      count: 12,
+      tailKey: 'm12:12:0:',
+      initialReady: true,
+      initialAnchorMessageId: 'm11',
+    }),
+    'initial-anchor',
+  );
+  assert.equal(state.isPinned(), false);
+  assert.equal(state.getInitialAnchorMessageId(), 'm11');
+
+  // Subsequent updates while reading unread messages must NOT re-trigger initial-anchor.
+  assert.equal(
+    state.onUpdate({
+      sessionKey: 'bot-1:sess-swr',
+      count: 13,
+      tailKey: 'm13:13:0:',
+      initialReady: true,
+      initialAnchorMessageId: 'm11',
+    }),
+    'none',
+  );
+
+  // If the user interrupted before the fresh page arrived, SWR promotion must NOT yank them.
+  const interrupted = createChatScrollState();
+  assert.equal(
+    interrupted.onUpdate({
+      sessionKey: 'bot-1:sess-swr-2',
+      count: 10,
+      tailKey: 'm10:10:0:',
+      initialReady: true,
+      initialAnchorMessageId: undefined,
+    }),
+    'initial-settle',
+  );
+  interrupted.onUserInterrupt();
+  interrupted.onUserScrollPosition(300);
+  assert.equal(
+    interrupted.onUpdate({
+      sessionKey: 'bot-1:sess-swr-2',
+      count: 12,
+      tailKey: 'm12:12:0:',
+      initialReady: true,
+      initialAnchorMessageId: 'm11',
+    }),
+    'none',
+  );
+});
+
+test('desktop chat scroll controller guards virtualizer scrollToIndex against onScroll self-cancellation', async () => {
+  const { createChatScrollController } = await import('../src/renderer/shared/execution/chat-scroll.ts');
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  let scrollTop = 0;
+  const fakeEl = {
+    get scrollTop() {
+      return scrollTop;
+    },
+    set scrollTop(v: number) {
+      scrollTop = v;
+    },
+    scrollHeight: 4000,
+    clientHeight: 600,
+    children: [],
+    addEventListener(type: string, cb: (event: unknown) => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(cb);
+    },
+    removeEventListener(type: string, cb: (event: unknown) => void) {
+      listeners.get(type)?.delete(cb);
+    },
+  } as unknown as HTMLElement;
+
+  const rafQueue: Array<() => void> = [];
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafQueue.push(() => cb(performance.now()));
+    return rafQueue.length;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+  try {
+    let alignCalls = 0;
+    const ctrl = createChatScrollController({
+      anchorToMessage: () => {
+        alignCalls += 1;
+        // Simulate virtualizer.scrollToIndex mutating scrollTop and dispatching a native scroll event.
+        fakeEl.scrollTop = 1800;
+        for (const cb of listeners.get('scroll') ?? []) cb({});
+        return true;
+      },
+    });
+    ctrl.attach(fakeEl);
+    ctrl.update({
+      sessionKey: 'bot-1:sess-virt',
+      count: 50,
+      tailKey: 'm50:50:0:',
+      initialReady: true,
+      initialAnchorMessageId: 'm41',
+    });
+
+    assert.equal(alignCalls, 1);
+    assert.equal(rafQueue.length, 1);
+    // Run raf1 -> MUST NOT have been cancelled by the scroll event emitted inside anchorToMessage!
+    rafQueue.shift()!();
+    assert.equal(alignCalls, 2);
+    assert.equal(fakeEl.scrollTop, 1800);
+    ctrl.dispose();
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
 test('webhook and group modals use canonical live-form and footer layout without unstyled form classes', () => {
   const files = [
     'src/renderer/features/operations/EntityAutomationSection.tsx',

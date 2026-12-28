@@ -581,6 +581,7 @@ export const zhCNCommon: ExactTranslation<typeof enCommon> = {
   'common.list.filterAll': '全部',
   'common.list.filterByGroup': '按分组筛选',
   'common.list.collapsedGroupUnread': '{count} 条未读',
+  'common.chat.unreadDivider': '以下为未读消息',
   'common.list.emptyGroup': '该分组下暂无内容',
   'common.list.archivedFlows': '已归档的流程',
   'common.list.yesterday': '昨天',

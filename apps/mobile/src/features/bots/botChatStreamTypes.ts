@@ -21,6 +21,8 @@ export interface BotChatMessageListProps {
   sessionId: string | undefined;
   messages: readonly MobileChatMessage[];
   initialScrollIndex?: number;
+  maintainScrollAtEnd?: boolean;
+  unreadDividerMessageId?: string;
   hasMore: boolean;
   loadingOlder: boolean;
   starterPrompts: readonly string[] | undefined;

@@ -13,6 +13,7 @@ import type { MobileLanguage } from '../../i18n';
 import { useAdaptiveLayout } from '../ResponsiveLayout';
 import { GroupChatMessageRow } from './GroupChatMessageRow';
 import { GroupLiveStreamFooter } from './GroupLiveStreamFooter';
+import { MobileUnreadDivider } from '../MobileUnreadDivider';
 
 type GroupListActions = ReturnType<typeof useRemoteActions>;
 
@@ -27,6 +28,9 @@ export interface GroupChatMessageListProps {
   groupSessionId: string | undefined;
   displayMessages: readonly MobileGroupMessage[];
   messages: readonly MobileGroupMessage[];
+  initialScrollIndex?: number;
+  maintainScrollAtEnd?: boolean;
+  unreadDividerMessageId?: string;
   sessionA2uiBlocks: readonly A2uiSurfaceLookupBlock[];
   language: MobileLanguage;
   writable: boolean;
@@ -85,6 +89,9 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
     groupSessionId,
     displayMessages,
     messages,
+    initialScrollIndex,
+    maintainScrollAtEnd,
+    unreadDividerMessageId,
     sessionA2uiBlocks,
     language,
     writable,
@@ -142,6 +149,7 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
           style={centeredColumnStyle}
           onLayout={!msg.streaming ? (e) => chatNav.onRowLayout(msg.id, e.nativeEvent.layout.height) : undefined}
         >
+          {unreadDividerMessageId === msg.id ? <MobileUnreadDivider language={language} /> : null}
           <GroupChatMessageRow
             msg={msg}
             groupChatId={groupChatId}
@@ -204,6 +212,7 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
       onSubmitA2ui,
       sessionA2uiBlocks,
       shareSelection,
+      unreadDividerMessageId,
       writable,
     ],
   );
@@ -278,9 +287,15 @@ export const GroupChatMessageList = React.memo(function GroupChatMessageList(pro
       recycleItems={false}
       estimatedItemSize={96}
       getEstimatedItemSize={estimateGroupMessageItemSize}
-      initialScrollIndex={displayMessages.length > 0 ? displayMessages.length - 1 : undefined}
+      initialScrollIndex={
+        initialScrollIndex !== undefined
+          ? initialScrollIndex
+          : displayMessages.length > 0
+            ? displayMessages.length - 1
+            : undefined
+      }
       drawDistance={drawDistance}
-      maintainScrollAtEnd
+      maintainScrollAtEnd={maintainScrollAtEnd ?? true}
       maintainScrollAtEndThreshold={0.2}
       maintainVisibleContentPosition
       onScroll={onScroll}

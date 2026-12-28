@@ -1,6 +1,6 @@
 import { deriveTurnNavEntries, hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { AttachmentMeta, Run } from '../../../shared/host';
 import {
   activeRunStatuses,
@@ -27,7 +27,13 @@ import {
 } from '../../shared/execution/a2ui';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
-import { jumpToVirtualizedMessage, registerActiveChatJumpHandler } from '../../shared/execution/chat-virtual-jump';
+import {
+  alignVirtualizedMessageToTop,
+  jumpToVirtualizedMessage,
+  registerActiveChatJumpHandler,
+} from '../../shared/execution/chat-virtual-jump';
+import { ChatUnreadDivider } from '../../shared/execution/ChatUnreadDivider';
+import { createDesktopSessionUnreadAnchor } from '../../shared/execution/useDesktopUnreadAnchor';
 import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
 import {
   ConversationSharePreviewModal,
@@ -96,14 +102,6 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   );
   const selectedSession = createMemo(() => (sessions.data() ?? []).find((s) => s.id === selectedSessionId()));
   const windowFocused = useDocumentVisibleFocused();
-  useForegroundAutoMarkRead({
-    kind: 'group',
-    entityId: () => props.groupChat.id,
-    sessionId: selectedSessionId,
-    unread: () => resolveSessionUnreadFlag(selectedSession(), selectedSession()?.lastBotMessageAt),
-    latestReplyAt: () => resolveSessionLatestReadActivityAt(selectedSession(), selectedSession()?.lastBotMessageAt),
-    windowFocused,
-  });
   const readOnly = createMemo(() => Boolean(props.groupChat.archived || selectedSession()?.archived));
 
   const messages = createHostQuery<GroupMessagePage>(
@@ -145,7 +143,22 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   let virtualRootEl: HTMLDivElement | undefined;
   let groupScrollEl: HTMLDivElement | undefined;
   let pinClearTimer: ReturnType<typeof setTimeout> | undefined;
-  const scrollController = createChatScrollController({ thresholdPx: 120, onPinnedChange: setPinnedAtBottom });
+  const scrollController = createChatScrollController({
+    thresholdPx: 120,
+    onPinnedChange: setPinnedAtBottom,
+    anchorToMessage: (messageId) =>
+      untrack(() =>
+        alignVirtualizedMessageToTop({
+          scroller: groupScrollEl,
+          messageId,
+          index: unifiedIndexById().get(messageId) ?? -1,
+          isVirtualized: groupVirtualizer.isVirtualized(),
+          pinMessageId: pinJumpTarget,
+          scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+          adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
+        }),
+      ),
+  });
 
   onCleanup(() => {
     if (pinClearTimer) clearTimeout(pinClearTimer);
@@ -186,7 +199,10 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     surfaceBlocks: () => sessionA2uiBlocks(),
     replyTo,
     setReplyTo,
-    pinToBottom: () => scrollController.pinToBottom(),
+    pinToBottom: () => {
+      unreadAnchor.clearForActiveSession();
+      scrollController.pinToBottom();
+    },
     extraContextRefs: props.extraContextRefs,
     onSessionResolved: (_groupChatIdAtSend, resolvedSessionId, meta) => {
       props.onSessionResolved?.(resolvedSessionId, meta);
@@ -196,6 +212,31 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     },
   });
   const transcript = optimisticSend.transcript;
+
+  const unreadAnchor = createDesktopSessionUnreadAnchor({
+    sessionKey: () => {
+      const sid = selectedSessionId();
+      return sid ? `${props.groupChat.id}:${sid}` : undefined;
+    },
+    session: selectedSession,
+    latestReplyAt: () => selectedSession()?.lastBotMessageAt,
+    sessionsLoading: () => sessions.loading(),
+    candidates: () =>
+      transcript().map((msg) => ({
+        id: msg.id,
+        createdAt: msg.createdAt,
+        isUnreadCandidate: msg.sender.kind === 'bot',
+      })),
+  });
+
+  useForegroundAutoMarkRead({
+    kind: 'group',
+    entityId: () => props.groupChat.id,
+    sessionId: selectedSessionId,
+    unread: () => resolveSessionUnreadFlag(selectedSession(), selectedSession()?.lastBotMessageAt),
+    latestReplyAt: () => resolveSessionLatestReadActivityAt(selectedSession(), selectedSession()?.lastBotMessageAt),
+    windowFocused,
+  });
 
   createEffect(
     () => `${props.groupChat.id}:${selectedSessionId() ?? ''}`,
@@ -332,6 +373,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     addId(scrollController.getTurnAnchorId());
     if (activeRuns().length > 0) addId(lastUserItemId());
     addId(navKeepMessageId());
+    addId(unreadAnchor.unreadDividerMessageId());
     addId(pinnedJumpId());
     for (let i = 0; i < items.length; i += 1) {
       const entry = items[i]!;
@@ -440,6 +482,8 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
       return {
         sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,
         count: items.length,
+        initialAnchorMessageId: unreadAnchor.unreadDividerMessageId(),
+        initialReady: unreadAnchor.initialReady(),
         streaming: liveCount > 0,
         tailKey: `${last?.id ?? ''}:${items.length}:${streamingKey}`,
       };
@@ -576,6 +620,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
       locale: language(),
     });
     refreshHostViews();
+    unreadAnchor.clearForActiveSession();
     scrollController.pinToBottom();
     if (resolved.groupSessionId) {
       props.onSessionResolved?.(resolved.groupSessionId);
@@ -584,45 +629,50 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   }
 
   const renderRow = (item: () => ReturnType<typeof unifiedTranscript>[number]) => (
-    <GroupTranscriptRow
-      entry={item()}
-      groupChatId={props.groupChat.id}
-      sessionId={selectedSessionId()}
-      botsById={botsById()}
-      lastBotItemId={lastBotItemId()}
-      readOnly={readOnly()}
-      sessionA2uiBlocks={sessionA2uiBlocks()}
-      copiedId={copiedId()}
-      shareMenuMsgId={shareMenuMsgId()}
-      expandedUserIds={expandedUserIds()}
-      foldedBotIds={foldedBotIds()}
-      share={groupShare}
-      isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
-      onToggleExpandUser={(id) => setExpandedUserIds((prev) => ({ ...prev, [id]: !prev[id] }))}
-      onToggleFoldBot={(id, folded) => setFoldedBotIds((prev) => ({ ...prev, [id]: folded }))}
-      onCopyMessage={(msg) => void copyMessage(msg)}
-      onReply={setReplyTo}
-      onRetryMemberRun={(runId) => {
-        setRetryingRunId(runId);
-        void action
-          .execute(() => invoke('groupChats.retry', { runId, requestId: requestId() }), refreshHostViews)
-          .finally(() => setRetryingRunId((cur) => (cur === runId ? undefined : cur)));
-      }}
-      canRetryFailedRun={canRetryFailedRun}
-      onDismissFailedRun={(failedRun) => {
-        setDismissedFailedRunIds((prev) => new Set([...prev, failedRun.id]));
-        const botId = failedRun.request.executor.kind === 'bot' ? failedRun.request.executor.id : undefined;
-        persistGroupFailedTurnDismiss(selectedSessionId(), botId, failedRun.id);
-      }}
-      retryingRunId={retryingRunId()}
-      onPreviewAttachment={setPreviewAttachment}
-      onShareMenuOpenChange={(msgId, open) =>
-        setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))
-      }
-      onOpenLocalPath={props.onOpenLocalPath}
-      onOpenPdfCitation={props.onOpenPdfCitation}
-      onA2uiAction={handleA2uiAction}
-    />
+    <>
+      <Show when={unreadAnchor.unreadDividerMessageId() === item().id}>
+        <ChatUnreadDivider messageId={item().id} />
+      </Show>
+      <GroupTranscriptRow
+        entry={item()}
+        groupChatId={props.groupChat.id}
+        sessionId={selectedSessionId()}
+        botsById={botsById()}
+        lastBotItemId={lastBotItemId()}
+        readOnly={readOnly()}
+        sessionA2uiBlocks={sessionA2uiBlocks()}
+        copiedId={copiedId()}
+        shareMenuMsgId={shareMenuMsgId()}
+        expandedUserIds={expandedUserIds()}
+        foldedBotIds={foldedBotIds()}
+        share={groupShare}
+        isSettledOptimisticMessage={optimisticSend.isSettledOptimisticMessage}
+        onToggleExpandUser={(id) => setExpandedUserIds((prev) => ({ ...prev, [id]: !prev[id] }))}
+        onToggleFoldBot={(id, folded) => setFoldedBotIds((prev) => ({ ...prev, [id]: folded }))}
+        onCopyMessage={(msg) => void copyMessage(msg)}
+        onReply={setReplyTo}
+        onRetryMemberRun={(runId) => {
+          setRetryingRunId(runId);
+          void action
+            .execute(() => invoke('groupChats.retry', { runId, requestId: requestId() }), refreshHostViews)
+            .finally(() => setRetryingRunId((cur) => (cur === runId ? undefined : cur)));
+        }}
+        canRetryFailedRun={canRetryFailedRun}
+        onDismissFailedRun={(failedRun) => {
+          setDismissedFailedRunIds((prev) => new Set([...prev, failedRun.id]));
+          const botId = failedRun.request.executor.kind === 'bot' ? failedRun.request.executor.id : undefined;
+          persistGroupFailedTurnDismiss(selectedSessionId(), botId, failedRun.id);
+        }}
+        retryingRunId={retryingRunId()}
+        onPreviewAttachment={setPreviewAttachment}
+        onShareMenuOpenChange={(msgId, open) =>
+          setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))
+        }
+        onOpenLocalPath={props.onOpenLocalPath}
+        onOpenPdfCitation={props.onOpenPdfCitation}
+        onA2uiAction={handleA2uiAction}
+      />
+    </>
   );
 
   return (

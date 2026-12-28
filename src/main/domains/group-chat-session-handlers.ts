@@ -126,12 +126,16 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
             pendingAttentionCount,
             unreadDone,
             hasUnreadMessage,
+            readCursorAt: principalLastReadAt,
             ...(s.pinned ? { pinned: true } : {}),
             ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
             ...(hasRecentError && recentFailedRunAt > 0 ? { lastErrorAt: recentFailedRunAt } : {}),
           };
           return {
-            ...stripInternalGroupSessionFields(s),
+            ...entityEnrichment.sanitizeSessionReadFieldsForPrincipal(
+              stripInternalGroupSessionFields(s),
+              callerPrincipalId,
+            ),
             runtimeSummary,
             ...(isSessionNaming?.(s.id) ? { titleNaming: true } : {}),
           };
