@@ -31,15 +31,24 @@ vi.mock('../../src/renderer/app/host', () => ({
       refresh: () => setTick((n) => n + 1),
     };
   },
-  createHostAction: () => ({
-    pending: () => false,
-    error: () => undefined,
-    execute: async (fn: () => Promise<unknown>, after?: () => void) => {
-      const res = await fn();
-      after?.();
-      return res;
-    },
-  }),
+  createHostAction: () => {
+    const [err, setErr] = createSignal<unknown>(undefined);
+    return {
+      pending: () => false,
+      error: err,
+      execute: async (fn: () => Promise<unknown>, after?: () => void) => {
+        setErr(undefined);
+        try {
+          const res = await fn();
+          after?.();
+          return res;
+        } catch (e) {
+          setErr(e);
+          return undefined;
+        }
+      },
+    };
+  },
 }));
 
 vi.mock('../../src/renderer/i18n/preferences', () => ({
@@ -48,6 +57,14 @@ vi.mock('../../src/renderer/i18n/preferences', () => ({
     remoteChatContentEnabled: () => false,
     t: (key: string, params?: Record<string, string | number>) => (params ? `${key}:${JSON.stringify(params)}` : key),
   }),
+}));
+
+vi.mock('../../src/renderer/ui/live', () => ({
+  ErrorNotice: (props: { error?: unknown }) => (
+    <div data-testid="update-action-error">
+      {props.error instanceof Error ? props.error.message : String(props.error ?? '')}
+    </div>
+  ),
 }));
 
 vi.mock('../../src/renderer/ui/toast/toast-store', () => ({
@@ -311,5 +328,54 @@ describe('Desktop in-app update UI', () => {
     container.querySelector<HTMLButtonElement>('[data-testid="update-retry-btn"]')?.click();
     await Promise.resolve();
     expect(invokeMock).toHaveBeenCalledWith('updates.download', {});
+  });
+
+  it('UpdateDialog renders action errors and labels the downloading dismiss button as Close', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('MOVE_FAILED'));
+    dispose = render(
+      () => (
+        <UpdateDialog
+          state={makeState({
+            status: 'downloading',
+            availableRelease: { version: '0.1.40' },
+            downloadProgress: {
+              percent: 45,
+              transferredBytes: 4_500_000,
+              totalBytes: 10_000_000,
+              bytesPerSecond: 100_000,
+            },
+          })}
+          mode="update"
+          onRefresh={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ),
+      container,
+    );
+    const footerButtons = Array.from(container.querySelectorAll('.update-dialog-footer-actions button'));
+    expect(footerButtons.map((b) => b.textContent?.trim())).toContain('desktop.base.close');
+    expect(footerButtons.map((b) => b.textContent?.trim())).not.toContain('desktop.base.cancel');
+    dispose();
+
+    dispose = render(
+      () => (
+        <UpdateDialog
+          state={makeState({
+            status: 'downloaded',
+            availableRelease: { version: '0.1.40' },
+            downloadedRelease: { version: '0.1.40' },
+            blockerReasons: ['move_to_applications_required'],
+          })}
+          mode="update"
+          onRefresh={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ),
+      container,
+    );
+    container.querySelector<HTMLButtonElement>('[data-testid="update-move-apps-rail"] button')?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(container.textContent).toContain('MOVE_FAILED');
   });
 });

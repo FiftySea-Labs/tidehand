@@ -638,7 +638,7 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
 
       await openResolvedWorkspaceFile({
         targetBotId,
-        relativePath: res.relativePath,
+        relativePath: res.displayPath ?? res.relativePath,
         fileToken: res.fileToken,
         displayPath: res.displayPath ?? res.relativePath ?? displayName,
         name: res.name ?? displayName,
@@ -671,14 +671,23 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
       const targetBotId = state.botId ?? botId;
       if (!targetBotId) return;
       const name = candidate.displayPath.split('/').filter(Boolean).pop() ?? candidate.displayPath;
-      void openResolvedWorkspaceFile({
-        targetBotId,
-        relativePath: candidate.relativePath,
-        displayPath: candidate.displayPath,
-        name,
-        lineStart: state.lineStart,
-        lineEnd: state.lineEnd,
-      });
+      const open = () => {
+        void openResolvedWorkspaceFile({
+          targetBotId,
+          relativePath: candidate.displayPath || candidate.relativePath,
+          displayPath: candidate.displayPath,
+          name,
+          lineStart: state.lineStart,
+          lineEnd: state.lineEnd,
+        });
+      };
+      // Wait for iOS UIKit modal dismissal transition before presenting ArtifactPreviewModal
+      // to avoid simultaneous dual-Modal presentation collisions.
+      if (Platform.OS === 'ios') {
+        setTimeout(open, 380);
+      } else {
+        open();
+      }
     },
     [botId, openResolvedWorkspaceFile],
   );

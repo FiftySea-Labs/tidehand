@@ -336,6 +336,8 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
       const fileToken =
         typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
+      const sessionId =
+        typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
       const requested =
         typeof input.path === 'string' && input.path.trim()
           ? input.path.trim()
@@ -346,6 +348,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
       const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
         ...(fileToken ? { fileToken } : {}),
+        ...(sessionId ? { sessionId } : {}),
       });
       if (
         isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined, {
@@ -585,6 +588,8 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
       const fileToken =
         typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
+      const sessionId =
+        typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
       const requested =
         typeof input.path === 'string'
           ? input.path.trim()
@@ -595,6 +600,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
       const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
         ...(fileToken ? { fileToken } : {}),
+        ...(sessionId ? { sessionId } : {}),
       });
       if (
         isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined, {
@@ -636,6 +642,8 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!platform.previewFile || !domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
       const fileToken =
         typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
+      const sessionId =
+        typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
       const requested =
         typeof input.path === 'string'
           ? input.path.trim()
@@ -645,6 +653,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!fileToken && !requested) throw new HostError('INVALID_INPUT');
       const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
         ...(fileToken ? { fileToken } : {}),
+        ...(sessionId ? { sessionId } : {}),
       });
       if (
         isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined, {

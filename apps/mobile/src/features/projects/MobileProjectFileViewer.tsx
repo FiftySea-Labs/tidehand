@@ -802,6 +802,7 @@ export function MobileProjectFileViewer(props: {
                   text={file.content ?? ''}
                   lineStart={props.targetLine}
                   lineEnd={props.targetLineEnd}
+                  targetLineSeq={props.targetLineSeq}
                   language={language}
                   embedded={true}
                   onTargetLineOffset={handleEmbeddedLineOffset}

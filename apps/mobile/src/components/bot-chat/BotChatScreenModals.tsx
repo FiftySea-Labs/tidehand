@@ -710,7 +710,7 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
           onClose={() => setShowWorkspaceFiles(false)}
         />
       ) : null}
-      {localFilePreview?.ambiguousState ? (
+      {localFilePreview ? (
         <MobileAmbiguousFileSheet
           state={localFilePreview.ambiguousState}
           language={language}

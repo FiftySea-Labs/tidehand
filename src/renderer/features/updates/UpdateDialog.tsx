@@ -5,6 +5,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { ErrorNotice } from '../../ui/live';
 import {
   formatUpdateBlockerSummary,
   formatUpdateBytes,
@@ -316,6 +317,10 @@ export function UpdateDialog(props: {
           </div>
         </Show>
 
+        <Show when={action.error()}>
+          <ErrorNotice error={action.error()} />
+        </Show>
+
         <div class="update-dialog-footer">
           <Show
             when={
@@ -328,11 +333,11 @@ export function UpdateDialog(props: {
           </Show>
           <div class="update-dialog-footer-actions">
             <Action disabled={action.pending()} onClick={props.onClose}>
-              {isWhatsNew()
+              {isWhatsNew() || isDownloading()
                 ? t('desktop.base.close')
                 : isDownloaded()
                   ? t('desktop.settingsGeneral.updateLater')
-                  : t('desktop.base.cancel')}
+                  : t('desktop.base.close')}
             </Action>
             <Show when={!isWhatsNew() && isAvailable() && props.state.nativeSupported}>
               <Action neutral disabled={action.pending()} onClick={handleDownload}>

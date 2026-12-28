@@ -104,7 +104,7 @@ export function ProjectPage(props: {
   const [fileRefreshTick, setFileRefreshTick] = createSignal(0);
   const [lastFsDelta, setLastFsDelta] = createSignal<{ seq: number; event: ProjectFsDeltaEvent }>();
   const [pdfJump, setPdfJump] = createSignal<{ page: number; seq: number }>();
-  const [lineJump, setLineJump] = createSignal<{ lineStart: number; lineEnd?: number; seq: number }>();
+  const [lineJump, setLineJump] = createSignal<{ relPath: string; lineStart: number; lineEnd?: number; seq: number }>();
   const [projectAmbiguous, setProjectAmbiguous] = createSignal<{
     queryName: string;
     candidates: Array<{ displayPath: string; relativePath: string }>;
@@ -625,13 +625,15 @@ export function ProjectPage(props: {
     setPdfJump({ page: cite.page, seq: pdfJumpSeq });
   }
 
+  // Omit `sessionId` deliberately: `resolveEffectiveBotWorkspacePathInStore` overrides a BOT's
+  // workspace root to `project.rootPath` when given a project-scoped sessionId, which would
+  // prevent outside-project fallback from resolving files in the BOT's own workspace.
   const outsideProjectPreview = createChatLocalFilePreview({
     botId: () => {
       const entity = activeEntity();
       if (entity.kind === 'bot') return entity.id;
       return currentProject().leadBotId;
     },
-    sessionId: () => activeSessionId(),
     fallbackBotIds: () => {
       const prj = currentProject();
       const ids: string[] = [];
@@ -648,7 +650,7 @@ export function ProjectPage(props: {
     const triggerJump = () => {
       if (next.kind === 'file' && lineStart && lineStart >= 1) {
         lineJumpSeq += 1;
-        setLineJump({ lineStart, ...(lineEnd ? { lineEnd } : {}), seq: lineJumpSeq });
+        setLineJump({ relPath: next.relPath, lineStart, ...(lineEnd ? { lineEnd } : {}), seq: lineJumpSeq });
       }
     };
     const apply = () => {

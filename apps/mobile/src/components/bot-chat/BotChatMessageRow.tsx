@@ -48,6 +48,8 @@ import { ShareSelectableRow } from './ShareSelectableRow';
 export interface BotChatMessageRowProps {
   msg: MobileChatMessage;
   prevMsg?: MobileChatMessage;
+  /** Suppresses the trigger/consecutive hairline when `MobileUnreadDivider` sits directly above this row. */
+  suppressTopDivider?: boolean;
   botId: string;
   botName?: string;
   sessionId: string | undefined;
@@ -389,6 +391,7 @@ export const BotChatMessageRow = React.memo(function BotChatMessageRow(props: Bo
               language={language}
               timestampMs={isLiveRow ? (liveStream?.startedAt ?? msg.createdAt) : msg.createdAt}
               active={isLiveRow}
+              suppressTopDivider={props.suppressTopDivider}
               onPressTrigger={canOpenTrigger ? handlePressTrigger : undefined}
             />
           ) : null}

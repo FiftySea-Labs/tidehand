@@ -52,6 +52,7 @@ import {
   buildAttachmentLocalUriMap,
   buildBotSendResolutionMeta,
   moveOptimisticMessageToSession,
+  prioritizeQueuedSessionRun,
   removeQueuedSessionRun,
   resolveQueuedSendLabel,
   shouldQueueBotSendOptimistically,
@@ -300,7 +301,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
                   lastReadAt: Math.max(c.lastReadAt ?? 0, readWatermark),
                   ...(c.runtimeSummary
                     ? {
-                        runtimeSummary: clearSessionRuntimeSummaryOnRead(c.runtimeSummary),
+                        runtimeSummary: clearSessionRuntimeSummaryOnRead(c.runtimeSummary, { readAt: readWatermark }),
                       }
                     : {}),
                 }
@@ -1069,7 +1070,10 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         const currentActive = useRunStreamStore.getState().activeRunsBySession[sessionId];
         if (shouldTreatSteerFallbackAsQueued(res, currentActive)) {
           registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
-          setQueuedBySession((prev) => upsertQueuedSessionRun(prev, sessionId, { runId: res.runId!, text: trimmed }));
+          setQueuedBySession((prev) => {
+            const upserted = upsertQueuedSessionRun(prev, sessionId, { runId: res.runId!, text: trimmed });
+            return res.reason === 'QUEUE_ONLY' ? upserted : prioritizeQueuedSessionRun(upserted, sessionId, res.runId!);
+          });
         } else {
           projectDeliveredUserTurn(res.runId, res.messageId, false);
           if (hostId) {

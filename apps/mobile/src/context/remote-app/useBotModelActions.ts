@@ -39,6 +39,7 @@ export function useBotModelActions(deps: BotModelActionDeps) {
   } = deps;
 
   const botSelectQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const sessionSelectQueueRef = useRef<Map<string, Promise<void>>>(new Map());
   const botVersionFloorRef = useRef<Map<string, number>>(new Map());
 
   const setConversationModelOverride = useCallback(
@@ -46,6 +47,7 @@ export function useBotModelActions(deps: BotModelActionDeps) {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return undefined;
       const hostId = activeHostRef.current?.hostId ?? '';
+      const queueKey = `${hostId}:${botId}:${sessionId}`;
       const prevConv = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
       const previousOverride = prevConv?.modelOverride;
       const optimisticSelection = selection ?? undefined;
@@ -66,6 +68,13 @@ export function useBotModelActions(deps: BotModelActionDeps) {
             : c,
         ),
       }));
+      const prevQueue = sessionSelectQueueRef.current.get(queueKey) ?? Promise.resolve();
+      let releaseQueue!: () => void;
+      const nextQueue = new Promise<void>((resolve) => {
+        releaseQueue = resolve;
+      });
+      sessionSelectQueueRef.current.set(queueKey, nextQueue);
+      await prevQueue;
       try {
         const updated = await ctrl.setConversationModelOverride(botId, sessionId, selection);
         const isLatest = sharedModelSwitchWriteFence.finishWrite(token, true);
@@ -102,6 +111,11 @@ export function useBotModelActions(deps: BotModelActionDeps) {
           }));
         }
         throw err;
+      } finally {
+        releaseQueue();
+        if (sessionSelectQueueRef.current.get(queueKey) === nextQueue) {
+          sessionSelectQueueRef.current.delete(queueKey);
+        }
       }
     },
     [activeHostRef, chatCtrlRef, conversationsByBotRef, setConversationsByBot],

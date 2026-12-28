@@ -134,13 +134,15 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
 
   function promoteQueuedToSteer(runId: string) {
     void queueAction.execute(
-      () => invoke<SteerDeliveryResult>('runs.promoteQueuedToSteer', { runId }),
+      () => invoke<SteerDeliveryResult & { reason?: string }>('runs.promoteQueuedToSteer', { runId }),
       (result) => {
         refreshHostViews();
         if (result.delivery === 'steered') {
           props.onNotice?.(t('desktop.bots.steeredActiveTurn'));
-        } else {
+        } else if (result.reason === 'STEER_UNSUPPORTED') {
           props.onNotice?.(t('desktop.bots.prioritizedToNextTurnEngine'));
+        } else {
+          props.onNotice?.(t('desktop.bots.queuedFirstForNextTurn'));
         }
       },
     );

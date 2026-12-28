@@ -121,12 +121,14 @@ export function hasClientSessionUnreadMessages(
  */
 export function createSessionUnreadEntryTracker(): SessionUnreadEntryTracker {
   let activeKey: string | undefined;
+  let clearedExplicitly = false;
   let snapshot: SessionUnreadEntrySnapshot = UNSETTLED_SNAPSHOT;
 
   return {
     observe(sessionKey, session, latestReplyAt) {
       if (sessionKey !== activeKey) {
         activeKey = sessionKey;
+        clearedExplicitly = false;
         snapshot = UNSETTLED_SNAPSHOT;
       }
 
@@ -134,12 +136,24 @@ export function createSessionUnreadEntryTracker(): SessionUnreadEntryTracker {
         return UNSETTLED_SNAPSHOT;
       }
 
-      if (!snapshot.settled && session) {
-        snapshot = {
-          settled: true,
-          hadUnread: hasClientSessionUnreadMessages(session, latestReplyAt),
-          readCursor: resolveClientSessionReadCursor(session),
-        };
+      if (session && !clearedExplicitly) {
+        const unreadNow = hasClientSessionUnreadMessages(session, latestReplyAt);
+        const cursorNow = resolveClientSessionReadCursor(session);
+        if (!snapshot.settled) {
+          snapshot = {
+            settled: true,
+            hadUnread: unreadNow,
+            readCursor: cursorNow,
+          };
+        } else if (!snapshot.hadUnread && unreadNow) {
+          // Promote stale Frame-1 cache (`hadUnread: false`) when a fresher server snapshot
+          // arrives during Push Notification / deep-link / SWR re-entry before user interaction.
+          snapshot = {
+            settled: true,
+            hadUnread: true,
+            readCursor: cursorNow,
+          };
+        }
       }
 
       return snapshot;
@@ -147,6 +161,7 @@ export function createSessionUnreadEntryTracker(): SessionUnreadEntryTracker {
 
     clearForActiveSession() {
       if (!activeKey) return;
+      clearedExplicitly = true;
       snapshot = {
         settled: true,
         hadUnread: false,

@@ -882,6 +882,7 @@ export async function executeAcpTurn(
         signal: input.signal,
         promptExtraParams,
         hasPendingPermissionRequests: () => permissionGate.hasPendingRequests(),
+        onSteerDispatched: () => translator.noteSteerBoundary(),
       });
 
       const attachPromptHandlers = (promptPromise: Promise<Data>, doneSignal?: Promise<void>) => {
@@ -895,6 +896,7 @@ export async function executeAcpTurn(
             if (!input.signal.aborted && activeClient.isAlive()) {
               const nextSteer = steerController.shiftNextSteer();
               if (nextSteer) {
+                translator.noteSteerBoundary();
                 complete.touch();
                 attachPromptHandlers(nextSteer.promise, nextSteer.done);
                 return;
@@ -908,7 +910,7 @@ export async function executeAcpTurn(
               isStrictExecutionMode &&
               !input.signal.aborted &&
               gatewayOk &&
-              !translator.accumulatedText.trim() &&
+              !translator.hasFinalAnswerText &&
               recentRejections.length > 0 &&
               bridgeCallsSinceLastRejection === 0 &&
               (answer.stopReason === 'end_turn' || answer.stopReason === 'cancelled') &&
@@ -931,9 +933,7 @@ export async function executeAcpTurn(
             translator.finish();
             const effectiveRejections = recentRejections.length > 0 ? recentRejections : recoveredFromRejections;
             const cancelledAfterRejection =
-              !translator.accumulatedText.trim() &&
-              effectiveRejections.length > 0 &&
-              bridgeCallsSinceLastRejection === 0;
+              !translator.hasFinalAnswerText && effectiveRejections.length > 0 && bridgeCallsSinceLastRejection === 0;
             if (answer.stopReason === 'cancelled' && input.signal.aborted) {
               complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
             } else if (answer.stopReason === 'end_turn' && gatewayOk) {
@@ -996,6 +996,7 @@ export async function executeAcpTurn(
             if (!input.signal.aborted && activeClient.isAlive()) {
               const nextSteer = steerController.shiftNextSteer();
               if (nextSteer) {
+                translator.noteSteerBoundary();
                 complete.touch();
                 attachPromptHandlers(nextSteer.promise, nextSteer.done);
                 return;

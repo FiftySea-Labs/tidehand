@@ -36,8 +36,17 @@ export function createAcpTurnSteerController(params: {
   signal: AbortSignal;
   promptExtraParams?: Data;
   hasPendingPermissionRequests: () => boolean;
+  onSteerDispatched?: () => void;
 }): AcpTurnSteerController {
-  const { client, sessionId, capabilities, signal, promptExtraParams, hasPendingPermissionRequests } = params;
+  const {
+    client,
+    sessionId,
+    capabilities,
+    signal,
+    promptExtraParams,
+    hasPendingPermissionRequests,
+    onSteerDispatched,
+  } = params;
   const pendingSteerEntries: PendingAcpSteerEntry[] = [];
   let currentPromptDone: Promise<void> = Promise.resolve();
   let finishing = false;
@@ -83,7 +92,11 @@ export function createAcpTurnSteerController(params: {
         if (capabilities.explicitSteer) {
           try {
             await client.call('_session/steering', { sessionId, prompt: payload }, 15_000);
-            return !finishing && !signal.aborted;
+            if (!finishing && !signal.aborted) {
+              onSteerDispatched?.();
+              return true;
+            }
+            return false;
           } catch (error) {
             log.warn('ACP explicit steering RPC rejected; falling back to queue', {
               sessionId,
@@ -94,6 +107,7 @@ export function createAcpTurnSteerController(params: {
         }
         if (capabilities.promptSteer) {
           const priorPromptDone = getTailPromptDone();
+          onSteerDispatched?.();
           const steerCall = client.call(
             'session/prompt',
             {
@@ -115,15 +129,28 @@ export function createAcpTurnSteerController(params: {
             if (idx >= 0) pendingSteerEntries.splice(idx, 1);
           };
           let ackTimer: ReturnType<typeof setTimeout> | undefined;
+          let priorDoneTimer: ReturnType<typeof setTimeout> | undefined;
           let onAbort: (() => void) | undefined;
           let ackSettled = false;
           try {
             const accepted = await Promise.race<boolean>([
-              priorPromptDone.then(() => {
-                if (entry.cancelled || signal.aborted || finishing || !client.isAlive()) return false;
-                ackSettled = true;
-                return true;
-              }),
+              priorPromptDone.then(
+                () =>
+                  new Promise<boolean>((resolve) => {
+                    // Brief settle grace so an immediate `steerCall` rejection after prompt-1
+                    // ends naturally wins the race and falls back cleanly to queueing instead
+                    // of promoting a rejected steer into the active turn.
+                    priorDoneTimer = setTimeout(() => {
+                      priorDoneTimer = undefined;
+                      if (entry.cancelled || signal.aborted || finishing || !client.isAlive()) {
+                        resolve(false);
+                        return;
+                      }
+                      ackSettled = true;
+                      resolve(true);
+                    }, 25);
+                  }),
+              ),
               steerCall.then(
                 () => {
                   if (entry.cancelled) return false;
@@ -167,6 +194,7 @@ export function createAcpTurnSteerController(params: {
             return false;
           } finally {
             if (ackTimer !== undefined) clearTimeout(ackTimer);
+            if (priorDoneTimer !== undefined) clearTimeout(priorDoneTimer);
             if (onAbort) signal.removeEventListener('abort', onAbort);
           }
         }

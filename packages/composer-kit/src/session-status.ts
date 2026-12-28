@@ -71,7 +71,7 @@ export function mergeLocalDraftIntoRuntimeState(
  */
 export function clearSessionRuntimeSummaryOnRead(
   summary: ConversationRuntimeSummary | undefined,
-  options?: { isRunning?: boolean },
+  options?: { isRunning?: boolean; readAt?: number },
 ): ConversationRuntimeSummary | undefined {
   if (!summary) return summary;
   const nextState: ConversationRuntimeState =
@@ -83,8 +83,14 @@ export function clearSessionRuntimeSummaryOnRead(
           : 'idle'
         : summary.state;
   const { lastError: _lastError, lastErrorAt: _lastErrorAt, ...rest } = summary;
+  const readAt = typeof options?.readAt === 'number' && Number.isFinite(options.readAt) ? options.readAt : undefined;
+  const nextReadCursor =
+    readAt !== undefined
+      ? Math.max(readAt, typeof summary.readCursorAt === 'number' ? summary.readCursorAt : 0)
+      : summary.readCursorAt;
   return {
     ...rest,
+    ...(nextReadCursor !== undefined ? { readCursorAt: nextReadCursor } : {}),
     unreadDone: false,
     hasUnreadMessage: false,
     state: nextState,

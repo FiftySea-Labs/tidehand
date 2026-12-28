@@ -190,7 +190,7 @@ export function createChatLocalFilePreview(options: {
         res.reason === 'SENSITIVE_BLOCKED'
           ? t('desktop.bots.filesSensitiveBlocked')
           : t('desktop.bots.filesNotFound', { name: displayName });
-      toast.neutral(msg, {
+      toast.warning(msg, {
         action: { label: t('desktop.settingsGeneral.copyPath'), onClick: () => void copyPathText(trimmed) },
       });
       return true;
@@ -201,10 +201,11 @@ export function createChatLocalFilePreview(options: {
         options.onLocateInSidebar(res.displayPath ?? res.relativePath);
         return true;
       }
-      if (!remote.isRemote() && (res.path || res.relativePath)) {
+      if (!remote.isRemote() && (res.fileToken || res.path || res.displayPath || res.relativePath)) {
         void invoke('workspace.revealOrOpen', {
           botId,
-          path: res.path ?? res.relativePath,
+          ...(sessionId ? { sessionId } : {}),
+          ...(res.fileToken ? { fileToken: res.fileToken } : { path: res.path ?? res.displayPath ?? res.relativePath }),
           mode: 'reveal',
         }).catch(() => void copyPathText(res.displayPath ?? trimmed));
         return true;
@@ -216,7 +217,7 @@ export function createChatLocalFilePreview(options: {
     openEntry({
       botId,
       sessionId,
-      path: res.path ?? res.relativePath ?? res.displayPath ?? trimmed,
+      path: res.path ?? res.displayPath ?? res.relativePath ?? trimmed,
       displayPath: res.displayPath ?? res.relativePath ?? displayName,
       name: res.name,
       size: res.bytes,
@@ -258,6 +259,7 @@ export function ChatLocalFilePreviewHost(props: { controller: ChatLocalFilePrevi
     try {
       await invoke('workspace.revealOrOpen', {
         botId: current.botId,
+        ...(current.sessionId ? { sessionId: current.sessionId } : {}),
         ...(current.fileToken
           ? { fileToken: current.fileToken }
           : { path: current.entry.path, relativePath: current.entry.displayPath }),
@@ -289,7 +291,7 @@ export function ChatLocalFilePreviewHost(props: { controller: ChatLocalFilePrevi
                       props.controller.openEntry({
                         botId: pick.botId,
                         sessionId: pick.sessionId,
-                        path: cand.relativePath,
+                        path: cand.displayPath || cand.relativePath,
                         displayPath: cand.displayPath,
                         lineStart: pick.lineStart,
                         lineEnd: pick.lineEnd,

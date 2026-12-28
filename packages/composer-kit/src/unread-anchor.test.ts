@@ -111,6 +111,24 @@ test('createSessionUnreadEntryTracker latches pre-markRead state once per sessio
     3_000,
   );
   assert.deepEqual(revisit, { settled: true, hadUnread: false, readCursor: 9_999 });
+
+  // Stale Frame-1 cache (`hadUnread: false`) promotes to unread if a fresh server sync arrives
+  // before user interaction (e.g., Push Notification or SWR re-entry).
+  const promoted = tracker.observe(
+    'bot-1:s-1',
+    { lastReadAt: 9_999, runtimeSummary: { hasUnreadMessage: true, readCursorAt: 9_999 } },
+    12_000,
+  );
+  assert.deepEqual(promoted, { settled: true, hadUnread: true, readCursor: 9_999 });
+
+  // Once explicitly cleared (e.g., user sent a reply), later snapshots never resurrect the divider.
+  tracker.clearForActiveSession();
+  const afterClear = tracker.observe(
+    'bot-1:s-1',
+    { lastReadAt: 9_999, runtimeSummary: { hasUnreadMessage: true, readCursorAt: 9_999 } },
+    12_000,
+  );
+  assert.deepEqual(afterClear, { settled: true, hadUnread: false, readCursor: 9_999 });
 });
 
 test('findFirstUnreadMessageId skips user/system/compaction rows and handles never-read sessions', () => {

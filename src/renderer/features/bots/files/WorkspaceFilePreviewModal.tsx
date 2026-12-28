@@ -196,7 +196,7 @@ export function WorkspaceFilePreviewModal(props: {
       kind: data()?.previewKind,
       dataUrl: data()?.dataUrl,
       reason: data()?.reason,
-      path: data()?.relativePath ?? data()?.path,
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
       fileToken: data()?.fileToken ?? props.fileToken,
     }),
     ({ kind, dataUrl, reason, path, fileToken }) => {
@@ -239,7 +239,7 @@ export function WorkspaceFilePreviewModal(props: {
   createEffect(
     () => ({
       kind: data()?.previewKind,
-      path: data()?.relativePath ?? data()?.path,
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
       fileToken: data()?.fileToken ?? props.fileToken,
       dataUrl: data()?.dataUrl,
       name: data()?.name,
@@ -288,7 +288,7 @@ export function WorkspaceFilePreviewModal(props: {
   createEffect(
     () => ({
       kind: data()?.previewKind,
-      path: data()?.relativePath ?? data()?.path,
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
       fileToken: data()?.fileToken ?? props.fileToken,
     }),
     ({ kind, path, fileToken }) => {
@@ -323,7 +323,7 @@ export function WorkspaceFilePreviewModal(props: {
   createEffect(
     () => ({
       kind: data()?.previewKind,
-      path: data()?.relativePath ?? data()?.path,
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
       fileToken: data()?.fileToken ?? props.fileToken,
     }),
     ({ kind, path, fileToken }) => {
@@ -373,9 +373,10 @@ export function WorkspaceFilePreviewModal(props: {
     if (!f) return;
     void invoke('workspace.quickLook', {
       botId: props.botId,
+      ...(props.sessionId ? { sessionId: props.sessionId } : {}),
       ...(f.fileToken || props.fileToken
         ? { fileToken: f.fileToken ?? props.fileToken }
-        : { path: f.path, relativePath: f.relativePath ?? props.entry.displayPath }),
+        : { path: f.path, relativePath: f.displayPath ?? f.relativePath ?? props.entry.displayPath }),
     }).catch(() => {});
   }
 

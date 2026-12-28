@@ -2137,10 +2137,10 @@ rl.on('line', (line) => {
   };
 
   try {
-    // 1. Cold start: prompt #1 streams 'Initial half', concurrent steer prompt #2 closes prompt #1 and drains ' | Steered one'.
+    // 1. Cold start: prompt #1 streams 'Initial half', concurrent steer prompt #2 closes prompt #1 and drains with paragraph separation.
     const first = await runTurn('Hello', ['Pivot now']);
     deepEqual(first.steerResults, [true]);
-    equal(first.output.text, 'Initial half | Steered one');
+    equal(first.output.text, 'Initial half\n\n | Steered one');
     equal(first.output.handle, 'sess-steer-1');
 
     // 2. Warm pool hit: retains promptSteer capability and handles pre-ack rejection cleanly without dropping prompt #1.
@@ -2148,10 +2148,10 @@ rl.on('line', (line) => {
     deepEqual(second.steerResults, [false]);
     equal(second.output.text, 'Initial half');
 
-    // 3. Consecutive steers chain onto each predecessor prompt and drain in FIFO order.
+    // 3. Consecutive steers chain onto each predecessor prompt and drain in FIFO order with paragraph breaks.
     const third = await runTurn('Multi steer', ['First of two', 'Second steer'], first.output.handle);
     deepEqual(third.steerResults, [true, true]);
-    equal(third.output.text, 'Initial half | Steered one | Steered two');
+    equal(third.output.text, 'Initial half\n\n | Steered one\n\n | Steered two');
   } finally {
     pool.close();
     await processes.close();

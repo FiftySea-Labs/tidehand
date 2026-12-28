@@ -581,8 +581,15 @@ export function WorkspaceFilesModal(props: {
 
   async function openFile(entry: MobileWorkspaceFileEntry) {
     if (props.onPreviewFile) {
+      const preview = props.onPreviewFile;
       props.onClose();
-      props.onPreviewFile(entry);
+      // Wait for iOS UIKit modal dismissal transition before presenting ArtifactPreviewModal
+      // to avoid simultaneous dual-Modal presentation collisions.
+      if (Platform.OS === 'ios') {
+        setTimeout(() => preview(entry), 380);
+      } else {
+        preview(entry);
+      }
       return;
     }
     setReadError(null);

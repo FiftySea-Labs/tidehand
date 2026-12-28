@@ -37,6 +37,8 @@ export interface BotChatTriggerBoundaryProps {
   language: MobileLanguage;
   timestampMs?: number;
   active?: boolean;
+  /** When true (e.g. directly beneath `MobileUnreadDivider`), omit the redundant top hairline rule. */
+  suppressTopDivider?: boolean;
   onPressTrigger?: (trigger: MessageTriggerMeta) => void;
 }
 
@@ -49,7 +51,7 @@ export interface BotChatTriggerBoundaryProps {
  */
 export const BotChatTriggerBoundary = React.memo(function BotChatTriggerBoundary(props: BotChatTriggerBoundaryProps) {
   const { theme } = useMobileTheme();
-  const { boundary, language, timestampMs, active, onPressTrigger } = props;
+  const { boundary, language, timestampMs, active, suppressTopDivider, onPressTrigger } = props;
 
   if (!boundary.showBoundary) return null;
 
@@ -94,12 +96,13 @@ export const BotChatTriggerBoundary = React.memo(function BotChatTriggerBoundary
       <View
         style={[
           styles.triggerWrap,
-          boundary.showDivider && {
-            marginTop: 6,
-            paddingTop: 14,
-            borderTopWidth: StyleSheet.hairlineWidth,
-            borderTopColor: theme.colors.border,
-          },
+          boundary.showDivider &&
+            !suppressTopDivider && {
+              marginTop: 6,
+              paddingTop: 14,
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: theme.colors.border,
+            },
         ]}
         testID={`chat.triggerBoundary.${trigger.kind}`}
       >
@@ -127,6 +130,8 @@ export const BotChatTriggerBoundary = React.memo(function BotChatTriggerBoundary
   }
 
   // Generic consecutive-assistant fallback boundary (quiet hairline + optional timestamp).
+  // Omit when `MobileUnreadDivider` already provides the visual boundary directly above.
+  if (suppressTopDivider) return null;
   return (
     <View style={styles.fallbackWrap} testID="chat.consecutiveAssistantDivider">
       <View style={[styles.hairline, { backgroundColor: theme.colors.border }]} />

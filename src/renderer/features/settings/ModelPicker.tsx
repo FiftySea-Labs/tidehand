@@ -159,9 +159,20 @@ export function ModelPicker(props: {
   const scrubbedCatalog = () => isScrubbedModelDirectory(catalog.data());
   const compatible = (model: ModelChoice) =>
     !props.requireTools || model.tools === true || (scrubbedCatalog() && model.tools === undefined);
+  let rootEl: HTMLDivElement | undefined;
   let trigger: HTMLButtonElement | undefined;
   let panel: HTMLDivElement | undefined;
   let scrollFrame: number | undefined;
+  const onRootEscape = (event: KeyboardEvent) => {
+    if (!props.autoOpen && open() && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closePanel(true);
+    }
+  };
+  onCleanup(() => {
+    rootEl?.removeEventListener('keydown', onRootEscape);
+  });
   function cancelPendingScroll() {
     if (scrollFrame !== undefined) {
       cancelAnimationFrame(scrollFrame);
@@ -529,7 +540,14 @@ export function ModelPicker(props: {
   }
 
   return (
-    <div class={['model-picker', { 'is-embedded': props.autoOpen }]}>
+    <div
+      class={['model-picker', { 'is-embedded': props.autoOpen }]}
+      ref={(element) => {
+        rootEl?.removeEventListener('keydown', onRootEscape);
+        rootEl = element;
+        element.addEventListener('keydown', onRootEscape);
+      }}
+    >
       <Show when={!props.autoOpen}>
         <div class="model-picker-control">
           <span>{props.label}</span>
@@ -576,13 +594,6 @@ export function ModelPicker(props: {
             panel = element;
           }}
           class="model-picker-panel"
-          onKeyDown={(event) => {
-            if (!props.autoOpen && event.key === 'Escape') {
-              event.preventDefault();
-              event.stopPropagation();
-              closePanel(true);
-            }
-          }}
         >
           <div class="model-picker-search-bar">
             <label class="search-field compact-search">

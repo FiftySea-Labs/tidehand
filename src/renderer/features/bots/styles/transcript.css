@@ -42,10 +42,18 @@
 .message-bot + .message-bot {
   margin-top: 16px;
 }
-.transcript > :not(.message-date):not(.action) + .message-bot.has-trigger-boundary {
+.transcript > :not(.message-date):not(.action):not(.chat-unread-divider) + .message-bot.has-trigger-boundary {
   margin-top: 16px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
+}
+.chat-unread-divider + .message-bot.has-trigger-boundary {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+.transcript:not(.is-virtualized) > .chat-unread-divider {
+  margin: 0;
 }
 .transcript > .action {
   align-self: flex-start;

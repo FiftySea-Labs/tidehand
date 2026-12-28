@@ -455,9 +455,11 @@ export function useBotChatSlashAndSend(params: {
             flashNotice(translateMobile(language, 'chatSteeredHint'));
           } else if (res.delivery === 'queued' && res.queued !== false) {
             flashNotice(
-              res.reason === 'STEER_UNSUPPORTED'
-                ? tMobile(language, 'mobile.bots.engineDoesNotSupportMid')
-                : tMobile(language, 'mobile.bots.queuedFirstForNextTurn'),
+              res.reason === 'QUEUE_ONLY'
+                ? translateMobile(language, 'chatQueuedHint')
+                : res.reason === 'STEER_UNSUPPORTED'
+                  ? tMobile(language, 'mobile.bots.engineDoesNotSupportMid')
+                  : tMobile(language, 'mobile.bots.queuedFirstForNextTurn'),
             );
           }
           return;

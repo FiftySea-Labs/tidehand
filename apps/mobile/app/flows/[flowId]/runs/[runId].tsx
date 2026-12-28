@@ -141,6 +141,7 @@ export default function FlowRunDetailScreen() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [showTechDetails, setShowTechDetails] = useState(false);
   const [showRerunModelPicker, setShowRerunModelPicker] = useState(false);
+  const [rerunSelectionDraft, setRerunSelectionDraft] = useState<Record<string, unknown> | undefined>(undefined);
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const loadSeqRef = useRef(0);
 
@@ -1169,12 +1170,21 @@ export default function FlowRunDetailScreen() {
         visible={showRerunModelPicker}
         language={language}
         catalog={modelCatalog}
-        botSelection={flow?.selection}
-        onSelect={(selection) => {
+        botSelection={rerunSelectionDraft ?? flow?.selection}
+        excludeOptInEfforts
+        onSelect={(selection, options) => {
+          if (options?.keepOpen) {
+            setRerunSelectionDraft(selection);
+            return;
+          }
+          setRerunSelectionDraft(undefined);
           setShowRerunModelPicker(false);
           void handleRerun({ modelOverride: selection });
         }}
-        onClose={() => setShowRerunModelPicker(false)}
+        onClose={() => {
+          setRerunSelectionDraft(undefined);
+          setShowRerunModelPicker(false);
+        }}
       />
     </SafeAreaView>
   );

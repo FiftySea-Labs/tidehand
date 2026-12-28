@@ -33,6 +33,10 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
         grants: { 'flow-run': 'run', 'flow-ro': 'view_results' },
         canToggleSchedules: false,
       },
+      groups: {
+        defaultMode: 'none',
+        grants: { 'grp-1': 'chat_shared' },
+      },
     };
 
     const records = new Map<string, Record<string, unknown>>([
@@ -73,6 +77,7 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
     const adapters = createHostInboxAdapters({
       store: {
         get: (table: string, id: string) => records.get(`${table}:${id}`),
+        list: () => [],
       } as never,
       domains: { handlers: {} } as never,
       remoteAcl: {
@@ -151,5 +156,61 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
     // Unread session visibility
     assert.equal(canAccessUnreadSession('member:alice', 'bot', 'bot-1', 'sess-1'), true);
     assert.equal(canAccessUnreadSession('member:alice', 'bot', 'bot-1', 'sess-owner'), false);
+
+    // Group failed_bot_turn & switch_offer lane isolation for non-owner guests
+    records.set('group_chats:grp-1', {
+      id: 'grp-1',
+      version: 1,
+      name: 'Shared Group',
+      memberBotIds: ['bot-1', 'bot-secret'],
+    });
+    records.set('group_sessions:gsess-shared', {
+      id: 'gsess-shared',
+      version: 1,
+      groupChatId: 'grp-1',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'shared',
+    });
+    records.set('runs:run-grp-owner', {
+      id: 'run-grp-owner',
+      status: 'failed',
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'gsess-shared' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    });
+    records.set('runs:run-grp-alice-secret-bot', {
+      id: 'run-grp-alice-secret-bot',
+      status: 'failed',
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-secret' },
+        target: { sessionId: 'gsess-shared' },
+        origin: { kind: 'remote_mobile', principalId: 'member:alice' },
+      },
+    });
+    records.set('runs:run-grp-alice-ok', {
+      id: 'run-grp-alice-ok',
+      status: 'failed',
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'gsess-shared' },
+        origin: { kind: 'remote_mobile', principalId: 'member:alice' },
+      },
+    });
+    const grpItem = (runId: string, botId: string) =>
+      makeItem({
+        kind: 'failed_bot_turn',
+        entity: { kind: 'group', id: 'grp-1', name: 'Shared Group', sessionId: 'gsess-shared', runId },
+        payload: { runId, botId },
+      });
+    // Alice cannot read Owner's failed group run or an unauthorized member BOT's failed run,
+    // but can read her own failed run on an authorized member BOT.
+    assert.equal(canReadItem('member:alice', grpItem('run-grp-owner', 'bot-1')), false);
+    assert.equal(canReadItem('member:alice', grpItem('run-grp-alice-secret-bot', 'bot-secret')), false);
+    assert.equal(canReadItem('member:alice', grpItem('run-grp-alice-ok', 'bot-1')), true);
   });
 });

@@ -161,6 +161,7 @@ export function MobileLineNumberedCodeBody(props: {
   text: string;
   lineStart?: number;
   lineEnd?: number;
+  targetLineSeq?: number;
   truncated?: boolean;
   language: MobileLanguage;
   embedded?: boolean;
@@ -182,7 +183,7 @@ export function MobileLineNumberedCodeBody(props: {
       }
     }, 80);
     return () => clearTimeout(timer);
-  }, [props.embedded, props.lineStart, props.onTargetLineOffset, props.text]);
+  }, [props.embedded, props.lineStart, props.onTargetLineOffset, props.targetLineSeq, props.text]);
 
   const highlightEnd =
     props.lineStart && props.lineEnd && props.lineEnd >= props.lineStart ? props.lineEnd : props.lineStart;
