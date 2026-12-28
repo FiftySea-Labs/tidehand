@@ -339,4 +339,28 @@ describe('DataBackupSettings', () => {
     expect(host.textContent).toContain('desktop.base.settingsRemoteDataLocked');
     expect(host.querySelector('[data-setting-target="data.storageOverview"]')).toBeNull();
   });
+
+  it('disables manual backup creation and shows truthful unavailable hint when custom backup drive is disconnected', async () => {
+    const prevLoc = mockQueries.backupLocation;
+    const prevBackups = mockQueries.backups;
+    mockQueries.backupLocation = {
+      ...prevLoc,
+      isCustom: true,
+      available: false,
+      unavailableReason: 'BACKUP_DIR_UNAVAILABLE',
+      existingBackupCount: 0,
+    };
+    mockQueries.backups = [];
+    try {
+      dispose = render(() => <DataBackupSettings desktop />, host);
+      await flushUi();
+      const createBtn = host.querySelector<HTMLButtonElement>('[data-setting-target="data.workspaceBackups"] button');
+      expect(createBtn?.disabled).toBe(true);
+      expect(host.textContent).toContain('desktop.usage.snapshotLocationUnavailableListHint');
+      expect(host.textContent).not.toContain('desktop.usage.noLocalSnapshotsYetSnapshots');
+    } finally {
+      mockQueries.backupLocation = prevLoc;
+      mockQueries.backups = prevBackups;
+    }
+  });
 });

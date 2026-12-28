@@ -317,6 +317,8 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
   'desktop.usage.snapshotLocationCustomTag': 'Custom',
   'desktop.usage.snapshotLocationUnavailable':
     'Custom backup folder is currently unavailable (reconnect drive or reset to default).',
+  'desktop.usage.snapshotLocationUnavailableListHint':
+    'Custom backup folder is currently unavailable. Reconnect the drive or reset to default to view or create snapshots.',
   'desktop.usage.snapshotLocationChange': 'Change…',
   'desktop.usage.snapshotLocationReset': 'Reset to default',
   'desktop.usage.snapshotLocationOpen': 'Open',

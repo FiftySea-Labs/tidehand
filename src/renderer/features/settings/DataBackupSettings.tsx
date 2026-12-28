@@ -286,7 +286,10 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
                   data-setting-target="data.workspaceBackups"
                 >
                   <h3>{t('desktop.usage.localWorkspaceBackups')}</h3>
-                  <Action disabled={backupAction.pending()} onClick={createBackupNow}>
+                  <Action
+                    disabled={backupAction.pending() || backupLocationQuery.data()?.available === false}
+                    onClick={createBackupNow}
+                  >
                     {t('desktop.usage.createBackupNow')}
                   </Action>
                 </header>
@@ -351,7 +354,13 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
                 </Show>
                 <Show
                   when={(backupsQuery.data() ?? []).length > 0}
-                  fallback={<p class="muted">{t('desktop.usage.noLocalSnapshotsYetSnapshots')}</p>}
+                  fallback={
+                    <p class="muted">
+                      {backupLocationQuery.data()?.available === false
+                        ? t('desktop.usage.snapshotLocationUnavailableListHint')
+                        : t('desktop.usage.noLocalSnapshotsYetSnapshots')}
+                    </p>
+                  }
                 >
                   <For each={showAllBackups() ? (backupsQuery.data() ?? []) : (backupsQuery.data() ?? []).slice(0, 8)}>
                     {(item) => (
