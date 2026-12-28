@@ -313,7 +313,14 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                         {t('desktop.settingsGeneral.download')}
                       </Action>
                     </Show>
-                    <Show when={upd().status === 'downloaded' && upd().nativeSupported && !upd().pendingRestart}>
+                    <Show
+                      when={
+                        upd().status === 'downloaded' &&
+                        upd().nativeSupported &&
+                        !upd().pendingRestart &&
+                        !isAppsRequired()
+                      }
+                    >
                       <Action neutral disabled={action.pending()} onClick={() => installUpdate(false)}>
                         {t('desktop.settingsGeneral.restartInstall')}
                       </Action>

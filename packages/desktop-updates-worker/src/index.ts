@@ -214,6 +214,7 @@ export async function handleDesktopUpdatesRequest(request: Request, env: Desktop
     }
     // Guard against concurrent overwrite between HEAD and GET on mutable manifests.
     if ((head.httpEtag && obj.httpEtag && obj.httpEtag !== head.httpEtag) || parsedRange.end >= obj.size) {
+      void obj.body.cancel?.();
       const fullObj = await env.DESKTOP_UPDATES.get(artifact.key);
       if (!fullObj) return textResponse(404, 'not_found');
       const headers = buildBaseHeaders(artifact, fullObj);

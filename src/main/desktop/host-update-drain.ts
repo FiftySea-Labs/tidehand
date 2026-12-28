@@ -592,6 +592,7 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
   return {
     handlers,
     getState: () => buildState(),
+    getPendingRestart: () => toPendingView(pendingPlan),
     isSchedulerPausedForUpdate: () => schedulerPausedByDrain,
     dispose,
   };

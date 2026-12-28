@@ -88,7 +88,7 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
     onInstallFailed: deps.updateHooks?.onInstallFailed,
     moveToApplications: deps.updateHooks?.moveToApplications,
     prewarmBaseline: deps.updateHooks?.prewarmBaseline,
-    getPendingRestart: (): RemoteHostUpdatePendingRestart | undefined => hostUpdatesRef?.getState().pendingRestart,
+    getPendingRestart: (): RemoteHostUpdatePendingRestart | undefined => hostUpdatesRef?.getPendingRestart(),
     scheduleInstallWhenIdle: async (expectedVersion: string) => {
       if (!hostUpdatesRef) throw new HostError('ACTION_UNSUPPORTED');
       return await hostUpdatesRef.handlers['hostUpdates.install']!({

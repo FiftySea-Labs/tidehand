@@ -350,6 +350,7 @@ export function UpdateDialog(props: {
                 isDownloaded() &&
                 props.state.nativeSupported &&
                 !isDraining() &&
+                !blockedSummary() &&
                 !hasApplicationsBlocker()
               }
             >
