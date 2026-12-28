@@ -5,8 +5,16 @@ import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseLocalFileTarget } from '@tidehand/composer-kit';
 import type { Store } from '../../shared/host';
-import { isSensitivePath } from '../policy/sensitive-paths';
+import {
+  allocateUniqueRootLabel,
+  expandRedactedHomePath,
+  isHardBlockedPreviewPath,
+  isPathWithinOrEqual,
+  type PreviewPathPolicyOptions,
+} from '../policy/preview-path-policy';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
+
+export { allocateUniqueRootLabel, expandRedactedHomePath, isHardBlockedPreviewPath, type PreviewPathPolicyOptions };
 import { classifyAttachment } from './attachments';
 import { optionalText, text } from './common';
 import { isInlinePlayableAudio, isInlinePlayableVideo, type UnifiedFilePreviewKind } from './file-preview';
@@ -100,36 +108,6 @@ const BFS_IGNORED_DIRS = new Set([
   '.idea',
 ]);
 
-const HARD_BLOCKED_POSIX_ROOTS = ['/etc', '/proc', '/sys', '/dev', '/root', '/var/log'];
-
-const HARD_BLOCKED_HOME_REL_PREFIXES = [
-  '.ssh',
-  '.aws',
-  '.gnupg',
-  '.kube',
-  '.docker',
-  '.azure',
-  '.npmrc',
-  '.netrc',
-  '.git-credentials',
-  '.pypirc',
-  '.cargo/credentials',
-  '.cargo/credentials.toml',
-  '.m2/settings.xml',
-  '.config/containers/auth.json',
-  'Library/Keychains',
-  'Library/Cookies',
-  'Library/Safari',
-  'Library/Application Support/Google/Chrome',
-  'Library/Application Support/Microsoft Edge',
-  'Library/Application Support/BraveSoftware',
-  'Library/Application Support/Firefox',
-  '.mozilla/firefox',
-  '.config/google-chrome',
-  '.config/chromium',
-  '.config/BraveSoftware',
-];
-
 const OFFICE_EXTS = new Set(['.xlsx', '.csv', '.tsv', '.docx', '.pptx']);
 const MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mdx']);
 const HTML_EXTS = new Set(['.html', '.htm']);
@@ -146,82 +124,6 @@ export type BoundedBfsResult =
 
 const bfsCache = new Map<string, BfsCacheEntry>();
 let activeBfsCount = 0;
-
-function normalizePosix(p: string): string {
-  return p.replace(/\\/g, '/');
-}
-
-function isWithinOrEqual(base: string, candidate: string): boolean {
-  const normBase = normalizePosix(resolve(base)).replace(/\/+$/, '');
-  const normCand = normalizePosix(resolve(candidate)).replace(/\/+$/, '');
-  if (process.platform === 'win32' || process.platform === 'darwin') {
-    const lb = normBase.toLowerCase();
-    const lc = normCand.toLowerCase();
-    return lc === lb || lc.startsWith(`${lb}/`);
-  }
-  return normCand === normBase || normCand.startsWith(`${normBase}/`);
-}
-
-export interface PreviewPathPolicyOptions {
-  dataRoot?: string;
-  workspacePath?: string;
-}
-
-/**
- * Dual-layer sensitive path blocklist checked both before and after `realpathSync`.
- * Blocks system directories, cloud/SSH/package credentials, browser profiles,
- * macOS Keychains/Cookies, and TideHand internal `dataRoot`/vault/sibling-BOT files.
- */
-export function isHardBlockedPreviewPath(
-  candidateAbs: string,
-  relHint?: string,
-  options?: PreviewPathPolicyOptions,
-): boolean {
-  const trimmed = candidateAbs.trim();
-  if (!trimmed || trimmed.includes('\0')) return true;
-
-  if (relHint && isSensitiveWorkspacePath(relHint)) return true;
-  if (isSensitivePath(trimmed, options?.dataRoot, options?.workspacePath)) return true;
-
-  const resolved = resolve(trimmed);
-  const posix = normalizePosix(resolved);
-  const lowerPosix = posix.toLowerCase();
-  const leaf = basename(resolved);
-  if (isSensitiveWorkspacePath(leaf)) return true;
-
-  if (process.platform !== 'win32') {
-    for (const sysRoot of HARD_BLOCKED_POSIX_ROOTS) {
-      if (isWithinOrEqual(sysRoot, resolved) || isWithinOrEqual(`/private${sysRoot}`, resolved)) {
-        return true;
-      }
-    }
-  } else {
-    const winBlocked = [
-      process.env.SystemRoot,
-      process.env.ProgramFiles,
-      process.env['ProgramFiles(x86)'],
-      process.env.ProgramData,
-    ].filter((v): v is string => Boolean(v));
-    for (const root of winBlocked) {
-      if (isWithinOrEqual(root, resolved)) return true;
-    }
-  }
-
-  const home = homedir();
-  if (home) {
-    for (const rel of HARD_BLOCKED_HOME_REL_PREFIXES) {
-      const blockedAbs = join(home, rel);
-      if (isWithinOrEqual(blockedAbs, resolved)) return true;
-    }
-  }
-
-  // Block `.git/config` and `.tidehand/` case-insensitively anywhere on disk.
-  if (lowerPosix.endsWith('/.git/config') || lowerPosix.includes('/.tidehand/')) {
-    return true;
-  }
-
-  return false;
-}
 
 export function inferQuickPreviewKind(name: string, mimeType: string): UnifiedFilePreviewKind {
   const ext = extname(name).toLowerCase();
@@ -328,23 +230,6 @@ export function resolveOwnerExternalFileToken(params: {
   }
 }
 
-export function allocateUniqueRootLabel(usedLabels: Set<string>, candidateDir: string): string {
-  const base = basename(candidateDir) || candidateDir;
-  if (!usedLabels.has(base)) {
-    usedLabels.add(base);
-    return base;
-  }
-  for (let i = 2; i < 1000; i += 1) {
-    const suffixed = `${base} (${i})`;
-    if (!usedLabels.has(suffixed)) {
-      usedLabels.add(suffixed);
-      return suffixed;
-    }
-  }
-  usedLabels.add(candidateDir);
-  return candidateDir;
-}
-
 export function resolveApprovedExternalTokenPath(
   botId: string,
   fileToken: string,
@@ -441,7 +326,7 @@ export function clearOwnerExternalFileTokensForTest(): void {
 
 function formatTildeDisplayPath(absPath: string): string {
   const home = homedir();
-  if (home && isWithinOrEqual(home, absPath)) {
+  if (home && isPathWithinOrEqual(home, absPath)) {
     const rel = relative(home, absPath).split(sep).join('/');
     return rel ? `~/${rel}` : '~';
   }
@@ -715,6 +600,8 @@ export async function resolveWorkspaceFileTarget(params: {
   isRemote?: boolean;
   exclusionSets: ReadonlyArray<{ rootPath: string; excludedSubdirs: string[] }>;
   isExcluded?: (absPath: string) => boolean;
+  /** Optional override for testing redacted OS-home expansion without writing to real `homedir()`. */
+  expandRedactedHome?: (cleanPath: string) => string;
 }): Promise<WorkspaceResolveFileResult> {
   const isOwner = params.isOwner ?? params.principalId === OWNER_PRINCIPAL_ID;
   const parsed = parseLocalFileTarget(params.query);
@@ -738,10 +625,11 @@ export async function resolveWorkspaceFileTarget(params: {
     dataRoot: params.dataRoot,
     workspacePath: primaryRoot?.root,
   };
+  const expandHome = params.expandRedactedHome ?? expandRedactedHomePath;
   const expandedAbsCandidate = parsed.isHomeRelative
     ? join(homedir(), parsed.cleanPath.slice(1).replace(/^\/+/, ''))
     : parsed.isAbsolute
-      ? resolve(parsed.cleanPath)
+      ? resolve(expandHome(parsed.cleanPath))
       : undefined;
 
   if (expandedAbsCandidate && isHardBlockedPreviewPath(expandedAbsCandidate, undefined, pathPolicyOpts)) {
@@ -829,9 +717,12 @@ export async function resolveWorkspaceFileTarget(params: {
       if (isOwner && params.roots.length > 1) {
         const rootHits: Array<{ real: string; root: ApprovedWorkspaceRoot }> = [];
         for (const extraRoot of params.roots.slice(1)) {
-          const prefixMatch = cleanedRel.startsWith(`${extraRoot.label}/`)
-            ? cleanedRel.slice(extraRoot.label.length + 1)
-            : cleanedRel;
+          const prefixMatch =
+            cleanedRel === extraRoot.label
+              ? ''
+              : cleanedRel.startsWith(`${extraRoot.label}/`)
+                ? cleanedRel.slice(extraRoot.label.length + 1)
+                : cleanedRel;
           const candidate = resolve(extraRoot.root, prefixMatch);
           if (!within(extraRoot.root, candidate) || !existsSync(candidate)) continue;
           try {

@@ -235,6 +235,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
           'conversations.page',
           { botId, sessionId: activeSessionId },
           rawPage,
+          { dataRoot: ctx.dataRoot },
         )
       : null;
     const projectedPageForEtag = rewrittenPage ? projectRemoteResult('conversations.page', rewrittenPage) : null;

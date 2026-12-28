@@ -33,6 +33,7 @@ const HASH_LINE_RE = /^#L([1-9]\d*)(?:C([1-9]\d*))?(?:-L?([1-9]\d*)(?:C[1-9]\d*)
 const COLON_LINE_RE = /^(.*?):([1-9]\d*)(?::([1-9]\d*))?(?:-([1-9]\d*)(?::[1-9]\d*)?)?$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const ENCODED_SEP_RE = /%(?:2f|5c|00)/i;
+const REMOTE_RELATIVE_SENTINELS = ['/__tidehand_project__', '/__tidehand_workspace__'] as const;
 
 const DANGEROUS_EXECUTABLE_EXTS = new Set([
   'exe',
@@ -225,9 +226,30 @@ export function parseLocalFileTarget(raw: string | null | undefined): ParsedLoca
     return null;
   }
 
-  const isExplicitDir = working.endsWith('/') && working.length > 1;
-  const cleanPath = isExplicitDir ? working.replace(/\/+$/, '') : working;
+  let isExplicitDir = working.endsWith('/') && working.length > 1;
+  let cleanPath = isExplicitDir ? working.replace(/\/+$/, '') : working;
   if (!cleanPath || CONTROL_CHAR_RE.test(cleanPath)) return null;
+
+  // Strip remote-projected relative sentinels (`file:///__tidehand_project__/...` or
+  // `file:///__tidehand_workspace__/...`, including post-`classifyInlineLink` decoded forms)
+  // back into safe relative workspace/project paths.
+  for (const sentinel of REMOTE_RELATIVE_SENTINELS) {
+    if (cleanPath === sentinel) {
+      cleanPath = '.';
+      isExplicitDir = true;
+      break;
+    }
+    if (cleanPath.startsWith(`${sentinel}/`)) {
+      const tail = cleanPath.slice(sentinel.length + 1).replace(/^\/+/, '');
+      if (!tail) {
+        cleanPath = '.';
+        isExplicitDir = true;
+      } else {
+        cleanPath = tail;
+      }
+      break;
+    }
+  }
 
   const isHomeRelative = cleanPath === '~' || cleanPath.startsWith('~/');
   const isAbsolute = cleanPath.startsWith('/') || WINDOWS_DRIVE_RE.test(cleanPath);

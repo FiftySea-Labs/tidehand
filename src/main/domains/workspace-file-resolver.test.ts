@@ -9,6 +9,7 @@ import { createRemoteTransferManager } from '../remote/transfer';
 import { recordSessionFileHistory } from './session-file-history';
 import {
   clearOwnerExternalFileTokensForTest,
+  expandRedactedHomePath,
   findUniqueFileByBoundedBfs,
   isHardBlockedPreviewPath,
   resolveApprovedExternalTokenPath,
@@ -449,4 +450,147 @@ test('Stage 7 owner_external_readonly issues directory fileToken for Finder reve
   assert.ok(resolved.fileToken, 'Stage 7 external directory must issue an inode-bound fileToken');
   const verified = resolveApprovedExternalTokenPath('bot-ext-dir', resolved.fileToken!, 'owner', false);
   assert.equal(verified.realPath, realpathSync(extDir));
+});
+
+test('expandRedactedHomePath restores matching OS home placeholders while rejecting traversal and mismatched OS prefixes', () => {
+  assert.equal(
+    expandRedactedHomePath('/Users/<user>/Documents/Reports/2026-12-28.md', '/Users/alice'),
+    join('/Users/alice', 'Documents/Reports/2026-12-28.md'),
+  );
+  assert.equal(
+    expandRedactedHomePath('/home/<user>/work/report.md', '/home/runner'),
+    join('/home/runner', 'work/report.md'),
+  );
+  assert.equal(
+    expandRedactedHomePath('C:/Users/<user>/Docs/plan.md', 'C:\\Users\\bob'),
+    join('C:\\Users\\bob', 'Docs/plan.md'),
+  );
+  // Mismatched OS prefix family or drive letter must not expand
+  assert.equal(expandRedactedHomePath('/home/<user>/work/report.md', '/Users/alice'), '/home/<user>/work/report.md');
+  assert.equal(
+    expandRedactedHomePath('D:/Users/<user>/Docs/plan.md', 'C:\\Users\\bob'),
+    'D:/Users/<user>/Docs/plan.md',
+  );
+  // Path traversal segments must not expand
+  assert.equal(
+    expandRedactedHomePath('/Users/<user>/../../etc/passwd', '/Users/alice'),
+    '/Users/<user>/../../etc/passwd',
+  );
+});
+
+test('resolveWorkspaceFileTarget resolves redacted <user> home paths while preserving sensitive blocklist and non-owner isolation', async (t) => {
+  clearOwnerExternalFileTokensForTest();
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-redacted-home-'));
+  const fakeHome = join(root, 'fake-home');
+  const wsDir = join(fakeHome, 'Library', 'Mobile Documents', 'Reports');
+  const extDir = join(fakeHome, 'Desktop');
+  const grantDir = join(fakeHome, 'PrivateDocs');
+  const dataDir = join(root, 'data');
+
+  mkdirSync(join(wsDir, 'risk-assessments'), { recursive: true });
+  mkdirSync(extDir, { recursive: true });
+  mkdirSync(grantDir, { recursive: true });
+  mkdirSync(join(fakeHome, '.ssh'), { recursive: true });
+  mkdirSync(join(dataDir, 'vault'), { recursive: true });
+
+  writeFileSync(join(wsDir, 'risk-assessments', '2026-12-28.md'), '# Assessment\n', 'utf8');
+  writeFileSync(join(extDir, 'outlook.md'), '# External\n', 'utf8');
+  writeFileSync(join(grantDir, 'tax.md'), '# Tax\n', 'utf8');
+  writeFileSync(join(fakeHome, '.ssh', 'id_rsa'), 'PRIVATE KEY', 'utf8');
+
+  const store = openWorkspace(dataDir);
+  t.after(() => {
+    clearOwnerExternalFileTokensForTest();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const expandTestHome = (p: string) =>
+    p.startsWith('/Users/<user>/') ? join(fakeHome, p.slice('/Users/<user>/'.length)) : p;
+  const roots = [
+    { root: realpathSync(wsDir), label: 'Reports', writable: true },
+    { root: realpathSync(grantDir), label: 'PrivateDocs', writable: false },
+  ];
+
+  // 1. Owner clicking redacted file:///Users/<user>/... inside workspace resolves cleanly
+  const wsHit = await resolveWorkspaceFileTarget({
+    store,
+    dataRoot: dataDir,
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    query: 'file:///Users/<user>/Library/Mobile%20Documents/Reports/risk-assessments/2026-12-28.md#L12',
+    principalId: OWNER_PRINCIPAL_ID,
+    isOwner: true,
+    isRemote: true,
+    roots,
+    exclusionSets: [],
+    expandRedactedHome: expandTestHome,
+  });
+  assert.equal(wsHit.found, true);
+  assert.equal(wsHit.source, 'workspace_exact');
+  assert.equal(wsHit.relativePath, 'risk-assessments/2026-12-28.md');
+  assert.equal(wsHit.lineStart, 12);
+  assert.equal(wsHit.path, undefined, 'remote resolve must not leak host absolute path');
+
+  // 2. Owner trusted BOT clicking redacted external path opens Stage 7 read-only with fileToken
+  const extHit = await resolveWorkspaceFileTarget({
+    store,
+    dataRoot: dataDir,
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    query: 'file:///Users/<user>/Desktop/outlook.md',
+    principalId: OWNER_PRINCIPAL_ID,
+    isOwner: true,
+    isRemote: true,
+    permissionPolicy: 'trusted',
+    roots,
+    exclusionSets: [],
+    expandRedactedHome: expandTestHome,
+  });
+  assert.equal(extHit.found, true);
+  assert.equal(extHit.source, 'owner_external_readonly');
+  assert.equal(extHit.isExternal, true);
+  assert.ok(extHit.fileToken);
+
+  // 3. Redacted sensitive path (~/.ssh/id_rsa) is still hard-blocked
+  const sshBlocked = await resolveWorkspaceFileTarget({
+    store,
+    dataRoot: dataDir,
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    query: 'file:///Users/<user>/.ssh/id_rsa',
+    principalId: OWNER_PRINCIPAL_ID,
+    isOwner: true,
+    isRemote: true,
+    permissionPolicy: 'trusted',
+    roots,
+    exclusionSets: [],
+    expandRedactedHome: expandTestHome,
+  });
+  assert.equal(sshBlocked.found, false);
+  assert.equal(sshBlocked.reason, 'SENSITIVE_BLOCKED');
+
+  // 4. Non-owner passing redacted <user> path to Owner grant or external dir gets uniform NOT_FOUND
+  for (const forbiddenQuery of [
+    'file:///Users/<user>/PrivateDocs/tax.md',
+    'file:///Users/<user>/Desktop/outlook.md',
+    'file:///Users/<user>/.ssh/id_rsa',
+  ]) {
+    const guestRes = await resolveWorkspaceFileTarget({
+      store,
+      dataRoot: dataDir,
+      botId: 'bot-1',
+      sessionId: 'sess-1',
+      query: forbiddenQuery,
+      principalId: 'member-guest',
+      isOwner: false,
+      isRemote: true,
+      permissionPolicy: 'trusted',
+      roots,
+      exclusionSets: [],
+      expandRedactedHome: expandTestHome,
+    });
+    assert.equal(guestRes.found, false, `guest must not access ${forbiddenQuery}`);
+    assert.equal(guestRes.reason, 'NOT_FOUND', `guest must observe uniform NOT_FOUND for ${forbiddenQuery}`);
+  }
 });

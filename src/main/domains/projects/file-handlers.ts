@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { resolveProjectFileLinkCandidate } from '@tidehand/composer-kit';
+import {
+  formatLocalFileLineSuffix,
+  parseLocalFileTarget,
+  resolveProjectFileLinkCandidate,
+} from '@tidehand/composer-kit';
+import { expandRedactedHomePath } from '../../policy/preview-path-policy';
 import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
 import {
   MAX_PROJECT_BINARY_STREAM_BYTES,
@@ -195,8 +200,21 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
       const access = resolveCallerAccess(input, project.id);
 
+      let effectiveQuery = query;
+      if (/<user>|%3cuser%3e/i.test(query)) {
+        const parsedQuery = parseLocalFileTarget(query);
+        if (parsedQuery?.isAbsolute) {
+          const expanded = expandRedactedHomePath(parsedQuery.cleanPath);
+          if (expanded !== parsedQuery.cleanPath) {
+            const dirSlash = parsedQuery.isExplicitDir ? '/' : '';
+            const lineSuffix = formatLocalFileLineSuffix(parsedQuery.lineStart, parsedQuery.lineEnd) ?? '';
+            effectiveQuery = `${expanded}${dirSlash}${lineSuffix}`;
+          }
+        }
+      }
+
       const candidate = resolveProjectFileLinkCandidate({
-        rawPath: query,
+        rawPath: effectiveQuery,
         projectRootPath: project.rootPath,
         folderLabel:
           typeof project.folderLabel === 'string' && project.folderLabel
