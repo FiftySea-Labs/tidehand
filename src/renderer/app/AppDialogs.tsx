@@ -155,7 +155,11 @@ export function AppDialogs(props: AppDialogsProps) {
       <Show when={newItem()}>
         {(item) => (
           <SolidLoading>
-            <Modal title={t(`desktop.base.${item()}`)} onClose={props.onCloseDialog}>
+            <Modal
+              title={t(`desktop.base.${item()}`)}
+              class={props.dialog === 'newSchedule' || props.dialog === 'newFlow' ? 'modal-wide' : undefined}
+              onClose={props.onCloseDialog}
+            >
               <Show when={props.fromPicker && props.dialog !== 'new'}>
                 <button type="button" class="breadcrumb" onClick={() => props.onSetDialog('new')}>
                   <Icon name="back" />

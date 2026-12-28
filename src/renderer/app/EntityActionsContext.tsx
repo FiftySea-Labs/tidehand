@@ -373,7 +373,7 @@ export function EntityActionsProvider(
       {/* Edit Flow basics modal */}
       <Show when={findFlow(editingFlowId())}>
         {(flow) => (
-          <Modal title={t('desktop.flows.editBasics')} onClose={() => setEditingFlowId(undefined)}>
+          <Modal title={t('desktop.flows.editBasics')} class="modal-wide" onClose={() => setEditingFlowId(undefined)}>
             <FlowEditor
               flow={flow()}
               onSave={() => {

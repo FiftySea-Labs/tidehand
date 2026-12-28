@@ -115,14 +115,11 @@ export function BatchModelSwitchModal(props: { initialTarget?: ModelSelection; o
   const selectedCount = () => selectedIds().size;
 
   return (
-    <Modal title={t('desktop.batchSwitch.title')} onClose={props.onClose}>
+    <Modal title={t('desktop.batchSwitch.title')} class="modal-wide" onClose={props.onClose}>
       <div class="batch-switch-body">
         <Loading active={directory.loading() || bots.loading()} />
 
-        <div class="setting-row batch-switch-target-row">
-          <div class="setting-label">
-            <span>{t('desktop.batchSwitch.targetLabel')}</span>
-          </div>
+        <div class="batch-switch-target-row">
           <ModelPicker
             label={t('desktop.batchSwitch.targetLabel')}
             emptyLabel={t('desktop.batchSwitch.selectTarget')}

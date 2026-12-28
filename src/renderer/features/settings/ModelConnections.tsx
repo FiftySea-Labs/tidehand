@@ -440,7 +440,7 @@ export function ModelConnections(_props: { page?: string }) {
         {(item) => <ManualModelEditor connection={item} onClose={() => setManual(undefined)} />}
       </Show>
       <Show when={pickingDefault() && catalog.data()}>
-        <Modal title={t('desktop.base.defaultModel')} onClose={() => setPickingDefault(false)}>
+        <Modal title={t('desktop.base.defaultModel')} class="modal-wide" onClose={() => setPickingDefault(false)}>
           <div class="live-stack">
             <ModelPicker
               label={t('desktop.base.defaultModel')}

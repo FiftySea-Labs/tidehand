@@ -72,7 +72,7 @@ export function FlowPageModals(props: FlowPageModalsProps) {
       </Show>
 
       <Show when={props.editing}>
-        <Modal title={t('desktop.flows.editBasics')} onClose={props.onCloseEdit}>
+        <Modal title={t('desktop.flows.editBasics')} class="modal-wide" onClose={props.onCloseEdit}>
           <FlowEditor
             flow={props.flow}
             onSave={() => {

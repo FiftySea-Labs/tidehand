@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { quotaRemainingPercentForModel } from '../../../shared/model-routing';
 import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
@@ -8,6 +8,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchField } from '../../ui/live';
+import { isReducedMotion } from '../../ui/motion/reduced-motion';
 import type { ModelChoice, ModelDirectory, ModelRoute } from './model-types';
 import './styles/model-picker.css';
 
@@ -159,6 +160,24 @@ export function ModelPicker(props: {
   const compatible = (model: ModelChoice) =>
     !props.requireTools || model.tools === true || (scrubbedCatalog() && model.tools === undefined);
   let trigger: HTMLButtonElement | undefined;
+  let panel: HTMLDivElement | undefined;
+  let scrollFrame: number | undefined;
+  function cancelPendingScroll() {
+    if (scrollFrame !== undefined) {
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = undefined;
+    }
+  }
+  function closePanel(restoreFocus = false) {
+    cancelPendingScroll();
+    panel = undefined;
+    setOpen(false);
+    if (restoreFocus) trigger?.focus();
+  }
+  onCleanup(() => {
+    cancelPendingScroll();
+    panel = undefined;
+  });
 
   const favoriteIds = () => new Set((catalog.data()?.pickerPrefs?.favorites ?? []).map(selectionId));
 
@@ -497,8 +516,7 @@ export function ModelPicker(props: {
       );
     }
     if (!props.autoOpen) {
-      setOpen(false);
-      trigger?.focus();
+      closePanel(true);
     }
   }
 
@@ -524,13 +542,26 @@ export function ModelPicker(props: {
             aria-label={props.label}
             aria-expanded={open() ? 'true' : 'false'}
             onClick={() => {
-              if (!open()) {
-                setSearch('');
-                setDirect(props.selection?.kind === 'direct');
-                setHidden(false);
-                setBrowsed(sourceKey(props.selection) || sources()[0]?.key);
+              const nextOpen = !open();
+              if (!nextOpen) {
+                closePanel();
+                return;
               }
-              setOpen(!open());
+              setSearch('');
+              setDirect(props.selection?.kind === 'direct');
+              setHidden(false);
+              setBrowsed(sourceKey(props.selection) || sources()[0]?.key);
+              setOpen(true);
+              cancelPendingScroll();
+              scrollFrame = requestAnimationFrame(() => {
+                scrollFrame = undefined;
+                if (open() && panel?.isConnected && typeof panel.scrollIntoView === 'function') {
+                  panel.scrollIntoView({
+                    block: 'nearest',
+                    behavior: isReducedMotion() ? 'auto' : 'smooth',
+                  });
+                }
+              });
             }}
           >
             <span>{modelLabel(catalog.data(), props.selection) || props.emptyLabel}</span>
@@ -541,13 +572,15 @@ export function ModelPicker(props: {
 
       <Show when={open()}>
         <div
+          ref={(element) => {
+            panel = element;
+          }}
           class="model-picker-panel"
           onKeyDown={(event) => {
             if (!props.autoOpen && event.key === 'Escape') {
               event.preventDefault();
               event.stopPropagation();
-              setOpen(false);
-              trigger?.focus();
+              closePanel(true);
             }
           }}
         >
@@ -707,8 +740,7 @@ export function ModelPicker(props: {
                 onClick={() => {
                   props.onChange(undefined);
                   if (!props.autoOpen) {
-                    setOpen(false);
-                    trigger?.focus();
+                    closePanel(true);
                   }
                 }}
               >

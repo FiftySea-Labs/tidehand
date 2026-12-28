@@ -552,7 +552,11 @@ export function DesktopSchedules(props: {
       </Show>
       <Show when={duplicatingRule()}>
         {(source) => (
-          <Modal title={t('desktop.operations.scheduleDuplicate')} onClose={() => setDuplicatingRule(undefined)}>
+          <Modal
+            title={t('desktop.operations.scheduleDuplicate')}
+            class="modal-wide"
+            onClose={() => setDuplicatingRule(undefined)}
+          >
             <ScheduleEditor
               bots={props.bots}
               flows={props.flows}
@@ -567,7 +571,7 @@ export function DesktopSchedules(props: {
         )}
       </Show>
       <Show when={props.id === 'new'}>
-        <Modal title={t('desktop.base.newSchedule')} onClose={closeNewScheduleModal}>
+        <Modal title={t('desktop.base.newSchedule')} class="modal-wide" onClose={closeNewScheduleModal}>
           <ScheduleEditor
             bots={props.bots}
             flows={props.flows}
@@ -811,6 +815,7 @@ function ScheduleDetail(props: {
               ? 'desktop.operations.scheduleReschedule'
               : 'desktop.base.edit',
           )}
+          class="modal-wide"
           onClose={() => setEditing(false)}
         >
           <ScheduleEditor
