@@ -21,7 +21,7 @@ Implemented in `src/main/domains/workspace-file-resolver.ts` and exposed locally
 4. **Current session `session_file_history`** (`session_history` & `session_folder`, most recent first).
 5. **Bounded async BFS unique suffix match** (`workspace_bfs_unique`: max depth 8, max 4,000 directories, 250ms budget, max 2 concurrent walks, 30s LRU cache; returns `ambiguous: true` with up to 5 sanitized candidates when multiple files match rather than guessing).
 6. **Owner recent 50 sessions history** (`owner_history`, disabled for non-owner principals).
-7. **Owner `full_access` external read-only fallback** (`owner_external_readonly`): strictly owner-only, explicit absolute or `~/` paths, sensitive-blocked, issues a short-lived 15-minute `fileToken` bound to `botId + principalId + realPath + dev + ino` with `writable: false, editable: false`, and downgrades system-open actions to `showItemInFolder`.
+7. **Owner `full_access` external read-only fallback** (`owner_external_readonly`): strictly owner-only, explicit absolute or `~/` paths, sensitive-blocked, issues a short-lived 15-minute `fileToken` bound to `botId + principalId + realPath + dev + ino` (supporting both files and directories for Finder reveal) with `writable: false, editable: false`, and downgrades system-open actions to `showItemInFolder`.
 
 Non-owner principals are strictly confined to authorized workspace roots, filtered against `excludedSubdirs`, `.tidehand/`, and project scope, receive zero host absolute paths, and observe uniform `NOT_FOUND` errors.
 

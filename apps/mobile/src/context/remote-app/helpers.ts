@@ -96,6 +96,7 @@ function areRuntimeSummariesEqual(
     a.pendingAttentionCount === b.pendingAttentionCount &&
     a.unreadDone === b.unreadDone &&
     a.hasUnreadMessage === b.hasUnreadMessage &&
+    a.readCursorAt === b.readCursorAt &&
     a.contextPercent === b.contextPercent &&
     a.planMode === b.planMode &&
     a.pinned === b.pinned &&
@@ -140,6 +141,7 @@ export function areGroupSessionsEqual(
           row.groupChatId === incoming[idx]?.groupChatId &&
           row.title === incoming[idx]?.title &&
           row.updatedAt === incoming[idx]?.updatedAt &&
+          row.lastReadAt === incoming[idx]?.lastReadAt &&
           row.archived === incoming[idx]?.archived &&
           row.pinned === incoming[idx]?.pinned &&
           areRuntimeSummariesEqual(row.runtimeSummary, incoming[idx]?.runtimeSummary),

@@ -1355,7 +1355,9 @@ test('desktop-in-app-updates: skipVersion, dismissSucceededUpgrade, moveToApplic
   await service.handlers['updates.cancelScheduledInstall']!({});
   equal(cancelledSchedule, true);
 
-  // installOnQuit refuses when active runs exist, and hands off silently (`relaunch: false`) when idle.
+  // installOnQuit refuses when skipped, refuses when active runs exist, and hands off silently (`relaunch: false`) when idle.
+  equal(service.canInstallOnQuit(), false);
+  await service.handlers['updates.skipVersion']!({ version: '' });
   activeRuns = 1;
   equal(service.canInstallOnQuit(), false);
   activeRuns = 0;
@@ -1641,4 +1643,40 @@ test('CR regressions: quit handover guard blocks reentrancy, remote restarting b
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('skippedVersion suppresses installOnQuit and maybeInstallOnIdle', async () => {
+  const store = createMemoryStore();
+  let installed = false;
+  const skippedService = createUpdateService({
+    store,
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    getSystemIdle: () => ({ state: 'idle', idleSeconds: 900 }),
+    openExternalUrl: async () => {},
+    backend: {
+      nativeInstallSupported: true,
+      async check() {
+        return { available: true, downloaded: true, release: { version: '0.1.40' } };
+      },
+      quitAndInstall() {
+        installed = true;
+      },
+    },
+  });
+  await skippedService.handlers['updates.setPreferences']({
+    autoInstallOnIdle: true,
+    installOnQuit: true,
+  });
+  await skippedService.checkForUpdates();
+  equal(skippedService.canInstallOnQuit(), true);
+
+  await skippedService.handlers['updates.skipVersion']({ version: '0.1.40' });
+  equal(skippedService.canInstallOnQuit(), false);
+  const idleOutcome = await skippedService.maybeInstallOnIdle();
+  equal(idleOutcome.triggered, false);
+  equal(idleOutcome.blockReason, 'version_skipped');
+  equal(installed, false);
+  skippedService.dispose();
 });

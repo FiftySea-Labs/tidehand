@@ -18,7 +18,7 @@ export interface ProjectFileStageProps {
   lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
   pdfTargetPage?: number;
   pdfTargetPageSeq?: number;
-  lineJump?: { lineStart: number; lineEnd?: number; seq: number };
+  lineJump?: { relPath: string; lineStart: number; lineEnd?: number; seq: number };
   onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
   onOpenConversation: (conv: ProjectConversationSummary) => void;
   onOpenSearchWithQuery?: (query: string) => void;
@@ -33,7 +33,7 @@ export interface ProjectFileStageProps {
 const SPEECH_READABLE_EXTS = new Set(['.md', '.markdown', '.txt', '.rst', '.org', '.adoc']);
 
 export function runProjectFileLineJump(params: {
-  lineJump: () => { lineStart: number; lineEnd?: number; seq: number } | undefined;
+  lineJump: () => { relPath: string; lineStart: number; lineEnd?: number; seq: number } | undefined;
   selectionLineNumber: () => number | undefined;
   selectionKind: () => 'file' | 'dir';
   selectionRelPath: () => string;
@@ -58,7 +58,7 @@ export function runProjectFileLineJump(params: {
     }),
     ({ jump, selLine, kind, selRel, loadedRel, tier }) => {
       if (kind !== 'file' || !loadedRel || loadedRel !== selRel) return;
-      if (jump && jump.seq !== lastSeq && jump.lineStart >= 1) {
+      if (jump && jump.relPath === selRel && jump.seq !== lastSeq && jump.lineStart >= 1) {
         lastSeq = jump.seq;
         lastSelectionLineKey = `${selRel}:${jump.lineStart}`;
         params.setScrollLine(jump.lineStart);

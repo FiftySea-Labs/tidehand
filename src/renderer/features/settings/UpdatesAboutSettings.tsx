@@ -375,20 +375,21 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                       >
                         <div class="update-progress-fill" style={{ width: `${dlPct()}%` }} />
                       </div>
-                      <Show when={dlProgress() && dlProgress()!.bytesPerSecond > 0}>
-                        <div class="update-progress-meta">
-                          <span>{formatUpdateSpeed(dlProgress()!.bytesPerSecond)}</span>
-                          <span>
-                            {dlProgress()!.totalBytes > 0
-                              ? t('desktop.settingsGeneral.updateEta', {
-                                  eta: formatUpdateEta(
-                                    Math.max(0, dlProgress()!.totalBytes - dlProgress()!.transferredBytes),
-                                    dlProgress()!.bytesPerSecond,
-                                  ),
-                                })
-                              : ''}
-                          </span>
-                        </div>
+                      <Show when={dlProgress() && dlProgress()!.bytesPerSecond > 0 ? dlProgress() : undefined}>
+                        {(p) => {
+                          const eta = () =>
+                            p().totalBytes > 0
+                              ? formatUpdateEta(Math.max(0, p().totalBytes - p().transferredBytes), p().bytesPerSecond)
+                              : '';
+                          return (
+                            <div class="update-progress-meta">
+                              <span>{formatUpdateSpeed(p().bytesPerSecond)}</span>
+                              <Show when={eta()}>
+                                <span>{t('desktop.settingsGeneral.updateEta', { eta: eta() })}</span>
+                              </Show>
+                            </div>
+                          );
+                        }}
                       </Show>
                     </div>
                   </div>

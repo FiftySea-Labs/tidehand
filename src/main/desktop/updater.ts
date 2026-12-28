@@ -350,6 +350,12 @@ export function createUpdateService(options: UpdateServiceOptions) {
     };
   }
 
+  function isVersionSkipped(prefs: StoredUpdatePreferencesPayload, version?: string): boolean {
+    const skipped = prefs.skippedVersion?.trim();
+    const target = version?.trim();
+    return Boolean(skipped && target && compareSemver(target, skipped) <= 0);
+  }
+
   function computeReadiness(unattended = false) {
     const safeCount = (fn?: () => number): number => {
       if (!fn) return 0;
@@ -699,6 +705,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
     if (options.getPendingRestart?.()?.phase === 'restarting') return false;
     const prefs = readPreferences();
     if (!prefs.installOnQuit) return false;
+    if (isVersionSkipped(prefs, downloadedRelease?.version ?? availableRelease?.version)) return false;
     return computeReadiness(false).safeToRestart;
   }
 
@@ -710,6 +717,9 @@ export function createUpdateService(options: UpdateServiceOptions) {
 
   async function maybeInstallOnIdle(): Promise<{ triggered: boolean; blockReason: string | null }> {
     const prefs = readPreferences();
+    if (status === 'downloaded' && isVersionSkipped(prefs, downloadedRelease?.version ?? availableRelease?.version)) {
+      return { triggered: false, blockReason: 'version_skipped' };
+    }
     const idle = options.getSystemIdle?.() ?? { state: 'unknown' as UpdateSystemIdleState, idleSeconds: 0 };
     const readiness = computeReadiness(true);
     const blockReason = getIdleAutoInstallBlockReason({

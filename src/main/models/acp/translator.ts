@@ -159,6 +159,18 @@ export class AcpUpdateTranslator {
     return this.text.trim().length > 0 ? this.text : this.lastArchivedText;
   }
 
+  /** True only when post-tool final-answer text has been emitted (excludes pre-tool narration). */
+  get hasFinalAnswerText(): boolean {
+    return this.text.trim().length > 0;
+  }
+
+  /** Ensures the next streamed text chunk after a mid-turn steer handoff starts on a new paragraph. */
+  noteSteerBoundary(): void {
+    if (this.text.length > 0) {
+      this.needsParagraphBreak = true;
+    }
+  }
+
   get latestUsage(): Data | undefined {
     return this.usage;
   }

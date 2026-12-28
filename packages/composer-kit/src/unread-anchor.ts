@@ -119,14 +119,27 @@ export function hasClientSessionUnreadMessages(
  * Stateful per-visit latch that captures the unread boundary once per `sessionKey`
  * before foreground auto-`markRead` updates `lastReadAt`.
  */
-export function createSessionUnreadEntryTracker(): SessionUnreadEntryTracker {
+const DEFAULT_HYDRATION_PROMOTION_WINDOW_MS = 2_500;
+
+export function createSessionUnreadEntryTracker(options?: {
+  now?: () => number;
+  promotionWindowMs?: number;
+}): SessionUnreadEntryTracker {
+  const now = options?.now ?? Date.now;
+  const promotionWindowMs = options?.promotionWindowMs ?? DEFAULT_HYDRATION_PROMOTION_WINDOW_MS;
   let activeKey: string | undefined;
+  let enteredAtMs = 0;
+  let clearedExplicitly = false;
+  let lockedNoPromotion = false;
   let snapshot: SessionUnreadEntrySnapshot = UNSETTLED_SNAPSHOT;
 
   return {
     observe(sessionKey, session, latestReplyAt) {
       if (sessionKey !== activeKey) {
         activeKey = sessionKey;
+        enteredAtMs = now();
+        clearedExplicitly = false;
+        lockedNoPromotion = false;
         snapshot = UNSETTLED_SNAPSHOT;
       }
 
@@ -134,12 +147,31 @@ export function createSessionUnreadEntryTracker(): SessionUnreadEntryTracker {
         return UNSETTLED_SNAPSHOT;
       }
 
-      if (!snapshot.settled && session) {
-        snapshot = {
-          settled: true,
-          hadUnread: hasClientSessionUnreadMessages(session, latestReplyAt),
-          readCursor: resolveClientSessionReadCursor(session),
-        };
+      if (session && !clearedExplicitly) {
+        const unreadNow = hasClientSessionUnreadMessages(session, latestReplyAt);
+        const cursorNow = resolveClientSessionReadCursor(session);
+        if (!snapshot.settled) {
+          snapshot = {
+            settled: true,
+            hadUnread: unreadNow,
+            readCursor: cursorNow,
+          };
+        } else if (!snapshot.hadUnread && !lockedNoPromotion) {
+          const cursorAdvanced =
+            cursorNow !== undefined && snapshot.readCursor !== undefined && cursorNow > snapshot.readCursor;
+          if (cursorAdvanced || now() - enteredAtMs > promotionWindowMs) {
+            lockedNoPromotion = true;
+          } else if (unreadNow) {
+            // Promote stale Frame-1 cache (`hadUnread: false`) when a fresher server snapshot
+            // arrives during the initial hydration window (Push Notification / deep-link / SWR),
+            // while never popping up a sticky divider for live arrivals later during an active visit.
+            snapshot = {
+              settled: true,
+              hadUnread: true,
+              readCursor: cursorNow,
+            };
+          }
+        }
       }
 
       return snapshot;
@@ -147,6 +179,8 @@ export function createSessionUnreadEntryTracker(): SessionUnreadEntryTracker {
 
     clearForActiveSession() {
       if (!activeKey) return;
+      clearedExplicitly = true;
+      lockedNoPromotion = true;
       snapshot = {
         settled: true,
         hadUnread: false,

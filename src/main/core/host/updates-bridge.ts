@@ -5,7 +5,7 @@ import type {
   RemoteHostUpdateState,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
-import type { UpdateChannel } from '../../../shared/update-policy';
+import { compareSemver, type UpdateChannel } from '../../../shared/update-policy';
 import { createHostUpdateService, type HostUpdateService } from '../../desktop/host-update-drain';
 import type { SucceededUpgradeInfo } from '../../desktop/update-install-guard';
 import type { UpdateSystemIdleState } from '../../desktop/update-readiness';
@@ -160,9 +160,12 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
     isSchedulerPausedForUpdate: () => hostUpdates.isSchedulerPausedForUpdate(),
     getDownloadedVersion: () => {
       const state = updates.getState();
-      return state.status === 'downloaded' && state.nativeSupported
-        ? (state.downloadedRelease?.version ?? state.availableRelease?.version)
-        : undefined;
+      if (state.status !== 'downloaded' || !state.nativeSupported) return undefined;
+      const version = state.downloadedRelease?.version ?? state.availableRelease?.version;
+      if (version && state.skippedVersion && compareSemver(version, state.skippedVersion) <= 0) {
+        return undefined;
+      }
+      return version;
     },
     dispose() {
       hostUpdates.dispose();

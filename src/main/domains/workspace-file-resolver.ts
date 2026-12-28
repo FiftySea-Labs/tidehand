@@ -58,6 +58,7 @@ interface OwnerExternalFileTokenEntry {
   realPath: string;
   displayPath: string;
   name: string;
+  entryKind: 'file' | 'directory';
   dev: number;
   ino: number;
   mtimeMs: number;
@@ -257,8 +258,10 @@ export function issueOwnerExternalFileToken(params: {
   principalId: string;
   realPath: string;
   displayPath: string;
+  entryKind?: 'file' | 'directory';
   statInfo: { dev: number; ino: number; mtimeMs: number };
 }): string {
+  const entryKind = params.entryKind ?? 'file';
   const nowMs = Date.now();
   pruneOwnerExternalTokens(nowMs);
   for (const existing of ownerExternalTokens.values()) {
@@ -266,6 +269,7 @@ export function issueOwnerExternalFileToken(params: {
       existing.botId === params.botId &&
       existing.principalId === params.principalId &&
       existing.realPath === params.realPath &&
+      existing.entryKind === entryKind &&
       existing.dev === params.statInfo.dev &&
       existing.ino === params.statInfo.ino
     ) {
@@ -282,6 +286,7 @@ export function issueOwnerExternalFileToken(params: {
     realPath: params.realPath,
     displayPath: params.displayPath,
     name: basename(params.realPath),
+    entryKind,
     dev: params.statInfo.dev,
     ino: params.statInfo.ino,
     mtimeMs: Math.round(params.statInfo.mtimeMs),
@@ -314,7 +319,7 @@ export function resolveOwnerExternalFileToken(params: {
     const real = realpathSync(entry.realPath);
     if (real !== entry.realPath || isHardBlockedPreviewPath(real, undefined, policyOpts)) return null;
     const info = statSync(real);
-    if (!info.isFile()) return null;
+    if (entry.entryKind === 'directory' ? !info.isDirectory() : !info.isFile()) return null;
     if (info.dev !== entry.dev || info.ino !== entry.ino) return null;
     entry.expiresAt = nowMs + OWNER_TOKEN_TTL_MS;
     return { realPath: real, displayPath: entry.displayPath, name: entry.name };
@@ -912,14 +917,24 @@ export async function resolveWorkspaceFileTarget(params: {
       if (allowOwnerExternal) {
         const info = statSync(real);
         if (info.isDirectory()) {
+          const displayPath = formatTildeDisplayPath(real);
+          const fileToken = issueOwnerExternalFileToken({
+            botId: params.botId,
+            principalId: params.principalId,
+            realPath: real,
+            displayPath,
+            entryKind: 'directory',
+            statInfo: info,
+          });
           return {
             found: true,
             entryKind: 'directory',
             ...(params.isRemote ? {} : { path: real }),
-            displayPath: formatTildeDisplayPath(real),
+            displayPath,
             name: basename(real),
             mtimeMs: Math.round(info.mtimeMs),
             isExternal: true,
+            fileToken,
             source: 'owner_external_readonly',
             ...anchorFields,
           };

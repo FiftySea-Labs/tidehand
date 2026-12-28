@@ -160,10 +160,13 @@ export function WorkspaceFilePreviewModal(props: {
             query,
           });
           if (epoch !== fetchEpoch) return;
-          if (resolved.found && (resolved.fileToken || resolved.path || resolved.relativePath)) {
+          if (
+            resolved.found &&
+            (resolved.fileToken || resolved.path || resolved.displayPath || resolved.relativePath)
+          ) {
             await loadForPath(
-              resolved.path ?? resolved.relativePath ?? query,
-              resolved.relativePath ?? resolved.displayPath ?? query,
+              resolved.path ?? resolved.displayPath ?? resolved.relativePath ?? query,
+              resolved.displayPath ?? resolved.relativePath ?? query,
               resolved.fileToken,
             );
             return;
@@ -196,7 +199,7 @@ export function WorkspaceFilePreviewModal(props: {
       kind: data()?.previewKind,
       dataUrl: data()?.dataUrl,
       reason: data()?.reason,
-      path: data()?.relativePath ?? data()?.path,
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
       fileToken: data()?.fileToken ?? props.fileToken,
     }),
     ({ kind, dataUrl, reason, path, fileToken }) => {
@@ -239,7 +242,7 @@ export function WorkspaceFilePreviewModal(props: {
   createEffect(
     () => ({
       kind: data()?.previewKind,
-      path: data()?.relativePath ?? data()?.path,
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
       fileToken: data()?.fileToken ?? props.fileToken,
       dataUrl: data()?.dataUrl,
       name: data()?.name,
@@ -288,7 +291,7 @@ export function WorkspaceFilePreviewModal(props: {
   createEffect(
     () => ({
       kind: data()?.previewKind,
-      path: data()?.relativePath ?? data()?.path,
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
       fileToken: data()?.fileToken ?? props.fileToken,
     }),
     ({ kind, path, fileToken }) => {
@@ -323,7 +326,7 @@ export function WorkspaceFilePreviewModal(props: {
   createEffect(
     () => ({
       kind: data()?.previewKind,
-      path: data()?.relativePath ?? data()?.path,
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
       fileToken: data()?.fileToken ?? props.fileToken,
     }),
     ({ kind, path, fileToken }) => {
@@ -373,9 +376,10 @@ export function WorkspaceFilePreviewModal(props: {
     if (!f) return;
     void invoke('workspace.quickLook', {
       botId: props.botId,
+      ...(props.sessionId ? { sessionId: props.sessionId } : {}),
       ...(f.fileToken || props.fileToken
         ? { fileToken: f.fileToken ?? props.fileToken }
-        : { path: f.path, relativePath: f.relativePath ?? props.entry.displayPath }),
+        : { path: f.path, relativePath: f.displayPath ?? f.relativePath ?? props.entry.displayPath }),
     }).catch(() => {});
   }
 
@@ -405,7 +409,8 @@ export function WorkspaceFilePreviewModal(props: {
       () =>
         invoke('workspace.writeFile', {
           botId: props.botId,
-          path: file.path,
+          ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+          path: file.path || file.displayPath || props.entry.displayPath,
           content: draft(),
         }),
       () => {
@@ -429,8 +434,9 @@ export function WorkspaceFilePreviewModal(props: {
         if (file.previewKind === 'html' && !remote.isRemote()) {
           void invoke<WorkspaceFilePreviewData>('workspace.previewFile', {
             botId: props.botId,
+            ...(props.sessionId ? { sessionId: props.sessionId } : {}),
             path: savedPath,
-            relativePath: props.entry.displayPath,
+            relativePath: file.displayPath ?? props.entry.displayPath,
           })
             .then((refreshed) => {
               if (savedEpoch !== fetchEpoch) return;

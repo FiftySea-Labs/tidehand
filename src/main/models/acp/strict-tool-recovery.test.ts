@@ -101,6 +101,25 @@ rl.on('line', async (line) => {
       }
       if (text.includes('ALWAYS_FAIL_TWICE')) mode = 'fail_twice';
       else if (text.includes('EMPTY_SECOND_TURN')) mode = 'empty_second';
+      else if (text.includes('PRE_TOOL_NARRATION')) {
+        // Emit brief pre-tool narration + tool_call before permission denial (real-world ACP behavior)
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'sess-recovery-1',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me check that first.' } },
+          },
+        });
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'sess-recovery-1',
+            update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'run_command', kind: 'execute', status: 'in_progress' },
+          },
+        });
+      }
       await askHost('session/request_permission', {
         sessionId: 'sess-recovery-1',
         toolCall: { toolCallId: 'tc-1', name: 'run_command', kind: 'execute', rawInput: { command: 'python3 -c 1' } },
@@ -199,6 +218,10 @@ rl.on('line', async (line) => {
     //    while keeping the TideHand prompt envelope prefix intact.
     const recovered = await executeAcpTurn(processes, makeInput('Analyze records'), makeProfile());
     assert.equal(recovered.text, 'Recovered using gathered context.');
+
+    // 1b. Pre-tool narration archived before tool_call must NOT block single-shot strict-mode recovery.
+    const recoveredAfterNarration = await executeAcpTurn(processes, makeInput('PRE_TOOL_NARRATION'), makeProfile());
+    assert.equal(recoveredAfterNarration.text, 'Recovered using gathered context.');
 
     // 2. If recovery prompt ALSO calls unauthorized `run_command`, cap at 1 recovery and fail with MODEL_TOOL_DENIED.
     await assert.rejects(executeAcpTurn(processes, makeInput('ALWAYS_FAIL_TWICE'), makeProfile()), (err: unknown) =>

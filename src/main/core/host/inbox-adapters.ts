@@ -11,6 +11,7 @@ import { isOwnerPolicy, type createRemoteService, type RemoteAclStore } from '..
 import {
   canAccessGroupSession,
   canAccessSession,
+  canPolicyReadGroupInboxRunItem,
   canWriteGroupSession,
   canWriteSession,
   evaluateAttentionAccess,
@@ -197,6 +198,7 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
           if (!isGroupReadable(mode)) return false;
           const gc = store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, item.entity.id);
           if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
+          if (!canPolicyReadGroupInboxRunItem(store, policy, item)) return false;
           if (item.entity.sessionId) {
             const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
               STORE_TABLES.group_sessions,

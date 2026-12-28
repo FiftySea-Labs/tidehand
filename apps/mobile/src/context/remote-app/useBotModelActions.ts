@@ -39,15 +39,15 @@ export function useBotModelActions(deps: BotModelActionDeps) {
   } = deps;
 
   const botSelectQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const sessionSelectQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const sessionLastCommittedOverrideRef = useRef<Map<string, Record<string, unknown> | undefined>>(new Map());
   const botVersionFloorRef = useRef<Map<string, number>>(new Map());
 
   const setConversationModelOverride = useCallback(
     async (botId: string, sessionId: string, selection: Record<string, unknown> | null) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl) return undefined;
+      if (!chatCtrlRef.current) return undefined;
       const hostId = activeHostRef.current?.hostId ?? '';
-      const prevConv = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
-      const previousOverride = prevConv?.modelOverride;
+      const queueKey = `${hostId}:${botId}:${sessionId}`;
       const optimisticSelection = selection ?? undefined;
       const token = sharedModelSwitchWriteFence.beginWrite(
         `session:${botId}:${sessionId}`,
@@ -66,8 +66,25 @@ export function useBotModelActions(deps: BotModelActionDeps) {
             : c,
         ),
       }));
+      const prevQueue = sessionSelectQueueRef.current.get(queueKey) ?? Promise.resolve();
+      let releaseQueue!: () => void;
+      const nextQueue = new Promise<void>((resolve) => {
+        releaseQueue = resolve;
+      });
+      sessionSelectQueueRef.current.set(queueKey, nextQueue);
+      await prevQueue;
+      const fallbackOverride = sessionLastCommittedOverrideRef.current.has(queueKey)
+        ? sessionLastCommittedOverrideRef.current.get(queueKey)
+        : (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId)?.modelOverride;
       try {
-        const updated = await ctrl.setConversationModelOverride(botId, sessionId, selection);
+        const activeCtrl = chatCtrlRef.current;
+        if (!activeCtrl || (activeHostRef.current?.hostId ?? '') !== hostId) {
+          sharedModelSwitchWriteFence.finishWrite(token, false);
+          return undefined;
+        }
+        const updated = await activeCtrl.setConversationModelOverride(botId, sessionId, selection);
+        const committedOverride = updated ? updated.modelOverride : optimisticSelection;
+        sessionLastCommittedOverrideRef.current.set(queueKey, committedOverride);
         const isLatest = sharedModelSwitchWriteFence.finishWrite(token, true);
         if (!isLatest || (activeHostRef.current?.hostId ?? '') !== hostId) return updated;
         setConversationsByBot((prev) => ({
@@ -79,7 +96,7 @@ export function useBotModelActions(deps: BotModelActionDeps) {
                   ...(updated
                     ? { version: updated.version ?? c.version, updatedAt: updated.updatedAt ?? c.updatedAt }
                     : {}),
-                  modelOverride: updated ? updated.modelOverride : optimisticSelection,
+                  modelOverride: committedOverride,
                   modelOverrideUpdatedAt: updated?.modelOverrideUpdatedAt ?? Date.now(),
                 }
               : c,
@@ -95,13 +112,18 @@ export function useBotModelActions(deps: BotModelActionDeps) {
               c.id === sessionId
                 ? {
                     ...c,
-                    modelOverride: previousOverride,
+                    modelOverride: fallbackOverride,
                   }
                 : c,
             ),
           }));
         }
         throw err;
+      } finally {
+        releaseQueue();
+        if (sessionSelectQueueRef.current.get(queueKey) === nextQueue) {
+          sessionSelectQueueRef.current.delete(queueKey);
+        }
       }
     },
     [activeHostRef, chatCtrlRef, conversationsByBotRef, setConversationsByBot],

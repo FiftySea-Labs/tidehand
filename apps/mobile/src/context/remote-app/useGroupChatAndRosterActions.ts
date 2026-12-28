@@ -765,6 +765,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
                     ? {
                         runtimeSummary: clearSessionRuntimeSummaryOnRead(s.runtimeSummary, {
                           isRunning: hasActiveGroupRun,
+                          readAt: readWatermark,
                         }),
                       }
                     : {}),

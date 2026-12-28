@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { buildFailClosedPolicy, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../../remote/acl/types';
+import { createRemoteAclEnforcer } from '../../remote/acl/enforcer';
 import { createHostInboxAdapters } from './inbox-adapters';
 
 function makeItem(overrides: Partial<UnifiedInboxItem> = {}): UnifiedInboxItem {
@@ -32,6 +33,10 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
         defaultMode: 'none',
         grants: { 'flow-run': 'run', 'flow-ro': 'view_results' },
         canToggleSchedules: false,
+      },
+      groups: {
+        defaultMode: 'none',
+        grants: { 'grp-1': 'chat_shared' },
       },
     };
 
@@ -73,6 +78,7 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
     const adapters = createHostInboxAdapters({
       store: {
         get: (table: string, id: string) => records.get(`${table}:${id}`),
+        list: () => [],
       } as never,
       domains: { handlers: {} } as never,
       remoteAcl: {
@@ -151,5 +157,125 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
     // Unread session visibility
     assert.equal(canAccessUnreadSession('member:alice', 'bot', 'bot-1', 'sess-1'), true);
     assert.equal(canAccessUnreadSession('member:alice', 'bot', 'bot-1', 'sess-owner'), false);
+
+    // Group failed_bot_turn & switch_offer lane isolation for non-owner guests
+    records.set('group_chats:grp-1', {
+      id: 'grp-1',
+      version: 1,
+      name: 'Shared Group',
+      memberBotIds: ['bot-1', 'bot-secret'],
+    });
+    records.set('group_sessions:gsess-shared', {
+      id: 'gsess-shared',
+      version: 1,
+      groupChatId: 'grp-1',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'shared',
+    });
+    records.set('runs:run-grp-owner', {
+      id: 'run-grp-owner',
+      status: 'failed',
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'gsess-shared' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    });
+    records.set('runs:run-grp-alice-secret-bot', {
+      id: 'run-grp-alice-secret-bot',
+      status: 'failed',
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-secret' },
+        target: { sessionId: 'gsess-shared' },
+        origin: { kind: 'remote_mobile', principalId: 'member:alice' },
+      },
+    });
+    records.set('runs:run-grp-alice-ok', {
+      id: 'run-grp-alice-ok',
+      status: 'failed',
+      request: {
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'gsess-shared' },
+        origin: { kind: 'remote_mobile', principalId: 'member:alice' },
+      },
+    });
+    const grpItem = (runId: string, botId: string) =>
+      makeItem({
+        kind: 'failed_bot_turn',
+        group: 'fix',
+        entity: { kind: 'group', id: 'grp-1', name: 'Shared Group', sessionId: 'gsess-shared', runId },
+        payload: { runId, botId },
+      });
+    // Alice cannot read Owner's failed group run or an unauthorized member BOT's failed run,
+    // but can read her own failed run on an authorized member BOT.
+    assert.equal(canReadItem('member:alice', grpItem('run-grp-owner', 'bot-1')), false);
+    assert.equal(canReadItem('member:alice', grpItem('run-grp-alice-secret-bot', 'bot-secret')), false);
+    assert.equal(canReadItem('member:alice', grpItem('run-grp-alice-ok', 'bot-1')), true);
+
+    // Remote `inbox.snapshot` result filter must enforce the exact same group-lane & member-BOT ACL
+    // across `items`, `resolved`, and `counts`.
+    const enforcer = createRemoteAclEnforcer({
+      store: {
+        get: (table: string, id: string) => records.get(`${table}:${id}`),
+        list: () => [],
+      } as never,
+      aclStore: {
+        resolvePolicy: () => memberPolicy,
+      } as never,
+    });
+    const rawSnapshot = {
+      items: [
+        grpItem('run-grp-owner', 'bot-1'),
+        grpItem('run-grp-alice-secret-bot', 'bot-secret'),
+        grpItem('run-grp-alice-ok', 'bot-1'),
+      ],
+      unreadConversations: [],
+      resolved: [
+        {
+          id: 'res-owner',
+          kind: 'failed_bot_turn',
+          ref: 'group:gsess-shared:bot-1',
+          entity: {
+            kind: 'group',
+            id: 'grp-1',
+            name: 'Shared Group',
+            sessionId: 'gsess-shared',
+            runId: 'run-grp-owner',
+          },
+          resolvedAt: 2000,
+        },
+        {
+          id: 'res-alice-ok',
+          kind: 'failed_bot_turn',
+          ref: 'group:gsess-shared:bot-1',
+          entity: {
+            kind: 'group',
+            id: 'grp-1',
+            name: 'Shared Group',
+            sessionId: 'gsess-shared',
+            runId: 'run-grp-alice-ok',
+          },
+          resolvedAt: 2000,
+        },
+      ],
+      counts: { actionable: 3, decide: 0, fix: 3, review: 0, unread: 0, total: 3 },
+    };
+    const filtered = enforcer.filterRpcResult(memberPolicy, 'inbox.snapshot', {}, rawSnapshot) as {
+      items: Array<{ entity: { runId?: string } }>;
+      resolved: Array<{ id: string }>;
+      counts: { fix: number; total: number };
+    };
+    assert.deepEqual(
+      filtered.items.map((entry) => entry.entity.runId),
+      ['run-grp-alice-ok'],
+    );
+    assert.deepEqual(
+      filtered.resolved.map((entry) => entry.id),
+      ['res-alice-ok'],
+    );
+    assert.equal(filtered.counts.fix, 1);
   });
 });

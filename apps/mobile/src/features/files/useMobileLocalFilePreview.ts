@@ -629,7 +629,7 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
 
       if (res.entryKind === 'directory') {
         if (onOpenDirectory) {
-          onOpenDirectory(res.relativePath ?? res.displayPath ?? '');
+          onOpenDirectory(res.displayPath ?? res.relativePath ?? '');
         } else {
           copyPath(res.displayPath ?? trimmed);
         }
@@ -638,7 +638,7 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
 
       await openResolvedWorkspaceFile({
         targetBotId,
-        relativePath: res.relativePath,
+        relativePath: res.displayPath ?? res.relativePath,
         fileToken: res.fileToken,
         displayPath: res.displayPath ?? res.relativePath ?? displayName,
         name: res.name ?? displayName,
@@ -665,29 +665,60 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
     ],
   );
 
+  const ambiguousTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearAmbiguousTimer = useCallback(() => {
+    if (ambiguousTimerRef.current) {
+      clearTimeout(ambiguousTimerRef.current);
+      ambiguousTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    clearAmbiguousTimer();
+    return clearAmbiguousTimer;
+  }, [botId, clearAmbiguousTimer, sessionId]);
+
   const handleSelectAmbiguousCandidate = useCallback(
     (candidate: MobileAmbiguousFileCandidate, state: MobileAmbiguousFileState) => {
+      clearAmbiguousTimer();
       setAmbiguousState(null);
       const targetBotId = state.botId ?? botId;
       if (!targetBotId) return;
       const name = candidate.displayPath.split('/').filter(Boolean).pop() ?? candidate.displayPath;
-      void openResolvedWorkspaceFile({
-        targetBotId,
-        relativePath: candidate.relativePath,
-        displayPath: candidate.displayPath,
-        name,
-        lineStart: state.lineStart,
-        lineEnd: state.lineEnd,
-      });
+      const open = () => {
+        void openResolvedWorkspaceFile({
+          targetBotId,
+          relativePath: candidate.displayPath || candidate.relativePath,
+          displayPath: candidate.displayPath,
+          name,
+          lineStart: state.lineStart,
+          lineEnd: state.lineEnd,
+        });
+      };
+      // Wait for iOS UIKit modal dismissal transition before presenting ArtifactPreviewModal
+      // to avoid simultaneous dual-Modal presentation collisions.
+      if (Platform.OS === 'ios') {
+        ambiguousTimerRef.current = setTimeout(() => {
+          ambiguousTimerRef.current = null;
+          open();
+        }, 380);
+      } else {
+        open();
+      }
     },
-    [botId, openResolvedWorkspaceFile],
+    [botId, clearAmbiguousTimer, openResolvedWorkspaceFile],
   );
+
+  const closeAmbiguous = useCallback(() => {
+    clearAmbiguousTimer();
+    setAmbiguousState(null);
+  }, [clearAmbiguousTimer]);
 
   return {
     openLocalPath,
     openResolvedWorkspaceFile,
     ambiguousState,
-    closeAmbiguous: () => setAmbiguousState(null),
+    closeAmbiguous,
     handleSelectAmbiguousCandidate,
   };
 }

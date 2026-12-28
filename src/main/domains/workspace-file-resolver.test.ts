@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,7 @@ import {
   clearOwnerExternalFileTokensForTest,
   findUniqueFileByBoundedBfs,
   isHardBlockedPreviewPath,
+  resolveApprovedExternalTokenPath,
   resolveOwnerExternalFileToken,
   resolveProjectRelativeFileTarget,
   resolveWorkspaceFileTarget,
@@ -415,4 +416,37 @@ test('resolveProjectRelativeFileTarget finds bare filenames in project subdirect
 
   const bfsOnly = await findUniqueFileByBoundedBfs(prjDir, '2026-12-28.md');
   assert.equal(bfsOnly.status, 'unique');
+});
+
+test('Stage 7 owner_external_readonly issues directory fileToken for Finder reveal', async (t) => {
+  clearOwnerExternalFileTokensForTest();
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-ext-dir-'));
+  const wsDir = join(root, 'ws');
+  const extDir = join(root, 'external-reports');
+  mkdirSync(wsDir, { recursive: true });
+  mkdirSync(extDir, { recursive: true });
+  const store = openWorkspace(join(root, 'data'));
+  t.after(() => {
+    clearOwnerExternalFileTokensForTest();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const resolved = await resolveWorkspaceFileTarget({
+    store,
+    botId: 'bot-ext-dir',
+    principalId: 'owner',
+    isOwner: true,
+    isRemote: false,
+    permissionPolicy: 'trusted',
+    roots: [{ root: wsDir, label: 'ws', writable: true }],
+    exclusionSets: [],
+    query: extDir,
+  });
+  assert.equal(resolved.found, true);
+  assert.equal(resolved.entryKind, 'directory');
+  assert.equal(resolved.source, 'owner_external_readonly');
+  assert.ok(resolved.fileToken, 'Stage 7 external directory must issue an inode-bound fileToken');
+  const verified = resolveApprovedExternalTokenPath('bot-ext-dir', resolved.fileToken!, 'owner', false);
+  assert.equal(verified.realPath, realpathSync(extDir));
 });

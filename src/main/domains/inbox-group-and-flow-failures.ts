@@ -234,7 +234,16 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
         // `runs` may come from lightweight `queryInboxRunProjections` (which omits `request.input`);
         // load the full run record by primary key so trigger message, dismissal, and retry eligibility check accurately.
         const fullRun = ctx.store.get<Run>(STORE_TABLES.runs, run.id) ?? run;
-        if (isFailedRunDismissed(ctx.store, ctx.principalId ?? OWNER_PRINCIPAL_ID, fullRun, ctx.nowMs)) {
+        if (
+          fullRun.status === 'partial' &&
+          (fullRun.text?.trim() ||
+            (fullRun.uiBlocks?.length ?? 0) > 0 ||
+            (Array.isArray(fullRun.result?.attachments) && fullRun.result.attachments.length > 0))
+        ) {
+          continue;
+        }
+        const callerPrincipalId = ctx.principalId ?? OWNER_PRINCIPAL_ID;
+        if (isFailedRunDismissed(ctx.store, callerPrincipalId, fullRun, ctx.nowMs)) {
           continue;
         }
         const rawSummary = formatInboxRunFailureText(run, `Run ${run.status}`);
@@ -250,7 +259,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
               groupChat: groupChatRecord,
               session: fullGroupSession,
               run: fullRun,
-              callerPrincipalId: resolveRunPrincipalId(fullRun),
+              callerPrincipalId,
             }),
         );
         items.push({

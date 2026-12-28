@@ -669,6 +669,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           <BotChatMessageRow
             msg={msg}
             prevMsg={prevMsg}
+            suppressTopDivider={props.unreadDividerMessageId === msg.id}
             botId={props.botId}
             botName={props.botName}
             sessionId={props.sessionId}

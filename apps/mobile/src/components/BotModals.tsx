@@ -860,9 +860,11 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
 
       {showCapabilitiesBar ? (
         <View style={[styles.effortBar, { borderBottomColor: theme.colors.border }]}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.bots.reasoningEffort')}
-          </Text>
+          {capabilities.displayEfforts.length > 0 ? (
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.bots.reasoningEffort')}
+            </Text>
+          ) : null}
           <View style={styles.effortPills}>
             {capabilities.displayEfforts.length > 0 ? (
               <>

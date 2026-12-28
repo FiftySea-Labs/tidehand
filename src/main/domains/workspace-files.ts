@@ -345,7 +345,7 @@ export function createWorkspaceFiles(
     botId: string,
     requestedPath: string,
     requireWritable = false,
-    opts?: { fileToken?: string; principalId?: string },
+    opts?: { fileToken?: string; principalId?: string; sessionId?: string },
   ): {
     realPath: string;
     relPath: string;
@@ -354,15 +354,14 @@ export function createWorkspaceFiles(
     isRoot: boolean;
     isExternal?: boolean;
   } {
+    const principalId = opts?.principalId ?? OWNER_PRINCIPAL_ID;
+    const sessionId = typeof opts?.sessionId === 'string' && opts.sessionId.trim() ? opts.sessionId.trim() : undefined;
     if (opts?.fileToken) {
       try {
-        return resolveApprovedExternalTokenPath(
-          botId,
-          opts.fileToken,
-          opts.principalId ?? OWNER_PRINCIPAL_ID,
-          requireWritable,
-          { dataRoot: options?.dataRoot, workspacePath: getBot(botId).workspacePath },
-        );
+        return resolveApprovedExternalTokenPath(botId, opts.fileToken, principalId, requireWritable, {
+          dataRoot: options?.dataRoot,
+          workspacePath: getBot(botId).workspacePath,
+        });
       } catch (err) {
         throw new HostError(
           err instanceof Error && err.message === 'RESOURCE_OUT_OF_SCOPE' ? 'RESOURCE_OUT_OF_SCOPE' : 'FILE_NOT_FOUND',
@@ -370,7 +369,15 @@ export function createWorkspaceFiles(
       }
     }
     const bot = getBot(botId);
-    const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+    const effectiveWs = resolveEffectiveBotWorkspacePathInStore({
+      store,
+      aclStore: options?.aclStore,
+      botId,
+      principalId,
+      rawWorkspacePath: bot.workspacePath,
+      sessionId,
+    });
+    const roots = resolveApprovedRoots(store, botId, effectiveWs);
     if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
     const trimmed = requestedPath.trim();
     if (!trimmed) {

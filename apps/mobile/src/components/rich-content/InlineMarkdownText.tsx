@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useContext, useMemo } from 'react';
 import { Linking, Platform, Pressable, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -26,6 +26,7 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
 import { InlineLinkFavicon } from '../InlineLinkFavicon';
 import { InlineMentionPill } from '../MobileMentionText';
 import { Reicon, type ReiconName } from '../Reicon';
+import { MobileInlineSelectionContext } from '../../features/selection/selectionContext';
 import { AndroidSelectionMenuText } from '../selection/InlineSelectableTextBlock';
 import { WebBrandIcon } from '../WebBrandIcon';
 import { renderTextWithPdfCitations } from './InlinePdfCitationChips';
@@ -71,6 +72,7 @@ export interface InlineMarkdownTextProps {
  */
 export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: InlineMarkdownTextProps) {
   const { theme } = useMobileTheme();
+  const inlineSelectionCtx = useContext(MobileInlineSelectionContext);
   const cacheInlineSpans = props.cacheInlineSpans !== false;
   const spans = useMemo(
     () => props.spans ?? parseInlineSpansCached(props.text, { cache: cacheInlineSpans }),
@@ -258,10 +260,14 @@ export const InlineMarkdownText = React.memo(function InlineMarkdownText(props: 
       }
       if (span.kind === 'code') {
         // Only insert display-only ZWSP break hints when OS Copy cannot leak them:
-        // non-selectable renders, or Android with native ActionMode copy sanitization.
+        // non-selectable renders, or Android views mounted inside an active
+        // MobileInlineSelectionContext where native ActionMode copy sanitization runs.
         // iOS TextKit already breaks naturally at '/' and '-' without ZWSP injection.
         const allowSoftBreakHints =
-          !props.selectable || (Platform.OS === 'android' && isNativeAndroidSelectionMenuAvailable());
+          !props.selectable ||
+          (Platform.OS === 'android' &&
+            isNativeAndroidSelectionMenuAvailable() &&
+            Boolean(inlineSelectionCtx && inlineSelectionCtx.menuActions.length > 0));
         const displayCode = allowSoftBreakHints ? insertSoftBreakHintsForLongCode(span.text) : span.text;
         const codeColor = inStrong ? strongInk : theme.colors.codeText;
         const codeBaseStyle = {

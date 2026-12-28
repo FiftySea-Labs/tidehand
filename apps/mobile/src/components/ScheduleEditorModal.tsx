@@ -457,6 +457,11 @@ export function ScheduleEditorModal(props: {
     () => (mode === 'flow' ? props.flows.find((f) => f.id === targetId) : undefined),
     [mode, props.flows, targetId],
   );
+  const selectedBot = useMemo(
+    () => (mode === 'bot' ? props.bots.find((b) => b.id === targetId) : undefined),
+    [mode, props.bots, targetId],
+  );
+  const targetDefaultSelection = mode === 'flow' ? selectedFlow?.selection : selectedBot?.selection;
   const resolvedModelLabel = useMemo(() => {
     if (!modelOverride) return tMobile(props.language, 'mobile.flows.followTargetDefault');
     const resolved = resolveEffectiveModelSelection({
@@ -654,7 +659,7 @@ export function ScheduleEditorModal(props: {
           <InlineModelPickerContent
             language={props.language}
             catalog={modelCatalog}
-            botSelection={modelOverride}
+            botSelection={modelOverride ?? targetDefaultSelection}
             hasOverride={Boolean(modelOverride)}
             excludeOptInEfforts
             allowClear

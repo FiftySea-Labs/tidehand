@@ -565,9 +565,19 @@ describe('Model-scoped Antigravity quota display', () => {
       expect(scrollCalls).toHaveLength(2);
       expect(scrollCalls[1]).toEqual({ block: 'nearest', behavior: 'auto' });
 
-      // Unmounting with a pending rAF cancels it via onCleanup without firing scrollIntoView.
-      trigger?.click();
+      // Pressing Escape while open and focus remains on the trigger closes the panel without bubbling to parent modals.
+      let parentSawEscape = false;
+      const onParentKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') parentSawEscape = true;
+      };
+      picker.container.addEventListener('keydown', onParentKeyDown);
+      trigger?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await flushUi(1);
+      picker.container.removeEventListener('keydown', onParentKeyDown);
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+      expect(parentSawEscape).toBe(false);
+
+      // Unmounting with a pending rAF cancels it via onCleanup without firing scrollIntoView.
       trigger?.click();
       await flushUi(1);
       const unmountFrameId = nextFrameId - 1;

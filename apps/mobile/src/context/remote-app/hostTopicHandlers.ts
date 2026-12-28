@@ -705,8 +705,11 @@ export function handleSettledRunTargetRefresh(params: {
     setProjectedGroupMessages: ctx.setProjectedGroupMessages,
   });
 
+  const isGroupEmptyPartialFailure =
+    target.kind === 'group' && settledStatus === 'partial' && !isMobileDeliverableSettledStream(settledStatus, snap);
   const deferClear =
     !materialized &&
+    !isGroupEmptyPartialFailure &&
     (target.kind === 'bot' || target.kind === 'group') &&
     (settledStatus === 'succeeded' || settledStatus === 'partial');
   if (!deferClear) {
@@ -840,7 +843,9 @@ export function reconcileCaughtTerminalRunTarget(params: {
           setProjectedGroupMessages,
         })
       : false;
-  const deferClear = !materialized && isDeliverableStatus;
+  const isGroupEmptyPartialFailure =
+    target?.kind === 'group' && caught.status === 'partial' && !isMobileDeliverableSettledStream(caught.status, caught);
+  const deferClear = !materialized && !isGroupEmptyPartialFailure && isDeliverableStatus;
 
   if (target?.kind === 'bot') {
     if (caught.status === 'failed' || caught.status === 'interrupted') {

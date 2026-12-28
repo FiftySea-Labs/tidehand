@@ -42,6 +42,7 @@ export function FlowPermissionSheet(props: {
     latestFlowRef.current = flow;
   }
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const saveSeqRef = useRef(0);
 
   if (!flow) return null;
   const showPermission = props.mode ? props.mode === 'permission' : props.visible === true;
@@ -54,6 +55,7 @@ export function FlowPermissionSheet(props: {
     options?: { keepOpen?: boolean },
   ): Promise<boolean> {
     if (!latestFlowRef.current || !props.canEdit) return false;
+    const seq = ++saveSeqRef.current;
     const prevQueue = saveQueueRef.current;
     let releaseQueue!: () => void;
     saveQueueRef.current = new Promise<void>((resolve) => {
@@ -66,10 +68,17 @@ export function FlowPermissionSheet(props: {
       const updated = await props.saveFlow(buildFlowPrivilegeSaveInput(currentFlow, { selection }));
       if (!updated) return false;
       latestFlowRef.current = updated;
-      props.onUpdated(updated);
-      if (!options?.keepOpen) props.onClose();
+      // Only propagate to parent state on the latest queued write so intermediate
+      // completions during rapid effort/Fast taps never snap the picker back.
+      if (seq === saveSeqRef.current) {
+        props.onUpdated(updated);
+      }
+      if (!options?.keepOpen && seq === saveSeqRef.current) props.onClose();
       return true;
     } catch (err) {
+      if (seq === saveSeqRef.current && latestFlowRef.current) {
+        props.onUpdated(latestFlowRef.current);
+      }
       Alert.alert(tMobile(props.language, 'mobile.flows.defaultModel'), formatRemoteErrorMessage(err, props.language));
       return false;
     } finally {
