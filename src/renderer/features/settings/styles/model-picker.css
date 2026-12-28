@@ -3,30 +3,68 @@
   display: grid;
   gap: 12px;
   min-width: 0;
+  width: 100%;
 }
 .model-picker-control {
   display: grid;
   gap: 8px;
+  min-width: 0;
   font-size: 14px;
+}
+.model-picker-control > span {
+  font-weight: 500;
+  color: var(--text);
 }
 .model-picker-trigger {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  min-height: 40px;
-  padding: 8px 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 7px 10px 7px 12px;
   text-align: left;
+  font-size: 13.5px;
+  color: var(--text);
+  cursor: pointer;
   border: 1px solid var(--field-line);
-  border-radius: var(--radius-row);
+  border-radius: 10px;
   background: var(--raised);
+  transition:
+    background-color var(--motion-instant) var(--ease-out),
+    border-color var(--motion-instant) var(--ease-out);
+}
+.model-picker-trigger > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-picker-trigger > .icon {
+  flex: none;
+  color: var(--muted);
+  transition:
+    transform var(--motion-fast) var(--ease-out),
+    color var(--motion-instant) var(--ease-out);
 }
 .model-picker-trigger:hover {
   background: var(--quiet);
+  border-color: var(--field-line-focus);
+}
+.model-picker-trigger[aria-expanded="true"] {
+  border-color: var(--field-line-focus);
+}
+.model-picker-trigger[aria-expanded="true"] > .icon {
+  transform: rotate(180deg);
+  color: var(--text);
 }
 .model-picker-panel {
+  container-type: inline-size;
   display: grid;
   gap: 12px;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 12px;
@@ -153,6 +191,17 @@
   color: var(--accent);
   opacity: 1;
 }
+/* Co-locate hover reveal so cold-start modals hide unstarred favorite buttons before Settings loads */
+@media (hover: hover) {
+  .picker-option-row .picker-star-btn.row-secondary {
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .picker-option-row:is(:hover, :focus-within) .picker-star-btn.row-secondary,
+  .picker-option-row .picker-star-btn.row-secondary:focus-visible {
+    opacity: 1;
+  }
+}
 .picker-option-copy {
   display: grid;
   gap: 1px;
@@ -226,6 +275,19 @@
   border-top: 1px solid var(--line);
   font-size: 13px;
 }
+@container (max-width: 480px) {
+  .model-picker-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .model-picker-rail {
+    border-right: 0;
+    padding: 0 0 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .model-picker-sources {
+    max-height: 132px;
+  }
+}
 @media (max-width: 520px) {
   .model-picker-body {
     grid-template-columns: minmax(0, 1fr);
@@ -234,5 +296,8 @@
     border-right: 0;
     padding: 0 0 8px;
     border-bottom: 1px solid var(--line);
+  }
+  .model-picker-sources {
+    max-height: 132px;
   }
 }

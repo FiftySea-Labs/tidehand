@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { quotaRemainingPercentForModel } from '../../../shared/model-routing';
 import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
@@ -8,6 +8,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchField } from '../../ui/live';
+import { isReducedMotion } from '../../ui/motion/reduced-motion';
 import type { ModelChoice, ModelDirectory, ModelRoute } from './model-types';
 import './styles/model-picker.css';
 
@@ -159,6 +160,11 @@ export function ModelPicker(props: {
   const compatible = (model: ModelChoice) =>
     !props.requireTools || model.tools === true || (scrubbedCatalog() && model.tools === undefined);
   let trigger: HTMLButtonElement | undefined;
+  let panel: HTMLDivElement | undefined;
+  let scrollFrame: number | undefined;
+  onCleanup(() => {
+    if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
+  });
 
   const favoriteIds = () => new Set((catalog.data()?.pickerPrefs?.favorites ?? []).map(selectionId));
 
@@ -524,13 +530,29 @@ export function ModelPicker(props: {
             aria-label={props.label}
             aria-expanded={open() ? 'true' : 'false'}
             onClick={() => {
-              if (!open()) {
+              const nextOpen = !open();
+              if (nextOpen) {
                 setSearch('');
                 setDirect(props.selection?.kind === 'direct');
                 setHidden(false);
                 setBrowsed(sourceKey(props.selection) || sources()[0]?.key);
               }
-              setOpen(!open());
+              setOpen(nextOpen);
+              if (scrollFrame !== undefined) {
+                cancelAnimationFrame(scrollFrame);
+                scrollFrame = undefined;
+              }
+              if (nextOpen) {
+                scrollFrame = requestAnimationFrame(() => {
+                  scrollFrame = undefined;
+                  if (open() && panel?.isConnected && typeof panel.scrollIntoView === 'function') {
+                    panel.scrollIntoView({
+                      block: 'nearest',
+                      behavior: isReducedMotion() ? 'auto' : 'smooth',
+                    });
+                  }
+                });
+              }
             }}
           >
             <span>{modelLabel(catalog.data(), props.selection) || props.emptyLabel}</span>
@@ -541,6 +563,9 @@ export function ModelPicker(props: {
 
       <Show when={open()}>
         <div
+          ref={(element) => {
+            panel = element;
+          }}
           class="model-picker-panel"
           onKeyDown={(event) => {
             if (!props.autoOpen && event.key === 'Escape') {

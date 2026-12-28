@@ -354,7 +354,11 @@
 .flow-start-override {
   display: grid;
   gap: 8px;
-  justify-items: start;
+  min-width: 0;
+  justify-items: stretch;
+}
+.flow-start-override > .text-link {
+  justify-self: start;
 }
 
 /* Inspector overview, clamped goal & step index */

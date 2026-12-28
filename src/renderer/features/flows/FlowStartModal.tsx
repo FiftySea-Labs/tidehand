@@ -46,7 +46,11 @@ export function FlowStartModal(props: {
   });
 
   return (
-    <Modal title={props.previousRunId ? t('desktop.flows.runAgain2') : t('desktop.base.run')} onClose={props.onClose}>
+    <Modal
+      title={props.previousRunId ? t('desktop.flows.runAgain2') : t('desktop.base.run')}
+      class={showOverride() ? 'modal-wide' : undefined}
+      onClose={props.onClose}
+    >
       <LiveForm
         label={t('desktop.base.run')}
         onSubmit={() => {

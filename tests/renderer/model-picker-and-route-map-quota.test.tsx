@@ -490,4 +490,49 @@ describe('Model-scoped Antigravity quota display', () => {
     expect(amountEl?.textContent).toContain('¥0.00');
     expect(failedDetail.bridge.calls.filter((c) => c.action === 'models.refreshQuota')).toHaveLength(0);
   });
+
+  it('toggles aria-expanded and scrolls the expanded inline panel into view without throwing when closed early', async () => {
+    const now = Date.now();
+    const directory = makeAntigravityDirectory(now);
+    const picker = renderWithProviders(
+      () => <ModelPicker label="Override model" emptyLabel="Follow executor model" onChange={() => {}} />,
+      { handlers: { 'models.list': () => directory } },
+    );
+    unmount = picker.unmount;
+    await flushUi(4);
+
+    const trigger = picker.container.querySelector<HTMLButtonElement>('.model-picker-trigger');
+    expect(trigger).toBeTruthy();
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(picker.container.querySelector('.model-picker-panel')).toBeNull();
+
+    const scrollCalls: ScrollIntoViewOptions[] = [];
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (arg?: boolean | ScrollIntoViewOptions) {
+      scrollCalls.push(typeof arg === 'object' && arg ? arg : {});
+    };
+    try {
+      trigger?.click();
+      await flushUi(2);
+      expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+      expect(picker.container.querySelector('.model-picker-panel')).toBeTruthy();
+
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(scrollCalls).toHaveLength(1);
+      expect(scrollCalls[0]?.block).toBe('nearest');
+
+      // Closing immediately before rAF completes cancels the pending scroll cleanly.
+      trigger?.click();
+      await flushUi(1);
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+      trigger?.click();
+      await flushUi(1);
+      trigger?.click();
+      await flushUi(1);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(scrollCalls).toHaveLength(1);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
 });
