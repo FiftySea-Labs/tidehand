@@ -46,9 +46,11 @@ const STRIPPED_KEYS: ReadonlySet<string> = new Set([
   'sessionRef',
 ]);
 
-// Matches POSIX/macOS/Windows absolute paths embedded inside free-form strings.
+// Matches POSIX/macOS/Windows absolute paths embedded inside free-form strings,
+// preserving already-redacted Windows `C:\Users\<user>\...` home placeholders so
+// remote resolve handlers can restore them safely on the host.
 const HOST_ABS_PATH_PATTERN =
-  /(?:\/(?:Users|private|var|Volumes|Applications|opt|etc|home|tmp)\/[^\s"'`<>|)\]]+|[A-Za-z]:\\[^\s"'`<>|)\]]+)/g;
+  /(?:\/(?:Users|private|var|Volumes|Applications|opt|etc|home|tmp)\/[^\s"'`<>|)\]]+|(?![A-Za-z]:\\Users\\<user>(?:\\|$))[A-Za-z]:\\[^\s"'`<>|)\]]+)/g;
 
 function sanitizeFreeText(value: string): string {
   const redacted = redactOutboundText(value);

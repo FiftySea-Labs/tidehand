@@ -210,3 +210,24 @@ test('trimBareUrlPunctuation strips trailing CJK/Latin punctuation while preserv
     trailing: ').',
   });
 });
+
+test('classifyInlineLink accepts redacted OS home placeholder paths while still rejecting arbitrary angle brackets', () => {
+  const redactedFileUri = classifyInlineLink(
+    'file:///Users/<user>/Library/Mobile%20Documents/Reports/2026-12-28.md#L8',
+    '2026-12-28.md',
+  );
+  assert.equal(redactedFileUri?.action, 'copy_path');
+  assert.equal(redactedFileUri?.copyPath, '/Users/<user>/Library/Mobile Documents/Reports/2026-12-28.md:8');
+
+  const redactedAbs = classifyInlineLink('/Users/<user>/Documents/report.md:12', 'report.md');
+  assert.equal(redactedAbs?.action, 'copy_path');
+  assert.equal(redactedAbs?.copyPath, '/Users/<user>/Documents/report.md:12');
+
+  const redactedWin = classifyInlineLink('C:\\Users\\<user>\\Docs\\plan.md', 'plan.md');
+  assert.equal(redactedWin?.action, 'copy_path');
+  assert.equal(redactedWin?.copyPath, 'C:/Users/<user>/Docs/plan.md');
+
+  // Arbitrary angle brackets must remain rejected
+  assert.equal(classifyInlineLink('/Users/<evil>/Documents/report.md', 'bad'), null);
+  assert.equal(classifyInlineLink('/Users/<user>/Documents/<script>.md', 'bad'), null);
+});

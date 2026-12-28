@@ -78,3 +78,35 @@ test('isDangerousExecutableFileName catches executables, scripts, installers, an
   assert.equal(formatLocalFileLineSuffix(42, 58), ':42-58');
   assert.equal(formatLocalFileLineSuffix(42), ':42');
 });
+
+test('parseLocalFileTarget strips remote relative sentinels for both project and workspace links', () => {
+  const wsUri = parseLocalFileTarget('file:///__tidehand_workspace__/reports/my%20spec%20v2.md#L12-L18');
+  assert.deepEqual(wsUri, {
+    cleanPath: 'reports/my spec v2.md',
+    isAbsolute: false,
+    isHomeRelative: false,
+    isExplicitDir: false,
+    isExplicitScheme: true,
+    lineStart: 12,
+    lineEnd: 18,
+    rawInput: 'file:///__tidehand_workspace__/reports/my%20spec%20v2.md#L12-L18',
+  });
+
+  const prjDecoded = parseLocalFileTarget('/__tidehand_project__/方案/my spec (v2).md:42');
+  assert.deepEqual(prjDecoded, {
+    cleanPath: '方案/my spec (v2).md',
+    isAbsolute: false,
+    isHomeRelative: false,
+    isExplicitDir: false,
+    isExplicitScheme: false,
+    lineStart: 42,
+    rawInput: '/__tidehand_project__/方案/my spec (v2).md:42',
+  });
+
+  const wsRoot = parseLocalFileTarget('file:///__tidehand_workspace__/');
+  assert.equal(wsRoot?.cleanPath, '.');
+  assert.equal(wsRoot?.isAbsolute, false);
+  assert.equal(wsRoot?.isExplicitDir, true);
+
+  assert.equal(parseLocalFileTarget('/__tidehand_workspace__/../secret.env'), null);
+});

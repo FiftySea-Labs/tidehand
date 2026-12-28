@@ -8,22 +8,22 @@ Clicking any local/workspace file link chip (such as `2026-12-28.md`, `reports/s
 
 ### 1. Shared Target Parsing (`@tidehand/composer-kit`)
 
-- `parseLocalFileTarget(raw)` in `packages/composer-kit/src/local-file-target.ts` normalizes `file://`, `sandbox:/`, Windows drive paths (`C:/...`), and full-width tilde (`～/` → `~/`), extracts optional `:line(:col)` / `:start-end` / `#L<line>` anchors, and rejects control characters, remote UNC hosts, encoded path-separator injection (`%2f`/`%5c`), and relative `..` traversal.
+- `parseLocalFileTarget(raw)` in `packages/composer-kit/src/local-file-target.ts` normalizes `file://`, `sandbox:/`, remote relative sentinels (`file:///__tidehand_project__/...` and `file:///__tidehand_workspace__/...`), Windows drive paths (`C:/...`), and full-width tilde (`～/` → `~/`), extracts optional `:line(:col)` / `:start-end` / `#L<line>` anchors, and rejects control characters, remote UNC hosts, encoded path-separator injection (`%2f`/`%5c`), and relative `..` traversal.
 - `isDangerousExecutableFileName(nameOrPath)` identifies executables, scripts, installers, and macOS `.app` bundles that must never be launched via `shell.openPath` on click (always downgraded to `shell.showItemInFolder`).
 
 ### 2. Seven-Stage Workspace Resolution (`workspace.resolveFile`)
 
 Implemented in `src/main/domains/workspace-file-resolver.ts` and exposed locally and remotely under `workspace-preview-v1`:
 
-1. **Input normalization & dual-layer sensitive path blocklist** (checked before and after `realpathSync` against credentials, `.env*`, `.git/config`, `.tidehand/`, `~/.ssh`, `~/.aws`, `~/.gnupg`, system directories, Keychains, and browser profiles).
+1. **Input normalization, redacted-home restoration & dual-layer sensitive path blocklist** (restores host-matching OS home placeholders such as `/Users/<user>/...`, `/home/<user>/...`, and `C:/Users/<user>/...` back to the host `homedir()` before running the exact same sensitive path, containment, and ACL checks; checked before and after `realpathSync` against credentials, `.env*`, `.git/config`, `.tidehand/`, `~/.ssh`, `~/.aws`, `~/.gnupg`, system directories, Keychains, and browser profiles).
 2. **Primary workspace exact match** (`workspace_exact`, including stripping redundant leading root-folder names).
-3. **Extra approved read-only roots** (`approved_root_exact`, unique match for relative paths).
+3. **Extra approved read-only roots** (`approved_root_exact`, unique match for relative paths, owner-only).
 4. **Current session `session_file_history`** (`session_history` & `session_folder`, most recent first).
 5. **Bounded async BFS unique suffix match** (`workspace_bfs_unique`: max depth 8, max 4,000 directories, 250ms budget, max 2 concurrent walks, 30s LRU cache; returns `ambiguous: true` with up to 5 sanitized candidates when multiple files match rather than guessing).
 6. **Owner recent 50 sessions history** (`owner_history`, disabled for non-owner principals).
 7. **Owner `full_access` external read-only fallback** (`owner_external_readonly`): strictly owner-only, explicit absolute or `~/` paths, sensitive-blocked, issues a short-lived 15-minute `fileToken` bound to `botId + principalId + realPath + dev + ino` (supporting both files and directories for Finder reveal) with `writable: false, editable: false`, and downgrades system-open actions to `showItemInFolder`.
 
-Non-owner principals are strictly confined to authorized workspace roots, filtered against `excludedSubdirs`, `.tidehand/`, and project scope, receive zero host absolute paths, and observe uniform `NOT_FOUND` errors.
+Before outbound remote projection strips host paths (`src/main/remote/project-link-rewrite.ts`), in-scope `file://` and absolute Markdown links in Project chats, non-project 1:1 BOT chats, and Multi-BOT Group Chats (per `sender.botId`) are rewritten to safe workspace/project-relative targets (using `file:///__tidehand_workspace__/<encoded>` or `file:///__tidehand_project__/<encoded>` when paths contain spaces or parentheses). Non-owner principals are strictly confined to authorized workspace roots (`includeReadGrants = false`), filtered against `excludedSubdirs`, `.tidehand/`, and project scope, receive zero host absolute paths, and observe uniform `NOT_FOUND` errors.
 
 ### 3. Project-Embedded Conversations (`projects.files.resolve`)
 

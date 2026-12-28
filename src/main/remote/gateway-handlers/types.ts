@@ -20,6 +20,7 @@ export interface RemoteDeviceContext {
 
 export interface GatewayNativeActionContext {
   store: Store;
+  dataRoot?: string;
   aclStore: RemoteAclStore;
   aclEnforcer: RemoteAclEnforcer;
   eventBus: RemoteEventBus;

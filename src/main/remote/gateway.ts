@@ -280,6 +280,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
 
   const nativeActionContext: GatewayNativeActionContext = {
     store: deps.store,
+    dataRoot: deps.stagingRoot,
     aclStore,
     aclEnforcer,
     eventBus,
@@ -841,7 +842,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           projectionOptions = { grantedToolNames };
         }
       }
-      const rewrittenScoped = rewriteRemotePayloadProjectLinks(deps.store, policy, action, sanitizedInput, scoped);
+      const rewrittenScoped = rewriteRemotePayloadProjectLinks(deps.store, policy, action, sanitizedInput, scoped, {
+        dataRoot: deps.stagingRoot,
+      });
       let projected = projectRemoteResult(action, rewrittenScoped, projectionOptions);
       let encodedBytes: number | undefined;
       if (
