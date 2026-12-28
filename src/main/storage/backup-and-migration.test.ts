@@ -230,7 +230,10 @@ test('backup v2: deduplicates attachments, self-heals bit-rot blobs, enforces st
     writeFileSync(join(externalBackupDir, snap1.id, 'injected.txt'), 'evil');
     assert.equal(verifyBackupSnapshot(externalBackupDir, snap1.id).reason, 'CHECKSUM_COVERAGE_MISMATCH');
     rmSync(join(externalBackupDir, snap1.id, 'injected.txt'));
+    // macOS Finder `.DS_Store` metadata file must not break snapshot checksum coverage.
+    writeFileSync(join(externalBackupDir, snap1.id, '.DS_Store'), 'finder-meta');
     assert.equal(verifyBackupSnapshot(externalBackupDir, snap1.id).ok, true);
+    rmSync(join(externalBackupDir, snap1.id, '.DS_Store'));
 
     // Plant a stale skill directory that should be cleanly replaced (archived to pre-restore) on restore (CR P1-2).
     mkdirSync(join(assetsRoot, 'skills', 'stale-skill'), { recursive: true });

@@ -160,6 +160,7 @@ function replaceDirectoryCleanly(
 function collectFilesRecursive(dirPath: string, rootDir = dirPath, out: string[] = []): string[] {
   if (!existsSync(dirPath)) return out;
   for (const entry of readdirSync(dirPath)) {
+    if (entry === '.DS_Store' || entry === 'Thumbs.db') continue;
     const full = join(dirPath, entry);
     const st = lstatSync(full);
     if (st.isSymbolicLink()) continue;
