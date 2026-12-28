@@ -698,6 +698,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     mimeHint?: string;
     mtimeMs?: number;
     variant?: 'original' | 'playable_mp4';
+    cacheOnly?: boolean;
     signal?: AbortSignal;
     onDetailedProgress?: (details: {
       percent: number;

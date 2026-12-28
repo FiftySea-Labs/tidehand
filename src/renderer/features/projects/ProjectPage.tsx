@@ -655,7 +655,7 @@ export function ProjectPage(props: {
       setTopTab('home');
       setFileStageDirty(false);
       props.onCollapseGlobalSidebar?.();
-      setSelection(next);
+      setSelection(next.kind === 'file' && lineStart && lineStart >= 1 ? { ...next, lineNumber: lineStart } : next);
       if (chatMode() === 'full') setChatMode('split');
       triggerJump();
     };

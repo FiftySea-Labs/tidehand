@@ -1,12 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
+import { HostError, type Data, type Handlers, type Store } from '../../shared/host';
 import { isProjectMetadataRelPath } from '../policy/project-scope';
 import { OWNER_PRINCIPAL_ID, type RemoteAclStore } from '../remote/acl';
 import {
+  buildCombinedWorkspaceExclusionPredicate,
   buildWorkspaceContainsExcludedPredicate,
-  buildWorkspaceExclusionPredicate,
+  isWorkspacePrincipalOwnerInStore,
+  resolveApprovedRoots,
+  resolveApprovedRootsAsync,
   resolveEffectiveBotWorkspacePathInStore,
   resolveExclusionsForPrincipalInStore,
 } from './workspace-files-scope';
@@ -21,12 +24,10 @@ import {
 import { createWorkspaceWatcher } from './workspace-watcher';
 import { resolveScopedBotSessionFile } from './session-file-history';
 import {
-  allocateUniqueRootLabel,
   createBoundWorkspaceFileResolver,
   resolveApprovedExternalTokenPath,
   type WorkspaceResolveFileResult,
 } from './workspace-file-resolver';
-import { STORE_TABLES } from '../../shared/store-tables';
 
 export { validateWorkspaceEntryName, type WorkspaceFilePreviewPayload, type WorkspaceResolveFileResult };
 
@@ -90,78 +91,6 @@ export interface CreateWorkspaceFilesOptions {
   aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
   trashItem?: (targetPath: string) => Promise<void>;
   notifyWorkspaceChanged?: () => void;
-}
-
-type GrantRow = Item & {
-  executor?: { kind?: string; id?: string };
-  toolName?: string;
-  resourcePath?: string;
-  revoked?: boolean;
-};
-
-async function resolveApprovedRootsAsync(
-  store: Store,
-  botId: string,
-  workspacePath?: string,
-): Promise<Array<{ root: string; label: string; writable: boolean }>> {
-  const seen = new Set<string>();
-  const usedLabels = new Set<string>();
-  const roots: Array<{ root: string; label: string; writable: boolean }> = [];
-
-  const pushRoot = async (candidate: string | undefined, writable: boolean) => {
-    if (!candidate) return;
-    try {
-      const real = await realpath(candidate);
-      const info = await stat(real);
-      if (!info.isDirectory()) return;
-      if (seen.has(real)) return;
-      seen.add(real);
-      roots.push({ root: real, label: allocateUniqueRootLabel(usedLabels, real), writable });
-    } catch {
-      // Ignore inaccessible or deleted directories.
-    }
-  };
-
-  await pushRoot(workspacePath, true);
-  for (const grant of store.list<GrantRow>(STORE_TABLES.grants)) {
-    if (grant.revoked) continue;
-    if (grant.executor?.kind === 'bot' && grant.executor?.id === botId && grant.toolName === 'read_file') {
-      await pushRoot(grant.resourcePath, false);
-    }
-  }
-  return roots;
-}
-
-function resolveApprovedRoots(
-  store: Store,
-  botId: string,
-  workspacePath?: string,
-): Array<{ root: string; label: string; writable: boolean }> {
-  const seen = new Set<string>();
-  const usedLabels = new Set<string>();
-  const roots: Array<{ root: string; label: string; writable: boolean }> = [];
-
-  const pushRoot = (candidate: string | undefined, writable: boolean) => {
-    if (!candidate) return;
-    try {
-      const real = realpathSync(candidate);
-      if (!statSync(real).isDirectory()) return;
-      if (seen.has(real)) return;
-      seen.add(real);
-      roots.push({ root: real, label: allocateUniqueRootLabel(usedLabels, real), writable });
-    } catch {
-      // Ignore inaccessible or deleted directories.
-    }
-  };
-
-  pushRoot(workspacePath, true);
-  for (const grant of store.list<GrantRow>(STORE_TABLES.grants)) {
-    if (grant.revoked) continue;
-    if (grant.executor?.kind === 'bot' && grant.executor?.id === botId && grant.toolName === 'read_file') {
-      pushRoot(grant.resourcePath, false);
-    }
-  }
-  return roots;
 }
 
 function resolveScopedRootsForDisplayPath(
@@ -395,8 +324,9 @@ export function createWorkspaceFiles(
     });
   }
 
+  const isOwnerPrincipal = (principalId: string) => isWorkspacePrincipalOwnerInStore(options?.aclStore, principalId);
   const buildExclusionPredicate = (principalId: string) =>
-    buildWorkspaceExclusionPredicate(resolveExclusionsForPrincipalInStore(store, options?.aclStore, principalId));
+    buildCombinedWorkspaceExclusionPredicate(store, options?.aclStore, principalId);
   const buildContainsExcludedPredicate = (principalId: string) =>
     buildWorkspaceContainsExcludedPredicate(
       resolveExclusionsForPrincipalInStore(store, options?.aclStore, principalId),
@@ -431,6 +361,7 @@ export function createWorkspaceFiles(
           opts.fileToken,
           opts.principalId ?? OWNER_PRINCIPAL_ID,
           requireWritable,
+          { dataRoot: options?.dataRoot, workspacePath: getBot(botId).workspacePath },
         );
       } catch (err) {
         throw new HostError(
@@ -482,7 +413,7 @@ export function createWorkspaceFiles(
       const limit = input.limit === undefined ? 40 : integer(input.limit, 'limit', 1, 100);
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
       const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath, sessionId);
-      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
+      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath, isOwnerPrincipal(principalId));
       if (!roots.length) return { roots: [], items: [] as WorkspaceFileEntry[] };
 
       const isPathQuery = query.includes('/');
@@ -575,7 +506,7 @@ export function createWorkspaceFiles(
       const limit = input.limit === undefined ? 120 : integer(input.limit, 'limit', 1, 250);
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
       const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath, sessionId);
-      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
+      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath, isOwnerPrincipal(principalId));
       if (!roots.length) return { roots: [], items: [] as WorkspaceFileEntry[], truncated: false };
 
       const isPathQuery = query.includes('/');
@@ -691,7 +622,7 @@ export function createWorkspaceFiles(
         input.limit === undefined ? DEFAULT_LIST_DIR_ENTRIES : integer(input.limit, 'limit', 1, MAX_LIST_DIR_ENTRIES);
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
       const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath, sessionId);
-      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
+      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath, isOwnerPrincipal(principalId));
       if (!roots.length) {
         return {
           roots: [] as Array<{ label: string; writable: boolean }>,
@@ -793,7 +724,7 @@ export function createWorkspaceFiles(
           getBot(botId).workspacePath,
           sessionId,
         );
-        return resolveApprovedRoots(store, botId, effectiveWsPath);
+        return resolveApprovedRoots(store, botId, effectiveWsPath, isOwnerPrincipal(principalId));
       },
       isExcludedForInput: (_botId, candidatePath, input) => {
         const isExcluded = buildExclusionPredicate(extractPrincipalId(input));
@@ -811,10 +742,12 @@ export function createWorkspaceFiles(
       notifyWorkspaceChanged: options?.notifyWorkspaceChanged,
       resolveFileForInput: createBoundWorkspaceFileResolver({
         store,
-        getBot: (id) => getBot(id) as { workspacePath?: string; permissionMode?: string },
+        dataRoot: options?.dataRoot,
+        getBot: (id) => getBot(id) as { workspacePath?: string; permissionPolicy?: string },
         extractPrincipalId,
         resolveEffectiveBotWorkspacePath,
-        resolveApprovedRootsAsync: (id, ws) => resolveApprovedRootsAsync(store, id, ws),
+        resolveApprovedRootsAsync: (id, ws, inc) => resolveApprovedRootsAsync(store, id, ws, inc),
+        isOwnerPrincipal,
         resolveExclusionsForPrincipal: (pid) => resolveExclusionsForPrincipalInStore(store, options?.aclStore, pid),
         buildExclusionPredicate,
       }),

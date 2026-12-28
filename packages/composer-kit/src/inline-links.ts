@@ -243,6 +243,7 @@ function extractLocalFileRef(
   if (/^sandbox:/i.test(trimmed)) {
     let path = trimmed.slice('sandbox:'.length);
     if (path.startsWith('//')) path = path.replace(/^\/+/, '/');
+    if (/%(?:2f|5c|00)/i.test(path)) return null;
     let lineSuffix: string | undefined;
     const hashIdx = path.indexOf('#');
     if (hashIdx >= 0) {
@@ -255,6 +256,7 @@ function extractLocalFileRef(
     const queryIdx = path.indexOf('?');
     if (queryIdx >= 0) path = path.slice(0, queryIdx);
     path = safeDecodeURIComponent(path);
+    if (/[\u0000-\u001f\u007f]/.test(path)) return null;
     if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
     if (!lineSuffix) {
       const colonMatch = COLON_LINE_RE.exec(path);

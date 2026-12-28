@@ -1,16 +1,84 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { highlightHTML, type ShjLanguage } from '@speed-highlight/core';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { LibraryPreviewEpubData } from '../../../../shared/library';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { Loading } from '../../../ui/live';
 
+const HIGHLIGHT_MAX_CHARS = 180_000;
+const HIGHLIGHT_MAX_LINE_CHARS = 4_000;
+const SHJ_LANGUAGES = new Set<string>([
+  'asm',
+  'bash',
+  'bf',
+  'c',
+  'css',
+  'csv',
+  'diff',
+  'docker',
+  'git',
+  'go',
+  'html',
+  'http',
+  'ini',
+  'java',
+  'js',
+  'jsdoc',
+  'json',
+  'leanpub-md',
+  'log',
+  'lua',
+  'make',
+  'md',
+  'pl',
+  'plain',
+  'py',
+  'regex',
+  'rs',
+  'sql',
+  'todo',
+  'toml',
+  'ts',
+  'uri',
+  'xml',
+  'yaml',
+]);
+
+function normalizeShjLanguage(raw?: string): ShjLanguage | undefined {
+  const key = (raw ?? '').trim().toLowerCase();
+  if (!key) return undefined;
+  const aliases: Record<string, ShjLanguage> = {
+    typescript: 'ts',
+    tsx: 'ts',
+    javascript: 'js',
+    jsx: 'js',
+    python: 'py',
+    rust: 'rs',
+    shell: 'bash',
+    sh: 'bash',
+    zsh: 'bash',
+    yml: 'yaml',
+    markdown: 'md',
+    dockerfile: 'docker',
+    makefile: 'make',
+    cpp: 'c',
+    cxx: 'c',
+    cc: 'c',
+    h: 'c',
+    hpp: 'c',
+  };
+  const mapped = aliases[key] ?? key;
+  return SHJ_LANGUAGES.has(mapped) ? (mapped as ShjLanguage) : undefined;
+}
+
 /**
- * Read-only line-numbered code/text preview with smooth scroll-to-line and
- * timed highlight flash for `:line` / `:start-end` anchors.
+ * Read-only line-numbered code/text preview with `@speed-highlight/core` syntax highlighting,
+ * smooth scroll-to-line, and timed highlight flash for `:line` / `:start-end` anchors.
  */
 export function WorkspaceCodePreviewView(props: {
   text: string;
+  language?: string;
   truncated?: boolean;
   lineStart?: number;
   lineEnd?: number;
@@ -18,9 +86,42 @@ export function WorkspaceCodePreviewView(props: {
 }) {
   const { t } = usePreferences();
   const [flashActive, setFlashActive] = createSignal(false);
+  const [highlightedLines, setHighlightedLines] = createSignal<string[] | undefined>();
   let stageRef: HTMLDivElement | undefined;
 
   const lines = createMemo(() => props.text.split(/\r?\n/));
+
+  createEffect(
+    () => ({ text: props.text, lang: normalizeShjLanguage(props.language) }),
+    ({ text, lang }) => {
+      if (!lang || text.length > HIGHLIGHT_MAX_CHARS) {
+        setHighlightedLines(undefined);
+        return;
+      }
+      const split = text.split(/\r?\n/);
+      if (split.some((line) => line.length > HIGHLIGHT_MAX_LINE_CHARS)) {
+        setHighlightedLines(undefined);
+        return;
+      }
+      let cancelled = false;
+      void highlightHTML(text, lang)
+        .then((html: string) => {
+          if (cancelled) return;
+          const htmlLines = html.split('\n');
+          if (htmlLines.length === split.length) {
+            setHighlightedLines(htmlLines);
+          } else {
+            setHighlightedLines(undefined);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setHighlightedLines(undefined);
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
 
   createEffect(
     () => props.lineStart,
@@ -35,10 +136,10 @@ export function WorkspaceCodePreviewView(props: {
         targetEl?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       });
       const timer = window.setTimeout(() => setFlashActive(false), 1_500);
-      onCleanup(() => {
+      return () => {
         cancelAnimationFrame(raf);
         window.clearTimeout(timer);
-      });
+      };
     },
   );
 
@@ -61,6 +162,7 @@ export function WorkspaceCodePreviewView(props: {
         <For each={lines()}>
           {(lineText, idx) => {
             const lineNo = () => idx() + 1;
+            const lineHtml = () => highlightedLines()?.[idx()];
             return (
               <div
                 data-line-no={lineNo()}
@@ -69,7 +171,12 @@ export function WorkspaceCodePreviewView(props: {
                 <span class="workspace-preview-code-line-no" aria-hidden="true">
                   {lineNo()}
                 </span>
-                <span class="workspace-preview-code-line-text">{lineText || ' '}</span>
+                <Show
+                  when={lineHtml() !== undefined}
+                  fallback={<span class="workspace-preview-code-line-text">{lineText || ' '}</span>}
+                >
+                  <span class="workspace-preview-code-line-text" innerHTML={lineHtml() || ' '} />
+                </Show>
               </div>
             );
           }}

@@ -67,6 +67,7 @@ export function MobileProjectStudioViewerStage(props: {
   saving: boolean;
   resetEditSeq: number;
   pdfJump: { page: number; seq: number } | null;
+  lineJump?: { lineStart: number; lineEnd?: number; seq: number } | null;
   padShowSplitChat: boolean;
   onToggleSplit: () => void;
   onBack: () => void;
@@ -313,6 +314,9 @@ export function MobileProjectStudioViewerStage(props: {
       resetEditSeq={props.resetEditSeq}
       targetPage={props.pdfJump?.page}
       targetPageSeq={props.pdfJump?.seq}
+      targetLine={props.lineJump?.lineStart}
+      targetLineEnd={props.lineJump?.lineEnd}
+      targetLineSeq={props.lineJump?.seq}
       splitToggleLabel={
         wide
           ? tMobile(

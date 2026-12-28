@@ -549,6 +549,7 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
       allowDownloadRun: (runId: string) => boolean;
       allowDownloadAttachment?: (owner: ObjectRef) => boolean;
       allowDownloadProject?: (projectId: string) => boolean;
+      allowDownloadWorkspaceBot?: (botId: string) => boolean;
     },
   ): number {
     let cancelled = 0;
@@ -567,6 +568,11 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
         }
       } else if (dl.kind === 'project_file') {
         if (dl.projectId && predicates.allowDownloadProject && !predicates.allowDownloadProject(dl.projectId)) {
+          activeDownloads.delete(dl.transferId);
+          cancelled++;
+        }
+      } else if (dl.kind === 'workspace_file') {
+        if (dl.botId && predicates.allowDownloadWorkspaceBot && !predicates.allowDownloadWorkspaceBot(dl.botId)) {
           activeDownloads.delete(dl.transferId);
           cancelled++;
         }

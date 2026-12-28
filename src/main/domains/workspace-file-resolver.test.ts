@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { openWorkspace } from '../storage/sqlite';
-import { OWNER_PRINCIPAL_ID } from '../remote/acl';
+import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../remote/acl';
+import { createRemoteTransferManager } from '../remote/transfer';
 import { recordSessionFileHistory } from './session-file-history';
 import {
   clearOwnerExternalFileTokensForTest,
@@ -22,18 +23,23 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
   const root = mkdtempSync(join(tmpdir(), 'tidehand-ws-resolve-'));
   const wsDir = join(root, 'ws');
   const extDir = join(root, 'outside');
+  const dataDir = join(root, 'data');
   mkdirSync(join(wsDir, 'reports', '2026'), { recursive: true });
   mkdirSync(join(wsDir, 'dup-a'), { recursive: true });
   mkdirSync(join(wsDir, 'dup-b'), { recursive: true });
   mkdirSync(extDir, { recursive: true });
+  mkdirSync(join(dataDir, 'vault'), { recursive: true });
+  mkdirSync(join(dataDir, 'bots', 'sibling-bot'), { recursive: true });
 
   writeFileSync(join(wsDir, 'reports', '2026', '2026-12-28.md'), '# Daily Report\nLine 2\n', 'utf8');
   writeFileSync(join(wsDir, 'dup-a', 'notes.md'), '# A', 'utf8');
   writeFileSync(join(wsDir, 'dup-b', 'notes.md'), '# B', 'utf8');
   writeFileSync(join(wsDir, '.env'), 'SECRET=123', 'utf8');
   writeFileSync(join(extDir, 'external-brief.md'), '# Outside Workspace', 'utf8');
+  writeFileSync(join(dataDir, 'vault', 'keystore.json'), '{}', 'utf8');
+  writeFileSync(join(dataDir, 'bots', 'sibling-bot', 'private.md'), 'private', 'utf8');
 
-  const store = openWorkspace(join(root, 'data'));
+  const store = openWorkspace(dataDir);
   t.after(() => {
     clearOwnerExternalFileTokensForTest();
     store.close();
@@ -45,6 +51,7 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
   // 1. Bare filename resolved via bounded BFS unique suffix match + :line-endLine preserved
   const bfsHit = await resolveWorkspaceFileTarget({
     store,
+    dataRoot: dataDir,
     botId: 'bot-1',
     sessionId: 'sess-1',
     query: '2026-12-28.md:10-20',
@@ -62,6 +69,7 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
   // 2. Ambiguous bare filename returns candidates instead of guessing
   const ambig = await resolveWorkspaceFileTarget({
     store,
+    dataRoot: dataDir,
     botId: 'bot-1',
     sessionId: 'sess-1',
     query: 'notes.md',
@@ -82,6 +90,7 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
   });
   const histHit = await resolveWorkspaceFileTarget({
     store,
+    dataRoot: dataDir,
     botId: 'bot-1',
     sessionId: 'sess-1',
     query: 'notes.md#L2',
@@ -97,6 +106,7 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
   // 4. Sensitive paths blocked for owner and uniformly masked as NOT_FOUND for non-owner
   const ownerSensitive = await resolveWorkspaceFileTarget({
     store,
+    dataRoot: dataDir,
     botId: 'bot-1',
     sessionId: 'sess-1',
     query: '.env',
@@ -109,6 +119,7 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
 
   const guestSensitive = await resolveWorkspaceFileTarget({
     store,
+    dataRoot: dataDir,
     botId: 'bot-1',
     sessionId: 'sess-1',
     query: '.env',
@@ -121,16 +132,17 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
   assert.equal(guestSensitive.reason, 'NOT_FOUND');
   assert.equal(guestSensitive.path, undefined);
 
-  // 5. Owner full_access external file issues read-only token; non-owner is denied
+  // 5. Owner trusted external file issues read-only token; non-owner is denied
   const extAbs = join(extDir, 'external-brief.md');
   const ownerExt = await resolveWorkspaceFileTarget({
     store,
+    dataRoot: dataDir,
     botId: 'bot-1',
     sessionId: 'sess-1',
     query: extAbs,
     principalId: OWNER_PRINCIPAL_ID,
     roots,
-    permissionMode: 'full_access',
+    permissionPolicy: 'trusted',
     exclusionSets: [],
   });
   assert.equal(ownerExt.found, true);
@@ -142,6 +154,8 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
       token: ownerExt.fileToken!,
       botId: 'bot-1',
       principalId: OWNER_PRINCIPAL_ID,
+      dataRoot: dataDir,
+      workspacePath: wsDir,
     }),
   );
   assert.equal(
@@ -149,42 +163,69 @@ test('resolveWorkspaceFileTarget resolves bare filenames via session history, bo
       token: ownerExt.fileToken!,
       botId: 'bot-1',
       principalId: 'member-guest',
+      dataRoot: dataDir,
+      workspacePath: wsDir,
     }),
     null,
   );
 
   const guestExt = await resolveWorkspaceFileTarget({
     store,
+    dataRoot: dataDir,
     botId: 'bot-1',
     sessionId: 'sess-1',
     query: extAbs,
     principalId: 'member-guest',
     roots,
-    permissionMode: 'full_access',
+    permissionPolicy: 'trusted',
     isRemote: true,
     exclusionSets: [],
   });
   assert.equal(guestExt.found, false);
   assert.equal(guestExt.reason, 'NOT_FOUND');
 
-  // 6. Hard sensitive system/credential paths are always blocked
+  // 6. P0-5: Hard sensitive blocklist enforces dataRoot vault/sibling-BOT isolation and case-insensitive .GIT/config & .TideHand/
   assert.equal(isHardBlockedPreviewPath('/etc/passwd'), true);
-  assert.equal(isHardBlockedPreviewPath(join(wsDir, '.git', 'config')), true);
+  assert.equal(isHardBlockedPreviewPath(join(wsDir, '.GIT', 'config')), true);
+  assert.equal(isHardBlockedPreviewPath(join(wsDir, '.TideHand', 'manifest.json')), true);
+  assert.equal(
+    isHardBlockedPreviewPath(join(dataDir, 'vault', 'keystore.json'), undefined, {
+      dataRoot: dataDir,
+      workspacePath: wsDir,
+    }),
+    true,
+  );
+  assert.equal(
+    isHardBlockedPreviewPath(join(dataDir, 'bots', 'sibling-bot', 'private.md'), undefined, {
+      dataRoot: dataDir,
+      workspacePath: wsDir,
+    }),
+    true,
+  );
 });
 
-test('workspace.resolveFile, workspace.previewFile (audio/remote/fileToken), and workspace.downloadInit work end-to-end', async (t) => {
+test('workspace.resolveFile, workspace.previewFile (audio/remote/fileToken), and workspace.downloadInit enforce ACL & oracle masking', async (t) => {
   clearOwnerExternalFileTokensForTest();
   const root = mkdtempSync(join(tmpdir(), 'tidehand-ws-ops-'));
   const wsDir = join(root, 'ws');
   const extDir = join(root, 'ext');
+  const grantedDir = join(root, 'owner-granted-readonly');
+  const secretPrjDir = join(root, 'secret-project');
+  const dataDir = join(root, 'data');
   mkdirSync(join(wsDir, 'sub'), { recursive: true });
   mkdirSync(extDir, { recursive: true });
+  mkdirSync(grantedDir, { recursive: true });
+  mkdirSync(secretPrjDir, { recursive: true });
 
-  writeFileSync(join(wsDir, 'sub', 'brief.md'), '# Hello\nAPI_KEY=sk-12345678901234567890123456', 'utf8');
+  writeFileSync(join(wsDir, 'sub', 'brief.md'), '# Hello\nTOKEN=sk-test-fixture-redaction-placeholder', 'utf8');
   writeFileSync(join(wsDir, 'voice.mp3'), Buffer.from('ID3fake-mp3-data'));
+  writeFileSync(join(wsDir, '.env'), 'TOP=SECRET', 'utf8');
   writeFileSync(join(extDir, 'outside.md'), '# External Doc', 'utf8');
+  writeFileSync(join(grantedDir, 'tax.txt'), 'OWNER_PRIVATE_TAX', 'utf8');
+  writeFileSync(join(secretPrjDir, 'budget.md'), 'TOP_SECRET_PROJECT_BUDGET', 'utf8');
 
-  const store = openWorkspace(join(root, 'data'));
+  const store = openWorkspace(dataDir);
+  const aclStore = createRemoteAclStore(store);
   t.after(() => {
     clearOwnerExternalFileTokensForTest();
     store.close();
@@ -195,16 +236,51 @@ test('workspace.resolveFile, workspace.previewFile (audio/remote/fileToken), and
     id: 'bot-1',
     name: 'Test BOT',
     workspacePath: wsDir,
-    permissionMode: 'full_access',
+    permissionPolicy: 'trusted',
     createdAt: Date.now(),
     updatedAt: Date.now(),
   });
-
-  const wf = createWorkspaceFiles(store, (id) => {
-    const bot = store.get(STORE_TABLES.bots, id);
-    if (!bot) throw new Error('BOT_NOT_FOUND');
-    return bot as { id: string; workspacePath?: string };
+  store.put(STORE_TABLES.projects, {
+    id: 'prj-secret',
+    name: 'Secret Project',
+    rootPath: secretPrjDir,
+    leadBotId: 'bot-1',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
   });
+  store.put(STORE_TABLES.grants, {
+    id: 'grant-1',
+    executor: { kind: 'bot', id: 'bot-1' },
+    toolName: 'read_file',
+    resourcePath: grantedDir,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  store.put(STORE_TABLES.grants, {
+    id: 'grant-2',
+    executor: { kind: 'bot', id: 'bot-1' },
+    toolName: 'read_file',
+    resourcePath: secretPrjDir,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  aclStore.savePrincipal({
+    id: 'member-guest',
+    displayName: 'Guest',
+    preset: 'custom',
+    bots: { defaultMode: 'none', grants: { 'bot-1': 'chat_isolated' } },
+    projects: { defaultMode: 'none', grants: {} },
+  });
+
+  const wf = createWorkspaceFiles(
+    store,
+    (id) => {
+      const bot = store.get(STORE_TABLES.bots, id);
+      if (!bot) throw new Error('BOT_NOT_FOUND');
+      return bot as { id: string; workspacePath?: string; permissionPolicy?: string };
+    },
+    { dataRoot: dataDir, aclStore },
+  );
   t.after(() => wf.close());
 
   // Audio preview local vs remote
@@ -223,7 +299,7 @@ test('workspace.resolveFile, workspace.previewFile (audio/remote/fileToken), and
   assert.equal(remoteAudio.previewKind, 'audio');
   assert.equal(remoteAudio.reason, 'TRANSFER_REQUIRED');
 
-  // Resolve + preview external file via fileToken (strictly read-only)
+  // P0-4: Resolve + preview external file via real `permissionPolicy: 'trusted'` + `fileToken`
   const resolvedExt = (await wf.handlers['workspace.resolveFile']!({
     botId: 'bot-1',
     query: join(extDir, 'outside.md'),
@@ -241,14 +317,61 @@ test('workspace.resolveFile, workspace.previewFile (audio/remote/fileToken), and
   assert.equal(extPreview.isExternal, true);
   assert.equal(extPreview.text, '# External Doc');
 
-  // workspace.downloadInit returns verified buffer
+  // P0-2: Non-owner CANNOT enumerate, resolve, preview, or download Owner's read_file grants or unauthorized project files
+  const guestOrigin = { kind: 'remote_mobile', principalId: 'member-guest' };
+  const guestDir = (await wf.handlers['workspace.listDir']!({
+    botId: 'bot-1',
+    origin: guestOrigin,
+  })) as { roots: Array<{ label: string }>; entries: Array<{ name: string }> };
+  assert.equal(guestDir.roots.length, 1);
+  assert.equal(guestDir.roots[0]?.label, 'ws');
+
+  const guestResolveGrant = (await wf.handlers['workspace.resolveFile']!({
+    botId: 'bot-1',
+    query: 'tax.txt',
+    origin: guestOrigin,
+  })) as { found: boolean };
+  assert.equal(guestResolveGrant.found, false);
+
+  // P0-6: Non-owner receives uniform FILE_NOT_FOUND across .env, out-of-scope, missing, and invalid inputs
+  for (const probePath of ['.env', '/etc/hosts', 'does-not-exist.md', 'secret-project/budget.md', 'bad%2fpath.md']) {
+    assert.throws(
+      () => wf.handlers['workspace.previewFile']!({ botId: 'bot-1', path: probePath, origin: guestOrigin }),
+      (err: unknown) => (err as { code?: string })?.code === 'FILE_NOT_FOUND',
+    );
+    assert.throws(
+      () => wf.handlers['workspace.downloadInit']!({ botId: 'bot-1', relativePath: probePath, origin: guestOrigin }),
+      (err: unknown) => (err as { code?: string })?.code === 'FILE_NOT_FOUND',
+    );
+  }
+
+  // P0-3: Live ACL revocation immediately cancels in-flight `workspace_file` chunked download
   const dl = wf.handlers['workspace.downloadInit']!({
     botId: 'bot-1',
     relativePath: 'voice.mp3',
-  }) as { name: string; bytes: Buffer };
-  assert.equal(dl.name, 'voice.mp3');
-  assert.equal(Buffer.isBuffer(dl.bytes), true);
-  assert.equal(dl.bytes.toString('utf8'), 'ID3fake-mp3-data');
+  }) as { name: string; mimeType: string; bytes: Buffer };
+  const transferMgr = createRemoteTransferManager({
+    store,
+    invokeHostAction: async () => ({ ok: true, value: undefined }),
+  });
+  t.after(() => transferMgr.close());
+  const started = (await transferMgr.initWorkspaceFileDownload('dev-guest', {
+    botId: 'bot-1',
+    relPath: 'voice.mp3',
+    name: dl.name,
+    mimeType: dl.mimeType,
+    bytes: dl.bytes,
+  })) as { transferId: string };
+  const cancelledCount = transferMgr.cancelUnauthorizedTransfers('dev-guest', {
+    allowUploadOwner: () => false,
+    allowDownloadRun: () => false,
+    allowDownloadWorkspaceBot: () => false,
+  });
+  assert.equal(cancelledCount, 1);
+  assert.throws(
+    () => transferMgr.pullDownloadChunk('dev-guest', { transferId: started.transferId, index: 0 }),
+    (err: unknown) => (err as { code?: string })?.code === 'TRANSFER_NOT_FOUND',
+  );
 });
 
 test('resolveProjectRelativeFileTarget finds bare filenames in project subdirectories while honoring excludedSubdirs', async (t) => {

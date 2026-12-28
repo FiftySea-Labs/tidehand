@@ -126,9 +126,7 @@ export async function runAnalyzeOpenProjectImage(params: {
 
 export async function handleProjectReadingClick(params: {
   event: MouseEvent;
-  projectId: string;
-  projectRootPath?: string;
-  folderLabel?: string;
+  project: { id: string; rootPath?: unknown; folderLabel?: unknown };
   currentFile?: ProjectFileReadResult;
   canEdit: boolean;
   isMarkdown: boolean;
@@ -137,6 +135,9 @@ export async function handleProjectReadingClick(params: {
   onCheckboxSaved: () => void;
   onError: (msg: string) => void;
 }): Promise<void> {
+  const projectId = params.project.id;
+  const projectRootPath = typeof params.project.rootPath === 'string' ? params.project.rootPath : undefined;
+  const folderLabel = typeof params.project.folderLabel === 'string' ? params.project.folderLabel : undefined;
   const targetEl = params.event.target as HTMLElement | null;
   const linkEl = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
   if (linkEl) {
@@ -177,8 +178,8 @@ export async function handleProjectReadingClick(params: {
       ? { relPath: copyPath }
       : resolveProjectFileLinkCandidate({
           rawPath: copyPath,
-          projectRootPath: params.projectRootPath,
-          folderLabel: params.folderLabel,
+          projectRootPath,
+          folderLabel,
         });
     if (resolvedCand?.relPath) {
       params.event.preventDefault();
@@ -208,7 +209,7 @@ export async function handleProjectReadingClick(params: {
   if (!nextContent) return;
   try {
     await invoke('projects.files.write', {
-      projectId: params.projectId,
+      projectId,
       relPath: f.relPath,
       content: nextContent,
       expectedSha256: f.sha256,

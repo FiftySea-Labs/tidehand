@@ -709,7 +709,11 @@ export default function ProjectDetailScreen() {
 
   const hasNudge = Boolean(nudge?.shouldNudge && nudgeDismissedFor !== nudge.newFileRelPath);
 
-  const { handleOpenProjectLocalPath, overlays: projectLocalPreviewOverlays } = useMobileProjectLocalLinkPreview({
+  const {
+    handleOpenProjectLocalPath,
+    lineJump,
+    overlays: projectLocalPreviewOverlays,
+  } = useMobileProjectLocalLinkPreview({
     projectId,
     sessionId: effectiveSessionId,
     detail,
@@ -883,6 +887,7 @@ export default function ProjectDetailScreen() {
         saving={savingFile}
         resetEditSeq={fileEditing.resetEditSeq}
         pdfJump={pdfJump}
+        lineJump={lineJump}
         padShowSplitChat={padShowSplitChat}
         onToggleSplit={() => setPadShowSplitChat((v) => !v)}
         onBack={() => setOpenedFile(null)}

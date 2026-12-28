@@ -40,6 +40,7 @@ export function useProjectLocalLinkOpener(params: {
   setDirData: (dir: MobileProjectDirResponse | null) => void;
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
   setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
+  onLineJump?: (lineStart: number, lineEnd?: number) => void;
   onAmbiguousCandidates?: OpenProjectLocalLinkParams['onAmbiguousCandidates'];
   onFallbackOutsideProject?: (rawPath: string, senderBotId?: string) => Promise<boolean>;
 }) {
@@ -69,6 +70,7 @@ export function useProjectLocalLinkOpener(params: {
     setDirData,
     setPhoneTab,
     setPadRailTab,
+    onLineJump,
     onAmbiguousCandidates,
     onFallbackOutsideProject,
   } = params;
@@ -93,7 +95,7 @@ export function useProjectLocalLinkOpener(params: {
         listProjectConversations,
         listProjectBacklinks,
         onAmbiguousCandidates,
-        onOpenedFile: ({ file, relatedConvs, backlinks, offline }) => {
+        onOpenedFile: ({ file, relatedConvs, backlinks, offline, lineStart, lineEnd }) => {
           if (!offline) {
             const cache = getSharedProjectOfflineCache();
             if (cache && cacheFence && projectId) {
@@ -109,6 +111,9 @@ export function useProjectLocalLinkOpener(params: {
             setRelatedConvs(relatedConvs);
             setBacklinks(backlinks);
             if (!useWideSplit) setPhoneTab('files');
+            if (lineStart && lineStart >= 1) {
+              onLineJump?.(lineStart, lineEnd);
+            }
           });
         },
         onOpenedDir: (nextRelDir, nextDirData, offline) => {
@@ -145,6 +150,7 @@ export function useProjectLocalLinkOpener(params: {
       listProjectDir,
       onAmbiguousCandidates,
       onFallbackOutsideProject,
+      onLineJump,
       pinnedFiles,
       projectId,
       readProjectFile,

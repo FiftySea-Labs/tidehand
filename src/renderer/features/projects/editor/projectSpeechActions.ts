@@ -34,23 +34,48 @@ const SPEECH_READABLE_EXTS = new Set(['.md', '.markdown', '.txt', '.rst', '.org'
 
 export function runProjectFileLineJump(params: {
   lineJump: () => { lineStart: number; lineEnd?: number; seq: number } | undefined;
+  selectionLineNumber: () => number | undefined;
   selectionKind: () => 'file' | 'dir';
-  canEdit: () => boolean;
+  selectionRelPath: () => string;
+  loadedRelPath: () => string | undefined;
+  fileTier: () => string | undefined;
   docMode: () => string;
-  setDocMode: (mode: 'source') => void;
+  onEnterSourceMode: () => void;
+  onEnterLivePreview: () => void;
   setScrollLine: (line: number) => void;
   setScrollLineSeq: (fn: (s: number) => number) => void;
 }) {
   let lastSeq = 0;
+  let lastSelectionLineKey = '';
   createEffect(
-    () => ({ jump: params.lineJump(), kind: params.selectionKind() }),
-    ({ jump, kind }) => {
-      if (!jump || jump.seq === lastSeq || jump.lineStart < 1 || kind !== 'file') return;
-      lastSeq = jump.seq;
-      params.setScrollLine(jump.lineStart);
-      params.setScrollLineSeq((s) => s + 1);
-      if (params.docMode() === 'read' && params.canEdit()) {
-        params.setDocMode('source');
+    () => ({
+      jump: params.lineJump(),
+      selLine: params.selectionLineNumber(),
+      kind: params.selectionKind(),
+      selRel: params.selectionRelPath(),
+      loadedRel: params.loadedRelPath(),
+      tier: params.fileTier(),
+    }),
+    ({ jump, selLine, kind, selRel, loadedRel, tier }) => {
+      if (kind !== 'file' || !loadedRel || loadedRel !== selRel) return;
+      if (jump && jump.seq !== lastSeq && jump.lineStart >= 1) {
+        lastSeq = jump.seq;
+        lastSelectionLineKey = `${selRel}:${jump.lineStart}`;
+        params.setScrollLine(jump.lineStart);
+        params.setScrollLineSeq((s) => s + 1);
+        if (params.docMode() === 'read' && tier === 'editable') {
+          params.onEnterSourceMode();
+        }
+        return;
+      }
+      if (selLine && selLine > 0) {
+        const key = `${selRel}:${selLine}`;
+        if (key === lastSelectionLineKey) return;
+        lastSelectionLineKey = key;
+        params.setScrollLine(selLine);
+        if (params.docMode() === 'read' && tier === 'editable') {
+          params.onEnterLivePreview();
+        }
       }
     },
   );

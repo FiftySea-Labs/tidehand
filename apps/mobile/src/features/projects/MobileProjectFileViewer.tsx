@@ -10,6 +10,7 @@ import {
   MobileTextSelectionSheet,
   type MobileTextSelectionRequest,
 } from '../../components/selection/MobileTextSelectionSheet';
+import { MobileLineNumberedCodeBody } from '../../components/rich-content/MobileRichDocPreviewBody';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { mobileToast } from '../../components/toast';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
@@ -132,6 +133,9 @@ export function MobileProjectFileViewer(props: {
   resetEditSeq?: number;
   targetPage?: number;
   targetPageSeq?: number;
+  targetLine?: number;
+  targetLineEnd?: number;
+  targetLineSeq?: number;
   splitToggleLabel?: string;
   onToggleSplit?: () => void;
   onBack: () => void;
@@ -789,7 +793,18 @@ export function MobileProjectFileViewer(props: {
                 onToggleTaskCheckbox={editable ? props.onToggleTaskCheckbox : undefined}
               />
             ) : isCode ? (
-              <MobileProjectCodeView theme={theme} file={file} />
+              props.targetLine && props.targetLine >= 1 ? (
+                <View style={{ minHeight: 360 }}>
+                  <MobileLineNumberedCodeBody
+                    text={file.content ?? ''}
+                    lineStart={props.targetLine}
+                    lineEnd={props.targetLineEnd}
+                    language={language}
+                  />
+                </View>
+              ) : (
+                <MobileProjectCodeView theme={theme} file={file} />
+              )
             ) : (
               <View style={{ gap: 12 }}>
                 {file.sidecarSummary ? (

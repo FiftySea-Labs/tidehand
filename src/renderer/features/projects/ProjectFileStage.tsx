@@ -145,10 +145,21 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
 
   runProjectFileLineJump({
     lineJump: () => props.lineJump,
+    selectionLineNumber: () => props.selection.lineNumber,
     selectionKind: () => props.selection.kind,
-    canEdit: canEditCurrentFile,
+    selectionRelPath: () => props.selection.relPath,
+    loadedRelPath: () => fileQuery.data()?.relPath,
+    fileTier: () => fileQuery.data()?.capability.tier,
     docMode,
-    setDocMode,
+    onEnterSourceMode: () => {
+      if (canEditCurrentFile()) {
+        startEdit('source');
+      } else {
+        setEditDraft(fileQuery.data()?.content ?? '');
+        setDocMode('source');
+      }
+    },
+    onEnterLivePreview: () => startEdit('live_preview'),
     setScrollLine,
     setScrollLineSeq,
   });
@@ -259,21 +270,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       htmlPreview.resetForSelection();
       setScrollLine(props.selection.lineNumber);
       setScrollLineSeq((v) => v + 1);
-    },
-  );
-
-  createEffect(
-    () => ({
-      ln: props.selection.lineNumber,
-      relPath: props.selection.relPath,
-      loadedRelPath: fileQuery.data()?.relPath,
-    }),
-    ({ ln, relPath, loadedRelPath }) => {
-      if (!ln || ln <= 0 || loadedRelPath !== relPath) return;
-      setScrollLine(ln);
-      if (docMode() === 'read' && fileQuery.data()?.capability.tier === 'editable') {
-        startEdit('live_preview');
-      }
     },
   );
 
@@ -784,9 +780,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   const handleReadingInteraction = (event: MouseEvent) =>
     handleProjectReadingClick({
       event,
-      projectId: props.project.id,
-      projectRootPath: typeof props.project.rootPath === 'string' ? props.project.rootPath : undefined,
-      folderLabel: typeof props.project.folderLabel === 'string' ? props.project.folderLabel : undefined,
+      project: props.project,
       currentFile: fileQuery.data(),
       canEdit: canEditCurrentFile(),
       isMarkdown: isMarkdownFile(),
@@ -798,7 +792,10 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
               if (next) handleDraftChange(next);
             }
           : undefined,
-      onCheckboxSaved: () => (fileQuery.refresh(), props.onFileMutated()),
+      onCheckboxSaved: () => {
+        fileQuery.refresh();
+        props.onFileMutated();
+      },
       onError: (msg) => toast.error(msg),
     });
 

@@ -112,6 +112,32 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
       }
 
       if (!opts.skipSizeConfirm && !opts.shareImmediately && size > AUTO_DOWNLOAD_MAX_BYTES) {
+        // Check host-isolated disk cache first so already-cached files open immediately without re-prompting.
+        const cachedProbe = await downloadWorkspaceFile({
+          botId: opts.targetBotId,
+          relativePath: opts.relativePath,
+          fileToken: opts.fileToken,
+          sessionId,
+          nameHint: opts.name,
+          mimeHint: opts.mimeType,
+          mtimeMs: opts.mtimeMs,
+          variant: opts.kind === 'video' && Platform.OS === 'ios' ? 'playable_mp4' : undefined,
+          cacheOnly: true,
+        }).catch(() => null);
+        if (cachedProbe?.cached && cachedProbe.localUri) {
+          setArtifactPreview({
+            name: cachedProbe.name,
+            mimeType: cachedProbe.mimeType,
+            kind: opts.kind,
+            displayPath: opts.displayPath,
+            sourceTag: opts.sourceTag,
+            localUri: cachedProbe.localUri,
+            isTranscoded: cachedProbe.transcoded,
+            originalBytes: cachedProbe.originalBytes,
+            onCopyPath: () => copyPath(opts.displayPath),
+          });
+          return;
+        }
         setArtifactPreview({
           name: opts.name,
           mimeType: opts.mimeType,
@@ -314,7 +340,22 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
             sourceTag,
             localUri: res.dataUrl,
             text: res.text,
+            originalBytes: res.bytes,
+            resolveOriginalUri: async () => {
+              const dl = await downloadWorkspaceFile({
+                botId: opts.targetBotId,
+                relativePath: res.relativePath ?? opts.relativePath,
+                fileToken: res.fileToken ?? opts.fileToken,
+                sessionId,
+                nameHint: res.name || opts.name,
+                mimeHint: mime,
+                mtimeMs: res.mtimeMs,
+              }).catch(() => null);
+              return dl?.localUri || undefined;
+            },
             onCopyPath: () => copyPath(effectiveDisplay),
+            onRefresh: refresh,
+            onDownloadAndShare: downloadShare,
           });
           return;
         }

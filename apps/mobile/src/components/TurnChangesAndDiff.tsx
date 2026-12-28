@@ -608,8 +608,6 @@ export function WorkspaceFilesModal(props: {
     setTimeout(() => setCopied(false), 1_500);
   }
 
-  const isIosSheet = Platform.OS === 'ios';
-
   const renderTreeNode = useCallback(
     ({ item: node, index: idx }: ListRenderItemInfo<(typeof visibleNodes)[number]>) => {
       const isDir = node.kind === 'dir';

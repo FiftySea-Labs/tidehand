@@ -163,6 +163,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       mimeHint?: string;
       mtimeMs?: number;
       variant?: 'original' | 'playable_mp4';
+      cacheOnly?: boolean;
       signal?: AbortSignal;
       onDetailedProgress?: (details: {
         percent: number;
@@ -186,19 +187,39 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       const wantsMp4 = params.variant === 'playable_mp4';
 
       if (dir) {
-        const cacheCandidate = wantsMp4
-          ? `${dir}wsprev-mp4-${safeBot}-${keyHash}-${stamp}.mp4`
-          : `${dir}wsprev-${safeBot}-${keyHash}-${stamp}-${safeHint}`;
-        const hit = await readExistingCachedFileInfo(cacheCandidate);
-        if (hit && !(wantsMp4 && isIosUnsupportedVideoFormat(params.nameHint, params.mimeHint))) {
+        if (wantsMp4) {
+          const mp4Candidate = `${dir}wsprev-mp4-${safeBot}-${keyHash}-${stamp}.mp4`;
+          const mp4Hit = await readExistingCachedFileInfo(mp4Candidate);
+          if (mp4Hit) {
+            return {
+              name: `${safeHint.replace(/\.[^.]+$/, '')}.mp4`,
+              mimeType: 'video/mp4',
+              localUri: mp4Hit.uri,
+              transcoded: true,
+              cached: true,
+            };
+          }
+        }
+        const origCandidate = `${dir}wsprev-${safeBot}-${keyHash}-${stamp}-${safeHint}`;
+        const origHit = await readExistingCachedFileInfo(origCandidate);
+        if (origHit && !(wantsMp4 && isIosUnsupportedVideoFormat(params.nameHint, params.mimeHint))) {
           return {
-            name: wantsMp4 ? `${safeHint.replace(/\.[^.]+$/, '')}.mp4` : params.nameHint || safeHint,
-            mimeType: wantsMp4 ? 'video/mp4' : params.mimeHint || 'application/octet-stream',
-            localUri: hit.uri,
-            transcoded: wantsMp4,
+            name: params.nameHint || safeHint,
+            mimeType: params.mimeHint || 'application/octet-stream',
+            localUri: origHit.uri,
+            transcoded: false,
             cached: true,
           };
         }
+      }
+
+      if (params.cacheOnly) {
+        return {
+          name: params.nameHint || safeHint,
+          mimeType: params.mimeHint || 'application/octet-stream',
+          localUri: '',
+          cached: false,
+        };
       }
 
       const rpc = getActiveRpc();
@@ -242,6 +263,35 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
         ? `${dir}wsprev-mp4-${safeBot}-${keyHash}-${stamp}.mp4`
         : `${dir}wsprev-${safeBot}-${keyHash}-${stamp}-${safeName}`;
       await writeBytesToLocalFile(targetUri, res.bytes);
+
+      // Best-effort 256 MiB LRU eviction across `wsprev-*` cache entries for this host.
+      void FileSystem.readDirectoryAsync(dir)
+        .then(async (names) => {
+          const previewNames = names.filter((n) => n.startsWith('wsprev-'));
+          if (previewNames.length <= 4) return;
+          const entries: Array<{ uri: string; size: number; mtime: number }> = [];
+          let totalBytes = 0;
+          for (const n of previewNames) {
+            const uri = `${dir}${n}`;
+            const info = await FileSystem.getInfoAsync(uri).catch(() => null);
+            if (!info || !info.exists || info.isDirectory) continue;
+            const size = typeof info.size === 'number' ? info.size : 0;
+            const mtime = typeof info.modificationTime === 'number' ? info.modificationTime : 0;
+            entries.push({ uri, size, mtime });
+            totalBytes += size;
+          }
+          const MAX_WS_PREVIEW_CACHE_BYTES = 256 * 1024 * 1024;
+          if (totalBytes <= MAX_WS_PREVIEW_CACHE_BYTES) return;
+          entries.sort((a, b) => a.mtime - b.mtime);
+          for (const item of entries) {
+            if (totalBytes <= MAX_WS_PREVIEW_CACHE_BYTES) break;
+            if (item.uri === targetUri) continue;
+            await FileSystem.deleteAsync(item.uri, { idempotent: true }).catch(() => {});
+            totalBytes -= item.size;
+          }
+        })
+        .catch(() => {});
+
       return {
         name: res.name,
         mimeType: res.mimeType,

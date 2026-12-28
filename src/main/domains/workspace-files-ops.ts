@@ -6,7 +6,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   realpathSync,
   renameSync,
@@ -98,32 +97,28 @@ export function validateWorkspaceEntryName(raw: string): string {
   return trimmed;
 }
 
-function readBoundedFileBytes(filePath: string, maxBytes: number): Buffer {
-  const fd = openSync(filePath, 'r');
-  try {
-    const buf = Buffer.allocUnsafe(maxBytes);
-    let offset = 0;
-    while (offset < maxBytes) {
-      const read = readSync(fd, buf, offset, maxBytes - offset, offset);
-      if (read <= 0) break;
-      offset += read;
-    }
-    return offset === maxBytes ? buf : buf.subarray(0, offset);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 function readSafeBoundedBytesNoFollow(
   filePath: string,
   maxBytes: number,
+  options?: { truncateAtCap?: boolean; expectedDev?: number; expectedIno?: number },
 ): { bytes: Buffer; info: import('node:fs').Stats } {
   const openFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
-  const fd = openSync(filePath, openFlags);
+  let fd: number;
+  try {
+    fd = openSync(filePath, openFlags);
+  } catch {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
   try {
     const info = fstatSync(fd);
     if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
-    if (info.size > maxBytes) {
+    if (
+      (options?.expectedDev !== undefined && info.dev !== options.expectedDev) ||
+      (options?.expectedIno !== undefined && info.ino !== options.expectedIno)
+    ) {
+      throw new HostError('RESOURCE_UNREADABLE');
+    }
+    if (!options?.truncateAtCap && info.size > maxBytes) {
       throw new HostError('FILE_TOO_LARGE', { maxBytes, actualBytes: info.size });
     }
     const targetLen = Math.min(info.size, maxBytes);
@@ -207,6 +202,10 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       const requestedChapter = input.chapter !== undefined ? integer(input.chapter, 'chapter', 1, 10_000) : undefined;
       const isRemote = input.remote === true || Boolean(input.origin);
       const principalId = extractCallerPrincipalId(input);
+      const isOwner = principalId === OWNER_PRINCIPAL_ID;
+      const maskForCaller = (ownerCode: string): never => {
+        throw new HostError(isOwner ? ownerCode : 'FILE_NOT_FOUND');
+      };
 
       let realPath: string;
       let relPath = '';
@@ -215,17 +214,26 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       let isExternal = false;
 
       if (fileToken) {
-        const extTarget = resolveOwnerExternalFileToken({ token: fileToken, botId, principalId });
+        const extTarget = resolveOwnerExternalFileToken({ token: fileToken, botId, principalId, dataRoot });
         if (!extTarget) throw new HostError('FILE_NOT_FOUND');
         realPath = extTarget.realPath;
         displayPath = extTarget.displayPath;
         isExternal = true;
       } else {
         const parsedTarget = parseLocalFileTarget(requestedRaw!);
-        const requested = parsedTarget?.cleanPath ?? requestedRaw!;
+        if (!parsedTarget) {
+          throw new HostError(isOwner ? 'INVALID_FIELD' : 'FILE_NOT_FOUND');
+        }
+        const requested = parsedTarget.cleanPath;
         const roots = getApprovedRoots(botId, input);
-        if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
-        const resolved = resolveTargetInRoots(requested, roots, false);
+        if (!roots.length) maskForCaller('WORKSPACE_NOT_BOUND');
+        let resolved: { realPath: string; relPath: string; matchedRoot: ApprovedWorkspaceRoot };
+        try {
+          resolved = resolveTargetInRoots(requested, roots, false);
+        } catch (err) {
+          if (!isOwner) throw new HostError('FILE_NOT_FOUND');
+          throw err;
+        }
         realPath = resolved.realPath;
         relPath = resolved.relPath;
         matchedRoot = resolved.matchedRoot;
@@ -235,22 +243,29 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         }
       }
 
-      if (isHardBlockedPreviewPath(realPath, relPath || undefined)) {
-        throw new HostError(principalId === OWNER_PRINCIPAL_ID ? 'SENSITIVE_PATH_BLOCKED' : 'FILE_NOT_FOUND');
+      if (isHardBlockedPreviewPath(realPath, relPath || undefined, { dataRoot, workspacePath: matchedRoot?.root })) {
+        maskForCaller('SENSITIVE_PATH_BLOCKED');
       }
 
       let info: import('node:fs').Stats;
       try {
         info = statSync(realPath);
       } catch {
-        throw new HostError('RESOURCE_UNREADABLE');
+        maskForCaller('RESOURCE_UNREADABLE');
       }
-      if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+      if (!info!.isFile()) maskForCaller('RESOURCE_UNREADABLE');
+
+      const readNoFollow = (cap: number, truncateAtCap = false): Buffer =>
+        readSafeBoundedBytesNoFollow(realPath, cap, {
+          truncateAtCap,
+          expectedDev: info!.dev,
+          expectedIno: info!.ino,
+        }).bytes;
 
       const name = basename(realPath);
       const ext = extname(name).toLowerCase();
       const classified = classifyAttachment(name);
-      const mtimeMs = Math.round(info.mtimeMs);
+      const mtimeMs = Math.round(info!.mtimeMs);
 
       const isPdf = classified.mimeType === 'application/pdf' || ext === '.pdf';
       const isImage = classified.kind === 'image';
@@ -263,7 +278,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
 
       let body: UnifiedFilePreviewBody;
       if (isVideo) {
-        if (info.size > MAX_ATTACHMENT_BYTES) {
+        if (info!.size > MAX_ATTACHMENT_BYTES) {
           body = { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
         } else if (isRemote) {
           body = { previewKind: 'video', reason: 'TRANSFER_REQUIRED' };
@@ -272,7 +287,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         }
       } else if (isAudio) {
         const audioCap = isRemote ? MAX_ATTACHMENT_BYTES : MAX_LOCAL_AUDIO_PREVIEW_BYTES;
-        if (info.size > audioCap) {
+        if (info!.size > audioCap) {
           body = { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
         } else if (isRemote) {
           body = { previewKind: 'audio', reason: 'TRANSFER_REQUIRED' };
@@ -282,53 +297,53 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       } else if (isPdf) {
         if (!isRemote) {
           body =
-            info.size <= MAX_LOCAL_PDF_PREVIEW_BYTES
+            info!.size <= MAX_LOCAL_PDF_PREVIEW_BYTES
               ? { previewKind: 'pdf' }
               : { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
-        } else if (info.size <= MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES) {
-          body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), {
-            isRemote: true,
-          });
-        } else if (info.size <= MAX_LOCAL_PDF_PREVIEW_BYTES) {
+        } else if (info!.size <= MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES) {
+          body = buildUnifiedFilePreview(
+            { name, mimeType: classified.mimeType },
+            readNoFollow(MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES),
+            { isRemote: true },
+          );
+        } else if (info!.size <= MAX_LOCAL_PDF_PREVIEW_BYTES) {
           body = { previewKind: 'pdf', reason: 'TRANSFER_REQUIRED' };
         } else {
           body = { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
         }
       } else if (isImage) {
         const limit = isRemote ? MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES : MAX_INLINE_BINARY_PREVIEW_BYTES;
-        if (info.size <= limit) {
-          body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), {
-            isRemote,
-          });
-        } else if (isRemote && info.size <= MAX_ATTACHMENT_BYTES) {
+        if (info!.size <= limit) {
+          body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readNoFollow(limit), { isRemote });
+        } else if (isRemote && info!.size <= MAX_ATTACHMENT_BYTES) {
           body = { previewKind: 'image', reason: 'TRANSFER_REQUIRED' };
         } else {
           body = { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
         }
       } else if (isOffice) {
         body =
-          info.size <= MAX_OFFICE_PREVIEW_BYTES
-            ? buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), {
+          info!.size <= MAX_OFFICE_PREVIEW_BYTES
+            ? buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readNoFollow(MAX_OFFICE_PREVIEW_BYTES), {
                 requestedSheet,
                 isRemote,
               })
             : { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
       } else if (isEpub) {
         body =
-          info.size <= MAX_EPUB_PREVIEW_BYTES
-            ? buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readFileSync(realPath), {
+          info!.size <= MAX_EPUB_PREVIEW_BYTES
+            ? buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, readNoFollow(MAX_EPUB_PREVIEW_BYTES), {
                 requestedChapter,
                 isRemote,
               })
             : { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
       } else if (isHtml) {
         const htmlCap = isRemote ? MAX_REMOTE_HTML_PREVIEW_BYTES : MAX_HTML_PREVIEW_BYTES;
-        const probeBytes = readBoundedFileBytes(realPath, Math.min(info.size, htmlCap + 1));
+        const probeBytes = readNoFollow(Math.min(info!.size, htmlCap + 1), true);
         body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, probeBytes, {
           requestedSheet,
           isRemote,
         });
-        if (info.size > htmlCap) {
+        if (info!.size > htmlCap) {
           body = { ...body, truncated: true };
         }
         if (body.previewKind === 'html' && typeof body.text === 'string' && !body.truncated && matchedRoot) {
@@ -353,13 +368,13 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         }
       } else {
         const textCap = isRemote ? MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES : MAX_INLINE_TEXT_PREVIEW_BYTES;
-        const probeBytes = readBoundedFileBytes(realPath, Math.min(info.size, textCap + 1));
+        const probeBytes = readNoFollow(Math.min(info!.size, textCap + 1), true);
         body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, probeBytes, {
           requestedSheet,
           isRemote,
         });
         if (
-          info.size > textCap &&
+          info!.size > textCap &&
           (body.previewKind === 'text' || body.previewKind === 'markdown' || body.previewKind === 'html')
         ) {
           body = { ...body, truncated: true };
@@ -372,7 +387,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       const writable = Boolean(matchedRoot?.writable) && !isRemote && !isExternal;
       const editable =
         writable &&
-        info.size <= MAX_LIGHT_EDIT_BYTES &&
+        info!.size <= MAX_LIGHT_EDIT_BYTES &&
         !body.truncated &&
         (body.previewKind === 'text' ||
           body.previewKind === 'markdown' ||
@@ -386,7 +401,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         displayPath,
         name,
         mimeType: classified.mimeType,
-        bytes: info.size,
+        bytes: info!.size,
         mtimeMs,
         writable,
         editable,
@@ -405,39 +420,61 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         throw new HostError('INVALID_FIELD', { field: 'relativePath' });
       }
       const principalId = extractCallerPrincipalId(input);
+      const isOwner = principalId === OWNER_PRINCIPAL_ID;
+      const maskForCaller = (ownerCode: string): never => {
+        throw new HostError(isOwner ? ownerCode : 'FILE_NOT_FOUND');
+      };
 
       let realPath: string;
       let relPath = '';
       let displayPath: string;
+      let matchedRoot: ApprovedWorkspaceRoot | undefined;
 
       if (fileToken) {
-        const extTarget = resolveOwnerExternalFileToken({ token: fileToken, botId, principalId });
+        const extTarget = resolveOwnerExternalFileToken({ token: fileToken, botId, principalId, dataRoot });
         if (!extTarget) throw new HostError('FILE_NOT_FOUND');
         realPath = extTarget.realPath;
         displayPath = extTarget.displayPath;
       } else {
         const parsedTarget = parseLocalFileTarget(requestedRaw!);
-        const requested = parsedTarget?.cleanPath ?? requestedRaw!;
+        if (!parsedTarget) {
+          throw new HostError(isOwner ? 'INVALID_FIELD' : 'FILE_NOT_FOUND');
+        }
+        const requested = parsedTarget.cleanPath;
         const roots = getApprovedRoots(botId, input);
-        if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
-        const resolved = resolveTargetInRoots(requested, roots, false);
+        if (!roots.length) maskForCaller('WORKSPACE_NOT_BOUND');
+        let resolved: { realPath: string; relPath: string; matchedRoot: ApprovedWorkspaceRoot };
+        try {
+          resolved = resolveTargetInRoots(requested, roots, false);
+        } catch (err) {
+          if (!isOwner) throw new HostError('FILE_NOT_FOUND');
+          throw err;
+        }
         realPath = resolved.realPath;
         relPath = resolved.relPath;
-        displayPath = buildDisplayPath(roots, resolved.matchedRoot.label, relPath);
+        matchedRoot = resolved.matchedRoot;
+        displayPath = buildDisplayPath(roots, matchedRoot.label, relPath);
         if (isExcludedForInput?.(botId, realPath, input)) {
           throw new HostError('FILE_NOT_FOUND');
         }
       }
 
-      if (isHardBlockedPreviewPath(realPath, relPath || undefined)) {
-        throw new HostError(principalId === OWNER_PRINCIPAL_ID ? 'SENSITIVE_PATH_BLOCKED' : 'FILE_NOT_FOUND');
+      if (isHardBlockedPreviewPath(realPath, relPath || undefined, { dataRoot, workspacePath: matchedRoot?.root })) {
+        maskForCaller('SENSITIVE_PATH_BLOCKED');
       }
 
-      const preStat = statSync(realPath);
-      const { bytes, info } = readSafeBoundedBytesNoFollow(realPath, MAX_ATTACHMENT_BYTES);
-      if (info.dev !== preStat.dev || info.ino !== preStat.ino) {
-        throw new HostError('RESOURCE_UNREADABLE');
+      let preStat: import('node:fs').Stats;
+      try {
+        preStat = statSync(realPath);
+      } catch {
+        maskForCaller('RESOURCE_UNREADABLE');
       }
+      if (!preStat!.isFile()) maskForCaller('RESOURCE_UNREADABLE');
+
+      const { bytes } = readSafeBoundedBytesNoFollow(realPath, MAX_ATTACHMENT_BYTES, {
+        expectedDev: preStat!.dev,
+        expectedIno: preStat!.ino,
+      });
       const name = basename(realPath);
       const classified = classifyAttachment(name);
       return {

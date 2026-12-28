@@ -1,5 +1,5 @@
 import { WORKSPACE_PREVIEW_CAPABILITY } from '@tidehand/remote-protocol';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
 import { MobileAmbiguousFileSheet, type MobileAmbiguousFileState } from '../../components/MobileAmbiguousFileSheet';
 import { useRemoteActions } from '../../context/RemoteAppContext';
@@ -61,6 +61,12 @@ export function useMobileProjectLocalLinkPreview(params: {
 
   const [outsidePreviewPayload, setOutsidePreviewPayload] = useState<MobileArtifactPreviewPayload | null>(null);
   const [projectAmbiguous, setProjectAmbiguous] = useState<MobileAmbiguousFileState | null>(null);
+  const [lineJump, setLineJump] = useState<{ lineStart: number; lineEnd?: number; seq: number } | null>(null);
+  const lineJumpSeqRef = useRef(0);
+  const triggerLineJump = (lineStart: number, lineEnd?: number) => {
+    lineJumpSeqRef.current += 1;
+    setLineJump({ lineStart, ...(lineEnd ? { lineEnd } : {}), seq: lineJumpSeqRef.current });
+  };
 
   const projectMemberBotIds = useMemo(() => {
     const ids: string[] = [];
@@ -118,6 +124,7 @@ export function useMobileProjectLocalLinkPreview(params: {
     setDirData: params.setDirData,
     setPhoneTab: params.setPhoneTab,
     setPadRailTab: params.setPadRailTab,
+    onLineJump: triggerLineJump,
     onAmbiguousCandidates: ({ queryName, candidates, lineStart, lineEnd }) => {
       setProjectAmbiguous({ queryName, candidates, lineStart, lineEnd });
     },
@@ -137,8 +144,14 @@ export function useMobileProjectLocalLinkPreview(params: {
         onSelect={(cand, state) => {
           if (projectAmbiguous) {
             setProjectAmbiguous(null);
-            void params.openFileRelPath(cand.relativePath, false);
-            if (!params.useWideSplit) params.setPhoneTab('files');
+            params.confirmLeaveIfDirty(() => {
+              void params.openFileRelPath(cand.relativePath, false).then(() => {
+                if (!params.useWideSplit) params.setPhoneTab('files');
+                if (state.lineStart && state.lineStart >= 1) {
+                  triggerLineJump(state.lineStart, state.lineEnd);
+                }
+              });
+            });
           } else {
             outsideProjectPreview.handleSelectAmbiguousCandidate(cand, state);
           }
@@ -151,5 +164,5 @@ export function useMobileProjectLocalLinkPreview(params: {
     </>
   );
 
-  return { handleOpenProjectLocalPath, overlays };
+  return { handleOpenProjectLocalPath, lineJump, overlays };
 }

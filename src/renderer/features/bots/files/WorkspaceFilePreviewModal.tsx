@@ -613,7 +613,7 @@ export function WorkspaceFilePreviewModal(props: {
       <ErrorNotice
         error={loadError() ?? saveAction.error()}
         showCode={false}
-        onRetry={() => void loadPreview(selectedSheet())}
+        onRetry={() => void loadPreview(selectedSheet(), selectedChapter())}
       />
 
       <Show when={!loading() && data()}>
@@ -691,6 +691,7 @@ export function WorkspaceFilePreviewModal(props: {
                   <Match when={file().previewKind === 'text' && typeof file().text === 'string'}>
                     <WorkspaceCodePreviewView
                       text={draft()}
+                      language={file().language}
                       truncated={file().truncated}
                       lineStart={props.initialLineStart}
                       lineEnd={props.initialLineEnd}

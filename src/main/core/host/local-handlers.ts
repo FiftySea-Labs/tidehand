@@ -346,7 +346,12 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
         ...(fileToken ? { fileToken } : {}),
       });
-      if (isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined)) {
+      if (
+        isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined, {
+          dataRoot: root,
+          workspacePath: resolved.matchedRoot.root,
+        })
+      ) {
         throw new HostError('SENSITIVE_PATH_BLOCKED');
       }
       let info: import('node:fs').Stats;
@@ -589,7 +594,12 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
         ...(fileToken ? { fileToken } : {}),
       });
-      if (isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined)) {
+      if (
+        isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined, {
+          dataRoot: root,
+          workspacePath: resolved.matchedRoot.root,
+        })
+      ) {
         throw new HostError('SENSITIVE_PATH_BLOCKED');
       }
       const info = statSync(resolved.realPath);
@@ -634,7 +644,12 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
         ...(fileToken ? { fileToken } : {}),
       });
-      if (isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined)) {
+      if (
+        isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined, {
+          dataRoot: root,
+          workspacePath: resolved.matchedRoot.root,
+        })
+      ) {
         throw new HostError('SENSITIVE_PATH_BLOCKED');
       }
       const opened = platform.previewFile(resolved.realPath, basename(resolved.realPath));

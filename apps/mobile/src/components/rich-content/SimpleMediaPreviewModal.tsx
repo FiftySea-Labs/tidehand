@@ -230,7 +230,7 @@ export function SimpleMediaPreviewModal(props: {
   };
 
   const lightboxItems = useMemo<MobileGalleryImageItem[]>(() => {
-    if (!props.payload || props.payload.kind !== 'image') return [];
+    if (props.payload?.kind !== 'image') return [];
     if (props.payload.gallery && props.payload.gallery.length > 0) {
       return props.payload.gallery;
     }

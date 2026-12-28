@@ -161,20 +161,30 @@ function isWithinOrEqual(base: string, candidate: string): boolean {
   return normCand === normBase || normCand.startsWith(`${normBase}/`);
 }
 
+export interface PreviewPathPolicyOptions {
+  dataRoot?: string;
+  workspacePath?: string;
+}
+
 /**
  * Dual-layer sensitive path blocklist checked both before and after `realpathSync`.
  * Blocks system directories, cloud/SSH/package credentials, browser profiles,
- * macOS Keychains/Cookies, and TideHand internal secret/credential files.
+ * macOS Keychains/Cookies, and TideHand internal `dataRoot`/vault/sibling-BOT files.
  */
-export function isHardBlockedPreviewPath(candidateAbs: string, relHint?: string): boolean {
+export function isHardBlockedPreviewPath(
+  candidateAbs: string,
+  relHint?: string,
+  options?: PreviewPathPolicyOptions,
+): boolean {
   const trimmed = candidateAbs.trim();
   if (!trimmed || trimmed.includes('\0')) return true;
 
   if (relHint && isSensitiveWorkspacePath(relHint)) return true;
-  if (isSensitivePath(trimmed)) return true;
+  if (isSensitivePath(trimmed, options?.dataRoot, options?.workspacePath)) return true;
 
   const resolved = resolve(trimmed);
   const posix = normalizePosix(resolved);
+  const lowerPosix = posix.toLowerCase();
   const leaf = basename(resolved);
   if (isSensitiveWorkspacePath(leaf)) return true;
 
@@ -204,8 +214,8 @@ export function isHardBlockedPreviewPath(candidateAbs: string, relHint?: string)
     }
   }
 
-  // Block `.git/config` anywhere on disk (often contains embedded HTTP tokens).
-  if (posix.endsWith('/.git/config') || posix.includes('/.tidehand/')) {
+  // Block `.git/config` and `.tidehand/` case-insensitively anywhere on disk.
+  if (lowerPosix.endsWith('/.git/config') || lowerPosix.includes('/.tidehand/')) {
     return true;
   }
 
@@ -289,6 +299,8 @@ export function resolveOwnerExternalFileToken(params: {
   token: string;
   botId: string;
   principalId: string;
+  dataRoot?: string;
+  workspacePath?: string;
 }): { realPath: string; displayPath: string; name: string } | null {
   if (params.principalId !== OWNER_PRINCIPAL_ID) return null;
   const nowMs = Date.now();
@@ -296,10 +308,11 @@ export function resolveOwnerExternalFileToken(params: {
   const entry = ownerExternalTokens.get(params.token);
   if (!entry || entry.expiresAt <= nowMs) return null;
   if (entry.botId !== params.botId || entry.principalId !== params.principalId) return null;
-  if (isHardBlockedPreviewPath(entry.realPath)) return null;
+  const policyOpts: PreviewPathPolicyOptions = { dataRoot: params.dataRoot, workspacePath: params.workspacePath };
+  if (isHardBlockedPreviewPath(entry.realPath, undefined, policyOpts)) return null;
   try {
     const real = realpathSync(entry.realPath);
-    if (real !== entry.realPath || isHardBlockedPreviewPath(real)) return null;
+    if (real !== entry.realPath || isHardBlockedPreviewPath(real, undefined, policyOpts)) return null;
     const info = statSync(real);
     if (!info.isFile()) return null;
     if (info.dev !== entry.dev || info.ino !== entry.ino) return null;
@@ -332,6 +345,7 @@ export function resolveApprovedExternalTokenPath(
   fileToken: string,
   principalId: string,
   requireWritable: boolean,
+  policyOpts?: PreviewPathPolicyOptions,
 ): {
   realPath: string;
   relPath: string;
@@ -341,7 +355,13 @@ export function resolveApprovedExternalTokenPath(
   isExternal: true;
 } {
   if (requireWritable) throw new Error('RESOURCE_OUT_OF_SCOPE');
-  const ext = resolveOwnerExternalFileToken({ token: fileToken, botId, principalId });
+  const ext = resolveOwnerExternalFileToken({
+    token: fileToken,
+    botId,
+    principalId,
+    dataRoot: policyOpts?.dataRoot,
+    workspacePath: policyOpts?.workspacePath,
+  });
   if (!ext) throw new Error('FILE_NOT_FOUND');
   const parent = ext.realPath.slice(0, Math.max(1, ext.realPath.lastIndexOf(sep)));
   return {
@@ -360,7 +380,8 @@ export function resolveApprovedExternalTokenPath(
  */
 export function createBoundWorkspaceFileResolver(deps: {
   store: Store;
-  getBot: (id: string) => { workspacePath?: string; permissionMode?: string };
+  dataRoot?: string;
+  getBot: (id: string) => { workspacePath?: string; permissionPolicy?: string };
   extractPrincipalId: (input?: Record<string, unknown>) => string;
   resolveEffectiveBotWorkspacePath: (
     botId: string,
@@ -368,7 +389,12 @@ export function createBoundWorkspaceFileResolver(deps: {
     workspacePath?: string,
     sessionId?: string,
   ) => string | undefined;
-  resolveApprovedRootsAsync: (botId: string, workspacePath?: string) => Promise<ApprovedWorkspaceRoot[]>;
+  resolveApprovedRootsAsync: (
+    botId: string,
+    workspacePath?: string,
+    includeReadGrants?: boolean,
+  ) => Promise<ApprovedWorkspaceRoot[]>;
+  isOwnerPrincipal: (principalId: string) => boolean;
   resolveExclusionsForPrincipal: (
     principalId: string,
   ) => ReadonlyArray<{ rootPath: string; excludedSubdirs: string[] }>;
@@ -379,19 +405,23 @@ export function createBoundWorkspaceFileResolver(deps: {
     const query = text(input.query, 'query', 4096);
     const bot = deps.getBot(botId);
     const principalId = deps.extractPrincipalId(input);
+    const isOwner = deps.isOwnerPrincipal(principalId);
     const sessionId = optionalText(input.sessionId, 'sessionId', 200);
     const roots = await deps.resolveApprovedRootsAsync(
       botId,
       deps.resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath, sessionId),
+      isOwner,
     );
     return resolveWorkspaceFileTarget({
       store: deps.store,
+      dataRoot: deps.dataRoot,
       botId,
       sessionId,
       query,
       principalId,
+      isOwner,
       roots,
-      permissionMode: typeof bot.permissionMode === 'string' ? bot.permissionMode : undefined,
+      permissionPolicy: typeof bot.permissionPolicy === 'string' ? bot.permissionPolicy : undefined,
       isRemote: Boolean(input.origin),
       exclusionSets: deps.resolveExclusionsForPrincipal(principalId),
       isExcluded: deps.buildExclusionPredicate(principalId),
@@ -612,19 +642,76 @@ function inspectResolvedFileMetadata(realPath: string): {
  *   `owner_external_readonly`, and receive uniform `NOT_FOUND` with zero host absolute paths.
  * - Sensitive credential and system paths are blocked before and after `realpathSync`.
  */
+function wasExternalPathTouchedInSession(
+  store: Store,
+  botId: string,
+  sessionId: string | undefined,
+  targetRealPath: string,
+): boolean {
+  if (!sessionId) return false;
+  const db = (store as Store & { readonly db?: import('node:sqlite').DatabaseSync }).db;
+  if (!db) return false;
+  try {
+    const rows = db
+      .prepare(
+        `SELECT payload FROM records
+         WHERE scope = 'runs' AND json_extract(payload, '$.request.executor.id') = ?
+           AND json_extract(payload, '$.request.target.sessionId') = ?
+         ORDER BY updated_at DESC
+         LIMIT 25`,
+      )
+      .all(botId, sessionId) as Array<{ payload?: string }>;
+    for (const row of rows) {
+      if (!row.payload) continue;
+      let parsed: { steps?: Array<{ input?: unknown }> };
+      try {
+        parsed = JSON.parse(row.payload) as { steps?: Array<{ input?: unknown }> };
+      } catch {
+        continue;
+      }
+      for (const step of parsed.steps ?? []) {
+        const input = step?.input;
+        if (!input || typeof input !== 'object') continue;
+        const rec = input as Record<string, unknown>;
+        for (const key of ['path', 'file_path', 'filePath', 'targetPath', 'sourcePath']) {
+          const val = rec[key];
+          if (typeof val !== 'string' || !val.trim()) continue;
+          const rawCandidate = val.trim();
+          const expanded = rawCandidate.startsWith('~/')
+            ? join(homedir(), rawCandidate.slice(2))
+            : isAbsolute(rawCandidate)
+              ? rawCandidate
+              : undefined;
+          if (!expanded) continue;
+          try {
+            if (realpathSync(expanded) === targetRealPath) return true;
+          } catch {
+            // Ignore stale tool path.
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore SQLite schema variations in minimal unit-test stores.
+  }
+  return false;
+}
+
 export async function resolveWorkspaceFileTarget(params: {
   store: Store;
+  dataRoot?: string;
   botId: string;
   sessionId?: string;
   query: string;
   principalId: string;
+  isOwner?: boolean;
   roots: ReadonlyArray<ApprovedWorkspaceRoot>;
-  permissionMode?: string;
+  permissionPolicy?: string;
   isRemote?: boolean;
   exclusionSets: ReadonlyArray<{ rootPath: string; excludedSubdirs: string[] }>;
   isExcluded?: (absPath: string) => boolean;
 }): Promise<WorkspaceResolveFileResult> {
-  const isOwner = params.principalId === OWNER_PRINCIPAL_ID;
+  const isOwner = params.isOwner ?? params.principalId === OWNER_PRINCIPAL_ID;
   const parsed = parseLocalFileTarget(params.query);
   if (!parsed) {
     return { found: false, reason: 'NOT_FOUND' };
@@ -642,13 +729,17 @@ export async function resolveWorkspaceFileTarget(params: {
   }
 
   const primaryRoot = params.roots[0];
+  const pathPolicyOpts: PreviewPathPolicyOptions = {
+    dataRoot: params.dataRoot,
+    workspacePath: primaryRoot?.root,
+  };
   const expandedAbsCandidate = parsed.isHomeRelative
     ? join(homedir(), parsed.cleanPath.slice(1).replace(/^\/+/, ''))
     : parsed.isAbsolute
       ? resolve(parsed.cleanPath)
       : undefined;
 
-  if (expandedAbsCandidate && isHardBlockedPreviewPath(expandedAbsCandidate)) {
+  if (expandedAbsCandidate && isHardBlockedPreviewPath(expandedAbsCandidate, undefined, pathPolicyOpts)) {
     return { found: false, reason: isOwner ? 'SENSITIVE_BLOCKED' : 'NOT_FOUND' };
   }
 
@@ -659,7 +750,7 @@ export async function resolveWorkspaceFileTarget(params: {
   ): WorkspaceResolveFileResult | null => {
     const relPosix = relative(matchedRoot.root, realPath).split(sep).join('/');
     if (relPosix.startsWith('..') || isAbsolute(relPosix)) return null;
-    if (relPosix && isHardBlockedPreviewPath(realPath, relPosix)) {
+    if (relPosix && isHardBlockedPreviewPath(realPath, relPosix, pathPolicyOpts)) {
       return { found: false, reason: isOwner ? 'SENSITIVE_BLOCKED' : 'NOT_FOUND' };
     }
     if (params.isExcluded?.(realPath)) {
@@ -679,16 +770,17 @@ export async function resolveWorkspaceFileTarget(params: {
     };
   };
 
-  // Stage 2 & 3: Exact match in primary workspace root or extra approved roots.
+  // Stage 2 & 3: Exact match in primary workspace root or (owner-only) extra approved roots.
   if (primaryRoot) {
     if (expandedAbsCandidate) {
       if (existsSync(expandedAbsCandidate)) {
         try {
           const real = realpathSync(expandedAbsCandidate);
-          if (isHardBlockedPreviewPath(real)) {
+          if (isHardBlockedPreviewPath(real, undefined, pathPolicyOpts)) {
             return { found: false, reason: isOwner ? 'SENSITIVE_BLOCKED' : 'NOT_FOUND' };
           }
-          const matchedRoot = params.roots.find((r) => within(r.root, real));
+          const searchableRoots = isOwner ? params.roots : [primaryRoot];
+          const matchedRoot = searchableRoots.find((r) => within(r.root, real));
           if (matchedRoot) {
             const finalized = finalizeInRoot(
               real,
@@ -728,8 +820,8 @@ export async function resolveWorkspaceFileTarget(params: {
         }
       }
 
-      // Check extra approved roots (require unique match when relative).
-      if (params.roots.length > 1) {
+      // Check extra approved roots (owner-only; require unique match when relative).
+      if (isOwner && params.roots.length > 1) {
         const rootHits: Array<{ real: string; root: ApprovedWorkspaceRoot }> = [];
         for (const extraRoot of params.roots.slice(1)) {
           const prefixMatch = cleanedRel.startsWith(`${extraRoot.label}/`)
@@ -807,53 +899,53 @@ export async function resolveWorkspaceFileTarget(params: {
     }
   }
 
-  // Stage 7: Owner external read-only fallback (`full_access` / `trusted` bots on explicit abs or `~/` paths).
-  const allowOwnerExternal =
-    isOwner &&
-    Boolean(expandedAbsCandidate) &&
-    (params.permissionMode === 'full_access' || params.permissionMode === 'trusted');
-
-  if (allowOwnerExternal && expandedAbsCandidate && existsSync(expandedAbsCandidate)) {
+  // Stage 7: Owner external read-only fallback (`trusted` BOTs or paths explicitly touched in current session runs).
+  if (isOwner && expandedAbsCandidate && existsSync(expandedAbsCandidate)) {
     try {
       const real = realpathSync(expandedAbsCandidate);
-      if (isHardBlockedPreviewPath(real)) {
+      if (isHardBlockedPreviewPath(real, undefined, pathPolicyOpts)) {
         return { found: false, reason: 'SENSITIVE_BLOCKED' };
       }
-      const info = statSync(real);
-      if (info.isDirectory()) {
-        return {
-          found: true,
-          entryKind: 'directory',
-          ...(params.isRemote ? {} : { path: real }),
-          displayPath: formatTildeDisplayPath(real),
-          name: basename(real),
-          mtimeMs: Math.round(info.mtimeMs),
-          isExternal: true,
-          source: 'owner_external_readonly',
-          ...anchorFields,
-        };
-      }
-      if (info.isFile()) {
-        const meta = inspectResolvedFileMetadata(real);
-        if (meta) {
-          const displayPath = formatTildeDisplayPath(real);
-          const fileToken = issueOwnerExternalFileToken({
-            botId: params.botId,
-            principalId: params.principalId,
-            realPath: real,
-            displayPath,
-            statInfo: { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs },
-          });
+      const allowOwnerExternal =
+        params.permissionPolicy === 'trusted' ||
+        wasExternalPathTouchedInSession(params.store, params.botId, params.sessionId, real);
+      if (allowOwnerExternal) {
+        const info = statSync(real);
+        if (info.isDirectory()) {
           return {
             found: true,
-            ...meta,
-            fileToken,
+            entryKind: 'directory',
             ...(params.isRemote ? {} : { path: real }),
-            displayPath,
+            displayPath: formatTildeDisplayPath(real),
+            name: basename(real),
+            mtimeMs: Math.round(info.mtimeMs),
             isExternal: true,
             source: 'owner_external_readonly',
             ...anchorFields,
           };
+        }
+        if (info.isFile()) {
+          const meta = inspectResolvedFileMetadata(real);
+          if (meta) {
+            const displayPath = formatTildeDisplayPath(real);
+            const fileToken = issueOwnerExternalFileToken({
+              botId: params.botId,
+              principalId: params.principalId,
+              realPath: real,
+              displayPath,
+              statInfo: { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs },
+            });
+            return {
+              found: true,
+              ...meta,
+              fileToken,
+              ...(params.isRemote ? {} : { path: real }),
+              displayPath,
+              isExternal: true,
+              source: 'owner_external_readonly',
+              ...anchorFields,
+            };
+          }
         }
       }
     } catch {
