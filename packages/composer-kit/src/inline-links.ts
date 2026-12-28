@@ -240,6 +240,35 @@ function extractLocalFileRef(
   const trimmed = rawHref.trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
 
+  if (/^sandbox:/i.test(trimmed)) {
+    let path = trimmed.slice('sandbox:'.length);
+    if (path.startsWith('//')) path = path.replace(/^\/+/, '/');
+    if (/%(?:2f|5c|00)/i.test(path)) return null;
+    let lineSuffix: string | undefined;
+    const hashIdx = path.indexOf('#');
+    if (hashIdx >= 0) {
+      const hashMatch = HASH_LINE_RE.exec(path.slice(hashIdx));
+      if (hashMatch) {
+        lineSuffix = hashMatch[2] ? `:${hashMatch[1]}-${hashMatch[2]}` : `:${hashMatch[1]}`;
+      }
+      path = path.slice(0, hashIdx);
+    }
+    const queryIdx = path.indexOf('?');
+    if (queryIdx >= 0) path = path.slice(0, queryIdx);
+    path = safeDecodeURIComponent(path);
+    if (/[\u0000-\u001f\u007f]/.test(path)) return null;
+    if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+    if (!lineSuffix) {
+      const colonMatch = COLON_LINE_RE.exec(path);
+      if (colonMatch?.[1] && colonMatch[2]) {
+        path = colonMatch[1];
+        lineSuffix = `:${colonMatch[2]}`;
+      }
+    }
+    if (!path) return null;
+    return { cleanPath: path, lineSuffix, isExplicitScheme: true };
+  }
+
   if (/^file:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);

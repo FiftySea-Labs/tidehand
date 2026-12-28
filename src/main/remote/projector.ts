@@ -13,6 +13,7 @@ import {
 } from './projector-map-helpers';
 import { projectRemoteControlActionRow } from './control-action-projection';
 import { projectGroupActionResult } from './group-projector';
+import { projectWorkspacePreviewActionResult } from './projector-workspace';
 
 /**
  * Keys that must never leave the Mac host over the remote protocol because they
@@ -1025,6 +1026,8 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
   if (action === 'workspace.tree') {
     return projectWorkspaceTree(value);
   }
+  const wsPreviewProjected = projectWorkspacePreviewActionResult(action, value, sanitizeGenericValue);
+  if (wsPreviewProjected !== undefined) return wsPreviewProjected;
   if (
     (action === 'projects.hostDirs.list' || action === 'projects.hostDirs.create') &&
     value &&

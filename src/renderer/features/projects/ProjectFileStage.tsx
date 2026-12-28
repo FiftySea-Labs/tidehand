@@ -20,11 +20,11 @@ import {
   canSpeakProjectFile,
   isProjectFileCurrentlyReading,
   type ProjectFileStageProps,
+  runProjectFileLineJump,
   toggleProjectFileSpeech,
 } from './editor/projectSpeechActions';
 import { useDesktopProjectFolderViewMode } from './editor/projectFolderViewPrefs';
 import {
-  analyzeProjectImageFile,
   attachUnsavedBeforeUnloadGuard,
   buildExternalConflictPatch,
   createProjectConflictCopyFile,
@@ -33,6 +33,7 @@ import {
   patchProjectFrontmatterOrDraft,
   registerLocalProjectVideoStream,
   resolveAndOpenProjectLink,
+  runAnalyzeOpenProjectImage,
   writeProjectSimpleTextFile,
 } from './editor/projectReadingActions';
 import { useProjectFileStageFsSync } from './editor/useProjectFileStageSync';
@@ -87,10 +88,8 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   const [relatedOpen, setRelatedOpen] = createSignal(false);
   const [localOutlineOpen, setLocalOutlineOpen] = createSignal(false);
   const outlineOpen = () => props.outlineOpen ?? localOutlineOpen();
-  const setOutlineOpen = (next: boolean | ((prev: boolean) => boolean)) => {
-    const val = typeof next === 'function' ? next(outlineOpen()) : next;
-    (props.onOutlineOpenChange ?? setLocalOutlineOpen)(val);
-  };
+  const setOutlineOpen = (next: boolean | ((prev: boolean) => boolean)) =>
+    (props.onOutlineOpenChange ?? setLocalOutlineOpen)(typeof next === 'function' ? next(outlineOpen()) : next);
   const [backlinksOpen, setBacklinksOpen] = createSignal(false);
   const [scrollLine, setScrollLine] = createSignal<number>();
   const [scrollLineSeq, setScrollLineSeq] = createSignal(0);
@@ -142,6 +141,27 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         props.canWrite &&
         (props.canManage !== false || !f.capability.aiReadOnly),
     );
+  });
+
+  runProjectFileLineJump({
+    lineJump: () => props.lineJump,
+    selectionLineNumber: () => props.selection.lineNumber,
+    selectionKind: () => props.selection.kind,
+    selectionRelPath: () => props.selection.relPath,
+    loadedRelPath: () => fileQuery.data()?.relPath,
+    fileTier: () => fileQuery.data()?.capability.tier,
+    docMode,
+    onEnterSourceMode: () => {
+      if (canEditCurrentFile()) {
+        startEdit('source');
+      } else {
+        setEditDraft(fileQuery.data()?.content ?? '');
+        setDocMode('source');
+      }
+    },
+    onEnterLivePreview: () => startEdit('live_preview'),
+    setScrollLine,
+    setScrollLineSeq,
   });
 
   const selectionExt = createMemo(() => resolveProjectSelectionExt(props.selection, fileQuery.data()));
@@ -250,21 +270,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       htmlPreview.resetForSelection();
       setScrollLine(props.selection.lineNumber);
       setScrollLineSeq((v) => v + 1);
-    },
-  );
-
-  createEffect(
-    () => ({
-      ln: props.selection.lineNumber,
-      relPath: props.selection.relPath,
-      loadedRelPath: fileQuery.data()?.relPath,
-    }),
-    ({ ln, relPath, loadedRelPath }) => {
-      if (!ln || ln <= 0 || loadedRelPath !== relPath) return;
-      setScrollLine(ln);
-      if (docMode() === 'read' && fileQuery.data()?.capability.tier === 'editable') {
-        startEdit('live_preview');
-      }
     },
   );
 
@@ -694,26 +699,21 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     }
   }
 
-  async function handleAnalyzeOpenImage() {
-    const f = fileQuery.data();
-    if (!f || analyzingImage()) return;
-    setAnalyzingImage(true);
-    try {
-      const file = await analyzeProjectImageFile({
-        projectId: props.project.id,
-        relPath: f.relPath,
-        language: language(),
-      });
-      toast.success(t('desktop.projects.ocrDoneToast', { file }));
-      fileQuery.refresh();
-      companionNotes.refresh();
-      props.onFileMutated();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAnalyzingImage(false);
-    }
-  }
+  const handleAnalyzeOpenImage = () =>
+    void runAnalyzeOpenProjectImage({
+      projectId: props.project.id,
+      relPath: fileQuery.data()?.relPath,
+      language: language(),
+      analyzing: analyzingImage(),
+      setAnalyzing: setAnalyzingImage,
+      onSuccess: (file) => {
+        toast.success(t('desktop.projects.ocrDoneToast', { file }));
+        fileQuery.refresh();
+        companionNotes.refresh();
+        props.onFileMutated();
+      },
+      onError: (msg) => toast.error(msg),
+    });
 
   const jumpToHeading = (heading: OutlineHeading) =>
     jumpToProjectHeading({
@@ -777,10 +777,10 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       onNotFound: (target) => toast.info(t('desktop.projects.linkTargetNotFound', { target })),
     });
 
-  async function handleReadingInteraction(event: MouseEvent) {
-    await handleProjectReadingClick({
+  const handleReadingInteraction = (event: MouseEvent) =>
+    handleProjectReadingClick({
       event,
-      projectId: props.project.id,
+      project: props.project,
       currentFile: fileQuery.data(),
       canEdit: canEditCurrentFile(),
       isMarkdown: isMarkdownFile(),
@@ -798,7 +798,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       },
       onError: (msg) => toast.error(msg),
     });
-  }
 
   const relatedList = () => relatedConvs.data()?.conversations ?? [];
   const backlinksList = () => backlinksQuery.data()?.backlinks ?? [];

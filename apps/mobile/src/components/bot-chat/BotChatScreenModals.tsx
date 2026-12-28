@@ -30,6 +30,7 @@ import {
 import { tMobile } from '../../i18n';
 import { useChatStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
 import { ArtifactPreviewModal } from '../ArtifactPreviewModal';
+import { MobileAmbiguousFileSheet } from '../MobileAmbiguousFileSheet';
 import { BotEditorModal } from '../BotEditorModal';
 import { BotInspectorModal, RewindPreviewModal, RunDetailInspectModal } from '../BotInspectorModal';
 import { ModelPickerModal, SessionSwitcherModal } from '../BotModals';
@@ -125,6 +126,7 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
     setShowWorkspaceFiles,
     onListWorkspaceFiles,
     onReadWorkspaceFile,
+    localFilePreview,
     showInspector,
     setShowInspector,
     sessionContextSnap,
@@ -704,7 +706,16 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
           language={language}
           onListFiles={onListWorkspaceFiles}
           onReadFile={onReadWorkspaceFile}
+          onPreviewFile={localFilePreview?.handlePreviewWorkspaceFile}
           onClose={() => setShowWorkspaceFiles(false)}
+        />
+      ) : null}
+      {localFilePreview?.ambiguousState ? (
+        <MobileAmbiguousFileSheet
+          state={localFilePreview.ambiguousState}
+          language={language}
+          onSelect={localFilePreview.handleSelectAmbiguousCandidate}
+          onClose={localFilePreview.closeAmbiguous}
         />
       ) : null}
 

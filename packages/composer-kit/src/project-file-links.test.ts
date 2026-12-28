@@ -37,6 +37,7 @@ test('resolveProjectFileLinkCandidate strips :line:col, :line-end, and #L ranges
     relPath: 'README.md',
     isExplicitDir: false,
     lineNumber: 18,
+    lineEnd: 24,
   });
 
   const withColonRange = resolveProjectFileLinkCandidate({
@@ -47,6 +48,7 @@ test('resolveProjectFileLinkCandidate strips :line:col, :line-end, and #L ranges
     relPath: 'README.md',
     isExplicitDir: false,
     lineNumber: 18,
+    lineEnd: 24,
   });
 
   // macOS `/var` / `/tmp` symlink aliases match canonical `/private/var` / `/private/tmp` roots
@@ -58,6 +60,7 @@ test('resolveProjectFileLinkCandidate strips :line:col, :line-end, and #L ranges
     relPath: 'README.md',
     isExplicitDir: false,
     lineNumber: 18,
+    lineEnd: 24,
   });
 
   const explicitDir = resolveProjectFileLinkCandidate({
@@ -81,6 +84,7 @@ test('chained classifyInlineLink -> resolveProjectFileLinkCandidate handles #L r
     relPath: 'README.md',
     isExplicitDir: false,
     lineNumber: 18,
+    lineEnd: 24,
   });
 
   // P0-3: CJK relative paths, CJK absolute paths, and :line:col

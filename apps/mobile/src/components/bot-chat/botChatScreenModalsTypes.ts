@@ -23,6 +23,7 @@ import type { MobileTurnChangeSetDetail, MobileWorkspaceFileEntry } from '../../
 import type { MobileFlowSummary, MobileScheduleSummary } from '../../features/flows/flowStore';
 import type { MobileBotGroup } from '../../features/groups/groupChatStore';
 import type { MobileLanguage } from '../../i18n';
+import type { MobileAmbiguousFileCandidate, MobileAmbiguousFileState } from '../MobileAmbiguousFileSheet';
 import type { MobileArtifactPreviewPayload } from '../ArtifactPreviewModal';
 import type { MobileMemoryReceiptSheetRequest } from '../MemoryReadsFooter';
 import type { MobileTextSelectionRequest } from '../selection/MobileTextSelectionSheet';
@@ -120,6 +121,12 @@ export interface BotChatScreenModalsProps {
   onReadWorkspaceFile: (
     relativePath: string,
   ) => Promise<{ relativePath: string; bytes: number; text: string; truncated: boolean }>;
+  localFilePreview?: {
+    handlePreviewWorkspaceFile: (entry: MobileWorkspaceFileEntry) => void;
+    ambiguousState: MobileAmbiguousFileState | null;
+    handleSelectAmbiguousCandidate: (candidate: MobileAmbiguousFileCandidate, state: MobileAmbiguousFileState) => void;
+    closeAmbiguous: () => void;
+  };
 
   // Inspector / editor / capabilities / schedule
   showInspector: boolean;

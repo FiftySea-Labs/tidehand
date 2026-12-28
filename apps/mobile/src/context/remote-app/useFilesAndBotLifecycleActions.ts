@@ -13,13 +13,17 @@ import {
   applyRemoteTurnChangeAction,
   downloadArtifactChunked,
   downloadAttachmentChunked,
+  downloadWorkspaceFileChunked,
   fetchAttachmentPreview,
   getRemoteTurnChangeDetail,
   listRemoteRunArtifacts,
   listRemoteTurnChanges,
   listRemoteWorkspaceFiles,
+  previewRemoteWorkspaceFile,
   readRemoteWorkspaceFile,
   readRemoteWorkspaceImage,
+  resolveRemoteProjectFile,
+  resolveRemoteWorkspaceFile,
   type MobileWorkspaceFileEntry,
 } from '../../features/files/diffAndFilesStore';
 import type { MobileGroupChat } from '../../features/groups/groupChatStore';
@@ -113,6 +117,191 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       return readRemoteWorkspaceImage(rpc, botId, relativePath);
     },
     [getActiveRpc],
+  );
+
+  const resolveWorkspaceFile = useCallback(
+    async (params: { botId: string; query: string; sessionId?: string }) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return resolveRemoteWorkspaceFile(rpc, params);
+    },
+    [getActiveRpc],
+  );
+
+  const previewWorkspaceFile = useCallback(
+    async (params: {
+      botId: string;
+      relativePath?: string;
+      fileToken?: string;
+      sessionId?: string;
+      sheet?: string;
+      chapter?: number;
+    }) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return previewRemoteWorkspaceFile(rpc, params);
+    },
+    [getActiveRpc],
+  );
+
+  const resolveProjectFile = useCallback(
+    async (params: { projectId: string; query: string; sessionId?: string }) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return resolveRemoteProjectFile(rpc, params);
+    },
+    [getActiveRpc],
+  );
+
+  const downloadWorkspaceFile = useCallback(
+    async (params: {
+      botId: string;
+      relativePath?: string;
+      fileToken?: string;
+      sessionId?: string;
+      nameHint?: string;
+      mimeHint?: string;
+      mtimeMs?: number;
+      variant?: 'original' | 'playable_mp4';
+      cacheOnly?: boolean;
+      signal?: AbortSignal;
+      onDetailedProgress?: (details: {
+        percent: number;
+        receivedChunks: number;
+        totalChunks: number;
+        downloadedBytes: number;
+        totalBytes: number;
+      }) => void;
+    }) => {
+      const dir = getHostArtifactsDir(activeHostRef.current?.hostId);
+      const safeBot = params.botId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 24);
+      const keyRaw = params.fileToken || params.relativePath || params.nameHint || 'file';
+      let hash = 2166136261;
+      for (let i = 0; i < keyRaw.length; i += 1) {
+        hash ^= keyRaw.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      const keyHash = (hash >>> 0).toString(16);
+      const stamp = typeof params.mtimeMs === 'number' && params.mtimeMs > 0 ? String(Math.round(params.mtimeMs)) : '0';
+      const safeHint = (params.nameHint || 'file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'file';
+      const wantsMp4 = params.variant === 'playable_mp4';
+
+      if (dir) {
+        if (wantsMp4) {
+          const mp4Candidate = `${dir}wsprev-mp4-${safeBot}-${keyHash}-${stamp}.mp4`;
+          const mp4Hit = await readExistingCachedFileInfo(mp4Candidate);
+          if (mp4Hit) {
+            return {
+              name: `${safeHint.replace(/\.[^.]+$/, '')}.mp4`,
+              mimeType: 'video/mp4',
+              localUri: mp4Hit.uri,
+              transcoded: true,
+              cached: true,
+            };
+          }
+        }
+        const origCandidate = `${dir}wsprev-${safeBot}-${keyHash}-${stamp}-${safeHint}`;
+        const origHit = await readExistingCachedFileInfo(origCandidate);
+        if (origHit && !(wantsMp4 && isIosUnsupportedVideoFormat(params.nameHint, params.mimeHint))) {
+          return {
+            name: params.nameHint || safeHint,
+            mimeType: params.mimeHint || 'application/octet-stream',
+            localUri: origHit.uri,
+            transcoded: false,
+            cached: true,
+          };
+        }
+      }
+
+      if (params.cacheOnly) {
+        return {
+          name: params.nameHint || safeHint,
+          mimeType: params.mimeHint || 'application/octet-stream',
+          localUri: '',
+          cached: false,
+        };
+      }
+
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const connState = useHostSessionStore.getState().connectionState;
+      const transport = connState.kind === 'online' ? connState.route : undefined;
+      const effectiveVariant =
+        wantsMp4 && rpc.hasNegotiatedCapability?.(VIDEO_PREVIEW_CAPABILITY) ? 'playable_mp4' : undefined;
+
+      const res = await downloadWorkspaceFileChunked(rpc, {
+        botId: params.botId,
+        relativePath: params.relativePath,
+        fileToken: params.fileToken,
+        sessionId: params.sessionId,
+        variant: effectiveVariant,
+        transport,
+        signal: params.signal,
+        onInit: params.onDetailedProgress
+          ? (info) =>
+              params.onDetailedProgress?.({
+                percent: 0,
+                receivedChunks: 0,
+                totalChunks: info.totalChunks,
+                downloadedBytes: 0,
+                totalBytes: info.totalBytes,
+              })
+          : undefined,
+        onProgress: params.onDetailedProgress
+          ? (_pct, _r, _t, details) => {
+              if (details) params.onDetailedProgress?.(details);
+            }
+          : undefined,
+      });
+
+      if (!dir) {
+        throw new RemoteProtocolError('CACHE_DIR_UNAVAILABLE');
+      }
+      await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+      const safeName = res.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'file';
+      const targetUri = res.transcoded
+        ? `${dir}wsprev-mp4-${safeBot}-${keyHash}-${stamp}.mp4`
+        : `${dir}wsprev-${safeBot}-${keyHash}-${stamp}-${safeName}`;
+      await writeBytesToLocalFile(targetUri, res.bytes);
+
+      // Best-effort 256 MiB LRU eviction across `wsprev-*` cache entries for this host.
+      void FileSystem.readDirectoryAsync(dir)
+        .then(async (names) => {
+          const previewNames = names.filter((n) => n.startsWith('wsprev-'));
+          if (previewNames.length <= 4) return;
+          const entries: Array<{ uri: string; size: number; mtime: number }> = [];
+          let totalBytes = 0;
+          for (const n of previewNames) {
+            const uri = `${dir}${n}`;
+            const info = await FileSystem.getInfoAsync(uri).catch(() => null);
+            if (!info?.exists || info.isDirectory) continue;
+            const size = typeof info.size === 'number' ? info.size : 0;
+            const mtime = typeof info.modificationTime === 'number' ? info.modificationTime : 0;
+            entries.push({ uri, size, mtime });
+            totalBytes += size;
+          }
+          const MAX_WS_PREVIEW_CACHE_BYTES = 256 * 1024 * 1024;
+          if (totalBytes <= MAX_WS_PREVIEW_CACHE_BYTES) return;
+          entries.sort((a, b) => a.mtime - b.mtime);
+          for (const item of entries) {
+            if (totalBytes <= MAX_WS_PREVIEW_CACHE_BYTES) break;
+            if (item.uri === targetUri) continue;
+            await FileSystem.deleteAsync(item.uri, { idempotent: true }).catch(() => {});
+            totalBytes -= item.size;
+          }
+        })
+        .catch(() => {});
+
+      return {
+        name: res.name,
+        mimeType: res.mimeType,
+        localUri: targetUri,
+        originalBytes: res.originalBytes,
+        transcoded: res.transcoded,
+        cached: false,
+      };
+    },
+    [activeHostRef, getActiveRpc],
   );
 
   const listTurnChanges = useCallback(
@@ -670,6 +859,10 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       listWorkspaceFiles,
       readWorkspaceFile,
       readWorkspaceImage,
+      resolveWorkspaceFile,
+      previewWorkspaceFile,
+      downloadWorkspaceFile,
+      resolveProjectFile,
       listTurnChanges,
       getTurnChangeDetail,
       applyTurnChangeAction,
@@ -693,6 +886,10 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       listWorkspaceFiles,
       readWorkspaceFile,
       readWorkspaceImage,
+      resolveWorkspaceFile,
+      previewWorkspaceFile,
+      downloadWorkspaceFile,
+      resolveProjectFile,
       listTurnChanges,
       getTurnChangeDetail,
       applyTurnChangeAction,

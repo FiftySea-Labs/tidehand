@@ -41,9 +41,10 @@ interface ActiveTransfer {
 interface ActiveDownload {
   transferId: string;
   deviceId: string;
-  kind: 'artifact' | 'attachment' | 'project_file';
+  kind: 'artifact' | 'attachment' | 'project_file' | 'workspace_file';
   runId?: string;
   owner?: ObjectRef;
+  botId?: string;
   projectId?: string;
   relPath?: string;
   name: string;
@@ -548,6 +549,7 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
       allowDownloadRun: (runId: string) => boolean;
       allowDownloadAttachment?: (owner: ObjectRef) => boolean;
       allowDownloadProject?: (projectId: string) => boolean;
+      allowDownloadWorkspaceBot?: (botId: string) => boolean;
     },
   ): number {
     let cancelled = 0;
@@ -566,6 +568,11 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
         }
       } else if (dl.kind === 'project_file') {
         if (dl.projectId && predicates.allowDownloadProject && !predicates.allowDownloadProject(dl.projectId)) {
+          activeDownloads.delete(dl.transferId);
+          cancelled++;
+        }
+      } else if (dl.kind === 'workspace_file') {
+        if (dl.botId && predicates.allowDownloadWorkspaceBot && !predicates.allowDownloadWorkspaceBot(dl.botId)) {
           activeDownloads.delete(dl.transferId);
           cancelled++;
         }
@@ -823,10 +830,94 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
     };
   }
 
+  async function initWorkspaceFileDownload(
+    deviceId: string,
+    params: {
+      botId: string;
+      relPath: string;
+      name: string;
+      mimeType: string;
+      bytes: Buffer;
+      maxBytes?: number;
+      chunkSize?: number;
+      variant?: string;
+      allowVideoVariant?: boolean;
+    },
+  ): Promise<Record<string, unknown>> {
+    pruneExpired();
+    const maxBytes = params.maxBytes ?? MAX_REMOTE_UPLOAD_BYTES;
+    if (params.bytes.byteLength <= 0) throw new HostError('ATTACHMENT_EMPTY');
+    if (params.bytes.byteLength > maxBytes) {
+      throw new HostError('FILE_TOO_LARGE', { maxBytes });
+    }
+    const chunkSize =
+      typeof params.chunkSize === 'number' && Number.isInteger(params.chunkSize)
+        ? Math.min(Math.max(params.chunkSize, 16 * 1024), DEFAULT_REMOTE_CHUNK_SIZE)
+        : DEFAULT_REMOTE_CHUNK_SIZE;
+
+    let finalBytes = params.bytes;
+    let finalName = params.name;
+    let finalMime = params.mimeType || 'application/octet-stream';
+    let originalBytes = params.bytes.byteLength;
+    let transcoded = false;
+
+    if (
+      params.variant === 'playable_mp4' &&
+      params.allowVideoVariant === true &&
+      typeof options.preparePlayableVideo === 'function'
+    ) {
+      const prepared = await options.preparePlayableVideo({
+        bytes: params.bytes,
+        name: params.name,
+        mimeType: finalMime,
+      });
+      finalBytes = prepared.bytes;
+      finalName = prepared.name;
+      finalMime = prepared.mimeType;
+      originalBytes = prepared.originalBytes;
+      transcoded = prepared.transcoded;
+    }
+
+    const totalChunks = Math.max(1, Math.ceil(finalBytes.byteLength / chunkSize));
+    const sha256 = createHash('sha256').update(finalBytes).digest('hex');
+    const transferId = randomUUID();
+    activeDownloads.set(transferId, {
+      transferId,
+      deviceId,
+      kind: 'workspace_file',
+      botId: params.botId,
+      relPath: params.relPath,
+      name: finalName,
+      mimeType: finalMime,
+      bytes: finalBytes.byteLength,
+      sha256,
+      chunkSize,
+      totalChunks,
+      data: finalBytes,
+      updatedAt: now(),
+    });
+    return {
+      transferId,
+      direction: 'download',
+      kind: 'workspace_file',
+      botId: params.botId,
+      relPath: params.relPath,
+      name: finalName,
+      mimeType: finalMime,
+      bytes: finalBytes.byteLength,
+      originalBytes,
+      transcoded,
+      sha256,
+      chunkSize,
+      totalChunks,
+    };
+  }
+
   return {
     initTransfer,
     initTransferAsync,
     initProjectFileDownload,
+    initWorkspaceFileDownload,
     ingestChunk,
     commitTransfer,
     consumeRawTransferBytes,

@@ -33,6 +33,7 @@ export function SideQuestionView(props: {
   pendingQuestion?: string;
   onConsumePendingQuestion: () => void;
   onQuoteToMain: (answerText: string) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onBackToInspector: () => void;
 }) {
   const { t } = usePreferences();
@@ -157,7 +158,7 @@ export function SideQuestionView(props: {
                   <p class="live-wrap">{entry.question}</p>
                 </div>
                 <div class="side-q-answer">
-                  <MarkdownContent text={entry.answer} />
+                  <MarkdownContent text={entry.answer} onOpenLocalPath={props.onOpenLocalPath} />
                   <div class="side-q-answer-actions">
                     <button type="button" class="side-q-action-btn" onClick={() => void copyAnswer(entry)}>
                       <AnimatedCopyIcon copied={copiedId() === entry.id} size="sm" />

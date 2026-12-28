@@ -67,6 +67,7 @@ export function MobileProjectStudioViewerStage(props: {
   saving: boolean;
   resetEditSeq: number;
   pdfJump: { page: number; seq: number } | null;
+  lineJump?: { relPath: string; lineStart: number; lineEnd?: number; seq: number } | null;
   padShowSplitChat: boolean;
   onToggleSplit: () => void;
   onBack: () => void;
@@ -313,6 +314,9 @@ export function MobileProjectStudioViewerStage(props: {
       resetEditSeq={props.resetEditSeq}
       targetPage={props.pdfJump?.page}
       targetPageSeq={props.pdfJump?.seq}
+      targetLine={props.lineJump?.relPath === file.relPath ? props.lineJump.lineStart : undefined}
+      targetLineEnd={props.lineJump?.relPath === file.relPath ? props.lineJump.lineEnd : undefined}
+      targetLineSeq={props.lineJump?.relPath === file.relPath ? props.lineJump.seq : undefined}
       splitToggleLabel={
         wide
           ? tMobile(
@@ -520,7 +524,7 @@ export function MobileProjectStudioChatStage(props: {
     meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
   ) => void;
   onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onRegisterDraftSetter: (setter: (value: string) => void) => void;
   onDraftCleared?: () => void;
 }) {

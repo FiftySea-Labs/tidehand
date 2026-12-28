@@ -1087,15 +1087,13 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         const run = deps.store.get<Run>(STORE_TABLES.runs, runId);
         return Boolean(run && resolveRunAccess(deps.store, policy, run).readable);
       },
-      allowDownloadAttachment: (owner) => {
-        if (!policy.capabilities.artifactDownload) return false;
-        if (owner.kind === 'bot') return getBotGrantMode(policy, owner.id) !== 'none';
-        return getFlowGrantMode(policy, owner.id) !== 'none';
-      },
-      allowDownloadProject: (projectId) => {
-        if (!policy.capabilities.artifactDownload) return false;
-        return getProjectGrantMode(policy, projectId) !== 'none';
-      },
+      allowDownloadAttachment: (owner) =>
+        policy.capabilities.artifactDownload &&
+        (owner.kind === 'bot' ? getBotGrantMode(policy, owner.id) : getFlowGrantMode(policy, owner.id)) !== 'none',
+      allowDownloadProject: (projectId) =>
+        policy.capabilities.artifactDownload && getProjectGrantMode(policy, projectId) !== 'none',
+      allowDownloadWorkspaceBot: (botId) =>
+        isOwnerPolicy(policy) || (policy.capabilities.artifactDownload && getBotGrantMode(policy, botId) !== 'none'),
     });
     eventBus.emitAclUpdated(deviceId, projectEffectiveAcl(policy, deps.store));
   }

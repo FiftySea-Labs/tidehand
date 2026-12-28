@@ -9,7 +9,7 @@
  */
 
 import { HOST_UPDATE_CAPABILITY } from './host-updates';
-import { ATTACHMENT_PREVIEW_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from './types';
+import { ATTACHMENT_PREVIEW_CAPABILITY, WORKSPACE_PREVIEW_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from './types';
 
 export type ActionAccessTier = 'remote_read' | 'remote_write' | 'remote_capability' | 'local_only';
 export type ActionKind = 'read' | 'write';
@@ -181,6 +181,11 @@ const REMOTE_ACTION_SPECS = {
   'workspace.listFiles': capRead('diff-v1'),
   'remote.workspaceReadFile': capRead('diff-v1'),
   'remote.workspaceReadImage': capRead('diff-v1'),
+  'workspace.resolveFile': capRead(WORKSPACE_PREVIEW_CAPABILITY, { timeoutMs: 12_000 }),
+  'workspace.previewFile': capRead(WORKSPACE_PREVIEW_CAPABILITY, { timeoutMs: 20_000 }),
+  'workspace.listDir': capRead(WORKSPACE_PREVIEW_CAPABILITY, { timeoutMs: 12_000 }),
+  'workspace.downloadInit': capRead(WORKSPACE_PREVIEW_CAPABILITY, { timeoutMs: 25_000 }),
+  'projects.files.resolve': capRead(WORKSPACE_PREVIEW_CAPABILITY, { timeoutMs: 12_000 }),
   'dictation.transcribe': capWrite('voice-host-stt-v1', { timeoutMs: 60_000 }),
   'remote.pushRegister': capWrite('push-seal-v1'),
   'remote.pushUnregister': capWrite('push-seal-v1'),

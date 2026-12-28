@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
+import { resolveProjectFileLinkCandidate } from '@tidehand/composer-kit';
 import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
 import {
   MAX_PROJECT_BINARY_STREAM_BYTES,
@@ -66,6 +67,7 @@ import {
   replaceFileAtomicallyPreservingMode,
   serializeForProjectFile,
 } from './spreadsheet-editor';
+import { resolveProjectRelativeFileTarget } from '../workspace-file-resolver';
 import type { ProjectWatcher } from './watcher';
 import { enrichDirEntriesWithWordCount } from './word-count-and-timeline';
 
@@ -186,6 +188,86 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       });
       enrichDirEntriesWithWordCount(store, project, result, access.excludedSubdirs);
       return result;
+    },
+    'projects.files.resolve': async (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const query = text(input.query, 'query', 4096);
+      const sessionId = optionalText(input.sessionId, 'sessionId', 200);
+      const access = resolveCallerAccess(input, project.id);
+
+      const candidate = resolveProjectFileLinkCandidate({
+        rawPath: query,
+        projectRootPath: project.rootPath,
+        folderLabel:
+          typeof project.folderLabel === 'string' && project.folderLabel
+            ? project.folderLabel
+            : basename(project.rootPath),
+      });
+      if (!candidate) {
+        return { found: false };
+      }
+
+      const lineFields = {
+        ...(candidate.lineNumber !== undefined ? { lineStart: candidate.lineNumber } : {}),
+        ...(candidate.lineEnd !== undefined ? { lineEnd: candidate.lineEnd } : {}),
+      };
+
+      if (!candidate.relPath) {
+        return {
+          found: true,
+          relPath: '',
+          entryKind: 'directory' as const,
+          source: 'project_exact',
+          ...lineFields,
+        };
+      }
+
+      if (
+        access.excludedSubdirs.length > 0 &&
+        isPathInExcludedSubdir(project.rootPath, candidate.relPath, access.excludedSubdirs)
+      ) {
+        return { found: false };
+      }
+
+      let realRoot: string;
+      try {
+        realRoot = realpathSync(project.rootPath);
+      } catch {
+        return { found: false };
+      }
+
+      const resolved = await resolveProjectRelativeFileTarget({
+        store,
+        projectId: project.id,
+        projectRootReal: realRoot,
+        relPath: candidate.relPath,
+        sessionId,
+        isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
+        isExcluded:
+          access.excludedSubdirs.length > 0
+            ? (absPath) => isPathInExcludedSubdir(realRoot, absPath, access.excludedSubdirs)
+            : undefined,
+      });
+
+      if (resolved.found) {
+        return {
+          found: true,
+          relPath: resolved.relPath,
+          entryKind: resolved.entryKind,
+          source: resolved.source,
+          ...lineFields,
+        };
+      }
+      if (resolved.ambiguous) {
+        return {
+          found: false,
+          ambiguous: true,
+          candidates: resolved.candidates,
+          ...lineFields,
+        };
+      }
+      return { found: false };
     },
     'projects.files.read': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));

@@ -19,6 +19,7 @@ import { canBrowseWorkspaceTreeOnHost, formatRemoteErrorMessage } from '../secur
 import type { MobileChatAttachment, MobileChatMessage, MobileConversationItem } from './botChatStore';
 import type { MobileControlActionRecord, MobileRunInspectDetail } from './controlAndInsightsStore';
 import { useFlowStore } from '../../stores/remoteStores';
+import { useMobileBotChatLocalFilePreview } from '../files/useMobileLocalFilePreview';
 import type { MobileScheduleSummary } from '../flows/flowStore';
 import type {
   MobileArtifactRecord,
@@ -71,6 +72,8 @@ export function useBotChatResourceActions(params: {
   applyTurnChangeAction: RemoteAppActionsValue['applyTurnChangeAction'];
   listRunArtifacts: RemoteAppActionsValue['listRunArtifacts'];
   downloadArtifact: RemoteAppActionsValue['downloadArtifact'];
+  setShowWorkspaceFiles?: (v: boolean) => void;
+  parentOnOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenScheduleEditor?: (schedule: MobileScheduleSummary) => void;
 }) {
   const {
@@ -118,8 +121,20 @@ export function useBotChatResourceActions(params: {
     applyTurnChangeAction,
     listRunArtifacts,
     downloadArtifact,
+    setShowWorkspaceFiles,
+    parentOnOpenLocalPath,
     onOpenScheduleEditor,
   } = params;
+
+  const localFilePreview = useMobileBotChatLocalFilePreview({
+    botId,
+    sessionId: resolvedSessionId,
+    language,
+    hostCapabilities,
+    parentOnOpenLocalPath,
+    setArtifactPreview,
+    onOpenDirectory: setShowWorkspaceFiles ? () => setShowWorkspaceFiles(true) : undefined,
+  });
 
   const handleListWorkspaceFiles = useCallback(
     async (q?: string) => {
@@ -737,6 +752,7 @@ export function useBotChatResourceActions(params: {
   return {
     handleListWorkspaceFiles,
     handleReadWorkspaceFile,
+    localFilePreview,
     handleResolveLocalImage,
     handleResolveAttachmentImageUri,
     handleOpenMessageAttachment,

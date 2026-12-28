@@ -38,8 +38,6 @@ import { createProcessRegistry, type TrackProcess } from '../runtime/process-reg
 import { createChannels } from '../channels';
 import { createChannelScheduleDeliveryHooks } from '../channels/channel-helpers';
 import { createHostLocalAndMcpServers } from '../mcp-server';
-import type { CreateComputerUseOptions, MacPermissionsSnapshot } from '../integrations/computer-use';
-import type { RuntimeFetch } from '../models/runtimes/download';
 import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
 import { createScheduler } from '../schedules';
 import { createActions } from '../desktop/actions';
@@ -59,7 +57,6 @@ import {
   isDesktopTestBuild,
   isOwnerPolicy,
   type OutboundPushDispatch,
-  type PowerBlocker,
 } from '../remote';
 import type { AppearanceService } from '../appearance';
 import type { LoginItemService } from '../desktop/login-item';
@@ -91,41 +88,17 @@ import { createHostPushDeliverer } from './host/push-delivery';
 import { createHostSettingsBridge } from './host/settings-bridge';
 import { createHostSettingsOverviewBridge } from './host/settings-overview-bridge';
 import { createHostSystemPermissionsBridge } from './host/system-permissions-bridge';
-import { createCoreSecrets, type SecretBackend } from './secrets';
+import { createCoreSecrets } from './secrets';
 import { buildOverlayStatusProjection } from './overlay-status';
-import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior, type ShortcutOverrides } from './settings';
+import { createCoreSettings, type DesktopBehavior, type ShortcutOverrides } from './settings';
 import { STORE_TABLES as T } from '../../shared/store-tables';
 
 export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
 
 export type ChannelCapableDomains = Domains & Partial<ReturnType<typeof import('../domains').createDomains>>;
 
-export interface CoreHostPlatformHooks {
-  secretBackend: SecretBackend;
-  fetchRuntimeAsset?: RuntimeFetch;
-  powerBlocker?: PowerBlocker;
-  settingsHooks?: Pick<CoreSettingsHooks, 'revealData' | 'openLoginItemsSettings' | 'notify'>;
-  openExternalUrl?: (url: string) => Promise<void>;
-  openPath?: (targetPath: string) => Promise<boolean>;
-  showItemInFolder?: (targetPath: string) => void;
-  trashItem?: (targetPath: string) => Promise<void>;
-  copyToClipboard?: (text: string) => boolean;
-  setBadgeCount?: (count: number) => void;
-  showOpenDialog?: (options: {
-    kind: 'file' | 'directory';
-    multiSelections?: boolean;
-    filters?: Array<{ name: string; extensions: string[] }>;
-  }) => Promise<string[] | undefined>;
-  showSaveDialog?: (options: {
-    defaultPath: string;
-    filters?: Array<{ name: string; extensions: string[] }>;
-  }) => Promise<string | undefined>;
-  probeMacPermissions?: () => MacPermissionsSnapshot;
-  probeMicPermission?: () => 'granted' | 'denied' | 'not-determined' | 'unsupported';
-  requestMicPermission?: () => Promise<'granted' | 'denied' | 'unsupported'>;
-  notifyMacAttention?: () => void;
-  computerSafety?: CreateComputerUseOptions['safety'];
-}
+import type { CoreHostPlatformHooks } from './host/platform-hooks';
+export type { CoreHostPlatformHooks };
 
 export interface CoreHostRemoteOptions {
   lanHost?: string;

@@ -11,6 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useReliableWindowDimensions } from '../ResponsiveLayout';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { SelectableCommand, SelectableMenuActionEvent, SelectableSelectionEvent } from 'tidehand-selectable-text';
@@ -43,12 +44,26 @@ import { useRetainedModalValue } from '../SafeModal';
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { MobileImageLightbox, type MobileGalleryImageItem } from './MobileImageLightbox';
 import { MobilePdfPreview } from './MobilePdfPreview';
+import {
+  MobileAudioPreviewBody,
+  MobileLineNumberedCodeBody,
+  MobileRichDocPreviewBody,
+  type MobileRichDocxData,
+  type MobileRichEpubData,
+  type MobileRichPptxData,
+  type MobileRichSheetData,
+} from './MobileRichDocPreviewBody';
 import { MobileVideoPlayer } from './MobileVideoPlayer';
 
 export interface MobileArtifactPreviewPayload {
   name: string;
   mimeType: string;
   kind: ArtifactPreviewKind;
+  displayPath?: string;
+  sourceTag?: string;
+  truncated?: boolean;
+  lineStart?: number;
+  lineEnd?: number;
   text?: string;
   localUri?: string;
   caption?: string;
@@ -60,6 +75,17 @@ export interface MobileArtifactPreviewPayload {
   resolveOriginalUri?: () => Promise<string | undefined>;
   gallery?: MobileGalleryImageItem[];
   initialIndex?: number;
+  sheet?: MobileRichSheetData;
+  onSelectSheet?: (sheet: string) => void;
+  docx?: MobileRichDocxData;
+  pptx?: MobileRichPptxData;
+  epub?: MobileRichEpubData;
+  onSelectChapter?: (chapter: number) => void;
+  confirmDownload?: { bytes: number; onConfirm: () => void };
+  tooLargeNotice?: string;
+  onCopyPath?: () => void;
+  onRefresh?: () => void;
+  onDownloadAndShare?: () => void;
   /** Immediate loading state while preparing/downloading remote media over Relay/LAN. */
   loading?: boolean;
   downloadPhase?: 'preparing' | 'downloading';
@@ -148,6 +174,7 @@ export function SimpleMediaPreviewModal(props: {
   const { theme } = useMobileTheme();
   const [sharing, setSharing] = useState(false);
   const [shareNote, setShareNote] = useState<string | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'preview' | 'source' | 'select'>('preview');
   const [selectedText, setSelectedText] = useState('');
   const [selectionCommand, setSelectionCommand] = useState<SelectableCommand | null>(null);
@@ -159,10 +186,13 @@ export function SimpleMediaPreviewModal(props: {
   useEffect(() => {
     setViewMode('preview');
     setShareNote(null);
+    setMoreMenuOpen(false);
     setSelectedText('');
     setSelectionCommand(null);
   }, [props.payload?.localUri, props.payload?.name, props.payload?.kind]);
 
+  const { width: windowWidth } = useReliableWindowDimensions();
+  const isCompactHeader = windowWidth < 600;
   const themeCss = useMemo(() => buildMobileArtifactThemeCss(theme), [theme]);
   const isMd = payload ? isMarkdownArtifact(payload) && Boolean(props.renderMarkdown) : false;
   const isSvg = payload ? isSvgArtifact(payload) : false;
@@ -174,6 +204,13 @@ export function SimpleMediaPreviewModal(props: {
       typeof payload.text === 'string' &&
       payload.text.trim().length > 0,
   );
+  const hasMoreMenu = Boolean(
+    payload && (payload.onCopyPath || payload.onRefresh || payload.onDownloadAndShare || payload.text),
+  );
+  // On compact phone widths, fold "Select text" into the overflow menu when a Source/Preview toggle
+  // is already in the header so filenames keep generous breathing room without premature truncation.
+  const foldSelectIntoMore =
+    isCompactHeader && canSelectText && canToggleSource && hasMoreMenu && viewMode !== 'select';
   const codeLang = payload ? inferCodeLanguage(payload.name, payload.mimeType) : 'text';
   const selectSegments = useMemo(
     () =>
@@ -203,7 +240,7 @@ export function SimpleMediaPreviewModal(props: {
   };
 
   const lightboxItems = useMemo<MobileGalleryImageItem[]>(() => {
-    if (!props.payload || props.payload.kind !== 'image') return [];
+    if (props.payload?.kind !== 'image') return [];
     if (props.payload.gallery && props.payload.gallery.length > 0) {
       return props.payload.gallery;
     }
@@ -241,7 +278,7 @@ export function SimpleMediaPreviewModal(props: {
       const fallback = setTimeout(() => {
         sheetWasVisibleRef.current = false;
         setWaitingSheetDismissForLightbox(false);
-      }, 320);
+      }, 650);
       return () => clearTimeout(fallback);
     }
     sheetWasVisibleRef.current = false;
@@ -331,13 +368,32 @@ export function SimpleMediaPreviewModal(props: {
         maxWidth={860}
       >
         <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-          <Pressable onPress={handleClose} hitSlop={12} style={styles.iconBtn}>
+          <Pressable
+            onPress={handleClose}
+            hitSlop={12}
+            style={styles.iconBtn}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(props.language, 'common.action.close')}
+            testID="artifactPreview.close"
+          >
             <Reicon name="x" color={theme.colors.text} size={18} />
           </Pressable>
-          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-            {payload?.name ?? ''}
-          </Text>
-          {canSelectText ? (
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600' }} numberOfLines={1}>
+              {payload?.name ?? ''}
+            </Text>
+            {payload?.sourceTag || payload?.displayPath ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+                {[
+                  payload?.sourceTag,
+                  payload?.displayPath && payload.displayPath !== payload.name ? payload.displayPath : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            ) : null}
+          </View>
+          {canSelectText && !foldSelectIntoMore ? (
             <Pressable
               onPress={() => {
                 setSelectedText('');
@@ -376,7 +432,98 @@ export function SimpleMediaPreviewModal(props: {
               </Text>
             </Pressable>
           ) : null}
+          {hasMoreMenu ? (
+            <Pressable
+              onPress={() => setMoreMenuOpen((v) => !v)}
+              hitSlop={10}
+              style={styles.iconBtn}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(props.language, 'common.action.moreActions')}
+              testID="artifactPreview.moreActions"
+            >
+              <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
+            </Pressable>
+          ) : null}
         </View>
+
+        {moreMenuOpen && payload ? (
+          <View
+            style={[
+              styles.moreMenuBar,
+              { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border },
+            ]}
+          >
+            {foldSelectIntoMore ? (
+              <Pressable
+                onPress={() => {
+                  setMoreMenuOpen(false);
+                  setSelectedText('');
+                  setViewMode('select');
+                }}
+                style={[styles.moreMenuChip, { backgroundColor: theme.colors.quiet }]}
+                testID="artifactPreview.moreSelectText"
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
+                  {tMobile(props.language, 'mobile.bots.selectText')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {payload.onCopyPath ? (
+              <Pressable
+                onPress={() => {
+                  setMoreMenuOpen(false);
+                  payload.onCopyPath?.();
+                }}
+                style={[styles.moreMenuChip, { backgroundColor: theme.colors.quiet }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
+                  {tMobile(props.language, 'mobile.workspace.copyPath')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {payload.text ? (
+              <Pressable
+                onPress={() => {
+                  setMoreMenuOpen(false);
+                  void Clipboard.setStringAsync(payload.text ?? '').then(() => {
+                    mobileToast.success(tMobile(props.language, 'common.action.copied'));
+                  });
+                }}
+                style={[styles.moreMenuChip, { backgroundColor: theme.colors.quiet }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
+                  {tMobile(props.language, 'mobile.workspace.copyAll')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {payload.onDownloadAndShare ? (
+              <Pressable
+                onPress={() => {
+                  setMoreMenuOpen(false);
+                  payload.onDownloadAndShare?.();
+                }}
+                style={[styles.moreMenuChip, { backgroundColor: theme.colors.quiet }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
+                  {tMobile(props.language, 'mobile.workspace.downloadAndShareOriginal')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {payload.onRefresh ? (
+              <Pressable
+                onPress={() => {
+                  setMoreMenuOpen(false);
+                  payload.onRefresh?.();
+                }}
+                style={[styles.moreMenuChip, { backgroundColor: theme.colors.quiet }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
+                  {tMobile(props.language, 'mobile.workspace.refresh')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         {shareNote ? (
           <View style={[styles.noticeBar, { backgroundColor: theme.colors.quiet }]}>
@@ -430,6 +577,69 @@ export function SimpleMediaPreviewModal(props: {
                   {tMobile(props.language, 'common.action.cancel')}
                 </Text>
               </Pressable>
+            </View>
+          </View>
+        ) : payload.confirmDownload ? (
+          <View style={[styles.loadingStage, { backgroundColor: theme.colors.surface }]}>
+            <View
+              style={[
+                styles.loadingCard,
+                { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+              ]}
+            >
+              <Reicon name="fileText" color={theme.colors.textSecondary} size={28} boxSize={40} />
+              <Text
+                style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', textAlign: 'center' }}
+                numberOfLines={2}
+              >
+                {payload.name}
+              </Text>
+              <Text style={{ color: theme.colors.muted, fontSize: 13, fontVariant: ['tabular-nums'] }}>
+                {formatByteCount(payload.confirmDownload.bytes)}
+              </Text>
+              <Pressable
+                onPress={payload.confirmDownload.onConfirm}
+                style={[
+                  styles.cancelPill,
+                  { backgroundColor: theme.colors.ctaNeutral, borderColor: theme.colors.ctaNeutral },
+                ]}
+              >
+                <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.workspace.downloadAndPreview', {
+                    size: formatByteCount(payload.confirmDownload.bytes) || '—',
+                  })}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : payload.tooLargeNotice ? (
+          <View style={[styles.loadingStage, { backgroundColor: theme.colors.surface }]}>
+            <View
+              style={[
+                styles.loadingCard,
+                { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+              ]}
+            >
+              <Reicon name="fileText" color={theme.colors.muted} size={28} boxSize={40} />
+              <Text
+                style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', textAlign: 'center' }}
+                numberOfLines={2}
+              >
+                {payload.name}
+              </Text>
+              <Text style={{ color: theme.colors.muted, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
+                {payload.tooLargeNotice}
+              </Text>
+              {payload.onCopyPath ? (
+                <Pressable
+                  onPress={payload.onCopyPath}
+                  style={[styles.cancelPill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.workspace.copyPath')}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
         ) : payload.errorText ? (
@@ -507,6 +717,23 @@ export function SimpleMediaPreviewModal(props: {
             mimeType={payload.mimeType}
             language={props.language}
           />
+        ) : payload.kind === 'audio' && payload.localUri ? (
+          <MobileAudioPreviewBody uri={payload.localUri} name={payload.name} language={props.language} />
+        ) : (payload.kind === 'sheet' ||
+            payload.kind === 'docx' ||
+            payload.kind === 'pptx' ||
+            payload.kind === 'epub') &&
+          (payload.sheet || payload.docx || payload.pptx || payload.epub) ? (
+          <MobileRichDocPreviewBody
+            kind={payload.kind}
+            language={props.language}
+            sheet={payload.sheet}
+            onSelectSheet={payload.onSelectSheet}
+            docx={payload.docx}
+            pptx={payload.pptx}
+            epub={payload.epub}
+            onSelectChapter={payload.onSelectChapter}
+          />
         ) : payload.kind === 'pdf' && payload.localUri ? (
           <MobilePdfPreview localUri={payload.localUri} name={payload.name} language={props.language} />
         ) : payload.kind === 'html' && payload.text !== undefined ? (
@@ -537,10 +764,35 @@ export function SimpleMediaPreviewModal(props: {
         ) : payload.kind === 'text' && payload.text !== undefined ? (
           isMd && props.renderMarkdown ? (
             <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 32 }}>
+              {payload.truncated ? (
+                <Text style={{ color: theme.colors.muted, fontSize: 12, marginBottom: 10 }}>
+                  {tMobile(props.language, 'mobile.workspace.previewTruncated')}
+                </Text>
+              ) : null}
               {props.renderMarkdown(payload.text, props.language)}
             </ScrollView>
+          ) : payload.lineStart ? (
+            <MobileLineNumberedCodeBody
+              text={payload.text}
+              lineStart={payload.lineStart}
+              lineEnd={payload.lineEnd}
+              truncated={payload.truncated}
+              language={props.language}
+            />
           ) : (
             <ScrollView style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>
+              {payload.truncated ? (
+                <View
+                  style={[
+                    styles.noticeBar,
+                    { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                    {tMobile(props.language, 'mobile.workspace.previewTruncated')}
+                  </Text>
+                </View>
+              ) : null}
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                 <HighlightedCodeText code={payload.text} language={codeLang} />
               </ScrollView>
@@ -555,6 +807,23 @@ export function SimpleMediaPreviewModal(props: {
             <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
               {tMobile(props.language, 'mobile.workspace.useTheShareButtonAbove')}
             </Text>
+            {payload.onDownloadAndShare ? (
+              <Pressable
+                onPress={payload.onDownloadAndShare}
+                style={[
+                  styles.cancelPill,
+                  {
+                    marginTop: 14,
+                    backgroundColor: theme.colors.ctaNeutral,
+                    borderColor: theme.colors.ctaNeutral,
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.workspace.downloadAndShareOriginal')}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         )}
       </AdaptiveSheetModal>
@@ -608,5 +877,18 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   noticeBar: { paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  moreMenuBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  moreMenuChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
   binaryFallback: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
 });

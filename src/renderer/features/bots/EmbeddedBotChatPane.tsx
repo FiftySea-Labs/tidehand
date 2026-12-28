@@ -49,6 +49,7 @@ import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
 import { RewindPreviewModal } from './RewindPreviewModal';
 import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
+import { ChatLocalFilePreviewHost, createChatLocalFilePreview } from './files/ChatLocalFilePreviewHost';
 import { resolveAttachmentsWithBurnIn } from './page/bot-page-actions';
 import { clearDraftCropRegion } from '../../shared/execution/annotation-crop-store';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
@@ -85,7 +86,7 @@ export interface EmbeddedChatSlots {
     sessionId: string,
     meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
   ) => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
+  onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
 }
 
@@ -171,6 +172,13 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   const resolvedSessionId = createMemo(() =>
     props.projectId ? props.sessionId : (props.sessionId ?? defaultChatSessionId()),
   );
+  const localFilePreview = createChatLocalFilePreview({
+    botId: () => props.bot.id,
+    sessionId: () => resolvedSessionId(),
+    archived: () => Boolean(props.bot.archived),
+  });
+  const handleOpenLocalPath = (rawPath: string) =>
+    props.onOpenLocalPath ? props.onOpenLocalPath(rawPath, props.bot.id) : localFilePreview.openLocalPath(rawPath);
   useSessionTypingSignal({
     botId: () => props.bot.id,
     sessionId: resolvedSessionId,
@@ -785,7 +793,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
             actionPending={action.pending()}
             findMatchSet={new Set<string>()}
             onSendStarterPrompt={(prompt) => void optimisticSend.send(prompt, [])}
-            onOpenLocalPath={props.onOpenLocalPath}
+            onOpenLocalPath={handleOpenLocalPath}
             onOpenPdfCitation={props.onOpenPdfCitation}
             onReply={(msg) => {
               setReplyTo(msg);
@@ -1024,6 +1032,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
       </Show>
 
       <ConversationSharePreviewModal controller={share} />
+      <ChatLocalFilePreviewHost controller={localFilePreview} />
     </div>
   );
 }

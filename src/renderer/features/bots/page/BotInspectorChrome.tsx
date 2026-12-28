@@ -131,6 +131,7 @@ export function BotInspectorRailContent(props: {
   sidePendingQuestion?: string;
   onConsumePendingQuestion: () => void;
   onQuoteToMain: (answerText: string) => void;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onBackToInspector: () => void;
   onInsertFileMention?: (ref: WorkspaceMentionPayload) => void;
 }) {
@@ -161,6 +162,7 @@ export function BotInspectorRailContent(props: {
           pendingQuestion={props.sidePendingQuestion}
           onConsumePendingQuestion={props.onConsumePendingQuestion}
           onQuoteToMain={props.onQuoteToMain}
+          onOpenLocalPath={props.onOpenLocalPath}
           onBackToInspector={props.onBackToInspector}
         />
       </Show>

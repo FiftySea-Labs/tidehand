@@ -1,5 +1,6 @@
 import { resolveProjectFileLinkCandidate } from '@tidehand/composer-kit';
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
+import { ChatLocalFilePreviewHost, createChatLocalFilePreview } from '../bots/files/ChatLocalFilePreviewHost';
 import type { ProjectFsDeltaEvent, ProjectMemoryProposalRecord } from '../../../shared/projects';
 import { consumeProjectDraft, useProjectDraftVersion } from '../../app/deep-link-intake';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
@@ -103,6 +104,13 @@ export function ProjectPage(props: {
   const [fileRefreshTick, setFileRefreshTick] = createSignal(0);
   const [lastFsDelta, setLastFsDelta] = createSignal<{ seq: number; event: ProjectFsDeltaEvent }>();
   const [pdfJump, setPdfJump] = createSignal<{ page: number; seq: number }>();
+  const [lineJump, setLineJump] = createSignal<{ lineStart: number; lineEnd?: number; seq: number }>();
+  const [projectAmbiguous, setProjectAmbiguous] = createSignal<{
+    queryName: string;
+    candidates: Array<{ displayPath: string; relativePath: string }>;
+    lineStart?: number;
+    lineEnd?: number;
+  }>();
   const [pendingPdfPrompt, setPendingPdfPrompt] = createSignal<{
     seq: number;
     prompt: string;
@@ -110,6 +118,7 @@ export function ProjectPage(props: {
   }>();
   let fsDeltaSeq = 0;
   let pdfJumpSeq = 0;
+  let lineJumpSeq = 0;
   let pdfPromptSeq = 0;
   let creatingConversation = false;
   let switcherBtnRef: HTMLButtonElement | undefined;
@@ -616,67 +625,134 @@ export function ProjectPage(props: {
     setPdfJump({ page: cite.page, seq: pdfJumpSeq });
   }
 
-  async function handleOpenProjectLocalPath(rawPath: string): Promise<boolean> {
+  const outsideProjectPreview = createChatLocalFilePreview({
+    botId: () => {
+      const entity = activeEntity();
+      if (entity.kind === 'bot') return entity.id;
+      return currentProject().leadBotId;
+    },
+    sessionId: () => activeSessionId(),
+    fallbackBotIds: () => {
+      const prj = currentProject();
+      const ids: string[] = [];
+      if (prj.leadBotId) ids.push(prj.leadBotId);
+      for (const id of prj.memberBotIds ?? []) {
+        if (!ids.includes(id)) ids.push(id);
+      }
+      return ids;
+    },
+    isOutsideProject: true,
+  });
+
+  function applyProjectFileJump(next: ProjectActiveSelection, lineStart?: number, lineEnd?: number) {
+    const triggerJump = () => {
+      if (next.kind === 'file' && lineStart && lineStart >= 1) {
+        lineJumpSeq += 1;
+        setLineJump({ lineStart, ...(lineEnd ? { lineEnd } : {}), seq: lineJumpSeq });
+      }
+    };
+    const apply = () => {
+      setTopTab('home');
+      setFileStageDirty(false);
+      props.onCollapseGlobalSidebar?.();
+      setSelection(next.kind === 'file' && lineStart && lineStart >= 1 ? { ...next, lineNumber: lineStart } : next);
+      if (chatMode() === 'full') setChatMode('split');
+      triggerJump();
+    };
+    if (next.relPath !== selection()?.relPath || next.kind !== selection()?.kind) {
+      runWithUnsavedGuard(apply);
+    } else {
+      setTopTab('home');
+      if (chatMode() === 'full') setChatMode('split');
+      triggerJump();
+    }
+  }
+
+  async function handleOpenProjectLocalPath(rawPath: string, senderBotId?: string): Promise<boolean> {
     const prj = currentProject();
     const rawFolderLabel = detail.data()?.folderLabel ?? prj.folderLabel;
-    const candidate = resolveProjectFileLinkCandidate({
-      rawPath,
-      projectRootPath: typeof prj.rootPath === 'string' ? prj.rootPath : undefined,
-      folderLabel: typeof rawFolderLabel === 'string' ? rawFolderLabel : undefined,
-    });
-    if (!candidate) return false;
 
-    const applyProjectSelection = (next: ProjectActiveSelection) => {
-      const apply = () => {
-        setTopTab('home');
-        setFileStageDirty(false);
-        props.onCollapseGlobalSidebar?.();
-        setSelection(next);
-        if (chatMode() === 'full') setChatMode('split');
-      };
-      if (next.relPath !== selection()?.relPath || next.kind !== selection()?.kind) {
-        runWithUnsavedGuard(apply);
-      } else {
-        apply();
-      }
-    };
-
-    const tryOpenDir = async (relDir: string): Promise<boolean> => {
-      try {
-        const res = await invoke<ProjectListDirResponse>('projects.files.listDir', {
-          projectId: prj.id,
-          relDir,
-        });
-        applyProjectSelection({ kind: 'dir', relPath: res.relDir ?? relDir });
-        return true;
-      } catch {
-        return false;
-      }
-    };
-
-    if (candidate.isExplicitDir || !candidate.relPath) {
-      return tryOpenDir(candidate.relPath);
-    }
-
+    // 1. Prefer host-side `projects.files.resolve` (supports subdirectory bare filenames, session history & line ranges).
     try {
-      const res = await invoke<{ relPath?: string }>('projects.files.read', {
+      const resolved = await invoke<{
+        found: boolean;
+        relPath?: string;
+        entryKind?: 'file' | 'directory';
+        ambiguous?: boolean;
+        candidates?: Array<{ displayPath: string; relativePath: string }>;
+        lineStart?: number;
+        lineEnd?: number;
+      }>('projects.files.resolve', {
         projectId: prj.id,
-        relPath: candidate.relPath,
+        query: rawPath,
+        ...(activeSessionId() ? { sessionId: activeSessionId() } : {}),
       });
-      const resolvedRel = typeof res?.relPath === 'string' && res.relPath ? res.relPath : candidate.relPath;
-      applyProjectSelection({ kind: 'file', relPath: resolvedRel });
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err ?? '');
-      const lastSeg = candidate.relPath.split('/').pop() ?? '';
-      if (
-        /INVALID_FIELD|Path is not a file|INVALID_DIRECTORY|EISDIR|IS_A_DIRECTORY|NOT_A_FILE/i.test(msg) ||
-        (lastSeg && !lastSeg.includes('.'))
-      ) {
-        return tryOpenDir(candidate.relPath);
+      if (resolved.ambiguous && resolved.candidates && resolved.candidates.length > 0) {
+        const displayName = rawPath.split(/[\\/]/).filter(Boolean).pop() ?? rawPath;
+        setProjectAmbiguous({
+          queryName: displayName,
+          candidates: resolved.candidates,
+          lineStart: resolved.lineStart,
+          lineEnd: resolved.lineEnd,
+        });
+        return true;
       }
-      return false;
+      if (resolved.found && typeof resolved.relPath === 'string') {
+        applyProjectFileJump(
+          { kind: resolved.entryKind === 'directory' ? 'dir' : 'file', relPath: resolved.relPath },
+          resolved.lineStart,
+          resolved.lineEnd,
+        );
+        return true;
+      }
+    } catch {
+      // Fall back to direct candidate probe (e.g. older remote hosts without `workspace-preview-v1`).
+      const candidate = resolveProjectFileLinkCandidate({
+        rawPath,
+        projectRootPath: typeof prj.rootPath === 'string' ? prj.rootPath : undefined,
+        folderLabel: typeof rawFolderLabel === 'string' ? rawFolderLabel : undefined,
+      });
+      if (candidate) {
+        const tryOpenDir = async (relDir: string): Promise<boolean> => {
+          try {
+            const res = await invoke<ProjectListDirResponse>('projects.files.listDir', {
+              projectId: prj.id,
+              relDir,
+            });
+            applyProjectFileJump({ kind: 'dir', relPath: res.relDir ?? relDir });
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        if (candidate.isExplicitDir || !candidate.relPath) {
+          if (await tryOpenDir(candidate.relPath)) return true;
+        } else {
+          try {
+            const res = await invoke<{ relPath?: string }>('projects.files.read', {
+              projectId: prj.id,
+              relPath: candidate.relPath,
+            });
+            const resolvedRel = typeof res?.relPath === 'string' && res.relPath ? res.relPath : candidate.relPath;
+            applyProjectFileJump({ kind: 'file', relPath: resolvedRel }, candidate.lineNumber, candidate.lineEnd);
+            return true;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err ?? '');
+            const lastSeg = candidate.relPath.split('/').pop() ?? '';
+            if (
+              /INVALID_FIELD|Path is not a file|INVALID_DIRECTORY|EISDIR|IS_A_DIRECTORY|NOT_A_FILE/i.test(msg) ||
+              (lastSeg && !lastSeg.includes('.'))
+            ) {
+              if (await tryOpenDir(candidate.relPath)) return true;
+            }
+          }
+        }
+      }
     }
+
+    // 2. Seamless outside-project fallback: preview BOT workspace or Owner external file in a modal
+    // without switching the active project stage or disturbing unsaved project drafts.
+    return outsideProjectPreview.openLocalPath(rawPath, senderBotId);
   }
 
   function handleAskPdfPrompt(params: { prompt: string; sendImmediately?: boolean }) {
@@ -931,6 +1007,7 @@ export function ProjectPage(props: {
                       lastFsDelta={lastFsDelta()}
                       pdfTargetPage={pdfJump()?.page}
                       pdfTargetPageSeq={pdfJump()?.seq}
+                      lineJump={lineJump()}
                       onSelectEntry={handleSelectEntry}
                       onOpenConversation={handleSelectConversation}
                       onOpenSearchWithQuery={(q) => setSearchState({ open: true, initialQuery: q })}
@@ -983,7 +1060,7 @@ export function ProjectPage(props: {
                   onOpenTab={setTopTab}
                   onSelectEntry={handleSelectEntry}
                   onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
-                  onOpenLocalPath={(rawPath) => handleOpenProjectLocalPath(rawPath)}
+                  onOpenLocalPath={(rawPath, senderBotId) => handleOpenProjectLocalPath(rawPath, senderBotId)}
                   onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
                   pendingPrompt={pendingPdfPrompt()}
                   chatMode={selection() ? chatMode() : 'full'}
@@ -1077,6 +1154,42 @@ export function ProjectPage(props: {
             </Modal>
           )}
         </Show>
+        <Show when={projectAmbiguous()} keyed>
+          {(pick) => (
+            <Modal
+              title={t('desktop.bots.filesChooseMatchTitle')}
+              class="workspace-preview-candidates-modal"
+              onClose={() => setProjectAmbiguous(undefined)}
+            >
+              <p class="muted">{t('desktop.bots.filesChooseMatchHint', { name: pick.queryName })}</p>
+              <div class="workspace-preview-candidates-list">
+                <For each={pick.candidates}>
+                  {(cand) => (
+                    <button
+                      type="button"
+                      class="workspace-preview-candidate-btn"
+                      onClick={() => {
+                        setProjectAmbiguous(undefined);
+                        applyProjectFileJump(
+                          { kind: 'file', relPath: cand.relativePath },
+                          pick.lineStart,
+                          pick.lineEnd,
+                        );
+                      }}
+                    >
+                      <Icon name="fileGeneric" size="sm" />
+                      <span>{cand.displayPath}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+              <div class="dialog-footer-actions">
+                <Action onClick={() => setProjectAmbiguous(undefined)}>{t('desktop.base.close')}</Action>
+              </div>
+            </Modal>
+          )}
+        </Show>
+        <ChatLocalFilePreviewHost controller={outsideProjectPreview} />
       </main>
     </Show>
   );

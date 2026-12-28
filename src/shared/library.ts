@@ -144,6 +144,7 @@ export type LibraryPreviewPayload = {
   previewKind:
     | 'image'
     | 'video'
+    | 'audio'
     | 'pdf'
     | 'epub'
     | 'markdown'

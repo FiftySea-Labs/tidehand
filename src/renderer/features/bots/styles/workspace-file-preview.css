@@ -1,0 +1,86 @@
+/* Enhanced workspace file preview: audio player, line-numbered code, EPUB nav, candidate picker */
+.workspace-preview-audio-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-l2);
+}
+.workspace-preview-audio-player {
+  width: 100%;
+  max-width: 520px;
+}
+.workspace-preview-code-stage {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-l2);
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  padding: 10px 0;
+}
+.workspace-preview-code-line {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 10px;
+  padding: 0 14px 0 8px;
+  transition: background-color 900ms var(--ease-out);
+}
+.workspace-preview-code-line.is-highlighted {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.workspace-preview-code-line-no {
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.workspace-preview-code-line-text {
+  white-space: pre;
+  overflow-wrap: normal;
+  color: var(--text);
+}
+.workspace-preview-code-stage.is-wrapped .workspace-preview-code-line-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.workspace-preview-epub-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px;
+}
+.workspace-preview-candidates-modal {
+  width: min(460px, calc(100vw - 40px));
+}
+.workspace-preview-candidates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.workspace-preview-candidate-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-l2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.workspace-preview-candidate-btn:hover,
+.workspace-preview-candidate-btn:focus-visible {
+  background: var(--quiet);
+  border-color: var(--accent);
+}

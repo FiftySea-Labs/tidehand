@@ -32,6 +32,9 @@ export const MEMORY_OPT_OUT_CAPABILITY = 'memory-opt-out-v1';
 /** Capability advertised when host & client support run-scoped approvals (`rememberForRun`). */
 export const APPROVAL_RUN_SCOPE_CAPABILITY = 'approval-run-scope-v1';
 
+/** Capability advertised when host & client support unified chat/workspace local file resolution & multi-format preview (`workspace.resolveFile`, `workspace.previewFile`, `workspace.listDir`, `projects.files.resolve`, and chunked `workspace_file` download). */
+export const WORKSPACE_PREVIEW_CAPABILITY = 'workspace-preview-v1';
+
 export type RelayEndpointMode = 'default' | 'custom' | 'lan_only';
 
 /**

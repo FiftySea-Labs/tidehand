@@ -45,6 +45,7 @@ export interface BotChatUserMessageRowProps {
   onEditMessage: (msg: MobileChatMessage) => void;
   onOpenMore: (msg: MobileChatMessage) => void;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
+  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenAttachment: (
     att: MobileChatAttachment,
     resolvedUri?: string,
@@ -213,6 +214,7 @@ export const BotChatUserMessageRow = React.memo(function BotChatUserMessageRow(p
                       text={msg.text}
                       selectable={!isUserCollapsed && !isShareSelecting}
                       numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+                      onOpenLocalPath={props.onOpenLocalPath}
                       style={{
                         color: theme.colors.text,
                         fontSize: userTypography.fontSize,

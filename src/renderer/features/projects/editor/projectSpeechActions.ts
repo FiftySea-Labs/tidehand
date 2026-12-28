@@ -1,3 +1,4 @@
+import { createEffect } from 'solid-js';
 import type { ProjectFsDeltaEvent, ProjectManifestV1 } from '../../../../shared/projects';
 import type { ProjectActiveSelection, ProjectConversationSummary, ProjectRecord } from '../live-types';
 import { isSpeechTtsSupported, isSpeakingProjectFile, speakProjectFile } from '../../bots/useSpeechTts';
@@ -17,6 +18,7 @@ export interface ProjectFileStageProps {
   lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
   pdfTargetPage?: number;
   pdfTargetPageSeq?: number;
+  lineJump?: { lineStart: number; lineEnd?: number; seq: number };
   onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
   onOpenConversation: (conv: ProjectConversationSummary) => void;
   onOpenSearchWithQuery?: (query: string) => void;
@@ -29,6 +31,55 @@ export interface ProjectFileStageProps {
 }
 
 const SPEECH_READABLE_EXTS = new Set(['.md', '.markdown', '.txt', '.rst', '.org', '.adoc']);
+
+export function runProjectFileLineJump(params: {
+  lineJump: () => { lineStart: number; lineEnd?: number; seq: number } | undefined;
+  selectionLineNumber: () => number | undefined;
+  selectionKind: () => 'file' | 'dir';
+  selectionRelPath: () => string;
+  loadedRelPath: () => string | undefined;
+  fileTier: () => string | undefined;
+  docMode: () => string;
+  onEnterSourceMode: () => void;
+  onEnterLivePreview: () => void;
+  setScrollLine: (line: number) => void;
+  setScrollLineSeq: (fn: (s: number) => number) => void;
+}) {
+  let lastSeq = 0;
+  let lastSelectionLineKey = '';
+  createEffect(
+    () => ({
+      jump: params.lineJump(),
+      selLine: params.selectionLineNumber(),
+      kind: params.selectionKind(),
+      selRel: params.selectionRelPath(),
+      loadedRel: params.loadedRelPath(),
+      tier: params.fileTier(),
+    }),
+    ({ jump, selLine, kind, selRel, loadedRel, tier }) => {
+      if (kind !== 'file' || !loadedRel || loadedRel !== selRel) return;
+      if (jump && jump.seq !== lastSeq && jump.lineStart >= 1) {
+        lastSeq = jump.seq;
+        lastSelectionLineKey = `${selRel}:${jump.lineStart}`;
+        params.setScrollLine(jump.lineStart);
+        params.setScrollLineSeq((s) => s + 1);
+        if (params.docMode() === 'read' && tier === 'editable') {
+          params.onEnterSourceMode();
+        }
+        return;
+      }
+      if (selLine && selLine > 0) {
+        const key = `${selRel}:${selLine}`;
+        if (key === lastSelectionLineKey) return;
+        lastSelectionLineKey = key;
+        params.setScrollLine(selLine);
+        if (params.docMode() === 'read' && tier === 'editable') {
+          params.onEnterLivePreview();
+        }
+      }
+    },
+  );
+}
 
 export function canSpeakProjectFile(file: ProjectFileReadResult | undefined): boolean {
   if (!file || !isSpeechTtsSupported()) return false;

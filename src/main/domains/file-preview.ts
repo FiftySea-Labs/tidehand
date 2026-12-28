@@ -10,11 +10,48 @@ import {
   type LibraryPreviewPptxData,
   type LibraryPreviewSheetData,
 } from '../../shared/library';
-import { INLINE_PLAYABLE_VIDEO_MIMES } from '../desktop/preview-protocol';
+import { INLINE_PLAYABLE_AUDIO_MIMES, INLINE_PLAYABLE_VIDEO_MIMES } from '../desktop/preview-protocol';
 import { MAX_EPUB_READ_BYTES, previewEpubBuffer } from './epub-reader';
 import { previewDocxBuffer, previewPptxBuffer, previewSpreadsheetBuffer } from './office-docs-tools';
 
 const INLINE_PLAYABLE_VIDEO_EXTS = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv']);
+const INLINE_PLAYABLE_AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.aac', '.opus', '.weba']);
+
+const PREVIEW_EXT_MIMES: Record<string, string> = {
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.aac': 'audio/aac',
+  '.opus': 'audio/ogg',
+  '.weba': 'audio/webm',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/x-m4v',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.ogv': 'video/ogg',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+};
+
+/**
+ * Resolves a concrete preview MIME type for media/PDF files whose generic attachment
+ * classification may fall back to `application/octet-stream` (notably audio files).
+ */
+export function resolvePreviewMimeType(name?: string, fallbackMime?: string): string {
+  const cleaned = (fallbackMime ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
+  if (cleaned && cleaned !== 'application/octet-stream') return cleaned;
+  const ext = extname((name ?? '').trim()).toLowerCase();
+  return PREVIEW_EXT_MIMES[ext] ?? (cleaned || 'application/octet-stream');
+}
 
 /**
  * Returns true when a file is a video container supported by Electron/Chromium `<video>`
@@ -28,6 +65,20 @@ export function isInlinePlayableVideo(name?: string, mimeType?: string): boolean
   const ext = extname((name ?? '').trim()).toLowerCase();
   return INLINE_PLAYABLE_VIDEO_EXTS.has(ext);
 }
+
+/**
+ * Returns true when a file is an audio container supported by Electron/Chromium `<audio>`
+ * and allowed on the `tidehand-preview://` Range streaming protocol.
+ */
+export function isInlinePlayableAudio(name?: string, mimeType?: string): boolean {
+  const cleanedMime = (mimeType ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
+  if (INLINE_PLAYABLE_AUDIO_MIMES.has(cleanedMime)) return true;
+  if (cleanedMime.startsWith('audio/')) return false;
+  const ext = extname((name ?? '').trim()).toLowerCase();
+  return INLINE_PLAYABLE_AUDIO_EXTS.has(ext);
+}
+
+export const MAX_LOCAL_AUDIO_PREVIEW_BYTES = 200 * 1024 * 1024;
 
 export const MAX_INLINE_TEXT_PREVIEW_BYTES = 256 * 1024;
 export const MAX_HTML_PREVIEW_BYTES = 2 * 1024 * 1024;
@@ -45,6 +96,7 @@ export const MAX_EPUB_PREVIEW_BYTES = MAX_EPUB_READ_BYTES;
 export type UnifiedFilePreviewKind =
   | 'image'
   | 'video'
+  | 'audio'
   | 'pdf'
   | 'epub'
   | 'markdown'
@@ -134,6 +186,20 @@ export function buildUnifiedFilePreview(
       return { previewKind: 'video', reason: 'TRANSFER_REQUIRED' };
     }
     return { previewKind: 'video' };
+  }
+
+  if (isInlinePlayableAudio(meta.name, meta.mimeType)) {
+    if (thumbnail) {
+      return { previewKind: 'unsupported', reason: 'BINARY_PREVIEW_UNSUPPORTED' };
+    }
+    const audioCap = isRemote ? MAX_ATTACHMENT_BYTES : MAX_LOCAL_AUDIO_PREVIEW_BYTES;
+    if (bytes.byteLength > audioCap) {
+      return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+    }
+    if (isRemote) {
+      return { previewKind: 'audio', reason: 'TRANSFER_REQUIRED' };
+    }
+    return { previewKind: 'audio' };
   }
 
   if (category === 'pdf') {

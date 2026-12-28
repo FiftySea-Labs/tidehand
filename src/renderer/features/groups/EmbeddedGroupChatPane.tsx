@@ -67,6 +67,7 @@ import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
 import { GroupSequentialTrail } from './GroupSequentialTrail';
 import { GroupTranscriptRow } from './GroupTranscriptRow';
+import { ChatLocalFilePreviewHost, createChatLocalFilePreview } from '../bots/files/ChatLocalFilePreviewHost';
 import type { GroupChat, GroupMessage, GroupMessagePage, GroupRound, GroupSession } from './live-types';
 import '../../shared/execution/execution.css';
 import '../bots/bots.css';
@@ -135,6 +136,16 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   const [expandedUserIds, setExpandedUserIds] = createSignal<Record<string, boolean>>({});
   const [foldedBotIds, setFoldedBotIds] = createSignal<Record<string, boolean>>({});
   const [previewAttachment, setPreviewAttachment] = createSignal<AttachmentMeta>();
+  const localFilePreview = createChatLocalFilePreview({
+    botId: () => memberBots()[0]?.id,
+    sessionId: () => selectedSessionId(),
+    fallbackBotIds: () => memberBots().map((b) => b.id),
+    archived: () => readOnly(),
+  });
+  const handleOpenLocalPath = (rawPath: string, senderBotId?: string) =>
+    props.onOpenLocalPath
+      ? props.onOpenLocalPath(rawPath, senderBotId)
+      : localFilePreview.openLocalPath(rawPath, senderBotId);
   const [pinnedAtBottom, setPinnedAtBottom] = createSignal(true);
   const [navKeepMessageId, setNavKeepMessageId] = createSignal<string | null>(null);
   const [pinnedJumpId, setPinnedJumpId] = createSignal<string | undefined>(undefined);
@@ -668,7 +679,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
         onShareMenuOpenChange={(msgId, open) =>
           setShareMenuMsgId((prev) => (open ? msgId : prev === msgId ? undefined : prev))
         }
-        onOpenLocalPath={props.onOpenLocalPath}
+        onOpenLocalPath={handleOpenLocalPath}
         onOpenPdfCitation={props.onOpenPdfCitation}
         onA2uiAction={handleA2uiAction}
       />
@@ -811,6 +822,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
         )}
       </Show>
       <ConversationSharePreviewModal controller={groupShare} />
+      <ChatLocalFilePreviewHost controller={localFilePreview} />
     </div>
   );
 }

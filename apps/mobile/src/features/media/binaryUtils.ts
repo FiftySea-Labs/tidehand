@@ -2,9 +2,21 @@
  * Binary encoding & artifact preview classification utilities for Mobile (M12 / P1-2).
  */
 
-export type ArtifactPreviewKind = 'image' | 'video' | 'pdf' | 'html' | 'text' | 'binary';
+export type ArtifactPreviewKind =
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'pdf'
+  | 'html'
+  | 'text'
+  | 'sheet'
+  | 'docx'
+  | 'pptx'
+  | 'epub'
+  | 'binary';
 
 const VIDEO_EXT_RE = /\.(mp4|m4v|mov|webm|mkv|3gp)$/i;
+const AUDIO_EXT_RE = /\.(mp3|m4a|wav|ogg|flac|aac|opus|weba)$/i;
 
 /**
  * Returns true when a file name or MIME type represents a playable mobile video attachment.
@@ -13,6 +25,15 @@ export function isVideoMedia(name?: string, mimeType?: string): boolean {
   const lowerMime = (mimeType ?? '').toLowerCase();
   if (lowerMime.startsWith('video/')) return true;
   return VIDEO_EXT_RE.test((name ?? '').toLowerCase());
+}
+
+/**
+ * Returns true when a file name or MIME type represents a playable mobile audio file.
+ */
+export function isAudioMedia(name?: string, mimeType?: string): boolean {
+  const lowerMime = (mimeType ?? '').toLowerCase();
+  if (lowerMime.startsWith('audio/')) return true;
+  return AUDIO_EXT_RE.test((name ?? '').toLowerCase());
 }
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -65,9 +86,16 @@ export function classifyArtifactPreviewKind(name: string, mimeType?: string): Ar
   if (isVideoMedia(lowerName, lowerMime)) {
     return 'video';
   }
+  if (isAudioMedia(lowerName, lowerMime)) {
+    return 'audio';
+  }
   if (lowerMime === 'application/pdf' || /\.pdf$/i.test(lowerName)) {
     return 'pdf';
   }
+  if (/\.epub$/i.test(lowerName)) return 'epub';
+  if (/\.docx$/i.test(lowerName)) return 'docx';
+  if (/\.pptx$/i.test(lowerName)) return 'pptx';
+  if (/\.(xlsx|csv|tsv)$/i.test(lowerName)) return 'sheet';
   if (lowerMime === 'text/html' || /\.html?$/i.test(lowerName)) {
     return 'html';
   }
