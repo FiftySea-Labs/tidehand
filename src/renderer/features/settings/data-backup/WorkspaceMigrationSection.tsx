@@ -1,4 +1,3 @@
-import { formatCompactBytes } from '@tidehand/i18n';
 import { createSignal, Show } from 'solid-js';
 import type {
   WorkspaceMigrationExportResult,
@@ -9,15 +8,10 @@ import { createHostAction, invoke } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { ErrorNotice } from '../../../ui/live';
-
-function formatBytes(bytes: number): string {
-  if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(2)} TB`;
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  return formatCompactBytes(bytes, { mbDecimals: 2 });
-}
+import { formatStorageBytes } from './format-bytes';
 
 export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
   const migrationAction = createHostAction();
   const [notice, setNotice] = createSignal('');
   const [exportModalOpen, setExportModalOpen] = createSignal(false);
@@ -37,6 +31,16 @@ export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
     setIncludeSecrets(true);
     setIncludeBotWorkspaces(false);
     setExportModalOpen(true);
+  }
+
+  function closeExportModal() {
+    if (migrationAction.pending()) return;
+    setExportModalOpen(false);
+  }
+
+  function closeImportModal() {
+    if (migrationAction.pending()) return;
+    setInspected(null);
   }
 
   function submitExport() {
@@ -64,7 +68,7 @@ export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
         setPassphrase('');
         setPassphraseConfirm('');
         if (res.saved) {
-          setNotice(t('desktop.usage.exportSuccessNotice', { size: formatBytes(res.totalBytes ?? 0) }));
+          setNotice(t('desktop.usage.exportSuccessNotice', { size: formatStorageBytes(res.totalBytes ?? 0) }));
         }
       },
     );
@@ -79,7 +83,7 @@ export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
       (res) => {
         if (res.canceled) return;
         if (!res.valid) {
-          setFormError(res.errorCode ?? 'MIGRATION_INVALID_ARCHIVE');
+          setFormError(formatError(res.errorCode ?? 'MIGRATION_INVALID_ARCHIVE').message);
           return;
         }
         setInspected(res);
@@ -133,7 +137,9 @@ export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
         </div>
       </div>
 
-      <ErrorNotice error={migrationAction.error()} />
+      <Show when={!exportModalOpen() && !inspected()}>
+        <ErrorNotice error={migrationAction.error()} />
+      </Show>
       <Show when={formError() && !exportModalOpen() && !inspected()}>
         {(err) => <p class="backup-inline-error">{err()}</p>}
       </Show>
@@ -146,7 +152,7 @@ export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
       </Show>
 
       <Show when={exportModalOpen()}>
-        <Modal title={t('desktop.usage.exportWorkspaceModalTitle')} onClose={() => setExportModalOpen(false)}>
+        <Modal title={t('desktop.usage.exportWorkspaceModalTitle')} onClose={closeExportModal}>
           <div class="backup-modal-body">
             <label class="backup-checkbox-row">
               <input
@@ -195,9 +201,10 @@ export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
             </label>
 
             <Show when={formError()}>{(err) => <p class="backup-inline-error">{err()}</p>}</Show>
+            <ErrorNotice error={migrationAction.error()} />
 
             <div class="backup-modal-actions">
-              <Action disabled={migrationAction.pending()} onClick={() => setExportModalOpen(false)}>
+              <Action disabled={migrationAction.pending()} onClick={closeExportModal}>
                 {t('common.action.cancel')}
               </Action>
               <Action primary disabled={migrationAction.pending()} onClick={submitExport}>
@@ -210,13 +217,13 @@ export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
 
       <Show when={inspected()}>
         {(info) => (
-          <Modal title={t('desktop.usage.importWorkspaceModalTitle')} onClose={() => setInspected(null)}>
+          <Modal title={t('desktop.usage.importWorkspaceModalTitle')} onClose={closeImportModal}>
             <div class="backup-modal-body">
               <p class="backup-modal-prompt">
                 {t('desktop.usage.importSummaryLine', {
                   date: info().createdAt ? new Date(info().createdAt!).toLocaleString() : '—',
                   schema: info().schemaVersion ?? 0,
-                  size: formatBytes(info().archiveBytes ?? 0),
+                  size: formatStorageBytes(info().archiveBytes ?? 0),
                 })}
               </p>
               <Show when={info().counts}>
@@ -254,7 +261,7 @@ export function WorkspaceMigrationSection(props: { onImported?: () => void }) {
               <ErrorNotice error={migrationAction.error()} />
 
               <div class="backup-modal-actions">
-                <Action disabled={migrationAction.pending()} onClick={() => setInspected(null)}>
+                <Action disabled={migrationAction.pending()} onClick={closeImportModal}>
                   {t('common.action.cancel')}
                 </Action>
                 <Action primary disabled={migrationAction.pending()} onClick={submitImport}>

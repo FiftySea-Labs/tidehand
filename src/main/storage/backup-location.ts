@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   statfsSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -17,6 +18,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import type { BackupLocationState } from '../../shared/diagnostics';
 import { resolveUserAssetsRoot } from '../policy/storage-layout';
+import { hashFileSha256 } from './backup-blobs';
 
 const BACKUP_CONFIG_FILENAME = 'backup-location.json';
 const BACKUP_DIR_MARKER = '.tidehand-backups.json';
@@ -90,7 +92,6 @@ export function resolveBackupUserDataDir(dataRoot: string, userDataDir?: string)
 export function resolveBackupConfigPath(dataRoot: string, userDataDir?: string): string {
   const base = resolveBackupUserDataDir(dataRoot, userDataDir);
   const resolvedRoot = resolve(dataRoot);
-  // Keep config hidden when `dataRoot` itself is a standalone temp root in unit tests.
   const filename = isSamePath(base, resolvedRoot) ? `.${BACKUP_CONFIG_FILENAME}` : BACKUP_CONFIG_FILENAME;
   return join(base, filename);
 }
@@ -158,7 +159,7 @@ function isProtectedSystemDir(candidate: string): boolean {
   if (isSamePath(resolved, home)) return true;
 
   const parent = dirname(resolved);
-  if (parent === resolved) return true; // Filesystem root `/` or `C:\`
+  if (parent === resolved) return true;
 
   const blockedExactOrSubtree =
     process.platform === 'win32'
@@ -179,7 +180,6 @@ function isProtectedSystemDir(candidate: string): boolean {
 
   for (const blocked of blockedExactOrSubtree) {
     if (isSameOrInside(resolved, blocked)) {
-      // Allow temp folders inside /var/folders or /private/var/folders for macOS E2E/unit tests.
       if (
         process.platform === 'darwin' &&
         (isSameOrInside(resolved, '/var/folders') || isSameOrInside(resolved, '/private/var/folders'))
@@ -244,10 +244,51 @@ export function writeBackupDirMarker(dirPath: string): void {
   }
 }
 
+function validatePathBoundary(
+  dataRoot: string,
+  targetPath: string,
+): 'BACKUP_PATH_INVALID' | 'BACKUP_PATH_OVERLAPS_DATA' | 'BACKUP_PATH_SYSTEM_DIR' | null {
+  const defaultDir = resolveDefaultBackupDir(dataRoot);
+  const resolvedDataRoot = resolve(dataRoot);
+  const userAssetsRoot = resolveUserAssetsRoot(dataRoot);
+
+  // Reject symlinks or non-directory targets at this exact path (use lstatSync before existsSync).
+  try {
+    const st = lstatSync(targetPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      return 'BACKUP_PATH_INVALID';
+    }
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code !== 'ENOENT') {
+      return 'BACKUP_PATH_INVALID';
+    }
+  }
+
+  if (isProtectedSystemDir(targetPath)) {
+    return 'BACKUP_PATH_SYSTEM_DIR';
+  }
+
+  if (!isSamePath(targetPath, defaultDir)) {
+    if (isSameOrInside(targetPath, resolvedDataRoot) || isSameOrInside(resolvedDataRoot, targetPath)) {
+      return 'BACKUP_PATH_OVERLAPS_DATA';
+    }
+    if (
+      !isSamePath(userAssetsRoot, resolvedDataRoot) &&
+      (isSameOrInside(targetPath, userAssetsRoot) || isSameOrInside(userAssetsRoot, targetPath))
+    ) {
+      return 'BACKUP_PATH_OVERLAPS_DATA';
+    }
+  }
+
+  return null;
+}
+
 /**
  * Validates a user-selected directory for storing TideHand backups and applies
  * conflict-safe subfolder isolation (`TideHand Backups/`) when the chosen folder
- * already contains unrelated files.
+ * already contains unrelated files — re-validating the derived subfolder against
+ * symlinks, system paths, and data/assets overlap.
  */
 export function validateBackupDirectory(
   dataRoot: string,
@@ -260,44 +301,12 @@ export function validateBackupDirectory(
   }
 
   const resolvedCandidate = resolve(trimmed);
+  const candidateErr = validatePathBoundary(dataRoot, resolvedCandidate);
+  if (candidateErr) {
+    return { valid: false, errorCode: candidateErr };
+  }
+
   const defaultDir = resolveDefaultBackupDir(dataRoot);
-  const resolvedDataRoot = resolve(dataRoot);
-  const userAssetsRoot = resolveUserAssetsRoot(dataRoot);
-
-  // Reject symlink pointing to sensitive or non-directory targets.
-  if (existsSync(resolvedCandidate)) {
-    try {
-      const st = lstatSync(resolvedCandidate);
-      if (st.isSymbolicLink()) {
-        return { valid: false, errorCode: 'BACKUP_PATH_INVALID' };
-      }
-      if (!st.isDirectory()) {
-        return { valid: false, errorCode: 'BACKUP_PATH_INVALID' };
-      }
-    } catch {
-      return { valid: false, errorCode: 'BACKUP_PATH_INVALID' };
-    }
-  }
-
-  if (isProtectedSystemDir(resolvedCandidate)) {
-    return { valid: false, errorCode: 'BACKUP_PATH_SYSTEM_DIR' };
-  }
-
-  // Allow selecting the exact default `<dataRoot>/backups` directory,
-  // but reject any other overlap with `<dataRoot>` or `<userAssetsRoot>`.
-  if (!isSamePath(resolvedCandidate, defaultDir)) {
-    if (isSameOrInside(resolvedCandidate, resolvedDataRoot) || isSameOrInside(resolvedDataRoot, resolvedCandidate)) {
-      return { valid: false, errorCode: 'BACKUP_PATH_OVERLAPS_DATA' };
-    }
-    if (
-      !isSamePath(userAssetsRoot, resolvedDataRoot) &&
-      (isSameOrInside(resolvedCandidate, userAssetsRoot) || isSameOrInside(userAssetsRoot, resolvedCandidate))
-    ) {
-      return { valid: false, errorCode: 'BACKUP_PATH_OVERLAPS_DATA' };
-    }
-  }
-
-  // Conflict-safe subfolder isolation when picking a general non-empty directory.
   let effectiveDir = resolvedCandidate;
   let willUseSubdir = false;
   if (
@@ -309,9 +318,14 @@ export function validateBackupDirectory(
   ) {
     effectiveDir = join(resolvedCandidate, DEFAULT_SUBDIR_NAME);
     willUseSubdir = true;
+
+    // Re-validate the derived subfolder so a pre-planted symlink cannot escape into dataRoot/system dirs.
+    const derivedErr = validatePathBoundary(dataRoot, effectiveDir);
+    if (derivedErr) {
+      return { valid: false, errorCode: derivedErr };
+    }
   }
 
-  // Verify writability (probe existing parent if effectiveDir is a subfolder not yet created).
   const checkTarget = options?.allowCreate ? effectiveDir : existsSync(effectiveDir) ? effectiveDir : resolvedCandidate;
   if (!isDirectoryWritable(checkTarget)) {
     return { valid: false, errorCode: 'BACKUP_PATH_NOT_WRITABLE' };
@@ -355,14 +369,12 @@ export function resolveActiveBackupDir(dataRoot: string, options?: BackupLocatio
     };
   }
 
-  // Check if custom directory's volume/mount is currently available and writable.
   let available = false;
   let unavailableReason: string | undefined;
   if (existsSync(customDir)) {
     available = isDirectoryWritable(customDir);
     if (!available) unavailableReason = 'BACKUP_PATH_NOT_WRITABLE';
   } else {
-    // Allow auto-recreating if parent directory exists (e.g. subfolder inside mounted drive).
     const parent = dirname(customDir);
     if (existsSync(parent) && isDirectoryWritable(customDir)) {
       available = true;
@@ -406,6 +418,31 @@ export function resolveActiveBackupDir(dataRoot: string, options?: BackupLocatio
   };
 }
 
+function measureMoveableBytes(sourceDir: string): number {
+  if (!existsSync(sourceDir)) return 0;
+  let total = 0;
+  const walk = (p: string) => {
+    try {
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) return;
+      if (st.isFile()) {
+        total += st.size;
+        return;
+      }
+      if (!st.isDirectory()) return;
+      for (const e of readdirSync(p)) walk(join(p, e));
+    } catch {
+      // Skip unreadable entries.
+    }
+  };
+  for (const name of readdirSync(sourceDir)) {
+    if (name === '_blobs' || SNAPSHOT_DIR_RE.test(name)) {
+      walk(join(sourceDir, name));
+    }
+  }
+  return total;
+}
+
 function copyTreeSafe(srcDir: string, destDir: string): void {
   mkdirSync(destDir, { recursive: true, mode: 0o700 });
   for (const entry of readdirSync(srcDir)) {
@@ -421,11 +458,33 @@ function copyTreeSafe(srcDir: string, destDir: string): void {
   }
 }
 
-function moveSnapshotsBetweenDirs(sourceDir: string, targetDir: string): number {
-  if (!existsSync(sourceDir) || isSamePath(sourceDir, targetDir)) return 0;
+function isTargetSnapshotIntact(snapDir: string): boolean {
+  const sqlitePath = join(snapDir, 'workspace.sqlite');
+  if (!existsSync(sqlitePath)) return false;
+  try {
+    return lstatSync(sqlitePath).isFile() && statSync(sqlitePath).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Phase 1 of crash-safe snapshot migration: verifies free space on `targetDir`
+ * and copies `_blobs/` + all valid snapshots into `targetDir` WITHOUT deleting
+ * anything from `sourceDir`. Incomplete/empty collisions at `targetDir` are
+ * replaced rather than silently skipped.
+ */
+function copySnapshotsToTarget(sourceDir: string, targetDir: string): string[] {
+  if (!existsSync(sourceDir) || isSamePath(sourceDir, targetDir)) return [];
   mkdirSync(targetDir, { recursive: true, mode: 0o700 });
 
-  // 1. Copy deduplicated blob pool first so moved snapshots always resolve their blobs.
+  const neededBytes = measureMoveableBytes(sourceDir);
+  const freeBytes = getVolumeFreeBytes(targetDir);
+  if (freeBytes !== null && neededBytes > 0 && freeBytes < Math.ceil(neededBytes * 1.2)) {
+    throw new Error('BACKUP_INSUFFICIENT_SPACE');
+  }
+
+  // 1. Copy deduplicated blob pool first (self-healing if existing blob hash mismatches).
   const srcBlobs = join(sourceDir, '_blobs');
   const destBlobs = join(targetDir, '_blobs');
   if (existsSync(srcBlobs) && lstatSync(srcBlobs).isDirectory()) {
@@ -438,7 +497,8 @@ function moveSnapshotsBetweenDirs(sourceDir: string, targetDir: string): number 
         const srcBlob = join(srcPrefix, blob);
         const destBlob = join(destPrefix, blob);
         if (!lstatSync(srcBlob).isFile()) continue;
-        if (!existsSync(destBlob)) {
+        const alreadyValid = existsSync(destBlob) && lstatSync(destBlob).isFile() && hashFileSha256(destBlob) === blob;
+        if (!alreadyValid) {
           const staging = `${destBlob}.${randomUUID().slice(0, 8)}.tmp`;
           try {
             copyFileSync(srcBlob, staging);
@@ -453,52 +513,67 @@ function moveSnapshotsBetweenDirs(sourceDir: string, targetDir: string): number 
   }
 
   // 2. Copy each snapshot directory safely via sibling staging directory.
-  const movedIds: string[] = [];
+  const copiedIds: string[] = [];
   for (const name of readdirSync(sourceDir)) {
     if (!SNAPSHOT_DIR_RE.test(name)) continue;
     const srcSnap = join(sourceDir, name);
-    const srcSqlite = join(srcSnap, 'workspace.sqlite');
-    if (!lstatSync(srcSnap).isDirectory() || !existsSync(srcSqlite)) continue;
+    if (!isTargetSnapshotIntact(srcSnap)) continue;
+
     const destSnap = join(targetDir, name);
     if (existsSync(destSnap)) {
-      movedIds.push(name);
-      continue;
+      if (isTargetSnapshotIntact(destSnap)) {
+        copiedIds.push(name);
+        continue;
+      }
+      // Remove incomplete/empty stale directory at destination before replacing.
+      rmSync(destSnap, { recursive: true, force: true });
     }
+
     const staging = join(targetDir, `.moving-${name}-${randomUUID().slice(0, 8)}`);
     try {
       copyTreeSafe(srcSnap, staging);
-      if (!existsSync(join(staging, 'workspace.sqlite'))) {
+      if (!isTargetSnapshotIntact(staging)) {
         throw new Error(`Moved snapshot verification failed for ${name}`);
       }
       renameSync(staging, destSnap);
-      movedIds.push(name);
+      copiedIds.push(name);
     } catch (err) {
       rmSync(staging, { recursive: true, force: true });
       throw err;
     }
   }
 
-  // 3. Remove migrated snapshots & old blob pool from source directory (preserve pre-restore-*!).
-  for (const id of movedIds) {
+  return copiedIds;
+}
+
+/**
+ * Phase 2 of crash-safe snapshot migration: called ONLY AFTER `backup-location.json`
+ * has been atomically updated. Re-verifies each destination snapshot before removing
+ * its source copy (never touching `pre-restore-*`).
+ */
+function cleanupMigratedSourceSnapshots(sourceDir: string, targetDir: string, copiedIds: readonly string[]): void {
+  if (copiedIds.length === 0 || isSamePath(sourceDir, targetDir)) return;
+  for (const id of copiedIds) {
+    if (!isTargetSnapshotIntact(join(targetDir, id))) continue;
     try {
       rmSync(join(sourceDir, id), { recursive: true, force: true });
     } catch {
       // Best-effort cleanup of migrated source snapshot.
     }
   }
-  if (movedIds.length > 0 && existsSync(srcBlobs) && countSnapshotsInDir(sourceDir) === 0) {
+  const srcBlobs = join(sourceDir, '_blobs');
+  if (existsSync(srcBlobs) && countSnapshotsInDir(sourceDir) === 0) {
     try {
       rmSync(srcBlobs, { recursive: true, force: true });
     } catch {
       // Best-effort cleanup.
     }
   }
-
-  return movedIds.length;
 }
 
 /**
- * Persists a validated custom backup directory and optionally migrates existing snapshots.
+ * Persists a validated custom backup directory and optionally migrates existing snapshots
+ * using strict two-phase crash safety (copy -> persist config -> clean source).
  */
 export function setBackupLocation(
   dataRoot: string,
@@ -520,20 +595,27 @@ export function setBackupLocation(
     writeBackupDirMarker(nextDir);
   }
 
-  let movedCount = 0;
+  let copiedIds: string[] = [];
   if (options.mode === 'move' && prev.available && !isSamePath(prev.activeDir, nextDir)) {
-    movedCount = moveSnapshotsBetweenDirs(prev.activeDir, nextDir);
+    copiedIds = copySnapshotsToTarget(prev.activeDir, nextDir);
   }
 
+  // Persist config FIRST before deleting anything in sourceDir.
   writePersistedBackupLocation(dataRoot, isResetToDefault ? null : nextDir, options.userDataDir);
+
+  if (copiedIds.length > 0) {
+    cleanupMigratedSourceSnapshots(prev.activeDir, nextDir, copiedIds);
+  }
+
   return {
     location: resolveActiveBackupDir(dataRoot, { userDataDir: options.userDataDir }),
-    movedCount,
+    movedCount: copiedIds.length,
   };
 }
 
 /**
- * Resets snapshot storage back to `<dataRoot>/backups` and optionally moves snapshots back.
+ * Resets snapshot storage back to `<dataRoot>/backups` and optionally moves snapshots back
+ * using strict two-phase crash safety (copy -> persist config -> clean source).
  */
 export function resetBackupLocation(
   dataRoot: string,
@@ -543,14 +625,19 @@ export function resetBackupLocation(
   const prev = resolveActiveBackupDir(dataRoot, { userDataDir: options.userDataDir });
   mkdirSync(defaultDir, { recursive: true, mode: 0o700 });
 
-  let movedCount = 0;
+  let copiedIds: string[] = [];
   if (options.mode === 'move' && prev.available && !isSamePath(prev.activeDir, defaultDir)) {
-    movedCount = moveSnapshotsBetweenDirs(prev.activeDir, defaultDir);
+    copiedIds = copySnapshotsToTarget(prev.activeDir, defaultDir);
   }
 
   writePersistedBackupLocation(dataRoot, null, options.userDataDir);
+
+  if (copiedIds.length > 0) {
+    cleanupMigratedSourceSnapshots(prev.activeDir, defaultDir, copiedIds);
+  }
+
   return {
     location: resolveActiveBackupDir(dataRoot, { userDataDir: options.userDataDir }),
-    movedCount,
+    movedCount: copiedIds.length,
   };
 }

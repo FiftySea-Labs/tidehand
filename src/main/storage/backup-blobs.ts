@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -14,10 +17,25 @@ import { join } from 'node:path';
 
 const SAFE_SHA256_RE = /^[0-9a-f]{64}$/;
 const SNAPSHOT_DIR_RE = /^(?:schema|manual)-[A-Za-z0-9._-]+$/;
+const HASH_CHUNK_BYTES = 1024 * 1024; // 1 MiB bounded streaming buffer
 
+/**
+ * Computes a file's SHA256 digest using bounded 1 MiB chunks so files > 2 GiB
+ * never fail with `ERR_FS_FILE_TOO_LARGE` or spike RSS.
+ */
 export function hashFileSha256(filePath: string): string {
   const hash = createHash('sha256');
-  hash.update(readFileSync(filePath));
+  const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  const fd = openSync(filePath, 'r');
+  try {
+    for (;;) {
+      const bytesRead = readSync(fd, buf, 0, HASH_CHUNK_BYTES, null);
+      if (bytesRead <= 0) break;
+      hash.update(bytesRead === HASH_CHUNK_BYTES ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
   return hash.digest('hex');
 }
 
@@ -34,7 +52,7 @@ export function blobFilePath(backupDir: string, sha256: string): string {
 
 /**
  * Deduplicates a file into `<backupDir>/_blobs/<prefix>/<sha256>`.
- * Returns the verified SHA256 digest and byte size.
+ * Self-heals if an existing blob of identical length has bit-rot/corruption.
  */
 export function ensureBlobStored(
   backupDir: string,
@@ -47,7 +65,12 @@ export function ensureBlobStored(
   }
   const dest = blobFilePath(backupDir, actualSha);
   const bytes = statSync(sourcePath).size;
-  if (existsSync(dest) && lstatSync(dest).isFile() && statSync(dest).size === bytes) {
+  if (
+    existsSync(dest) &&
+    lstatSync(dest).isFile() &&
+    statSync(dest).size === bytes &&
+    hashFileSha256(dest) === actualSha
+  ) {
     return { sha256: actualSha, bytes, deduplicated: true };
   }
   mkdirSync(join(blobPoolRoot(backupDir), actualSha.slice(0, 2)), { recursive: true, mode: 0o700 });

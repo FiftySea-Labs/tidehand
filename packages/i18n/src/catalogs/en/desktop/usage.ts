@@ -329,6 +329,7 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
     'You currently have {count} snapshot(s) in the previous location. How would you like to proceed?',
   'desktop.usage.snapshotLocationMoveExisting': 'Move existing snapshots to new location',
   'desktop.usage.snapshotLocationNewOnly': 'Keep old snapshots, save only new ones here',
+  'desktop.usage.snapshotLocationConfirmSwitch': 'Confirm location',
   'desktop.usage.snapshotLocationMovedNotice': 'Snapshot location updated ({count} snapshot(s) moved).',
   'desktop.usage.snapshotLocationUpdatedNotice': 'Snapshot location updated.',
   'desktop.usage.includeBotWorkspacesOption': 'Include default BOT workspace files',

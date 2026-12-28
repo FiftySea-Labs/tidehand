@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { WorkspaceBackupCounts, WorkspaceBackupInfo } from '../../shared/diagnostics';
 import { resolveBotWorkspacesRoot, resolveManagedSkillsRoot } from '../policy/storage-layout';
@@ -132,6 +132,31 @@ function copyTreeSafe(srcDir: string, destDir: string): number {
   return copiedFiles;
 }
 
+function replaceDirectoryCleanly(
+  srcDir: string,
+  destDir: string,
+  archiveBaseDir?: string,
+  archiveLabel?: string,
+): void {
+  if (!existsSync(srcDir)) return;
+  if (existsSync(destDir)) {
+    if (archiveBaseDir && archiveLabel) {
+      const archived = join(archiveBaseDir, `replaced-${archiveLabel}`);
+      try {
+        mkdirSync(archiveBaseDir, { recursive: true, mode: 0o700 });
+        renameSync(destDir, archived);
+      } catch {
+        // Cross-volume fallback when `destDir` (e.g. ~/.local/share/tidehand/skills) is on another volume.
+        copyTreeSafe(destDir, archived);
+        rmSync(destDir, { recursive: true, force: true });
+      }
+    } else {
+      rmSync(destDir, { recursive: true, force: true });
+    }
+  }
+  copyTreeSafe(srcDir, destDir);
+}
+
 function collectFilesRecursive(dirPath: string, rootDir = dirPath, out: string[] = []): string[] {
   if (!existsSync(dirPath)) return out;
   for (const entry of readdirSync(dirPath)) {
@@ -193,7 +218,7 @@ export function collectDatabaseEntityCounts(db: DatabaseSync): WorkspaceBackupCo
   };
 }
 
-function estimateRequiredSnapshotBytes(root: string, includeBotWorkspaces: boolean): number {
+function estimateRequiredSnapshotBytes(root: string, targetBackupDir: string, includeBotWorkspaces: boolean): number {
   let bytes = 0;
   for (const suffix of ['', '-wal']) {
     const candidate = join(root, `workspace.sqlite${suffix}`);
@@ -206,14 +231,19 @@ function estimateRequiredSnapshotBytes(root: string, includeBotWorkspaces: boole
     }
   }
   bytes += measureDirBytes(join(root, 'artifacts'));
+  // Only count full attachments bytes if target backup dir does not already have a populated `_blobs` pool.
+  if (!existsSync(join(targetBackupDir, '_blobs'))) {
+    bytes += measureDirBytes(join(root, 'attachments'));
+  }
   bytes += measureDirBytes(join(root, 'turn-changes'));
+  bytes += measureDirBytes(join(root, 'browser-screenshots'));
   bytes += measureDirBytes(join(root, 'plugins'));
   bytes += measureDirBytes(join(root, 'themes'));
   bytes += measureDirBytes(resolveManagedSkillsRoot(root));
   if (includeBotWorkspaces) {
     bytes += measureDirBytes(resolveBotWorkspacesRoot(root));
   }
-  return Math.max(bytes, 1024 * 1024); // Minimum 1 MiB safety floor.
+  return Math.max(bytes, 1024 * 1024);
 }
 
 function resolveTargetBackupDir(root: string, prefix: 'schema' | 'manual', options?: BackupOperationOptions): string {
@@ -238,9 +268,8 @@ function writeSnapshot(
   const history = resolveTargetBackupDir(root, prefix, options);
   const includeBotWorkspaces = prefix === 'manual' && options?.includeBotWorkspaces === true;
 
-  // Pre-check available disk space on target volume (require >= 1.5x estimated bytes).
   const freeBytes = getVolumeFreeBytes(history);
-  const estimatedBytes = estimateRequiredSnapshotBytes(root, includeBotWorkspaces);
+  const estimatedBytes = estimateRequiredSnapshotBytes(root, history, includeBotWorkspaces);
   if (freeBytes !== null && freeBytes < Math.ceil(estimatedBytes * 1.5)) {
     throw new Error('BACKUP_INSUFFICIENT_SPACE');
   }
@@ -313,9 +342,8 @@ function writeSnapshot(
 
     // 4. Managed skills (physically separated `userAssetsRoot/skills`).
     const skillsSrc = resolveManagedSkillsRoot(root);
-    let skillFiles = 0;
     if (existsSync(skillsSrc)) {
-      skillFiles = copyTreeSafe(skillsSrc, join(temporary, 'skills'));
+      const skillFiles = copyTreeSafe(skillsSrc, join(temporary, 'skills'));
       if (skillFiles > 0) includedSections.push('skills');
     }
 
@@ -429,37 +457,77 @@ export function createManualBackup(
 }
 
 /**
- * Verifies a snapshot's integrity (SHA256SUMS, referenced `_blobs/`, and SQLite `PRAGMA quick_check`).
+ * Verifies a snapshot's integrity.
+ * - For v2 snapshots (`manifest.formatVersion >= 2`), REQUIRES `SHA256SUMS` to exist,
+ *   be non-empty, and match the exact set of files in the snapshot directory (preventing
+ *   tampering via deleted/truncated `SHA256SUMS` or injected files).
+ * - Verifies all referenced `_blobs/` attachment digests and SQLite `PRAGMA quick_check`.
  */
 export function verifyBackupSnapshot(backupDir: string, backupId: string): { ok: boolean; reason?: string } {
-  const snapshotDir = join(backupDir, backupId);
+  const snapshotDir = resolve(join(backupDir, backupId));
   const sqlitePath = join(snapshotDir, 'workspace.sqlite');
   if (!existsSync(snapshotDir) || !lstatSync(snapshotDir).isDirectory() || !existsSync(sqlitePath)) {
     return { ok: false, reason: 'BACKUP_NOT_FOUND' };
   }
 
-  // Verify SHA256SUMS when present (v2 snapshots).
+  let manifest: Partial<SnapshotManifestV2> = {};
+  const manifestPath = join(snapshotDir, 'manifest.json');
+  if (existsSync(manifestPath)) {
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<SnapshotManifestV2>;
+    } catch {
+      return { ok: false, reason: 'MANIFEST_PARSE_FAILED' };
+    }
+  }
+
+  const isV2 = typeof manifest.formatVersion === 'number' && manifest.formatVersion >= 2;
   const sumsPath = join(snapshotDir, 'SHA256SUMS');
+
+  if (isV2 && !existsSync(sumsPath)) {
+    return { ok: false, reason: 'CHECKSUM_MISSING' };
+  }
+
   if (existsSync(sumsPath)) {
     try {
       const lines = readFileSync(sumsPath, 'utf8')
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
+      if (lines.length === 0) {
+        return { ok: false, reason: 'CHECKSUM_EMPTY' };
+      }
+      const listedFiles = new Set<string>();
       for (const line of lines) {
         const match = /^([0-9a-f]{64}) {2}(.+)$/.exec(line);
         if (!match) return { ok: false, reason: 'INVALID_CHECKSUM_FORMAT' };
         const [, expectedSha, relPath] = match;
-        if (!relPath || relPath.includes('..') || relPath.startsWith('/')) {
+        if (
+          !relPath ||
+          relPath.includes('..') ||
+          relPath.includes('\\') ||
+          relPath.startsWith('/') ||
+          isAbsolute(relPath)
+        ) {
           return { ok: false, reason: 'INVALID_CHECKSUM_PATH' };
         }
-        const target = join(snapshotDir, relPath);
+        const target = resolve(snapshotDir, relPath);
+        const relCheck = relative(snapshotDir, target);
+        if (!relCheck || relCheck.startsWith('..') || isAbsolute(relCheck)) {
+          return { ok: false, reason: 'INVALID_CHECKSUM_PATH' };
+        }
         if (!existsSync(target) || !lstatSync(target).isFile()) {
           return { ok: false, reason: `MISSING_FILE:${relPath}` };
         }
         if (hashFileSha256(target) !== expectedSha) {
           return { ok: false, reason: `CHECKSUM_MISMATCH:${relPath}` };
         }
+        listedFiles.add(relPath);
+      }
+
+      // Enforce exact coverage: every file inside snapshotDir (except SHA256SUMS) must be verified.
+      const actualFiles = collectFilesRecursive(snapshotDir);
+      if (listedFiles.size !== actualFiles.length || actualFiles.some((f) => !listedFiles.has(f))) {
+        return { ok: false, reason: 'CHECKSUM_COVERAGE_MISMATCH' };
       }
     } catch {
       return { ok: false, reason: 'CHECKSUM_READ_FAILED' };
@@ -467,19 +535,11 @@ export function verifyBackupSnapshot(backupDir: string, backupId: string): { ok:
   }
 
   // Verify deduplicated attachment blobs referenced by v2 manifest.
-  const manifestPath = join(snapshotDir, 'manifest.json');
-  if (existsSync(manifestPath)) {
-    try {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<SnapshotManifestV2>;
-      if (Array.isArray(manifest.attachments)) {
-        for (const att of manifest.attachments) {
-          if (typeof att?.sha256 === 'string' && !verifyBlob(backupDir, att.sha256)) {
-            return { ok: false, reason: `MISSING_OR_CORRUPT_BLOB:${att.id}` };
-          }
-        }
+  if (Array.isArray(manifest.attachments)) {
+    for (const att of manifest.attachments) {
+      if (typeof att?.sha256 === 'string' && !verifyBlob(backupDir, att.sha256)) {
+        return { ok: false, reason: `MISSING_OR_CORRUPT_BLOB:${att.id}` };
       }
-    } catch {
-      return { ok: false, reason: 'MANIFEST_PARSE_FAILED' };
     }
   }
 
@@ -506,11 +566,22 @@ function estimateLiveDbBytes(root: string): number {
   return bytes;
 }
 
+function readSnapshotManifestAttachments(snapshotDir: string): SnapshotAttachmentEntry[] {
+  const manifestPath = join(snapshotDir, 'manifest.json');
+  if (!existsSync(manifestPath)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<SnapshotManifestV2>;
+    return Array.isArray(parsed.attachments) ? parsed.attachments : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Rotates automatic historical snapshots using dual count + byte-budget bounds.
+ * Rotates automatic historical snapshots using dual count + deduplicated byte-budget bounds.
  * Keeps newest `maxAutoBackups` (default 10) within `maxTotalBytes` (default `max(1.5*DB, 3 GiB)`),
- * always keeping at least the newest automatic snapshot.
- * User-created `manual` backups are never automatically deleted.
+ * counting shared `_blobs/` once across the kept set, and always keeping at least the newest
+ * automatic snapshot. User-created `manual` backups are never automatically deleted.
  * `pre-restore-*` archives are pruned under `<dataRoot>/backups`.
  */
 export function pruneOldBackups(
@@ -540,18 +611,38 @@ export function pruneOldBackups(
   if (resolved.available && existsSync(resolved.activeDir)) {
     const automatic = listBackupsInDir(resolved.activeDir).filter((item) => item.kind !== 'manual');
     let keptCount = 0;
-    let keptBytes = 0;
+    let keptExclusiveBytes = 0;
+    const keptBlobSizes = new Map<string, number>();
+    let keptUniqueBlobBytes = 0;
+
     for (let i = 0; i < automatic.length; i += 1) {
       const snap = automatic[i]!;
-      const snapSize = snap.totalBytes ?? snap.sqliteBytes;
-      const withinLimits = keptCount < maxAutoBackups && keptBytes + snapSize <= budgetBytes;
+      const snapDir = join(resolved.activeDir, snap.id);
+      const exclusiveBytes = measureDirBytes(snapDir);
+      const attachments = readSnapshotManifestAttachments(snapDir);
+      let marginalBlobBytes = 0;
+      const newBlobs: Array<[string, number]> = [];
+      for (const att of attachments) {
+        if (typeof att?.sha256 === 'string' && !keptBlobSizes.has(att.sha256)) {
+          const b = typeof att.bytes === 'number' && Number.isFinite(att.bytes) ? att.bytes : 0;
+          marginalBlobBytes += b;
+          newBlobs.push([att.sha256, b]);
+        }
+      }
+
+      const projectedTotal = keptExclusiveBytes + exclusiveBytes + keptUniqueBlobBytes + marginalBlobBytes;
+      const withinLimits = keptCount < maxAutoBackups && projectedTotal <= budgetBytes;
       if (i === 0 || withinLimits) {
         keptCount += 1;
-        keptBytes += snapSize;
+        keptExclusiveBytes += exclusiveBytes;
+        for (const [sha, b] of newBlobs) {
+          keptBlobSizes.set(sha, b);
+          keptUniqueBlobBytes += b;
+        }
         continue;
       }
       try {
-        rmSync(join(resolved.activeDir, snap.id), { recursive: true, force: true });
+        rmSync(snapDir, { recursive: true, force: true });
         removedBackups += 1;
       } catch {
         // Skip locked or unreadable archive directories.
@@ -561,7 +652,6 @@ export function pruneOldBackups(
     removedBlobs += gc.removedBlobs;
   }
 
-  // Always prune `pre-restore-*` under `<dataRoot>/backups`.
   let removedPreRestores = 0;
   if (existsSync(defaultHistory)) {
     const preRestores: Array<{ name: string; mtimeMs: number }> = [];
@@ -744,8 +834,8 @@ function resolveSnapshotLocation(
 
 /**
  * Restores a workspace from a verified snapshot while preserving the current
- * SQLite files inside `<dataRoot>/backups/pre-restore-<timestamp>` (same volume,
- * zero cross-volume `EXDEV` risk).
+ * SQLite files and replaced asset directories inside `<dataRoot>/backups/pre-restore-<timestamp>`
+ * (same volume, zero cross-volume `EXDEV` risk) and rolling back if SQLite promotion fails.
  */
 export function restoreFromBackup(
   root: string,
@@ -760,7 +850,6 @@ export function restoreFromBackup(
     throw new Error('BACKUP_NOT_FOUND');
   }
 
-  // Verify snapshot integrity BEFORE touching any live file.
   const verified = verifyBackupSnapshot(located.dir, backupId);
   if (!verified.ok) {
     throw new Error(verified.reason === 'BACKUP_NOT_FOUND' ? 'BACKUP_NOT_FOUND' : 'BACKUP_CORRUPT');
@@ -778,12 +867,34 @@ export function restoreFromBackup(
     }
   }
 
+  // Pre-check disk headroom on `<dataRoot>` volume before touching live files.
+  const requiredRestoreBytes =
+    statSync(sourceSqlite).size +
+    measureDirBytes(sourceDir) +
+    (Array.isArray(manifest.attachments)
+      ? manifest.attachments.reduce((sum, a) => sum + (typeof a?.bytes === 'number' ? a.bytes : 0), 0)
+      : 0);
+  const rootFree = getVolumeFreeBytes(root);
+  if (rootFree !== null && requiredRestoreBytes > 0 && rootFree < Math.ceil(requiredRestoreBytes * 1.2)) {
+    throw new Error('BACKUP_INSUFFICIENT_SPACE');
+  }
+
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const currentSqlite = join(root, 'workspace.sqlite');
   let previousArchiveDir: string | undefined;
 
-  // Always archive live SQLite files on `<dataRoot>`'s own volume to avoid cross-volume EXDEV.
+  // Stage SQLite copy FIRST before moving live DB so copy failures leave live DB untouched.
+  const stagingSqlite = join(root, `.workspace.restore.${randomUUID().slice(0, 8)}.sqlite`);
+  try {
+    copyFileSync(sourceSqlite, stagingSqlite);
+  } catch (error) {
+    rmSync(stagingSqlite, { force: true });
+    throw error;
+  }
+
+  // Archive live SQLite files on `<dataRoot>`'s own volume to avoid cross-volume EXDEV.
   const localBackupsDir = resolveDefaultBackupDir(root);
+  const archivedSqliteSuffixes: string[] = [];
   if (existsSync(currentSqlite)) {
     previousArchiveDir = join(localBackupsDir, `pre-restore-${Date.now()}-${randomUUID().slice(0, 8)}`);
     mkdirSync(previousArchiveDir, { recursive: true, mode: 0o700 });
@@ -791,6 +902,7 @@ export function restoreFromBackup(
       const candidate = `${currentSqlite}${suffix}`;
       if (existsSync(candidate) && lstatSync(candidate).isFile()) {
         renameSync(candidate, join(previousArchiveDir, `workspace.sqlite${suffix}`));
+        archivedSqliteSuffixes.push(suffix);
       }
     }
   } else {
@@ -799,13 +911,23 @@ export function restoreFromBackup(
     }
   }
 
-  // Stage SQLite on `<dataRoot>` volume and atomically promote.
-  const stagingSqlite = join(root, `.workspace.restore.${randomUUID().slice(0, 8)}.sqlite`);
   try {
-    copyFileSync(sourceSqlite, stagingSqlite);
     renameSync(stagingSqlite, currentSqlite);
   } catch (error) {
     rmSync(stagingSqlite, { force: true });
+    // Roll back archived live SQLite files if final rename fails.
+    if (previousArchiveDir) {
+      for (const suffix of archivedSqliteSuffixes) {
+        const archived = join(previousArchiveDir, `workspace.sqlite${suffix}`);
+        if (existsSync(archived)) {
+          try {
+            renameSync(archived, `${currentSqlite}${suffix}`);
+          } catch {
+            // Best-effort rollback.
+          }
+        }
+      }
+    }
     throw error;
   }
 
@@ -846,25 +968,22 @@ export function restoreFromBackup(
         rmSync(tmp, { force: true });
         throw err;
       }
-      // Clear stale hardlink view so attachment-views re-materializes cleanly against the restored inode.
       rmSync(join(destViewsDir, att.id), { recursive: true, force: true });
     }
   }
 
-  // Restore managed skills.
+  // Cleanly replace managed skills & asset directories (archiving previous versions into pre-restore).
   let restoredSkills = false;
   const backupSkillsDir = join(sourceDir, 'skills');
   if (existsSync(backupSkillsDir) && lstatSync(backupSkillsDir).isDirectory()) {
-    const destSkills = resolveManagedSkillsRoot(root);
-    copyTreeSafe(backupSkillsDir, destSkills);
+    replaceDirectoryCleanly(backupSkillsDir, resolveManagedSkillsRoot(root), previousArchiveDir, 'skills');
     restoredSkills = true;
   }
 
-  // Restore turn-changes, browser-screenshots, plugins, themes.
   for (const subdir of ['turn-changes', 'browser-screenshots', 'plugins', 'themes'] as const) {
     const src = join(sourceDir, subdir);
     if (existsSync(src) && lstatSync(src).isDirectory()) {
-      copyTreeSafe(src, join(root, subdir));
+      replaceDirectoryCleanly(src, join(root, subdir), previousArchiveDir, subdir);
     }
   }
 
@@ -895,7 +1014,7 @@ export function restoreFromBackup(
   let restoredBotWorkspaces = false;
   const backupBotsDir = join(sourceDir, 'bots');
   if (manifest.includesBotWorkspaces && existsSync(backupBotsDir) && lstatSync(backupBotsDir).isDirectory()) {
-    copyTreeSafe(backupBotsDir, resolveBotWorkspacesRoot(root));
+    replaceDirectoryCleanly(backupBotsDir, resolveBotWorkspacesRoot(root), previousArchiveDir, 'bots');
     restoredBotWorkspaces = true;
   }
 

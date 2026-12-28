@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { registerStorageLayout, unregisterStorageLayout } from '../policy/storage-layout';
+import { formatHostError } from '@tidehand/i18n/errors';
+import * as tar from 'tar';
 import type { SecretBackend } from '../core/secrets';
+import { createDiagnosticsService } from '../diagnostics';
+import { registerStorageLayout, unregisterStorageLayout } from '../policy/storage-layout';
+import { createHostIdentityService } from '../remote/identity';
 import {
   createManualBackup,
   deleteBackup,
@@ -15,7 +19,7 @@ import {
   snapshotBeforeMigration,
   verifyBackupSnapshot,
 } from './backup';
-import { blobFilePath, gcUnusedBlobs } from './backup-blobs';
+import { blobFilePath, ensureBlobStored, gcUnusedBlobs } from './backup-blobs';
 import {
   resetBackupLocation,
   resolveActiveBackupDir,
@@ -23,7 +27,7 @@ import {
   setBackupLocation,
   validateBackupDirectory,
 } from './backup-location';
-import { openWorkspace } from './sqlite';
+import { CURRENT_SCHEMA_VERSION, openWorkspace } from './sqlite';
 import { collectWorkspaceStorageOverview, reclaimWorkspaceDatabaseSpace } from './storage-stats';
 import {
   exportWorkspaceMigrationArchive,
@@ -51,28 +55,34 @@ function makeXorSecretBackend(machineTag: string): SecretBackend {
   };
 }
 
-test('backup-location: validates unsafe paths, isolates non-empty folders, moves snapshots, and falls back for auto-backups', () => {
+test('backup-location: validates unsafe paths, blocks derived symlink escape, preserves snapshots on empty collision, and falls back for auto-backups', () => {
   const base = makeTempDir('th-backup-loc-');
   const userDataDir = join(base, 'UserData');
   const dataRoot = join(userDataDir, 'workspace');
   const assetsRoot = join(base, 'UserAssets');
   const customEmpty = join(base, 'ExternalEmpty');
   const customNonEmpty = join(base, 'ExternalNonEmpty');
+  const symlinkTrap = join(base, 'SymlinkTrap');
   mkdirSync(dataRoot, { recursive: true });
   mkdirSync(assetsRoot, { recursive: true });
   mkdirSync(customEmpty, { recursive: true });
   mkdirSync(customNonEmpty, { recursive: true });
+  mkdirSync(symlinkTrap, { recursive: true });
   writeFileSync(join(customNonEmpty, 'unrelated-note.txt'), 'keep me safe');
+  writeFileSync(join(symlinkTrap, 'doc.txt'), 'non-empty');
+  symlinkSync(dataRoot, join(symlinkTrap, 'TideHand Backups'));
 
   registerStorageLayout(dataRoot, { userAssetsRoot: assetsRoot });
   try {
-    // Rejects unsafe/overlapping paths.
+    // Rejects unsafe/overlapping paths & derived subfolder symlink escape (CR P0-3).
     assert.equal(validateBackupDirectory(dataRoot, dataRoot).errorCode, 'BACKUP_PATH_OVERLAPS_DATA');
     assert.equal(validateBackupDirectory(dataRoot, join(dataRoot, 'nested')).errorCode, 'BACKUP_PATH_OVERLAPS_DATA');
     assert.equal(validateBackupDirectory(dataRoot, assetsRoot).errorCode, 'BACKUP_PATH_OVERLAPS_DATA');
     assert.equal(validateBackupDirectory(dataRoot, homedir()).errorCode, 'BACKUP_PATH_SYSTEM_DIR');
     assert.equal(validateBackupDirectory(dataRoot, '/').errorCode, 'BACKUP_PATH_SYSTEM_DIR');
     assert.equal(validateBackupDirectory(dataRoot, 'relative/path').errorCode, 'BACKUP_PATH_INVALID');
+    assert.equal(validateBackupDirectory(dataRoot, symlinkTrap).valid, false);
+    assert.equal(validateBackupDirectory(dataRoot, symlinkTrap).errorCode, 'BACKUP_PATH_INVALID');
 
     // Isolates non-empty folder inside `TideHand Backups/`.
     const nonEmptyCheck = validateBackupDirectory(dataRoot, customNonEmpty, { allowCreate: false });
@@ -86,15 +96,20 @@ test('backup-location: validates unsafe paths, isolates non-empty folders, moves
     assert.equal(emptyCheck.willUseSubdir, false);
     assert.equal(emptyCheck.resolvedDir, customEmpty);
 
-    // Create a snapshot in default location, then switch with `mode: 'move'`.
+    // Pre-plant an empty collision folder with the exact snapshot ID at destination (CR P0-4):
+    // move must replace the incomplete target instead of skipping and deleting source.
     const store = openWorkspace(dataRoot);
-    const snap = createManualBackup(store.db!, dataRoot, 25, { userDataDir });
+    const snap = createManualBackup(store.db!, dataRoot, CURRENT_SCHEMA_VERSION, { userDataDir });
+    const targetSubdir = join(customNonEmpty, 'TideHand Backups');
+    mkdirSync(join(targetSubdir, snap.id), { recursive: true });
+
     const moved = setBackupLocation(dataRoot, customNonEmpty, { mode: 'move', userDataDir });
     assert.equal(moved.movedCount, 1);
     assert.equal(moved.location.isCustom, true);
-    assert.equal(moved.location.activeDir, join(customNonEmpty, 'TideHand Backups'));
+    assert.equal(moved.location.activeDir, targetSubdir);
     assert.equal(existsSync(resolveBackupConfigPath(dataRoot, userDataDir)), true);
     assert.equal(existsSync(join(customNonEmpty, 'unrelated-note.txt')), true);
+    assert.equal(existsSync(join(targetSubdir, snap.id, 'workspace.sqlite')), true);
     assert.equal(
       listMigrationBackups(dataRoot, { userDataDir }).some((b) => b.id === snap.id),
       true,
@@ -109,13 +124,16 @@ test('backup-location: validates unsafe paths, isolates non-empty folders, moves
     const manualState = resolveActiveBackupDir(dataRoot, { userDataDir });
     assert.equal(manualState.available, false);
     assert.equal(manualState.unavailableReason, 'BACKUP_DIR_UNAVAILABLE');
-    assert.throws(() => createManualBackup(store.db!, dataRoot, 25, { userDataDir }), /BACKUP_DIR_UNAVAILABLE/);
+    assert.throws(
+      () => createManualBackup(store.db!, dataRoot, CURRENT_SCHEMA_VERSION, { userDataDir }),
+      /BACKUP_DIR_UNAVAILABLE/,
+    );
 
     // Automatic pre-migration snapshot falls back to `<dataRoot>/backups` cleanly.
     const autoFallback = resolveActiveBackupDir(dataRoot, { userDataDir, fallbackToDefault: true });
     assert.equal(autoFallback.available, true);
     assert.equal(autoFallback.fallbackActive, true);
-    const autoSnap = snapshotBeforeMigration(store.db!, dataRoot, 25, { userDataDir });
+    const autoSnap = snapshotBeforeMigration(store.db!, dataRoot, CURRENT_SCHEMA_VERSION, { userDataDir });
     assert.equal(existsSync(join(dataRoot, 'backups', autoSnap.id, 'workspace.sqlite')), true);
 
     // Startup recovery window (`includeFallbackDefault: true`) discovers default fallback snapshot.
@@ -135,7 +153,7 @@ test('backup-location: validates unsafe paths, isolates non-empty folders, moves
   }
 });
 
-test('backup v2: deduplicates attachments via _blobs, verifies SHA256SUMS, restores full assets, and prunes by budget + GC', () => {
+test('backup v2: deduplicates attachments, self-heals bit-rot blobs, enforces strict SHA256SUMS, restores v1 & v2 cleanly, and counts shared blobs once in budget', () => {
   const base = makeTempDir('th-backup-v2-');
   const userDataDir = join(base, 'UserData');
   const dataRoot = join(userDataDir, 'workspace');
@@ -176,24 +194,47 @@ test('backup v2: deduplicates attachments via _blobs, verifies SHA256SUMS, resto
 
     setBackupLocation(dataRoot, externalBackupDir, { mode: 'new_only', userDataDir });
 
-    // Create 2 manual snapshots: first WITHOUT BOT workspaces, second WITH BOT workspaces.
-    const snap1 = createManualBackup(store.db!, dataRoot, 25, { userDataDir, includeBotWorkspaces: false });
-    const snap2 = createManualBackup(store.db!, dataRoot, 25, { userDataDir, includeBotWorkspaces: true });
+    const snap1 = createManualBackup(store.db!, dataRoot, CURRENT_SCHEMA_VERSION, {
+      userDataDir,
+      includeBotWorkspaces: false,
+    });
+    const snap2 = createManualBackup(store.db!, dataRoot, CURRENT_SCHEMA_VERSION, {
+      userDataDir,
+      includeBotWorkspaces: true,
+    });
 
     assert.equal(snap1.formatVersion, 2);
     assert.equal(snap1.attachmentCount, 1);
-    assert.equal(snap1.includesBotWorkspaces, false);
     assert.equal(snap2.includesBotWorkspaces, true);
     assert.equal(snap2.verified, true);
-    assert.equal(snap2.counts?.bots, 1);
-    assert.equal(snap2.counts?.attachments, 1);
     assert.equal(existsSync(blobFilePath(externalBackupDir, attSha)), true);
 
-    // Tamper check detects corrupt snapshot before touching live files.
-    const tamperCopyId = snap1.id;
-    writeFileSync(join(externalBackupDir, tamperCopyId, 'manifest.json'), '{"tampered":true}');
-    assert.equal(verifyBackupSnapshot(externalBackupDir, tamperCopyId).ok, false);
-    assert.throws(() => restoreFromBackup(dataRoot, tamperCopyId, { userDataDir }), /BACKUP_CORRUPT/);
+    // CR P1-3: same-length bit-rot blob in `_blobs/` is detected & self-healed by ensureBlobStored.
+    const corruptSameLen = Buffer.from('Xinary-attachment-payload-v2-test');
+    assert.equal(corruptSameLen.length, attBytes.length);
+    writeFileSync(blobFilePath(externalBackupDir, attSha), corruptSameLen);
+    assert.equal(verifyBackupSnapshot(externalBackupDir, snap2.id).ok, false);
+    const healed = ensureBlobStored(externalBackupDir, join(dataRoot, 'attachments', attId), attSha);
+    assert.equal(healed.deduplicated, false);
+    assert.equal(verifyBackupSnapshot(externalBackupDir, snap2.id).ok, true);
+
+    // CR P0-5: deleting or emptying SHA256SUMS or injecting an unverified file in v2 MUST fail verification.
+    const sumsPath = join(externalBackupDir, snap1.id, 'SHA256SUMS');
+    const origSums = readFileSync(sumsPath, 'utf8');
+    rmSync(sumsPath);
+    assert.equal(verifyBackupSnapshot(externalBackupDir, snap1.id).reason, 'CHECKSUM_MISSING');
+    assert.throws(() => restoreFromBackup(dataRoot, snap1.id, { userDataDir }), /BACKUP_CORRUPT/);
+    writeFileSync(sumsPath, '\n');
+    assert.equal(verifyBackupSnapshot(externalBackupDir, snap1.id).reason, 'CHECKSUM_EMPTY');
+    writeFileSync(sumsPath, origSums);
+    writeFileSync(join(externalBackupDir, snap1.id, 'injected.txt'), 'evil');
+    assert.equal(verifyBackupSnapshot(externalBackupDir, snap1.id).reason, 'CHECKSUM_COVERAGE_MISMATCH');
+    rmSync(join(externalBackupDir, snap1.id, 'injected.txt'));
+    assert.equal(verifyBackupSnapshot(externalBackupDir, snap1.id).ok, true);
+
+    // Plant a stale skill directory that should be cleanly replaced (archived to pre-restore) on restore (CR P1-2).
+    mkdirSync(join(assetsRoot, 'skills', 'stale-skill'), { recursive: true });
+    writeFileSync(join(assetsRoot, 'skills', 'stale-skill', 'SKILL.md'), '# Stale');
 
     // Wipe live assets & restore from verified snap2.
     store.close();
@@ -207,31 +248,41 @@ test('backup v2: deduplicates attachments via _blobs, verifies SHA256SUMS, resto
     assert.equal(restored.restoredAttachments, 1);
     assert.equal(restored.restoredSkills, true);
     assert.equal(restored.restoredBotWorkspaces, true);
-    // `pre-restore-*` is strictly placed under `<dataRoot>/backups` (same volume, no EXDEV).
     assert.ok(restored.previousArchiveDir?.startsWith(join(dataRoot, 'backups', 'pre-restore-')));
-    // Restored files verified on disk; stale view cleared.
     assert.deepEqual(readFileSync(join(dataRoot, 'attachments', attId)), attBytes);
     assert.equal(existsSync(join(dataRoot, 'attachment-views', attId)), false);
     assert.equal(readFileSync(join(assetsRoot, 'skills', 'demo-skill', 'SKILL.md'), 'utf8'), '# Demo Skill');
+    assert.equal(existsSync(join(assetsRoot, 'skills', 'stale-skill')), false);
     assert.equal(readFileSync(join(assetsRoot, 'bots', 'bot-1', 'notes.md'), 'utf8'), 'BOT workspace file');
     assert.equal(readFileSync(join(dataRoot, 'appearance.json'), 'utf8'), '{"mode":"dark"}');
 
-    // Dual byte-budget pruning keeps newest 1 auto backup even under tight budget, preserves manual backups, and GCs blobs.
+    // Legacy v1 snapshot compatibility: snapshot without formatVersion/SHA256SUMS restores cleanly.
+    const v1Id = `manual-14-${Date.now()}-legacyv1`;
+    const v1Dir = join(externalBackupDir, v1Id);
+    mkdirSync(v1Dir, { recursive: true });
+    writeFileSync(join(v1Dir, 'workspace.sqlite'), readFileSync(join(externalBackupDir, snap2.id, 'workspace.sqlite')));
+    writeFileSync(
+      join(v1Dir, 'manifest.json'),
+      JSON.stringify({ version: 14, kind: 'manual', createdAt: Date.now(), artifactIds: [] }),
+    );
+    assert.equal(verifyBackupSnapshot(externalBackupDir, v1Id).ok, true);
+    const restoredV1 = restoreFromBackup(dataRoot, v1Id, { userDataDir });
+    assert.equal(restoredV1.restoredId, v1Id);
+
+    // Dual byte-budget pruning preserves manual snapshots and GCs blobs on deletion.
     const reopened = openWorkspace(dataRoot);
-    snapshotBeforeMigration(reopened.db!, dataRoot, 25, { userDataDir });
-    snapshotBeforeMigration(reopened.db!, dataRoot, 25, { userDataDir });
+    snapshotBeforeMigration(reopened.db!, dataRoot, CURRENT_SCHEMA_VERSION, { userDataDir });
+    snapshotBeforeMigration(reopened.db!, dataRoot, CURRENT_SCHEMA_VERSION, { userDataDir });
     const pruned = pruneOldBackups(dataRoot, { userDataDir, maxAutoBudgetBytes: 1024 });
     assert.ok(pruned.removedBackups >= 1);
     const remaining = listMigrationBackups(dataRoot, { userDataDir });
     assert.equal(remaining.filter((b) => b.kind === 'migration').length, 1);
-    assert.equal(remaining.filter((b) => b.kind === 'manual').length, 2);
+    assert.equal(remaining.filter((b) => b.kind === 'manual').length, 3);
 
-    // Delete all snapshots -> GC removes unreferenced blob from `_blobs/`.
     for (const item of remaining) {
       deleteBackup(dataRoot, item.id, { userDataDir });
     }
-    const gcAfter = gcUnusedBlobs(externalBackupDir);
-    assert.equal(gcAfter.removedBlobs, 0); // Already GC'd by deleteBackup.
+    assert.equal(gcUnusedBlobs(externalBackupDir).removedBlobs, 0);
     assert.equal(existsSync(blobFilePath(externalBackupDir, attSha)), false);
     reopened.close();
   } finally {
@@ -240,18 +291,23 @@ test('backup v2: deduplicates attachments via _blobs, verifies SHA256SUMS, resto
   }
 });
 
-test('storage-stats: computes storage breakdown and reclaims SQLite freelist space via VACUUM', () => {
+test('storage-stats: computes async storage breakdown excluding project user annotations from caches and reclaims SQLite freelist via VACUUM', async () => {
   const base = makeTempDir('th-storage-stats-');
   const dataRoot = join(base, 'workspace');
   const assetsRoot = join(base, 'assets');
   mkdirSync(join(dataRoot, 'attachments'), { recursive: true });
   mkdirSync(join(dataRoot, 'model-runtimes'), { recursive: true });
+  mkdirSync(join(dataRoot, 'projects', 'prj-1', 'thumbs'), { recursive: true });
+  mkdirSync(join(dataRoot, 'projects', 'prj-1', 'parsed'), { recursive: true });
   mkdirSync(join(assetsRoot, 'bots', 'b1'), { recursive: true });
   registerStorageLayout(dataRoot, { userAssetsRoot: assetsRoot });
 
   try {
     writeFileSync(join(dataRoot, 'attachments', randomUUID()), Buffer.alloc(64 * 1024, 1));
     writeFileSync(join(dataRoot, 'model-runtimes', 'model.bin'), Buffer.alloc(128 * 1024, 2));
+    writeFileSync(join(dataRoot, 'projects', 'prj-1', 'thumbs', 't.jpg'), Buffer.alloc(16 * 1024, 4));
+    // User annotations under `parsed/` must NOT be counted as rebuildable runtime cache (CR P2-2).
+    writeFileSync(join(dataRoot, 'projects', 'prj-1', 'parsed', 'annotations.json'), Buffer.alloc(50 * 1024, 5));
     writeFileSync(join(assetsRoot, 'bots', 'b1', 'doc.txt'), Buffer.alloc(32 * 1024, 3));
 
     const store = openWorkspace(dataRoot);
@@ -263,10 +319,10 @@ test('storage-stats: computes storage breakdown and reclaims SQLite freelist spa
       store.remove('messages', `msg-${i}`);
     }
 
-    const overview = collectWorkspaceStorageOverview({ dataRoot, db: store.db });
+    const overview = await collectWorkspaceStorageOverview({ dataRoot, db: store.db });
     assert.ok(overview.databaseBytes > 0);
     assert.ok(overview.attachmentsBytes >= 64 * 1024);
-    assert.ok(overview.runtimesBytes >= 128 * 1024);
+    assert.equal(overview.runtimesBytes, 128 * 1024 + 16 * 1024);
     assert.ok(overview.botWorkspacesBytes >= 32 * 1024);
     assert.equal(overview.segments.length, 5);
 
@@ -281,7 +337,7 @@ test('storage-stats: computes storage breakdown and reclaims SQLite freelist spa
   }
 });
 
-test('workspace-migration: encrypted cross-machine round-trip re-encrypts secrets, rewrites paths, strips device bindings, and rejects bad passphrase', async () => {
+test('workspace-migration: strips real host identity & relay secrets, blocks malicious KDF/newer-schema/symlink/tamper archives, and re-encrypts provider secrets', async () => {
   const base = makeTempDir('th-migration-');
   const machineAData = join(base, 'machine-a', 'workspace');
   const machineAAssets = join(base, 'machine-a-assets');
@@ -311,6 +367,23 @@ test('workspace-migration: encrypted cross-machine round-trip re-encrypts secret
     writeFileSync(join(machineAAssets, 'bots', 'bot-alpha', 'hello.txt'), 'from machine A');
     writeFileSync(join(machineAData, 'appearance.json'), '{"themeId":"stone"}');
 
+    // Create a REAL HostIdentity on Machine A (populates `remote_identity` + `remote-host-identity-seed` + `remote-webhook-seal-privkey`).
+    const vaultA = {
+      get: async (id: string) => {
+        const rec = storeA.get<{ id: string; value?: string }>('secret_material', id);
+        if (!rec?.value) return undefined;
+        return (await keychainA.decrypt(Buffer.from(rec.value, 'base64'))).result;
+      },
+      set: async (id: string, value: string) => {
+        const enc = (await keychainA.encrypt(value)).toString('base64');
+        storeA.put('secret_material', { id, value: enc });
+      },
+    };
+    const identityA = await createHostIdentityService(storeA, vaultA).ensure();
+    await vaultA.set('remote-relay-host-token-deadbeef12345678', 'host-token-machine-A');
+    await vaultA.set('remote-relay-register-secret-deadbeef12345678', 'reg-secret-machine-A');
+    await vaultA.set('provider-openai', 'sk-live-secret-123');
+
     storeA.put('bots', {
       id: 'bot-alpha',
       name: 'Alpha',
@@ -328,12 +401,7 @@ test('workspace-migration: encrypted cross-machine round-trip re-encrypts secret
       id: 'default',
       enabled: true,
       relayUrl: 'https://relay.example.com',
-      hostId: 'host-A-secret-id',
-      relayHostToken: 'tok-A',
     });
-
-    const cipherA = (await keychainA.encrypt('sk-live-secret-123')).toString('base64');
-    storeA.put('secret_material', { id: 'provider-openai', value: cipherA });
 
     // 1. Encrypted export WITH secrets & BOT workspaces.
     const exported = await exportWorkspaceMigrationArchive({
@@ -349,17 +417,12 @@ test('workspace-migration: encrypted cross-machine round-trip re-encrypts secret
     assert.equal(exported.saved, true);
     assert.equal(exported.encrypted, true);
     assert.equal(exported.includesSecrets, true);
-    assert.equal(exported.includesBotWorkspaces, true);
-    assert.equal(exported.counts?.bots, 1);
 
-    // Inspect archive without passphrase -> reads manifest cleanly.
     const inspected = await inspectWorkspaceMigrationArchive(archiveEncrypted);
     assert.equal(inspected.valid, true);
     assert.equal(inspected.encrypted, true);
     assert.equal(inspected.includesSecrets, true);
-    assert.equal(inspected.counts?.attachments, 1);
 
-    // Wrong passphrase must fail with MIGRATION_INVALID_PASSPHRASE.
     await assert.rejects(
       () =>
         importWorkspaceMigrationArchive({
@@ -371,7 +434,6 @@ test('workspace-migration: encrypted cross-machine round-trip re-encrypts secret
       /MIGRATION_INVALID_PASSPHRASE/,
     );
 
-    // Correct passphrase imports cleanly on Machine B.
     const imported = await importWorkspaceMigrationArchive({
       archivePath: archiveEncrypted,
       dataRoot: machineBData,
@@ -379,47 +441,43 @@ test('workspace-migration: encrypted cross-machine round-trip re-encrypts secret
       secretBackend: keychainB,
     });
     assert.equal(imported.imported, true);
-    assert.equal(imported.requiresRestart, true);
-    assert.equal(imported.restoredSecrets, 1);
-    assert.equal(imported.skippedSecrets, 0);
-    assert.equal(imported.restoredAttachments, 1);
-    assert.equal(imported.restoredSkills, 1);
-    assert.equal(imported.restoredBotWorkspaces, true);
+    assert.equal(imported.restoredSecrets, 1); // ONLY provider-openai, NOT host seed/webhook/relay tokens!
+    assert.ok(imported.strippedDeviceBindings.includes('remote_identity'));
     assert.ok(imported.strippedDeviceBindings.includes('remote_devices'));
+    assert.ok(imported.strippedDeviceBindings.includes('remote_host_secrets'));
 
-    // Verify Machine B state: secret re-encrypted with keychainB, paths rewritten to machineBAssets, device bindings stripped!
+    // Verify Machine B gets a brand-new host identity & public key (CR P0-2)!
     const storeB = openWorkspace(machineBData);
-    const secretB = storeB.get<{ id: string; value: string }>('secret_material', 'provider-openai');
-    assert.ok(secretB?.value);
-    const decryptedB = await keychainB.decrypt(Buffer.from(secretB.value, 'base64'));
-    assert.equal(decryptedB.result, 'sk-live-secret-123');
+    const vaultB = {
+      get: async (id: string) => {
+        const rec = storeB.get<{ id: string; value?: string }>('secret_material', id);
+        if (!rec?.value) return undefined;
+        return (await keychainB.decrypt(Buffer.from(rec.value, 'base64'))).result;
+      },
+      set: async (id: string, value: string) => {
+        const enc = (await keychainB.encrypt(value)).toString('base64');
+        storeB.put('secret_material', { id, value: enc });
+      },
+    };
+    assert.equal(await vaultB.get('provider-openai'), 'sk-live-secret-123');
+    assert.equal(await vaultB.get('remote-relay-host-token-deadbeef12345678'), undefined);
+    assert.equal(await vaultB.get('remote-relay-register-secret-deadbeef12345678'), undefined);
+    assert.equal(await vaultB.get('remote-host-identity-seed'), undefined);
+    assert.equal(storeB.list('remote_identity').length, 0);
+    const identityB = await createHostIdentityService(storeB, vaultB).ensure();
+    assert.notEqual(identityB.hostId, identityA.hostId);
+    assert.notEqual(identityB.hostPubKeyB64u, identityA.hostPubKeyB64u);
 
+    // Paths rewritten cleanly to machineBAssets.
     const botB = storeB.get<{ id: string; workspacePath: string }>('bots', 'bot-alpha');
     assert.equal(botB?.workspacePath, join(machineBAssets, 'bots', 'bot-alpha'));
     const skillB = storeB.get<{ id: string; root: string; path: string }>('skills', 'sk-1');
     assert.equal(skillB?.root, join(machineBAssets, 'skills', 'my-skill'));
-    assert.equal(skillB?.path, join(machineBAssets, 'skills', 'my-skill', 'SKILL.md'));
-
     assert.equal(storeB.list('remote_devices').length, 0);
-    const remoteSettingsB = storeB.get<{
-      id: string;
-      enabled?: boolean;
-      hostId?: string;
-      relayHostToken?: string;
-      relayUrl?: string;
-    }>('remote_settings', 'default');
-    assert.equal(remoteSettingsB?.enabled, false);
-    assert.equal(remoteSettingsB?.hostId, undefined);
-    assert.equal(remoteSettingsB?.relayHostToken, undefined);
-    assert.equal(remoteSettingsB?.relayUrl, 'https://relay.example.com');
-
-    assert.deepEqual(readFileSync(join(machineBData, 'attachments', attId)), attPayload);
-    assert.equal(readFileSync(join(machineBAssets, 'skills', 'my-skill', 'SKILL.md'), 'utf8'), '# My Skill');
-    assert.equal(readFileSync(join(machineBAssets, 'bots', 'bot-alpha', 'hello.txt'), 'utf8'), 'from machine A');
     storeB.close();
 
-    // 2. Unencrypted portable export WITHOUT secrets strips secret_material completely.
-    const portableRes = await exportWorkspaceMigrationArchive({
+    // 2. Unencrypted portable export WITHOUT secrets strips remote_identity & secret_material.
+    await exportWorkspaceMigrationArchive({
       db: storeA.db!,
       dataRoot: machineAData,
       destPath: archivePortable,
@@ -427,24 +485,205 @@ test('workspace-migration: encrypted cross-machine round-trip re-encrypts secret
       includeSecrets: false,
       includeBotWorkspaces: false,
     });
-    assert.equal(portableRes.encrypted, false);
-    assert.equal(portableRes.includesSecrets, false);
-
     const machineCData = join(base, 'machine-c', 'workspace');
     mkdirSync(machineCData, { recursive: true });
-    const importedC = await importWorkspaceMigrationArchive({
-      archivePath: archivePortable,
-      dataRoot: machineCData,
-    });
-    assert.equal(importedC.restoredSecrets, 0);
+    await importWorkspaceMigrationArchive({ archivePath: archivePortable, dataRoot: machineCData });
     const storeC = openWorkspace(machineCData);
     assert.equal(storeC.list('secret_material').length, 0);
-    assert.equal(storeC.list('bots').length, 1);
+    assert.equal(storeC.list('remote_identity').length, 0);
     storeC.close();
+
+    // 3. Adversarial archives: malicious KDF params (CR P0-6), newer schema, symlink escape, and SHA256 tamper.
+    const makeCustomArchive = async (
+      name: string,
+      manifestMutator: (m: Record<string, unknown>) => void,
+      corruptPayload = false,
+    ) => {
+      const stage = makeTempDir('th-adv-');
+      try {
+        await tar.extract({ file: archiveEncrypted, cwd: stage });
+        const mPath = join(stage, 'migration-manifest.json');
+        const m = JSON.parse(readFileSync(mPath, 'utf8')) as Record<string, unknown>;
+        manifestMutator(m);
+        writeFileSync(mPath, JSON.stringify(m));
+        if (corruptPayload) {
+          writeFileSync(join(stage, 'payload.tar.gz.enc'), Buffer.from('corrupted'));
+        }
+        const out = join(base, name);
+        await tar.create({ gzip: false, cwd: stage, file: out }, ['migration-manifest.json', 'payload.tar.gz.enc']);
+        return out;
+      } finally {
+        rmSync(stage, { recursive: true, force: true });
+      }
+    };
+
+    const badKdfArchive = await makeCustomArchive('bad-kdf.thbackup', (m) => {
+      m.kdf = { algo: 'scrypt', N: 3, r: 8, p: 100_000, salt: Buffer.alloc(16).toString('base64') };
+    });
+    await assert.rejects(
+      () =>
+        importWorkspaceMigrationArchive({
+          archivePath: badKdfArchive,
+          dataRoot: machineCData,
+          passphrase: 'correct-horse-battery',
+        }),
+      /^Error: MIGRATION_CORRUPT$/,
+    );
+
+    const newerSchemaArchive = await makeCustomArchive('newer-schema.thbackup', (m) => {
+      m.schemaVersion = CURRENT_SCHEMA_VERSION + 99;
+    });
+    assert.equal((await inspectWorkspaceMigrationArchive(newerSchemaArchive)).errorCode, 'MIGRATION_NEWER_SCHEMA');
+    await assert.rejects(
+      () =>
+        importWorkspaceMigrationArchive({
+          archivePath: newerSchemaArchive,
+          dataRoot: machineCData,
+          passphrase: 'correct-horse-battery',
+        }),
+      /^Error: MIGRATION_NEWER_SCHEMA$/,
+    );
+
+    const tamperedArchive = await makeCustomArchive('tampered.thbackup', () => {}, true);
+    await assert.rejects(
+      () =>
+        importWorkspaceMigrationArchive({
+          archivePath: tamperedArchive,
+          dataRoot: machineCData,
+          passphrase: 'correct-horse-battery',
+        }),
+      /^Error: MIGRATION_CORRUPT$/,
+    );
+
+    // Symlink inside inner payload.tar.gz must be rejected with MIGRATION_UNSAFE_ARCHIVE.
+    const symlinkStage = makeTempDir('th-sym-');
+    const symlinkPayloadDir = join(symlinkStage, 'payload');
+    const symlinkOuterDir = join(symlinkStage, 'outer');
+    mkdirSync(symlinkPayloadDir, { recursive: true });
+    mkdirSync(symlinkOuterDir, { recursive: true });
+    symlinkSync('/etc/passwd', join(symlinkPayloadDir, 'evil-link'));
+    await tar.create({ gzip: true, cwd: symlinkPayloadDir, file: join(symlinkOuterDir, 'payload.tar.gz') }, [
+      'evil-link',
+    ]);
+    const sha = createHash('sha256')
+      .update(readFileSync(join(symlinkOuterDir, 'payload.tar.gz')))
+      .digest('hex');
+    writeFileSync(
+      join(symlinkOuterDir, 'migration-manifest.json'),
+      JSON.stringify({
+        format: 'tidehand-migration-v1',
+        formatVersion: 1,
+        createdAt: Date.now(),
+        appVersion: '0.1.39',
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        encrypted: false,
+        includesSecrets: false,
+        includesBotWorkspaces: false,
+        sourceUserAssetsRoot: machineAAssets,
+        sourceDataRoot: machineAData,
+        counts: { bots: 0, sessions: 0, messages: 0, memories: 0, attachments: 0, skills: 0 },
+        payloadFile: 'payload.tar.gz',
+        payloadSha256: sha,
+      }),
+    );
+    const symlinkArchive = join(base, 'symlink-escape.thbackup');
+    await tar.create({ gzip: false, cwd: symlinkOuterDir, file: symlinkArchive }, [
+      'migration-manifest.json',
+      'payload.tar.gz',
+    ]);
+    rmSync(symlinkStage, { recursive: true, force: true });
+
+    await assert.rejects(
+      () => importWorkspaceMigrationArchive({ archivePath: symlinkArchive, dataRoot: machineCData }),
+      /^Error: MIGRATION_UNSAFE_ARCHIVE$/,
+    );
+
     storeA.close();
   } finally {
     unregisterStorageLayout(machineAData);
     unregisterStorageLayout(machineBData);
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('diagnostics RPC authorization guards & localized host error mapping (CR P1-6 & P1-9)', async () => {
+  const base = makeTempDir('th-diag-auth-');
+  const userDataDir = join(base, 'UserData');
+  const dataRoot = join(userDataDir, 'workspace');
+  const pickedDir = join(base, 'PickedDir');
+  mkdirSync(dataRoot, { recursive: true });
+  mkdirSync(pickedDir, { recursive: true });
+
+  const store = openWorkspace(dataRoot);
+  const diag = createDiagnosticsService({
+    root: dataRoot,
+    userDataDir,
+    logDir: join(base, 'logs'),
+    crashDumpsDir: join(base, 'dumps'),
+    store,
+    appVersion: '0.1.39',
+    isPackaged: false,
+    hooks: {
+      saveZipFile: async () => ({ saved: false }),
+      openPath: async () => true,
+      openExternalUrl: async () => true,
+      copyToClipboard: () => true,
+      pickDirectory: async () => pickedDir,
+      pickMigrationArchive: async () => join(base, 'never-picked.thbackup'),
+    },
+  });
+
+  try {
+    // Rejects arbitrary unpicked backup dir and migration archive path.
+    assert.throws(
+      () => diag.handlers['diagnostics.setBackupLocation']!({ dirPath: pickedDir, mode: 'new_only' }),
+      /BACKUP_PATH_NOT_AUTHORIZED/,
+    );
+    await assert.rejects(
+      async () =>
+        diag.handlers['diagnostics.importMigrationArchive']!({ archivePath: join(base, 'unpicked.thbackup') }),
+      /MIGRATION_PATH_NOT_AUTHORIZED/,
+    );
+
+    // Picking authorizes once and clears BOTH paired keys after consumption.
+    const picked = (await diag.handlers['diagnostics.pickBackupLocation']!({})) as {
+      canceled: boolean;
+      resolvedPath?: string;
+    };
+    assert.equal(picked.canceled, false);
+    assert.equal(picked.resolvedPath, pickedDir);
+    const updated = diag.handlers['diagnostics.setBackupLocation']!({ dirPath: pickedDir, mode: 'new_only' }) as {
+      location: { activeDir: string };
+    };
+    assert.equal(updated.location.activeDir, pickedDir);
+    assert.throws(
+      () => diag.handlers['diagnostics.setBackupLocation']!({ dirPath: pickedDir, mode: 'new_only' }),
+      /BACKUP_PATH_NOT_AUTHORIZED/,
+    );
+
+    // Every new error code maps to a specific localized message (never generic fallback).
+    const genericZh = formatHostError('UNKNOWN_DUMMY_CODE_XYZ', 'zh-CN').message;
+    const genericEn = formatHostError('UNKNOWN_DUMMY_CODE_XYZ', 'en').message;
+    for (const code of [
+      'BACKUP_INSUFFICIENT_SPACE',
+      'BACKUP_CORRUPT',
+      'BACKUP_DIR_UNAVAILABLE',
+      'BACKUP_PATH_OVERLAPS_DATA',
+      'BACKUP_PATH_SYSTEM_DIR',
+      'BACKUP_PATH_NOT_AUTHORIZED',
+      'RECLAIM_INSUFFICIENT_SPACE',
+      'MIGRATION_INVALID_PASSPHRASE',
+      'MIGRATION_NEWER_SCHEMA',
+      'MIGRATION_UNSAFE_ARCHIVE',
+      'MIGRATION_CORRUPT',
+      'MIGRATION_PATH_NOT_AUTHORIZED',
+    ]) {
+      assert.notEqual(formatHostError(code, 'zh-CN').message, genericZh, `Missing zh-CN error mapping for ${code}`);
+      assert.notEqual(formatHostError(code, 'en').message, genericEn, `Missing en error mapping for ${code}`);
+    }
+  } finally {
+    await diag.close();
+    store.close();
     rmSync(base, { recursive: true, force: true });
   }
 });

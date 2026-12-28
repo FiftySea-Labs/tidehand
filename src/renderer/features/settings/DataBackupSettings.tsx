@@ -1,5 +1,4 @@
 import './data-backup/data-backup.css';
-import { formatCompactBytes } from '@tidehand/i18n';
 import { createSignal, For, Show } from 'solid-js';
 import type {
   BackupLocationPickResult,
@@ -15,18 +14,13 @@ import { Action } from '../../ui/components';
 import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { BackupLocationModal, type PendingBackupLocationChange } from './data-backup/BackupLocationModal';
+import { formatStorageBytes } from './data-backup/format-bytes';
 import { StorageOverviewSection } from './data-backup/StorageOverviewSection';
 import { WorkspaceMigrationSection } from './data-backup/WorkspaceMigrationSection';
 import type { DesktopSettingsData } from './DesktopPreferences';
 
-function formatBytes(bytes: number): string {
-  if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(2)} TB`;
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  return formatCompactBytes(bytes, { mbDecimals: 2 });
-}
-
 export function DataBackupSettings(props: { desktop?: boolean }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
   const remote = useRemoteContext();
   const localOnly = () => (props.desktop && !remote.isRemote() ? {} : undefined);
   const data = createHostQuery<DesktopSettingsData>('settings.get', localOnly, true);
@@ -105,7 +99,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
       (picked) => {
         if (picked.canceled) return;
         if (picked.errorCode || !picked.resolvedPath) {
-          setLocationError(picked.errorCode ?? 'BACKUP_PATH_INVALID');
+          setLocationError(formatError(picked.errorCode ?? 'BACKUP_PATH_INVALID').message);
           return;
         }
         const pending: PendingBackupLocationChange = {
@@ -202,7 +196,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
     const parts = [
       new Date(item.createdAt).toLocaleString(),
       item.kind === 'manual' ? t('desktop.usage.manual') : t('desktop.usage.migration'),
-      formatBytes(item.totalBytes ?? item.sqliteBytes),
+      formatStorageBytes(item.totalBytes ?? item.sqliteBytes),
     ];
     if (item.attachmentCount && item.attachmentCount > 0) {
       parts.push(t('desktop.usage.backupAttachmentCount', { count: item.attachmentCount }));
@@ -449,6 +443,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
                 <BackupLocationModal
                   pending={pendingLocationChange()}
                   busy={locationAction.pending()}
+                  error={locationAction.error()}
                   onClose={() => setPendingLocationChange(null)}
                   onConfirm={(mode) => {
                     const current = pendingLocationChange();

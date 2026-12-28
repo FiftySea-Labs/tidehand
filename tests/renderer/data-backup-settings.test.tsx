@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackupLocationState, WorkspaceBackupInfo, WorkspaceStorageOverview } from '../../src/shared/diagnostics';
 
 const invokeMock = vi.hoisted(() => vi.fn());
+const mockIsRemote = vi.hoisted(() => ({ value: false }));
 
 const mockQueries = vi.hoisted(() => ({
   settings: {
@@ -97,14 +98,18 @@ vi.mock('../../src/renderer/app/host', () => ({
 }));
 
 vi.mock('../../src/renderer/app/remote-context', () => ({
-  useRemoteContext: () => ({ isRemote: () => false }),
-  RemoteLockBox: (props: { children: unknown }) => <div>{props.children as never}</div>,
+  useRemoteContext: () => ({ isRemote: () => mockIsRemote.value }),
+  RemoteLockBox: (props: { children: unknown }) => <div data-testid="remote-lock-box">{props.children as never}</div>,
 }));
 
 vi.mock('../../src/renderer/i18n/preferences', () => ({
   usePreferences: () => ({
     language: () => 'en' as const,
     t: (key: string, params?: Record<string, string | number>) => (params ? `${key}:${JSON.stringify(params)}` : key),
+    formatError: (error: unknown) => ({
+      code: String(error),
+      message: `formatted:${String(error)}`,
+    }),
   }),
 }));
 
@@ -133,9 +138,9 @@ describe('DataBackupSettings', () => {
 
   beforeEach(() => {
     invokeMock.mockReset();
+    mockIsRemote.value = false;
     host = document.createElement('div');
     document.body.appendChild(host);
-    // jsdom does not implement HTMLDialogElement.showModal natively.
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function () {
         this.setAttribute('open', '');
@@ -182,7 +187,7 @@ describe('DataBackupSettings', () => {
     expect(host.textContent).toContain('desktop.usage.reclaimSpaceDone');
   });
 
-  it('opens backup location move-vs-new-only modal when existing snapshots exist and submits selected mode', async () => {
+  it('opens backup location move-vs-new-only modal when existing snapshots exist, and shows single confirm when zero snapshots exist', async () => {
     invokeMock
       .mockResolvedValueOnce({
         canceled: false,
@@ -194,6 +199,13 @@ describe('DataBackupSettings', () => {
       .mockResolvedValueOnce({
         location: { ...mockQueries.backupLocation, isCustom: true, activeDir: '/Volumes/SSD/MyFiles/TideHand Backups' },
         movedCount: 2,
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        selectedPath: '/Volumes/SSD/Other',
+        resolvedPath: '/Volumes/SSD/Other/TideHand Backups',
+        willUseSubdir: true,
+        existingBackupCount: 0,
       });
 
     dispose = render(() => <DataBackupSettings desktop />, host);
@@ -220,10 +232,39 @@ describe('DataBackupSettings', () => {
       mode: 'move',
     });
     expect(host.textContent).toContain('desktop.usage.snapshotLocationMovedNotice');
+
+    // CR P1-7: when existingBackupCount === 0 && willUseSubdir, show subfolder confirm without 0-snapshot move prompt.
+    changeBtn!.click();
+    await flushUi();
+    expect(host.textContent).toContain('desktop.usage.snapshotLocationConfirmSwitch');
+    expect(host.textContent).not.toContain('desktop.usage.snapshotLocationMovePrompt');
   });
 
-  it('passes includeBotWorkspaces checkbox value to diagnostics.createBackup and validates export passphrase', async () => {
-    invokeMock.mockResolvedValueOnce({ backup: mockQueries.backups[0], backups: mockQueries.backups });
+  it('passes includeBotWorkspaces checkbox value to diagnostics.createBackup, validates export passphrase, and handles import modal', async () => {
+    invokeMock
+      .mockResolvedValueOnce({ backup: mockQueries.backups[0], backups: mockQueries.backups })
+      .mockResolvedValueOnce({
+        canceled: false,
+        path: '/tmp/sample.thbackup',
+        valid: true,
+        schemaVersion: 25,
+        createdAt: 1700000000000,
+        encrypted: true,
+        includesSecrets: true,
+        includesBotWorkspaces: false,
+        archiveBytes: 1024 * 1024,
+        counts: { bots: 2, sessions: 5, messages: 42, memories: 8, attachments: 3, skills: 1 },
+      })
+      .mockResolvedValueOnce({
+        imported: true,
+        requiresRestart: true,
+        restoredSecrets: 2,
+        skippedSecrets: 0,
+        restoredAttachments: 3,
+        restoredSkills: 1,
+        restoredBotWorkspaces: false,
+        strippedDeviceBindings: ['remote_identity'],
+      });
 
     dispose = render(() => <DataBackupSettings desktop />, host);
     await flushUi();
@@ -244,19 +285,58 @@ describe('DataBackupSettings', () => {
       includeBotWorkspaces: true,
     });
 
-    // Open Cross-Machine Export modal and verify passphrase validation blocks short passphrase.
+    // Open Export modal and verify passphrase validation + ErrorNotice inside modal.
     const exportBtn = [...host.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('desktop.usage.exportWorkspaceBtn'),
     );
     exportBtn!.click();
     await flushUi();
+    expect(host.querySelector('dialog [data-testid="error-notice"]')).toBeTruthy();
 
     const startExportBtn = [...host.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('desktop.usage.exportStartBtn'),
     );
     startExportBtn!.click();
     await flushUi();
-
     expect(host.textContent).toContain('desktop.usage.exportPassphraseTooShort');
+
+    const cancelBtn = [...host.querySelectorAll<HTMLButtonElement>('dialog button')].find((b) =>
+      b.textContent?.includes('common.action.cancel'),
+    );
+    cancelBtn!.click();
+    await flushUi();
+
+    // Open Import modal via pickAndInspectMigrationArchive and submit passphrase.
+    const importBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('desktop.usage.importWorkspaceBtn'),
+    );
+    importBtn!.click();
+    await flushUi();
+
+    expect(host.textContent).toContain('desktop.usage.importEncryptedNote');
+    const passInput = host.querySelector('dialog input[type="password"]') as HTMLInputElement;
+    passInput.value = 'my-secret-pass';
+    passInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    const confirmImportBtn = [...host.querySelectorAll<HTMLButtonElement>('dialog button')].find((b) =>
+      b.textContent?.includes('desktop.usage.importConfirmBtn'),
+    );
+    confirmImportBtn!.click();
+    await flushUi();
+
+    expect(invokeMock).toHaveBeenCalledWith('diagnostics.importMigrationArchive', {
+      archivePath: '/tmp/sample.thbackup',
+      passphrase: 'my-secret-pass',
+    });
+    expect(host.textContent).toContain('desktop.usage.importSuccessNotice');
+  });
+
+  it('locks Data & Backup controls when viewing a remote host', async () => {
+    mockIsRemote.value = true;
+    dispose = render(() => <DataBackupSettings desktop />, host);
+    await flushUi();
+    expect(host.textContent).toContain('desktop.base.settingsRemoteDataLocked');
+    expect(host.querySelector('[data-setting-target="data.storageOverview"]')).toBeNull();
   });
 });

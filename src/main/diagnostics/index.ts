@@ -301,7 +301,7 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
     };
   }
 
-  const pickedBackupDirs = new Set<string>();
+  const pickedBackupDirPairs = new Map<string, string[]>();
   const pickedMigrationArchives = new Set<string>();
 
   const handlers: Handlers = {
@@ -440,8 +440,9 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
           errorCode: validated.errorCode ?? 'BACKUP_PATH_INVALID',
         };
       }
-      pickedBackupDirs.add(selectedPath);
-      pickedBackupDirs.add(validated.resolvedDir);
+      const pair = [selectedPath, validated.resolvedDir];
+      pickedBackupDirPairs.set(selectedPath, pair);
+      pickedBackupDirPairs.set(validated.resolvedDir, pair);
       return {
         canceled: false,
         selectedPath,
@@ -455,7 +456,8 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       const dirPath = typeof input.dirPath === 'string' ? input.dirPath.trim() : '';
       const mode = input.mode === 'move' ? 'move' : 'new_only';
       if (!dirPath) throw new HostError('INVALID_INPUT', { field: 'dirPath' });
-      if (options.hooks.pickDirectory && !pickedBackupDirs.has(dirPath)) {
+      const authorizedPair = pickedBackupDirPairs.get(dirPath);
+      if (options.hooks.pickDirectory && !authorizedPair) {
         throw new HostError('BACKUP_PATH_NOT_AUTHORIZED');
       }
       try {
@@ -463,7 +465,9 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
           mode,
           userDataDir: options.userDataDir,
         });
-        pickedBackupDirs.delete(dirPath);
+        if (authorizedPair) {
+          for (const entry of authorizedPair) pickedBackupDirPairs.delete(entry);
+        }
         diagLog.info('Updated workspace backup location', {
           activeDir: res.location.activeDir,
           mode,

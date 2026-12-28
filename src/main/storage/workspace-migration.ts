@@ -1,4 +1,12 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+  randomUUID,
+  scrypt,
+  type ScryptOptions,
+} from 'node:crypto';
 import {
   copyFileSync,
   createReadStream,
@@ -39,11 +47,30 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 32;
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
+const MIN_SCRYPT_N = 16_384;
+const MAX_SCRYPT_N = 65_536;
+const MIN_SCRYPT_R = 1;
+const MAX_SCRYPT_R = 16;
+const MIN_SCRYPT_P = 1;
+const MAX_SCRYPT_P = 4;
+const MAX_MANIFEST_BYTES = 1024 * 1024; // 1 MiB cap for plaintext outer manifest
 const MIN_PASSPHRASE_LENGTH = 8;
 const SAFE_UUID_RE = /^[0-9a-f-]{36}$/;
 
 const EXPORTED_DATA_CONFIGS = ['appearance.json', 'telemetry-preferences.json'] as const;
 const EXPORTED_SUBDIRS = ['turn-changes', 'browser-screenshots', 'plugins', 'themes'] as const;
+
+/**
+ * Machine-bound secrets stored inside `secret_material` that MUST NEVER be exported
+ * or imported across machines (prevents dual-host Relay identity collisions & key cloning).
+ */
+const DEVICE_BOUND_SECRET_EXACT = new Set(['remote-host-identity-seed', 'remote-webhook-seal-privkey']);
+const DEVICE_BOUND_SECRET_PREFIXES = [
+  'remote-relay-host-token-',
+  'remote-relay-register-secret-',
+  'remote-client-host-',
+] as const;
+
 const REMOTE_SETTINGS_SENSITIVE_KEYS = [
   'hostId',
   'hostSecret',
@@ -91,6 +118,46 @@ interface PortableSecretEntry {
   value: string;
 }
 
+function deriveScryptKeyAsync(
+  passphrase: string,
+  salt: Buffer,
+  keylen: number,
+  options: ScryptOptions,
+): Promise<Buffer> {
+  return new Promise((resolvePromise, reject) => {
+    scrypt(passphrase, salt, keylen, options, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolvePromise(derivedKey);
+    });
+  });
+}
+
+function isPowerOfTwo(n: number): boolean {
+  return Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0;
+}
+
+export function isDeviceBoundSecretId(secretId: string): boolean {
+  if (DEVICE_BOUND_SECRET_EXACT.has(secretId)) return true;
+  return DEVICE_BOUND_SECRET_PREFIXES.some((prefix) => secretId.startsWith(prefix));
+}
+
+function measureDirBytes(dirPath: string): number {
+  if (!existsSync(dirPath)) return 0;
+  let total = 0;
+  try {
+    const st = lstatSync(dirPath);
+    if (st.isSymbolicLink()) return 0;
+    if (st.isFile()) return st.size;
+    if (!st.isDirectory()) return 0;
+    for (const entry of readdirSync(dirPath)) {
+      total += measureDirBytes(join(dirPath, entry));
+    }
+  } catch {
+    // Ignore unreadable entries.
+  }
+  return total;
+}
+
 function copyTreeSafe(srcDir: string, destDir: string): number {
   if (!existsSync(srcDir)) return 0;
   let copied = 0;
@@ -119,6 +186,30 @@ function copyTreeSafe(srcDir: string, destDir: string): number {
     }
   }
   return copied;
+}
+
+function replaceDirectoryCleanly(
+  srcDir: string,
+  destDir: string,
+  archiveBaseDir?: string,
+  archiveLabel?: string,
+): void {
+  if (!existsSync(srcDir)) return;
+  if (existsSync(destDir)) {
+    if (archiveBaseDir && archiveLabel) {
+      const archived = join(archiveBaseDir, `replaced-${archiveLabel}`);
+      try {
+        mkdirSync(archiveBaseDir, { recursive: true, mode: 0o700 });
+        renameSync(destDir, archived);
+      } catch {
+        copyTreeSafe(destDir, archived);
+        rmSync(destDir, { recursive: true, force: true });
+      }
+    } else {
+      rmSync(destDir, { recursive: true, force: true });
+    }
+  }
+  copyTreeSafe(srcDir, destDir);
 }
 
 async function hashFileStreaming(filePath: string): Promise<string> {
@@ -171,6 +262,12 @@ function sanitizeRemoteSettingsRecord(rawBody: string): { nextBody: string; stri
 
 function sanitizeDeviceBindingsInDb(stagedDb: DatabaseSync): string[] {
   const stripped: string[] = [];
+
+  const remoteIdentityRes = stagedDb.prepare("DELETE FROM records WHERE scope = 'remote_identity'").run();
+  if (Number(remoteIdentityRes.changes ?? 0) > 0) {
+    stripped.push('remote_identity');
+  }
+
   const remoteDevicesRes = stagedDb.prepare("DELETE FROM records WHERE scope = 'remote_devices'").run();
   if (Number(remoteDevicesRes.changes ?? 0) > 0) {
     stripped.push('remote_devices');
@@ -203,8 +300,9 @@ function rewritePathPrefix(candidate: unknown, sourceRoot: string, destRoot: str
   const normSource = normalize(sourceRoot).replace(/[/\\]+$/, '');
   const normDest = normalize(destRoot).replace(/[/\\]+$/, '');
   const normCand = normalize(candidate);
-  const cmpSource = process.platform === 'win32' ? normSource.toLowerCase() : normSource;
-  const cmpCand = process.platform === 'win32' ? normCand.toLowerCase() : normCand;
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const cmpSource = caseInsensitive ? normSource.toLowerCase() : normSource;
+  const cmpCand = caseInsensitive ? normCand.toLowerCase() : normCand;
 
   if (cmpCand === cmpSource) return normDest;
   if (cmpCand.startsWith(`${cmpSource}/`) || cmpCand.startsWith(`${cmpSource}\\`)) {
@@ -266,9 +364,33 @@ function isSafeArchiveEntryPath(entryPath: string): boolean {
   return !segments.some((seg) => seg === '..');
 }
 
+function estimateExportPayloadBytes(dataRoot: string, includeBotWorkspaces: boolean): number {
+  let bytes = 0;
+  for (const suffix of ['', '-wal']) {
+    const p = join(dataRoot, `workspace.sqlite${suffix}`);
+    if (existsSync(p)) {
+      try {
+        bytes += statSync(p).size;
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+  bytes += measureDirBytes(join(dataRoot, 'artifacts'));
+  bytes += measureDirBytes(join(dataRoot, 'attachments'));
+  bytes += measureDirBytes(resolveManagedSkillsRoot(dataRoot));
+  for (const subdir of EXPORTED_SUBDIRS) {
+    bytes += measureDirBytes(join(dataRoot, subdir));
+  }
+  if (includeBotWorkspaces) {
+    bytes += measureDirBytes(resolveBotWorkspacesRoot(dataRoot));
+  }
+  return Math.max(bytes, 1024 * 1024);
+}
+
 /**
  * Exports a complete cross-machine workspace migration archive (`.thbackup`).
- * Streams tar + gzip (+ optional AES-256-GCM encryption) directly to disk with bounded memory.
+ * Streams tar + gzip (+ optional async scrypt / AES-256-GCM encryption) directly to disk.
  */
 export async function exportWorkspaceMigrationArchive(options: {
   db: DatabaseSync;
@@ -292,11 +414,14 @@ export async function exportWorkspaceMigrationArchive(options: {
     throw new Error('MIGRATION_PASSPHRASE_TOO_SHORT');
   }
 
-  const freeBytes = getVolumeFreeBytes(dirname(options.destPath));
-  const dbSize = existsSync(join(options.dataRoot, 'workspace.sqlite'))
-    ? statSync(join(options.dataRoot, 'workspace.sqlite')).size
-    : 0;
-  if (freeBytes !== null && dbSize > 0 && freeBytes < Math.ceil(dbSize * 1.5)) {
+  // Pre-check disk headroom on BOTH destination volume and temp staging volume.
+  const estimatedBytes = estimateExportPayloadBytes(options.dataRoot, includeBotWorkspaces);
+  const destFreeBytes = getVolumeFreeBytes(dirname(options.destPath));
+  if (destFreeBytes !== null && destFreeBytes < Math.ceil(estimatedBytes * 1.25)) {
+    throw new Error('BACKUP_INSUFFICIENT_SPACE');
+  }
+  const tmpFreeBytes = getVolumeFreeBytes(tmpdir());
+  if (tmpFreeBytes !== null && tmpFreeBytes < Math.ceil(estimatedBytes * 2)) {
     throw new Error('BACKUP_INSUFFICIENT_SPACE');
   }
 
@@ -316,10 +441,11 @@ export async function exportWorkspaceMigrationArchive(options: {
       typeof versionRow?.user_version === 'number' ? versionRow.user_version : CURRENT_SCHEMA_VERSION;
     const counts = collectDatabaseEntityCounts(options.db);
 
-    // 2. Open staged DB to decrypt secrets (if requested) and sanitize machine-bound records.
+    // 2. Open staged DB to decrypt non-device-bound secrets (if requested) and sanitize machine-bound records.
     const stagedDb = new DatabaseSync(stagedSqlitePath);
     let decryptedSecretCount = 0;
     let exportStrippedBindings: string[] = [];
+    let strippedDeviceSecrets = false;
     try {
       if (includeSecrets) {
         if (!options.secretBackend || !(await options.secretBackend.isAvailable())) {
@@ -334,6 +460,10 @@ export async function exportWorkspaceMigrationArchive(options: {
         const portableSecrets: PortableSecretEntry[] = [];
         for (const row of secretRows) {
           if (typeof row.id !== 'string' || typeof row.body !== 'string') continue;
+          if (isDeviceBoundSecretId(row.id)) {
+            strippedDeviceSecrets = true;
+            continue;
+          }
           try {
             const parsed = JSON.parse(row.body) as { value?: unknown };
             if (typeof parsed.value !== 'string' || !parsed.value) continue;
@@ -344,16 +474,21 @@ export async function exportWorkspaceMigrationArchive(options: {
           }
         }
         decryptedSecretCount = portableSecrets.length;
-        writeFileSync(
-          join(payloadDir, 'secrets-portable.json'),
-          JSON.stringify({ version: 1, entries: portableSecrets }),
-          { encoding: 'utf8', mode: 0o600 },
-        );
+        if (portableSecrets.length > 0) {
+          writeFileSync(
+            join(payloadDir, 'secrets-portable.json'),
+            JSON.stringify({ version: 1, entries: portableSecrets }),
+            { encoding: 'utf8', mode: 0o600 },
+          );
+        }
       }
 
-      // Always remove machine-bound Keychain ciphertexts from SQLite copy.
+      // Always remove machine-bound Keychain ciphertexts and host identity/pairing records from SQLite copy.
       stagedDb.prepare("DELETE FROM records WHERE scope = 'secret_material'").run();
       exportStrippedBindings = sanitizeDeviceBindingsInDb(stagedDb);
+      if (strippedDeviceSecrets && !exportStrippedBindings.includes('remote_host_secrets')) {
+        exportStrippedBindings.push('remote_host_secrets');
+      }
       stagedDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     } finally {
       stagedDb.close();
@@ -429,14 +564,14 @@ export async function exportWorkspaceMigrationArchive(options: {
 
     let payloadFile: 'payload.tar.gz' | 'payload.tar.gz.enc' = 'payload.tar.gz';
     let kdfMeta: MigrationManifest['kdf'];
-    let ivHex: string | undefined;
+    let ivB64: string | undefined;
     let authTagB64: string | undefined;
 
     if (encrypted) {
       payloadFile = 'payload.tar.gz.enc';
       const salt = randomBytes(16);
       const iv = randomBytes(12);
-      const key = scryptSync(passphrase, salt, SCRYPT_KEYLEN, {
+      const key = await deriveScryptKeyAsync(passphrase, salt, SCRYPT_KEYLEN, {
         N: SCRYPT_N,
         r: SCRYPT_R,
         p: SCRYPT_P,
@@ -449,13 +584,14 @@ export async function exportWorkspaceMigrationArchive(options: {
       await pipeline(createReadStream(payloadTarGz), cipher, createWriteStream(encryptedOut, { mode: 0o600 }));
       authTagB64 = cipher.getAuthTag().toString('base64');
       kdfMeta = { algo: 'scrypt', N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, salt: salt.toString('base64') };
-      ivHex = iv.toString('base64');
+      ivB64 = iv.toString('base64');
       rmSync(payloadTarGz, { force: true });
     } else {
       renameSync(payloadTarGz, join(outerDir, payloadFile));
     }
 
     const payloadSha256 = await hashFileStreaming(join(outerDir, payloadFile));
+    const actuallyIncludedSecrets = includeSecrets && decryptedSecretCount > 0;
 
     const manifest: MigrationManifest = {
       format: MIGRATION_FORMAT,
@@ -465,9 +601,9 @@ export async function exportWorkspaceMigrationArchive(options: {
       schemaVersion,
       encrypted,
       ...(kdfMeta ? { kdf: kdfMeta } : {}),
-      ...(ivHex ? { iv: ivHex } : {}),
+      ...(ivB64 ? { iv: ivB64 } : {}),
       ...(authTagB64 ? { authTag: authTagB64 } : {}),
-      includesSecrets: includeSecrets && decryptedSecretCount >= 0,
+      includesSecrets: actuallyIncludedSecrets,
       includesBotWorkspaces: includeBotWorkspaces,
       sourceUserAssetsRoot: resolveUserAssetsRoot(options.dataRoot),
       sourceDataRoot: resolve(options.dataRoot),
@@ -506,7 +642,7 @@ export async function exportWorkspaceMigrationArchive(options: {
       path: options.destPath,
       totalBytes,
       encrypted,
-      includesSecrets: includeSecrets,
+      includesSecrets: actuallyIncludedSecrets,
       includesBotWorkspaces: includeBotWorkspaces,
       counts,
     };
@@ -516,7 +652,8 @@ export async function exportWorkspaceMigrationArchive(options: {
 }
 
 /**
- * Inspects a `.thbackup` migration archive by reading only `migration-manifest.json`.
+ * Inspects a `.thbackup` migration archive by reading only `migration-manifest.json`
+ * (strictly bounded to 1 MiB).
  */
 export async function inspectWorkspaceMigrationArchive(archivePath: string): Promise<WorkspaceMigrationInspectResult> {
   if (!existsSync(archivePath) || !lstatSync(archivePath).isFile()) {
@@ -531,6 +668,7 @@ export async function inspectWorkspaceMigrationArchive(archivePath: string): Pro
   const archiveBytes = statSync(archivePath).size;
   let manifestJson = '';
   let unsafeEntry = false;
+  let manifestTooLarge = false;
 
   try {
     await tar.list({
@@ -543,10 +681,25 @@ export async function inspectWorkspaceMigrationArchive(archivePath: string): Pro
           return;
         }
         if (p === 'migration-manifest.json' && entry.type === 'File') {
+          if (typeof entry.size === 'number' && entry.size > MAX_MANIFEST_BYTES) {
+            manifestTooLarge = true;
+            entry.resume();
+            return;
+          }
           const chunks: Buffer[] = [];
-          entry.on('data', (chunk: Buffer) => chunks.push(chunk));
+          let totalRead = 0;
+          entry.on('data', (chunk: Buffer) => {
+            totalRead += chunk.length;
+            if (totalRead > MAX_MANIFEST_BYTES) {
+              manifestTooLarge = true;
+              return;
+            }
+            chunks.push(chunk);
+          });
           entry.on('end', () => {
-            manifestJson = Buffer.concat(chunks).toString('utf8');
+            if (!manifestTooLarge) {
+              manifestJson = Buffer.concat(chunks).toString('utf8');
+            }
           });
         } else {
           entry.resume();
@@ -565,7 +718,7 @@ export async function inspectWorkspaceMigrationArchive(archivePath: string): Pro
     };
   }
 
-  if (unsafeEntry || !manifestJson) {
+  if (unsafeEntry || manifestTooLarge || !manifestJson) {
     return {
       path: archivePath,
       valid: false,
@@ -632,11 +785,52 @@ export async function inspectWorkspaceMigrationArchive(archivePath: string): Pro
   }
 }
 
+function validateAndDecodeKdfParams(manifest: Partial<MigrationManifest>): {
+  N: number;
+  r: number;
+  p: number;
+  salt: Buffer;
+  iv: Buffer;
+  authTag: Buffer;
+} {
+  const kdf = manifest.kdf;
+  if (kdf?.algo !== 'scrypt' || typeof kdf.salt !== 'string') {
+    throw new Error('MIGRATION_CORRUPT');
+  }
+  const N = Number(kdf.N);
+  const r = Number(kdf.r);
+  const p = Number(kdf.p);
+  if (
+    !isPowerOfTwo(N) ||
+    N < MIN_SCRYPT_N ||
+    N > MAX_SCRYPT_N ||
+    !Number.isInteger(r) ||
+    r < MIN_SCRYPT_R ||
+    r > MAX_SCRYPT_R ||
+    !Number.isInteger(p) ||
+    p < MIN_SCRYPT_P ||
+    p > MAX_SCRYPT_P
+  ) {
+    throw new Error('MIGRATION_CORRUPT');
+  }
+  if (typeof manifest.iv !== 'string' || typeof manifest.authTag !== 'string') {
+    throw new Error('MIGRATION_CORRUPT');
+  }
+  const salt = Buffer.from(kdf.salt, 'base64');
+  const iv = Buffer.from(manifest.iv, 'base64');
+  const authTag = Buffer.from(manifest.authTag, 'base64');
+  if (salt.length < 16 || salt.length > 64 || iv.length !== 12 || authTag.length !== 16) {
+    throw new Error('MIGRATION_CORRUPT');
+  }
+  return { N, r, p, salt, iv, authTag };
+}
+
 /**
  * Validates and imports a `.thbackup` cross-machine migration archive into `dataRoot`.
- * Archives live SQLite into `<dataRoot>/backups/pre-restore-*`, re-encrypts portable secrets
- * using destination Keychain (`secretBackend`), rewrites `userAssetsRoot` absolute paths,
- * and strips device-bound pairings. Caller must prompt for app restart.
+ * Validates untrusted KDF parameters strictly, decrypts asynchronously, archives live
+ * data into `<dataRoot>/backups/pre-restore-*`, re-encrypts non-device-bound portable
+ * secrets using destination Keychain (`secretBackend`), rewrites `userAssetsRoot`
+ * absolute paths, and strips device-bound identities & pairings.
  */
 export async function importWorkspaceMigrationArchive(options: {
   archivePath: string;
@@ -646,6 +840,16 @@ export async function importWorkspaceMigrationArchive(options: {
 }): Promise<WorkspaceMigrationImportResult> {
   if (!existsSync(options.archivePath) || !lstatSync(options.archivePath).isFile()) {
     throw new Error('MIGRATION_FILE_NOT_FOUND');
+  }
+
+  const archiveSize = statSync(options.archivePath).size;
+  const tmpFree = getVolumeFreeBytes(tmpdir());
+  if (tmpFree !== null && archiveSize > 0 && tmpFree < Math.ceil(archiveSize * 2)) {
+    throw new Error('BACKUP_INSUFFICIENT_SPACE');
+  }
+  const dataFree = getVolumeFreeBytes(options.dataRoot);
+  if (dataFree !== null && archiveSize > 0 && dataFree < Math.ceil(archiveSize * 1.5)) {
+    throw new Error('BACKUP_INSUFFICIENT_SPACE');
   }
 
   const workDir = mkdtempSync(join(tmpdir(), 'tidehand-mig-import-'));
@@ -678,6 +882,10 @@ export async function importWorkspaceMigrationArchive(options: {
     if (unsafeOuter || !existsSync(join(outerDir, 'migration-manifest.json'))) {
       throw new Error(unsafeOuter ? 'MIGRATION_UNSAFE_ARCHIVE' : 'MIGRATION_INVALID_ARCHIVE');
     }
+    const manifestStat = statSync(join(outerDir, 'migration-manifest.json'));
+    if (manifestStat.size > MAX_MANIFEST_BYTES) {
+      throw new Error('MIGRATION_INVALID_ARCHIVE');
+    }
 
     const manifest = JSON.parse(
       readFileSync(join(outerDir, 'migration-manifest.json'), 'utf8'),
@@ -703,25 +911,28 @@ export async function importWorkspaceMigrationArchive(options: {
       throw new Error('MIGRATION_CORRUPT');
     }
 
-    // 3. Decrypt payload if encrypted.
+    // 3. Validate KDF parameters and decrypt payload asynchronously if encrypted.
     let decryptedTarGz = payloadDiskPath;
     if (manifest.encrypted) {
       const passphrase = options.passphrase ?? '';
       if (!passphrase) throw new Error('MIGRATION_PASSPHRASE_REQUIRED');
-      if (!manifest.kdf?.salt || !manifest.iv || !manifest.authTag) {
+      const { N, r, p, salt, iv, authTag } = validateAndDecodeKdfParams(manifest);
+      let key: Buffer;
+      try {
+        key = await deriveScryptKeyAsync(passphrase, salt, SCRYPT_KEYLEN, {
+          N,
+          r,
+          p,
+          maxmem: SCRYPT_MAXMEM,
+        });
+      } catch {
         throw new Error('MIGRATION_CORRUPT');
       }
-      const key = scryptSync(passphrase, Buffer.from(manifest.kdf.salt, 'base64'), SCRYPT_KEYLEN, {
-        N: manifest.kdf.N ?? SCRYPT_N,
-        r: manifest.kdf.r ?? SCRYPT_R,
-        p: manifest.kdf.p ?? SCRYPT_P,
-        maxmem: SCRYPT_MAXMEM,
-      });
-      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(manifest.iv, 'base64'));
-      decipher.setAAD(MIGRATION_AAD);
-      decipher.setAuthTag(Buffer.from(manifest.authTag, 'base64'));
       decryptedTarGz = join(workDir, 'payload.tar.gz');
       try {
+        const decipher = createDecipheriv('aes-256-gcm', key, iv);
+        decipher.setAAD(MIGRATION_AAD);
+        decipher.setAuthTag(authTag);
         await pipeline(createReadStream(payloadDiskPath), decipher, createWriteStream(decryptedTarGz, { mode: 0o600 }));
       } catch {
         throw new Error('MIGRATION_INVALID_PASSPHRASE');
@@ -753,7 +964,7 @@ export async function importWorkspaceMigrationArchive(options: {
       throw new Error('MIGRATION_CORRUPT');
     }
 
-    // 5. Rewrite source machine paths, re-sanitize device bindings, and re-encrypt portable secrets.
+    // 5. Rewrite source machine paths, re-sanitize device bindings, and re-encrypt non-device-bound portable secrets.
     let restoredSecrets = 0;
     let skippedSecrets = 0;
     const strippedDeviceBindings: string[] = ['remote_client_pairings', 'app_lock'];
@@ -787,6 +998,13 @@ export async function importWorkspaceMigrationArchive(options: {
         );
         for (const entry of entries) {
           if (!entry || typeof entry.id !== 'string' || typeof entry.value !== 'string') continue;
+          // Defensively filter machine-bound host identity/relay secrets even on import.
+          if (isDeviceBoundSecretId(entry.id)) {
+            if (!strippedDeviceBindings.includes('remote_host_secrets')) {
+              strippedDeviceBindings.push('remote_host_secrets');
+            }
+            continue;
+          }
           if (!canEncrypt || !options.secretBackend) {
             skippedSecrets += 1;
             continue;
@@ -805,10 +1023,20 @@ export async function importWorkspaceMigrationArchive(options: {
       stagedDb.close();
     }
 
-    // 6. Archive current live SQLite on `<dataRoot>` volume before replacing.
+    // 6. Stage SQLite on `<dataRoot>` volume FIRST before archiving live DB.
     mkdirSync(options.dataRoot, { recursive: true, mode: 0o700 });
     const currentSqlite = join(options.dataRoot, 'workspace.sqlite');
+    const stagingPromote = join(options.dataRoot, `.workspace.import.${randomUUID().slice(0, 8)}.sqlite`);
+    try {
+      copyFileSync(stagedSqlitePath, stagingPromote);
+    } catch (err) {
+      rmSync(stagingPromote, { force: true });
+      throw err;
+    }
+
+    // 7. Archive current live SQLite on `<dataRoot>` volume and atomically promote with rollback safety.
     let previousArchiveDir: string | undefined;
+    const archivedSqliteSuffixes: string[] = [];
     if (existsSync(currentSqlite)) {
       previousArchiveDir = join(
         resolveDefaultBackupDir(options.dataRoot),
@@ -819,6 +1047,7 @@ export async function importWorkspaceMigrationArchive(options: {
         const candidate = `${currentSqlite}${suffix}`;
         if (existsSync(candidate) && lstatSync(candidate).isFile()) {
           renameSync(candidate, join(previousArchiveDir, `workspace.sqlite${suffix}`));
+          archivedSqliteSuffixes.push(suffix);
         }
       }
     } else {
@@ -827,17 +1056,26 @@ export async function importWorkspaceMigrationArchive(options: {
       }
     }
 
-    // 7. Atomically promote restored SQLite.
-    const stagingPromote = join(options.dataRoot, `.workspace.import.${randomUUID().slice(0, 8)}.sqlite`);
     try {
-      copyFileSync(stagedSqlitePath, stagingPromote);
       renameSync(stagingPromote, currentSqlite);
     } catch (err) {
       rmSync(stagingPromote, { force: true });
+      if (previousArchiveDir) {
+        for (const suffix of archivedSqliteSuffixes) {
+          const archived = join(previousArchiveDir, `workspace.sqlite${suffix}`);
+          if (existsSync(archived)) {
+            try {
+              renameSync(archived, `${currentSqlite}${suffix}`);
+            } catch {
+              // Best-effort rollback.
+            }
+          }
+        }
+      }
       throw err;
     }
 
-    // 8. Restore artifacts, attachments (clearing stale hardlink views), skills, subdirs, configs, optional bots.
+    // 8. Restore artifacts, attachments, skills, subdirs, configs, and optional bots (clean replacement).
     const artifactsUnpacked = join(unpackedDir, 'artifacts');
     if (existsSync(artifactsUnpacked)) {
       const destArtifacts = join(options.dataRoot, 'artifacts');
@@ -869,7 +1107,7 @@ export async function importWorkspaceMigrationArchive(options: {
     const skillsUnpacked = join(unpackedDir, 'skills');
     if (existsSync(skillsUnpacked) && lstatSync(skillsUnpacked).isDirectory()) {
       const destSkills = resolveManagedSkillsRoot(options.dataRoot);
-      copyTreeSafe(skillsUnpacked, destSkills);
+      replaceDirectoryCleanly(skillsUnpacked, destSkills, previousArchiveDir, 'skills');
       try {
         restoredSkills = readdirSync(skillsUnpacked).filter((n) => !n.startsWith('.')).length;
       } catch {
@@ -879,7 +1117,7 @@ export async function importWorkspaceMigrationArchive(options: {
 
     for (const subdir of EXPORTED_SUBDIRS) {
       const src = join(unpackedDir, subdir);
-      if (existsSync(src)) copyTreeSafe(src, join(options.dataRoot, subdir));
+      if (existsSync(src)) replaceDirectoryCleanly(src, join(options.dataRoot, subdir), previousArchiveDir, subdir);
     }
 
     const configsData = join(unpackedDir, 'configs', 'data');
@@ -895,7 +1133,7 @@ export async function importWorkspaceMigrationArchive(options: {
     let restoredBotWorkspaces = false;
     const botsUnpacked = join(unpackedDir, 'bots');
     if (manifest.includesBotWorkspaces && existsSync(botsUnpacked) && lstatSync(botsUnpacked).isDirectory()) {
-      copyTreeSafe(botsUnpacked, resolveBotWorkspacesRoot(options.dataRoot));
+      replaceDirectoryCleanly(botsUnpacked, resolveBotWorkspacesRoot(options.dataRoot), previousArchiveDir, 'bots');
       restoredBotWorkspaces = true;
     }
 

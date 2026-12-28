@@ -319,6 +319,7 @@ export const zhCNDesktopUsage: ExactTranslation<typeof enDesktopUsage> = {
   'desktop.usage.snapshotLocationMovePrompt': '原位置共有 {count} 份快照，请选择切换方式：',
   'desktop.usage.snapshotLocationMoveExisting': '迁移已有快照到新位置',
   'desktop.usage.snapshotLocationNewOnly': '保留旧快照，仅新快照存到新位置',
+  'desktop.usage.snapshotLocationConfirmSwitch': '确认使用此目录',
   'desktop.usage.snapshotLocationMovedNotice': '快照存储位置已更新（已迁移 {count} 份快照）。',
   'desktop.usage.snapshotLocationUpdatedNotice': '快照存储位置已更新。',
   'desktop.usage.includeBotWorkspacesOption': '同时包含默认 BOT 工作区文件',

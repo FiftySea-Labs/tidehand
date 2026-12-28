@@ -1,6 +1,7 @@
 import { Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
+import { ErrorNotice } from '../../../ui/live';
 
 export interface PendingBackupLocationChange {
   kind: 'custom' | 'reset';
@@ -12,10 +13,16 @@ export interface PendingBackupLocationChange {
 export function BackupLocationModal(props: {
   pending: PendingBackupLocationChange | null;
   busy: boolean;
+  error?: unknown;
   onClose: () => void;
   onConfirm: (mode: 'move' | 'new_only') => void;
 }) {
   const { t } = usePreferences();
+
+  function handleSafeClose() {
+    if (props.busy) return;
+    props.onClose();
+  }
 
   return (
     <Show when={props.pending}>
@@ -26,7 +33,7 @@ export function BackupLocationModal(props: {
               ? t('desktop.usage.snapshotLocationResetModalTitle')
               : t('desktop.usage.snapshotLocationModalTitle')
           }
-          onClose={props.onClose}
+          onClose={handleSafeClose}
         >
           <div class="backup-modal-body">
             <div class="backup-modal-field">
@@ -36,17 +43,32 @@ export function BackupLocationModal(props: {
             <Show when={item().willUseSubdir}>
               <p class="muted backup-modal-hint">{t('desktop.usage.snapshotLocationSubdirHint')}</p>
             </Show>
-            <p class="backup-modal-prompt">
-              {t('desktop.usage.snapshotLocationMovePrompt', { count: item().existingBackupCount })}
-            </p>
-            <div class="backup-modal-actions">
-              <Action disabled={props.busy} onClick={() => props.onConfirm('new_only')}>
-                {t('desktop.usage.snapshotLocationNewOnly')}
-              </Action>
-              <Action primary disabled={props.busy} onClick={() => props.onConfirm('move')}>
-                {t('desktop.usage.snapshotLocationMoveExisting')}
-              </Action>
-            </div>
+            <ErrorNotice error={props.error} />
+            <Show
+              when={item().existingBackupCount > 0}
+              fallback={
+                <div class="backup-modal-actions">
+                  <Action disabled={props.busy} onClick={handleSafeClose}>
+                    {t('common.action.cancel')}
+                  </Action>
+                  <Action primary disabled={props.busy} onClick={() => props.onConfirm('new_only')}>
+                    {t('desktop.usage.snapshotLocationConfirmSwitch')}
+                  </Action>
+                </div>
+              }
+            >
+              <p class="backup-modal-prompt">
+                {t('desktop.usage.snapshotLocationMovePrompt', { count: item().existingBackupCount })}
+              </p>
+              <div class="backup-modal-actions">
+                <Action disabled={props.busy} onClick={() => props.onConfirm('new_only')}>
+                  {t('desktop.usage.snapshotLocationNewOnly')}
+                </Action>
+                <Action primary disabled={props.busy} onClick={() => props.onConfirm('move')}>
+                  {t('desktop.usage.snapshotLocationMoveExisting')}
+                </Action>
+              </div>
+            </Show>
           </div>
         </Modal>
       )}

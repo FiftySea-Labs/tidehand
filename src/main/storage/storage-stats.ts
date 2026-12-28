@@ -1,11 +1,12 @@
-import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, statSync } from 'node:fs';
+import { lstat, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReclaimDatabaseResult, StorageSegment, WorkspaceStorageOverview } from '../../shared/diagnostics';
 import { resolveBotWorkspacesRoot } from '../policy/storage-layout';
 import { getVolumeFreeBytes, resolveActiveBackupDir, resolveDefaultBackupDir } from './backup-location';
 
-function fileSizeSafe(filePath: string): number {
+function fileSizeSafeSync(filePath: string): number {
   if (!existsSync(filePath)) return 0;
   try {
     const st = lstatSync(filePath);
@@ -15,19 +16,53 @@ function fileSizeSafe(filePath: string): number {
   }
 }
 
-function measureDirBytes(dirPath: string): number {
-  if (!existsSync(dirPath)) return 0;
+async function measureDirBytesAsync(dirPath: string): Promise<number> {
   let total = 0;
-  try {
-    const st = lstatSync(dirPath);
-    if (st.isSymbolicLink()) return 0;
-    if (st.isFile()) return st.size;
-    if (!st.isDirectory()) return 0;
-    for (const entry of readdirSync(dirPath)) {
-      total += measureDirBytes(join(dirPath, entry));
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let st: Awaited<ReturnType<typeof lstat>>;
+    try {
+      st = await lstat(current);
+    } catch {
+      continue;
     }
+    if (st.isSymbolicLink()) continue;
+    if (st.isFile()) {
+      total += st.size;
+      continue;
+    }
+    if (!st.isDirectory()) continue;
+    let entries: string[];
+    try {
+      entries = await readdir(current);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      stack.push(join(current, entry));
+    }
+  }
+  return total;
+}
+
+/**
+ * Measures only rebuildable cache subdirectories (`thumbs/`, `sidecars/`) inside
+ * `<dataRoot>/projects/<projectId>/`, preserving user PDF annotations & file-history
+ * outside the rebuildable cache metric.
+ */
+async function measureProjectCachesBytesAsync(projectsRoot: string): Promise<number> {
+  let entries: string[];
+  try {
+    entries = await readdir(projectsRoot);
   } catch {
-    // Ignore unreadable entries.
+    return 0;
+  }
+  let total = 0;
+  for (const projectId of entries) {
+    const base = join(projectsRoot, projectId);
+    total += await measureDirBytesAsync(join(base, 'thumbs'));
+    total += await measureDirBytesAsync(join(base, 'sidecars'));
   }
   return total;
 }
@@ -47,42 +82,54 @@ function readFreelistBytes(db?: DatabaseSync): number {
   }
 }
 
-export function collectWorkspaceStorageOverview(options: {
+export async function collectWorkspaceStorageOverview(options: {
   dataRoot: string;
   userDataDir?: string;
   db?: DatabaseSync;
-}): WorkspaceStorageOverview {
+}): Promise<WorkspaceStorageOverview> {
   const root = resolve(options.dataRoot);
-  const sqliteBytes = fileSizeSafe(join(root, 'workspace.sqlite'));
-  const walBytes = fileSizeSafe(join(root, 'workspace.sqlite-wal'));
-  const shmBytes = fileSizeSafe(join(root, 'workspace.sqlite-shm'));
+  const sqliteBytes = fileSizeSafeSync(join(root, 'workspace.sqlite'));
+  const walBytes = fileSizeSafeSync(join(root, 'workspace.sqlite-wal'));
+  const shmBytes = fileSizeSafeSync(join(root, 'workspace.sqlite-shm'));
   const databaseBytes = sqliteBytes + walBytes + shmBytes;
   const freelistBytes = readFreelistBytes(options.db);
 
-  const attachmentsBytes =
-    measureDirBytes(join(root, 'attachments')) +
-    measureDirBytes(join(root, 'artifacts')) +
-    measureDirBytes(join(root, 'turn-changes')) +
-    measureDirBytes(join(root, 'browser-screenshots'));
-
   const backupLocation = resolveActiveBackupDir(root, { userDataDir: options.userDataDir });
   const defaultBackupDir = resolveDefaultBackupDir(root);
-  let backupsBytes = 0;
-  if (backupLocation.available) {
-    backupsBytes += measureDirBytes(backupLocation.activeDir);
-  }
-  if (resolve(backupLocation.activeDir) !== resolve(defaultBackupDir)) {
-    backupsBytes += measureDirBytes(defaultBackupDir);
-  }
 
-  const runtimesBytes =
-    measureDirBytes(join(root, 'model-runtimes')) +
-    measureDirBytes(join(root, 'tts-runtimes')) +
-    measureDirBytes(join(root, 'runtimes')) +
-    measureDirBytes(join(root, 'cache')) +
-    measureDirBytes(join(root, 'projects'));
+  const [
+    attRaw,
+    artifactsRaw,
+    turnChangesRaw,
+    screenshotsRaw,
+    activeBackupsRaw,
+    defaultBackupsRaw,
+    modelRuntimesRaw,
+    ttsRuntimesRaw,
+    runtimesRaw,
+    cacheRaw,
+    projectCachesRaw,
+    botWorkspacesBytes,
+  ] = await Promise.all([
+    measureDirBytesAsync(join(root, 'attachments')),
+    measureDirBytesAsync(join(root, 'artifacts')),
+    measureDirBytesAsync(join(root, 'turn-changes')),
+    measureDirBytesAsync(join(root, 'browser-screenshots')),
+    backupLocation.available ? measureDirBytesAsync(backupLocation.activeDir) : Promise.resolve(0),
+    resolve(backupLocation.activeDir) !== resolve(defaultBackupDir)
+      ? measureDirBytesAsync(defaultBackupDir)
+      : Promise.resolve(0),
+    measureDirBytesAsync(join(root, 'model-runtimes')),
+    measureDirBytesAsync(join(root, 'tts-runtimes')),
+    measureDirBytesAsync(join(root, 'runtimes')),
+    measureDirBytesAsync(join(root, 'cache')),
+    measureProjectCachesBytesAsync(join(root, 'projects')),
+    measureDirBytesAsync(resolveBotWorkspacesRoot(root)),
+  ]);
 
-  const botWorkspacesBytes = measureDirBytes(resolveBotWorkspacesRoot(root));
+  const attachmentsBytes = attRaw + artifactsRaw + turnChangesRaw + screenshotsRaw;
+  const backupsBytes = activeBackupsRaw + defaultBackupsRaw;
+  const runtimesBytes = modelRuntimesRaw + ttsRuntimesRaw + runtimesRaw + cacheRaw + projectCachesRaw;
 
   const segments: StorageSegment[] = [
     { key: 'database', bytes: databaseBytes },
@@ -120,7 +167,7 @@ export function reclaimWorkspaceDatabaseSpace(options: { dataRoot: string; db: D
   const walPath = join(root, 'workspace.sqlite-wal');
 
   const sqliteBytes = existsSync(sqlitePath) ? statSync(sqlitePath).size : 0;
-  const beforeBytes = sqliteBytes + fileSizeSafe(walPath);
+  const beforeBytes = sqliteBytes + fileSizeSafeSync(walPath);
 
   const freeBytes = getVolumeFreeBytes(root);
   if (freeBytes !== null && sqliteBytes > 0 && freeBytes < Math.ceil(sqliteBytes * 1.25)) {
@@ -144,7 +191,7 @@ export function reclaimWorkspaceDatabaseSpace(options: { dataRoot: string; db: D
     // Best-effort post-VACUUM checkpoint.
   }
 
-  const afterBytes = fileSizeSafe(sqlitePath) + fileSizeSafe(walPath);
+  const afterBytes = fileSizeSafeSync(sqlitePath) + fileSizeSafeSync(walPath);
   return {
     beforeBytes,
     afterBytes,
