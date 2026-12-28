@@ -88,7 +88,43 @@ function uploadObject(bucket, key, filePath, contentType, cacheControl, dryRun) 
   }
 }
 
-async function fetchExistingPolicy(baseUrl, allowResetPolicy) {
+function readExistingPolicyFromR2(bucket, allowResetPolicy) {
+  const result = spawnSync('npx', ['wrangler', 'r2', 'object', 'get', `${bucket}/policy.json`, '--pipe', '--remote'], {
+    encoding: 'utf8',
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    const stderr = String(result.stderr ?? '');
+    if (/does not exist|nosuchkey|not found|404/i.test(stderr)) {
+      return null;
+    }
+    if (allowResetPolicy) return null;
+    throw new Error(
+      `Failed to read authoritative policy.json directly from R2 bucket ${bucket}: ${stderr.trim() || `exit ${result.status ?? 'unknown'}`}. Pass --allow-reset-policy to overwrite intentionally.`,
+    );
+  }
+  let doc;
+  try {
+    doc = JSON.parse(result.stdout);
+  } catch (error) {
+    if (allowResetPolicy) return null;
+    throw new Error(
+      `Existing R2 policy.json in ${bucket} is malformed JSON: ${error instanceof Error ? error.message : String(error)}. Pass --allow-reset-policy to rebuild.`,
+    );
+  }
+  if (!doc || typeof doc !== 'object' || doc.schemaVersion !== 1 || !doc.surfaces || typeof doc.surfaces !== 'object') {
+    if (allowResetPolicy) return null;
+    throw new Error(`Existing R2 policy.json in ${bucket} has an unexpected schema.`);
+  }
+  return doc;
+}
+
+async function fetchExistingPolicy(bucket, baseUrl, allowResetPolicy, dryRun) {
+  // Always read authoritative R2 state directly on real publishes to avoid the Worker's
+  // 5-minute edge cache overwriting recent policy edits; dry-run may read via HTTP.
+  if (!dryRun) {
+    return readExistingPolicyFromR2(bucket, allowResetPolicy);
+  }
   const endpoint = `${baseUrl}/policy.json`;
   let res;
   try {
@@ -188,7 +224,7 @@ async function main() {
     }
 
     // 2. Merge into root policy.json while preserving iOS/other surfaces and existing minimumVersion.
-    const existing = await fetchExistingPolicy(args.baseUrl, args.allowResetPolicy);
+    const existing = await fetchExistingPolicy(args.bucket, args.baseUrl, args.allowResetPolicy, args.dryRun);
     const existingSurfaces = existing?.surfaces ? { ...existing.surfaces } : {};
     const existingAndroid =
       existingSurfaces.android && typeof existingSurfaces.android === 'object' ? { ...existingSurfaces.android } : {};
@@ -200,6 +236,10 @@ async function main() {
           ? null
           : args.minimumVersion.replace(/^v/i, '');
     const notesText = args.notesFile ? readFileSync(args.notesFile, 'utf8').trim() : undefined;
+    // Never carry stale release notes across version bumps when --notes-file is omitted.
+    if (!notesText && existingAndroid.latestVersion && existingAndroid.latestVersion !== version) {
+      delete existingAndroid.notes;
+    }
 
     existingSurfaces.android = {
       ...existingAndroid,
@@ -232,7 +272,10 @@ async function main() {
   }
 
   console.info(
-    `[android-mirror] Completed ${args.dryRun ? 'dry-run ' : ''}publish to ${args.bucket}/android/${apkName}.`,
+    `[android-mirror] Completed ${args.dryRun ? 'dry-run ' : ''}publish to ${args.bucket}/android/${apkName}.` +
+      (args.skipPolicyUpdate
+        ? ''
+        : ` Note: policy.json now pins surfaces.android.latestVersion=${version} (overrides dynamic GitHub discovery; run this script on future Android releases).`),
   );
 }
 

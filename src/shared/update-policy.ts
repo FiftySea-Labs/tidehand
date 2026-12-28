@@ -260,6 +260,9 @@ export function resolveUpdatePolicyBaseUrl(
   if (parsed.pathname === '/desktop') {
     return parsed.origin;
   }
+  if (parsed.pathname.endsWith('/desktop')) {
+    return `${parsed.origin}${parsed.pathname.slice(0, -'/desktop'.length)}`;
+  }
   return validatedMirror.url;
 }
 

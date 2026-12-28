@@ -616,7 +616,9 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           errorMessage = result.code;
           return { applied: false, code: result.code };
         }
-        return await openExternalInstallUrl(target.fallbackApkUrl ?? target.installUrl, result.code);
+        const externalUrl =
+          result.code === 'APK_DOWNLOAD_FAILED' ? (target.fallbackApkUrl ?? target.installUrl) : target.installUrl;
+        return await openExternalInstallUrl(externalUrl, result.code);
       } catch (err) {
         lastApplyErrorCode = 'APK_INSTALL_FAILED';
         errorMessage = err instanceof Error && err.message ? err.message : 'APK_INSTALL_FAILED';

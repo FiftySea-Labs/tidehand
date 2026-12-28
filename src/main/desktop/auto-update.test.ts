@@ -1114,6 +1114,10 @@ test('desktop-in-app-updates: mirror URL resolution & multi-version localized re
   equal(resolveDesktopUpdateMirrorUrl('https://mirror.example.com/desktop/'), 'https://mirror.example.com/desktop');
   equal(resolveUpdatePolicyBaseUrl(undefined, DEFAULT_DESKTOP_UPDATE_MIRROR_URL), 'https://ota.tidehand.app');
   equal(
+    resolveUpdatePolicyBaseUrl(undefined, 'https://mirror.example.com/tidehand/desktop'),
+    'https://mirror.example.com/tidehand',
+  );
+  equal(
     resolveUpdatePolicyBaseUrl('https://policy.example.com/', DEFAULT_DESKTOP_UPDATE_MIRROR_URL),
     'https://policy.example.com',
   );

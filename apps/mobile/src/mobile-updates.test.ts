@@ -1023,7 +1023,8 @@ test('AC-ANDROID-UPD-9: primary R2 mirror APK_DOWNLOAD_FAILED retries once again
     'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.25/tidehand-mobile-0.1.25-android-production-apk.apk';
 
   const attempts: Array<{ apkUrl: string; sha256: string }> = [];
-  let mode: 'failover_ok' | 'checksum_fail' = 'failover_ok';
+  const openedExternal: string[] = [];
+  let mode: 'failover_ok' | 'checksum_fail' | 'env_fallback' | 'both_download_fail' = 'failover_ok';
   const disabledUpdates: ExpoUpdatesAdapter = {
     isEnabled: false,
     isEmbeddedLaunch: true,
@@ -1047,11 +1048,19 @@ test('AC-ANDROID-UPD-9: primary R2 mirror APK_DOWNLOAD_FAILED retries once again
     updates: disabledUpdates,
     officialPolicyBaseUrl: 'https://ota.tidehand.app',
     inAppApkInstallerSupported: true,
-    openUrl: async () => {},
+    openUrl: async (url) => {
+      openedExternal.push(url);
+    },
     installApk: async ({ apkUrl, sha256 }) => {
       attempts.push({ apkUrl, sha256 });
       if (mode === 'checksum_fail') {
         return { ok: false, code: 'APK_CHECKSUM_MISMATCH' };
+      }
+      if (mode === 'env_fallback') {
+        return { ok: false, code: 'INSTALLER_UNSUPPORTED' };
+      }
+      if (mode === 'both_download_fail') {
+        return { ok: false, code: 'APK_DOWNLOAD_FAILED' };
       }
       if (apkUrl === mirrorUrl) {
         return { ok: false, code: 'APK_DOWNLOAD_FAILED' };
@@ -1092,4 +1101,22 @@ test('AC-ANDROID-UPD-9: primary R2 mirror APK_DOWNLOAD_FAILED retries once again
   equal(badRes.applied, false);
   if (!badRes.applied) equal(badRes.code, 'APK_CHECKSUM_MISMATCH');
   equal(attempts.length, 1);
+
+  // Local environment degradation (INSTALLER_UNSUPPORTED) must open primary fast R2 URL in browser, not GitHub.
+  attempts.length = 0;
+  openedExternal.length = 0;
+  mode = 'env_fallback';
+  const envRes = await svc.applyPendingUpdate();
+  equal(envRes.applied, true);
+  equal(attempts.length, 1);
+  equal(openedExternal[0], mirrorUrl);
+
+  // When both mirror and fallback downloads fail, external browser opens fallbackApkUrl.
+  attempts.length = 0;
+  openedExternal.length = 0;
+  mode = 'both_download_fail';
+  const bothFailRes = await svc.applyPendingUpdate();
+  equal(bothFailRes.applied, true);
+  equal(attempts.length, 2);
+  equal(openedExternal[0], fallbackUrl);
 });
