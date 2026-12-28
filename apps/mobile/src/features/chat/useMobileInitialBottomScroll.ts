@@ -6,9 +6,11 @@ import {
   createInitialBottomScrollTracker,
   createMobileChatListResetKeyTracker,
   createMobileInitialSettleScheduler,
+  createMobileUnreadAnchorCoordinator,
   type InitialBottomScrollTracker,
   type MobileChatListResetKeyTracker,
   type MobileInitialSettleScheduler,
+  type MobileUnreadAnchorCoordinator,
 } from '../bots/initialScrollBottom';
 
 const INITIAL_ANCHOR_CHECKPOINTS_MS = [60, 180, 380] as const;
@@ -91,14 +93,18 @@ export function useMobileInitialBottomScroll(
   }
   const listInstanceKey = listKeyTrackerRef.current.resolve(entityId, sessionId);
 
+  const anchorCoordinatorRef = useRef<MobileUnreadAnchorCoordinator | null>(null);
+  if (!anchorCoordinatorRef.current) {
+    anchorCoordinatorRef.current = createMobileUnreadAnchorCoordinator();
+  }
+  const anchorCoordinator = anchorCoordinatorRef.current;
+
   const anchorStateRef = useRef<{
-    settledKey: string | undefined;
     settleUntilMs: number;
     targetIndex: number | undefined;
     rafId: number | null;
     timers: Array<ReturnType<typeof setTimeout>>;
   }>({
-    settledKey: undefined,
     settleUntilMs: 0,
     targetIndex: undefined,
     rafId: null,
@@ -188,7 +194,6 @@ export function useMobileInitialBottomScroll(
   useEffect(() => {
     scheduler.cancel();
     cancelAnchorSettle();
-    anchorStateRef.current.settledKey = undefined;
     return () => {
       scheduler.cancel();
       cancelAnchorSettle();
@@ -199,23 +204,32 @@ export function useMobileInitialBottomScroll(
     const action = tracker.onTailUpdate(sessionScrollKey, displayCount, tailKey, {
       isNearBottom: envRef.current.nearBottomRef.current,
     });
-    if (
-      initialAnchorIndex !== undefined &&
-      anchorStateRef.current.settledKey !== sessionScrollKey &&
-      (action === 'initial' || action === 'tail-append')
-    ) {
-      // Unread-start entry (including cache-to-Relay hydration where unread rows arrive
-      // on the second batch): cancel bottom checkpoints and align to the first unread row.
+    const anchorDecision = anchorCoordinator.evaluate({
+      sessionKey: sessionScrollKey,
+      displayCount,
+      initialAnchorIndex,
+    });
+    if (anchorDecision.action === 'anchor') {
+      // Unread-start entry (including cache-to-Relay hydration and late-arriving session
+      // metadata): cancel bottom checkpoints and align to the first unread row.
       scheduler.cancel();
       tracker.onUserDrag();
-      anchorStateRef.current.settledKey = sessionScrollKey;
-      scheduleAnchorSettle(initialAnchorIndex);
+      scheduleAnchorSettle(anchorDecision.index);
       return;
     }
     if (action !== 'none') {
       scheduler.schedule(action);
     }
-  }, [displayCount, initialAnchorIndex, scheduleAnchorSettle, scheduler, sessionScrollKey, tailKey, tracker]);
+  }, [
+    anchorCoordinator,
+    displayCount,
+    initialAnchorIndex,
+    scheduleAnchorSettle,
+    scheduler,
+    sessionScrollKey,
+    tailKey,
+    tracker,
+  ]);
 
   const onScroll = useCallback(
     (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -248,24 +262,28 @@ export function useMobileInitialBottomScroll(
   const onUserDrag = useCallback(() => {
     scheduler.cancel();
     cancelAnchorSettle();
+    anchorCoordinator.onInterrupt();
     tracker.onUserDrag();
-  }, [cancelAnchorSettle, scheduler, tracker]);
+  }, [anchorCoordinator, cancelAnchorSettle, scheduler, tracker]);
 
   const onLoadOlder = useCallback(() => {
     scheduler.cancel();
     cancelAnchorSettle();
+    anchorCoordinator.onInterrupt();
     tracker.onLoadOlder();
-  }, [cancelAnchorSettle, scheduler, tracker]);
+  }, [anchorCoordinator, cancelAnchorSettle, scheduler, tracker]);
 
   const onBeforeNavigate = useCallback(() => {
     scheduler.cancel();
     cancelAnchorSettle();
+    anchorCoordinator.onInterrupt();
     tracker.onUserDrag();
-  }, [cancelAnchorSettle, scheduler, tracker]);
+  }, [anchorCoordinator, cancelAnchorSettle, scheduler, tracker]);
 
   const onUserSend = useCallback(() => {
     cancelAnchorSettle();
-  }, [cancelAnchorSettle]);
+    anchorCoordinator.onInterrupt();
+  }, [anchorCoordinator, cancelAnchorSettle]);
 
   const initialScrollIndex =
     displayCount > 0

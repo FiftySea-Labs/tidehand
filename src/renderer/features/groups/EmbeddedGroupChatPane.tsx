@@ -1,6 +1,6 @@
 import { deriveTurnNavEntries, hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { AttachmentMeta, Run } from '../../../shared/host';
 import {
   activeRunStatuses,
@@ -147,15 +147,17 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     thresholdPx: 120,
     onPinnedChange: setPinnedAtBottom,
     anchorToMessage: (messageId) =>
-      alignVirtualizedMessageToTop({
-        scroller: groupScrollEl,
-        messageId,
-        index: unifiedIndexById().get(messageId) ?? -1,
-        isVirtualized: groupVirtualizer.isVirtualized(),
-        pinMessageId: pinJumpTarget,
-        scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
-        adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
-      }),
+      untrack(() =>
+        alignVirtualizedMessageToTop({
+          scroller: groupScrollEl,
+          messageId,
+          index: unifiedIndexById().get(messageId) ?? -1,
+          isVirtualized: groupVirtualizer.isVirtualized(),
+          pinMessageId: pinJumpTarget,
+          scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+          adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
+        }),
+      ),
   });
 
   onCleanup(() => {
@@ -618,6 +620,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
       locale: language(),
     });
     refreshHostViews();
+    unreadAnchor.clearForActiveSession();
     scrollController.pinToBottom();
     if (resolved.groupSessionId) {
       props.onSessionResolved?.(resolved.groupSessionId);

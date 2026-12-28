@@ -17,6 +17,8 @@ export interface ConversationRuntimeSummary {
   unreadDone: boolean;
   /** True whenever the latest assistant/bot reply is newer than the caller's read cursor, even while another run is active. */
   hasUnreadMessage?: boolean;
+  /** Caller-scoped persisted read cursor (ms) computed by the host for unread-start anchoring. */
+  readCursorAt?: number;
   contextPercent?: number;
   planMode?: boolean;
   pinned?: boolean;

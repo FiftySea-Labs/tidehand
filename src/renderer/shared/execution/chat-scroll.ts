@@ -71,6 +71,8 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
   let pinnedToBottom = true;
   let lastTailKey: string | undefined;
   let initialAnchorMessageId: string | undefined;
+  let initialAnchorApplied = false;
+  let userInterrupted = false;
 
   return {
     onUpdate(snapshot) {
@@ -80,6 +82,8 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
         pinnedToBottom = true;
         lastTailKey = undefined;
         initialAnchorMessageId = undefined;
+        initialAnchorApplied = false;
+        userInterrupted = false;
       }
 
       if (!activeSessionKey) {
@@ -93,6 +97,7 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
           if (snapshot.initialAnchorMessageId) {
             pinnedToBottom = false;
             initialAnchorMessageId = snapshot.initialAnchorMessageId;
+            initialAnchorApplied = true;
             return 'initial-anchor';
           }
           pinnedToBottom = true;
@@ -100,6 +105,23 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
           return 'initial-settle';
         }
         return 'none';
+      }
+
+      // SWR stale-cache revisit: the cached page hydrated first without unread replies,
+      // and the fresh page just arrived with the first unread message ID before any user
+      // scroll interruption. Promote once to `'initial-anchor'` instead of following tail.
+      if (
+        !initialAnchorApplied &&
+        !userInterrupted &&
+        snapshot.count > 0 &&
+        snapshot.initialReady !== false &&
+        snapshot.initialAnchorMessageId
+      ) {
+        pinnedToBottom = false;
+        initialAnchorMessageId = snapshot.initialAnchorMessageId;
+        initialAnchorApplied = true;
+        lastTailKey = snapshot.tailKey;
+        return 'initial-anchor';
       }
 
       const tailChanged = snapshot.tailKey !== lastTailKey;
@@ -121,11 +143,13 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
     onUserInterrupt() {
       pendingInitial = false;
       initialAnchorMessageId = undefined;
+      userInterrupted = true;
     },
 
     pinToBottom() {
       pinnedToBottom = true;
       initialAnchorMessageId = undefined;
+      userInterrupted = true;
     },
 
     onCollapseAtBottom(distanceFromBottom, thresholdPx = defaultThresholdPx) {
@@ -248,13 +272,26 @@ export function createChatScrollController(options?: {
     }
   }
 
-  function alignAnchorNow(target: HTMLElement, messageId: string) {
-    const aligned = options?.anchorToMessage?.(messageId) ?? false;
+  function alignAnchorNow(target: HTMLElement, messageId: string, isFinalAttempt = false) {
+    // Guard virtualizer `scrollToIndex` and DOM `scrollTop` writes inside the programmatic
+    // window so browser `scroll` events never falsely cancel subsequent rAF/timer refinement.
+    programmaticDepth += 1;
+    programmaticUntil = Date.now() + 90;
+    let aligned = false;
+    try {
+      aligned = options?.anchorToMessage?.(messageId) ?? false;
+    } finally {
+      programmaticDepth = Math.max(0, programmaticDepth - 1);
+    }
     if (!aligned) {
-      // Fallback to bottom when no anchor handler or message node is available.
-      scrollToBottomNow(target);
-      state.pinToBottom();
-      notifyPinned();
+      // Avoid flashing to bottom on early attempts before virtualizer/DOM mounts;
+      // fall back cleanly only if the final checkpoint still cannot find the target.
+      if (isFinalAttempt) {
+        activeAnchorMessageId = undefined;
+        scrollToBottomNow(target);
+        state.pinToBottom();
+        notifyPinned();
+      }
       return;
     }
     const distance = Math.max(0, target.scrollHeight - target.scrollTop - target.clientHeight);
@@ -369,7 +406,7 @@ export function createChatScrollController(options?: {
         const tid = setTimeout(() => {
           if (token !== settleToken || element !== target || activeAnchorMessageId !== anchorMessageId) return;
           syncObservedContentChildren?.();
-          alignAnchorNow(target, anchorMessageId);
+          alignAnchorNow(target, anchorMessageId, delay === 400);
         }, delay);
         timerIds.push(tid);
       }
@@ -443,10 +480,12 @@ export function createChatScrollController(options?: {
           initialSettleUntil = 0;
           settleToken += 1;
           clearScheduled();
+          state.onUserInterrupt();
         } else if (!state.isPinned()) {
           initialSettleUntil = 0;
           settleToken += 1;
           clearScheduled();
+          state.onUserInterrupt();
         }
         notifyPinned();
       };

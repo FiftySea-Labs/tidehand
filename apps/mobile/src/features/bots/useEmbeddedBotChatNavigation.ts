@@ -323,6 +323,7 @@ export function useEmbeddedBotChatNavigation(params: {
     listRef,
     nearBottomRef,
     initialScrollRef,
+    onBeforeJumpToBottom: initialBottom.onBeforeNavigate,
   });
   const scrollToBottomRef = useRef(scrollToBottom);
   scrollToBottomRef.current = scrollToBottom;

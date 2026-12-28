@@ -41,6 +41,8 @@ export interface UseMobileScrollToBottomOptions {
   readonly listRef: React.RefObject<LegendListRef | null>;
   readonly nearBottomRef: React.MutableRefObject<boolean>;
   readonly initialScrollRef: React.RefObject<InitialBottomScrollTracker>;
+  /** Optional hook invoked before jumping to bottom (e.g. cancels active unread-start settle timers). */
+  readonly onBeforeJumpToBottom?: () => void;
 }
 
 const VERIFY_EARLIEST_ANIMATED_MS = 260;
@@ -65,6 +67,7 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
     listRef,
     nearBottomRef,
     initialScrollRef,
+    onBeforeJumpToBottom,
   } = options;
 
   const trackerRef = useRef<ReturnType<typeof createMobileScrollToBottomTracker> | null>(null);
@@ -79,12 +82,14 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
     listRef,
     nearBottomRef,
     initialScrollRef,
+    onBeforeJumpToBottom,
     reduceMotion,
   });
   envRef.current = {
     listRef,
     nearBottomRef,
     initialScrollRef,
+    onBeforeJumpToBottom,
     reduceMotion,
   };
 
@@ -239,6 +244,7 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
         listRef: activeListRef,
         nearBottomRef: activeNearBottomRef,
         initialScrollRef: activeInitialRef,
+        onBeforeJumpToBottom: beforeJump,
         reduceMotion: reduced,
       } = envRef.current;
 
@@ -246,6 +252,7 @@ export function useMobileScrollToBottom(options: UseMobileScrollToBottomOptions)
         void Haptics.selectionAsync().catch(() => {});
       }
 
+      beforeJump?.();
       activeInitialRef.current.onLoadOlder();
       activeNearBottomRef.current = true;
       const verifyDelayMs = reduced ? VERIFY_EARLIEST_REDUCED_MS : VERIFY_EARLIEST_ANIMATED_MS;

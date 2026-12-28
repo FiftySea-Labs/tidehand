@@ -767,6 +767,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     listRef,
     nearBottomRef,
     initialScrollRef,
+    onBeforeJumpToBottom: initialBottom.onBeforeNavigate,
   });
   const scrollToBottomRef = useRef(scrollToBottom);
   scrollToBottomRef.current = scrollToBottom;

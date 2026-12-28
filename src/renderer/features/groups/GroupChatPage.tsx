@@ -1,5 +1,5 @@
 import { deriveTurnNavEntries, hasVisibleRunActivity } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { AttachmentMeta, Run } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
@@ -149,15 +149,17 @@ export function GroupChatPage(props: {
     thresholdPx: 120,
     onPinnedChange: setPinnedAtBottom,
     anchorToMessage: (messageId) =>
-      alignVirtualizedMessageToTop({
-        scroller: groupScrollEl,
-        messageId,
-        index: unifiedIndexById().get(messageId) ?? -1,
-        isVirtualized: groupVirtualizer.isVirtualized(),
-        pinMessageId: pinJumpTarget,
-        scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
-        adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
-      }),
+      untrack(() =>
+        alignVirtualizedMessageToTop({
+          scroller: groupScrollEl,
+          messageId,
+          index: unifiedIndexById().get(messageId) ?? -1,
+          isVirtualized: groupVirtualizer.isVirtualized(),
+          pinMessageId: pinJumpTarget,
+          scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+          adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
+        }),
+      ),
   });
   onCleanup(() => {
     if (pinClearTimer) clearTimeout(pinClearTimer);
@@ -548,6 +550,7 @@ export function GroupChatPage(props: {
       requestId: requestId(),
       invoke,
     });
+    unreadAnchor.clearForActiveSession();
     scrollController.pinToBottom();
     if (res.groupSessionId && res.groupSessionId !== props.sessionId) {
       go(`groups/${props.groupChat.id}/${res.groupSessionId}`);

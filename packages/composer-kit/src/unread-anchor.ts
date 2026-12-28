@@ -17,6 +17,7 @@ export interface UnreadAnchorSessionMeta {
   readonly runtimeSummary?: {
     readonly hasUnreadMessage?: boolean;
     readonly unreadDone?: boolean;
+    readonly readCursorAt?: number;
   };
 }
 
@@ -59,23 +60,36 @@ const UNSETTLED_SNAPSHOT: SessionUnreadEntrySnapshot = {
 };
 
 /**
- * Resolves the caller's persisted read cursor timestamp from session metadata,
- * covering both owner (`lastReadAt`) and shared-member (`readByPrincipal`) principals.
+ * Resolves the caller's persisted read cursor timestamp from session metadata:
+ * 1. Prefers host-computed caller-scoped `runtimeSummary.readCursorAt` when present.
+ * 2. Falls back cleanly for legacy hosts:
+ *    - Owner view (`lastReadAt` or `readByPrincipal.owner` present): reads only the owner's
+ *      cursor (`Math.max(lastReadAt, readByPrincipal.owner)`), never mixing in shared members.
+ *    - Sanitized non-owner view (no `lastReadAt`, single principal entry in `readByPrincipal`):
+ *      uses that sole principal's cursor.
  */
 export function resolveClientSessionReadCursor(session: UnreadAnchorSessionMeta | undefined): number | undefined {
   if (!session) return undefined;
-  let maxCursor = 0;
-  if (typeof session.lastReadAt === 'number' && Number.isFinite(session.lastReadAt) && session.lastReadAt > 0) {
-    maxCursor = Math.max(maxCursor, session.lastReadAt);
+  const hostCursor = session.runtimeSummary?.readCursorAt;
+  if (typeof hostCursor === 'number' && Number.isFinite(hostCursor)) {
+    return hostCursor > 0 ? hostCursor : undefined;
+  }
+  const hasOwnerLastRead = typeof session.lastReadAt === 'number' && Number.isFinite(session.lastReadAt);
+  const ownerMapCursor = session.readByPrincipal?.owner;
+  const hasOwnerMapCursor = typeof ownerMapCursor === 'number' && Number.isFinite(ownerMapCursor);
+  if (hasOwnerLastRead || hasOwnerMapCursor) {
+    const ownerCursor = Math.max(hasOwnerLastRead ? session.lastReadAt! : 0, hasOwnerMapCursor ? ownerMapCursor! : 0);
+    return ownerCursor > 0 ? ownerCursor : undefined;
   }
   if (session.readByPrincipal && typeof session.readByPrincipal === 'object') {
-    for (const ts of Object.values(session.readByPrincipal)) {
-      if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
-        maxCursor = Math.max(maxCursor, ts);
-      }
+    const entries = Object.values(session.readByPrincipal).filter(
+      (ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts > 0,
+    );
+    if (entries.length === 1) {
+      return entries[0];
     }
   }
-  return maxCursor > 0 ? maxCursor : undefined;
+  return undefined;
 }
 
 /**

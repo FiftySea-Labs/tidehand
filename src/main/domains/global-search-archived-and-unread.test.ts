@@ -294,3 +294,81 @@ test('CR Blocking 2: markUnread ACL authorizes omitted sessionId via bot_read/gr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('conversations.list isolates caller-scoped readCursorAt and strips owner/sibling read fields for non-owner principals', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-list-read-isolation-'));
+  const store = openWorkspace(join(dir, 'store'));
+  try {
+    const bots = createBots(
+      store,
+      {
+        start: () => {
+          throw new Error('unused');
+        },
+        list: () => [],
+      } as never,
+      () => ({ items: [] }) as never,
+      () => ({ prompt: '' }) as never,
+    );
+    const created = (await bots.handlers['bots.save']!({
+      name: 'Shared Analyst',
+      role: 'Analyst',
+    })) as { id: string };
+    const memberA = 'principal-member-a';
+    const memberB = 'principal-member-b';
+
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-shared-1',
+      version: 1,
+      botId: created.id,
+      title: 'Shared Daily Report',
+      purpose: 'chat',
+      visibility: 'shared',
+      ownerPrincipalId: 'owner',
+      archived: false,
+      lastAssistantMessageAt: 4_000,
+      lastReadAt: 2_000,
+      readByPrincipal: { owner: 2_000, [memberA]: 5_000, [memberB]: 1_500 },
+      updatedAt: 4_000,
+    });
+
+    // Owner view: readCursorAt stays 2_000 (unread), NOT polluted by memberA's 5_000.
+    const ownerRows = (await bots.handlers['conversations.list']!({
+      botId: created.id,
+      origin: { principalId: 'owner' },
+    })) as Array<{
+      id: string;
+      lastReadAt?: number;
+      readByPrincipal?: Record<string, number>;
+      runtimeSummary?: { hasUnreadMessage?: boolean; readCursorAt?: number };
+    }>;
+    const ownerRow = ownerRows.find((r) => r.id === 'sess-shared-1');
+    assert.equal(ownerRow?.runtimeSummary?.hasUnreadMessage, true);
+    assert.equal(ownerRow?.runtimeSummary?.readCursorAt, 2_000);
+
+    // Non-owner memberB view: owner lastReadAt and sibling memberA entry MUST be stripped; readCursorAt = 1_500.
+    const memberBRows = (await bots.handlers['conversations.list']!({
+      botId: created.id,
+      origin: { principalId: memberB },
+    })) as typeof ownerRows;
+    const memberBRow = memberBRows.find((r) => r.id === 'sess-shared-1');
+    assert.equal(memberBRow?.lastReadAt, undefined);
+    assert.deepEqual(memberBRow?.readByPrincipal, { [memberB]: 1_500 });
+    assert.equal(memberBRow?.runtimeSummary?.hasUnreadMessage, true);
+    assert.equal(memberBRow?.runtimeSummary?.readCursorAt, 1_500);
+
+    // Non-owner memberA view: already read up to 5_000 -> hasUnreadMessage = false, readCursorAt = 5_000.
+    const memberARows = (await bots.handlers['conversations.list']!({
+      botId: created.id,
+      origin: { principalId: memberA },
+    })) as typeof ownerRows;
+    const memberARow = memberARows.find((r) => r.id === 'sess-shared-1');
+    assert.equal(memberARow?.lastReadAt, undefined);
+    assert.deepEqual(memberARow?.readByPrincipal, { [memberA]: 5_000 });
+    assert.equal(memberARow?.runtimeSummary?.hasUnreadMessage, false);
+    assert.equal(memberARow?.runtimeSummary?.readCursorAt, 5_000);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

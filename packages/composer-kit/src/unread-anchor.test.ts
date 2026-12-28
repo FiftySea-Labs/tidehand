@@ -7,13 +7,43 @@ import {
   resolveClientSessionReadCursor,
 } from './unread-anchor';
 
-test('resolveClientSessionReadCursor handles owner lastReadAt and non-owner readByPrincipal', () => {
+test('resolveClientSessionReadCursor isolates owner vs shared-member readByPrincipal and prefers host readCursorAt', () => {
   assert.equal(resolveClientSessionReadCursor(undefined), undefined);
   assert.equal(resolveClientSessionReadCursor({}), undefined);
   assert.equal(resolveClientSessionReadCursor({ lastReadAt: 0 }), undefined);
   assert.equal(resolveClientSessionReadCursor({ lastReadAt: 5_000 }), 5_000);
+  // Sanitized non-owner single-entry map (legacy host fallback).
   assert.equal(resolveClientSessionReadCursor({ readByPrincipal: { 'member-1': 7_200 } }), 7_200);
-  assert.equal(resolveClientSessionReadCursor({ lastReadAt: 5_000, readByPrincipal: { owner: 6_100 } }), 6_100);
+  // Owner view MUST NOT mix in a shared member's newer readByPrincipal timestamp.
+  assert.equal(
+    resolveClientSessionReadCursor({
+      lastReadAt: 1_000,
+      readByPrincipal: { owner: 1_000, 'member-a': 5_000 },
+    }),
+    1_000,
+  );
+  // Owner readByPrincipal.owner takes max with legacy lastReadAt without touching member-a.
+  assert.equal(
+    resolveClientSessionReadCursor({ lastReadAt: 5_000, readByPrincipal: { owner: 6_100, 'member-a': 9_900 } }),
+    6_100,
+  );
+  // Host-computed caller-scoped runtimeSummary.readCursorAt takes strict precedence.
+  assert.equal(
+    resolveClientSessionReadCursor({
+      lastReadAt: 9_000,
+      readByPrincipal: { owner: 9_000, 'member-a': 2_500 },
+      runtimeSummary: { readCursorAt: 2_500, hasUnreadMessage: true },
+    }),
+    2_500,
+  );
+  // Host readCursorAt = 0 means never read for this caller even if legacy fields exist.
+  assert.equal(
+    resolveClientSessionReadCursor({
+      lastReadAt: 9_000,
+      runtimeSummary: { readCursorAt: 0, hasUnreadMessage: true },
+    }),
+    undefined,
+  );
 });
 
 test('hasClientSessionUnreadMessages trusts explicit runtimeSummary.hasUnreadMessage and falls back to cursor', () => {

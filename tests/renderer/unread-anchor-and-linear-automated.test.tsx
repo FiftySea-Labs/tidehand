@@ -95,6 +95,70 @@ describe('Linear automated reports & unread-start anchor divider', () => {
     expect(dividers[0]?.getAttribute('data-unread-anchor')).toBe('msg-9');
   });
 
+  it('virtualizes >36 consecutive scheduled messages linearly with zero auto-collapse rail and zero empty rows', () => {
+    const transcript = Array.from({ length: 42 }, (_, idx) =>
+      makeScheduledReport(idx + 1, 1_760_000_000_000 + idx * 86_400_000),
+    );
+    const scroller = document.createElement('div');
+    view = renderWithProviders(() => (
+      <BotTranscriptBody
+        bot={sampleBot}
+        botsById={new Map([[sampleBot.id, sampleBot]])}
+        sessionId="sess-virt"
+        splitActive={false}
+        queryError={undefined}
+        loading={false}
+        hasOlder={false}
+        loadOlderPending={false}
+        loadOlderError={undefined}
+        onRetryQueries={() => {}}
+        onLoadOlder={() => {}}
+        transcript={transcript}
+        runsById={new Map()}
+        changeSetsByRunId={new Map()}
+        controlActionsByRunId={new Map()}
+        inProgress={false}
+        interim=""
+        dismissedFailedRunId={null}
+        botLiveState="idle"
+        isStepCommittedConnection={false}
+        starterSending={false}
+        actionPending={false}
+        findMatchSet={new Set()}
+        unreadDividerMessageId="msg-35"
+        getScrollElement={() => scroller}
+        onSendStarterPrompt={() => {}}
+        onReply={() => {}}
+        onFork={() => {}}
+        onRewind={() => {}}
+        onRetryRun={() => {}}
+        onEditResend={() => {}}
+        onEditFailedUserDraft={() => {}}
+        onDelete={() => {}}
+        onPreviewAttachment={() => {}}
+        onInspectDiff={() => {}}
+        onSideQuestion={() => {}}
+        onA2uiAction={async () => {}}
+        onSendMessage={() => {}}
+        onInsertDraft={() => {}}
+        onDismissFailedRun={() => {}}
+        onNotice={() => {}}
+      />
+    ));
+
+    expect(view.container.querySelector('.transcript.is-virtualized')).not.toBeNull();
+    expect(view.container.querySelector('.automated-group-rail')).toBeNull();
+    // Every mounted virtual row MUST render a real message article (zero empty 0px hidden rows).
+    const virtualRows = view.container.querySelectorAll('.transcript-virtual-row');
+    expect(virtualRows.length).toBeGreaterThan(0);
+    for (const row of virtualRows) {
+      expect(row.querySelector('article.message-bot')).not.toBeNull();
+    }
+    // Pinned unread divider row stays mounted inside keptIndexes even when virtualized.
+    const divider = view.container.querySelector('[data-unread-anchor="msg-35"]');
+    expect(divider).not.toBeNull();
+  });
+
   it('BotPage latches entry read cursor before markRead and renders unread divider above first unread reply', async () => {
     const t0 = 1_760_000_000_000;
     let markedReadAt = t0 + 1_000;

@@ -517,3 +517,56 @@ export function deriveMobileBotScrollTailState(params: {
   const combined = [lastId, failedPart, attentionPart].filter(Boolean).join('|');
   return { displayCount, tailActivityKey: combined || undefined };
 }
+
+export interface MobileUnreadAnchorCoordinator {
+  /**
+   * Evaluates whether the active session should align to `initialAnchorIndex`:
+   * - Fires once per `sessionKey` even when session metadata arrives after cached messages
+   *   or when Relay delivers unread rows after an older cached page;
+   * - Never fires after a user drag, Jump-to-Bottom tap, navigation jump, loadOlder, or user send.
+   */
+  evaluate(params: {
+    readonly sessionKey: string | undefined;
+    readonly displayCount: number;
+    readonly initialAnchorIndex: number | undefined;
+  }): { readonly action: 'anchor'; readonly index: number } | { readonly action: 'none' };
+  /** Cancels pending unread anchoring for the active session on user interaction. */
+  onInterrupt(): void;
+  /** True when the active session has already settled unread anchoring or been interrupted. */
+  isSettledOrInterrupted(): boolean;
+}
+
+export function createMobileUnreadAnchorCoordinator(): MobileUnreadAnchorCoordinator {
+  let activeKey: string | undefined;
+  let settledKey: string | undefined;
+  let userInterrupted = false;
+
+  return {
+    evaluate({ sessionKey, displayCount, initialAnchorIndex }) {
+      if (sessionKey !== activeKey) {
+        activeKey = sessionKey;
+        settledKey = undefined;
+        userInterrupted = false;
+      }
+      if (
+        !activeKey ||
+        displayCount <= 0 ||
+        initialAnchorIndex === undefined ||
+        userInterrupted ||
+        settledKey === activeKey
+      ) {
+        return { action: 'none' };
+      }
+      settledKey = activeKey;
+      return { action: 'anchor', index: initialAnchorIndex };
+    },
+
+    onInterrupt() {
+      userInterrupted = true;
+    },
+
+    isSettledOrInterrupted() {
+      return userInterrupted || (activeKey !== undefined && settledKey === activeKey);
+    },
+  };
+}

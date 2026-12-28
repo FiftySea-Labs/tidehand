@@ -24,22 +24,22 @@ Production usage with recurring scheduled BOT reports surfaced three related cha
 
 ### 1. Shared Unread-Anchor Logic (`packages/composer-kit/src/unread-anchor.ts`)
 
-- `resolveClientSessionReadCursor(session)`: resolves the caller's persisted read cursor from `lastReadAt` and `readByPrincipal`.
+- `resolveClientSessionReadCursor(session)`: resolves the caller's persisted read cursor, preferring host-computed caller-scoped `runtimeSummary.readCursorAt` (with `conversations.list` and `groupChats.sessions.list` sanitizing read fields per principal via `sanitizeSessionReadFieldsForPrincipal`), and falling back on legacy hosts without mixing sibling principals' `readByPrincipal` entries.
 - `hasClientSessionUnreadMessages(session, latestReplyAt)`: evaluates whether a session has unread replies (`runtimeSummary.hasUnreadMessage` when boolean, otherwise `latestReplyAt > readCursor`).
 - `createSessionUnreadEntryTracker()`: latches `{ hadUnread, readCursor }` once per `sessionKey` visit upon first loaded `session` observation (before `markRead` mutates it), with `clearForActiveSession()` called when the user sends a reply.
 - `findFirstUnreadMessageId(messages, entrySnapshot)`: locates the first chronological assistant/bot message (`createdAt > (readCursor ?? 0)`, excluding `system` and `compaction` rows), returning `undefined` when none qualifies.
 
 ### 2. Desktop Scroll & Transcript Integration
 
-- Extend `ChatScrollSnapshot` (`initialAnchorMessageId?: string`), `ChatScrollDecision` (`'initial-anchor'`), and `createChatScrollController({ anchorToMessage })` in `src/renderer/shared/execution/chat-scroll.ts`.
-- On `'initial-anchor'`, align the target unread row to the top of the scroll container (with `16 px` clearance below the top scroll fade mask), running bounded settle checkpoints (`2×rAF` + `[80, 180, 400]` ms + `ResizeObserver` within the initial settle window) and syncing `pinnedToBottom` from actual scroll distance after landing.
+- Extend `ChatScrollSnapshot` (`initialAnchorMessageId?: string`, `initialReady?: boolean`), `ChatScrollDecision` (`'initial-anchor'`), and `createChatScrollController({ anchorToMessage })` in `src/renderer/shared/execution/chat-scroll.ts`.
+- On `'initial-anchor'` (including SWR stale-cache revisit promotion when fresh unread replies arrive before any manual user scroll), align the target unread row to the top of the scroll container inside the programmatic scroll guard (with `16 px` clearance below the top scroll fade mask), running bounded settle checkpoints (`2×rAF` + `[80, 180, 400]` ms + `ResizeObserver` within the initial settle window) and syncing `pinnedToBottom` from actual scroll distance after landing.
 - Keep `unreadDividerMessageId` pinned in virtualizer `keptIndexes` and render the quiet `.unread-divider` L1 hairline separator inside the target message's row above the message content (`role="separator"`, `user-select: none`).
 - Remove `automatedGrouping` / `expandedAutomatedGroups` / `.automated-group-rail` from `BotTranscriptBody.tsx` and unused `desktop.operations.scheduleQuietGroupSummary` i18n keys.
 
 ### 3. Mobile Scroll & Stream Integration
 
-- Extend `useMobileInitialBottomScroll` (`apps/mobile/src/features/chat/useMobileInitialBottomScroll.ts`) with optional `initialAnchorIndex` and `initialAnchorTopOffset` (`topChromeHeight + 12`):
-  - When `initialAnchorIndex !== undefined`, pass it as `initialScrollIndex` to `<LegendList>` (honored by both `BotChatStreamView` and `GroupChatMessageList`), disable `maintainScrollAtEnd` while anchored above the bottom, and settle cleanly to the unread row's top via bounded `scrollToIndex({ index, viewPosition: 0, viewOffset: -topOffset, animated: false })` checkpoints.
+- Extend `useMobileInitialBottomScroll` (`apps/mobile/src/features/chat/useMobileInitialBottomScroll.ts`) with optional `initialAnchorIndex` and `initialAnchorViewOffset` (positive `computeJumpToRowViewOffset(topChromeHeight)` = `topChromeHeight + 12`, matching `LegendList`'s `offset -= viewOffset` formula):
+  - When `initialAnchorIndex !== undefined`, pass it as `initialScrollIndex` to `<LegendList>` (honored by both `BotChatStreamView` and `GroupChatMessageList`), disable `maintainScrollAtEnd` while anchored above the bottom, and settle cleanly to the unread row's top via bounded `scrollToIndex({ index, viewPosition: 0, viewOffset, animated: false })` checkpoints (also covering late-arriving session metadata and cancelling cleanly on Jump-to-Bottom tap via `onBeforeJumpToBottom`).
   - When `initialAnchorIndex === undefined`, retain the existing bottom-anchored settlement path unchanged.
 - Render `<MobileUnreadDivider>` directly above the first unread message inside its `LegendList` item wrapper so row indexes and `useMobileChatNavigation` remain unchanged.
 

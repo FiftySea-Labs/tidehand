@@ -1,6 +1,6 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import { isFailedDisplayRun, type ControlActionRecord, type Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
 import { createHostAction, HostFailure, invoke, refreshHostScopes } from '../../../app/host';
@@ -337,17 +337,19 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
         behavior: options?.behavior,
       }),
     alignMessageToTop: (messageId) =>
-      alignVirtualizedMessageToTop({
-        scroller: props.getScrollElement?.(),
-        messageId,
-        index: itemIndexById().get(messageId) ?? -1,
-        isVirtualized: virtualizer.isVirtualized(),
-        pinMessageId: pinJumpTarget,
-        scrollToIndex: (idx, scrollOpts) => virtualizer.scrollToIndex(idx, scrollOpts),
-        adjustScrollTop: props.scrollController
-          ? (computeNextTop) => props.scrollController!.adjustScrollTopProgrammatically(computeNextTop)
-          : undefined,
-      }),
+      untrack(() =>
+        alignVirtualizedMessageToTop({
+          scroller: props.getScrollElement?.(),
+          messageId,
+          index: itemIndexById().get(messageId) ?? -1,
+          isVirtualized: virtualizer.isVirtualized(),
+          pinMessageId: pinJumpTarget,
+          scrollToIndex: (idx, scrollOpts) => virtualizer.scrollToIndex(idx, scrollOpts),
+          adjustScrollTop: props.scrollController
+            ? (computeNextTop) => props.scrollController!.adjustScrollTopProgrammatically(computeNextTop)
+            : undefined,
+        }),
+      ),
     reconcileAfterReclaim: () => {
       const valid = new Set(unifiedItems().map((item) => item.id));
       virtualizer.reconcileAfterReclaim(valid);

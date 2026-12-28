@@ -651,6 +651,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
+        unreadAnchor.clearForActiveSession();
         scrollController.pinToBottom();
         refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
         if (res.delivery === 'steered') {
@@ -693,6 +694,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
       ...(props.extraContextRefs?.().length ? { contextRefs: props.extraContextRefs() } : {}),
     });
     const nextSid = sent.sessionId ?? sid;
+    unreadAnchor.clearForActiveSession();
     scrollController.pinToBottom();
     if (nextSid && !blockId.startsWith('md-a2ui-')) {
       await invoke('mcpApps.recordA2uiAction', {

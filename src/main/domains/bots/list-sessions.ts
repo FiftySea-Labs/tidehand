@@ -4,7 +4,7 @@ import { isSessionVisibleForActiveProject } from '../../policy/project-privacy';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { queryBotSessions, queryPendingAttentionRecords, queryRunsForBot } from '../../storage/indexed-queries';
 import { optionalText, terminal, text } from '../common';
-import { resolveSessionReadCursor } from '../entity-list-enrichment';
+import { resolveSessionReadCursor, sanitizeSessionReadFieldsForPrincipal } from '../entity-list-enrichment';
 import type { SessionTitleService } from '../session-title';
 import { isInternalProactiveReflectionRun } from './run-lifecycle';
 import type { Session } from './types';
@@ -85,13 +85,14 @@ export function listBotConversations(
         pendingAttentionCount,
         unreadDone,
         hasUnreadMessage,
+        ...(principalLastReadAt > 0 ? { readCursorAt: principalLastReadAt } : {}),
         ...(row.planMode ? { planMode: true } : {}),
         ...(row.pinned ? { pinned: true } : {}),
         ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
         ...(hasRecentError && latestRunErrorAt > 0 ? { lastErrorAt: latestRunErrorAt } : {}),
       };
       return {
-        ...row,
+        ...sanitizeSessionReadFieldsForPrincipal(row, callerPrincipalId),
         runtimeSummary,
         ...(titleSvc?.isNaming(row.id) ? { titleNaming: true } : {}),
       };

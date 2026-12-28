@@ -207,6 +207,7 @@ export function BotPage(props: BotPageProps) {
     send: (text, attachmentIds) => optimisticSend.send(text, attachmentIds),
     getScrollEl: () => scroll,
     scrollController,
+    onClearUnreadAnchor: () => unreadAnchor.clearForActiveSession(),
     showNotice,
     t,
   });
