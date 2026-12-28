@@ -12,9 +12,13 @@ import {
 } from '@tidehand/remote-protocol';
 import type { Item, Store } from '../../shared/host';
 import {
+  aggregateReleaseNotesSince,
   compareSemver,
+  DEFAULT_DESKTOP_UPDATE_MIRROR_URL,
   evaluatePolicyMinimumVersion,
+  parseReleasesNotesDocument,
   parseUpdatePolicyDocument,
+  resolveDesktopUpdateMirrorUrl,
   validateCustomUpdateFeedUrl,
 } from '../../shared/update-policy';
 import { createRemoteGateway } from '../remote';
@@ -38,6 +42,7 @@ import {
   getIdleAutoInstallBlockReason,
 } from './update-readiness';
 import { createUpdateService, type UpdateBackend } from './updater';
+import { createQuitUpdateHandoverGuard } from './quit-update-handover';
 
 function createMemoryStore(): Store {
   const tables = new Map<string, Map<string, Item>>();
@@ -1097,4 +1102,531 @@ test('public repo zero-release error without 404 resolves to up_to_date, missing
 
   backendService.dispose();
   service.dispose();
+});
+
+test('desktop-in-app-updates: mirror URL resolution & multi-version localized release notes aggregation', () => {
+  equal(resolveDesktopUpdateMirrorUrl(undefined), DEFAULT_DESKTOP_UPDATE_MIRROR_URL);
+  equal(resolveDesktopUpdateMirrorUrl(''), DEFAULT_DESKTOP_UPDATE_MIRROR_URL);
+  equal(resolveDesktopUpdateMirrorUrl('none'), undefined);
+  equal(resolveDesktopUpdateMirrorUrl('github'), undefined);
+  equal(resolveDesktopUpdateMirrorUrl('https://mirror.example.com/desktop/'), 'https://mirror.example.com/desktop');
+
+  const entries = parseReleasesNotesDocument({
+    schemaVersion: 1,
+    releases: [
+      {
+        version: '0.1.40',
+        notes: 'English 40',
+        notesByLocale: { en: 'English 40', 'zh-CN': 'ZH-CN 40' },
+      },
+      {
+        version: '0.1.39',
+        notes: 'English 39',
+        notesByLocale: { en: 'English 39', 'zh-CN': 'ZH-CN 39' },
+      },
+      {
+        version: '0.1.38',
+        notes: 'Old 38',
+      },
+    ],
+  });
+  equal(entries.length, 3);
+  equal(
+    aggregateReleaseNotesSince(entries, '0.1.38', '0.1.40', 'zh-CN'),
+    '## v0.1.40\n\nZH-CN 40\n\n## v0.1.39\n\nZH-CN 39',
+  );
+  equal(aggregateReleaseNotesSince(entries, '0.1.39', '0.1.40', 'en'), 'English 40');
+});
+
+test('desktop-in-app-updates: mirror-first check & download automatically fall back to GitHub Releases', async () => {
+  const feedCalls: Array<Record<string, unknown>> = [];
+  let checkCount = 0;
+  let downloadCount = 0;
+  let lastQuitArgs: { silent?: boolean; forceRun?: boolean; autoRun?: boolean } | null = null;
+
+  const adapterObj = {
+    autoDownload: true,
+    autoInstallOnAppQuit: true,
+    autoRunAppAfterInstall: true,
+    allowPrerelease: false,
+    allowDowngrade: false,
+    channel: null as string | null,
+    setFeedURL(opts: Record<string, unknown>) {
+      feedCalls.push(opts);
+    },
+    async checkForUpdates() {
+      checkCount += 1;
+      // 1st check (mirror) fails with 503 -> must fail over to GitHub.
+      if (checkCount === 1) throw new Error('HttpError: 503 Service Unavailable');
+      return {
+        isUpdateAvailable: true,
+        updateInfo: {
+          version: '0.1.40',
+          releaseDate: '2026-12-27T00:00:00Z',
+          releaseNotes: 'Fallback GitHub notes',
+          files: [{ url: 'TideHand-0.1.40-mac-arm64.zip', size: 100_000_000 }],
+        },
+      };
+    },
+    async downloadUpdate() {
+      downloadCount += 1;
+      return ['/tmp/TideHand-0.1.40-mac-arm64.zip'];
+    },
+    quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean) {
+      lastQuitArgs = { silent: isSilent, forceRun: isForceRunAfter, autoRun: adapterObj.autoRunAppAfterInstall };
+    },
+    on() {},
+    off() {},
+  };
+
+  const backend = await createElectronUpdaterBackend({
+    platform: 'darwin',
+    arch: 'arm64',
+    loadUpdater: async () => adapterObj,
+    fetchImpl: async () => new Response('not found', { status: 404 }),
+  });
+  ok(backend);
+
+  const checkRes = await backend.check(
+    {
+      sourceMode: 'official',
+      channel: 'stable',
+      githubRepo: 'FiftySea-Labs/tidehand',
+      officialMirrorUrl: 'https://updates.tidehand.app',
+      locale: 'zh-CN',
+    },
+    '0.1.38',
+  );
+  equal(checkRes.available, true);
+  equal(checkRes.release?.version, '0.1.40');
+  equal(feedCalls[0]?.provider, 'generic');
+  equal(feedCalls[1]?.provider, 'github');
+
+  await backend.download?.(
+    {
+      sourceMode: 'official',
+      channel: 'stable',
+      githubRepo: 'FiftySea-Labs/tidehand',
+      officialMirrorUrl: 'https://updates.tidehand.app',
+    },
+    () => {},
+  );
+  equal(downloadCount, 1);
+
+  await backend.quitAndInstall({ relaunch: false });
+  deepEqual(lastQuitArgs, { silent: false, forceRun: false, autoRun: false });
+});
+
+test('desktop-in-app-updates: stall watchdog survives slow steady transfers and aborts on zero-byte stall', async () => {
+  const store = createMemoryStore();
+  // Slow steady transfer: total > stallMs (90ms > 45ms), but progress ticks every 20ms -> succeeds.
+  const steadyBackend: UpdateBackend = {
+    nativeInstallSupported: true,
+    async check() {
+      return { available: true, release: { version: '0.1.40' } };
+    },
+    async download(_cfg, onProgress) {
+      for (let i = 1; i <= 4; i += 1) {
+        await new Promise((r) => setTimeout(r, 20));
+        onProgress?.({ percent: i * 25, transferredBytes: i * 1000, totalBytes: 4000, bytesPerSecond: 50_000 });
+      }
+      return { release: { version: '0.1.40' } };
+    },
+    quitAndInstall() {},
+  };
+  const steadyService = createUpdateService({
+    store,
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    openExternalUrl: async () => {},
+    backend: steadyBackend,
+    downloadStallTimeoutMs: 45,
+    downloadMaxTimeoutMs: 2_000,
+  });
+  const okState = await steadyService.checkForUpdates();
+  equal(okState.status, 'downloaded');
+  steadyService.dispose();
+
+  // Hung socket: zero bytes arrive -> aborts cleanly with UPDATE_DOWNLOAD_TIMEOUT.
+  let cancelled = false;
+  const hungBackend: UpdateBackend = {
+    nativeInstallSupported: true,
+    async check() {
+      return { available: true, release: { version: '0.1.40' } };
+    },
+    download() {
+      return new Promise(() => {
+        // Intentionally never resolves to simulate a stalled socket.
+      });
+    },
+    cancelDownload() {
+      cancelled = true;
+    },
+    quitAndInstall() {},
+  };
+  const hungService = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    openExternalUrl: async () => {},
+    backend: hungBackend,
+    downloadStallTimeoutMs: 35,
+    downloadMaxTimeoutMs: 500,
+  });
+  const errState = await hungService.checkForUpdates();
+  equal(errState.status, 'error');
+  equal(errState.errorCode, 'UPDATE_DOWNLOAD_TIMEOUT');
+  equal(cancelled, true);
+  hungService.dispose();
+});
+
+test('desktop-in-app-updates: skipVersion, dismissSucceededUpgrade, moveToApplications, when_idle, and installOnQuit', async () => {
+  const store = createMemoryStore();
+  let activeRuns = 0;
+  let movedCalled = false;
+  let scheduledVersion = '';
+  let cancelledSchedule = false;
+  let relaunchArg: boolean | undefined;
+
+  const backend: UpdateBackend = {
+    nativeInstallSupported: true,
+    async check() {
+      return { available: true, downloaded: true, release: { version: '0.1.40', notes: 'Release highlights' } };
+    },
+    quitAndInstall(opts) {
+      relaunchArg = opts?.relaunch;
+    },
+  };
+
+  const service = createUpdateService({
+    store,
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => activeRuns,
+    openExternalUrl: async () => {},
+    backend,
+    succeededUpgrade: { fromVersion: '0.1.37', targetVersion: '0.1.38', completedAt: 1_700_000_000_000 },
+    moveToApplications: () => {
+      movedCalled = true;
+      return true;
+    },
+    scheduleInstallWhenIdle: async (version) => {
+      scheduledVersion = version;
+    },
+    cancelScheduledInstall: () => {
+      cancelledSchedule = true;
+    },
+  });
+
+  // Initial state exposes installOnQuit: true and succeededUpgrade.
+  equal(service.getState().preferences.installOnQuit, true);
+  equal(service.getState().succeededUpgrade?.targetVersion, '0.1.38');
+
+  // Dismissing succeededUpgrade persists and removes it from state.
+  await service.handlers['updates.dismissSucceededUpgrade']!({ version: '0.1.38' });
+  equal(service.getState().succeededUpgrade, undefined);
+
+  // Skip version persists skippedVersion.
+  await service.checkForUpdates();
+  await service.handlers['updates.skipVersion']!({ version: '0.1.40' });
+  equal(service.getState().skippedVersion, '0.1.40');
+
+  // Local moveToApplications and when_idle scheduling delegate cleanly.
+  const moveRes = (await service.handlers['updates.moveToApplications']!({})) as { moved: boolean };
+  equal(moveRes.moved, true);
+  equal(movedCalled, true);
+
+  await service.handlers['updates.scheduleInstallWhenIdle']!({ expectedVersion: '0.1.40' });
+  equal(scheduledVersion, '0.1.40');
+  await service.handlers['updates.cancelScheduledInstall']!({});
+  equal(cancelledSchedule, true);
+
+  // installOnQuit refuses when active runs exist, and hands off silently (`relaunch: false`) when idle.
+  activeRuns = 1;
+  equal(service.canInstallOnQuit(), false);
+  activeRuns = 0;
+  equal(service.canInstallOnQuit(), true);
+  const quitRes = await service.installOnQuit();
+  equal(quitRes.started, true);
+  equal(relaunchArg, false);
+
+  service.dispose();
+});
+
+test('CR regressions: download cancel skips GitHub failover, attempt reset preserves stall watchdog, and stale GitHub recheck rejects', async () => {
+  // 1. Cancelled mirror download must NOT trigger an orphan GitHub download.
+  const providersUsed: string[] = [];
+  let githubDownloadCalls = 0;
+  let rejectMirrorDownload: ((err: Error) => void) | undefined;
+  let cancelTokenCancelled = false;
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+
+  const cancelAdapter = {
+    autoDownload: true,
+    autoInstallOnAppQuit: true,
+    allowPrerelease: false,
+    allowDowngrade: false,
+    channel: null as string | null,
+    setFeedURL(opts: Record<string, unknown>) {
+      providersUsed.push(String(opts.provider));
+    },
+    async checkForUpdates() {
+      return {
+        isUpdateAvailable: true,
+        updateInfo: { version: '0.1.40', files: [{ url: 'TideHand-0.1.40-mac-arm64.zip', size: 1000 }] },
+        cancellationToken: {
+          get cancelled() {
+            return cancelTokenCancelled;
+          },
+          cancel() {
+            cancelTokenCancelled = true;
+            rejectMirrorDownload?.(Object.assign(new Error('Cancelled'), { name: 'CancellationError' }));
+          },
+        },
+      };
+    },
+    async downloadUpdate() {
+      if (providersUsed[providersUsed.length - 1] === 'github') {
+        githubDownloadCalls += 1;
+        return ['/tmp/github.zip'];
+      }
+      return await new Promise((_resolve, reject) => {
+        rejectMirrorDownload = reject;
+      });
+    },
+    quitAndInstall() {},
+    on(event: string, fn: (...args: unknown[]) => void) {
+      const set = listeners.get(event) ?? new Set();
+      set.add(fn);
+      listeners.set(event, set);
+    },
+    off(event: string, fn: (...args: unknown[]) => void) {
+      listeners.get(event)?.delete(fn);
+    },
+  };
+
+  const cancelBackend = await createElectronUpdaterBackend({
+    platform: 'darwin',
+    arch: 'arm64',
+    loadUpdater: async () => cancelAdapter,
+    fetchImpl: async () => new Response('not found', { status: 404 }),
+  });
+  ok(cancelBackend);
+  const cancelService = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    openExternalUrl: async () => {},
+    backend: cancelBackend,
+    officialMirrorUrl: 'https://updates.tidehand.app',
+    downloadStallTimeoutMs: 35,
+    downloadMaxTimeoutMs: 500,
+  });
+  const cancelledState = await cancelService.checkForUpdates();
+  equal(cancelledState.status, 'error');
+  equal(cancelledState.errorCode, 'UPDATE_DOWNLOAD_TIMEOUT');
+  equal(githubDownloadCalls, 0);
+  cancelService.dispose();
+
+  // 2. Mirror -> GitHub failover resets progress high-water mark via `attempt` so stall watchdog does not false-fire.
+  const failoverService = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    openExternalUrl: async () => {},
+    backend: {
+      nativeInstallSupported: true,
+      async check() {
+        return { available: true, release: { version: '0.1.40' } };
+      },
+      async download(_cfg, onProgress) {
+        // Attempt 1 (mirror) reaches 40% (4000 bytes), then fails over to attempt 2 (GitHub) starting from 0.
+        onProgress?.({ percent: 40, transferredBytes: 4000, totalBytes: 10000, bytesPerSecond: 1000, attempt: 1 });
+        await new Promise((r) => setTimeout(r, 20));
+        onProgress?.({ percent: 0, transferredBytes: 0, totalBytes: 10000, bytesPerSecond: 0, attempt: 2 });
+        for (let i = 1; i <= 4; i += 1) {
+          await new Promise((r) => setTimeout(r, 20));
+          onProgress?.({
+            percent: i * 8,
+            transferredBytes: i * 800,
+            totalBytes: 10000,
+            bytesPerSecond: 1000,
+            attempt: 2,
+          });
+        }
+        return { release: { version: '0.1.40' } };
+      },
+      quitAndInstall() {},
+    },
+    downloadStallTimeoutMs: 45,
+    downloadMaxTimeoutMs: 2_000,
+  });
+  const failoverState = await failoverService.checkForUpdates();
+  equal(failoverState.status, 'downloaded');
+  failoverService.dispose();
+
+  // 3. GitHub failover recheck with stale version rejects cleanly instead of downloading wrong payload.
+  let staleFeedProvider = '';
+  let staleGithubDownloads = 0;
+  const staleBackend = await createElectronUpdaterBackend({
+    platform: 'darwin',
+    arch: 'arm64',
+    loadUpdater: async () => ({
+      autoDownload: true,
+      autoInstallOnAppQuit: true,
+      allowPrerelease: false,
+      allowDowngrade: false,
+      channel: null,
+      setFeedURL(opts: Record<string, unknown>) {
+        staleFeedProvider = String(opts.provider);
+      },
+      async checkForUpdates() {
+        if (staleFeedProvider === 'generic') {
+          return { isUpdateAvailable: true, updateInfo: { version: '0.1.40' } };
+        }
+        // GitHub still at current version 0.1.38.
+        return { isUpdateAvailable: false, updateInfo: { version: '0.1.38' } };
+      },
+      async downloadUpdate() {
+        if (staleFeedProvider === 'generic') throw new Error('HttpError: 502 Bad Gateway');
+        staleGithubDownloads += 1;
+        return ['/tmp/wrong.zip'];
+      },
+      quitAndInstall() {},
+      on() {},
+      off() {},
+    }),
+    fetchImpl: async () => new Response('not found', { status: 404 }),
+  });
+  ok(staleBackend);
+  await staleBackend.check(
+    {
+      sourceMode: 'official',
+      channel: 'stable',
+      githubRepo: 'FiftySea-Labs/tidehand',
+      officialMirrorUrl: 'https://updates.tidehand.app',
+    },
+    '0.1.38',
+  );
+  await rejects(
+    () =>
+      staleBackend.download!(
+        {
+          sourceMode: 'official',
+          channel: 'stable',
+          githubRepo: 'FiftySea-Labs/tidehand',
+          officialMirrorUrl: 'https://updates.tidehand.app',
+        },
+        () => {},
+      ),
+    (err: unknown) => err instanceof Error && err.message === 'UPDATE_SERVER_ERROR',
+  );
+  equal(staleGithubDownloads, 0);
+});
+
+test('CR regressions: quit handover guard blocks reentrancy, remote restarting blocks installOnQuit, and upgrade notes persist', async () => {
+  // 1. Reentrancy guard absorbs repeated Cmd+Q while installOnQuit is in flight, and never re-intercepts on fallback.
+  const guard = createQuitUpdateHandoverGuard();
+  let resolveInstall: ((v: { started: boolean }) => void) | undefined;
+  let installCalls = 0;
+  let preventCalls = 0;
+  let fallbackCalls = 0;
+
+  const target = {
+    canInstallOnQuit: () => installCalls === 0,
+    installOnQuit: () => {
+      installCalls += 1;
+      return new Promise<{ started: boolean }>((resolve) => {
+        resolveInstall = resolve;
+      });
+    },
+  };
+
+  equal(
+    guard.intercept({
+      updater: target,
+      preventQuit: () => {
+        preventCalls += 1;
+      },
+      onFallbackNormalQuit: () => {
+        fallbackCalls += 1;
+      },
+    }),
+    true,
+  );
+  // Second Cmd+Q during shutdown is absorbed without starting a second install or falling through.
+  equal(
+    guard.intercept({
+      updater: target,
+      preventQuit: () => {
+        preventCalls += 1;
+      },
+      onFallbackNormalQuit: () => {
+        fallbackCalls += 1;
+      },
+    }),
+    true,
+  );
+  equal(installCalls, 1);
+  equal(preventCalls, 2);
+
+  // If handover returns started=false, fallback fires once and subsequent before-quit passes through cleanly.
+  resolveInstall?.({ started: false });
+  await Promise.resolve();
+  await Promise.resolve();
+  equal(fallbackCalls, 1);
+  equal(
+    guard.intercept({
+      updater: { canInstallOnQuit: () => true, installOnQuit: async () => ({ started: true }) },
+      preventQuit: () => {
+        preventCalls += 1;
+      },
+      onFallbackNormalQuit: () => {
+        fallbackCalls += 1;
+      },
+    }),
+    false,
+  );
+
+  // 2. Active remote restarting phase blocks local installOnQuit race.
+  const remoteRestartService = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.38',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    getPendingRestart: () => ({
+      mode: 'now',
+      targetVersion: '0.1.40',
+      phase: 'restarting',
+      requestedAt: Date.now(),
+      waitingReasons: [],
+    }),
+    openExternalUrl: async () => {},
+    backend: {
+      nativeInstallSupported: true,
+      async check() {
+        return { available: true, downloaded: true, release: { version: '0.1.40' } };
+      },
+      quitAndInstall() {},
+    },
+  });
+  await remoteRestartService.checkForUpdates();
+  equal(remoteRestartService.canInstallOnQuit(), false);
+  remoteRestartService.dispose();
+
+  // 3. writeUpdateInstallRecord persists release notes into reconciled succeededUpgrade.
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-upgrade-notes-'));
+  try {
+    writeUpdateInstallRecord(dir, '0.1.37', '0.1.38', Date.now(), '## Highlights\n- Instant updates');
+    const reconciled = reconcilePreviousUpdateInstall(dir, '0.1.38');
+    equal(reconciled.succeededUpgrade?.fromVersion, '0.1.37');
+    equal(reconciled.succeededUpgrade?.targetVersion, '0.1.38');
+    equal(reconciled.succeededUpgrade?.notes, '## Highlights\n- Instant updates');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

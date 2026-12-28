@@ -10,6 +10,7 @@ export interface DesktopTrayStatus {
   todayTokens?: number;
   todayApiCostUsd?: number;
   lowestQuotaRemainingPercent?: number;
+  downloadedUpdateVersion?: string;
 }
 
 export interface DesktopTrayOptions {
@@ -17,6 +18,7 @@ export interface DesktopTrayOptions {
   onOpen: () => void;
   onToggleSchedules: () => void;
   onCheckUpdates: () => void;
+  onInstallUpdate?: () => void;
   onQuit: () => void;
 }
 
@@ -99,6 +101,14 @@ export function createDesktopTray(options: DesktopTrayOptions) {
           label: status.scheduleRunning ? t('main.tray.pauseSchedules') : t('main.tray.resumeSchedules'),
           click: options.onToggleSchedules,
         },
+        ...(status.downloadedUpdateVersion && options.onInstallUpdate
+          ? [
+              {
+                label: t('main.tray.restartToUpdate', { version: status.downloadedUpdateVersion }),
+                click: options.onInstallUpdate,
+              },
+            ]
+          : []),
         { label: t('main.tray.checkUpdates'), click: options.onCheckUpdates },
         { type: 'separator' },
         { label: t('main.tray.quitApp'), click: options.onQuit },
@@ -145,7 +155,8 @@ export function createDesktopTray(options: DesktopTrayOptions) {
         next.remoteConnectedCount === status.remoteConnectedCount &&
         next.todayTokens === status.todayTokens &&
         next.todayApiCostUsd === status.todayApiCostUsd &&
-        next.lowestQuotaRemainingPercent === status.lowestQuotaRemainingPercent
+        next.lowestQuotaRemainingPercent === status.lowestQuotaRemainingPercent &&
+        next.downloadedUpdateVersion === status.downloadedUpdateVersion
       ) {
         return;
       }

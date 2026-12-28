@@ -1,3 +1,4 @@
+import type { RemoteHostUpdatePendingRestart } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
 import {
   compareSemver,
@@ -17,6 +18,8 @@ import {
   type UpdateDownloadProgress,
   type UpdateReleaseInfo,
 } from './electron-updater-adapter';
+import { DEFAULT_PREWARM_DELAY_MS } from './update-cache-prewarm';
+import type { SucceededUpgradeInfo } from './update-install-guard';
 import {
   evaluateUpdateReadiness,
   getIdleAutoInstallBlockReason,
@@ -45,6 +48,7 @@ export interface UpdatePreferences {
   autoCheck: boolean;
   autoDownload: boolean;
   autoInstallOnIdle: boolean;
+  installOnQuit: boolean;
   channel: UpdateChannel;
 }
 
@@ -68,6 +72,9 @@ export interface UpdateState {
   previousFailedVersion?: string | null;
   autoInstallSuppressed?: boolean;
   requiredUpdate?: ForcedUpdateEvaluation;
+  skippedVersion?: string;
+  succeededUpgrade?: SucceededUpgradeInfo;
+  pendingRestart?: RemoteHostUpdatePendingRestart;
 }
 
 export interface UpdateServiceOptions {
@@ -82,7 +89,14 @@ export interface UpdateServiceOptions {
   isRemoteInteractiveActive?: () => boolean;
   isMacApplicationsFolderOk?: () => boolean;
   getSystemIdle?: () => { state: UpdateSystemIdleState; idleSeconds: number };
-  beforeInstall?: (targetVersion: string) => Promise<void>;
+  getLanguage?: () => string;
+  beforeInstall?: (targetVersion: string, notes?: string) => Promise<void>;
+  onInstallFailed?: () => void;
+  moveToApplications?: () => boolean | Promise<boolean>;
+  getPendingRestart?: () => RemoteHostUpdatePendingRestart | undefined;
+  scheduleInstallWhenIdle?: (expectedVersion: string) => Promise<unknown>;
+  cancelScheduledInstall?: () => Promise<unknown> | unknown;
+  prewarmBaseline?: (signal: AbortSignal, channel: UpdateChannel) => Promise<unknown>;
   openExternalUrl: (url: string) => Promise<void>;
   backend?: UpdateBackend;
   githubRepo?: string;
@@ -90,33 +104,44 @@ export interface UpdateServiceOptions {
   policyBaseUrl?: string;
   allowLoopbackCustomUrl?: boolean;
   previousFailedVersion?: string | null;
+  succeededUpgrade?: SucceededUpgradeInfo;
   autoInstallSuppressed?: boolean;
   initialCheckDelayMs?: number;
+  prewarmDelayMs?: number;
   pollIntervalMs?: number;
   wakeRecheckThresholdMs?: number;
   checkTimeoutMs?: number;
   downloadTimeoutMs?: number;
+  downloadStallTimeoutMs?: number;
+  downloadMaxTimeoutMs?: number;
   onChange?: () => void;
   onLog?: (level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>) => void;
   now?: () => number;
   fetchImpl?: typeof fetch;
 }
 
-type StoredUpdatePreferences = Item & UpdatePreferences & { version: number };
+type StoredUpdatePreferencesPayload = UpdatePreferences & {
+  skippedVersion?: string;
+  dismissedUpgradeVersion?: string;
+};
+
+type StoredUpdatePreferences = Item & StoredUpdatePreferencesPayload & { version: number };
 
 const PREFS_RECORD_ID = 'desktop-updates';
 const DEFAULT_GITHUB_REPO = 'FiftySea-Labs/tidehand';
 const DEFAULT_INITIAL_CHECK_DELAY_MS = 15_000;
-const DEFAULT_POLL_INTERVAL_MS = 4 * 60 * 60 * 1_000;
-const DEFAULT_WAKE_RECHECK_THRESHOLD_MS = 60 * 60 * 1_000;
+const DEFAULT_POLL_INTERVAL_MS = 60 * 60 * 1_000;
+const DEFAULT_WAKE_RECHECK_THRESHOLD_MS = 30 * 60 * 1_000;
 const DEFAULT_CHECK_TIMEOUT_MS = 90_000;
-const DEFAULT_DOWNLOAD_TIMEOUT_MS = 120_000;
+const DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
+const DEFAULT_DOWNLOAD_MAX_TIMEOUT_MS = 30 * 60 * 1_000;
 
 const DEFAULT_PREFERENCES: UpdatePreferences = {
   sourceMode: 'official',
   autoCheck: true,
   autoDownload: true,
   autoInstallOnIdle: false,
+  installOnQuit: true,
   channel: 'stable',
 };
 
@@ -136,6 +161,65 @@ function withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<
       },
       (err) => {
         clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function withStallTimeout<T>(
+  run: (touch: () => void) => Promise<T>,
+  stallMs: number,
+  maxMs: number,
+  code: string,
+  onTimeout?: () => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    let maxTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      stallTimer = undefined;
+      maxTimer = undefined;
+    };
+
+    const failTimeout = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        onTimeout?.();
+      } catch {
+        // Best-effort download cancellation on stall timeout.
+      }
+      reject(new HostError(code));
+    };
+
+    const armStall = () => {
+      if (settled) return;
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(failTimeout, stallMs);
+      stallTimer.unref?.();
+    };
+
+    armStall();
+    maxTimer = setTimeout(failTimeout, Math.max(stallMs, maxMs));
+    maxTimer.unref?.();
+
+    run(armStall).then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(err);
       },
     );
@@ -163,10 +247,13 @@ export function createUpdateService(options: UpdateServiceOptions) {
       allowLoopbackHttp: options.allowLoopbackCustomUrl,
     });
   const initialCheckDelayMs = options.initialCheckDelayMs ?? DEFAULT_INITIAL_CHECK_DELAY_MS;
+  const prewarmDelayMs = options.prewarmDelayMs ?? DEFAULT_PREWARM_DELAY_MS;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const wakeRecheckThresholdMs = options.wakeRecheckThresholdMs ?? DEFAULT_WAKE_RECHECK_THRESHOLD_MS;
   const checkTimeoutMs = options.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
-  const downloadTimeoutMs = options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
+  const downloadStallTimeoutMs =
+    options.downloadStallTimeoutMs ?? options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS;
+  const downloadMaxTimeoutMs = options.downloadMaxTimeoutMs ?? DEFAULT_DOWNLOAD_MAX_TIMEOUT_MS;
 
   let status: UpdateStatusKind = options.isPackaged || options.backend ? 'idle' : 'unsupported';
   let availableRelease: UpdateReleaseInfo | undefined;
@@ -181,10 +268,23 @@ export function createUpdateService(options: UpdateServiceOptions) {
   let installing = false;
   let disposed = false;
   let initialTimer: ReturnType<typeof setTimeout> | undefined;
+  let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
+  let prewarmAbort: AbortController | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let lastBusyAtMs: number | null = null;
   let lastResumeAtMs: number | null = null;
   const stateListeners = new Set<(state: UpdateState) => void>();
+
+  function abortPrewarm(): void {
+    if (prewarmTimer) {
+      clearTimeout(prewarmTimer);
+      prewarmTimer = undefined;
+    }
+    if (prewarmAbort) {
+      prewarmAbort.abort();
+      prewarmAbort = undefined;
+    }
+  }
 
   function notifyChange(): void {
     options.onChange?.();
@@ -212,17 +312,40 @@ export function createUpdateService(options: UpdateServiceOptions) {
         typeof stored?.autoInstallOnIdle === 'boolean'
           ? stored.autoInstallOnIdle
           : DEFAULT_PREFERENCES.autoInstallOnIdle,
+      installOnQuit:
+        typeof stored?.installOnQuit === 'boolean' ? stored.installOnQuit : DEFAULT_PREFERENCES.installOnQuit,
       channel: stored?.channel === 'beta' ? 'beta' : 'stable',
+      ...(typeof stored?.skippedVersion === 'string' && stored.skippedVersion.trim()
+        ? { skippedVersion: stored.skippedVersion.trim() }
+        : {}),
+      ...(typeof stored?.dismissedUpgradeVersion === 'string' && stored.dismissedUpgradeVersion.trim()
+        ? { dismissedUpgradeVersion: stored.dismissedUpgradeVersion.trim() }
+        : {}),
     };
   }
 
+  function persistPreferences(next: StoredUpdatePreferencesPayload, currentVersionCounter: number): void {
+    options.store.put<StoredUpdatePreferences>(STORE_TABLES.settings, {
+      id: PREFS_RECORD_ID,
+      version: currentVersionCounter + 1,
+      ...next,
+    });
+  }
+
   function buildBackendConfig(prefs: UpdatePreferences): UpdateBackendConfig {
+    let locale: string | undefined;
+    try {
+      locale = options.getLanguage?.();
+    } catch {
+      locale = undefined;
+    }
     return {
       sourceMode: prefs.sourceMode,
       channel: prefs.channel,
       customFeedUrl: prefs.customFeedUrl,
       githubRepo,
       officialMirrorUrl: options.officialMirrorUrl,
+      ...(locale ? { locale } : {}),
     };
   }
 
@@ -273,6 +396,11 @@ export function createUpdateService(options: UpdateServiceOptions) {
   function getState(): UpdateState {
     const prefs = readPreferences();
     const readiness = computeReadiness(false);
+    const activeSucceededUpgrade =
+      options.succeededUpgrade && prefs.dismissedUpgradeVersion !== options.succeededUpgrade.targetVersion
+        ? options.succeededUpgrade
+        : undefined;
+    const pendingRestart = options.getPendingRestart?.();
     return {
       currentVersion: options.currentVersion,
       status,
@@ -283,6 +411,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
         autoCheck: prefs.autoCheck,
         autoDownload: prefs.autoDownload,
         autoInstallOnIdle: prefs.autoInstallOnIdle,
+        installOnQuit: prefs.installOnQuit,
         channel: prefs.channel,
       },
       ...(availableRelease ? { availableRelease } : {}),
@@ -300,6 +429,9 @@ export function createUpdateService(options: UpdateServiceOptions) {
       ...(options.previousFailedVersion ? { previousFailedVersion: options.previousFailedVersion } : {}),
       ...(options.autoInstallSuppressed ? { autoInstallSuppressed: true } : {}),
       ...(requiredUpdate?.required ? { requiredUpdate } : {}),
+      ...(prefs.skippedVersion ? { skippedVersion: prefs.skippedVersion } : {}),
+      ...(activeSucceededUpgrade ? { succeededUpgrade: activeSucceededUpgrade } : {}),
+      ...(pendingRestart ? { pendingRestart } : {}),
     };
   }
 
@@ -332,6 +464,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
       return getState();
     }
 
+    abortPrewarm();
     const previousDownloaded = downloadedRelease;
     status = isSuperseding ? 'superseding' : 'downloading';
     downloadProgress = { percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 };
@@ -341,13 +474,30 @@ export function createUpdateService(options: UpdateServiceOptions) {
 
     downloadingPromise = (async () => {
       try {
-        const result = await withTimeout(
-          backend.download!(buildBackendConfig(prefs), (progress) => {
-            downloadProgress = progress;
-            notifyChange();
-          }),
-          downloadTimeoutMs,
+        let lastAttempt = 1;
+        let lastTransferred = -1;
+        let lastPercent = -1;
+        const result = await withStallTimeout(
+          (touch) =>
+            backend.download!(buildBackendConfig(prefs), (progress) => {
+              if (progress.attempt !== undefined && progress.attempt !== lastAttempt) {
+                lastAttempt = progress.attempt;
+                lastTransferred = -1;
+                lastPercent = -1;
+                touch();
+              }
+              if (progress.transferredBytes > lastTransferred || progress.percent > lastPercent) {
+                lastTransferred = Math.max(lastTransferred, progress.transferredBytes);
+                lastPercent = Math.max(lastPercent, progress.percent);
+                touch();
+              }
+              downloadProgress = progress;
+              notifyChange();
+            }),
+          downloadStallTimeoutMs,
+          downloadMaxTimeoutMs,
           'UPDATE_DOWNLOAD_TIMEOUT',
+          () => backend.cancelDownload?.(),
         );
         const completed = result.release ?? availableRelease;
         downloadedRelease = completed;
@@ -487,6 +637,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
   }> {
     const force = input.force === true;
     const unattended = input.unattended === true;
+    const relaunch = input.relaunch !== false;
     const readiness = computeReadiness(unattended);
 
     if (readiness.reasons.includes('move_to_applications_required')) {
@@ -516,23 +667,42 @@ export function createUpdateService(options: UpdateServiceOptions) {
       return { started: true };
     }
 
+    abortPrewarm();
     installing = true;
     status = 'installing';
     notifyChange();
     const targetVersion = downloadedRelease?.version ?? availableRelease?.version ?? 'latest';
+    const targetNotes = downloadedRelease?.notes ?? availableRelease?.notes;
     try {
       await backend.prepareInstall?.();
-      await options.beforeInstall?.(targetVersion);
-      await backend.quitAndInstall();
+      await options.beforeInstall?.(targetVersion, targetNotes);
+      await backend.quitAndInstall({ relaunch });
       return { started: true };
     } catch (error) {
       installing = false;
+      options.onInstallFailed?.();
       status = 'error';
       errorCode = error instanceof HostError ? error.code : 'UPDATE_INSTALL_FAILED';
       errorMessage = error instanceof Error ? error.message : 'UPDATE_INSTALL_FAILED';
       notifyChange();
       throw error;
     }
+  }
+
+  function canInstallOnQuit(): boolean {
+    if (disposed || installing) return false;
+    if (!backend.nativeInstallSupported || status !== 'downloaded') return false;
+    if (options.autoInstallSuppressed) return false;
+    if (options.getPendingRestart?.()?.phase === 'restarting') return false;
+    const prefs = readPreferences();
+    if (!prefs.installOnQuit) return false;
+    return computeReadiness(false).safeToRestart;
+  }
+
+  async function installOnQuit(): Promise<{ started: boolean }> {
+    if (!canInstallOnQuit()) return { started: false };
+    const result = await installAndRestart({ force: false, unattended: false, relaunch: false });
+    return { started: result.started };
   }
 
   async function maybeInstallOnIdle(): Promise<{ triggered: boolean; blockReason: string | null }> {
@@ -571,6 +741,23 @@ export function createUpdateService(options: UpdateServiceOptions) {
     }, initialCheckDelayMs);
     initialTimer.unref?.();
 
+    if (options.prewarmBaseline && !prewarmTimer) {
+      prewarmTimer = setTimeout(() => {
+        prewarmTimer = undefined;
+        if (disposed || downloadingPromise || installing) return;
+        const prefs = readPreferences();
+        if (prefs.sourceMode === 'disabled' || !prefs.autoDownload) return;
+        const controller = new AbortController();
+        prewarmAbort = controller;
+        void options.prewarmBaseline?.(controller.signal, prefs.channel).catch((error) => {
+          options.onLog?.('warn', 'Desktop update baseline pre-warm skipped', {
+            summary: sanitizeUpdateErrorSummary(error),
+          });
+        });
+      }, prewarmDelayMs);
+      prewarmTimer.unref?.();
+    }
+
     pollTimer = setInterval(() => {
       if (disposed) return;
       const prefs = readPreferences();
@@ -597,6 +784,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
     if (pollTimer) clearInterval(pollTimer);
     initialTimer = undefined;
     pollTimer = undefined;
+    abortPrewarm();
     backend.cancelDownload?.();
   }
 
@@ -608,19 +796,24 @@ export function createUpdateService(options: UpdateServiceOptions) {
       const nextAutoDownload = typeof input.autoDownload === 'boolean' ? input.autoDownload : current.autoDownload;
       const nextAutoInstallOnIdle =
         typeof input.autoInstallOnIdle === 'boolean' ? input.autoInstallOnIdle : current.autoInstallOnIdle;
+      const nextInstallOnQuit = typeof input.installOnQuit === 'boolean' ? input.installOnQuit : current.installOnQuit;
       const nextChannel: UpdateChannel =
         input.channel === 'beta' || input.channel === 'stable' ? input.channel : current.channel;
 
-      options.store.put<StoredUpdatePreferences>(STORE_TABLES.settings, {
-        id: PREFS_RECORD_ID,
-        version: current.version + 1,
-        // Always pin to official source (legacy sourceMode/customFeedUrl fields are ignored).
-        sourceMode: 'official',
-        autoCheck: nextAutoCheck,
-        autoDownload: nextAutoDownload,
-        autoInstallOnIdle: nextAutoInstallOnIdle,
-        channel: nextChannel,
-      });
+      persistPreferences(
+        {
+          // Always pin to official source (legacy sourceMode/customFeedUrl fields are ignored).
+          sourceMode: 'official',
+          autoCheck: nextAutoCheck,
+          autoDownload: nextAutoDownload,
+          autoInstallOnIdle: nextAutoInstallOnIdle,
+          installOnQuit: nextInstallOnQuit,
+          channel: nextChannel,
+          ...(current.skippedVersion ? { skippedVersion: current.skippedVersion } : {}),
+          ...(current.dismissedUpgradeVersion ? { dismissedUpgradeVersion: current.dismissedUpgradeVersion } : {}),
+        },
+        current.version,
+      );
 
       if (nextChannel !== current.channel) {
         // Drop cached release metadata when switching channels.
@@ -631,6 +824,78 @@ export function createUpdateService(options: UpdateServiceOptions) {
         status = options.isPackaged || options.backend ? 'idle' : 'unsupported';
       }
 
+      notifyChange();
+      return getState();
+    },
+    'updates.skipVersion': (input) => {
+      const current = readPreferences();
+      const raw = typeof input.version === 'string' ? input.version.trim().replace(/^v/i, '') : '';
+      persistPreferences(
+        {
+          sourceMode: 'official',
+          autoCheck: current.autoCheck,
+          autoDownload: current.autoDownload,
+          autoInstallOnIdle: current.autoInstallOnIdle,
+          installOnQuit: current.installOnQuit,
+          channel: current.channel,
+          ...(raw ? { skippedVersion: raw } : {}),
+          ...(current.dismissedUpgradeVersion ? { dismissedUpgradeVersion: current.dismissedUpgradeVersion } : {}),
+        },
+        current.version,
+      );
+      notifyChange();
+      return getState();
+    },
+    'updates.dismissSucceededUpgrade': (input) => {
+      const current = readPreferences();
+      const raw =
+        typeof input.version === 'string' && input.version.trim()
+          ? input.version.trim().replace(/^v/i, '')
+          : (options.succeededUpgrade?.targetVersion ?? '');
+      persistPreferences(
+        {
+          sourceMode: 'official',
+          autoCheck: current.autoCheck,
+          autoDownload: current.autoDownload,
+          autoInstallOnIdle: current.autoInstallOnIdle,
+          installOnQuit: current.installOnQuit,
+          channel: current.channel,
+          ...(current.skippedVersion ? { skippedVersion: current.skippedVersion } : {}),
+          ...(raw ? { dismissedUpgradeVersion: raw } : {}),
+        },
+        current.version,
+      );
+      notifyChange();
+      return getState();
+    },
+    'updates.moveToApplications': async () => {
+      if (!options.moveToApplications) {
+        throw new HostError('ACTION_UNSUPPORTED');
+      }
+      const moved = Boolean(await options.moveToApplications());
+      notifyChange();
+      return { moved };
+    },
+    'updates.scheduleInstallWhenIdle': async (input) => {
+      if (!options.scheduleInstallWhenIdle) {
+        throw new HostError('ACTION_UNSUPPORTED');
+      }
+      const expectedVersion =
+        typeof input.expectedVersion === 'string' && input.expectedVersion.trim()
+          ? input.expectedVersion.trim()
+          : (downloadedRelease?.version ?? availableRelease?.version ?? '');
+      if (!expectedVersion) {
+        throw new HostError('UPDATE_NO_AVAILABLE_RELEASE');
+      }
+      await options.scheduleInstallWhenIdle(expectedVersion);
+      notifyChange();
+      return getState();
+    },
+    'updates.cancelScheduledInstall': async () => {
+      if (!options.cancelScheduledInstall) {
+        throw new HostError('ACTION_UNSUPPORTED');
+      }
+      await options.cancelScheduledInstall();
       notifyChange();
       return getState();
     },
@@ -653,6 +918,8 @@ export function createUpdateService(options: UpdateServiceOptions) {
     checkForUpdates,
     downloadAvailableUpdate,
     installAndRestart,
+    canInstallOnQuit,
+    installOnQuit,
     maybeInstallOnIdle,
     startBackgroundPolling,
     onSystemResume,

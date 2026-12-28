@@ -1,4 +1,5 @@
 import { For, Show } from 'solid-js';
+import { SidebarUpdateBadge } from '../features/updates/SidebarUpdateBadge';
 import { usePreferences } from '../i18n/preferences';
 import { Icon } from '../ui/icons';
 import { href, operationsItems, type EntityKind } from './navigation';
@@ -90,16 +91,19 @@ export function SidebarFooter(props: {
           </button>
         </Show>
       </div>
-      <a
-        class="icon-button sidebar-settings-btn"
-        href={href('settings/overview')}
-        aria-label={t('desktop.base.settings')}
-        title={t('desktop.base.settings')}
-        aria-current={props.page === 'settings' ? 'page' : undefined}
-        onClick={props.onNavigate}
-      >
-        <Icon name="settings" size="md" />
-      </a>
+      <div class="sidebar-footer-right">
+        <SidebarUpdateBadge desktop={props.desktop} />
+        <a
+          class="icon-button sidebar-settings-btn"
+          href={href('settings/overview')}
+          aria-label={t('desktop.base.settings')}
+          title={t('desktop.base.settings')}
+          aria-current={props.page === 'settings' ? 'page' : undefined}
+          onClick={props.onNavigate}
+        >
+          <Icon name="settings" size="md" />
+        </a>
+      </div>
     </div>
   );
 }

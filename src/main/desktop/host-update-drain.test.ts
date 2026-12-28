@@ -15,6 +15,7 @@ import { createRemoteAuditStore } from '../remote/audit';
 import { createRemoteEventBus } from '../remote/event-bus';
 import { createRemoteGateway, type RemoteDeviceContext } from '../remote/gateway';
 import { openWorkspace } from '../storage/sqlite';
+import { createHostUpdatesBridge } from '../core/host/updates-bridge';
 import { createHostUpdateService, resolveHostUpdateSupport } from './host-update-drain';
 import { reconcilePreviousUpdateInstall, writeUpdateInstallRecord } from './update-install-guard';
 import { createUpdateService, type UpdateBackend } from './updater';
@@ -585,6 +586,65 @@ test('CR regressions (P0-1..P0-4, P1-1..P1-3, P2-3): delayed relaunch failure/fa
     hostUpdates.dispose();
     updater.dispose();
   } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createHostUpdatesBridge avoids mutual recursion between updates.getState and hostUpdates.getState and syncs local when_idle drain', async () => {
+  const dir = makeTempDir('tidehand-bridge-recursion-');
+  const store = openWorkspace(dir);
+  const prevAppImage = process.env.APPIMAGE;
+  if (process.platform === 'linux' && !prevAppImage) {
+    process.env.APPIMAGE = '/tmp/TideHand-test.AppImage';
+  }
+  try {
+    let activeRuns = 1;
+    let schedulerPaused = false;
+    const bridge = createHostUpdatesBridge({
+      store,
+      currentVersion: '0.1.38',
+      isPackaged: true,
+      getLanguage: () => 'zh-CN',
+      getActiveRunCount: () => activeRuns,
+      getActiveFileTransferCount: () => 0,
+      getActiveRuntimeDownloadCount: () => 0,
+      isBrowserTakeoverActive: () => false,
+      isRemoteInteractiveActive: () => false,
+      updateBackend: makeFakeBackend({ nextVersion: '0.1.40' }),
+      pauseScheduler: () => {
+        schedulerPaused = true;
+      },
+      resumeScheduler: () => {
+        schedulerPaused = false;
+      },
+      emitHostUpdateState: () => {},
+      emitHostRestarting: () => {},
+      onChange: () => {},
+    });
+
+    // Neither getter may recurse into the other.
+    const initialUpdateState = bridge.updates.getState();
+    const initialHostState = bridge.hostUpdates.getState();
+    assert.equal(initialUpdateState.currentVersion, '0.1.38');
+    assert.equal(initialHostState.currentVersion, '0.1.38');
+    assert.equal(initialUpdateState.pendingRestart, undefined);
+
+    bridge.updates.applyNativeEvent('downloaded', { version: '0.1.40', notes: 'Notes' });
+    await bridge.updates.handlers['updates.scheduleInstallWhenIdle']!({ expectedVersion: '0.1.40' });
+    assert.equal(schedulerPaused, true);
+    assert.equal(bridge.updates.getState().pendingRestart?.phase, 'draining');
+    assert.equal(bridge.hostUpdates.getState().pendingRestart?.phase, 'draining');
+
+    await bridge.updates.handlers['updates.cancelScheduledInstall']!({});
+    assert.equal(schedulerPaused, false);
+    assert.equal(bridge.updates.getState().pendingRestart, undefined);
+    activeRuns = 0;
+
+    bridge.dispose();
+  } finally {
+    if (prevAppImage === undefined) delete process.env.APPIMAGE;
+    else process.env.APPIMAGE = prevAppImage;
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

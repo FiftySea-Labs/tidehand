@@ -1,0 +1,242 @@
+/* Desktop in-app update badge, L3 update dialog, and settings progress styles. */
+
+.sidebar-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: none;
+}
+
+.sidebar-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  max-width: 96px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.sidebar-update-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.sidebar-update-pill:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sidebar-update-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--accent);
+}
+
+.sidebar-update-dot.is-ready {
+  background: var(--status-success);
+}
+
+.sidebar-update-dot.is-draining {
+  background: var(--status-warning);
+}
+
+.dialog.update-dialog {
+  width: min(480px, calc(100vw - 32px));
+  background: var(--surface-l3);
+  border-radius: 18px;
+  box-shadow: var(--shadow-l3);
+}
+
+.update-dialog-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.update-version-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.update-version-target {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.update-notes-box {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.update-notes-box .md-prose > :first-child {
+  margin-top: 0;
+}
+
+.update-notes-box .md-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.update-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-progress-head,
+.update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-progress-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.update-incremental-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.update-progress-track {
+  position: relative;
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--quiet);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width var(--motion-fast) var(--ease-out);
+}
+
+.update-status-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.update-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--status-success);
+}
+
+.update-status-dot.is-warning {
+  background: var(--status-warning);
+}
+
+.update-rail-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0 6px 12px;
+  border-left: 1.5px solid var(--field-line);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.update-rail-notice.is-warning {
+  border-left-color: var(--status-warning);
+}
+
+.update-rail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-error-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.update-error-icon {
+  color: var(--status-danger);
+  flex: none;
+  margin-top: 1px;
+}
+
+.update-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.update-dialog-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.update-settings-progress {
+  width: 100%;
+  padding: 4px 0;
+}
+
+.update-settings-notes {
+  width: 100%;
+  margin-top: 4px;
+}

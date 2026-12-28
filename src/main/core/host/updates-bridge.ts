@@ -1,9 +1,11 @@
 import type {
   RemoteHostRestartingEventPayload,
   RemoteHostUpdateOutcome,
+  RemoteHostUpdatePendingRestart,
   RemoteHostUpdateState,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
+import type { UpdateChannel } from '../../../shared/update-policy';
 import { createHostUpdateService, type HostUpdateService } from '../../desktop/host-update-drain';
 import type { SucceededUpgradeInfo } from '../../desktop/update-install-guard';
 import type { UpdateSystemIdleState } from '../../desktop/update-readiness';
@@ -11,9 +13,12 @@ import { createUpdateService, type UpdateBackend, type UpdateService } from '../
 import { createLogger } from '../../diagnostics/logger';
 
 export interface HostUpdateHooksConfig {
-  beforeInstall?: (targetVersion: string) => Promise<void>;
+  beforeInstall?: (targetVersion: string, notes?: string) => Promise<void>;
+  onInstallFailed?: () => void;
   isMacApplicationsFolderOk?: () => boolean;
   isMacCodeSigned?: () => boolean;
+  moveToApplications?: () => boolean | Promise<boolean>;
+  prewarmBaseline?: (signal: AbortSignal, channel: UpdateChannel) => Promise<unknown>;
   getActiveTerminalCount?: () => number;
   getSystemIdle?: () => { state: UpdateSystemIdleState; idleSeconds: number };
   previousFailedVersion?: string | null;
@@ -27,6 +32,7 @@ export interface HostUpdatesBridgeDeps {
   store: Store;
   currentVersion: string;
   isPackaged: boolean;
+  getLanguage?: () => string;
   getActiveRunCount: () => number;
   getActiveFileTransferCount: () => number;
   getActiveRuntimeDownloadCount: () => number;
@@ -47,6 +53,7 @@ export interface HostUpdatesBridge {
   hostUpdates: HostUpdateService;
   handlers: Handlers;
   isSchedulerPausedForUpdate: () => boolean;
+  getDownloadedVersion: () => string | undefined;
   dispose: () => void;
 }
 
@@ -62,10 +69,13 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
     else updatesLog.info(message, data);
   };
 
+  let hostUpdatesRef: HostUpdateService | undefined;
+
   const updates = createUpdateService({
     store: deps.store,
     currentVersion: deps.currentVersion,
     isPackaged: deps.isPackaged,
+    getLanguage: deps.getLanguage,
     getActiveRunCount: deps.getActiveRunCount,
     getActiveFileTransferCount: deps.getActiveFileTransferCount,
     getActiveRuntimeDownloadCount: deps.getActiveRuntimeDownloadCount,
@@ -75,7 +85,23 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
     isMacApplicationsFolderOk: deps.updateHooks?.isMacApplicationsFolderOk,
     getSystemIdle: deps.updateHooks?.getSystemIdle,
     beforeInstall: deps.updateHooks?.beforeInstall,
+    onInstallFailed: deps.updateHooks?.onInstallFailed,
+    moveToApplications: deps.updateHooks?.moveToApplications,
+    prewarmBaseline: deps.updateHooks?.prewarmBaseline,
+    getPendingRestart: (): RemoteHostUpdatePendingRestart | undefined => hostUpdatesRef?.getPendingRestart(),
+    scheduleInstallWhenIdle: async (expectedVersion: string) => {
+      if (!hostUpdatesRef) throw new HostError('ACTION_UNSUPPORTED');
+      return await hostUpdatesRef.handlers['hostUpdates.install']!({
+        expectedVersion,
+        mode: 'when_idle',
+      });
+    },
+    cancelScheduledInstall: () => {
+      if (!hostUpdatesRef) throw new HostError('ACTION_UNSUPPORTED');
+      return hostUpdatesRef.handlers['hostUpdates.cancelPendingRestart']!({});
+    },
     previousFailedVersion: deps.updateHooks?.previousFailedVersion,
+    succeededUpgrade: deps.updateHooks?.succeededUpgrade,
     autoInstallSuppressed: deps.updateHooks?.autoInstallSuppressed,
     officialMirrorUrl: deps.updateHooks?.officialMirrorUrl,
     policyBaseUrl: deps.updateHooks?.policyBaseUrl,
@@ -114,11 +140,15 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
     isMacApplicationsFolderOk: deps.updateHooks?.isMacApplicationsFolderOk,
     pauseScheduler: deps.pauseScheduler,
     resumeScheduler: deps.resumeScheduler,
-    onStateBroadcast: deps.emitHostUpdateState,
+    onStateBroadcast: (state) => {
+      deps.emitHostUpdateState(state);
+      deps.onChange();
+    },
     onRestartingBroadcast: deps.emitHostRestarting,
     initialOutcome,
     onLog,
   });
+  hostUpdatesRef = hostUpdates;
 
   return {
     updates,
@@ -128,6 +158,12 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
       ...hostUpdates.handlers,
     },
     isSchedulerPausedForUpdate: () => hostUpdates.isSchedulerPausedForUpdate(),
+    getDownloadedVersion: () => {
+      const state = updates.getState();
+      return state.status === 'downloaded' && state.nativeSupported
+        ? (state.downloadedRelease?.version ?? state.availableRelease?.version)
+        : undefined;
+    },
     dispose() {
       hostUpdates.dispose();
       updates.dispose();
@@ -142,4 +178,12 @@ export function isBrowserHumanTakeoverActive(browserSettingsHandler?: (input: Da
   } catch {
     return true;
   }
+}
+
+export function countActiveRuntimeDownloads(sources: {
+  models?: () => number;
+  dictation: () => boolean;
+  speech: () => boolean;
+}): number {
+  return (sources.models?.() ?? 0) + (sources.dictation() ? 1 : 0) + (sources.speech() ? 1 : 0);
 }

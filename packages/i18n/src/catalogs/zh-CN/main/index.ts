@@ -38,6 +38,7 @@ export const zhCNMain = defineTranslation(enMain, {
   'main.tray.openApp': '打开搭把手',
   'main.tray.pauseSchedules': '暂停后台调度',
   'main.tray.resumeSchedules': '恢复后台调度',
+  'main.tray.restartToUpdate': '重启以更新至 v{version}',
   'main.tray.checkUpdates': '检查更新…',
   'main.tray.quitApp': '退出搭把手',
   'main.notifications.testTitle': '搭把手 · 测试通知',

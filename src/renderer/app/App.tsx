@@ -22,6 +22,7 @@ import { exampleRuns, exampleSchedules } from '../features/operations/examples';
 import { finishIntro, shouldIntroduce } from '../features/onboarding/first-visit';
 import { OnboardingParkCollar } from '../features/onboarding/OnboardingParkCollar';
 import { TelemetryNoticePill } from '../features/diagnostics/TelemetryNoticePill';
+import { DesktopUpdateHost } from '../features/updates/DesktopUpdateHost';
 import { DesktopAppLockScreen, useDesktopAppLock } from '../features/security/DesktopAppLockScreen';
 import {
   createPreviewRemoteClientsState,
@@ -1181,6 +1182,7 @@ export function App() {
             />
             <OnboardingParkCollar visible={page() === 'settings'} onReturnToModal={() => setDialog('newGuided')} />
             <TelemetryNoticePill desktop={Boolean(desktop)} onOpenSettings={() => go('settings/diagnostics')} />
+            <DesktopUpdateHost desktop={Boolean(desktop)} />
             <ToastHost />
           </div>
         </EntityActionsProvider>

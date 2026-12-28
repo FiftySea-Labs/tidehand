@@ -55,19 +55,13 @@ import { createLoginItemService } from './desktop/login-item';
 import { handleMcpAppRequest, MCP_APP_SCHEME } from './desktop/mcp-sandbox';
 import { handleViewerRequest, VIEWER_SCHEME } from './desktop/viewer-sandbox';
 import { openStartupRecoveryWindow } from './desktop/recovery-window';
+import { buildDesktopUpdateHooks, createQuitUpdateHandoverGuard } from './desktop/quit-update-handover';
 import { readSystemReducedMotion } from './desktop/reduced-motion';
 import { installMainWindowSecurity } from './desktop/security';
 import { beginStartAttempts, type StartAttemptsTracker } from './desktop/start-attempts';
 import { trustSystemCertificates } from './desktop/system-certificates';
 import type { DesktopTray } from './desktop/tray';
-import {
-  isMacAppBundleProperlySigned,
-  isShipItInstallInProgress,
-  reconcilePreviousUpdateInstall,
-  writeUpdateHandover,
-  writeUpdateInstallRecord,
-} from './desktop/update-install-guard';
-import type { UpdateSystemIdleState } from './desktop/update-readiness';
+import { isShipItInstallInProgress, reconcilePreviousUpdateInstall } from './desktop/update-install-guard';
 import { bindWakePowerMonitor, createDesktopWakeCoordinator, type WakeCoordinator } from './desktop/wake-coordinator';
 import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-bounds';
 import { createDesktopWorkbenchBridges, sanitizeWindowRoute } from './desktop/workbench-bridges';
@@ -181,6 +175,7 @@ let startAttempts: StartAttemptsTracker | undefined;
 let currentLanguage: 'en' | 'zh-CN' = 'en';
 let quitting = false;
 let quittingForUpdate = false;
+const quitUpdateHandover = createQuitUpdateHandoverGuard();
 let deferredStartup: DeferredStartupHandle | undefined;
 let idleUpdateTimer: ReturnType<typeof setInterval> | undefined;
 const rendererFile = join(__dirname, '..', 'renderer', 'index.html');
@@ -281,6 +276,7 @@ function syncTrayStateNow() {
       todayTokens: status.todayTokens,
       todayApiCostUsd: status.todayApiCostUsd,
       lowestQuotaRemainingPercent: status.lowestQuotaRemainingPercent,
+      downloadedUpdateVersion: status.downloadedUpdateVersion,
     });
   } else {
     tray.updateStatus({ language: currentLanguage });
@@ -789,9 +785,53 @@ async function startDesktopApp() {
     },
   });
 
-  const updateBackend = app.isPackaged ? ((await createElectronUpdaterBackend()) ?? undefined) : undefined;
-  const officialMirrorUrl = process.env.TIDEHAND_UPDATE_MIRROR_URL?.trim() || undefined;
-  const policyBaseUrl = process.env.TIDEHAND_UPDATE_POLICY_BASE_URL?.trim() || officialMirrorUrl;
+  const updateBackend = app.isPackaged
+    ? ((await createElectronUpdaterBackend({
+        onSilentInstallFallbackQuit: () => {
+          mainLog.warn('macOS silent install handover did not complete cleanly; falling back to app.quit()');
+          app.quit();
+        },
+      })) ?? undefined)
+    : undefined;
+  const updateHooks = buildDesktopUpdateHooks({
+    appVersion,
+    userDataDir,
+    shutdownTimeoutMs: SHUTDOWN_TIMEOUT_MS,
+    previousUpdateOutcome,
+    getActiveTerminalCount: () => workbench.getActiveTerminalCount(),
+    isDownloadInFlight: () => {
+      const s = host?.updates.getState().status;
+      return s === 'downloading' || s === 'superseding' || s === 'installing';
+    },
+    onLog: (level, message, data) => {
+      if (level === 'fatal') mainLog.fatal(message, data);
+      else if (level === 'warn') mainLog.warn(message, data);
+      else mainLog.info(message, data);
+    },
+    teardownBeforeInstall: async () => {
+      startAttempts?.markQuitting();
+      wakeCoordinator?.dispose();
+      deferredStartup?.cancel();
+      deferredStartup = undefined;
+      if (idleUpdateTimer) {
+        clearInterval(idleUpdateTimer);
+        idleUpdateTimer = undefined;
+      }
+      tray?.destroy();
+      workbench.dispose();
+      appearance?.close();
+      remoteClients?.stop();
+      await Promise.allSettled([host?.shutdown(), appIconController?.flushPendingPersistence()]);
+    },
+    markQuittingForUpdate: () => {
+      quitting = true;
+      quittingForUpdate = true;
+    },
+    resetQuittingForUpdate: () => {
+      quitting = false;
+      quittingForUpdate = false;
+    },
+  });
 
   while (!host) {
     try {
@@ -805,66 +845,7 @@ async function startDesktopApp() {
           getLanguage: () => currentLanguage,
           loginItem,
           updateBackend,
-          updateHooks: {
-            isMacApplicationsFolderOk: () =>
-              process.platform !== 'darwin' || !app.isPackaged || app.isInApplicationsFolder(),
-            isMacCodeSigned: () => process.platform !== 'darwin' || !app.isPackaged || isMacAppBundleProperlySigned(),
-            getActiveTerminalCount: () => workbench.getActiveTerminalCount(),
-            getSystemIdle: () => {
-              try {
-                const state = powerMonitor.getSystemIdleState(600) as UpdateSystemIdleState;
-                const idleSeconds = powerMonitor.getSystemIdleTime();
-                return { state, idleSeconds };
-              } catch {
-                return { state: 'unknown', idleSeconds: 0 };
-              }
-            },
-            beforeInstall: async (targetVersion) => {
-              // Perform bounded shutdown BEFORE calling quitAndInstall so before-quit never cancels ShipIt.
-              startAttempts?.markQuitting();
-              wakeCoordinator?.dispose();
-              deferredStartup?.cancel();
-              deferredStartup = undefined;
-              if (idleUpdateTimer) {
-                clearInterval(idleUpdateTimer);
-                idleUpdateTimer = undefined;
-              }
-              tray?.destroy();
-              workbench.dispose();
-              appearance?.close();
-              remoteClients?.stop();
-              if (host) {
-                await runBoundedShutdown(
-                  async () => {
-                    await Promise.allSettled([host!.shutdown(), appIconController?.flushPendingPersistence()]);
-                  },
-                  SHUTDOWN_TIMEOUT_MS,
-                  () =>
-                    mainLog.fatal('Host shutdown exceeded timeout before update install', {
-                      timeoutMs: SHUTDOWN_TIMEOUT_MS,
-                    }),
-                );
-              } else if (appIconController) {
-                await runBoundedShutdown(
-                  () => appIconController!.flushPendingPersistence(),
-                  SHUTDOWN_TIMEOUT_MS,
-                  () =>
-                    mainLog.warn('App icon persistence exceeded timeout before update install', {
-                      timeoutMs: SHUTDOWN_TIMEOUT_MS,
-                    }),
-                );
-              }
-              writeUpdateHandover(userDataDir, appVersion, targetVersion);
-              writeUpdateInstallRecord(userDataDir, appVersion, targetVersion);
-              quitting = true;
-              quittingForUpdate = true;
-            },
-            previousFailedVersion: previousUpdateOutcome.failedVersion,
-            succeededUpgrade: previousUpdateOutcome.succeededUpgrade,
-            autoInstallSuppressed: previousUpdateOutcome.autoInstallSuppressed,
-            officialMirrorUrl,
-            policyBaseUrl,
-          },
+          updateHooks,
           isWindowFocused: () => [...windows].some((w) => !w.isDestroyed() && w.isFocused()),
           onBehaviorChange: (behavior) => {
             syncTrayState();
@@ -1080,6 +1061,14 @@ async function startDesktopApp() {
               syncTrayState();
             },
             checkForUpdates: () => void host?.updates.checkForUpdates(),
+            installUpdate: () => {
+              void host?.updates.installAndRestart({}).then(
+                (res) => {
+                  if (res?.blocked) openPath('settings/updates');
+                },
+                () => openPath('settings/updates'),
+              );
+            },
             quit: () => app.quit(),
           });
           syncTrayState();
@@ -1143,6 +1132,18 @@ else {
 
 app.on('before-quit', (event) => {
   if (quittingForUpdate) return;
+  if (
+    !quitting &&
+    host &&
+    quitUpdateHandover.intercept({
+      updater: host.updates,
+      preventQuit: () => event.preventDefault(),
+      onFallbackNormalQuit: () => app.quit(),
+      onLogWarn: (msg, meta) => mainLog.warn(msg, meta),
+    })
+  ) {
+    return;
+  }
   deferredStartup?.cancel();
   deferredStartup = undefined;
   if (idleUpdateTimer) {

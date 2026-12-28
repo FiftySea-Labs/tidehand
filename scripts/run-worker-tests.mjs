@@ -50,6 +50,8 @@ for (const svc of standaloneServices) {
 
 runPnpm(['--filter', '@tidehand/mobile-updates-worker', 'typecheck'], 'mobile-updates-worker: typecheck');
 runPnpm(['--filter', '@tidehand/mobile-updates-worker', 'test'], 'mobile-updates-worker: test');
+runPnpm(['--filter', '@tidehand/desktop-updates-worker', 'typecheck'], 'desktop-updates-worker: typecheck');
+runPnpm(['--filter', '@tidehand/desktop-updates-worker', 'test'], 'desktop-updates-worker: test');
 
 for (const svc of standaloneServices) {
   runPnpm(['--dir', svc, 'typecheck'], `${svc}: typecheck`);

@@ -37,6 +37,7 @@ export const enMain = defineMessages('main', {
   'main.tray.openApp': 'Open TideHand',
   'main.tray.pauseSchedules': 'Pause background schedules',
   'main.tray.resumeSchedules': 'Resume background schedules',
+  'main.tray.restartToUpdate': 'Restart to update to v{version}',
   'main.tray.checkUpdates': 'Check for Updates…',
   'main.tray.quitApp': 'Quit TideHand',
   'main.notifications.testTitle': 'TideHand · Test Notification',

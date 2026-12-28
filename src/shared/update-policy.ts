@@ -7,6 +7,16 @@ export type UpdateSourceMode = 'official' | 'custom' | 'disabled';
 export type UpdateChannel = 'stable' | 'beta';
 export type UpdateSurface = 'desktop' | 'ios' | 'android';
 
+/** Default read-only Cloudflare R2 static mirror for desktop updates (with GitHub Releases fallback). */
+export const DEFAULT_DESKTOP_UPDATE_MIRROR_URL = 'https://updates.tidehand.app';
+
+export interface ReleaseNotesEntry {
+  version: string;
+  publishedAt?: string;
+  notes: string;
+  notesByLocale?: Record<string, string>;
+}
+
 export interface UpdatePolicySurface {
   latestVersion: string;
   minimumVersion: string | null;
@@ -205,4 +215,108 @@ export function evaluatePolicyMinimumVersion(
     installUrl,
     notes: surface.notes,
   };
+}
+
+const DISABLED_MIRROR_SENTINELS = new Set(['none', 'disabled', 'off', 'github', 'false']);
+
+/**
+ * Resolves the official desktop update mirror URL from an optional environment override.
+ * Defaults to `DEFAULT_DESKTOP_UPDATE_MIRROR_URL`; returns `undefined` when explicitly
+ * disabled (`none` / `disabled` / `github`) so callers query GitHub Releases directly.
+ */
+export function resolveDesktopUpdateMirrorUrl(
+  rawOverride?: string,
+  options: { allowLoopbackHttp?: boolean } = {},
+): string | undefined {
+  if (rawOverride === undefined) return DEFAULT_DESKTOP_UPDATE_MIRROR_URL;
+  const trimmed = rawOverride.trim();
+  if (!trimmed) return DEFAULT_DESKTOP_UPDATE_MIRROR_URL;
+  if (DISABLED_MIRROR_SENTINELS.has(trimmed.toLowerCase())) return undefined;
+  const validated = validateCustomUpdateFeedUrl(trimmed, options);
+  return validated.ok ? validated.url : undefined;
+}
+
+/**
+ * Parses an untrusted static `releases-notes.json` document into validated entries.
+ * Fails open to an empty array on malformed payloads.
+ */
+export function parseReleasesNotesDocument(raw: unknown): ReleaseNotesEntry[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as { releases?: unknown }).releases)
+      ? (raw as { releases: unknown[] }).releases
+      : null;
+  if (!list) return [];
+
+  const entries: ReleaseNotesEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (!isValidSemver(obj.version)) continue;
+    const version = obj.version.trim().replace(/^v/i, '');
+    const rawNotes = typeof obj.notes === 'string' ? obj.notes.trim().slice(0, 8_000) : '';
+    let notesByLocale: Record<string, string> | undefined;
+    if (obj.notesByLocale && typeof obj.notesByLocale === 'object' && !Array.isArray(obj.notesByLocale)) {
+      const parsedLocales: Record<string, string> = {};
+      for (const [k, v] of Object.entries(obj.notesByLocale as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim()) {
+          parsedLocales[k.trim()] = v.trim().slice(0, 8_000);
+        }
+      }
+      if (Object.keys(parsedLocales).length > 0) notesByLocale = parsedLocales;
+    }
+    const fallbackNotes = rawNotes || notesByLocale?.en || Object.values(notesByLocale ?? {})[0] || '';
+    if (!fallbackNotes) continue;
+    entries.push({
+      version,
+      ...(typeof obj.publishedAt === 'string' && obj.publishedAt.trim() ? { publishedAt: obj.publishedAt.trim() } : {}),
+      notes: fallbackNotes,
+      ...(notesByLocale ? { notesByLocale } : {}),
+    });
+  }
+  return entries;
+}
+
+function selectLocalizedNotes(entry: ReleaseNotesEntry, locale?: string): string {
+  const byLocale = entry.notesByLocale;
+  if (!byLocale) return entry.notes;
+  const normalized = locale?.trim();
+  if (normalized && byLocale[normalized]) return byLocale[normalized];
+  const short = normalized?.split('-', 1)[0]?.toLowerCase();
+  if (short) {
+    if (byLocale[short]) return byLocale[short];
+    for (const [key, val] of Object.entries(byLocale)) {
+      if (key.toLowerCase().startsWith(`${short}-`)) return val;
+    }
+  }
+  return byLocale.en ?? entry.notes;
+}
+
+/**
+ * Aggregates release notes across `(currentVersion, targetVersion]` newest-first so
+ * users jumping multiple releases see every intermediate version's highlights.
+ */
+export function aggregateReleaseNotesSince(
+  entries: readonly ReleaseNotesEntry[],
+  currentVersion: string,
+  targetVersion: string,
+  locale?: string,
+  maxChars = 12_000,
+): string | undefined {
+  if (!isValidSemver(currentVersion) || !isValidSemver(targetVersion)) return undefined;
+  const matching = entries
+    .filter(
+      (entry) => compareSemver(entry.version, currentVersion) > 0 && compareSemver(entry.version, targetVersion) <= 0,
+    )
+    .sort((a, b) => compareSemver(b.version, a.version));
+  if (matching.length === 0) return undefined;
+  if (matching.length === 1) {
+    return selectLocalizedNotes(matching[0]!, locale).slice(0, maxChars);
+  }
+  const sections = matching.map((entry) => {
+    const body = selectLocalizedNotes(entry, locale).trim();
+    return `## v${entry.version}\n\n${body}`;
+  });
+  return sections.join('\n\n').slice(0, maxChars);
 }

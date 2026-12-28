@@ -8,50 +8,26 @@ import {
   UNKNOWN_GIT_COMMIT,
 } from '../../../shared/build-info';
 import type { DiagnosticsState } from '../../../shared/diagnostics';
-import type { UpdateChannel, UpdateSourceMode } from '../../../shared/update-policy';
+import type { UpdateChannel } from '../../../shared/update-policy';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
+import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { Action, ChoiceGroup, KeyValues } from '../../ui/components';
 import { ErrorNotice, Loading, SwitchField, timestamp } from '../../ui/live';
 import type { RemoteClientsPublicState, RemoteHostPublicEntry } from '../remote/remote-clients-types';
+import {
+  formatUpdateBlockerSummary,
+  formatUpdateBytes,
+  formatUpdateEta,
+  formatUpdateSpeed,
+  resolveTargetUpdateVersion,
+} from '../updates/format';
+import type { UpdateStateData } from '../updates/types';
+import { resolveUpdateErrorText } from '../updates/UpdateDialog';
+import { openUpdateDialog } from '../updates/update-dialog-store';
 
-export interface UpdateStateData {
-  currentVersion: string;
-  status:
-    | 'idle'
-    | 'checking'
-    | 'up_to_date'
-    | 'available'
-    | 'downloading'
-    | 'downloaded'
-    | 'superseding'
-    | 'installing'
-    | 'error'
-    | 'unsupported';
-  nativeSupported: boolean;
-  preferences: {
-    sourceMode: UpdateSourceMode;
-    customFeedUrl?: string;
-    autoCheck: boolean;
-    autoDownload: boolean;
-    autoInstallOnIdle: boolean;
-    channel: UpdateChannel;
-  };
-  availableRelease?: { version: string; releaseUrl?: string; publishedAt?: string; notes?: string };
-  downloadedRelease?: { version: string; releaseUrl?: string; publishedAt?: string; notes?: string };
-  downloadProgress?: { percent: number; transferredBytes: number; totalBytes: number; bytesPerSecond: number };
-  lastCheckedAt?: number;
-  errorMessage?: string;
-  errorCode?: string;
-  activeRunCount: number;
-  activeFileTransferCount: number;
-  activeRuntimeDownloadCount: number;
-  blockerReasons: string[];
-  previousFailedVersion?: string | null;
-  autoInstallSuppressed?: boolean;
-  requiredUpdate?: { required: boolean; minimumVersion?: string; latestVersion?: string; installUrl?: string };
-}
+export type { UpdateStateData };
 
 export function UpdatesAboutSettings(props: { desktop?: boolean }) {
   const { t, language } = usePreferences();
@@ -65,6 +41,8 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
   const action = createHostAction();
   const [installGuardNotice, setInstallGuardNotice] = createSignal('');
   const [canForceInstall, setCanForceInstall] = createSignal(false);
+  const [moveRequired, setMoveRequired] = createSignal(false);
+  const [notesExpanded, setNotesExpanded] = createSignal(false);
   const [copiedNotice, setCopiedNotice] = createSignal('');
 
   const activeRemoteHost = (): RemoteHostPublicEntry | undefined => {
@@ -86,6 +64,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
       autoCheck: boolean;
       autoDownload: boolean;
       autoInstallOnIdle: boolean;
+      installOnQuit: boolean;
       channel: UpdateChannel;
     }>,
   ) {
@@ -98,6 +77,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
   function checkUpdates() {
     setInstallGuardNotice('');
     setCanForceInstall(false);
+    setMoveRequired(false);
     void action.execute(
       () => invoke('updates.check', {}),
       () => updates.refresh(),
@@ -106,6 +86,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
 
   function downloadUpdate() {
     setInstallGuardNotice('');
+    setMoveRequired(false);
     void action.execute(
       () => invoke('updates.download', {}),
       () => updates.refresh(),
@@ -115,6 +96,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
   function installUpdate(force = false) {
     setInstallGuardNotice('');
     setCanForceInstall(false);
+    setMoveRequired(false);
     void action.execute(
       async () => {
         const res = await invoke<{
@@ -127,20 +109,14 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
         if (res.blocked) {
           if (res.reason === 'UPDATE_MOVE_TO_APPLICATIONS_REQUIRED') {
             setCanForceInstall(false);
+            setMoveRequired(true);
             setInstallGuardNotice(t('desktop.settingsGeneral.moveTidehandIntoTheApplications'));
           } else {
             setCanForceInstall(true);
-            const parts: string[] = [];
-            if ((res.activeRunCount ?? 0) > 0) {
-              parts.push(t('desktop.settingsGeneral.activeRunS', { activeRunCount: res.activeRunCount ?? 0 }));
-            }
-            if (res.reasons?.includes('active_file_transfers')) {
-              parts.push(t('desktop.settingsGeneral.activeMobileFileTransfer'));
-            }
-            if (res.reasons?.includes('runtime_download')) {
-              parts.push(t('desktop.settingsGeneral.modelRuntimeDownload'));
-            }
-            const summary = parts.length > 0 ? parts.join(' · ') : t('desktop.settingsGeneral.activeBackgroundWork');
+            const cur = updates.data();
+            const summary = cur
+              ? formatUpdateBlockerSummary(t, cur, res.reasons)
+              : t('desktop.settingsGeneral.activeBackgroundWork');
             setInstallGuardNotice(t('desktop.settingsGeneral.pausedRestartWaitForWork', { summary }));
           }
         }
@@ -150,34 +126,34 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
     );
   }
 
+  function scheduleUpdateWhenIdle() {
+    const cur = updates.data();
+    const version = cur ? resolveTargetUpdateVersion(cur) : undefined;
+    if (!version) return;
+    setInstallGuardNotice('');
+    setCanForceInstall(false);
+    void action.execute(
+      () => invoke('updates.scheduleInstallWhenIdle', { expectedVersion: version }),
+      () => updates.refresh(),
+    );
+  }
+
+  function cancelScheduledUpdate() {
+    void action.execute(
+      () => invoke('updates.cancelScheduledInstall', {}),
+      () => updates.refresh(),
+    );
+  }
+
+  function moveToApplications() {
+    void action.execute(
+      () => invoke('updates.moveToApplications', {}),
+      () => updates.refresh(),
+    );
+  }
+
   function updateErrorSummary(code?: string): string {
-    switch (code) {
-      case 'UPDATE_NOT_PUBLISHED':
-        return t('desktop.settingsGeneral.noPublicUpdateHasBeen');
-      case 'UPDATE_MANIFEST_MISSING':
-        return t('desktop.settingsGeneral.updateManifestMissing');
-      case 'UPDATE_NETWORK_UNREACHABLE':
-        return t('desktop.settingsGeneral.unableToReachTheUpdate');
-      case 'UPDATE_CHECK_TIMEOUT':
-      case 'UPDATE_DOWNLOAD_TIMEOUT':
-        return t('desktop.settingsGeneral.updateRequestTimedOutTry');
-      case 'UPDATE_SIGNATURE_INVALID':
-        return t('desktop.settingsGeneral.updatePackageSignatureVerificationFailed');
-      case 'UPDATE_AUTH_REQUIRED':
-        return t('desktop.settingsGeneral.updateAuthRequired');
-      case 'UPDATE_RATE_LIMITED':
-        return t('desktop.settingsGeneral.updateServerRateLimitReached');
-      case 'UPDATE_SERVER_ERROR':
-        return t('desktop.settingsGeneral.updateServerIsTemporarilyUnavailable');
-      case 'UPDATE_DOWNLOAD_FAILED':
-        return t('desktop.settingsGeneral.failedToDownloadTheUpdate');
-      case 'UPDATE_INSTALL_FAILED':
-        return t('desktop.settingsGeneral.updateInstallFailed');
-      case 'UPDATE_INVALID_CUSTOM_URL':
-        return t('desktop.settingsGeneral.updateInvalidCustomUrl');
-      default:
-        return t('desktop.settingsGeneral.couldNotCheckForUpdates');
-    }
+    return resolveUpdateErrorText(t, code);
   }
 
   function updateStatusLabel(state: UpdateStateData): string {
@@ -293,6 +269,12 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
               (upd().status === 'available' && !upd().nativeSupported) ||
               upd().requiredUpdate?.required ||
               (upd().status === 'error' && upd().errorCode === 'UPDATE_MANIFEST_MISSING');
+            const releaseNotes = () => upd().downloadedRelease?.notes ?? upd().availableRelease?.notes ?? '';
+            const isDownloading = () => upd().status === 'downloading' || upd().status === 'superseding';
+            const dlProgress = () => upd().downloadProgress;
+            const dlPct = () => Math.max(0, Math.min(100, Math.round(dlProgress()?.percent ?? 0)));
+            const isAppsRequired = () =>
+              moveRequired() || upd().blockerReasons.includes('move_to_applications_required');
             return (
               <div class="settings-rows">
                 <h3 data-setting-target="updates.status">{t('desktop.settingsGeneral.softwareUpdates')}</h3>
@@ -327,18 +309,37 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                       {t('desktop.settingsGeneral.checkNow')}
                     </Action>
                     <Show when={upd().status === 'available' && upd().nativeSupported}>
-                      <Action primary disabled={action.pending()} onClick={downloadUpdate}>
+                      <Action neutral disabled={action.pending()} onClick={downloadUpdate}>
                         {t('desktop.settingsGeneral.download')}
                       </Action>
                     </Show>
-                    <Show when={upd().status === 'downloaded' && upd().nativeSupported}>
-                      <Action primary disabled={action.pending()} onClick={() => installUpdate(false)}>
+                    <Show
+                      when={
+                        upd().status === 'downloaded' &&
+                        upd().nativeSupported &&
+                        !upd().pendingRestart &&
+                        !isAppsRequired()
+                      }
+                    >
+                      <Action neutral disabled={action.pending()} onClick={() => installUpdate(false)}>
                         {t('desktop.settingsGeneral.restartInstall')}
+                      </Action>
+                    </Show>
+                    <Show when={releaseNotes()}>
+                      <Action disabled={action.pending()} onClick={() => setNotesExpanded((v) => !v)}>
+                        {notesExpanded()
+                          ? t('desktop.settingsGeneral.hideReleaseNotes')
+                          : t('desktop.settingsGeneral.viewReleaseNotes')}
+                      </Action>
+                    </Show>
+                    <Show when={upd().status === 'available' || upd().status === 'downloaded'}>
+                      <Action disabled={action.pending()} onClick={() => openUpdateDialog('update')}>
+                        {t('desktop.settingsGeneral.updateOpenDetails')}
                       </Action>
                     </Show>
                     <Show when={showViewRelease()}>
                       <Action
-                        primary
+                        neutral
                         disabled={action.pending()}
                         onClick={() => void action.execute(() => invoke('updates.openReleasePage', {}))}
                       >
@@ -347,6 +348,79 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     </Show>
                   </div>
                 </div>
+                <Show when={isDownloading()}>
+                  <div class="setting-row">
+                    <div class="update-progress-block update-settings-progress" data-testid="settings-update-progress">
+                      <div class="update-progress-head">
+                        <span class="update-progress-label">
+                          <span>{dlPct()}%</span>
+                          <Show when={dlProgress()?.incremental}>
+                            <span class="update-incremental-chip">
+                              {t('desktop.settingsGeneral.updateIncremental')}
+                            </span>
+                          </Show>
+                        </span>
+                        <span>
+                          {dlProgress() && dlProgress()!.totalBytes > 0
+                            ? `${formatUpdateBytes(dlProgress()!.transferredBytes)} / ${formatUpdateBytes(dlProgress()!.totalBytes)}`
+                            : `${dlPct()}%`}
+                        </span>
+                      </div>
+                      <div
+                        class="update-progress-track"
+                        role="progressbar"
+                        aria-valuenow={dlPct()}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        <div class="update-progress-fill" style={{ width: `${dlPct()}%` }} />
+                      </div>
+                      <Show when={dlProgress() && dlProgress()!.bytesPerSecond > 0}>
+                        <div class="update-progress-meta">
+                          <span>{formatUpdateSpeed(dlProgress()!.bytesPerSecond)}</span>
+                          <span>
+                            {dlProgress()!.totalBytes > 0
+                              ? t('desktop.settingsGeneral.updateEta', {
+                                  eta: formatUpdateEta(
+                                    Math.max(0, dlProgress()!.totalBytes - dlProgress()!.transferredBytes),
+                                    dlProgress()!.bytesPerSecond,
+                                  ),
+                                })
+                              : ''}
+                          </span>
+                        </div>
+                      </Show>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={notesExpanded() && releaseNotes()}>
+                  {(notes) => (
+                    <div class="setting-row">
+                      <div class="update-notes-box update-settings-notes" data-testid="settings-update-notes">
+                        <MarkdownContent text={notes()} />
+                      </div>
+                    </div>
+                  )}
+                </Show>
+                <Show when={upd().pendingRestart?.phase === 'draining'}>
+                  <div class="setting-row" data-testid="settings-update-draining">
+                    <div class="update-rail-notice is-warning">
+                      <span>
+                        {t('desktop.settingsGeneral.updateWaitingForIdle', {
+                          summary: formatUpdateBlockerSummary(t, upd(), upd().pendingRestart?.waitingReasons),
+                        })}
+                      </span>
+                      <div class="update-rail-actions">
+                        <Action disabled={action.pending()} onClick={cancelScheduledUpdate}>
+                          {t('desktop.settingsGeneral.cancelScheduledUpdate')}
+                        </Action>
+                        <Action disabled={action.pending()} onClick={() => installUpdate(true)}>
+                          {t('desktop.settingsGeneral.restartAnyway')}
+                        </Action>
+                      </div>
+                    </div>
+                  </div>
+                </Show>
                 <Show when={upd().status === 'error'}>
                   <div class="setting-row">
                     <small class="danger-link">{updateErrorSummary(upd().errorCode ?? upd().errorMessage)}</small>
@@ -370,13 +444,26 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     </small>
                   </div>
                 </Show>
-                <Show when={installGuardNotice()}>
+                <Show when={isAppsRequired()}>
+                  <div class="setting-row" data-testid="settings-update-move-apps">
+                    <small class="danger-link">{t('desktop.settingsGeneral.moveTidehandIntoTheApplications')}</small>
+                    <Action neutral disabled={action.pending()} onClick={moveToApplications}>
+                      {t('desktop.settingsGeneral.moveToApplications')}
+                    </Action>
+                  </div>
+                </Show>
+                <Show when={installGuardNotice() && !isAppsRequired()}>
                   <div class="setting-row">
                     <small class="danger-link">{installGuardNotice()}</small>
                     <Show when={canForceInstall()}>
-                      <Action disabled={action.pending()} onClick={() => installUpdate(true)}>
-                        {t('desktop.settingsGeneral.restartAnyway')}
-                      </Action>
+                      <div class="live-actions">
+                        <Action neutral disabled={action.pending()} onClick={scheduleUpdateWhenIdle}>
+                          {t('desktop.settingsGeneral.updateWhenIdle')}
+                        </Action>
+                        <Action disabled={action.pending()} onClick={() => installUpdate(true)}>
+                          {t('desktop.settingsGeneral.restartAnyway')}
+                        </Action>
+                      </div>
                     </Show>
                   </div>
                 </Show>
@@ -397,6 +484,19 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     checked={upd().nativeSupported ? upd().preferences.autoDownload : false}
                     disabled={!upd().nativeSupported || action.pending()}
                     onChange={(autoDownload) => updatePrefs({ autoDownload })}
+                  />
+                </div>
+                <div class="setting-row" data-setting-target="updates.installOnQuit">
+                  <SwitchField
+                    label={t('desktop.settingsGeneral.installAutomaticallyWhenQuitting')}
+                    description={
+                      upd().nativeSupported
+                        ? t('desktop.settingsGeneral.installAutomaticallyWhenQuittingDesc')
+                        : t('desktop.settingsGeneral.availableInPackagedUpdatesOnly')
+                    }
+                    checked={upd().nativeSupported ? upd().preferences.installOnQuit : false}
+                    disabled={!upd().nativeSupported || action.pending()}
+                    onChange={(installOnQuit) => updatePrefs({ installOnQuit })}
                   />
                 </div>
                 <div class="setting-row" data-setting-target="updates.autoInstall">

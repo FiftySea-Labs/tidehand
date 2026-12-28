@@ -42,6 +42,7 @@ export function createManagedDesktopTray(options: {
   openPath: (path: string) => void;
   toggleSchedules: () => void;
   checkForUpdates: () => void;
+  installUpdate?: () => void;
   quit: () => void;
 }): DesktopTray {
   return createDesktopTray({
@@ -62,6 +63,15 @@ export function createManagedDesktopTray(options: {
       options.openPath('settings/updates');
       options.checkForUpdates();
     },
+    onInstallUpdate: options.installUpdate
+      ? () => {
+          if (options.isAppLocked()) {
+            options.ensureAndFocusMainWindow();
+            return;
+          }
+          options.installUpdate?.();
+        }
+      : undefined,
     onQuit: options.quit,
   });
 }

@@ -78,6 +78,15 @@ const entries = defineSettingsSearch([
     synonymKeys: ['desktop.search.synonyms.updates'],
   },
   {
+    id: 'updates.installOnQuit',
+    placeId: 'updates',
+    anchorId: 'updates.installOnQuit',
+    fallbackAnchorId: 'updates.status',
+    titleKey: 'desktop.settingsGeneral.installAutomaticallyWhenQuitting',
+    sectionKey: 'desktop.base.updates',
+    synonymKeys: ['desktop.search.synonyms.updates'],
+  },
+  {
     id: 'updates.autoInstall',
     placeId: 'updates',
     anchorId: 'updates.autoInstall',
