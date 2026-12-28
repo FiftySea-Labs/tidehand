@@ -8,7 +8,7 @@ export type UpdateChannel = 'stable' | 'beta';
 export type UpdateSurface = 'desktop' | 'ios' | 'android';
 
 /** Default read-only Cloudflare R2 static mirror for desktop updates (with GitHub Releases fallback). */
-export const DEFAULT_DESKTOP_UPDATE_MIRROR_URL = 'https://updates.tidehand.app';
+export const DEFAULT_DESKTOP_UPDATE_MIRROR_URL = 'https://ota.tidehand.app/desktop';
 
 export interface ReleaseNotesEntry {
   version: string;
@@ -23,6 +23,7 @@ export interface UpdatePolicySurface {
   releaseUrl?: string;
   storeUrl?: string;
   apkUrl?: string;
+  fallbackApkUrl?: string;
   apkSha256?: string;
   notes?: string;
 }
@@ -160,6 +161,7 @@ function parseSurface(raw: unknown): UpdatePolicySurface | undefined {
     ...(isSafeInstallUrl(obj.releaseUrl) ? { releaseUrl: obj.releaseUrl.trim() } : {}),
     ...(isSafeInstallUrl(obj.storeUrl) ? { storeUrl: obj.storeUrl.trim() } : {}),
     ...(isSafeInstallUrl(obj.apkUrl) ? { apkUrl: obj.apkUrl.trim() } : {}),
+    ...(isSafeInstallUrl(obj.fallbackApkUrl) ? { fallbackApkUrl: obj.fallbackApkUrl.trim() } : {}),
     ...(typeof obj.apkSha256 === 'string' && SHA256_HEX_PATTERN.test(obj.apkSha256.trim())
       ? { apkSha256: obj.apkSha256.trim().toLowerCase() }
       : {}),
@@ -234,6 +236,34 @@ export function resolveDesktopUpdateMirrorUrl(
   if (DISABLED_MIRROR_SENTINELS.has(trimmed.toLowerCase())) return undefined;
   const validated = validateCustomUpdateFeedUrl(trimmed, options);
   return validated.ok ? validated.url : undefined;
+}
+
+/**
+ * Resolves the base URL hosting root `/policy.json`. When no explicit policy base URL
+ * is provided, derives it from the desktop mirror URL by stripping a trailing `/desktop`
+ * path segment so `https://ota.tidehand.app/desktop` resolves to `https://ota.tidehand.app`.
+ */
+export function resolveUpdatePolicyBaseUrl(
+  rawPolicyOverride?: string,
+  mirrorUrl?: string,
+  options: { allowLoopbackHttp?: boolean } = {},
+): string | undefined {
+  const trimmedPolicy = rawPolicyOverride?.trim();
+  if (trimmedPolicy) {
+    const validated = validateCustomUpdateFeedUrl(trimmedPolicy, options);
+    return validated.ok ? validated.url : undefined;
+  }
+  if (!mirrorUrl) return undefined;
+  const validatedMirror = validateCustomUpdateFeedUrl(mirrorUrl, options);
+  if (!validatedMirror.ok) return undefined;
+  const parsed = new URL(validatedMirror.url);
+  if (parsed.pathname === '/desktop') {
+    return parsed.origin;
+  }
+  if (parsed.pathname.endsWith('/desktop')) {
+    return `${parsed.origin}${parsed.pathname.slice(0, -'/desktop'.length)}`;
+  }
+  return validatedMirror.url;
 }
 
 /**

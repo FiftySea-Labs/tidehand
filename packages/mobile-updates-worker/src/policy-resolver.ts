@@ -38,6 +38,7 @@ export interface PolicySurface {
   storeUrl?: string;
   releaseUrl?: string;
   apkUrl?: string;
+  fallbackApkUrl?: string;
   apkSha256?: string;
   notes?: string;
   [key: string]: unknown;

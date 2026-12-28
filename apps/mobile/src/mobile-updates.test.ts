@@ -1014,3 +1014,109 @@ test('AC-ANDROID-UPD-8: runVerifiedApkInstallFlow guards late progress callbacks
 
   mobileToast.reset();
 });
+
+test('AC-ANDROID-UPD-9: primary R2 mirror APK_DOWNLOAD_FAILED retries once against GitHub fallbackApkUrl with same sha256, while checksum mismatch never retries', async () => {
+  resetForcedUpdateStoreForTest();
+  const validSha = 'c'.repeat(64);
+  const mirrorUrl = 'https://ota.tidehand.app/android/tidehand-mobile-0.1.25-android-production-apk.apk';
+  const fallbackUrl =
+    'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.25/tidehand-mobile-0.1.25-android-production-apk.apk';
+
+  const attempts: Array<{ apkUrl: string; sha256: string }> = [];
+  const openedExternal: string[] = [];
+  let mode: 'failover_ok' | 'checksum_fail' | 'env_fallback' | 'both_download_fail' = 'failover_ok';
+  const disabledUpdates: ExpoUpdatesAdapter = {
+    isEnabled: false,
+    isEmbeddedLaunch: true,
+    isEmergencyLaunch: false,
+    updateId: null,
+    runtimeVersion: 'fp-prod',
+    channel: 'production',
+    async checkForUpdateAsync() {
+      return { isAvailable: false };
+    },
+    async fetchUpdateAsync() {
+      return { isNew: false };
+    },
+    async reloadAsync() {},
+  };
+
+  const svc = createMobileUpdateService({
+    appVersion: '0.1.24',
+    platform: 'android',
+    storage: createMemoryKv(),
+    updates: disabledUpdates,
+    officialPolicyBaseUrl: 'https://ota.tidehand.app',
+    inAppApkInstallerSupported: true,
+    openUrl: async (url) => {
+      openedExternal.push(url);
+    },
+    installApk: async ({ apkUrl, sha256 }) => {
+      attempts.push({ apkUrl, sha256 });
+      if (mode === 'checksum_fail') {
+        return { ok: false, code: 'APK_CHECKSUM_MISMATCH' };
+      }
+      if (mode === 'env_fallback') {
+        return { ok: false, code: 'INSTALLER_UNSUPPORTED' };
+      }
+      if (mode === 'both_download_fail') {
+        return { ok: false, code: 'APK_DOWNLOAD_FAILED' };
+      }
+      if (apkUrl === mirrorUrl) {
+        return { ok: false, code: 'APK_DOWNLOAD_FAILED' };
+      }
+      return { ok: true };
+    },
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          updatedAt: '2026-12-28T00:00:00Z',
+          surfaces: {
+            android: {
+              latestVersion: '0.1.25',
+              minimumVersion: null,
+              apkUrl: mirrorUrl,
+              fallbackApkUrl: fallbackUrl,
+              apkSha256: validSha,
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+
+  await svc.checkForUpdates({ manual: true });
+  const okRes = await svc.applyPendingUpdate();
+  equal(okRes.applied, true);
+  equal(attempts.length, 2);
+  equal(attempts[0]?.apkUrl, mirrorUrl);
+  equal(attempts[1]?.apkUrl, fallbackUrl);
+  equal(attempts[1]?.sha256, validSha);
+
+  // Checksum mismatch must fail closed immediately without falling over.
+  attempts.length = 0;
+  mode = 'checksum_fail';
+  const badRes = await svc.applyPendingUpdate();
+  equal(badRes.applied, false);
+  if (!badRes.applied) equal(badRes.code, 'APK_CHECKSUM_MISMATCH');
+  equal(attempts.length, 1);
+
+  // Local environment degradation (INSTALLER_UNSUPPORTED) must open primary fast R2 URL in browser, not GitHub.
+  attempts.length = 0;
+  openedExternal.length = 0;
+  mode = 'env_fallback';
+  const envRes = await svc.applyPendingUpdate();
+  equal(envRes.applied, true);
+  equal(attempts.length, 1);
+  equal(openedExternal[0], mirrorUrl);
+
+  // When both mirror and fallback downloads fail, external browser opens fallbackApkUrl.
+  attempts.length = 0;
+  openedExternal.length = 0;
+  mode = 'both_download_fail';
+  const bothFailRes = await svc.applyPendingUpdate();
+  equal(bothFailRes.applied, true);
+  equal(attempts.length, 2);
+  equal(openedExternal[0], fallbackUrl);
+});

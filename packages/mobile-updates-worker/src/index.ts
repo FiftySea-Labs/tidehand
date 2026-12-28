@@ -1,3 +1,4 @@
+import { type BinaryMirrorObjectHead, type BinaryMirrorRange, handleBinaryMirrorRequest } from './binary-mirror';
 import {
   hasPinnedAndroidVersion,
   mergePolicyWithAndroidRelease,
@@ -21,16 +22,21 @@ import {
   updateKey,
 } from './protocol';
 
+export type UpdateRange = BinaryMirrorRange;
+export type UpdateObjectHead = BinaryMirrorObjectHead;
+
 export interface UpdateObject {
   readonly body: ReadableStream<Uint8Array>;
   readonly size: number;
   readonly httpEtag: string;
   readonly httpMetadata?: { contentType?: string };
+  readonly range?: { offset: number; length: number };
   text(): Promise<string>;
 }
 
 export interface UpdateBucket {
-  get(key: string): Promise<UpdateObject | null>;
+  head?(key: string): Promise<UpdateObjectHead | null>;
+  get(key: string, options?: { range?: UpdateRange }): Promise<UpdateObject | null>;
 }
 
 export interface MobileUpdatesEnv {
@@ -336,8 +342,12 @@ export async function routeRequest(
     res = await handleAsset(url, url.pathname.slice('/assets/'.length), env.UPDATES, runtime);
   } else if (url.pathname === '/policy.json') {
     res = await handlePolicy(url, env, runtime);
+  } else if (url.pathname.startsWith('/desktop/') || url.pathname.startsWith('/android/')) {
+    return handleBinaryMirrorRequest(request, url, env.UPDATES);
+  } else if (url.pathname === '/healthz') {
+    res = textResponse(200, 'ok');
   } else if (url.pathname === '/') {
-    res = textResponse(200, 'TideHand mobile updates.');
+    res = textResponse(200, 'TideHand updates.');
   } else {
     res = textResponse(404, 'Not found.');
   }

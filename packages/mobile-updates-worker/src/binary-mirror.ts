@@ -1,87 +1,120 @@
 /**
- * Read-only Cloudflare Worker serving TideHand Desktop update feeds, `.blockmap`
- * differential files, signed binaries, and localized `releases-notes.json` from R2.
+ * Read-only binary mirror handler for TideHand Desktop (`/desktop/<file>`) and
+ * Android direct-install APKs (`/android/<file>`) sharing the private R2 bucket
+ * backing `ota.tidehand.app`.
  *
  * Security & caching properties:
  * - Zero write endpoints and zero signing keys on edge.
- * - Strict flat filename allowlist prevents path traversal or arbitrary object access.
- * - Full HTTP `Range` (`206 Partial Content` / `416 Range Not Satisfiable`) support
- *   for `electron-updater` differential downloads and resumable baseline pre-warming.
+ * - Strict prefix & flat filename allowlists keep mobile OTA keys (`pointers/`,
+ *   `updates/`, `assets/`, `policy.json`) completely isolated.
+ * - Full RFC 9110 single-range HTTP `Range` (`206`/`416`), weak/multi-value
+ *   `If-None-Match` (`304`), and concurrent overwrite guard for mutable manifests.
  */
 
-export interface DesktopUpdateRange {
+export interface BinaryMirrorRange {
   offset?: number;
   length?: number;
   suffix?: number;
 }
 
-export interface DesktopUpdateObjectHead {
+export interface BinaryMirrorObjectHead {
   readonly size: number;
   readonly httpEtag: string;
   readonly httpMetadata?: { contentType?: string };
 }
 
-export interface DesktopUpdateObject extends DesktopUpdateObjectHead {
+export interface BinaryMirrorObject extends BinaryMirrorObjectHead {
   readonly body: ReadableStream<Uint8Array>;
   readonly range?: { offset: number; length: number };
 }
 
-export interface DesktopUpdateBucket {
-  head(key: string): Promise<DesktopUpdateObjectHead | null>;
-  get(key: string, options?: { range?: DesktopUpdateRange }): Promise<DesktopUpdateObject | null>;
+export interface BinaryMirrorBucket {
+  head?(key: string): Promise<BinaryMirrorObjectHead | null>;
+  get(key: string, options?: { range?: BinaryMirrorRange }): Promise<BinaryMirrorObject | null>;
 }
 
-export interface DesktopUpdatesEnv {
-  DESKTOP_UPDATES: DesktopUpdateBucket;
-}
-
-const MUTABLE_MANIFEST_RE = /^(?:latest|beta)(?:-mac|-linux|-linux-arm64)?\.yml$/;
-const MUTABLE_METADATA_FILES = new Set(['releases-notes.json', 'policy.json', 'SHA256SUMS.txt']);
-const VERSIONED_ARTIFACT_RE =
+const DESKTOP_MANIFEST_RE = /^(?:latest|beta)(?:-mac|-linux|-linux-arm64)?\.yml$/;
+const DESKTOP_METADATA_FILES = new Set(['releases-notes.json', 'SHA256SUMS.txt']);
+const DESKTOP_ARTIFACT_RE =
   /^TideHand-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:mac|win|linux)-(?:arm64|x64|universal)\.(?:zip|zip\.blockmap|dmg|exe|exe\.blockmap|AppImage)$/;
+
+const ANDROID_APK_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk(?:\.sha256)?$/;
+const DEBUG_OR_UNSIGNED_APK_RE = /(?:^|[-_.])(?:debug|unsigned)(?:[-_.]|\.apk(?:\.sha256)?$)/i;
 
 const MUTABLE_CACHE_CONTROL = 'public, max-age=60, stale-while-revalidate=60';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
-export interface ResolvedDesktopArtifact {
+export interface ResolvedBinaryArtifact {
   key: string;
   immutable: boolean;
   contentType: string;
 }
 
-/**
- * Validates a URL pathname against the flat desktop artifact allowlist.
- * Returns `null` for disallowed paths, nested directories, or traversal sequences.
- */
-export function resolveDesktopArtifactKey(pathname: string): ResolvedDesktopArtifact | null {
-  if (!pathname.startsWith('/')) return null;
-  const raw = pathname.slice(1);
-  if (!raw || raw.includes('/') || raw.includes('\\') || raw.includes('..')) return null;
+function decodeFlatSegment(rawSegment: string): string | null {
+  if (!rawSegment || rawSegment.includes('/') || rawSegment.includes('\\') || rawSegment.includes('..')) {
+    return null;
+  }
   let decoded: string;
   try {
-    decoded = decodeURIComponent(raw);
+    decoded = decodeURIComponent(rawSegment);
   } catch {
     return null;
   }
-  if (!decoded || decoded.includes('/') || decoded.includes('\\') || decoded.includes('..')) return null;
+  if (
+    !decoded ||
+    decoded.includes('/') ||
+    decoded.includes('\\') ||
+    decoded.includes('..') ||
+    decoded.startsWith('.')
+  ) {
+    return null;
+  }
+  return decoded;
+}
 
-  if (MUTABLE_MANIFEST_RE.test(decoded)) {
-    return { key: decoded, immutable: false, contentType: 'text/yaml; charset=utf-8' };
+/**
+ * Validates `/desktop/<file>` or `/android/<file>` URL pathnames and maps them
+ * to strictly prefixed R2 keys (`desktop/<file>` / `android/<file>`).
+ */
+export function resolveBinaryArtifactKey(pathname: string): ResolvedBinaryArtifact | null {
+  if (pathname.startsWith('/desktop/')) {
+    const fileName = decodeFlatSegment(pathname.slice('/desktop/'.length));
+    if (!fileName) return null;
+
+    if (DESKTOP_MANIFEST_RE.test(fileName)) {
+      return { key: `desktop/${fileName}`, immutable: false, contentType: 'text/yaml; charset=utf-8' };
+    }
+    if (DESKTOP_METADATA_FILES.has(fileName)) {
+      return {
+        key: `desktop/${fileName}`,
+        immutable: false,
+        contentType: fileName.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+      };
+    }
+    if (DESKTOP_ARTIFACT_RE.test(fileName)) {
+      return {
+        key: `desktop/${fileName}`,
+        immutable: true,
+        contentType: fileName.endsWith('.zip') ? 'application/zip' : 'application/octet-stream',
+      };
+    }
+    return null;
   }
-  if (MUTABLE_METADATA_FILES.has(decoded)) {
+
+  if (pathname.startsWith('/android/')) {
+    const fileName = decodeFlatSegment(pathname.slice('/android/'.length));
+    if (!fileName || !ANDROID_APK_FILE_RE.test(fileName) || DEBUG_OR_UNSIGNED_APK_RE.test(fileName)) {
+      return null;
+    }
     return {
-      key: decoded,
-      immutable: false,
-      contentType: decoded.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
-    };
-  }
-  if (VERSIONED_ARTIFACT_RE.test(decoded)) {
-    return {
-      key: decoded,
+      key: `android/${fileName}`,
       immutable: true,
-      contentType: decoded.endsWith('.zip') ? 'application/zip' : 'application/octet-stream',
+      contentType: fileName.endsWith('.sha256')
+        ? 'text/plain; charset=utf-8'
+        : 'application/vnd.android.package-archive',
     };
   }
+
   return null;
 }
 
@@ -141,7 +174,7 @@ function matchesIfNoneMatch(header: string | null, etag: string): boolean {
   });
 }
 
-function buildBaseHeaders(artifact: ResolvedDesktopArtifact, head: DesktopUpdateObjectHead): Headers {
+function buildBaseHeaders(artifact: ResolvedBinaryArtifact, head: BinaryMirrorObjectHead): Headers {
   const headers = new Headers({
     'Content-Type': head.httpMetadata?.contentType || artifact.contentType,
     'Cache-Control': artifact.immutable ? IMMUTABLE_CACHE_CONTROL : MUTABLE_CACHE_CONTROL,
@@ -166,29 +199,37 @@ function textResponse(status: number, body: string, extraHeaders?: Record<string
   });
 }
 
-export async function handleDesktopUpdatesRequest(request: Request, env: DesktopUpdatesEnv): Promise<Response> {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return textResponse(405, 'method_not_allowed', { Allow: 'GET, HEAD' });
+async function resolveObjectHead(bucket: BinaryMirrorBucket, key: string): Promise<BinaryMirrorObjectHead | null> {
+  if (typeof bucket.head === 'function') {
+    return bucket.head(key);
   }
+  const obj = await bucket.get(key);
+  if (!obj) return null;
+  void obj.body.cancel?.();
+  return {
+    size: obj.size,
+    httpEtag: obj.httpEtag,
+    httpMetadata: obj.httpMetadata,
+  };
+}
 
-  const url = new URL(request.url);
-  if (url.pathname === '/healthz') {
-    return textResponse(200, 'ok');
-  }
-
-  const artifact = resolveDesktopArtifactKey(url.pathname);
+export async function handleBinaryMirrorRequest(
+  request: Request,
+  url: URL,
+  bucket: BinaryMirrorBucket,
+): Promise<Response> {
+  const artifact = resolveBinaryArtifactKey(url.pathname);
   if (!artifact) {
-    return textResponse(404, 'not_found');
+    return textResponse(404, 'Not found.');
   }
 
-  const head = await env.DESKTOP_UPDATES.head(artifact.key);
+  const head = await resolveObjectHead(bucket, artifact.key);
   if (!head) {
-    return textResponse(404, 'not_found');
+    return textResponse(404, 'Not found.');
   }
 
   if (matchesIfNoneMatch(request.headers.get('if-none-match'), head.httpEtag)) {
-    const headers = buildBaseHeaders(artifact, head);
-    return new Response(null, { status: 304, headers });
+    return new Response(null, { status: 304, headers: buildBaseHeaders(artifact, head) });
   }
 
   if (request.method === 'HEAD') {
@@ -199,24 +240,24 @@ export async function handleDesktopUpdatesRequest(request: Request, env: Desktop
 
   const parsedRange = parseSingleByteRange(request.headers.get('range'), head.size);
   if (parsedRange === 'unsatisfiable') {
-    return textResponse(416, 'range_not_satisfiable', {
+    return textResponse(416, 'Range not satisfiable.', {
       'Content-Range': `bytes */${head.size}`,
     });
   }
 
   if (parsedRange) {
     const requestedLength = parsedRange.end - parsedRange.start + 1;
-    const obj = await env.DESKTOP_UPDATES.get(artifact.key, {
+    const obj = await bucket.get(artifact.key, {
       range: { offset: parsedRange.start, length: requestedLength },
     });
     if (!obj) {
-      return textResponse(404, 'not_found');
+      return textResponse(404, 'Not found.');
     }
     // Guard against concurrent overwrite between HEAD and GET on mutable manifests.
     if ((head.httpEtag && obj.httpEtag && obj.httpEtag !== head.httpEtag) || parsedRange.end >= obj.size) {
       void obj.body.cancel?.();
-      const fullObj = await env.DESKTOP_UPDATES.get(artifact.key);
-      if (!fullObj) return textResponse(404, 'not_found');
+      const fullObj = await bucket.get(artifact.key);
+      if (!fullObj) return textResponse(404, 'Not found.');
       const headers = buildBaseHeaders(artifact, fullObj);
       headers.set('Content-Length', String(fullObj.size));
       return new Response(fullObj.body, { status: 200, headers });
@@ -229,17 +270,11 @@ export async function handleDesktopUpdatesRequest(request: Request, env: Desktop
     return new Response(obj.body, { status: 206, headers });
   }
 
-  const obj = await env.DESKTOP_UPDATES.get(artifact.key);
+  const obj = await bucket.get(artifact.key);
   if (!obj) {
-    return textResponse(404, 'not_found');
+    return textResponse(404, 'Not found.');
   }
   const headers = buildBaseHeaders(artifact, obj);
   headers.set('Content-Length', String(obj.size));
   return new Response(obj.body, { status: 200, headers });
 }
-
-export default {
-  fetch(request: Request, env: DesktopUpdatesEnv): Promise<Response> {
-    return handleDesktopUpdatesRequest(request, env);
-  },
-};

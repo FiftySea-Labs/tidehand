@@ -1,5 +1,9 @@
 import { app, powerMonitor } from 'electron';
-import { resolveDesktopUpdateMirrorUrl, type UpdateChannel } from '../../shared/update-policy';
+import {
+  resolveDesktopUpdateMirrorUrl,
+  resolveUpdatePolicyBaseUrl,
+  type UpdateChannel,
+} from '../../shared/update-policy';
 import type { HostUpdateHooksConfig } from '../core/host/updates-bridge';
 import { runBoundedShutdown } from './exit-watchdog';
 import {
@@ -94,7 +98,7 @@ export function buildDesktopUpdateHooks(options: {
   onLog?: (level: 'info' | 'warn' | 'fatal', message: string, data?: Record<string, unknown>) => void;
 }): HostUpdateHooksConfig {
   const officialMirrorUrl = resolveDesktopUpdateMirrorUrl(process.env.TIDEHAND_UPDATE_MIRROR_URL);
-  const policyBaseUrl = process.env.TIDEHAND_UPDATE_POLICY_BASE_URL?.trim() || officialMirrorUrl;
+  const policyBaseUrl = resolveUpdatePolicyBaseUrl(process.env.TIDEHAND_UPDATE_POLICY_BASE_URL, officialMirrorUrl);
   const cacheDir = resolveElectronUpdaterCacheDir();
 
   if (app.isPackaged) {

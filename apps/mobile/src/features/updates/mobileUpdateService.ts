@@ -45,6 +45,7 @@ export type MobilePendingUpdate =
       version: string;
       installUrl: string;
       apkUrl?: string;
+      fallbackApkUrl?: string;
       apkSha256?: string;
       canInstallInApp?: boolean;
       notes?: string;
@@ -159,6 +160,7 @@ interface PolicySurfaceLike {
   storeUrl?: string;
   releaseUrl?: string;
   apkUrl?: string;
+  fallbackApkUrl?: string;
   apkSha256?: string;
   notes?: string;
 }
@@ -196,10 +198,18 @@ function resolveInstallTarget(
   surface: PolicySurfaceLike,
   platform: 'ios' | 'android',
   inAppApkInstallerSupported: boolean,
-): { installUrl: string | null; apkUrl?: string; apkSha256?: string; canInstallInApp: boolean } {
+): {
+  installUrl: string | null;
+  apkUrl?: string;
+  fallbackApkUrl?: string;
+  apkSha256?: string;
+  canInstallInApp: boolean;
+} {
   const safeStoreUrl = isSafeOpenableUrl(surface.storeUrl) ? surface.storeUrl.trim() : null;
   const safeReleaseUrl = isSafeOpenableUrl(surface.releaseUrl) ? surface.releaseUrl.trim() : null;
   const safeApkUrl = isSafeHttpsUrl(surface.apkUrl) ? surface.apkUrl.trim() : undefined;
+  const rawFallbackApkUrl = isSafeHttpsUrl(surface.fallbackApkUrl) ? surface.fallbackApkUrl.trim() : undefined;
+  const safeFallbackApkUrl = rawFallbackApkUrl && rawFallbackApkUrl !== safeApkUrl ? rawFallbackApkUrl : undefined;
   const apkSha256 = normalizeSha256(surface.apkSha256);
 
   if (platform === 'android') {
@@ -208,10 +218,11 @@ function resolveInstallTarget(
     if (!inAppApkInstallerSupported) {
       return { installUrl: safeStoreUrl, canInstallInApp: false };
     }
-    const installUrl = safeApkUrl ?? safeStoreUrl ?? safeReleaseUrl ?? null;
+    const installUrl = safeApkUrl ?? safeFallbackApkUrl ?? safeStoreUrl ?? safeReleaseUrl ?? null;
     return {
       installUrl,
       ...(safeApkUrl ? { apkUrl: safeApkUrl } : {}),
+      ...(safeFallbackApkUrl ? { fallbackApkUrl: safeFallbackApkUrl } : {}),
       ...(apkSha256 ? { apkSha256 } : {}),
       canInstallInApp: Boolean(safeApkUrl && apkSha256),
     };
@@ -354,7 +365,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       }
 
       const normalizedLatest = surface.latestVersion.trim().replace(/^v/i, '');
-      const { installUrl, apkUrl, apkSha256, canInstallInApp } = resolveInstallTarget(
+      const { installUrl, apkUrl, fallbackApkUrl, apkSha256, canInstallInApp } = resolveInstallTarget(
         surface,
         options.platform,
         inAppApkInstallerSupported,
@@ -372,6 +383,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           latestVersion: normalizedLatest,
           installUrl,
           ...(apkUrl ? { apkUrl } : {}),
+          ...(fallbackApkUrl ? { fallbackApkUrl } : {}),
           ...(apkSha256 ? { apkSha256 } : {}),
           canInstallInApp: canInstallInApp && Boolean(options.installApk),
           notes: typeof surface.notes === 'string' ? surface.notes : undefined,
@@ -394,6 +406,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
             version: normalizedLatest,
             installUrl,
             ...(apkUrl ? { apkUrl } : {}),
+            ...(fallbackApkUrl ? { fallbackApkUrl } : {}),
             ...(apkSha256 ? { apkSha256 } : {}),
             canInstallInApp: canInstallInApp && Boolean(options.installApk),
             notes: typeof surface.notes === 'string' ? surface.notes : undefined,
@@ -535,6 +548,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     version: string;
     installUrl: string;
     apkUrl?: string;
+    fallbackApkUrl?: string;
     apkSha256?: string;
     canInstallInApp?: boolean;
   }): Promise<MobileApplyUpdateResult> {
@@ -547,30 +561,46 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       errorMessage = null;
       emit();
       try {
-        const result = await options.installApk({
-          version: target.version,
-          apkUrl: target.apkUrl,
-          sha256: target.apkSha256,
-          onStage: (stage) => {
-            if (!installingApk) return;
-            const nextProgress =
-              stage === 'requesting_permission' ? null : stage === 'verifying' ? 100 : apkDownloadProgress;
-            if (stage !== apkInstallStage || nextProgress !== apkDownloadProgress) {
-              apkInstallStage = stage;
-              apkDownloadProgress = nextProgress;
-              emit();
-            }
-          },
-          onProgress: (percent) => {
-            if (!installingApk || apkInstallStage === 'verifying') return;
-            const next = percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
-            if (next !== apkDownloadProgress || apkInstallStage !== 'downloading') {
-              apkInstallStage = 'downloading';
-              apkDownloadProgress = next;
-              emit();
-            }
-          },
-        });
+        const attemptInstall = (candidateUrl: string) =>
+          options.installApk!({
+            version: target.version,
+            apkUrl: candidateUrl,
+            sha256: target.apkSha256!,
+            onStage: (stage) => {
+              if (!installingApk) return;
+              const nextProgress =
+                stage === 'requesting_permission' ? null : stage === 'verifying' ? 100 : apkDownloadProgress;
+              if (stage !== apkInstallStage || nextProgress !== apkDownloadProgress) {
+                apkInstallStage = stage;
+                apkDownloadProgress = nextProgress;
+                emit();
+              }
+            },
+            onProgress: (percent) => {
+              if (!installingApk || apkInstallStage === 'verifying') return;
+              const next = percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
+              if (next !== apkDownloadProgress || apkInstallStage !== 'downloading') {
+                apkInstallStage = 'downloading';
+                apkDownloadProgress = next;
+                emit();
+              }
+            },
+          });
+
+        let result = await attemptInstall(target.apkUrl);
+        // One-shot failover from primary R2 mirror to GitHub Releases on download failure only
+        // (never retrying checksum/certificate verification failures).
+        if (
+          !result.ok &&
+          result.code === 'APK_DOWNLOAD_FAILED' &&
+          target.fallbackApkUrl &&
+          target.fallbackApkUrl !== target.apkUrl
+        ) {
+          apkInstallStage = 'downloading';
+          apkDownloadProgress = null;
+          emit();
+          result = await attemptInstall(target.fallbackApkUrl);
+        }
         if (result.ok) {
           lastApplyErrorCode = null;
           return { applied: true, method: 'in_app_apk' };
@@ -586,7 +616,9 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           errorMessage = result.code;
           return { applied: false, code: result.code };
         }
-        return await openExternalInstallUrl(target.installUrl, result.code);
+        const externalUrl =
+          result.code === 'APK_DOWNLOAD_FAILED' ? (target.fallbackApkUrl ?? target.installUrl) : target.installUrl;
+        return await openExternalInstallUrl(externalUrl, result.code);
       } catch (err) {
         lastApplyErrorCode = 'APK_INSTALL_FAILED';
         errorMessage = err instanceof Error && err.message ? err.message : 'APK_INSTALL_FAILED';
@@ -609,6 +641,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       version: target.latestVersion,
       installUrl: target.installUrl,
       apkUrl: target.apkUrl,
+      fallbackApkUrl: target.fallbackApkUrl,
       apkSha256: target.apkSha256,
       canInstallInApp: target.canInstallInApp,
     });
