@@ -22,7 +22,7 @@ import { buildMcpDiscovery, buildSkillsDiscovery, type CapabilityControlDeps } f
 import { stripAppearanceVersion } from './guards';
 import type { DiscoverSection, SettingsBridge, StoredBotForSettings } from './specs';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { queryRunsSince } from '../../storage/domain-indexed-queries';
+import { queryRecentFailedRunsSince, queryRunsSince } from '../../storage/domain-indexed-queries';
 import { queryActiveRuns } from '../../storage/indexed-queries';
 
 export function buildSectionDiscovery(
@@ -201,9 +201,7 @@ export function buildSectionDiscovery(
         r.status === 'waiting_input' ||
         r.status === 'waiting_approval',
     );
-    const recentFailures = queryRunsSince(store, dayAgo).filter(
-      (r) => (r.status === 'failed' || r.status === 'interrupted') && (r.endedAt ?? r.createdAt) >= dayAgo,
-    );
+    const recentFailures = queryRecentFailedRunsSince(store, dayAgo);
     const errorCounts: Record<string, number> = {};
     for (const r of recentFailures) {
       const code = typeof r.error === 'string' && r.error ? r.error : 'UNKNOWN';

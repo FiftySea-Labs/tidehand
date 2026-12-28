@@ -36,6 +36,7 @@ interface ProjectLinkRewriteScope {
   kind: 'project';
   projectRootPath: string;
   excludedSubdirs: readonly string[];
+  dataRoot?: string;
 }
 
 export interface WorkspaceLinkRewriteScope {
@@ -120,7 +121,15 @@ export function rewriteProjectLinksInMarkdown(
         if (existsSync(candidateAbs)) {
           const realTarget = realpathSync(candidateAbs);
           if (!within(realProjectRoot, realTarget)) return fullMatch;
-          if (isHardBlockedPreviewPath(realTarget, rel, policyOpts)) return fullMatch;
+          const realRel = relative(realProjectRoot, realTarget).replace(/\\/g, '/');
+          if (
+            realRel
+              ?.split('/')
+              .some((seg) => !seg || seg === '.' || seg === '..' || BLOCKED_WORKSPACE_SEGMENTS.has(seg.toLowerCase()))
+          ) {
+            return fullMatch;
+          }
+          if (isHardBlockedPreviewPath(realTarget, realRel || rel, policyOpts)) return fullMatch;
           if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(realProjectRoot, realTarget, excludedSubdirs)) {
             return fullMatch;
           }
@@ -256,6 +265,7 @@ function resolveProjectScopeForSession(
   policy: PrincipalAclPolicy,
   kind: 'bot' | 'group',
   sessionId: string | undefined,
+  dataRoot?: string,
 ): ProjectLinkRewriteScope | undefined {
   if (!sessionId) return undefined;
   const table = kind === 'group' ? STORE_TABLES.group_sessions : STORE_TABLES.bot_sessions;
@@ -270,6 +280,7 @@ function resolveProjectScopeForSession(
     kind: 'project',
     projectRootPath: project.rootPath,
     excludedSubdirs: owner ? [] : getProjectExcludedSubdirs(policy, project.id),
+    ...(dataRoot ? { dataRoot } : {}),
   };
 }
 
@@ -417,7 +428,7 @@ export function rewriteRemotePayloadProjectLinks(
     if (!sid) return undefined;
     const key = `${kind}:${sid}`;
     if (!projectScopeCache.has(key))
-      projectScopeCache.set(key, resolveProjectScopeForSession(store, policy, kind, sid));
+      projectScopeCache.set(key, resolveProjectScopeForSession(store, policy, kind, sid, options?.dataRoot));
     return projectScopeCache.get(key);
   };
 

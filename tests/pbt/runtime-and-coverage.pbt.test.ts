@@ -101,6 +101,26 @@ describe('PBT: Runtime Leases, Unread Anchor State Machine & 224-Commit Coverage
       },
       { runs: 300, seed: 2003 },
     );
+
+    // CR P0-1 regression: cold cache (`readCursor: undefined, hasUnreadMessage: false`) MUST still promote
+    // when SWR hydration arrives within 2.5s carrying server `readCursorAt` + `hasUnreadMessage: true`.
+    let clock = 10_000;
+    const coldTracker = createSessionUnreadEntryTracker({ now: () => clock, promotionWindowMs: 2500 });
+    const frame1 = coldTracker.observe(
+      'sess-cold',
+      { lastReadAt: undefined, runtimeSummary: { hasUnreadMessage: false } },
+      undefined,
+    );
+    assert.equal(frame1.hadUnread, false);
+    assert.equal(frame1.readCursor, undefined);
+    clock += 150;
+    const frame2 = coldTracker.observe(
+      'sess-cold',
+      { lastReadAt: 5000, runtimeSummary: { hasUnreadMessage: true, readCursorAt: 5000 } },
+      9000,
+    );
+    assert.equal(frame2.hadUnread, true, 'Cold-cache SWR hydration must promote to unread');
+    assert.equal(frame2.readCursor, 5000);
   });
 
   it('PROP-UNREAD-02: findFirstUnreadMessageId always selects earliest chronological unread candidate strictly after readCursor', () => {

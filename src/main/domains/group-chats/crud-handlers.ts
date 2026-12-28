@@ -319,7 +319,7 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
               sourceBotId,
               sourceSessionId,
               Number.POSITIVE_INFINITY,
-              25,
+              50,
             )
               .items.filter((m) => m.role !== 'system')
               .slice(-10);

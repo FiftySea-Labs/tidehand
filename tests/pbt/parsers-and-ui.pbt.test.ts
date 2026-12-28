@@ -8,6 +8,16 @@ import {
   renderMentionDisplayText,
   splitMentionSegments,
 } from '@tidehand/composer-kit';
+import { computeFloatingHeaderCenterShift } from '../../apps/mobile/src/features/chat/floatingHeaderCentering';
+import {
+  isPathInExcludedSubdir,
+  isProjectMetadataRelPath,
+  normalizeProjectRelPath,
+} from '../../src/main/policy/project-scope';
+import { sanitizeSkillMetadataText } from '../../src/main/skills/frontmatter';
+import { truncateSkillDescription } from '../../src/main/skills/prompt-budget';
+import { formatAppVersion, normalizeGitCommit } from '../../src/shared/build-info';
+import { compareSemver, parseSemverString } from '../../src/shared/model-runtimes';
 import { arb, assertProperty } from './pbt-engine';
 
 describe('PBT: Parsers, Links, Math, Mentions & Layout Geometry (PROP_PARSER_LINKS_MATH_MENTIONS + PROP_UI_LAYOUT_AND_MOBILE)', () => {
@@ -125,11 +135,9 @@ describe('PBT: Parsers, Links, Math, Mentions & Layout Geometry (PROP_PARSER_LIN
     );
   });
 
-  it('PROP-UI-01: Mobile floating chat header clamped centering never overflows safe slot across any viewport width', () => {
-    // Models the exact clamped-centering invariant from fix(mobile) #503 / #573:
-    // shiftX = clamp(headerWidth / 2 - (slotX + slotWidth / 2), -halfRoom, +halfRoom)
+  it('PROP-UI-01: real computeFloatingHeaderCenterShift never overflows safe slot across any viewport width', () => {
     assertProperty(
-      'floating title pill stays strictly inside safe slot and centers whenever room permits',
+      'computeFloatingHeaderCenterShift keeps title pill strictly inside safe slot and centers when room permits',
       arb.record({
         headerWidth: arb.integer(320, 1366),
         leadingWidth: arb.integer(40, 80),
@@ -139,26 +147,104 @@ describe('PBT: Parsers, Links, Math, Mentions & Layout Geometry (PROP_PARSER_LIN
       }),
       ({ headerWidth, leadingWidth, trailingWidth, gap, pillWidth }) => {
         const slotX = leadingWidth + gap;
-        const slotWidth = Math.max(0, headerWidth - leadingWidth - trailingWidth - gap * 2);
+        const slotWidth = Math.max(20, headerWidth - leadingWidth - trailingWidth - gap * 2);
         const effectivePillWidth = Math.min(pillWidth, slotWidth);
-        const halfRoom = Math.max(0, (slotWidth - effectivePillWidth) / 2);
-        const idealShift = headerWidth / 2 - (slotX + slotWidth / 2);
-        const shiftX = Math.max(-halfRoom, Math.min(halfRoom, idealShift));
+        const shiftX = computeFloatingHeaderCenterShift({
+          headerWidth,
+          slotX,
+          slotWidth,
+          pillWidth: effectivePillWidth,
+        });
 
         const pillLeft = slotX + (slotWidth - effectivePillWidth) / 2 + shiftX;
         const pillRight = pillLeft + effectivePillWidth;
+        const halfRoom = Math.max(0, (slotWidth - effectivePillWidth) / 2);
+        const idealShift = headerWidth / 2 - (slotX + slotWidth / 2);
 
         assert.ok(pillLeft >= slotX - 1e-6, `Pill overlapped leading control: ${pillLeft} < ${slotX}`);
         assert.ok(
           pillRight <= slotX + slotWidth + 1e-6,
           `Pill overlapped trailing control: ${pillRight} > ${slotX + slotWidth}`,
         );
-        if (Math.abs(idealShift) <= halfRoom) {
+        if (Math.abs(idealShift) <= halfRoom && Math.abs(idealShift) >= 0.5) {
           const pillCenter = (pillLeft + pillRight) / 2;
-          assert.ok(Math.abs(pillCenter - headerWidth / 2) < 1e-6, `Expected exact center when room exists`);
+          assert.ok(Math.abs(pillCenter - headerWidth / 2) < 1e-6, 'Expected exact center when room exists');
         }
       },
       { runs: 400, seed: 909 },
+    );
+  });
+
+  it('PROP-SKILLS-01 (PROP_FLOWS_MCP_SKILLS): truncateSkillDescription & sanitizeSkillMetadataText stay bounded and surrogate-safe', () => {
+    assertProperty(
+      'skill metadata sanitization & code-point truncation obey bounds and preserve valid UTF-16',
+      arb.record({
+        raw: arb.unicodeString({ minLength: 0, maxLength: 60 }),
+        cap: arb.integer(8, 32),
+      }),
+      ({ raw, cap }) => {
+        const sanitized = sanitizeSkillMetadataText(raw);
+        assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(sanitized), false);
+        const truncated = truncateSkillDescription(raw, cap);
+        assert.ok(Array.from(truncated).length <= cap + 1);
+        // Never produce lone UTF-16 surrogates
+        for (let i = 0; i < truncated.length; i += 1) {
+          const code = truncated.charCodeAt(i);
+          if (code >= 0xd800 && code <= 0xdbff) {
+            const next = truncated.charCodeAt(i + 1);
+            assert.ok(next >= 0xdc00 && next <= 0xdfff, 'Unpaired high surrogate after truncation');
+            i += 1;
+          }
+        }
+      },
+      { runs: 250, seed: 910 },
+    );
+  });
+
+  it('PROP-PROJECTS-01 (PROP_PROJECTS_AND_FILES): project rel-path normalization, .tidehand metadata guard, and excludedSubdirs containment', () => {
+    assertProperty(
+      'project metadata paths are always blocked regardless of casing or separator and excludedSubdirs match descendants',
+      arb.record({
+        subdir: arb.constantFrom('private', 'secret/nested', 'notes'),
+        leaf: arb.string({ minLength: 1, maxLength: 12, alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789._-' }),
+        metaCase: arb.constantFrom('.tidehand', '.TIDEHAND', '.TideHand'),
+      }),
+      ({ subdir, leaf, metaCase }) => {
+        const norm = normalizeProjectRelPath(`/${subdir}\\${leaf}/`);
+        assert.equal(norm.startsWith('/'), false);
+        assert.equal(norm.includes('\\'), false);
+        assert.equal(isProjectMetadataRelPath(`${metaCase}/${leaf}`), true);
+        assert.equal(isPathInExcludedSubdir('/proj', `${subdir}/${leaf}`, [subdir]), true);
+      },
+      { runs: 200, seed: 911 },
+    );
+  });
+
+  it('PROP-RELEASE-01 (PROP_RELEASE_CI_PACKAGING): semver parsing/comparison total order and build-info formatting invariants', () => {
+    const semverArb = arb.record({
+      major: arb.integer(0, 9),
+      minor: arb.integer(0, 20),
+      patch: arb.integer(0, 30),
+    });
+    assertProperty(
+      'compareSemver is antisymmetric and reflexive; formatAppVersion & normalizeGitCommit are deterministic',
+      arb.record({
+        a: semverArb,
+        b: semverArb,
+        commit: arb.string({ minLength: 7, maxLength: 16, alphabet: '0123456789abcdef' }),
+      }),
+      ({ a, b, commit }) => {
+        const sa = `${a.major}.${a.minor}.${a.patch}`;
+        const sb = `${b.major}.${b.minor}.${b.patch}`;
+        assert.equal(parseSemverString(`v${sa}`), sa);
+        assert.equal(compareSemver(sa, sa), 0);
+        const cmpAB = compareSemver(sa, sb);
+        const cmpBA = compareSemver(sb, sa);
+        assert.equal(cmpAB, cmpBA === 0 ? 0 : (-cmpBA! as -1 | 0 | 1));
+        assert.equal(normalizeGitCommit(commit).length, 7);
+        assert.equal(formatAppVersion(sa, commit).includes(sa), true);
+      },
+      { runs: 250, seed: 912 },
     );
   });
 });

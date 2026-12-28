@@ -9,14 +9,18 @@ import {
   countActiveRunsForBot,
   countMessagesForBot,
   findArtifactByRunAndName,
+  findWaitingApprovalRunForFlow,
   hasActiveRunForBot,
   hasActiveRunForSession,
   hasAnyRunForFlow,
   queryActiveChildRuns,
   queryArtifactsByRunId,
+  queryAttachmentsByGroupChat,
   queryAttachmentsByRunId,
+  queryAttachmentsForBot,
   queryMemoriesForBot,
   queryMessagesBySessionIds,
+  queryRecentFailedRunsSince,
   queryUnscopedAttachmentsBySha256,
 } from '../../src/main/storage/domain-indexed-queries';
 import {
@@ -27,9 +31,11 @@ import {
 } from '../../src/main/storage/fts-query';
 import {
   queryActiveRuns,
+  queryActiveRunsByTrigger,
   queryAllSessionMessages,
   queryLatestRunForExecutor,
 } from '../../src/main/storage/indexed-queries';
+import { buildSectionDiscovery } from '../../src/main/domains/settings-tools/discovery';
 import { classifyPendingMigrations } from '../../src/main/storage/migration-backup-policy';
 import { openWorkspace } from '../../src/main/storage/sqlite';
 import { arb, assertProperty } from './pbt-engine';
@@ -349,6 +355,115 @@ describe('PBT: SQLite Storage, Indexed Query Equivalence, FTS & Migration Policy
         },
         { runs: 60, seed: 1004 },
       );
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('PROP-STORE-05 (CR P1-1..P1-4): EXPLAIN QUERY PLAN uses indexes on all hot paths, deduplicates session IDs, and counts 25h-old runs that failed within 24h', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pbt-cr-p1-'));
+    const store = openWorkspace(dir);
+    try {
+      const db = store.db!;
+      const explain = (sql: string, ...params: Array<string | number>) =>
+        (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail?: string }>)
+          .map((r) => String(r.detail ?? ''))
+          .join(' | ');
+
+      // P1-1: Verify Migration 26 attachment owner & group single-column indexes hit USING INDEX
+      assert.match(
+        explain(
+          "SELECT body FROM records WHERE scope = 'attachments' AND json_extract(body, '$.groupChatId') = ?",
+          'gc-1',
+        ),
+        /USING INDEX idx_records_attachments_group\b/,
+      );
+      assert.match(
+        explain(
+          "SELECT body FROM records WHERE scope = 'attachments' AND json_extract(body, '$.owner.kind') = 'bot' AND json_extract(body, '$.owner.id') = ?",
+          'bot-1',
+        ),
+        /USING INDEX idx_records_attachments_owner\b/,
+      );
+
+      // P1-2: Duplicate session IDs never return duplicate rows, and 40 session IDs preserve seq ASC
+      store.transaction(() => {
+        for (let i = 0; i < 40; i += 1) {
+          store.put(STORE_TABLES.messages, {
+            id: `m-${i}-2`,
+            botId: 'bot-1',
+            sessionId: `s-${i}`,
+            seq: 2,
+            text: 'b',
+          });
+          store.put(STORE_TABLES.messages, {
+            id: `m-${i}-1`,
+            botId: 'bot-1',
+            sessionId: `s-${i}`,
+            seq: 1,
+            text: 'a',
+          });
+        }
+        store.put(STORE_TABLES.attachments, { id: 'att-g1', groupChatId: 'gc-1', sessionId: 'gs-1' });
+        store.put(STORE_TABLES.attachments, { id: 'att-o1', owner: { kind: 'bot', id: 'bot-1' } });
+      });
+      assert.equal(queryMessagesBySessionIds(store, ['s-0', 's-0', 's-0']).length, 2);
+      const forty = queryMessagesBySessionIds(
+        store,
+        Array.from({ length: 40 }, (_, i) => `s-${i}`),
+      );
+      assert.equal(forty.length, 80);
+      assert.equal(forty[0]?.id, 'm-0-1');
+      assert.equal(forty[1]?.id, 'm-0-2');
+      assert.equal(queryAttachmentsByGroupChat(store, 'gc-1').length, 1);
+      assert.equal(queryAttachmentsForBot(store, 'bot-1').length, 1);
+
+      // P1-1 & P1-4: Active trigger/flow waiting approval + 25h-old run that failed 1h ago
+      const now = Date.now();
+      const longFailedRun: Run = {
+        id: 'run-long-fail',
+        status: 'failed',
+        error: 'MODEL_TIMEOUT',
+        lastSeq: 1,
+        createdAt: now - 25 * 3_600_000,
+        endedAt: now - 3_600_000,
+        text: '',
+        request: {
+          requestId: 'req-long',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: 'bot-1' },
+          target: { botId: 'bot-1', sessionId: 's-0' },
+          input: {},
+        },
+      };
+      const waitingFlowRun: Run = {
+        id: 'run-flow-wait',
+        status: 'waiting_approval',
+        lastSeq: 1,
+        createdAt: now - 1000,
+        text: '',
+        request: {
+          requestId: 'req-flow',
+          trigger: 'proactive',
+          executor: { kind: 'flow', id: 'flow-9' },
+          target: {},
+          input: {},
+        },
+      };
+      store.put(STORE_TABLES.runs, longFailedRun);
+      store.put(STORE_TABLES.runs, waitingFlowRun);
+
+      assert.equal(findWaitingApprovalRunForFlow(store, 'flow-9')?.id, 'run-flow-wait');
+      assert.equal(queryActiveRunsByTrigger(store, 'proactive', 'flow-9').length, 1);
+      assert.equal(
+        queryRecentFailedRunsSince(store, now - 86_400_000).some((r) => r.id === 'run-long-fail'),
+        true,
+      );
+      const diag = buildSectionDiscovery(store, waitingFlowRun, 'diagnostics', undefined) as {
+        current: { recentFailureCount24h: number };
+      };
+      assert.equal(diag.current.recentFailureCount24h, 1);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });

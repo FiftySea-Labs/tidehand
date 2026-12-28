@@ -10,11 +10,11 @@
  * - 2,000 attachments across 400 runs / 100 sessions
  *
  * Compares the legacy full-table `store.list(scope).filter(...)` scan path against
- * the Migration 26 indexed SQLite query path across 12 real hot-path operations and
+ * the Migration 26 indexed SQLite query path across 14 real hot-path operations and
  * verifies 100% result parity on every single benchmark case.
  *
  * Usage:
- *   node --import tsx scripts/bench-hotpaths.mjs
+ *   node --import tsx scripts/bench-hotpaths.ts
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -51,8 +51,8 @@ try {
   const baseTs = 1_760_000_000_000;
   const TARGET_BOT = 'bot-07';
   const TARGET_SESSION = 'sess-07-03';
-  const TARGET_FLOW = 'flow-04';
-  const TARGET_RUN = 'run-4990';
+  const TARGET_FLOW = 'flow-05';
+  const TARGET_RUN = 'run-4988';
   const TARGET_SHA = 'sha256-target-dedup-0001';
 
   store.transaction(() => {

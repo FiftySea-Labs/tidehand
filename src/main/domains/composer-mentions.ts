@@ -580,7 +580,7 @@ export function createComposerMentions(
           params.botId,
           sess.id,
           Number.POSITIVE_INFINITY,
-          18,
+          36,
         ).items.filter((m) => m.kind !== 'compaction');
         const tail = msgs
           .slice(-6)

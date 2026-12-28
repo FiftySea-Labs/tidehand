@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -114,14 +114,17 @@ describe('PBT: Security, Path Containment & Remote Projection (PROP_SECURITY_PAT
     try {
       writeFileSync(join(dir, '.env'), 'SECRET=1\n');
       writeFileSync(join(dir, 'ok.md'), '# ok\n');
+      mkdirSync(join(dir, '.git'), { recursive: true });
+      writeFileSync(join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
       symlinkSync('/etc/hosts', join(dir, 'escape.md'));
+      symlinkSync(join(dir, '.git', 'HEAD'), join(dir, 'git-head-alias.md'));
       symlinkSync(join(dir, 'nonexistent-target-xyz'), join(dir, 'dangling.md'));
 
       assertProperty(
         'project & workspace link rewrite never leaks sensitive files or symlinks',
         arb.record({
           label: arb.string({ minLength: 1, maxLength: 12, alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789 ' }),
-          target: arb.constantFrom('.env', 'escape.md', 'dangling.md', 'ok.md'),
+          target: arb.constantFrom('.env', 'escape.md', 'git-head-alias.md', 'dangling.md', 'ok.md'),
           scheme: arb.constantFrom('file://', ''),
         }),
         ({ label, target, scheme }) => {

@@ -1,17 +1,31 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createSessionUnreadEntryTracker, parseLocalFileTarget } from '@tidehand/composer-kit';
 import { expandRedactedHomePath } from '../../src/main/policy/preview-path-policy';
+import {
+  buildPresetPrincipalPolicy,
+  canApproveAttention,
+  getBotGrantMode,
+  getProjectGrantMode,
+  isBotReadable,
+  isBotWritable,
+  isOwnerPolicy,
+  isProjectCollaborator,
+  isProjectReadable,
+  type BotGrantMode,
+  type PrincipalAclPolicy,
+} from '../../src/main/remote/acl';
 import { rewriteProjectLinksInMarkdown } from '../../src/main/remote/project-link-rewrite';
 import { projectRemoteResult } from '../../src/main/remote/projector';
+import type { ProjectGrantMode } from '../../src/shared/projects';
 import { type Transition, verifyModel } from './model-checker';
 
-describe('Formal Verification: Exhaustive State-Space Proofs & Production Counterexamples', () => {
-  /* ── M1: Run Lifecycle + Steer + Cancel + Crash Recovery ───────────────── */
-  it('M1 (PROVED): Run / Steer / Cancel / Crash-Recovery state machine satisfies single-active, no-double-settle, and no-false-error invariants across 100% of reachable states', () => {
+describe('Formal Verification: Protocol State-Machine Proofs (M1, M2, M4, M5) & Direct Production Verification (M3, M6)', () => {
+  /* ── M1: Protocol Abstract Model — Run Lifecycle + Steer + Cancel + Crash Recovery ── */
+  it('M1 (PROTOCOL MODEL PROVED): Run / Steer / Cancel / Crash-Recovery state machine satisfies single-active, no-double-settle, and no-false-error invariants across 100% of reachable states', () => {
     type RunStatus =
       | 'empty'
       | 'queued'
@@ -29,7 +43,6 @@ describe('Formal Verification: Exhaustive State-Space Proofs & Production Counte
       r2SteeredSuperseded: boolean;
       r1Settlements: number;
       r2Settlements: number;
-      errorCardShownForSuperseded: boolean;
     }
 
     const isTerminal = (s: RunStatus) =>
@@ -45,11 +58,10 @@ describe('Formal Verification: Exhaustive State-Space Proofs & Production Counte
           r2SteeredSuperseded: false,
           r1Settlements: 0,
           r2Settlements: 0,
-          errorCardShownForSuperseded: false,
         },
       ],
       encode: (s) =>
-        `${s.r1}|${s.r2}|${s.r1SteeredSuperseded ? 1 : 0}|${s.r2SteeredSuperseded ? 1 : 0}|${s.r1Settlements}|${s.r2Settlements}|${s.errorCardShownForSuperseded ? 1 : 0}`,
+        `${s.r1}|${s.r2}|${s.r1SteeredSuperseded ? 1 : 0}|${s.r2SteeredSuperseded ? 1 : 0}|${s.r1Settlements}|${s.r2Settlements}`,
       transitions(s) {
         const out: Transition<SessionRunState>[] = [];
         const hasActive = s.r1 === 'running' || s.r1 === 'cancelling' || s.r2 === 'running' || s.r2 === 'cancelling';
@@ -154,11 +166,8 @@ describe('Formal Verification: Exhaustive State-Space Proofs & Production Counte
         },
         {
           id: 'INV-04-NO-FALSE-STEER-ERROR',
-          description: 'Steer-superseded runs never produce a failed status or error card',
-          check: (s) =>
-            !s.errorCardShownForSuperseded &&
-            (!s.r1SteeredSuperseded || s.r1 !== 'failed') &&
-            (!s.r2SteeredSuperseded || s.r2 !== 'failed'),
+          description: 'Steer-superseded runs never produce a failed status',
+          check: (s) => (!s.r1SteeredSuperseded || s.r1 !== 'failed') && (!s.r2SteeredSuperseded || s.r2 !== 'failed'),
         },
       ],
     });
@@ -247,39 +256,56 @@ describe('Formal Verification: Exhaustive State-Space Proofs & Production Counte
     assert.ok((naiveResult.counterexampleTrace?.length ?? 0) >= 3);
   });
 
-  /* ── M3: Remote ACL Grant Lattice & Fail-Closed Monotonicity ───────────── */
-  it('M3 (PROVED): Exhaustive Remote ACL lattice check proves grant monotonicity, non-owner approval floor, and zero confused-deputy leakage', () => {
+  /* ── M3: Direct Production Remote ACL Lattice & Fail-Closed Monotonicity ── */
+  it('M3 (PRODUCTION CODE PROVED): Exhaustive Remote ACL lattice over real src/main/remote/acl/grants.ts proves grant monotonicity and non-owner approval safety floor', () => {
     type Principal = 'owner' | 'member';
-    type BotMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared';
-    type ProjectMode = 'none' | 'view_only' | 'collaborate' | 'manage';
-    const BOT_ORDER: readonly BotMode[] = ['none', 'read_only', 'chat_isolated', 'chat_shared'];
-    const PRJ_ORDER: readonly ProjectMode[] = ['none', 'view_only', 'collaborate', 'manage'];
+    const BOT_ORDER: readonly BotGrantMode[] = ['none', 'read_only', 'chat_isolated', 'chat_shared'];
+    const PRJ_ORDER: readonly ProjectGrantMode[] = ['none', 'view_only', 'collaborate', 'manage'];
 
-    const evaluateCaps = (principal: Principal, bot: BotMode, project: ProjectMode) => {
-      const isOwner = principal === 'owner';
-      const canReadBot = isOwner || bot !== 'none';
-      const canWriteBot = isOwner || bot === 'chat_isolated' || bot === 'chat_shared';
-      const canReadProject = isOwner || project !== 'none';
-      const canEditProject = isOwner || project === 'collaborate' || project === 'manage';
-      const canApproveHostTool = isOwner; // Hard security floor: non-owners never approve host tools
-      const canReadBoundProjectViaBot = isOwner || project !== 'none'; // Confused-deputy defense
+    const buildRealPolicy = (
+      principal: Principal,
+      bot: BotGrantMode,
+      project: ProjectGrantMode,
+      allowProjectManage = true,
+    ): PrincipalAclPolicy => {
+      const base = buildPresetPrincipalPolicy(
+        principal === 'owner' ? 'owner' : 'family_standard',
+        principal === 'owner' ? 'owner' : 'member-1',
+        principal === 'owner' ? 'Owner' : 'Member',
+        1_760_000_000_000,
+      );
+      if (principal === 'owner') return base;
       return {
-        canReadBot,
-        canWriteBot,
-        canReadProject,
-        canEditProject,
-        canApproveHostTool,
-        canReadBoundProjectViaBot,
+        ...base,
+        capabilities: {
+          ...base.capabilities,
+          entityManagement: { ...base.capabilities.entityManagement, projects: allowProjectManage },
+        },
+        bots: { defaultMode: 'none', grants: { 'bot-1': bot } },
+        projects: { defaultMode: 'none', grants: { 'prj-1': project } },
       };
     };
 
-    const isSubset = (a: ReturnType<typeof evaluateCaps>, b: ReturnType<typeof evaluateCaps>) =>
+    const evaluateRealCaps = (principal: Principal, bot: BotGrantMode, project: ProjectGrantMode) => {
+      const policy = buildRealPolicy(principal, bot, project);
+      const owner = isOwnerPolicy(policy);
+      const botMode = getBotGrantMode(policy, 'bot-1');
+      const projectMode = getProjectGrantMode(policy, 'prj-1');
+      return {
+        canReadBot: owner || isBotReadable(botMode),
+        canWriteBot: owner || isBotWritable(botMode),
+        canReadProject: owner || isProjectReadable(projectMode),
+        canEditProject: owner || isProjectCollaborator(projectMode),
+        canApproveHostTool: canApproveAttention(policy, { kind: 'approval', details: { toolName: 'shell' } }),
+      };
+    };
+
+    const isSubset = (a: ReturnType<typeof evaluateRealCaps>, b: ReturnType<typeof evaluateRealCaps>) =>
       (!a.canReadBot || b.canReadBot) &&
       (!a.canWriteBot || b.canWriteBot) &&
       (!a.canReadProject || b.canReadProject) &&
       (!a.canEditProject || b.canEditProject) &&
-      (!a.canApproveHostTool || b.canApproveHostTool) &&
-      (!a.canReadBoundProjectViaBot || b.canReadBoundProjectViaBot);
+      (!a.canApproveHostTool || b.canApproveHostTool);
 
     let pairsChecked = 0;
     for (const p1 of ['member', 'owner'] as const) {
@@ -290,17 +316,17 @@ describe('Formal Verification: Exhaustive State-Space Proofs & Production Counte
             for (let pr1 = 0; pr1 < PRJ_ORDER.length; pr1 += 1) {
               for (let pr2 = pr1; pr2 < PRJ_ORDER.length; pr2 += 1) {
                 pairsChecked += 1;
-                const c1 = evaluateCaps(p1, BOT_ORDER[b1]!, PRJ_ORDER[pr1]!);
-                const c2 = evaluateCaps(p2, BOT_ORDER[b2]!, PRJ_ORDER[pr2]!);
+                const c1 = evaluateRealCaps(p1, BOT_ORDER[b1]!, PRJ_ORDER[pr1]!);
+                const c2 = evaluateRealCaps(p2, BOT_ORDER[b2]!, PRJ_ORDER[pr2]!);
                 assert.equal(
                   isSubset(c1, c2),
                   true,
                   `Monotonicity violated for (${p1},${BOT_ORDER[b1]},${PRJ_ORDER[pr1]}) <= (${p2},${BOT_ORDER[b2]},${PRJ_ORDER[pr2]})`,
                 );
                 if (p1 === 'member') {
-                  assert.equal(c1.canApproveHostTool, false, 'Non-owner must never approve host tools');
+                  assert.equal(c1.canApproveHostTool, false, 'Real canApproveAttention must fail closed for non-owner');
                   if (PRJ_ORDER[pr1] === 'none') {
-                    assert.equal(c1.canReadBoundProjectViaBot, false, 'Confused deputy project leak');
+                    assert.equal(c1.canReadProject, false, 'Non-owner with project=none must never read project');
                   }
                 }
               }
@@ -310,6 +336,9 @@ describe('Formal Verification: Exhaustive State-Space Proofs & Production Counte
       }
     }
     assert.equal(pairsChecked, 300);
+    // Also verify fail-closed capability gating: `manage` without `entityManagement.projects` drops to `none`
+    const unprivilegedManage = buildRealPolicy('member', 'none', 'manage', false);
+    assert.equal(getProjectGrantMode(unprivilegedManage, 'prj-1'), 'none');
   });
 
   /* ── M4: Conversation Title CAS Lifecycle (L0 -> L1 -> L2 vs Manual) ───── */
@@ -472,18 +501,22 @@ describe('Formal Verification: Exhaustive State-Space Proofs & Production Counte
     assert.equal(parseLocalFileTarget('/__tidehand_workspace__/C:/Windows/win.ini'), null);
     assert.equal(parseLocalFileTarget('/__tidehand_project__/~/secret.txt'), null);
 
-    // CE-04: rewriteProjectLinksInMarkdown blocks .env and escaping symlinks
+    // CE-04 (+ CR P0-2): rewriteProjectLinksInMarkdown blocks .env, escaping symlinks, AND symlinks into .git/*
     const dir = mkdtempSync(join(tmpdir(), 'formal-ce04-'));
     try {
       writeFileSync(join(dir, '.env'), 'K=V\n');
+      mkdirSync(join(dir, '.git'), { recursive: true });
+      writeFileSync(join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
       symlinkSync('/etc/hosts', join(dir, 'escape.md'));
-      const md = `[env](file://${dir}/.env) [sym](file://${dir}/escape.md)`;
+      symlinkSync(join(dir, '.git', 'HEAD'), join(dir, 'git-alias.md'));
+      const md = `[env](file://${dir}/.env) [sym](file://${dir}/escape.md) [git](file://${dir}/git-alias.md)`;
       assert.equal(rewriteProjectLinksInMarkdown(md, { projectRootPath: dir, excludedSubdirs: [] }), md);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
 
-    // CE-05: unread-anchor locks promotion when markRead advances cursor from undefined -> defined
+    // CE-05 (+ CR P0-1): unread-anchor locks on markRead from undefined -> defined,
+    // while still allowing cold-cache SWR hydration to promote when unread replies arrive.
     let clock = 1000;
     const tracker = createSessionUnreadEntryTracker({ now: () => clock, promotionWindowMs: 2500 });
     tracker.observe('sess-ce05', { lastReadAt: undefined }, undefined);
@@ -492,5 +525,17 @@ describe('Formal Verification: Exhaustive State-Space Proofs & Production Counte
     clock = 1300;
     const afterLive = tracker.observe('sess-ce05', { lastReadAt: 5000 }, 6000);
     assert.equal(afterLive.hadUnread, false);
+
+    clock = 1000;
+    const swrTracker = createSessionUnreadEntryTracker({ now: () => clock, promotionWindowMs: 2500 });
+    swrTracker.observe('sess-swr', { lastReadAt: undefined, runtimeSummary: { hasUnreadMessage: false } }, undefined);
+    clock = 1150;
+    const hydrated = swrTracker.observe(
+      'sess-swr',
+      { lastReadAt: 5000, runtimeSummary: { hasUnreadMessage: true, readCursorAt: 5000 } },
+      9000,
+    );
+    assert.equal(hydrated.hadUnread, true);
+    assert.equal(hydrated.readCursor, 5000);
   });
 });

@@ -28,35 +28,6 @@ const ACTIVE_RUN_STATUSES = [
   'cancelling',
 ] as const;
 
-const MAX_IN_CHUNK = 180;
-
-function queryInChunks<T extends Item>(
-  store: Store,
-  scope: (typeof STORE_TABLES)[keyof typeof STORE_TABLES],
-  path: string,
-  ids: readonly string[],
-  extraWhere: readonly QueryPredicate[] = [],
-): T[] {
-  if (ids.length === 0) return [];
-  if (ids.length <= MAX_IN_CHUNK) {
-    return executeIndexedQuery<T>(store, {
-      scope,
-      where: [{ op: 'in', path, values: ids }, ...extraWhere],
-    });
-  }
-  const out: T[] = [];
-  for (let i = 0; i < ids.length; i += MAX_IN_CHUNK) {
-    const chunk = ids.slice(i, i + MAX_IN_CHUNK);
-    out.push(
-      ...executeIndexedQuery<T>(store, {
-        scope,
-        where: [{ op: 'in', path, values: chunk }, ...extraWhere],
-      }),
-    );
-  }
-  return out;
-}
-
 /* ── Artifacts (idx_records_artifacts_run) ───────────────────────────────── */
 
 export function queryArtifactsByRunId<T extends Item & { runId?: string }>(store: Store, runId: string): T[] {
@@ -270,15 +241,33 @@ export function queryRunsSince(store: Store, sinceMs: number, limit?: number): R
 }
 
 export function findWaitingApprovalRunForFlow(store: Store, flowId: string): Run | undefined {
-  return executeIndexedQuery<Run>(store, {
-    scope: STORE_TABLES.runs,
-    where: [
-      { op: 'eq', path: 'status', value: 'waiting_approval', sqlLiteral: true },
-      { op: 'eq', path: 'request.executor.kind', value: 'flow', sqlLiteral: true },
-      { op: 'eq', path: 'request.executor.id', value: flowId },
-    ],
-    limit: 1,
-  })[0];
+  return queryActiveRuns(store).find(
+    (run) =>
+      run.status === 'waiting_approval' && run.request.executor.kind === 'flow' && run.request.executor.id === flowId,
+  );
+}
+
+/**
+ * Queries recent failed/interrupted runs whose effective completion timestamp
+ * (`endedAt ?? createdAt`) is >= `sinceMs`, scanning per-status indexes
+ * (`idx_records_runs_status_created`) so long-running jobs created before `sinceMs`
+ * that failed within the window are never missed.
+ */
+export function queryRecentFailedRunsSince(store: Store, sinceMs: number): Run[] {
+  const out: Run[] = [];
+  for (const status of ['failed', 'interrupted'] as const) {
+    const rows = executeIndexedQuery<Run>(store, {
+      scope: STORE_TABLES.runs,
+      where: [{ op: 'eq', path: 'status', value: status, sqlLiteral: true }],
+      orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+    });
+    for (const run of rows) {
+      if ((run.endedAt ?? run.createdAt) >= sinceMs) {
+        out.push(run);
+      }
+    }
+  }
+  return out;
 }
 
 /* ── Messages & Group Messages (idx_records_[group_]messages_*) ──────────── */
@@ -301,23 +290,21 @@ export function queryMessagesBySessionIds<T extends Item & { sessionId?: string 
   store: Store,
   sessionIds: readonly string[],
 ): T[] {
-  if (sessionIds.length === 0) return [];
-  // Per-session equality seeks guarantee SQLite uses `idx_records_messages_session_only`
-  // directly (avoiding full-scope scans on `IN (...)` when ANALYZE has not run).
-  if (sessionIds.length <= 32) {
-    const out: T[] = [];
-    for (const sessionId of sessionIds) {
-      out.push(
-        ...executeIndexedQuery<T>(store, {
-          scope: STORE_TABLES.messages,
-          where: [{ op: 'eq', path: 'sessionId', value: sessionId }],
-          orderBy: [{ path: 'seq', dir: 'ASC' }],
-        }),
-      );
-    }
-    return out;
+  const uniqueIds = [...new Set(sessionIds)];
+  if (uniqueIds.length === 0) return [];
+  // Per-session equality seeks with `ORDER BY seq ASC` guarantee SQLite hits
+  // `idx_records_messages_session_only` without full-scope scans or TEMP B-TREE sorts.
+  const out: T[] = [];
+  for (const sessionId of uniqueIds) {
+    out.push(
+      ...executeIndexedQuery<T>(store, {
+        scope: STORE_TABLES.messages,
+        where: [{ op: 'eq', path: 'sessionId', value: sessionId }],
+        orderBy: [{ path: 'seq', dir: 'ASC' }],
+      }),
+    );
   }
-  return queryInChunks<T>(store, STORE_TABLES.messages, 'sessionId', sessionIds);
+  return out;
 }
 
 export function queryGroupMessagesForGroupChat<T extends Item & { groupChatId?: string }>(
@@ -341,21 +328,19 @@ export function queryGroupMessagesBySessionIds<T extends Item & { groupSessionId
   store: Store,
   groupSessionIds: readonly string[],
 ): T[] {
-  if (groupSessionIds.length === 0) return [];
-  if (groupSessionIds.length <= 32) {
-    const out: T[] = [];
-    for (const groupSessionId of groupSessionIds) {
-      out.push(
-        ...executeIndexedQuery<T>(store, {
-          scope: STORE_TABLES.group_messages,
-          where: [{ op: 'eq', path: 'groupSessionId', value: groupSessionId }],
-          orderBy: [{ path: 'seq', dir: 'ASC' }],
-        }),
-      );
-    }
-    return out;
+  const uniqueIds = [...new Set(groupSessionIds)];
+  if (uniqueIds.length === 0) return [];
+  const out: T[] = [];
+  for (const groupSessionId of uniqueIds) {
+    out.push(
+      ...executeIndexedQuery<T>(store, {
+        scope: STORE_TABLES.group_messages,
+        where: [{ op: 'eq', path: 'groupSessionId', value: groupSessionId }],
+        orderBy: [{ path: 'seq', dir: 'ASC' }],
+      }),
+    );
   }
-  return queryInChunks<T>(store, STORE_TABLES.group_messages, 'groupSessionId', groupSessionIds);
+  return out;
 }
 
 /* ── Memories (idx_records_memories_bot_status) ──────────────────────────── */

@@ -647,6 +647,12 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE INDEX IF NOT EXISTS idx_records_attachments_group_session
     ON records(json_extract(body, '$.groupChatId'), json_extract(body, '$.sessionId'))
     WHERE scope = 'attachments' AND json_extract(body, '$.groupChatId') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_attachments_group
+    ON records(json_extract(body, '$.groupChatId'))
+    WHERE scope = 'attachments' AND json_extract(body, '$.groupChatId') IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_records_attachments_owner
+    ON records(json_extract(body, '$.owner.id'))
+    WHERE scope = 'attachments' AND json_extract(body, '$.owner.id') IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_records_attachments_sha256
     ON records(json_extract(body, '$.sha256'))
     WHERE scope = 'attachments' AND json_extract(body, '$.sha256') IS NOT NULL;

@@ -354,19 +354,23 @@ function buildRecentRunsSummary(store: Store, focusRunId: string | undefined, re
       });
       for (const child of children) pick(child);
     }
-    // Prioritize failed/interrupted runs so troubleshooting evidence is preserved.
+    // Prioritize failed/interrupted runs merged chronologically so neither status starves the other.
     if (selected.length < 20) {
+      const failureCandidates: Run[] = [];
       for (const status of ['failed', 'interrupted'] as const) {
-        const failedRows = executeIndexedQuery<Run>(store, {
-          scope: STORE_TABLES.runs,
-          where: [{ op: 'eq', path: 'status', value: status, sqlLiteral: true }],
-          orderBy: [{ path: 'createdAt', dir: 'DESC' }],
-          limit: 20,
-        });
-        for (const run of failedRows) {
-          if (selected.length >= 20) break;
-          pick(run);
-        }
+        failureCandidates.push(
+          ...executeIndexedQuery<Run>(store, {
+            scope: STORE_TABLES.runs,
+            where: [{ op: 'eq', path: 'status', value: status, sqlLiteral: true }],
+            orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+            limit: 20,
+          }),
+        );
+      }
+      failureCandidates.sort((a, b) => b.createdAt - a.createdAt);
+      for (const run of failureCandidates) {
+        if (selected.length >= 20) break;
+        pick(run);
       }
     }
     if (selected.length < 20) {

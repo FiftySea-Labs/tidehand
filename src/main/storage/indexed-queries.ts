@@ -631,27 +631,13 @@ export function queryFlowOptimizationSuggestions<
 
 /**
  * Queries non-terminal runs matching a specific `request.trigger` (and optional executor ID)
- * using the partial expression index `idx_records_runs_status_created` to avoid full-table scans.
+ * using per-status equality seeks on `idx_records_runs_status_created` via `queryActiveRuns`
+ * so SQLite never falls back to a full-table scan on bound `IN (?, ...)` parameters.
  */
 export function queryActiveRunsByTrigger(store: Store, trigger: string, executorId?: string): Run[] {
-  const activeStatuses = [
-    'queued',
-    'preparing',
-    'dispatching',
-    'running',
-    'waiting_approval',
-    'waiting_input',
-    'cancelling',
-  ] as const;
-  const where: QueryPredicate[] = [
-    { op: 'in', path: 'status', values: activeStatuses },
-    { op: 'eq', path: 'request.trigger', value: trigger },
-  ];
-  if (executorId) where.push({ op: 'eq', path: 'request.executor.id', value: executorId });
-  return executeIndexedQuery<Run>(store, {
-    scope: STORE_TABLES.runs,
-    where,
-  });
+  return queryActiveRuns(store).filter(
+    (run) => run.request.trigger === trigger && (!executorId || run.request.executor.id === executorId),
+  );
 }
 
 /** Queries the most recent turn change sets for a session ordered descending by `createdAt`. */
