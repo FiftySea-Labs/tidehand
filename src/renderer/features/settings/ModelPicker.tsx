@@ -9,6 +9,7 @@ import { ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchField } from '../../ui/live';
 import type { ModelChoice, ModelDirectory, ModelRoute } from './model-types';
+import './styles/model-picker.css';
 
 type Choice = {
   selection: ModelSelection;

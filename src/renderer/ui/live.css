@@ -79,6 +79,26 @@
   align-items: flex-start;
   gap: 6px;
 }
+.quota-low {
+  color: var(--status-danger);
+  font-weight: 600;
+}
+.compact-search {
+  min-height: 36px;
+  padding-inline: 10px;
+}
+.compact-search input {
+  padding: 4px 0;
+}
+.dialog-footer-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
 .live-form > footer > .command,
 .dialog-footer-actions > .command {
   align-items: flex-end;
