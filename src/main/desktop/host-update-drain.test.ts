@@ -594,6 +594,10 @@ test('CR regressions (P0-1..P0-4, P1-1..P1-3, P2-3): delayed relaunch failure/fa
 test('createHostUpdatesBridge avoids mutual recursion between updates.getState and hostUpdates.getState and syncs local when_idle drain', async () => {
   const dir = makeTempDir('tidehand-bridge-recursion-');
   const store = openWorkspace(dir);
+  const prevAppImage = process.env.APPIMAGE;
+  if (process.platform === 'linux' && !prevAppImage) {
+    process.env.APPIMAGE = '/tmp/TideHand-test.AppImage';
+  }
   try {
     let activeRuns = 1;
     let schedulerPaused = false;
@@ -639,6 +643,8 @@ test('createHostUpdatesBridge avoids mutual recursion between updates.getState a
 
     bridge.dispose();
   } finally {
+    if (prevAppImage === undefined) delete process.env.APPIMAGE;
+    else process.env.APPIMAGE = prevAppImage;
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
