@@ -94,13 +94,122 @@ export interface TraceSummarySnapshot {
   entries: TraceSummaryEntry[];
 }
 
+export interface WorkspaceBackupCounts {
+  bots: number;
+  sessions: number;
+  messages: number;
+  memories: number;
+  attachments: number;
+  skills: number;
+}
+
 export interface WorkspaceBackupInfo {
   id: string;
   version: number;
   createdAt: number;
   artifactCount: number;
   sqliteBytes: number;
+  totalBytes?: number;
   kind: 'migration' | 'manual';
+  formatVersion?: number;
+  includesBotWorkspaces?: boolean;
+  attachmentCount?: number;
+  skillCount?: number;
+  counts?: WorkspaceBackupCounts;
+  verified?: boolean;
+}
+
+export interface BackupLocationState {
+  activeDir: string;
+  defaultDir: string;
+  isCustom: boolean;
+  available: boolean;
+  unavailableReason?: string;
+  fallbackActive?: boolean;
+  freeBytes: number | null;
+  existingBackupCount: number;
+}
+
+export interface BackupLocationPickResult {
+  canceled: boolean;
+  selectedPath?: string;
+  resolvedPath?: string;
+  willUseSubdir?: boolean;
+  existingBackupCount?: number;
+  errorCode?: string;
+}
+
+export interface BackupLocationUpdateResult {
+  location: BackupLocationState;
+  movedCount: number;
+}
+
+export type StorageSegmentKey = 'database' | 'attachments' | 'backups' | 'runtimes' | 'botWorkspaces';
+
+export interface StorageSegment {
+  key: StorageSegmentKey;
+  bytes: number;
+}
+
+export interface WorkspaceStorageOverview {
+  scannedAt: number;
+  totalBytes: number;
+  databaseBytes: number;
+  walBytes: number;
+  freelistBytes: number;
+  attachmentsBytes: number;
+  backupsBytes: number;
+  runtimesBytes: number;
+  botWorkspacesBytes: number;
+  freeBytes: number | null;
+  backupFreeBytes: number | null;
+  segments: StorageSegment[];
+}
+
+export interface ReclaimDatabaseResult {
+  beforeBytes: number;
+  afterBytes: number;
+  reclaimedBytes: number;
+  checkpointTruncated: boolean;
+}
+
+export interface WorkspaceMigrationExportResult {
+  saved: boolean;
+  canceled?: boolean;
+  path?: string;
+  totalBytes?: number;
+  encrypted: boolean;
+  includesSecrets: boolean;
+  includesBotWorkspaces: boolean;
+  counts?: WorkspaceBackupCounts;
+}
+
+export interface WorkspaceMigrationInspectResult {
+  canceled?: boolean;
+  path?: string;
+  valid: boolean;
+  errorCode?: string;
+  formatVersion?: number;
+  schemaVersion?: number;
+  createdAt?: number;
+  appVersion?: string;
+  encrypted: boolean;
+  includesSecrets: boolean;
+  includesBotWorkspaces: boolean;
+  archiveBytes?: number;
+  counts?: WorkspaceBackupCounts;
+}
+
+export interface WorkspaceMigrationImportResult {
+  imported: boolean;
+  requiresRestart: boolean;
+  restoredSecrets: number;
+  skippedSecrets: number;
+  restoredAttachments: number;
+  restoredSkills: number;
+  restoredBotWorkspaces: boolean;
+  strippedDeviceBindings: string[];
+  previousArchiveDir?: string;
 }
 
 export const DEFAULT_DIAGNOSTICS_CONFIG: DiagnosticsConfig = {

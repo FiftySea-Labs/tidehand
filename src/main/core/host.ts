@@ -253,6 +253,7 @@ export function createCoreHost(
     appVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
     gitCommit: buildCommit,
     isPackaged: adapters.diagnostics?.isPackaged ?? false,
+    secretBackend: platform.secretBackend,
     hooks: {
       saveZipFile: async (defaultFileName, bytes) => {
         if (!platform.showSaveDialog) return { saved: false };
@@ -265,6 +266,27 @@ export function createCoreHost(
         platform.showItemInFolder?.(filePath);
         return { saved: true, path: filePath };
       },
+      pickDirectory: async () => {
+        if (!platform.showOpenDialog) return undefined;
+        const paths = await platform.showOpenDialog({ kind: 'directory' });
+        return paths?.[0];
+      },
+      pickMigrationArchive: async () => {
+        if (!platform.showOpenDialog) return undefined;
+        const paths = await platform.showOpenDialog({
+          kind: 'file',
+          filters: [{ name: 'TideHand Migration Archive', extensions: ['thbackup'] }],
+        });
+        return paths?.[0];
+      },
+      saveMigrationArchivePath: async (defaultFileName) => {
+        if (!platform.showSaveDialog) return undefined;
+        return platform.showSaveDialog({
+          defaultPath: defaultFileName,
+          filters: [{ name: 'TideHand Migration Archive', extensions: ['thbackup'] }],
+        });
+      },
+      showItemInFolder: (targetPath) => platform.showItemInFolder?.(targetPath),
       openPath: async (targetPath) => (platform.openPath ? platform.openPath(targetPath) : false),
       openExternalUrl: async (url) => {
         const parsed = new URL(url);

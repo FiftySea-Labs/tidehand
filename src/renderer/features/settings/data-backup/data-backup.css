@@ -1,0 +1,151 @@
+/* Storage overview & backup controls */
+.storage-overview {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.storage-overview-meta {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.storage-overview-notice {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+.storage-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 8px;
+  margin-top: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--quiet);
+}
+.storage-bar-seg {
+  display: block;
+  min-width: 4px;
+  flex-basis: 0;
+}
+.storage-seg-database {
+  background: var(--chart-1);
+}
+.storage-seg-attachments {
+  background: var(--chart-2);
+}
+.storage-seg-backups {
+  background: var(--chart-3);
+}
+.storage-seg-runtimes {
+  background: var(--chart-4);
+}
+.storage-seg-botWorkspaces {
+  background: var(--chart-5);
+}
+.storage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.storage-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.storage-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex: none;
+}
+.storage-legend-size {
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.backup-snapshot-summary {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.backup-inline-optin {
+  margin: 4px 0 10px;
+}
+.backup-inline-warning {
+  color: var(--status-warning-fg);
+  font-size: 12px;
+}
+.backup-inline-error {
+  margin: 6px 0;
+  color: var(--status-danger-fg);
+  font-size: 12.5px;
+}
+.backup-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.backup-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.backup-modal-path {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  word-break: break-all;
+}
+.backup-modal-prompt {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.backup-modal-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.backup-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.backup-checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.backup-checkbox-row input[type="checkbox"] {
+  margin-top: 2px;
+}
+.backup-checkbox-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.backup-passphrase-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 22px;
+}
+.backup-text-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--field-line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}

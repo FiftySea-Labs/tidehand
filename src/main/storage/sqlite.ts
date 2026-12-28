@@ -639,6 +639,8 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
     WHERE scope = 'runs' AND json_extract(body, '$.createdAt') IS NOT NULL;`,
 ];
 
+export const CURRENT_SCHEMA_VERSION = migrations.length;
+
 export function openWorkspace(
   root: string,
   onChange: (notify: boolean, scopes?: readonly string[]) => void = () => {},
