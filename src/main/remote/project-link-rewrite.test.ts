@@ -244,11 +244,51 @@ test('rewriteRemotePayloadProjectLinks rewrites non-project 1:1 BOT & Group Chat
   assert.ok(!groupRewritten.items[0]!.text.includes('](plan.md)'), 'bot-1 must not rewrite bot-2 workspace file');
   assert.ok(groupRewritten.items[1]!.text.includes('](plan.md)'), 'bot-2 rewrites its own workspace file');
 
-  // 4. Direct helper sanity: non-existent lexical root match still blocks .tidehand/
+  // 4. Direct helper sanity: non-existent lexical root match still blocks .tidehand/,
+  // non-existent child under escaping symlinked directory, and symlink inside excluded subdir
+  const symlinkDirEscape = join(botWs, 'outside-dir-link');
+  symlinkSync(outsideDir, symlinkDirEscape);
+  const publicOk = join(botWs, 'reports', 'ok.md');
+  writeFileSync(publicOk, '# ok', 'utf8');
+  mkdirSync(join(botWs, 'private-dir'), { recursive: true });
+  const excludedSymlink = join(botWs, 'private-dir', 'link-to-ok.md');
+  symlinkSync(publicOk, excludedSymlink);
+
+  const edgeOut = rewriteWorkspaceLinksInMarkdown(
+    [
+      `[subNonExist](file://${encodeURI(join(symlinkDirEscape, 'future.conf'))})`,
+      `[exclSym](file://${encodeURI(excludedSymlink)})`,
+    ].join('\n'),
+    {
+      roots: [{ root: realBotWs, label: 'bot-ws', writable: true }],
+      isExcluded: (p) => p.includes('/private-dir/'),
+    },
+  );
+  assert.ok(
+    !edgeOut.includes('](outside-dir-link/future.conf)'),
+    `must not rewrite under escaping dir symlink: ${edgeOut}`,
+  );
+  assert.ok(!edgeOut.includes('](reports/ok.md)'), `must not rewrite symlink inside excluded subdir: ${edgeOut}`);
+
   const lexicalOut = rewriteWorkspaceLinksInMarkdown(
     `[ok](/var/tmp/demo-ws/notes/a.md) [meta](/var/tmp/demo-ws/.tidehand/state.json)`,
     { roots: [{ root: '/private/var/tmp/demo-ws', label: 'demo-ws', writable: true }] },
   );
   assert.ok(lexicalOut.includes('](notes/a.md)'), `got: ${lexicalOut}`);
   assert.ok(!lexicalOut.includes('](.tidehand/state.json)'), `got: ${lexicalOut}`);
+
+  // 5. Windows redacted home placeholder survives projectRemoteResult without mangling while non-home Windows paths still redact
+  const winProjected = projectRemoteResult('conversations.page', {
+    items: [
+      {
+        id: 'm-win',
+        text: '[winHome](C:\\Users\\alice\\Outside\\c.md) [winSys](C:\\Windows\\System32\\cmd.exe)',
+      },
+    ],
+  }) as { items: Array<{ text: string }> };
+  assert.ok(
+    winProjected.items[0]!.text.includes('](C:\\Users\\<user>\\Outside\\c.md)'),
+    `got: ${winProjected.items[0]!.text}`,
+  );
+  assert.ok(winProjected.items[0]!.text.includes('](<host>/cmd.exe)'), `got: ${winProjected.items[0]!.text}`);
 });

@@ -16,6 +16,7 @@ import {
   isPathInExcludedSubdir,
   isProjectMetadataRelPath,
 } from '../policy/project-scope';
+import { resolveRealOrParentStrict } from '../policy/sensitive-paths';
 import {
   getBotGrantMode,
   getProjectExcludedSubdirs,
@@ -162,8 +163,9 @@ export function rewriteWorkspaceLinksInMarkdown(text: string, scope: Omit<Worksp
         try {
           if (lstatSync(candidateAbs).isSymbolicLink()) return fullMatch;
         } catch {
-          // Path does not exist at all; allow lexical matching below.
+          // Path itself does not exist; resolve any symlinked ancestor directory below.
         }
+        matchTarget = resolveRealOrParentStrict(candidateAbs);
       }
     } catch {
       return fullMatch;
@@ -198,8 +200,7 @@ export function rewriteWorkspaceLinksInMarkdown(text: string, scope: Omit<Worksp
     }
 
     if (isHardBlockedPreviewPath(matchTarget, relPosix || undefined, policyOpts)) return fullMatch;
-    if (scope.isExcluded?.(matchTarget)) return fullMatch;
-    if (!existsOnDisk && matchTarget !== candidateAbs && scope.isExcluded?.(candidateAbs)) return fullMatch;
+    if (scope.isExcluded?.(matchTarget) || scope.isExcluded?.(candidateAbs)) return fullMatch;
 
     const suffixMatch = SUFFIX_RE.exec(rawHref);
     const suffix = suffixMatch?.[1] ?? '';
