@@ -91,7 +91,7 @@ jobs:
                 ;;
             esac
             case "$file" in
-              services/*|packages/remote-protocol/*|packages/remote-relay/*|packages/mobile-updates-worker/*|packages/telemetry/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+              services/*|packages/remote-protocol/*|packages/remote-relay/*|packages/mobile-updates-worker/*|packages/telemetry/*|scripts/publish-desktop-mirror.mjs|scripts/publish-android-mirror.mjs|scripts/r2-mirror-io.mjs|.github/workflows/release.yml|.github/workflows/release-mobile.yml|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
                 workers=true
                 ;;
             esac

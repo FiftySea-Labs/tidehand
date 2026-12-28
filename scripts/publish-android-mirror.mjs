@@ -14,11 +14,11 @@
  *   node --import tsx scripts/publish-android-mirror.mjs --apk path/to/tidehand-mobile-0.1.25-android-production-apk.apk [--dry-run]
  */
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { verifyAndroidReleaseApk } from './android-apk-release.ts';
+import { readR2MirrorText, uploadR2MirrorFile } from './r2-mirror-io.mjs';
 
 const DEFAULT_BUCKET = 'tidehand-mobile-updates';
 const DEFAULT_BASE_URL = 'https://ota.tidehand.app';
@@ -63,49 +63,33 @@ function parseArgs(argv) {
   return args;
 }
 
-function uploadObject(bucket, key, filePath, contentType, cacheControl, dryRun) {
-  const cmdArgs = [
-    'wrangler',
-    'r2',
-    'object',
-    'put',
-    `${bucket}/${key}`,
-    '--file',
+async function uploadObject(bucket, key, filePath, contentType, cacheControl, dryRun) {
+  await uploadR2MirrorFile({
+    bucket,
+    key,
     filePath,
-    '--content-type',
     contentType,
-    '--cache-control',
     cacheControl,
-    '--remote',
-  ];
-  if (dryRun) {
-    console.info(`[dry-run] npx ${cmdArgs.join(' ')}`);
-    return;
-  }
-  const result = spawnSync('npx', cmdArgs, { stdio: 'inherit' });
-  if (result.status !== 0) {
-    throw new Error(`Failed uploading ${key} to R2 bucket ${bucket} (exit ${result.status ?? 'unknown'})`);
-  }
+    dryRun,
+  });
 }
 
-function readExistingPolicyFromR2(bucket, allowResetPolicy) {
-  const result = spawnSync('npx', ['wrangler', 'r2', 'object', 'get', `${bucket}/policy.json`, '--pipe', '--remote'], {
-    encoding: 'utf8',
-    maxBuffer: 4 * 1024 * 1024,
-  });
-  if (result.status !== 0) {
-    const stderr = String(result.stderr ?? '');
-    if (/does not exist|nosuchkey|not found|404/i.test(stderr)) {
-      return null;
-    }
+async function readExistingPolicyFromR2(bucket, allowResetPolicy) {
+  let rawText;
+  try {
+    rawText = await readR2MirrorText({ bucket, key: 'policy.json' });
+  } catch (error) {
     if (allowResetPolicy) return null;
     throw new Error(
-      `Failed to read authoritative policy.json directly from R2 bucket ${bucket}: ${stderr.trim() || `exit ${result.status ?? 'unknown'}`}. Pass --allow-reset-policy to overwrite intentionally.`,
+      `Failed to read authoritative policy.json directly from R2 bucket ${bucket}: ${error instanceof Error ? error.message : String(error)}. Pass --allow-reset-policy to overwrite intentionally.`,
     );
+  }
+  if (rawText === null) {
+    return null;
   }
   let doc;
   try {
-    doc = JSON.parse(result.stdout);
+    doc = JSON.parse(rawText);
   } catch (error) {
     if (allowResetPolicy) return null;
     throw new Error(
@@ -201,7 +185,7 @@ async function main() {
     writeFileSync(shaPath, `${verified.apkSha256}  ${apkName}\n`, 'utf8');
 
     // 1. Upload immutable APK & companion checksum before flipping policy.json pointer.
-    uploadObject(
+    await uploadObject(
       args.bucket,
       `android/${apkName}`,
       resolvedApk,
@@ -209,7 +193,7 @@ async function main() {
       'public, max-age=31536000, immutable',
       args.dryRun,
     );
-    uploadObject(
+    await uploadObject(
       args.bucket,
       `android/${apkName}.sha256`,
       shaPath,
@@ -259,7 +243,7 @@ async function main() {
     };
     const policyPath = join(scratchDir, 'policy.json');
     writeFileSync(policyPath, `${JSON.stringify(nextPolicy, null, 2)}\n`, 'utf8');
-    uploadObject(
+    await uploadObject(
       args.bucket,
       'policy.json',
       policyPath,
@@ -279,4 +263,7 @@ async function main() {
   );
 }
 
-await main();
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});
