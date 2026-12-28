@@ -629,7 +629,7 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
 
       if (res.entryKind === 'directory') {
         if (onOpenDirectory) {
-          onOpenDirectory(res.relativePath ?? res.displayPath ?? '');
+          onOpenDirectory(res.displayPath ?? res.relativePath ?? '');
         } else {
           copyPath(res.displayPath ?? trimmed);
         }
@@ -665,8 +665,22 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
     ],
   );
 
+  const ambiguousTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearAmbiguousTimer = useCallback(() => {
+    if (ambiguousTimerRef.current) {
+      clearTimeout(ambiguousTimerRef.current);
+      ambiguousTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    clearAmbiguousTimer();
+    return clearAmbiguousTimer;
+  }, [botId, clearAmbiguousTimer, sessionId]);
+
   const handleSelectAmbiguousCandidate = useCallback(
     (candidate: MobileAmbiguousFileCandidate, state: MobileAmbiguousFileState) => {
+      clearAmbiguousTimer();
       setAmbiguousState(null);
       const targetBotId = state.botId ?? botId;
       if (!targetBotId) return;
@@ -684,19 +698,27 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
       // Wait for iOS UIKit modal dismissal transition before presenting ArtifactPreviewModal
       // to avoid simultaneous dual-Modal presentation collisions.
       if (Platform.OS === 'ios') {
-        setTimeout(open, 380);
+        ambiguousTimerRef.current = setTimeout(() => {
+          ambiguousTimerRef.current = null;
+          open();
+        }, 380);
       } else {
         open();
       }
     },
-    [botId, openResolvedWorkspaceFile],
+    [botId, clearAmbiguousTimer, openResolvedWorkspaceFile],
   );
+
+  const closeAmbiguous = useCallback(() => {
+    clearAmbiguousTimer();
+    setAmbiguousState(null);
+  }, [clearAmbiguousTimer]);
 
   return {
     openLocalPath,
     openResolvedWorkspaceFile,
     ambiguousState,
-    closeAmbiguous: () => setAmbiguousState(null),
+    closeAmbiguous,
     handleSelectAmbiguousCandidate,
   };
 }

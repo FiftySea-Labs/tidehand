@@ -236,11 +236,9 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
         const fullRun = ctx.store.get<Run>(STORE_TABLES.runs, run.id) ?? run;
         if (
           fullRun.status === 'partial' &&
-          Boolean(
-            fullRun.text?.trim() ||
-              (fullRun.uiBlocks?.length ?? 0) > 0 ||
-              (Array.isArray(fullRun.result?.attachments) && fullRun.result.attachments.length > 0),
-          )
+          (fullRun.text?.trim() ||
+            (fullRun.uiBlocks?.length ?? 0) > 0 ||
+            (Array.isArray(fullRun.result?.attachments) && fullRun.result.attachments.length > 0))
         ) {
           continue;
         }

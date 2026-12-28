@@ -888,13 +888,13 @@ export async function executeAcpTurn(
       const attachPromptHandlers = (promptPromise: Promise<Data>, doneSignal?: Promise<void>) => {
         steerController.trackActivePrompt(promptPromise, doneSignal);
         void promptPromise.then(
-          (answer) => {
+          async (answer) => {
             const normalized = normalizeAcpUsage(answer.usage);
             if (normalized) {
               promptUsage = { ...(promptUsage ?? {}), ...normalized };
             }
             if (!input.signal.aborted && activeClient.isAlive()) {
-              const nextSteer = steerController.shiftNextSteer();
+              const nextSteer = await steerController.awaitNextSteer();
               if (nextSteer) {
                 translator.noteSteerBoundary();
                 complete.touch();
@@ -992,9 +992,9 @@ export async function executeAcpTurn(
               complete.reject(new RunError(errCode, 'failed'));
             }
           },
-          (error) => {
+          async (error) => {
             if (!input.signal.aborted && activeClient.isAlive()) {
-              const nextSteer = steerController.shiftNextSteer();
+              const nextSteer = await steerController.awaitNextSteer();
               if (nextSteer) {
                 translator.noteSteerBoundary();
                 complete.touch();

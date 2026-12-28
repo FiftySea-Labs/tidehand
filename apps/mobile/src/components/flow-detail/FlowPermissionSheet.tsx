@@ -73,7 +73,7 @@ export function FlowPermissionSheet(props: {
       if (seq === saveSeqRef.current) {
         props.onUpdated(updated);
       }
-      if (!options?.keepOpen) props.onClose();
+      if (!options?.keepOpen && seq === saveSeqRef.current) props.onClose();
       return true;
     } catch (err) {
       if (seq === saveSeqRef.current && latestFlowRef.current) {

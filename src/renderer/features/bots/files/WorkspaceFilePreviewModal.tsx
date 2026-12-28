@@ -160,10 +160,13 @@ export function WorkspaceFilePreviewModal(props: {
             query,
           });
           if (epoch !== fetchEpoch) return;
-          if (resolved.found && (resolved.fileToken || resolved.path || resolved.relativePath)) {
+          if (
+            resolved.found &&
+            (resolved.fileToken || resolved.path || resolved.displayPath || resolved.relativePath)
+          ) {
             await loadForPath(
-              resolved.path ?? resolved.relativePath ?? query,
-              resolved.relativePath ?? resolved.displayPath ?? query,
+              resolved.path ?? resolved.displayPath ?? resolved.relativePath ?? query,
+              resolved.displayPath ?? resolved.relativePath ?? query,
               resolved.fileToken,
             );
             return;
@@ -406,7 +409,8 @@ export function WorkspaceFilePreviewModal(props: {
       () =>
         invoke('workspace.writeFile', {
           botId: props.botId,
-          path: file.path,
+          ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+          path: file.path || file.displayPath || props.entry.displayPath,
           content: draft(),
         }),
       () => {
@@ -430,8 +434,9 @@ export function WorkspaceFilePreviewModal(props: {
         if (file.previewKind === 'html' && !remote.isRemote()) {
           void invoke<WorkspaceFilePreviewData>('workspace.previewFile', {
             botId: props.botId,
+            ...(props.sessionId ? { sessionId: props.sessionId } : {}),
             path: savedPath,
-            relativePath: props.entry.displayPath,
+            relativePath: file.displayPath ?? props.entry.displayPath,
           })
             .then((refreshed) => {
               if (savedEpoch !== fetchEpoch) return;

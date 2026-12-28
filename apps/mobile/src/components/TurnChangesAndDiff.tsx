@@ -526,6 +526,16 @@ export function WorkspaceFilesModal(props: {
   onListFilesRef.current = props.onListFiles;
   const filesCountRef = React.useRef(0);
   filesCountRef.current = files.length;
+  const previewTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewTimerRef.current) {
+        clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const visibleNodes = useMemo(() => {
     const tree = buildWorkspaceFileTree(files);
@@ -582,11 +592,18 @@ export function WorkspaceFilesModal(props: {
   async function openFile(entry: MobileWorkspaceFileEntry) {
     if (props.onPreviewFile) {
       const preview = props.onPreviewFile;
+      if (previewTimerRef.current) {
+        clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
       props.onClose();
       // Wait for iOS UIKit modal dismissal transition before presenting ArtifactPreviewModal
       // to avoid simultaneous dual-Modal presentation collisions.
       if (Platform.OS === 'ios') {
-        setTimeout(() => preview(entry), 380);
+        previewTimerRef.current = setTimeout(() => {
+          previewTimerRef.current = null;
+          preview(entry);
+        }, 380);
       } else {
         preview(entry);
       }

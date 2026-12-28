@@ -826,3 +826,41 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
     },
   };
 }
+
+/**
+ * Shared M18 ACL predicate enforcing owner/guest lane isolation and member BOT
+ * readability for group `failed_bot_turn` and `switch_offer` Unified Inbox items
+ * (used by both `inbox.snapshot` result filtering and `inbox-adapters` read checks).
+ */
+export function canPolicyReadGroupInboxRunItem(
+  store: Pick<Store, 'get'>,
+  policy: PrincipalAclPolicy,
+  item: {
+    kind: string;
+    ref?: string;
+    entity: { kind: string; id: string; runId?: string };
+    payload?: Record<string, unknown>;
+  },
+): boolean {
+  if (isOwnerPolicy(policy)) return true;
+  if (item.entity.kind !== 'group') return true;
+  if (item.kind !== 'failed_bot_turn' && item.kind !== 'switch_offer') return true;
+  const runId =
+    typeof item.payload?.runId === 'string' && item.payload.runId.trim()
+      ? item.payload.runId.trim()
+      : typeof item.entity.runId === 'string' && item.entity.runId.trim()
+        ? item.entity.runId.trim()
+        : item.kind === 'switch_offer' && typeof item.ref === 'string' && item.ref.trim()
+          ? item.ref.trim()
+          : '';
+  const run = runId ? store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+  if (!run || resolveRunPrincipalId(run) !== policy.id) return false;
+  const botId =
+    typeof item.payload?.botId === 'string' && item.payload.botId.trim()
+      ? item.payload.botId.trim()
+      : run.request.executor.kind === 'bot'
+        ? run.request.executor.id
+        : undefined;
+  if (botId && !isBotReadable(getBotGrantMode(policy, botId))) return false;
+  return true;
+}

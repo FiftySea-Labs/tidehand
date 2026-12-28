@@ -129,6 +129,24 @@ test('createSessionUnreadEntryTracker latches pre-markRead state once per sessio
     12_000,
   );
   assert.deepEqual(afterClear, { settled: true, hadUnread: false, readCursor: 9_999 });
+
+  // Live arrivals AFTER the initial hydration window on an actively viewed already-read session
+  // must NEVER pop up a sticky unread divider.
+  let clock = 100_000;
+  const timedTracker = createSessionUnreadEntryTracker({ now: () => clock, promotionWindowMs: 2_500 });
+  const initialRead = timedTracker.observe(
+    'bot-1:s-live',
+    { lastReadAt: 1_000, runtimeSummary: { hasUnreadMessage: false, readCursorAt: 1_000 } },
+    1_000,
+  );
+  assert.deepEqual(initialRead, { settled: true, hadUnread: false, readCursor: 1_000 });
+  clock += 5_000;
+  const liveArrival = timedTracker.observe(
+    'bot-1:s-live',
+    { lastReadAt: 1_000, runtimeSummary: { hasUnreadMessage: true, readCursorAt: 1_000 } },
+    5_000,
+  );
+  assert.deepEqual(liveArrival, { settled: true, hadUnread: false, readCursor: 1_000 });
 });
 
 test('findFirstUnreadMessageId skips user/system/compaction rows and handles never-read sessions', () => {

@@ -11,6 +11,7 @@ import { isOwnerPolicy, type createRemoteService, type RemoteAclStore } from '..
 import {
   canAccessGroupSession,
   canAccessSession,
+  canPolicyReadGroupInboxRunItem,
   canWriteGroupSession,
   canWriteSession,
   evaluateAttentionAccess,
@@ -197,23 +198,7 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
           if (!isGroupReadable(mode)) return false;
           const gc = store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, item.entity.id);
           if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
-          if (item.kind === 'failed_bot_turn' || item.kind === 'switch_offer') {
-            const runId =
-              typeof item.payload?.runId === 'string' && item.payload.runId.trim()
-                ? item.payload.runId.trim()
-                : typeof item.entity.runId === 'string' && item.entity.runId.trim()
-                  ? item.entity.runId.trim()
-                  : '';
-            const run = runId ? store.get<Run>(STORE_TABLES.runs, runId) : undefined;
-            if (!run || resolveRunPrincipalId(run) !== principalId) return false;
-            const botId =
-              typeof item.payload?.botId === 'string' && item.payload.botId.trim()
-                ? item.payload.botId.trim()
-                : run.request.executor.kind === 'bot'
-                  ? run.request.executor.id
-                  : undefined;
-            if (botId && !isBotReadable(getBotGrantMode(policy, botId))) return false;
-          }
+          if (!canPolicyReadGroupInboxRunItem(store, policy, item)) return false;
           if (item.entity.sessionId) {
             const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
               STORE_TABLES.group_sessions,

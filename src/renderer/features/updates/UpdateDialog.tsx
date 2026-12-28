@@ -333,11 +333,7 @@ export function UpdateDialog(props: {
           </Show>
           <div class="update-dialog-footer-actions">
             <Action disabled={action.pending()} onClick={props.onClose}>
-              {isWhatsNew() || isDownloading()
-                ? t('desktop.base.close')
-                : isDownloaded()
-                  ? t('desktop.settingsGeneral.updateLater')
-                  : t('desktop.base.close')}
+              {!isWhatsNew() && isDownloaded() ? t('desktop.settingsGeneral.updateLater') : t('desktop.base.close')}
             </Action>
             <Show when={!isWhatsNew() && isAvailable() && props.state.nativeSupported}>
               <Action neutral disabled={action.pending()} onClick={handleDownload}>

@@ -23,6 +23,7 @@ import {
   canAccessBotMemory,
   canAccessGroupSession,
   canAccessSession,
+  canPolicyReadGroupInboxRunItem,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
   getFlowGrantMode,
@@ -193,6 +194,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         // Tier D invariant: host-local-only items (pairing, local browser locks, macOS TCC) never leave the host.
         if (item.availability === 'host_local_only') continue;
         if (!isEntityVisible(item.entity)) continue;
+        if (!canPolicyReadGroupInboxRunItem(ctx.store, policy, item)) continue;
         if (
           !owner &&
           (item.kind === 'mcp_auth_required' ||
@@ -289,6 +291,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             }
           }
         }
+        if (!canPolicyReadGroupInboxRunItem(ctx.store, policy, entry)) return false;
         return isEntityVisible(entry.entity);
       });
 
