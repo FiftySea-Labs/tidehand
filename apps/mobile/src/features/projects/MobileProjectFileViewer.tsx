@@ -217,6 +217,10 @@ export function MobileProjectFileViewer(props: {
   const [previewDraft, setPreviewDraft] = useState(false);
   const [htmlSourceMode, setHtmlSourceMode] = useState(false);
   const bundledHtmlRef = useRef<string | null>(null);
+  const viewerScrollRef = useRef<ScrollView | null>(null);
+  const handleEmbeddedLineOffset = useCallback((y: number) => {
+    viewerScrollRef.current?.scrollTo({ y: Math.max(0, y - 48), animated: true });
+  }, []);
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
@@ -671,7 +675,7 @@ export function MobileProjectFileViewer(props: {
           />
         </View>
       ) : (
-        <ScrollView contentContainerStyle={styles.viewerPad} keyboardShouldPersistTaps="handled">
+        <ScrollView ref={viewerScrollRef} contentContainerStyle={styles.viewerPad} keyboardShouldPersistTaps="handled">
           {props.offlineCached ? (
             <View style={[styles.frontmatterRail, { borderLeftColor: c.warning }]}>
               <Text style={[styles.metaText, { color: c.muted }]}>{t('mobile.projects.offlineReadOnly')}</Text>
@@ -794,14 +798,14 @@ export function MobileProjectFileViewer(props: {
               />
             ) : isCode ? (
               props.targetLine && props.targetLine >= 1 ? (
-                <View style={{ minHeight: 360 }}>
-                  <MobileLineNumberedCodeBody
-                    text={file.content ?? ''}
-                    lineStart={props.targetLine}
-                    lineEnd={props.targetLineEnd}
-                    language={language}
-                  />
-                </View>
+                <MobileLineNumberedCodeBody
+                  text={file.content ?? ''}
+                  lineStart={props.targetLine}
+                  lineEnd={props.targetLineEnd}
+                  language={language}
+                  embedded={true}
+                  onTargetLineOffset={handleEmbeddedLineOffset}
+                />
               ) : (
                 <MobileProjectCodeView theme={theme} file={file} />
               )

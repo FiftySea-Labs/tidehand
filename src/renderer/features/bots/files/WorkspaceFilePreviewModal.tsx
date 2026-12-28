@@ -466,8 +466,10 @@ export function WorkspaceFilePreviewModal(props: {
     onCleanup(() => window.removeEventListener('keydown', onKeyDown));
   }
 
+  const modalTitle = () => (props.isExternal || data()?.isExternal ? props.entry.name : props.entry.displayPath);
+
   return (
-    <Modal title={props.entry.displayPath} class="workspace-preview-modal" onClose={props.onClose}>
+    <Modal title={modalTitle()} class="workspace-preview-modal" onClose={props.onClose}>
       <div class="workspace-preview-bar">
         <div class="workspace-preview-meta">
           <span class="workspace-preview-dot-item">

@@ -274,7 +274,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
           for (const n of previewNames) {
             const uri = `${dir}${n}`;
             const info = await FileSystem.getInfoAsync(uri).catch(() => null);
-            if (!info || !info.exists || info.isDirectory) continue;
+            if (!info?.exists || info.isDirectory) continue;
             const size = typeof info.size === 'number' ? info.size : 0;
             const mtime = typeof info.modificationTime === 'number' ? info.modificationTime : 0;
             entries.push({ uri, size, mtime });

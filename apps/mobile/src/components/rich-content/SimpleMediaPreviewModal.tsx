@@ -11,6 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useReliableWindowDimensions } from '../ResponsiveLayout';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { SelectableCommand, SelectableMenuActionEvent, SelectableSelectionEvent } from 'tidehand-selectable-text';
@@ -190,6 +191,8 @@ export function SimpleMediaPreviewModal(props: {
     setSelectionCommand(null);
   }, [props.payload?.localUri, props.payload?.name, props.payload?.kind]);
 
+  const { width: windowWidth } = useReliableWindowDimensions();
+  const isCompactHeader = windowWidth < 600;
   const themeCss = useMemo(() => buildMobileArtifactThemeCss(theme), [theme]);
   const isMd = payload ? isMarkdownArtifact(payload) && Boolean(props.renderMarkdown) : false;
   const isSvg = payload ? isSvgArtifact(payload) : false;
@@ -201,6 +204,13 @@ export function SimpleMediaPreviewModal(props: {
       typeof payload.text === 'string' &&
       payload.text.trim().length > 0,
   );
+  const hasMoreMenu = Boolean(
+    payload && (payload.onCopyPath || payload.onRefresh || payload.onDownloadAndShare || payload.text),
+  );
+  // On compact phone widths, fold "Select text" into the overflow menu when a Source/Preview toggle
+  // is already in the header so filenames keep generous breathing room without premature truncation.
+  const foldSelectIntoMore =
+    isCompactHeader && canSelectText && canToggleSource && hasMoreMenu && viewMode !== 'select';
   const codeLang = payload ? inferCodeLanguage(payload.name, payload.mimeType) : 'text';
   const selectSegments = useMemo(
     () =>
@@ -268,7 +278,7 @@ export function SimpleMediaPreviewModal(props: {
       const fallback = setTimeout(() => {
         sheetWasVisibleRef.current = false;
         setWaitingSheetDismissForLightbox(false);
-      }, 320);
+      }, 650);
       return () => clearTimeout(fallback);
     }
     sheetWasVisibleRef.current = false;
@@ -358,7 +368,14 @@ export function SimpleMediaPreviewModal(props: {
         maxWidth={860}
       >
         <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-          <Pressable onPress={handleClose} hitSlop={12} style={styles.iconBtn}>
+          <Pressable
+            onPress={handleClose}
+            hitSlop={12}
+            style={styles.iconBtn}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(props.language, 'common.action.close')}
+            testID="artifactPreview.close"
+          >
             <Reicon name="x" color={theme.colors.text} size={18} />
           </Pressable>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -376,7 +393,7 @@ export function SimpleMediaPreviewModal(props: {
               </Text>
             ) : null}
           </View>
-          {canSelectText ? (
+          {canSelectText && !foldSelectIntoMore ? (
             <Pressable
               onPress={() => {
                 setSelectedText('');
@@ -415,11 +432,13 @@ export function SimpleMediaPreviewModal(props: {
               </Text>
             </Pressable>
           ) : null}
-          {payload && (payload.onCopyPath || payload.onRefresh || payload.onDownloadAndShare || payload.text) ? (
+          {hasMoreMenu ? (
             <Pressable
               onPress={() => setMoreMenuOpen((v) => !v)}
               hitSlop={10}
               style={styles.iconBtn}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(props.language, 'common.action.moreActions')}
               testID="artifactPreview.moreActions"
             >
               <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
@@ -434,6 +453,21 @@ export function SimpleMediaPreviewModal(props: {
               { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border },
             ]}
           >
+            {foldSelectIntoMore ? (
+              <Pressable
+                onPress={() => {
+                  setMoreMenuOpen(false);
+                  setSelectedText('');
+                  setViewMode('select');
+                }}
+                style={[styles.moreMenuChip, { backgroundColor: theme.colors.quiet }]}
+                testID="artifactPreview.moreSelectText"
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
+                  {tMobile(props.language, 'mobile.bots.selectText')}
+                </Text>
+              </Pressable>
+            ) : null}
             {payload.onCopyPath ? (
               <Pressable
                 onPress={() => {

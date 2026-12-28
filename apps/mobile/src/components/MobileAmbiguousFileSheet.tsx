@@ -37,7 +37,14 @@ export function MobileAmbiguousFileSheet(props: {
         <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>
           {tMobile(props.language, 'mobile.workspace.chooseFileToPreview')}
         </Text>
-        <Pressable onPress={props.onClose} hitSlop={10} style={styles.closeBtn}>
+        <Pressable
+          onPress={props.onClose}
+          hitSlop={10}
+          style={styles.closeBtn}
+          accessibilityRole="button"
+          accessibilityLabel={tMobile(props.language, 'common.action.close')}
+          testID="ambiguousFileSheet.close"
+        >
           <Reicon name="x" color={c.text} size={18} />
         </Pressable>
       </View>

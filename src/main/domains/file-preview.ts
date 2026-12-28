@@ -17,6 +17,42 @@ import { previewDocxBuffer, previewPptxBuffer, previewSpreadsheetBuffer } from '
 const INLINE_PLAYABLE_VIDEO_EXTS = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv']);
 const INLINE_PLAYABLE_AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.aac', '.opus', '.weba']);
 
+const PREVIEW_EXT_MIMES: Record<string, string> = {
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.aac': 'audio/aac',
+  '.opus': 'audio/ogg',
+  '.weba': 'audio/webm',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/x-m4v',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.ogv': 'video/ogg',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+};
+
+/**
+ * Resolves a concrete preview MIME type for media/PDF files whose generic attachment
+ * classification may fall back to `application/octet-stream` (notably audio files).
+ */
+export function resolvePreviewMimeType(name?: string, fallbackMime?: string): string {
+  const cleaned = (fallbackMime ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
+  if (cleaned && cleaned !== 'application/octet-stream') return cleaned;
+  const ext = extname((name ?? '').trim()).toLowerCase();
+  return PREVIEW_EXT_MIMES[ext] ?? (cleaned || 'application/octet-stream');
+}
+
 /**
  * Returns true when a file is a video container supported by Electron/Chromium `<video>`
  * and allowed on the `tidehand-preview://` protocol. Containers like `.avi`/`.3gp`/`.mpeg`

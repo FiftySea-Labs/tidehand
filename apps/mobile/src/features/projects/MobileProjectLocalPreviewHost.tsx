@@ -61,11 +61,16 @@ export function useMobileProjectLocalLinkPreview(params: {
 
   const [outsidePreviewPayload, setOutsidePreviewPayload] = useState<MobileArtifactPreviewPayload | null>(null);
   const [projectAmbiguous, setProjectAmbiguous] = useState<MobileAmbiguousFileState | null>(null);
-  const [lineJump, setLineJump] = useState<{ lineStart: number; lineEnd?: number; seq: number } | null>(null);
+  const [lineJump, setLineJump] = useState<{
+    relPath: string;
+    lineStart: number;
+    lineEnd?: number;
+    seq: number;
+  } | null>(null);
   const lineJumpSeqRef = useRef(0);
-  const triggerLineJump = (lineStart: number, lineEnd?: number) => {
+  const triggerLineJump = (relPath: string, lineStart: number, lineEnd?: number) => {
     lineJumpSeqRef.current += 1;
-    setLineJump({ lineStart, ...(lineEnd ? { lineEnd } : {}), seq: lineJumpSeqRef.current });
+    setLineJump({ relPath, lineStart, ...(lineEnd ? { lineEnd } : {}), seq: lineJumpSeqRef.current });
   };
 
   const projectMemberBotIds = useMemo(() => {
@@ -83,9 +88,10 @@ export function useMobileProjectLocalLinkPreview(params: {
     params.rosterSummary?.memberBotIds,
   ]);
 
+  // Intentionally omit `sessionId` here: the project-scoped session binds `workspace.resolveFile`
+  // to the Project root, whereas outside-project fallback must resolve against the BOT's own workspace.
   const outsideProjectPreview = useMobileLocalFilePreview({
     botId: params.activeEntity?.kind === 'bot' ? params.activeEntity.id : projectMemberBotIds[0],
-    sessionId: params.sessionId,
     fallbackBotIds: projectMemberBotIds,
     language: params.language,
     hostCapabilities: params.hostCapabilities,
@@ -148,7 +154,7 @@ export function useMobileProjectLocalLinkPreview(params: {
               void params.openFileRelPath(cand.relativePath, false).then(() => {
                 if (!params.useWideSplit) params.setPhoneTab('files');
                 if (state.lineStart && state.lineStart >= 1) {
-                  triggerLineJump(state.lineStart, state.lineEnd);
+                  triggerLineJump(cand.relativePath, state.lineStart, state.lineEnd);
                 }
               });
             });

@@ -163,6 +163,8 @@ export function MobileLineNumberedCodeBody(props: {
   lineEnd?: number;
   truncated?: boolean;
   language: MobileLanguage;
+  embedded?: boolean;
+  onTargetLineOffset?: (y: number) => void;
 }) {
   const { theme } = useMobileTheme();
   const scrollRef = useRef<ScrollView | null>(null);
@@ -173,16 +175,57 @@ export function MobileLineNumberedCodeBody(props: {
     if (!props.lineStart || props.lineStart < 1) return;
     const y = Math.max(0, (props.lineStart - 4) * LINE_HEIGHT);
     const timer = setTimeout(() => {
-      scrollRef.current?.scrollTo({ y, animated: true });
+      if (props.embedded) {
+        props.onTargetLineOffset?.(y);
+      } else {
+        scrollRef.current?.scrollTo({ y, animated: true });
+      }
     }, 80);
     return () => clearTimeout(timer);
-  }, [props.lineStart, props.text]);
+  }, [props.embedded, props.lineStart, props.onTargetLineOffset, props.text]);
 
   const highlightEnd =
     props.lineStart && props.lineEnd && props.lineEnd >= props.lineStart ? props.lineEnd : props.lineStart;
 
+  const codeRows = (
+    <ScrollView horizontal showsHorizontalScrollIndicator>
+      <View style={props.embedded ? { paddingVertical: 10 } : undefined}>
+        {lines.map((lineText, idx) => {
+          const lineNo = idx + 1;
+          const isHighlighted =
+            Boolean(props.lineStart) && lineNo >= (props.lineStart ?? 0) && lineNo <= (highlightEnd ?? 0);
+          return (
+            <View key={idx} style={[styles.codeRow, isHighlighted ? { backgroundColor: theme.colors.selected } : null]}>
+              <Text style={[styles.codeLineNo, { color: theme.colors.muted, fontFamily: theme.typography.fontMono }]}>
+                {lineNo}
+              </Text>
+              <Text
+                selectable
+                style={[styles.codeLineText, { color: theme.colors.codeText, fontFamily: theme.typography.fontMono }]}
+              >
+                {lineText || ' '}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+    </ScrollView>
+  );
+
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>
+    <View
+      style={[
+        props.embedded
+          ? {
+              borderRadius: 12,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.colors.border,
+              overflow: 'hidden',
+            }
+          : { flex: 1 },
+        { backgroundColor: theme.colors.codeBg },
+      ]}
+    >
       {props.truncated ? (
         <View
           style={[styles.truncBar, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
@@ -192,38 +235,13 @@ export function MobileLineNumberedCodeBody(props: {
           </Text>
         </View>
       ) : null}
-      <ScrollView ref={scrollRef} style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 10 }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator>
-          <View>
-            {lines.map((lineText, idx) => {
-              const lineNo = idx + 1;
-              const isHighlighted =
-                Boolean(props.lineStart) && lineNo >= (props.lineStart ?? 0) && lineNo <= (highlightEnd ?? 0);
-              return (
-                <View
-                  key={idx}
-                  style={[styles.codeRow, isHighlighted ? { backgroundColor: theme.colors.selected } : null]}
-                >
-                  <Text
-                    style={[styles.codeLineNo, { color: theme.colors.muted, fontFamily: theme.typography.fontMono }]}
-                  >
-                    {lineNo}
-                  </Text>
-                  <Text
-                    selectable
-                    style={[
-                      styles.codeLineText,
-                      { color: theme.colors.codeText, fontFamily: theme.typography.fontMono },
-                    ]}
-                  >
-                    {lineText || ' '}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
+      {props.embedded ? (
+        codeRows
+      ) : (
+        <ScrollView ref={scrollRef} style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 10 }}>
+          {codeRows}
         </ScrollView>
-      </ScrollView>
+      )}
     </View>
   );
 }

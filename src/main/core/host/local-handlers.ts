@@ -16,6 +16,7 @@ import {
   buildUnifiedFilePreview,
   isInlinePlayableAudio,
   MAX_LOCAL_AUDIO_PREVIEW_BYTES,
+  resolvePreviewMimeType,
 } from '../../domains/file-preview';
 import { isHardBlockedPreviewPath } from '../../domains/workspace-file-resolver';
 import { createElectronOffscreenRenderer } from '../../domains/html-offscreen-renderer';
@@ -363,7 +364,8 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
       const fileName = basename(resolved.realPath);
       const classified = classifyAttachment(fileName);
-      const maxWorkspacePreviewBytes = isInlinePlayableAudio(fileName, classified.mimeType)
+      const mimeType = resolvePreviewMimeType(fileName, classified.mimeType);
+      const maxWorkspacePreviewBytes = isInlinePlayableAudio(fileName, mimeType)
         ? MAX_LOCAL_AUDIO_PREVIEW_BYTES
         : MAX_ATTACHMENT_BYTES;
       if (info.size > maxWorkspacePreviewBytes) {
@@ -372,7 +374,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       return registerPreviewFile({
         filePath: resolved.realPath,
         name: fileName,
-        mimeType: classified.mimeType,
+        mimeType,
         maxBytes: maxWorkspacePreviewBytes,
       });
     },

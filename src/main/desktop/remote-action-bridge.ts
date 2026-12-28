@@ -12,6 +12,7 @@ import {
 import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
+import { resolvePreviewMimeType } from '../domains/file-preview';
 import { isInlinePlayableVideo } from '../domains/file-preview';
 import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST } from '../remote-client/capabilities';
@@ -483,10 +484,12 @@ export async function tryHandleDesktopRemoteBridgeAction(
         transport: session.route,
       });
       const classified = classifyAttachment(downloaded.name);
-      const mimeType =
+      const mimeType = resolvePreviewMimeType(
+        downloaded.name,
         downloaded.mimeType && downloaded.mimeType !== 'application/octet-stream'
           ? downloaded.mimeType
-          : classified.mimeType;
+          : classified.mimeType,
+      );
       const registered = registerPreviewBuffer({
         bytes: downloaded.bytes,
         name: downloaded.name,

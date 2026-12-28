@@ -248,6 +248,7 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
       displayPath: string;
       name: string;
       isExternal?: boolean;
+      previewKindHint?: string;
       lineStart?: number;
       lineEnd?: number;
       sheet?: string;
@@ -260,15 +261,24 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
           : undefined;
       const mySeq = ++seqRef.current;
 
-      setArtifactPreview({
-        name: opts.name,
-        mimeType: 'application/octet-stream',
-        kind: 'binary',
-        displayPath: opts.displayPath,
-        sourceTag,
-        loading: true,
-        downloadPhase: 'preparing',
-      });
+      // Avoid opening `AdaptiveSheetModal` eagerly for inline images (which hand off directly to
+      // `MobileImageLightbox`), preventing iOS UIKit mid-presentation dual-Modal transition collisions.
+      // For other formats, defer the loading modal slightly so fast LAN/Relay loads open without flicker.
+      let loadingTimer: ReturnType<typeof setTimeout> | null = null;
+      if (opts.previewKindHint !== 'image') {
+        loadingTimer = setTimeout(() => {
+          if (seqRef.current !== mySeq) return;
+          setArtifactPreview({
+            name: opts.name,
+            mimeType: 'application/octet-stream',
+            kind: 'binary',
+            displayPath: opts.displayPath,
+            sourceTag,
+            loading: true,
+            downloadPhase: 'preparing',
+          });
+        }, 160);
+      }
 
       try {
         const res: MobileWorkspacePreviewFileResult = await previewWorkspaceFile({
@@ -279,6 +289,10 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
           sheet: opts.sheet,
           chapter: opts.chapter,
         });
+        if (loadingTimer) {
+          clearTimeout(loadingTimer);
+          loadingTimer = null;
+        }
         if (seqRef.current !== mySeq) return;
 
         const mime = res.mimeType || 'application/octet-stream';
@@ -482,6 +496,10 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
           onDownloadAndShare: downloadShare,
         });
       } catch (err) {
+        if (loadingTimer) {
+          clearTimeout(loadingTimer);
+          loadingTimer = null;
+        }
         if (seqRef.current !== mySeq) return;
         setArtifactPreview({
           name: opts.name,
@@ -625,6 +643,7 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
         displayPath: res.displayPath ?? res.relativePath ?? displayName,
         name: res.name ?? displayName,
         isExternal: res.isExternal,
+        previewKindHint: res.previewKind,
         lineStart: res.lineStart ?? parsed?.lineStart,
         lineEnd: res.lineEnd ?? parsed?.lineEnd,
       });

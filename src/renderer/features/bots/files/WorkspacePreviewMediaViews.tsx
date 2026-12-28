@@ -1,4 +1,4 @@
-import { highlightHTML, type ShjLanguage } from '@speed-highlight/core';
+import { tokenize, type ShjLanguage } from '@speed-highlight/core';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { LibraryPreviewEpubData } from '../../../../shared/library';
 import { usePreferences } from '../../../i18n/preferences';
@@ -8,6 +8,32 @@ import { Loading } from '../../../ui/live';
 
 const HIGHLIGHT_MAX_CHARS = 180_000;
 const HIGHLIGHT_MAX_LINE_CHARS = 4_000;
+
+function escapeCodeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function highlightCodeToLines(text: string, lang: ShjLanguage): Promise<string[]> {
+  const normalized = text.replace(/\r\n/g, '\n');
+  const out: string[] = [''];
+  await tokenize(normalized, lang, (segment: string, token?: string) => {
+    const parts = segment.split('\n');
+    const safeToken = token && /^[a-z0-9_-]+$/i.test(token) ? token : undefined;
+    for (let i = 0; i < parts.length; i += 1) {
+      if (i > 0) out.push('');
+      const piece = parts[i] ?? '';
+      if (!piece) continue;
+      const escaped = escapeCodeHtml(piece);
+      out[out.length - 1] += safeToken ? `<span class="shj-syn-${safeToken}">${escaped}</span>` : escaped;
+    }
+  });
+  return out;
+}
 const SHJ_LANGUAGES = new Set<string>([
   'asm',
   'bash',
@@ -104,10 +130,9 @@ export function WorkspaceCodePreviewView(props: {
         return;
       }
       let cancelled = false;
-      void highlightHTML(text, lang)
-        .then((html: string) => {
+      void highlightCodeToLines(text, lang)
+        .then((htmlLines: string[]) => {
           if (cancelled) return;
-          const htmlLines = html.split('\n');
           if (htmlLines.length === split.length) {
             setHighlightedLines(htmlLines);
           } else {
@@ -156,7 +181,7 @@ export function WorkspaceCodePreviewView(props: {
       </Show>
       <div
         ref={stageRef}
-        class={['workspace-preview-code-stage', { 'is-wrapped': props.wrapped !== false }]}
+        class={['workspace-preview-code-stage', 'shj-code', { 'is-wrapped': props.wrapped !== false }]}
         role="region"
       >
         <For each={lines()}>
