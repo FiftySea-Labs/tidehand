@@ -19,6 +19,7 @@ import {
   parseReleasesNotesDocument,
   parseUpdatePolicyDocument,
   resolveDesktopUpdateMirrorUrl,
+  resolveUpdatePolicyBaseUrl,
   validateCustomUpdateFeedUrl,
 } from '../../shared/update-policy';
 import { createRemoteGateway } from '../remote';
@@ -1106,10 +1107,17 @@ test('public repo zero-release error without 404 resolves to up_to_date, missing
 
 test('desktop-in-app-updates: mirror URL resolution & multi-version localized release notes aggregation', () => {
   equal(resolveDesktopUpdateMirrorUrl(undefined), DEFAULT_DESKTOP_UPDATE_MIRROR_URL);
+  equal(DEFAULT_DESKTOP_UPDATE_MIRROR_URL, 'https://ota.tidehand.app/desktop');
   equal(resolveDesktopUpdateMirrorUrl(''), DEFAULT_DESKTOP_UPDATE_MIRROR_URL);
   equal(resolveDesktopUpdateMirrorUrl('none'), undefined);
   equal(resolveDesktopUpdateMirrorUrl('github'), undefined);
   equal(resolveDesktopUpdateMirrorUrl('https://mirror.example.com/desktop/'), 'https://mirror.example.com/desktop');
+  equal(resolveUpdatePolicyBaseUrl(undefined, DEFAULT_DESKTOP_UPDATE_MIRROR_URL), 'https://ota.tidehand.app');
+  equal(
+    resolveUpdatePolicyBaseUrl('https://policy.example.com/', DEFAULT_DESKTOP_UPDATE_MIRROR_URL),
+    'https://policy.example.com',
+  );
+  equal(resolveUpdatePolicyBaseUrl(undefined, undefined), undefined);
 
   const entries = parseReleasesNotesDocument({
     schemaVersion: 1,
@@ -1192,7 +1200,7 @@ test('desktop-in-app-updates: mirror-first check & download automatically fall b
       sourceMode: 'official',
       channel: 'stable',
       githubRepo: 'FiftySea-Labs/tidehand',
-      officialMirrorUrl: 'https://updates.tidehand.app',
+      officialMirrorUrl: 'https://ota.tidehand.app/desktop',
       locale: 'zh-CN',
     },
     '0.1.38',
@@ -1207,7 +1215,7 @@ test('desktop-in-app-updates: mirror-first check & download automatically fall b
       sourceMode: 'official',
       channel: 'stable',
       githubRepo: 'FiftySea-Labs/tidehand',
-      officialMirrorUrl: 'https://updates.tidehand.app',
+      officialMirrorUrl: 'https://ota.tidehand.app/desktop',
     },
     () => {},
   );
@@ -1421,7 +1429,7 @@ test('CR regressions: download cancel skips GitHub failover, attempt reset prese
     getActiveRunCount: () => 0,
     openExternalUrl: async () => {},
     backend: cancelBackend,
-    officialMirrorUrl: 'https://updates.tidehand.app',
+    officialMirrorUrl: 'https://ota.tidehand.app/desktop',
     downloadStallTimeoutMs: 35,
     downloadMaxTimeoutMs: 500,
   });
@@ -1508,7 +1516,7 @@ test('CR regressions: download cancel skips GitHub failover, attempt reset prese
       sourceMode: 'official',
       channel: 'stable',
       githubRepo: 'FiftySea-Labs/tidehand',
-      officialMirrorUrl: 'https://updates.tidehand.app',
+      officialMirrorUrl: 'https://ota.tidehand.app/desktop',
     },
     '0.1.38',
   );
@@ -1519,7 +1527,7 @@ test('CR regressions: download cancel skips GitHub failover, attempt reset prese
           sourceMode: 'official',
           channel: 'stable',
           githubRepo: 'FiftySea-Labs/tidehand',
-          officialMirrorUrl: 'https://updates.tidehand.app',
+          officialMirrorUrl: 'https://ota.tidehand.app/desktop',
         },
         () => {},
       ),

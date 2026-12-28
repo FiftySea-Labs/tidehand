@@ -1,0 +1,6 @@
+# 2026-12-28 · Unified Updates Mirror on `ota.tidehand.app` & Android APK R2 Failover
+
+- Consolidated Desktop auto-update mirror (`desktop/`) and Android direct-install APK distribution (`android/`) onto the existing read-only Cloudflare Worker (`packages/mobile-updates-worker`), custom domain (`https://ota.tidehand.app`), and private R2 bucket (`tidehand-mobile-updates`), removing the redundant `packages/desktop-updates-worker` package while preserving zero-impact isolation for mobile OTA keys (`pointers/`, `updates/`, `assets/`, `policy.json`).
+- Updated `DEFAULT_DESKTOP_UPDATE_MIRROR_URL` (`src/shared/update-policy.ts`) to `https://ota.tidehand.app/desktop` and `scripts/publish-desktop-mirror.mjs` to upload under `desktop/` in `tidehand-mobile-updates`.
+- Added `packages/mobile-updates-worker/src/binary-mirror.ts` serving `GET`/`HEAD` + RFC 9110 `Range` 206/416 + weak ETag 304 for `/desktop/<file>` and `/android/<file>` (strict allowlists, excluding debug/unsigned APKs).
+- Added `scripts/publish-android-mirror.mjs` (APK verification + `android/` upload + fail-closed `policy.json` merge with `apkUrl` and GitHub `fallbackApkUrl`) and one-shot `fallbackApkUrl` download failover in `apps/mobile/src/features/updates/mobileUpdateService.ts`.

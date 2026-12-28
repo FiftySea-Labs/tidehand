@@ -4,6 +4,7 @@ import {
   compareSemver,
   evaluatePolicyMinimumVersion,
   parseUpdatePolicyDocument,
+  resolveUpdatePolicyBaseUrl,
   validateCustomUpdateFeedUrl,
   type ForcedUpdateEvaluation,
   type UpdateChannel,
@@ -436,7 +437,9 @@ export function createUpdateService(options: UpdateServiceOptions) {
   }
 
   async function refreshStaticPolicy(): Promise<void> {
-    const base = options.policyBaseUrl ?? options.officialMirrorUrl;
+    const base = resolveUpdatePolicyBaseUrl(options.policyBaseUrl, options.officialMirrorUrl, {
+      allowLoopbackHttp: options.allowLoopbackCustomUrl,
+    });
     if (!base) return;
     try {
       const validated = validateCustomUpdateFeedUrl(base, {

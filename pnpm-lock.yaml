@@ -215,12 +215,6 @@ importers:
 
   packages/composer-kit: {}
 
-  packages/desktop-updates-worker:
-    devDependencies:
-      '@cloudflare/workers-types':
-        specifier: ^4.20250501.0
-        version: 4.20260702.1
-
   packages/i18n: {}
 
   packages/mobile-updates-worker:

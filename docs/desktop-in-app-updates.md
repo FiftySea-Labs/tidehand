@@ -4,10 +4,12 @@ TideHand Desktop provides end-to-end in-app updates powered by `electron-builder
 
 ## 1. Distribution & Automatic Failover
 
-- **Primary Mirror**: Packaged builds default to the read-only static mirror `https://updates.tidehand.app/` (backed by Cloudflare R2 via `packages/desktop-updates-worker`), supporting HTTP `Range` (`206 Partial Content`) requests for `.blockmap` differential downloads and resumable baseline pre-warming.
+- **Primary Mirror**: Packaged builds default to the read-only static mirror `https://ota.tidehand.app/desktop` (backed by the shared private Cloudflare R2 bucket `tidehand-mobile-updates` via `packages/mobile-updates-worker`), supporting HTTP `Range` (`206 Partial Content`) requests for `.blockmap` differential downloads and resumable baseline pre-warming.
 - **GitHub Releases Fallback**: If the primary mirror is unreachable, times out, or returns a server error, the updater transparently falls back to GitHub Releases (`FiftySea-Labs/tidehand`).
 - **Override**: Set `TIDEHAND_UPDATE_MIRROR_URL` to a custom HTTPS mirror, or `TIDEHAND_UPDATE_MIRROR_URL=none` to query GitHub Releases directly.
-- **Local Release Mirror Sync**: After building and signing desktop artifacts locally, run `node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-desktop-updates` to update `releases-notes.json` and upload binaries, `.blockmap` files, and platform manifests in safe pointer order (payloads first, manifests last).
+- **Local Release Mirror Sync**:
+  - Desktop: after building and signing desktop artifacts locally, run `node scripts/publish-desktop-mirror.mjs --dist-dir dist --bucket tidehand-mobile-updates` to update `desktop/releases-notes.json` and upload binaries, `.blockmap` files, and platform manifests under `desktop/` in safe pointer order (payloads first, manifests last).
+  - Android direct APK: after building and signing the production APK locally, run `node --import tsx scripts/publish-android-mirror.mjs --apk <file.apk> --bucket tidehand-mobile-updates` to verify the APK, upload `android/<file>.apk` + `.sha256`, and update `policy.json` with `https://ota.tidehand.app/android/<file>.apk` and a GitHub Releases `fallbackApkUrl`.
 
 ## 2. Background Checking, Stall Watchdog & Differential Pre-Warm
 
