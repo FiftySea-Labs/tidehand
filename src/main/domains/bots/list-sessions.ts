@@ -85,7 +85,7 @@ export function listBotConversations(
         pendingAttentionCount,
         unreadDone,
         hasUnreadMessage,
-        ...(principalLastReadAt > 0 ? { readCursorAt: principalLastReadAt } : {}),
+        readCursorAt: principalLastReadAt,
         ...(row.planMode ? { planMode: true } : {}),
         ...(row.pinned ? { pinned: true } : {}),
         ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),

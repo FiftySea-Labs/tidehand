@@ -126,7 +126,7 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
             pendingAttentionCount,
             unreadDone,
             hasUnreadMessage,
-            ...(principalLastReadAt > 0 ? { readCursorAt: principalLastReadAt } : {}),
+            readCursorAt: principalLastReadAt,
             ...(s.pinned ? { pinned: true } : {}),
             ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
             ...(hasRecentError && recentFailedRunAt > 0 ? { lastErrorAt: recentFailedRunAt } : {}),
