@@ -1,12 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../../shared/host';
+import { HostError, type Data, type Handlers, type Item, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import {
+  countActiveRunsForGroupChat,
+  countGroupMessagesForGroupChat,
+  queryActiveRunsForGroupChat,
+  queryGroupMessagesForGroupChat,
+} from '../../storage/domain-indexed-queries';
+import { querySessionMessagesPage } from '../../storage/indexed-queries';
 import { removeSessionWorkspaceDocSnapshots } from '../../context/workspace-instructions-snapshot';
 import { summarizeGroupSharing } from '../../policy/trusted-policy';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import type { Attachments } from '../attachments';
 import type { Bot, Message as BotMessage, Session as BotSession } from '../bots';
-import { optionalText, terminal, text, version } from '../common';
+import { optionalText, text, version } from '../common';
 import * as entityEnrichment from '../entity-list-enrichment';
 import {
   GROUP_HANDOFF_DEFAULT_MAX_HOPS,
@@ -307,10 +314,14 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
         if (input.includeRecentSummary === true && sourceSessionId) {
           const origSess = store.get<BotSession>(STORE_TABLES.bot_sessions, sourceSessionId);
           if (origSess && origSess.botId === sourceBotId) {
-            const recent = store
-              .list<BotMessage>(STORE_TABLES.messages)
-              .filter((m) => m.botId === sourceBotId && m.sessionId === sourceSessionId && m.role !== 'system')
-              .sort((a, b) => a.seq - b.seq)
+            const recent = querySessionMessagesPage<BotMessage>(
+              store,
+              sourceBotId,
+              sourceSessionId,
+              Number.POSITIVE_INFINITY,
+              50,
+            )
+              .items.filter((m) => m.role !== 'system')
               .slice(-10);
             if (recent.length > 0) {
               const summaryLines = recent.map((m) => {
@@ -366,16 +377,14 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
       const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
       const gc = getGroupChat(groupChatId);
       const sessions = store.list<GroupSession>(GROUP_SESSIONS_TABLE).filter((s) => s.groupChatId === groupChatId);
-      const messages = store.list<GroupMessage>(GROUP_MESSAGES_TABLE).filter((m) => m.groupChatId === groupChatId);
-      const activeRunCount = store
-        .list<Run>(STORE_TABLES.runs)
-        .filter((r) => r.request.target.groupChatId === groupChatId && !terminal.has(r.status)).length;
+      const messageCount = countGroupMessagesForGroupChat(store, groupChatId);
+      const activeRunCount = countActiveRunsForGroupChat(store, groupChatId);
       return {
         groupChatId: gc.id,
         name: gc.name,
         archived: gc.archived,
         sessionCount: sessions.length,
-        messageCount: messages.length,
+        messageCount,
         activeRunCount,
       };
     },
@@ -385,13 +394,12 @@ export function createGroupChatCrudHandlers(deps: CreateGroupChatCrudHandlersDep
       store.transaction(() => {
         const gc = getGroupChat(groupChatId);
         if (input.expectedVersion !== undefined) version(gc, input.expectedVersion);
-        const busy = store
-          .list<Run>(STORE_TABLES.runs)
-          .some((r) => r.request.target.groupChatId === groupChatId && !terminal.has(r.status));
-        if (busy) throw new HostError('GROUP_BUSY', { id: groupChatId });
+        if (queryActiveRunsForGroupChat(store, groupChatId).length > 0) {
+          throw new HostError('GROUP_BUSY', { id: groupChatId });
+        }
 
-        for (const msg of store.list<GroupMessage>(GROUP_MESSAGES_TABLE)) {
-          if (msg.groupChatId === groupChatId) store.remove(GROUP_MESSAGES_TABLE, msg.id);
+        for (const msg of queryGroupMessagesForGroupChat<GroupMessage>(store, groupChatId)) {
+          store.remove(GROUP_MESSAGES_TABLE, msg.id);
         }
         for (const sess of store.list<GroupSession>(GROUP_SESSIONS_TABLE)) {
           if (sess.groupChatId === groupChatId) {

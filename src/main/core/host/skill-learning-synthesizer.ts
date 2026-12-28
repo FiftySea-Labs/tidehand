@@ -9,6 +9,8 @@ import {
   type Store,
 } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryRunsBySession } from '../../storage/domain-indexed-queries';
+import { queryAllSessionMessages } from '../../storage/indexed-queries';
 import { createLogger } from '../../diagnostics/logger';
 import { defaultSelection } from '../../models/settings';
 import { readBoundedFile } from '../../platform/safe-fs';
@@ -144,10 +146,12 @@ export function createHostSkillLearningSynthesizer(deps: {
       const selection = resolveSynthesisSelection(store, bot);
       if (!selection) return null;
 
-      const messages = store
-        .list<StoredMessage>(STORE_TABLES.messages)
-        .filter((m) => m.botId === botId && m.sessionId === sessionId && (m.role === 'user' || m.role === 'assistant'))
-        .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+      const messages = queryAllSessionMessages<StoredMessage & { botId: string; sessionId: string; seq: number }>(
+        store,
+        botId,
+        sessionId,
+      )
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
         .slice(-MAX_TRANSCRIPT_MESSAGES);
       if (messages.length === 0) return null;
 
@@ -158,15 +162,9 @@ export function createHostSkillLearningSynthesizer(deps: {
         )
         .join('\n\n');
 
-      const sessionRuns = store
-        .list<Run>(STORE_TABLES.runs)
-        .filter(
-          (run) =>
-            run.request.executor.kind === 'bot' &&
-            run.request.executor.id === botId &&
-            run.request.target.sessionId === sessionId,
-        )
-        .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+      const sessionRuns = queryRunsBySession(store, sessionId, botId).sort(
+        (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0),
+      );
       const failureSummaries: string[] = [];
       const candidateStepLines: string[] = [];
       for (const run of sessionRuns) {

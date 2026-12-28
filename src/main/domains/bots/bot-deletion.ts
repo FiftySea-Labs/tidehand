@@ -1,5 +1,12 @@
 import { HostError, type Data, type Item, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import {
+  countActiveRunsForBot,
+  countMessagesForBot,
+  hasActiveRunForBot,
+  queryAttachmentsForBot,
+  queryMessagesForBot,
+} from '../../storage/domain-indexed-queries';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import {
   removeBotWorkspaceDocSnapshots,
@@ -8,7 +15,7 @@ import {
 import { clearSessionHandoffApprovals } from '../../models/dispatch-diagnostics';
 import { resetCompactionGuard } from '../compaction-guard';
 import { isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from '../bot-workspace';
-import { terminal, text, version } from '../common';
+import { text, version } from '../common';
 import { deleteGroupTurnContextStatesByBot } from '../group-chat-history';
 import { deleteOwnerFileHistory, deleteSessionFileHistory } from '../session-file-history';
 import { deleteVectorEmbeddingsForOwner } from '../../storage/vector-store';
@@ -81,12 +88,8 @@ export function previewBotDeletion(deps: BotDeletionDeps, input: Data) {
   const botId = text(input.id ?? input.botId, 'botId', 200);
   const bot = getBot(botId);
   const sessionCount = store.list<Session>(STORE_TABLES.bot_sessions).filter((s) => s.botId === botId).length;
-  const messageCount = store.list<Message>(STORE_TABLES.messages).filter((m) => m.botId === botId).length;
-  const activeRunCount = store
-    .list<Run>(STORE_TABLES.runs)
-    .filter(
-      (run) => run.request.executor.kind === 'bot' && run.request.executor.id === botId && !terminal.has(run.status),
-    ).length;
+  const messageCount = countMessagesForBot(store, botId);
+  const activeRunCount = countActiveRunsForBot(store, botId);
   const scheduleCount = store
     .list<Item & { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string; deleted?: boolean }>(
       STORE_TABLES.schedules,
@@ -155,15 +158,10 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
   store.transaction(() => {
     const row = getBot(botId);
     if (input.expectedVersion !== undefined) version(row, input.expectedVersion);
-    const busy = store
-      .list<Run>(STORE_TABLES.runs)
-      .some(
-        (run) => run.request.executor.kind === 'bot' && run.request.executor.id === botId && !terminal.has(run.status),
-      );
-    if (busy) throw new HostError('BOT_BUSY', { id: botId });
+    if (hasActiveRunForBot(store, botId)) throw new HostError('BOT_BUSY', { id: botId });
 
-    for (const msg of store.list<Message>(STORE_TABLES.messages)) {
-      if (msg.botId === botId) store.remove(STORE_TABLES.messages, msg.id);
+    for (const msg of queryMessagesForBot<Message>(store, botId)) {
+      store.remove(STORE_TABLES.messages, msg.id);
     }
     deleteVectorEmbeddingsForOwner(store, 'message', botId);
     deleteVectorEmbeddingsForOwner(store, 'memory', botId);
@@ -245,12 +243,8 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
         }
       }
     }
-    for (const att of store.list<Item & { botId?: string; owner?: { kind?: string; id?: string } }>(
-      STORE_TABLES.attachments,
-    )) {
-      if (att.botId === botId || (att.owner?.kind === 'bot' && att.owner?.id === botId)) {
-        store.remove(STORE_TABLES.attachments, att.id);
-      }
+    for (const att of queryAttachmentsForBot(store, botId)) {
+      store.remove(STORE_TABLES.attachments, att.id);
     }
     for (const task of store.list<Item & { parentBotId?: string; targetBotId?: string }>(
       STORE_TABLES.async_bot_tasks,

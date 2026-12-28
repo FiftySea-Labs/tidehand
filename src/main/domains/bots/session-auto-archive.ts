@@ -117,7 +117,6 @@ export function collectProtectedSessionIds(
   const attentions = store.list<Item & { runId?: string; status?: string; details?: { sessionId?: string } }>(
     STORE_TABLES.attention_requests,
   );
-  let allRunsById: Map<string, Run> | undefined;
   for (const item of attentions) {
     if (item.status !== 'pending' && item.status !== 'waiting') continue;
     if (typeof item.details?.sessionId === 'string' && item.details.sessionId) {
@@ -128,10 +127,7 @@ export function collectProtectedSessionIds(
       if (mapped) {
         protectedIds.add(mapped);
       } else {
-        if (!allRunsById) {
-          allRunsById = new Map(store.list<Run>(STORE_TABLES.runs).map((r) => [r.id, r]));
-        }
-        const linkedRun = allRunsById.get(item.runId);
+        const linkedRun = store.get<Run>(STORE_TABLES.runs, item.runId);
         const linkedSid = linkedRun?.request.target.sessionId;
         if (typeof linkedSid === 'string' && linkedSid) protectedIds.add(linkedSid);
       }

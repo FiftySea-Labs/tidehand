@@ -131,10 +131,6 @@ export function loadMacosNativePermissionsAddon(): MacosNativePermissionsAddon |
   return null;
 }
 
-export function resetMacosNativePermissionsAddonCacheForTest(): void {
-  cachedAddon = undefined;
-}
-
 /**
  * Queries real macOS primary display `NSScreen.safeAreaInsets` when the native
  * addon exposes `getDisplayNotchMetrics()`. Safely falls back to `{ topInset: 0 }`

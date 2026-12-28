@@ -28,9 +28,7 @@ export interface SidebarPreferences {
 }
 
 import {
-  formatMentionToken,
   renderMentionDisplayText as renderComposerMentionDisplayText,
-  splitMentionSegments as splitComposerMentionSegments,
   type ConversationRuntimeSummary,
   type MentionTextSegment,
 } from '@tidehand/composer-kit';
@@ -169,18 +167,8 @@ export interface GroupRound {
   updatedAt: number;
 }
 
-export function formatBotMentionToken(bot: { id: string; name: string }): string {
-  const safeName = bot.name.replace(/[[\]()]/g, '').trim() || bot.id;
-  return formatMentionToken('bot', bot.id, safeName);
-}
-
 export function renderMentionDisplayText(raw: string): string {
   return renderComposerMentionDisplayText(raw);
 }
 
 export type MentionSegment = MentionTextSegment;
-
-export function splitMentionSegments(raw: string): MentionSegment[] {
-  const segments = splitComposerMentionSegments(raw, { highlightAllBroadcast: true });
-  return segments.length > 0 ? segments : [{ kind: 'text', text: raw }];
-}

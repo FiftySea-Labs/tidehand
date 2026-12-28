@@ -12,7 +12,7 @@ import { BoundedLogWriter } from '../src/main/diagnostics/writer';
 import { collectWorkspaceDbStats } from '../src/main/storage/db-stats';
 import { hasActiveScheduleRun, queryRecentScheduleOccurrencesByStatus } from '../src/main/storage/indexed-queries';
 import { classifyPendingMigrations } from '../src/main/storage/migration-backup-policy';
-import { openWorkspace } from '../src/main/storage/sqlite';
+import { CURRENT_SCHEMA_VERSION, openWorkspace } from '../src/main/storage/sqlite';
 import {
   LONG_STREAMING_CODE_DEFER_CHARS,
   LONG_STREAMING_CODE_DEFER_LINES,
@@ -59,7 +59,10 @@ describe('Wave 2A: migration backup skip classifier (fail-closed)', () => {
 
       const upgraded = openWorkspace(dir);
       try {
-        assert.equal((upgraded.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 25);
+        assert.equal(
+          (upgraded.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+          CURRENT_SCHEMA_VERSION,
+        );
         assert.equal(
           existsSync(backupsDir),
           true,

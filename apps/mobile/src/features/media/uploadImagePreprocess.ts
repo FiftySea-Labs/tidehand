@@ -71,11 +71,6 @@ export async function isImageManipulatorAvailable(): Promise<boolean> {
   return cachedManipulatorAvailable;
 }
 
-/** Test-only cache reset helper. */
-export function resetImageManipulatorProbeForTests(): void {
-  cachedManipulatorAvailable = null;
-}
-
 function normalizeMime(mimeType?: string, name?: string): string {
   const cleaned = (mimeType ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
   if (cleaned.startsWith('image/')) return cleaned;

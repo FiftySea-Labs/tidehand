@@ -156,7 +156,3 @@ export function localizeBotTemplates(language: SupportedLocale): LocalizedBotTem
     starterPrompts: tpl.starterKeys.map((k) => t(k)),
   }));
 }
-
-export function findBotTemplate(id: string, language: SupportedLocale): LocalizedBotTemplate | undefined {
-  return localizeBotTemplates(language).find((item) => item.id === id);
-}

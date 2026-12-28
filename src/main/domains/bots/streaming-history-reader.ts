@@ -1,7 +1,7 @@
 import { createReadStream, statSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import type { Store } from '../../../shared/host';
-import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryAllSessionMessages } from '../../storage/indexed-queries';
 import { redactInlineSecrets } from '../../policy/redact';
 import type { ContextMessage } from '../context';
 import type { Message } from './types';
@@ -220,12 +220,7 @@ export async function streamSessionHistoryRecords(
 
   // Fallback for in-memory test stores without a raw SQLite handle: still streams in slices and yields every 256 rows.
   const all = (
-    fallbackMessages
-      ? fallbackMessages()
-      : store
-          .list<Message>(STORE_TABLES.messages)
-          .filter((m) => m.botId === botId && m.sessionId === sessionId)
-          .sort((a, b) => a.seq - b.seq)
+    fallbackMessages ? fallbackMessages() : queryAllSessionMessages<Message>(store, botId, sessionId)
   ).filter((m) => m.seq > afterSeq && m.seq <= maxSeq);
 
   for (let i = 0; i < all.length; i += 1) {

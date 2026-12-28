@@ -22,6 +22,8 @@ import { buildMcpDiscovery, buildSkillsDiscovery, type CapabilityControlDeps } f
 import { stripAppearanceVersion } from './guards';
 import type { DiscoverSection, SettingsBridge, StoredBotForSettings } from './specs';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryRecentFailedRunsSince, queryRunsSince } from '../../storage/domain-indexed-queries';
+import { queryActiveRuns } from '../../storage/indexed-queries';
 
 export function buildSectionDiscovery(
   store: Store,
@@ -190,8 +192,7 @@ export function buildSectionDiscovery(
   if (section === 'diagnostics') {
     const now = Date.now();
     const dayAgo = now - 86_400_000;
-    const allRuns = store.list<Run>(STORE_TABLES.runs);
-    const activeRuns = allRuns.filter(
+    const activeRuns = queryActiveRuns(store).filter(
       (r) =>
         r.status === 'queued' ||
         r.status === 'preparing' ||
@@ -200,9 +201,7 @@ export function buildSectionDiscovery(
         r.status === 'waiting_input' ||
         r.status === 'waiting_approval',
     );
-    const recentFailures = allRuns.filter(
-      (r) => (r.status === 'failed' || r.status === 'interrupted') && (r.endedAt ?? r.createdAt) >= dayAgo,
-    );
+    const recentFailures = queryRecentFailedRunsSince(store, dayAgo);
     const errorCounts: Record<string, number> = {};
     for (const r of recentFailures) {
       const code = typeof r.error === 'string' && r.error ? r.error : 'UNKNOWN';
@@ -238,7 +237,7 @@ export function buildSectionDiscovery(
   if (section === 'usage') {
     const now = Date.now();
     const sevenDaysAgo = now - 7 * 86_400_000;
-    const recentRuns = store.list<Run>(STORE_TABLES.runs).filter((r) => r.createdAt >= sevenDaysAgo && r.usage);
+    const recentRuns = queryRunsSince(store, sevenDaysAgo).filter((r) => Boolean(r.usage));
     let inputTokens = 0;
     let outputTokens = 0;
     let reasoningTokens = 0;
@@ -276,7 +275,7 @@ export function buildSectionDiscovery(
           blocked?: boolean;
           windows?: Array<{ remaining?: number; resetsAt?: number; minutes?: number }>;
         }
-      >('model_connection_quota')
+      >(STORE_TABLES.model_connection_quota)
       .map((row) => {
         const conn = connections.get(row.connectionId ?? row.id);
         return {

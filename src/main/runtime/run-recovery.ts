@@ -1,5 +1,6 @@
 import type { Data, Run, RunRequest, RunStep } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryActiveRuns } from '../storage/indexed-queries';
 import { redactText } from '../diagnostics/redact';
 import type { WorkspaceStore } from '../storage/sqlite';
 import { reconstructAllRunSteps } from './run-steps-history';
@@ -79,7 +80,7 @@ export function recoverRunsOnBoot(deps: {
   const { store, now, get, terminal, targetKey, hasSentAttempt, isInDoubt, update, finishInterrupted } = deps;
   const queuedIds: string[] = [];
   const interruptedTargets = new Set<string>();
-  for (const run of store.list<Run>(STORE_TABLES.runs)) {
+  for (const run of queryActiveRuns(store)) {
     if (terminal(run.status)) continue;
     if (run.status === 'queued') {
       queuedIds.push(run.id);

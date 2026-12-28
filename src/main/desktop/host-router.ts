@@ -6,11 +6,8 @@ import {
   type LegacyAttentionInput,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
-import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { HostError, type Data, type HostResponse, type ObjectRef } from '../../shared/host';
 import { isLocalAlwaysHostAction } from '../../shared/local-host-actions';
-import { classifyAttachment } from '../domains/attachments';
-import { isInlinePlayableVideo } from '../domains/file-preview';
 import {
   downloadArtifactFromRemoteHost,
   uploadBufferToRemoteHost,
@@ -18,9 +15,9 @@ import {
   type DesktopRemoteClientPool,
   type RemoteStartupTarget,
 } from '../remote-client';
-import { registerPreviewBuffer } from './preview-protocol';
 import {
   buildMentionCatalogFallback,
+  buildRemoteDownloadedFilePreview,
   DESKTOP_REMOTE_CAPABILITIES,
   isDesktopRemoteBridgedAction,
   tryHandleDesktopRemoteBridgeAction,
@@ -510,62 +507,11 @@ export function createHostRouter(options: HostRouterOptions) {
           artifactId,
           transport: session.route,
         });
-        const { kind, mimeType, dangerous } = classifyAttachment(downloaded.name, downloaded.mimeType);
-        const meta = {
+        return buildRemoteDownloadedFilePreview({
           id: artifactId,
-          botId: '',
-          runId,
-          name: downloaded.name,
-          mimeType,
-          bytes: downloaded.bytes.byteLength,
-          kind,
-          ...(dangerous ? { dangerous: true } : {}),
-          sha256: downloaded.sha256,
-          createdAt: Date.now(),
-        };
-        const maxTextPreview = 128_000;
-        const maxBinaryPreview = 15 * 1024 * 1024;
-        if (kind === 'text') {
-          return {
-            ok: true,
-            value: {
-              meta,
-              text: downloaded.bytes.subarray(0, maxTextPreview).toString('utf8'),
-              truncated: downloaded.bytes.byteLength > maxTextPreview,
-            },
-          };
-        }
-        if ((kind === 'image' || kind === 'pdf') && downloaded.bytes.byteLength <= maxBinaryPreview) {
-          const base64 = downloaded.bytes.toString('base64');
-          return {
-            ok: true,
-            value: {
-              meta,
-              base64,
-              dataUrl: `data:${mimeType};base64,${base64}`,
-            },
-          };
-        }
-        if (isInlinePlayableVideo(downloaded.name, mimeType) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
-          try {
-            const registered = registerPreviewBuffer({
-              bytes: downloaded.bytes,
-              name: downloaded.name,
-              mimeType,
-            });
-            return {
-              ok: true,
-              value: {
-                meta,
-                previewKind: 'video',
-                previewUrl: registered.url,
-              },
-            };
-          } catch {
-            // Unsupported video container falls back cleanly.
-          }
-        }
-        return { ok: true, value: { meta } };
+          downloaded,
+          metaExtra: { botId: '', runId },
+        });
       } catch (error) {
         return mapError(error);
       }

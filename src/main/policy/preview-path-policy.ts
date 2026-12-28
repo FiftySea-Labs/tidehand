@@ -86,7 +86,7 @@ export function expandRedactedHomePath(cleanPath: string, currentHome = homedir(
   }
 
   if (tail === undefined) return cleanPath;
-  if (tail.split('/').some((seg) => seg === '..')) return cleanPath;
+  if (tail.includes('\0') || tail.split(/[/\\]/).some((seg) => seg === '..')) return cleanPath;
   return tail ? join(currentHome, tail) : currentHome;
 }
 

@@ -3,6 +3,7 @@ import { isTerminalRunStatus } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { queryPendingAttentionRecords } from '../../storage/indexed-queries';
+import { findWaitingApprovalRunForFlow } from '../../storage/domain-indexed-queries';
 import { canApproveAttention, isOwnerPolicy, resolveRunAccess, resolveRunPrincipalId } from './grants';
 import { canPolicyAccessRunMemory, isMemoryAttentionRecord } from './memory-step-redaction';
 import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from './types';
@@ -256,14 +257,7 @@ export function scopeFlowListStatusForPolicy<T extends Record<string, unknown>>(
   const latestRunId = typeof row.latestRunId === 'string' ? row.latestRunId : '';
   const latestRun = latestRunId ? store.get<Run>(STORE_TABLES.runs, latestRunId) : undefined;
   const waitingFlowRun =
-    latestRun && latestRun.status === 'waiting_approval'
-      ? latestRun
-      : store
-          .list<Run>(STORE_TABLES.runs)
-          .find(
-            (r) =>
-              r.request.executor.kind === 'flow' && r.request.executor.id === flowId && r.status === 'waiting_approval',
-          );
+    latestRun && latestRun.status === 'waiting_approval' ? latestRun : findWaitingApprovalRunForFlow(store, flowId);
   if (!waitingFlowRun || !isRunWaitingOnlyOnDelegatedApproval(store, policy, waitingFlowRun)) return row;
   return {
     ...row,

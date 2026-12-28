@@ -1,5 +1,6 @@
 import type { Data, Item, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryAllSessionMessages } from '../../storage/indexed-queries';
 import { isPathInExcludedSubdir, isPathInImmutableDir, readProjectImmutableDirsSync } from '../../policy/project-scope';
 import {
   canAccessGroupSession,
@@ -431,11 +432,9 @@ export const evalConversationEditAndResendPolicy: RpcAclEvaluator = (ctx, policy
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_MESSAGE' } };
   }
   const targetSeq = typeof target.seq === 'number' ? target.seq : -1;
-  const subsequent = ctx.store
-    .list<
-      Item & { botId?: string; sessionId?: string; seq?: number; role?: string; runId?: string; userMessageId?: string }
-    >(STORE_TABLES.messages)
-    .filter((m) => m.botId === botId && m.sessionId === sessionId && typeof m.seq === 'number' && m.seq > targetSeq);
+  const subsequent = queryAllSessionMessages<
+    Item & { botId: string; sessionId: string; seq: number; role?: string; runId?: string; userMessageId?: string }
+  >(ctx.store, botId, sessionId).filter((m) => typeof m.seq === 'number' && m.seq > targetSeq);
   for (const msg of subsequent) {
     if (resolveMessagePrincipalId(ctx.store, session, msg) !== policy.id) {
       return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_MESSAGE' } };

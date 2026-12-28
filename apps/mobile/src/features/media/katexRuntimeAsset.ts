@@ -80,11 +80,3 @@ export async function loadKatexWebViewRuntime(): Promise<KatexWebViewRuntime> {
 export function clearKatexRuntimeCache(): void {
   cachedRuntime = null;
 }
-
-/**
- * Test-only override for deterministic unit tests without Metro/Expo asset resolution.
- */
-export function setKatexWebViewRuntimeForTest(override: KatexWebViewRuntime | null): void {
-  cachedRuntime = override;
-  inflightLoad = null;
-}

@@ -1,10 +1,10 @@
 import type { SessionTitleSource } from '@tidehand/remote-protocol';
 import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import { HostError, type Handlers, type Item, type Run, type Store } from '../../shared/host';
-import { STORE_TABLES } from '../../shared/store-tables';
 import { removeSessionWorkspaceDocSnapshots } from '../context/workspace-instructions-snapshot';
 import { getGroupGrantMode, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl';
 import { queryPendingAttentionRecords, queryRunsForGroupChat } from '../storage/indexed-queries';
+import { queryActiveRunsForGroupChat } from '../storage/domain-indexed-queries';
 import type { Attachments } from './attachments';
 import { integer, optionalText, terminal, text } from './common';
 import * as entityEnrichment from './entity-list-enrichment';
@@ -234,14 +234,11 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
       if (input.confirmed !== true) throw new HostError('CONFIRM_REQUIRED');
       store.transaction(() => {
         const session = getGroupSession(groupChatId, groupSessionId);
-        const activeRuns = store
-          .list<Run>(STORE_TABLES.runs)
-          .filter(
-            (r) =>
-              r.request.trigger === 'group_message' &&
-              (r.request.target.groupSessionId === session.id || r.request.target.sessionId === session.id) &&
-              !terminal.has(r.status),
-          );
+        const activeRuns = queryActiveRunsForGroupChat(store, groupChatId).filter(
+          (r) =>
+            r.request.trigger === 'group_message' &&
+            (r.request.target.groupSessionId === session.id || r.request.target.sessionId === session.id),
+        );
         if (activeRuns.length > 0) throw new HostError('CONVERSATION_BUSY');
         for (const msg of listSessionMessages(groupChatId, session.id)) {
           store.remove(GROUP_MESSAGES_TABLE, msg.id);

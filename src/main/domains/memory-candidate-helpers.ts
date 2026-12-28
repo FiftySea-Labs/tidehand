@@ -1,5 +1,6 @@
 import { HostError, type Data, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryMemoriesForBot } from '../storage/domain-indexed-queries';
 import { optionalText, text } from './common';
 import {
   byteLengthOfText,
@@ -35,9 +36,7 @@ export function hasSimilarActiveOrPendingMemory(
 ): boolean {
   const normalized = normalizeTextForMatch(candidateText);
   if (!normalized) return false;
-  const activeRows = store
-    .list<Memory>(STORE_TABLES.memories)
-    .filter((row) => row.botId === botId && effectiveStatus(row) === 'active');
+  const activeRows = queryMemoriesForBot<Memory>(store, botId).filter((row) => effectiveStatus(row) === 'active');
   for (const row of activeRows) {
     const existingNorm = normalizeTextForMatch(row.text);
     if (readdSimilarityMatch(candidateText, existingNorm, tokenizeForReaddGuard(existingNorm))) {
@@ -103,15 +102,10 @@ export function saveAutoSettledMemory(
     // and silently evict bystander (including user-edited) essential memories; degrade itself instead.
     let nextTier: Memory['tier'] | undefined;
     if (effectiveTier(target) === 'essential') {
-      const otherEssentialBytes = deps.store
-        .list<Memory>(STORE_TABLES.memories)
+      const otherEssentialBytes = queryMemoriesForBot<Memory>(deps.store, botId)
         .map(normalizeMemoryRecord)
         .filter(
-          (row) =>
-            row.botId === botId &&
-            row.id !== target.id &&
-            effectiveStatus(row) === 'active' &&
-            effectiveTier(row) === 'essential',
+          (row) => row.id !== target.id && effectiveStatus(row) === 'active' && effectiveTier(row) === 'essential',
         )
         .reduce((sum, row) => sum + byteLengthOfText(row.text), 0);
       if (otherEssentialBytes + byteLengthOfText(body) > ESSENTIAL_MEMORY_BUDGET_BYTES) {

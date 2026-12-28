@@ -17,6 +17,7 @@ import {
   type StoredGroupChatRecord,
   type StoredSessionRecord,
 } from '../../../shared/store-tables';
+import { queryGroupMessagesBySessionIds, queryMessagesBySessionIds } from '../../storage/domain-indexed-queries';
 import { isPathInExcludedSubdir, isProjectMetadataRelPath, normalizeProjectRelPath } from '../../policy/project-scope';
 import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import {
@@ -465,9 +466,11 @@ export function listProjectConversations(
   const botMsgCounts = new Map<string, number>();
   const botMatchedSnippet = new Map<string, { ts: number; snippet: string }>();
   if (candidateBotSessionIds.size > 0) {
-    for (const msg of store.list(STORE_TABLES.messages)) {
+    for (const msg of queryMessagesBySessionIds<
+      Item & { sessionId?: string; kind?: string; text?: string; createdAt?: number }
+    >(store, [...candidateBotSessionIds])) {
       const sid = typeof msg.sessionId === 'string' ? msg.sessionId : '';
-      if (!sid || !candidateBotSessionIds.has(sid)) continue;
+      if (!sid) continue;
       botMsgCounts.set(sid, (botMsgCounts.get(sid) ?? 0) + 1);
       if (!query || msg.kind === 'compaction') continue;
       const rawText = typeof msg.text === 'string' ? msg.text : '';
@@ -491,9 +494,11 @@ export function listProjectConversations(
   const groupMsgCounts = new Map<string, number>();
   const groupMatchedSnippet = new Map<string, { ts: number; snippet: string }>();
   if (candidateGroupSessionIds.size > 0) {
-    for (const msg of store.list(STORE_TABLES.group_messages)) {
+    for (const msg of queryGroupMessagesBySessionIds<
+      Item & { groupSessionId?: string; hiddenNoReply?: boolean; text?: string; createdAt?: number }
+    >(store, [...candidateGroupSessionIds])) {
       const sid = typeof msg.groupSessionId === 'string' ? msg.groupSessionId : '';
-      if (!sid || !candidateGroupSessionIds.has(sid)) continue;
+      if (!sid) continue;
       if (msg.hiddenNoReply === true) continue;
       groupMsgCounts.set(sid, (groupMsgCounts.get(sid) ?? 0) + 1);
       if (!query) continue;

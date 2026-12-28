@@ -157,8 +157,13 @@ export function createSessionUnreadEntryTracker(options?: {
             readCursor: cursorNow,
           };
         } else if (!snapshot.hadUnread && !lockedNoPromotion) {
+          // Lock promotion when foreground auto-markRead advances the read cursor:
+          // - If an existing cursor moved forward (`cursorNow > snapshot.readCursor`), always lock.
+          // - If starting from `undefined` (cold/never-read), lock ONLY when `unreadNow` is false
+          //   (foreground `markRead`), never when SWR hydration reveals both a server cursor and unread replies.
           const cursorAdvanced =
-            cursorNow !== undefined && snapshot.readCursor !== undefined && cursorNow > snapshot.readCursor;
+            cursorNow !== undefined &&
+            (snapshot.readCursor !== undefined ? cursorNow > snapshot.readCursor : !unreadNow);
           if (cursorAdvanced || now() - enteredAtMs > promotionWindowMs) {
             lockedNoPromotion = true;
           } else if (unreadNow) {

@@ -8,7 +8,6 @@ export const PROJECT_AUTOMATIONS_FILE = 'automations.json';
 export const PROJECT_MEMORY_DIR = 'memory';
 export const PROJECT_MEMORY_INDEX_FILE = 'MEMORY.md';
 export const PROJECT_DEFAULT_INSTRUCTIONS_FILE = 'PROJECT.md';
-export const PROJECT_MEMORY_SOFT_BYTES = 4 * 1024;
 export const PROJECT_MEMORY_HARD_BYTES = 6 * 1024;
 export const PROJECT_HANDOFF_MAX_BYTES = 3 * 1024; // 3 KiB hard cap for rollover soft-handoff summaries
 export const MAX_PROJECT_EXTRA_READ_PATHS = 8;

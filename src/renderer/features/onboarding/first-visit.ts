@@ -63,6 +63,3 @@ export function illuminateFirstReply(element: HTMLDivElement, sessionId: string)
   illuminatedSessions.add(sessionId);
   element.classList.add('first-reply-lit');
 }
-export function resetFirstReplyIlluminationForTests() {
-  illuminatedSessions.clear();
-}

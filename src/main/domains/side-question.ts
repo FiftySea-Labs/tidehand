@@ -15,6 +15,7 @@ import { createRemoteAclStore, isOwnerPolicy, OWNER_PRINCIPAL_ID, type RemoteAcl
 import { id, optionalText, text } from './common';
 import { readWorkspaceInstructions } from './context';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryAllSessionMessages } from '../storage/indexed-queries';
 
 const MAX_CONTEXT_MESSAGES = 50;
 const MAX_CONTEXT_BYTES = 48 * 1024;
@@ -127,16 +128,8 @@ export function createSideQuestion(store: Store, models: Models, extras?: { aclS
       const session = store.get<SessionRecord>(STORE_TABLES.bot_sessions, sessionId);
       if (!session || session.botId !== botId) throw new HostError('SESSION_NOT_FOUND');
       sessionTitle = session.title;
-      const messages = store
-        .list<MessageRecord>(STORE_TABLES.messages)
-        .filter(
-          (m) =>
-            m.botId === botId &&
-            m.sessionId === sessionId &&
-            !m.deleted &&
-            m.kind !== 'compaction' &&
-            (m.role === 'user' || m.role === 'assistant'),
-        )
+      const messages = queryAllSessionMessages<MessageRecord>(store, botId, sessionId)
+        .filter((m) => !m.deleted && m.kind !== 'compaction' && (m.role === 'user' || m.role === 'assistant'))
         .sort((a, b) => a.seq - b.seq)
         .slice(-MAX_CONTEXT_MESSAGES);
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { Item, Run, Store } from '../../shared/host';
+import type { Item, Store } from '../../shared/host';
 import { STORE_TABLES, type ChannelOutboundDeliveryRecord } from '../../shared/store-tables';
+import { queryRunsBySession } from '../storage/domain-indexed-queries';
 
 const DELIVERY_LEDGER_RETENTION_MS = 14 * 24 * 60 * 60_000;
 const MAX_DELIVERY_LEDGER_ROWS = 5000;
@@ -305,16 +306,13 @@ export function hasNonImSessionIntervention(
   excludeRunId: string,
   originStartedAt: number,
 ): boolean {
-  return store
-    .list<Run>(STORE_TABLES.runs)
-    .some(
-      (r) =>
-        r.id !== excludeRunId &&
-        r.request.executor.kind === 'bot' &&
-        r.request.target.sessionId === sessionId &&
-        r.request.origin?.kind !== 'channel' &&
-        r.createdAt >= originStartedAt,
-    );
+  return queryRunsBySession(store, sessionId).some(
+    (r) =>
+      r.id !== excludeRunId &&
+      r.request.executor.kind === 'bot' &&
+      r.request.origin?.kind !== 'channel' &&
+      r.createdAt >= originStartedAt,
+  );
 }
 
 /**

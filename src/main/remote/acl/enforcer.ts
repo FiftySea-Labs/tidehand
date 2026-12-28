@@ -1,6 +1,7 @@
 import type { RemoteTopic } from '@tidehand/remote-protocol';
 import type { AttachmentMeta, Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryActiveRuns, queryPendingAttentionRecords } from '../../storage/indexed-queries';
 import { isScheduleOwnedByPrincipal } from './delegated-management-policies';
 import { evaluateAttentionAccess } from './attention-policy';
 import { redactAttentionForReadonlyViewer } from './attention-redaction';
@@ -384,16 +385,15 @@ export function createRemoteAclEnforcer(params: {
     const flows = params.store
       .list<Item & { archived?: boolean }>(STORE_TABLES.flows)
       .filter((t) => !t.archived && getFlowGrantMode(policy, t.id) !== 'none');
-    const runs = params.store
-      .list<Run>(STORE_TABLES.runs)
-      .filter((r) => ACTIVE_RUN_STATUSES.has(r.status) && resolveRunAccess(params.store, policy, r).readable);
-    const pendingAttentions = params.store
-      .list<Item & { status?: string; runId?: string; kind?: string; details?: Data }>(STORE_TABLES.attention_requests)
-      .filter((a) => {
-        if (a.status !== 'pending') return false;
-        const access = evaluateAttentionAccess(params.store, policy, a as unknown as Record<string, unknown>);
-        return access.visible && access.countsAsActionable;
-      });
+    const runs = queryActiveRuns(params.store).filter(
+      (r) => ACTIVE_RUN_STATUSES.has(r.status) && resolveRunAccess(params.store, policy, r).readable,
+    );
+    const pendingAttentions = queryPendingAttentionRecords<
+      Item & { status: string; createdAt: number; runId?: string; kind?: string; details?: Data }
+    >(params.store).filter((a) => {
+      const access = evaluateAttentionAccess(params.store, policy, a as unknown as Record<string, unknown>);
+      return access.visible && access.countsAsActionable;
+    });
 
     return {
       botCount: bots.length,

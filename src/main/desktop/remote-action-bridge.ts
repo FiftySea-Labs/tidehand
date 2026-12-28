@@ -93,6 +93,73 @@ function stripRemoteForbiddenFields(input: Data, fields: readonly string[]): Dat
  * Returns `undefined` when `action` does not require bridge translation so the
  * caller can continue with standard allowlist + remote RPC forwarding.
  */
+/**
+ * Builds a unified desktop preview response (`text`, `image`/`pdf` dataUrl, or
+ * inline playable `video` previewUrl) from a remotely downloaded file buffer.
+ */
+export function buildRemoteDownloadedFilePreview(params: {
+  id: string;
+  downloaded: { name: string; mimeType: string; bytes: Buffer; sha256: string };
+  metaExtra: Record<string, unknown>;
+}): { ok: true; value: Record<string, unknown> } {
+  const { downloaded } = params;
+  const { kind, mimeType, dangerous } = classifyAttachment(downloaded.name, downloaded.mimeType);
+  const meta = {
+    id: params.id,
+    ...params.metaExtra,
+    name: downloaded.name,
+    mimeType,
+    bytes: downloaded.bytes.byteLength,
+    kind,
+    ...(dangerous ? { dangerous: true } : {}),
+    sha256: downloaded.sha256,
+    createdAt: Date.now(),
+  };
+  const maxTextPreview = 128_000;
+  const maxBinaryPreview = 15 * 1024 * 1024;
+  if (kind === 'text') {
+    return {
+      ok: true,
+      value: {
+        meta,
+        text: downloaded.bytes.subarray(0, maxTextPreview).toString('utf8'),
+        truncated: downloaded.bytes.byteLength > maxTextPreview,
+      },
+    };
+  }
+  if ((kind === 'image' || kind === 'pdf') && downloaded.bytes.byteLength <= maxBinaryPreview) {
+    const base64 = downloaded.bytes.toString('base64');
+    return {
+      ok: true,
+      value: {
+        meta,
+        base64,
+        dataUrl: `data:${mimeType};base64,${base64}`,
+      },
+    };
+  }
+  if (isInlinePlayableVideo(downloaded.name, mimeType) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
+    try {
+      const registered = registerPreviewBuffer({
+        bytes: downloaded.bytes,
+        name: downloaded.name,
+        mimeType,
+      });
+      return {
+        ok: true,
+        value: {
+          meta,
+          previewKind: 'video',
+          previewUrl: registered.url,
+        },
+      };
+    } catch {
+      // Unsupported container MIME falls back cleanly to generic file metadata.
+    }
+  }
+  return { ok: true, value: { meta } };
+}
+
 export async function tryHandleDesktopRemoteBridgeAction(
   activeHostId: string,
   action: string,
@@ -165,62 +232,14 @@ export async function tryHandleDesktopRemoteBridgeAction(
         owner,
         transport: session.route,
       });
-      const { kind, mimeType, dangerous } = classifyAttachment(downloaded.name, downloaded.mimeType);
-      const meta = {
+      return buildRemoteDownloadedFilePreview({
         id: attachmentId,
-        botId: owner?.kind === 'bot' ? owner.id : '',
-        ...(owner ? { owner } : {}),
-        name: downloaded.name,
-        mimeType,
-        bytes: downloaded.bytes.byteLength,
-        kind,
-        ...(dangerous ? { dangerous: true } : {}),
-        sha256: downloaded.sha256,
-        createdAt: Date.now(),
-      };
-      const maxTextPreview = 128_000;
-      const maxBinaryPreview = 15 * 1024 * 1024;
-      if (kind === 'text') {
-        return {
-          ok: true,
-          value: {
-            meta,
-            text: downloaded.bytes.subarray(0, maxTextPreview).toString('utf8'),
-            truncated: downloaded.bytes.byteLength > maxTextPreview,
-          },
-        };
-      }
-      if ((kind === 'image' || kind === 'pdf') && downloaded.bytes.byteLength <= maxBinaryPreview) {
-        const base64 = downloaded.bytes.toString('base64');
-        return {
-          ok: true,
-          value: {
-            meta,
-            base64,
-            dataUrl: `data:${mimeType};base64,${base64}`,
-          },
-        };
-      }
-      if (isInlinePlayableVideo(downloaded.name, mimeType) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
-        try {
-          const registered = registerPreviewBuffer({
-            bytes: downloaded.bytes,
-            name: downloaded.name,
-            mimeType,
-          });
-          return {
-            ok: true,
-            value: {
-              meta,
-              previewKind: 'video',
-              previewUrl: registered.url,
-            },
-          };
-        } catch {
-          // Unsupported container MIME falls back cleanly to generic file metadata.
-        }
-      }
-      return { ok: true, value: { meta } };
+        downloaded,
+        metaExtra: {
+          botId: owner?.kind === 'bot' ? owner.id : '',
+          ...(owner ? { owner } : {}),
+        },
+      });
     } catch (error) {
       return mapError(error);
     }

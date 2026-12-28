@@ -6,9 +6,9 @@ import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import {
   HostError,
   type Data,
+  type Item,
   type RewindCommitResult,
   type RewindPreview,
-  type Run,
   type Runs,
   type Store,
 } from '../../../shared/host';
@@ -23,11 +23,12 @@ import {
 } from '../../remote/acl';
 import type { Attachments } from '../attachments';
 import { DEFAULT_SESSION_TITLE, type SessionTitleSource } from '@tidehand/remote-protocol';
-import { digest, id, optionalText, requestId, terminal, text } from '../common';
+import { digest, id, optionalText, requestId, text } from '../common';
 import { derivePlaceholderTitle, resolveForkLineageTitle } from '../session-title';
 import { invalidateCompactions, latestCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
 import { queryActiveRuns } from '../../storage/indexed-queries';
+import { hasActiveRunForSession, queryMemoriesForBot } from '../../storage/domain-indexed-queries';
 import { deleteVectorEmbeddingsForEntity } from '../../storage/vector-store';
 import type { SemanticIndexer } from '../semantic-indexer';
 import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
@@ -116,24 +117,7 @@ export function assertPreparedBotSessionValid(
 }
 
 export function ensureNoActiveRunForBotSession(store: Store, sessionId: string): void {
-  const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
-  if (db) {
-    const row = db
-      .prepare(
-        `SELECT 1 AS busy FROM records
-         WHERE scope = 'runs'
-           AND json_extract(body, '$.request.target.sessionId') = ?
-           AND json_extract(body, '$.status') NOT IN ('succeeded', 'partial', 'failed', 'cancelled', 'interrupted')
-         LIMIT 1`,
-      )
-      .get(sessionId) as { busy?: number } | undefined;
-    if (row?.busy) throw new HostError('CONVERSATION_BUSY');
-    return;
-  }
-  const busy = store
-    .list<Run>(STORE_TABLES.runs)
-    .some((run) => run.request.target.sessionId === sessionId && !terminal.has(run.status));
-  if (busy) throw new HostError('CONVERSATION_BUSY');
+  if (hasActiveRunForSession(store, sessionId)) throw new HostError('CONVERSATION_BUSY');
 }
 
 /**
@@ -568,14 +552,9 @@ export function previewBotConversationDeletion(
   const includeMemories = !isNonOwner || canCallerMutateBotMemory(callerPolicy, row.botId);
   const includeSchedules = !isNonOwner || callerPolicy?.flows.canToggleSchedules === true;
   const memories = includeMemories
-    ? deps.store
-        .list(STORE_TABLES.memories)
-        .filter(
-          (item) =>
-            item.botId === row.botId &&
-            Array.isArray(item.sourceRefs) &&
-            item.sourceRefs.some((ref) => sources.has(ref)),
-        )
+    ? queryMemoriesForBot<Item & { botId?: string; sourceRefs?: string[] }>(deps.store, row.botId).filter(
+        (item) => Array.isArray(item.sourceRefs) && item.sourceRefs.some((ref) => sources.has(ref)),
+      )
     : [];
   const schedules = includeSchedules
     ? deps.store.list(STORE_TABLES.schedules).filter((item) => item.sessionId === row.id)

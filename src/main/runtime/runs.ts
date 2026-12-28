@@ -17,6 +17,7 @@ import { createLogger, withLogContext } from '../diagnostics/logger';
 import type { ReplyMaskProvider } from '../policy/reply-mask';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { queryQueuedRuns, queryRunAttemptsByRunId } from '../storage/indexed-queries';
+import { queryActiveChildRuns, queryRecentRunsBounded } from '../storage/domain-indexed-queries';
 import type { WorkspaceStore } from '../storage/sqlite';
 import { aggregateRunUsageReceipts } from '../usage/receipts';
 import { createAttention } from './attention';
@@ -406,9 +407,7 @@ export function createRuntime(
         throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId });
       }
       const current = active.get(runId);
-      const children = store
-        .list<Run>(STORE_TABLES.runs)
-        .filter((row) => row.request.parentRunId === runId && !isDetachedFromParent(row) && !terminal(row.status));
+      const children = queryActiveChildRuns(store, runId).filter((row) => !isDetachedFromParent(row));
       if (current) {
         update(runId, 'cancelling', { status: 'cancelling' }, { status: 'cancelling', runStatus: 'cancelling' });
         current.controller.abort();
@@ -564,8 +563,7 @@ export function createRuntime(
           return decorateRun(checkpoints.getLiveRun(parsed.id) ?? parsed);
         });
       }
-      return store
-        .list<Run>(STORE_TABLES.runs)
+      return queryRecentRunsBounded(store, Number.MAX_SAFE_INTEGER)
         .map((run) => checkpoints.getLiveRun(run.id) ?? run)
         .filter(
           (run) =>
@@ -577,7 +575,6 @@ export function createRuntime(
             (!groupSessionId || run.request.target.groupSessionId === groupSessionId) &&
             (!status || run.status === status),
         )
-        .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, requestedLimit)
         .map(decorateRun);
     },

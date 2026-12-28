@@ -20,6 +20,8 @@ import {
   type Store,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryRunsBySession } from '../storage/domain-indexed-queries';
+import { queryAllSessionMessages } from '../storage/indexed-queries';
 import { listManagedSkillsBaseDirs, resolveManagedSkillsRoot } from '../policy/storage-layout';
 import { resolveContainingManagedSkillsBase } from './skill-source-guard';
 import { createLogger } from '../diagnostics/logger';
@@ -301,22 +303,16 @@ export function evaluateSkillLearningTrigger(params: {
     return { eligible: false, reason: 'memory_tainted', signals: emptySignals };
   }
 
-  const allSessionRuns = store
-    .list<Run>(STORE_TABLES.runs)
-    .filter(
-      (run) =>
-        run.request.executor.kind === 'bot' &&
-        run.request.executor.id === botId &&
-        run.request.target.sessionId === sessionId,
-    );
+  const allSessionRuns = queryRunsBySession(store, sessionId, botId);
   if (allSessionRuns.some(isNonOwnerOrNonPrivateRun)) {
     return { eligible: false, reason: 'not_owner_1on1', signals: emptySignals };
   }
 
-  const sessionMessages = store
-    .list<MessageRow>(STORE_TABLES.messages)
-    .filter((m) => m.botId === botId && m.sessionId === sessionId)
-    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const sessionMessages = queryAllSessionMessages<MessageRow & { botId: string; sessionId: string; seq: number }>(
+    store,
+    botId,
+    sessionId,
+  );
 
   // Any non-owner user message in the session disqualifies automated Skill synthesis.
   const hasNonOwnerMessage = sessionMessages.some((m) => {

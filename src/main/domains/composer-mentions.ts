@@ -13,9 +13,11 @@ import {
   type MentionCandidate,
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
-import type { Data, Handlers, Item, ObjectRef, Run, Store } from '../../shared/host';
+import type { Data, Handlers, Item, ObjectRef, Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryLatestRunsForFlows } from '../storage/domain-indexed-queries';
+import { queryLatestRunForExecutor, querySessionMessagesPage } from '../storage/indexed-queries';
 import { isSessionVisibleForActiveProject } from '../policy/project-privacy';
 import { findProjectForExecutor, isPathInExcludedSubdir, isProjectMetadataRelPath } from '../policy/project-scope';
 import {
@@ -346,18 +348,14 @@ export function createComposerMentions(
       }
 
       // 5. Active readable Flows with latest run status.
-      const latestRunByFlow = new Map<string, Run>();
-      for (const run of store.list<Run>(STORE_TABLES.runs)) {
-        if (run.request.executor.kind !== 'flow') continue;
-        const fid = run.request.executor.id;
-        const prev = latestRunByFlow.get(fid);
-        if (!prev || (run.createdAt ?? 0) > (prev.createdAt ?? 0)) {
-          latestRunByFlow.set(fid, run);
-        }
-      }
-      for (const flow of store.list<FlowRow>(STORE_TABLES.flows)) {
-        if (flow.archived) continue;
-        if (policy && getFlowGrantMode(policy, flow.id) === 'none') continue;
+      const visibleFlows = store
+        .list<FlowRow>(STORE_TABLES.flows)
+        .filter((flow) => !flow.archived && (!policy || getFlowGrantMode(policy, flow.id) !== 'none'));
+      const latestRunByFlow = queryLatestRunsForFlows(
+        store,
+        visibleFlows.map((f) => f.id),
+      );
+      for (const flow of visibleFlows) {
         const latest = latestRunByFlow.get(flow.id);
         items.push({
           kind: 'flow',
@@ -556,10 +554,7 @@ export function createComposerMentions(
         const flow = store.get<FlowRow>(STORE_TABLES.flows, ref.id);
         if (!flow || flow.archived) continue;
         if (policy && getFlowGrantMode(policy, flow.id) === 'none') continue;
-        const latestRun = store
-          .list<Run>(STORE_TABLES.runs)
-          .filter((r) => r.request.executor.kind === 'flow' && r.request.executor.id === flow.id)
-          .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
+        const latestRun = queryLatestRunForExecutor(store, 'flow', flow.id);
         const inputsSummary =
           Array.isArray(flow.inputs) && flow.inputs.length
             ? flow.inputs
@@ -580,10 +575,13 @@ export function createComposerMentions(
         if (!isSessionVisibleForActiveProject(store, sess, params.projectId)) continue;
         const botMode = policy ? getBotGrantMode(policy, params.botId) : 'chat_shared';
         if (policy && !canAccessSession(policy, botMode, sess, { store, botId: params.botId })) continue;
-        const msgs = store
-          .list<MessageRow>(STORE_TABLES.messages)
-          .filter((m) => m.botId === params.botId && m.sessionId === sess.id && m.kind !== 'compaction')
-          .sort((a, b) => a.seq - b.seq);
+        const msgs = querySessionMessagesPage<MessageRow>(
+          store,
+          params.botId,
+          sess.id,
+          Number.POSITIVE_INFINITY,
+          36,
+        ).items.filter((m) => m.kind !== 'compaction');
         const tail = msgs
           .slice(-6)
           .map((m) => `[${m.role}]: ${renderMentionDisplayText(m.text).slice(0, 600)}`)

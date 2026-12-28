@@ -1,4 +1,5 @@
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { hasActiveRunForSession } from '../../storage/domain-indexed-queries';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import {
   HostError,
@@ -17,7 +18,7 @@ import { defaultSelection } from '../../models/settings';
 import type { NativeMidTurnCompaction } from '../../models/types';
 import { CacheExpiryCompactionScheduler } from '../cache-expiry-compaction';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl/types';
-import { replayContextFingerprint, terminal } from '../common';
+import { replayContextFingerprint } from '../common';
 import {
   evaluateAutoCompactionGuard,
   reconcileCompactionGuardUsage,
@@ -146,13 +147,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       return pref?.expiryCompactionEnabled !== false;
     },
     isSessionBusy: (sessionId) =>
-      inFlightCompactions.has(sessionId) ||
-      deps.store
-        .list<Run>(STORE_TABLES.runs)
-        .some(
-          (r) =>
-            r.request.executor.kind === 'bot' && r.request.target.sessionId === sessionId && !terminal.has(r.status),
-        ),
+      inFlightCompactions.has(sessionId) || hasActiveRunForSession(deps.store, sessionId, 'bot'),
     getSessionBudget: (botId, sessionId) => {
       const bot = deps.store.get<Bot>(STORE_TABLES.bots, botId);
       const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);

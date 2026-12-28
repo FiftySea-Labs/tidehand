@@ -1,6 +1,6 @@
 import { formatCompactTokens, formatCurrencyBalance, formatQuotaBalance } from '@tidehand/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import type {
   MobileUsageBreakdownRow,
   MobileUsageQuotasRequest,
@@ -13,7 +13,6 @@ import { createMobileQuotaController, type MobileQuotaController } from '../feat
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
-import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
 
 function clampPercentWidth(numerator: number, denominator: number, minPct = 0): `${number}%` {
   if (!Number.isFinite(numerator) || numerator <= 0 || !Number.isFinite(denominator) || denominator <= 0) {
@@ -695,75 +694,8 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
   );
 }
 
-/**
- * Read-only Usage & Quotas overview modal (`usage-v1`).
- * Host Owner sees host-wide token/cost breakdown and upstream account quotas;
- * non-owner members strictly see only their own usage and assigned M18 quota limits.
- */
-export function UsageOverviewModal(props: {
-  visible: boolean;
-  language: MobileLanguage;
-  onLoadSummary: (range: UsageRangeKey) => Promise<MobileUsageSummary | null>;
-  onLoadBreakdown: (range: UsageRangeKey) => Promise<{
-    model: MobileUsageBreakdownRow[];
-    executor: MobileUsageBreakdownRow[];
-  }>;
-  onLoadQuotas: (options?: MobileUsageQuotasRequest) => Promise<MobileUsageQuotasResult | null>;
-  onClose: () => void;
-}) {
-  const { theme } = useMobileTheme();
-  const [refreshSignal, setRefreshSignal] = useState(0);
-
-  return (
-    <AdaptiveSheetModal visible={props.visible} onClose={props.onClose} maxWidth={780}>
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.text, fontSize: 18, fontWeight: '700', flex: 1 }}>
-          {tMobile(props.language, 'mobile.settings.usageQuotas')}
-        </Text>
-        <Pressable
-          onPress={() => setRefreshSignal((v) => v + 1)}
-          hitSlop={8}
-          style={{ paddingHorizontal: 6, paddingVertical: 4 }}
-        >
-          <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '600' }}>
-            {tMobile(props.language, 'common.action.refresh')}
-          </Text>
-        </Pressable>
-        <Pressable onPress={props.onClose} hitSlop={8} style={{ padding: 4 }}>
-          <Reicon name="x" color={theme.colors.muted} size={18} />
-        </Pressable>
-      </View>
-
-      <ScrollView contentContainerStyle={styles.body}>
-        <UsageOverviewContent
-          active={props.visible}
-          language={props.language}
-          refreshSignal={refreshSignal}
-          onLoadSummary={props.onLoadSummary}
-          onLoadBreakdown={props.onLoadBreakdown}
-          onLoadQuotas={props.onLoadQuotas}
-        />
-      </ScrollView>
-    </AdaptiveSheetModal>
-  );
-}
-
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 18,
-    paddingTop: Platform.OS === 'ios' ? 18 : 20,
-    paddingBottom: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  body: {
-    padding: 16,
-    gap: 16,
-    paddingBottom: 40,
-  },
   contentWrap: {
     gap: 16,
   },

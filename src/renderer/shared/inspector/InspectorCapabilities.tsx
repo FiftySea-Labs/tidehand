@@ -1001,14 +1001,3 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
     </div>
   );
 }
-
-/**
- * Backward-compatible wrapper alias for callers that still import `InspectorCapabilities`.
- */
-export function InspectorCapabilities(props: InspectorCapabilitiesProps & { onOpenDetail?: () => void }) {
-  return (
-    <Show when={props.onOpenDetail} fallback={<InspectorCapabilitiesSubpage {...props} />}>
-      {(open) => <InspectorCapabilitiesSummary {...props} onOpenDetail={open()} />}
-    </Show>
-  );
-}

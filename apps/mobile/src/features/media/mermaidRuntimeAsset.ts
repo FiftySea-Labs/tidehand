@@ -72,11 +72,3 @@ export async function loadMermaidWebViewRuntime(): Promise<MermaidWebViewRuntime
 export function clearMermaidRuntimeCache(): void {
   cachedRuntime = null;
 }
-
-/**
- * Test-only override for deterministic unit tests without Metro/Expo asset resolution.
- */
-export function setMermaidWebViewRuntimeForTest(override: MermaidWebViewRuntime | null): void {
-  cachedRuntime = override;
-  inflightLoad = null;
-}

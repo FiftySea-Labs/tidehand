@@ -1,6 +1,5 @@
-import { HostError, type Run, type Store } from '../../shared/host';
-import { STORE_TABLES } from '../../shared/store-tables';
-import { terminal } from './common';
+import { HostError, type Store } from '../../shared/host';
+import { queryActiveRunsForGroupChat } from '../storage/domain-indexed-queries';
 
 export function normalizeGroupMembers(
   raw: unknown,
@@ -27,12 +26,8 @@ export function normalizeGroupMembers(
 
 export function collectActiveSpeakingBotIds(store: Store, groupChatId: string): Set<string> {
   const active = new Set<string>();
-  for (const run of store.list<Run>(STORE_TABLES.runs)) {
-    if (
-      run.request.trigger === 'group_message' &&
-      run.request.target.groupChatId === groupChatId &&
-      !terminal.has(run.status)
-    ) {
+  for (const run of queryActiveRunsForGroupChat(store, groupChatId)) {
+    if (run.request.trigger === 'group_message') {
       active.add(run.request.executor.id);
     }
   }

@@ -500,9 +500,8 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       if (!botId || !sessionId || orderedIds.length === 0) throw new HostError('INVALID_INPUT');
       const scopeKey = `bot:${botId}:${sessionId}`;
       return store.transaction(() => {
-        const queuedForSession = store
-          .list<Run>(STORE_TABLES.runs)
-          .filter((r) => r.status === 'queued' && !active.has(r.id) && targetKey(r.request) === scopeKey)
+        const queuedForSession = queryQueuedRuns(store)
+          .filter((r) => !active.has(r.id) && targetKey(r.request) === scopeKey)
           .sort((a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt);
         const byId = new Map(queuedForSession.map((r) => [r.id, r]));
         const seen = new Set<string>();

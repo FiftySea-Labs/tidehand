@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isPointInSafetyTriangle } from '../src/renderer/app/submenu-safety-triangle';
 import {
   createSubmenuSafetyController,
+  pointInSafetyTriangle as isPointInSafetyTriangle,
   resolveFacingSubmenuEdge,
   type RectBounds,
 } from '../src/renderer/ui/menu-safety-triangle';
