@@ -70,7 +70,7 @@ test('desktop dropdowns and sub-lists keep active rows transparent to prevent st
       /\.inspector-policy-option\.is-active\s*\{[^}]*background:\s*transparent;/s,
     ],
     [
-      'src/renderer/features/settings/settings.css',
+      'src/renderer/features/settings/styles/model-picker.css',
       /\.picker-option-btn\[aria-pressed="true"\]\s*\{[^}]*background:\s*transparent;/s,
     ],
     ['src/renderer/app/app.css', /\.host-option\[aria-current="true"\]\s*\{[^}]*background:\s*transparent;/s],
