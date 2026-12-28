@@ -471,28 +471,8 @@
   background: var(--quiet);
 }
 
-.quota-low {
-  color: var(--status-danger);
-  font-weight: 600;
-}
-.compact-search {
-  min-height: 36px;
-  padding-inline: 10px;
-}
-.compact-search input {
-  padding: 4px 0;
-}
 .danger-link {
   color: var(--status-danger);
-}
-.dialog-footer-actions {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
 }
 
 /* Provider master-detail */
