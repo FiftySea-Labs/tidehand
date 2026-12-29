@@ -4,6 +4,8 @@ import {
   type UnifiedInboxSnapshot,
   type WorkspaceFrameDocument,
 } from '@tidehand/remote-protocol';
+import { useDesktopSessionsHub } from '../features/sessions/useDesktopSessionsHub';
+import { WorkspaceContextList } from './WorkspaceContextList';
 import { createEffect, createMemo, createSignal, lazy, Loading as SolidLoading, onCleanup, Show } from 'solid-js';
 import type { DiagnosticsState } from '../../shared/diagnostics';
 import type { Run } from '../../shared/host';
@@ -68,7 +70,6 @@ import { buildPreviewGroupFixtures, handlePinnedDigitShortcut, resolvePinnedSwit
 import { matchesAppShortcut, syncShortcutOverrides } from './shortcuts';
 import { ActivityRail } from './ActivityRail';
 import { resolveHostSwitcherTriggerId } from './HostSwitcher';
-import { Sidebar } from './Sidebar';
 import { useActivityRailController } from './useActivityRailController';
 import { useSidebarPeek } from './useSidebarPeek';
 import { createSidebarMutations } from './sidebar-mutations';
@@ -380,6 +381,7 @@ export function App() {
   const schedules = () => (examples() ? exampleSchedules : []);
   const runs = () => (examples() ? exampleRuns : []);
   const page = () => parts()[0] ?? 'home';
+  const sessionsHub = useDesktopSessionsHub({ hostScopeReady, page, parts });
   const bot = () =>
     page() === 'home' ? bots()[0] : page() === 'bots' ? bots().find((item) => item.id === parts()[1]) : undefined;
   const flow = () => (page() === 'flows' ? flows().find((item) => item.id === parts()[1]) : undefined);
@@ -581,10 +583,12 @@ export function App() {
   });
   const recognized = () =>
     page() === 'home' ||
+    page() === 'sessions' ||
     page() === 'groups' ||
     page() === 'settings' ||
     workspaceItems.some((item) => item.key === page());
   let lastBot: string | undefined;
+  let lastSessionsRoute: string | undefined;
   let lastNonInboxRoute = '';
   let lastEntityRoute = '';
   let lastFlow: string | undefined;
@@ -695,6 +699,7 @@ export function App() {
     },
     getLastEntityRoute: () => lastEntityRoute,
     getLastNonInboxRoute: () => lastNonInboxRoute,
+    getLastSessionsRoute: () => lastSessionsRoute,
     getLastBot: () => lastBot,
     getLastFlow: () => lastFlow,
     getLastProject: () => lastProject,
@@ -770,7 +775,7 @@ export function App() {
     }
     if (!modalOpen && matchesAppShortcut(event, 'toggleInspector')) {
       const route = page();
-      if (route === 'home' || route === 'bots' || route === 'groups' || route === 'flows') {
+      if (route === 'home' || route === 'sessions' || route === 'bots' || route === 'groups' || route === 'flows') {
         event.preventDefault();
         panels.toggleInspector();
         return;
@@ -824,6 +829,7 @@ export function App() {
       const { skipOverlayClose } = rail.onRouteChanged();
       if (!skipOverlayClose) panels.closeOverlay();
       closeDialog();
+      if (page() === 'sessions') setKind('sessions');
       if (page() === 'projects') setKind('projects');
       if (page() === 'flows') setKind('flows');
       if (page() === 'bots' || page() === 'groups' || page() === 'home') setKind('bots');
@@ -831,10 +837,14 @@ export function App() {
       const flowId = selectedFlow();
       const projectId = selectedProject();
       const routeStr = parts().join('/');
+      if (page() === 'sessions') {
+        lastSessionsRoute = parts().length > 1 ? routeStr : undefined;
+      }
       if (page() !== 'inbox') {
         lastNonInboxRoute = routeStr;
       }
       if (
+        page() === 'sessions' ||
         page() === 'home' ||
         page() === 'bots' ||
         page() === 'groups' ||
@@ -940,6 +950,7 @@ export function App() {
               remoteHosts={remoteHosts()}
               inboxBadge={inboxBadge()}
               inboxAriaLabel={inboxAriaLabel()}
+              sessionsHasSignal={botsHasSignal()}
               botsHasSignal={botsHasSignal()}
               visibleDomains={rail.visibleDomains()}
               listOpen={sidebarOpen()}
@@ -971,9 +982,11 @@ export function App() {
             <Show when={!panels.compact() && !rail.railHidden() && rail.listSupported() && !sidebarOpen()}>
               <div class="sidebar-peek-edge" {...sidebarPeek.edgeProps} />
             </Show>
-            <Sidebar
+            <WorkspaceContextList
               page={page()}
               kind={kind()}
+              desktop={Boolean(desktop)}
+              sessionsHub={sessionsHub}
               selectedBot={selectedBot()}
               selectedGroupChat={selectedGroupChat()}
               selectedFlow={selectedFlow()}
@@ -988,6 +1001,7 @@ export function App() {
               itemOrder={liveSidebarPrefs.data()?.itemOrder}
               sortMode={liveSidebarPrefs.data()?.sortMode}
               bots={navigationBots()}
+              rawBots={liveBots.data() ?? []}
               groupChats={activeGroupChats()}
               botGroups={activeBotGroups()}
               flowGroups={activeFlowGroups()}
@@ -1002,24 +1016,21 @@ export function App() {
               activeHostId={activeHostId()}
               remoteHosts={remoteHosts()}
               canCreate={canCreateInActiveHost()}
-              onTogglePin={desktop ? toggleSidebarPin : undefined}
-              onSetSortMode={desktop ? setSidebarSortMode : undefined}
-              onReorderItems={desktop ? reorderSidebarItems : undefined}
-              onReorderPins={desktop ? reorderSidebarPins : undefined}
-              onAssignGroup={desktop && canCreateInActiveHost() ? assignSidebarGroup : undefined}
-              onReorderGroups={desktop && canCreateInActiveHost() ? reorderBotGroups : undefined}
-              onCreateGroup={desktop && canCreateInActiveHost() ? () => setDialog('newGroup') : undefined}
-              onRenameGroup={desktop && canCreateInActiveHost() ? (grp) => setRenamingGroup(grp) : undefined}
-              onDeleteGroup={desktop && canCreateInActiveHost() ? deleteBotGroup : undefined}
-              onAssignFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? assignFlowGroup : undefined}
-              onReorderFlowGroups={desktop && canManageFlowGroupsInActiveHost() ? reorderFlowGroups : undefined}
-              onCreateFlowGroup={
-                desktop && canManageFlowGroupsInActiveHost() ? () => setCreatingFlowGroup(true) : undefined
-              }
-              onRenameFlowGroup={
-                desktop && canManageFlowGroupsInActiveHost() ? (grp) => setRenamingFlowGroup(grp) : undefined
-              }
-              onDeleteFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? deleteFlowGroup : undefined}
+              canManageFlowGroups={canManageFlowGroupsInActiveHost()}
+              onTogglePin={toggleSidebarPin}
+              onSetSortMode={setSidebarSortMode}
+              onReorderItems={reorderSidebarItems}
+              onReorderPins={reorderSidebarPins}
+              onAssignGroup={assignSidebarGroup}
+              onReorderGroups={reorderBotGroups}
+              onCreateGroup={() => setDialog('newGroup')}
+              onRenameGroup={(grp) => setRenamingGroup(grp)}
+              onDeleteGroup={deleteBotGroup}
+              onAssignFlowGroup={assignFlowGroup}
+              onReorderFlowGroups={reorderFlowGroups}
+              onCreateFlowGroup={() => setCreatingFlowGroup(true)}
+              onRenameFlowGroup={(grp) => setRenamingFlowGroup(grp)}
+              onDeleteFlowGroup={deleteFlowGroup}
               onSearch={openSearch}
               onNew={openNew}
               onNavigate={() => {

@@ -7,7 +7,7 @@ import { peekPendingPairPayload } from '../src/transport/pairIntentStore';
 
 /**
  * Entry gate: waits for SecureStore boot hydration before routing so already-paired
- * phones land straight in the 4-tab workspace instead of flashing `/pair`.
+ * phones land straight in the 5-tab workspace (Sessions first) instead of flashing `/pair`.
  */
 export default function EntryIndex() {
   const { bootReady, activeHost, demoMode } = useHostSessionStore(
@@ -24,5 +24,5 @@ export default function EntryIndex() {
   if (!activeHost && !demoMode) {
     return <Redirect href="/pair" />;
   }
-  return <Redirect href="/(tabs)/bots" />;
+  return <Redirect href="/(tabs)/sessions" />;
 }

@@ -1,9 +1,12 @@
 import { writeFile } from 'node:fs/promises';
 import {
   buildLegacyInboxSnapshot,
+  buildLegacySessionsOverviewFallback,
   getRemoteActionKind,
   RemoteProtocolError,
+  SESSIONS_HUB_CAPABILITY,
   type LegacyAttentionInput,
+  type LegacySessionsFallbackInput,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse, type ObjectRef } from '../../shared/host';
@@ -365,6 +368,15 @@ export function createHostRouter(options: HostRouterOptions) {
           offlineFallback: true,
           value: cache?.inboxSnapshot ?? buildLegacyInboxSnapshot({ attentions: [] }),
         };
+      case 'sessions.overview':
+        return {
+          ok: true,
+          offlineFallback: true,
+          value: buildLegacySessionsOverviewFallback({
+            bots: (cache?.bots ?? []) as LegacySessionsFallbackInput['bots'],
+            groupChats: (cache?.groupChats ?? []) as LegacySessionsFallbackInput['groupChats'],
+          }),
+        };
       case 'schedules.list':
         return { ok: true, offlineFallback: true, value: { rules: [], occurrences: [] } };
       case 'composer.mentionCatalog': {
@@ -575,6 +587,31 @@ export function createHostRouter(options: HostRouterOptions) {
             .catch(() => [] as LegacyAttentionInput[]);
           const value: UnifiedInboxSnapshot = buildLegacyInboxSnapshot({ attentions });
           return { ok: true, value };
+        }
+      }
+      // Fast-path fallback when connected to a legacy remote host predating `sessions-hub-v1`.
+      if (action === 'sessions.overview') {
+        const session = remoteClients.getSession(activeHostId);
+        if (
+          session &&
+          typeof session.rpc?.hasNegotiatedCapability === 'function' &&
+          !session.rpc.hasNegotiatedCapability(SESSIONS_HUB_CAPABILITY)
+        ) {
+          const [bots, groupChats, rawProjects] = await Promise.all([
+            remoteClients
+              .invokeHost<LegacySessionsFallbackInput['bots']>(activeHostId, 'bots.list', {})
+              .catch(() => []),
+            remoteClients
+              .invokeHost<LegacySessionsFallbackInput['groupChats']>(activeHostId, 'groupChats.list', {})
+              .catch(() => []),
+            remoteClients
+              .invokeHost<LegacySessionsFallbackInput['projects']>(activeHostId, 'projects.list', {})
+              .catch(() => []),
+          ]);
+          return {
+            ok: true,
+            value: buildLegacySessionsOverviewFallback({ bots, groupChats, projects: rawProjects }),
+          };
         }
       }
       const value = await remoteClients.invokeHost(activeHostId, action, input);

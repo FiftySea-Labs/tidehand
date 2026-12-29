@@ -29,6 +29,7 @@ import type {
   ProjectListItem,
   ProjectTopTab,
 } from './live-types';
+import { consumeProjectHashParams } from './editor/projectHashParams';
 import { ProjectChatPane } from './ProjectChatPane';
 import { ProjectFlowsView } from './ProjectFlowsView';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
@@ -323,39 +324,23 @@ export function ProjectPage(props: {
     { skipInitial: false },
   );
 
-  // Support deep-link `?file=<relPath>` from global Cmd+K search and SpeechTtsBar on mount, project switch, and hashchange.
   createKeyedEffect(
     () => props.project.id,
     (projectId) => {
-      const applyFileParamFromHash = () => {
-        try {
-          const hash = window.location.hash;
-          const qIdx = hash.indexOf('?');
-          if (qIdx < 0) return;
-          const hashPath = hash.slice(0, qIdx).replace(/^#\/?/, '');
-          if (hashPath !== `projects/${projectId}`) return;
-          const sp = new URLSearchParams(hash.slice(qIdx + 1));
-          const fileParam = sp.get('file');
-          if (!fileParam) return;
-          setSelection({ kind: 'file', relPath: fileParam });
-          projectTabs.recordSelection({ kind: 'file', relPath: fileParam });
+      const applyHashParams = () => {
+        const hit = consumeProjectHashParams(projectId);
+        if (!hit) return;
+        if (hit.file) {
+          setSelection({ kind: 'file', relPath: hit.file });
+          projectTabs.recordSelection({ kind: 'file', relPath: hit.file });
           setChatMode('split');
           props.onCollapseGlobalSidebar?.();
-          sp.delete('file');
-          const remainingQuery = sp.toString();
-          const nextHash = `#/${hashPath}${remainingQuery ? `?${remainingQuery}` : ''}`;
-          window.history.replaceState(
-            window.history.state,
-            '',
-            `${window.location.pathname}${window.location.search}${nextHash}`,
-          );
-        } catch {
-          // Ignore hash parsing failures.
         }
+        if (hit.sessionId) setActiveSessionId(hit.sessionId);
       };
-      applyFileParamFromHash();
-      window.addEventListener('hashchange', applyFileParamFromHash);
-      return () => window.removeEventListener('hashchange', applyFileParamFromHash);
+      applyHashParams();
+      window.addEventListener('hashchange', applyHashParams);
+      return () => window.removeEventListener('hashchange', applyHashParams);
     },
     { skipInitial: false },
   );

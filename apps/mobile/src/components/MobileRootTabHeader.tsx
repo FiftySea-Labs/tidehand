@@ -113,7 +113,7 @@ export const MobileRootTabHeader = React.memo(function MobileRootTabHeader(props
   horizontalPadding: number;
   maxContentWidth?: number;
   showRail: boolean;
-  testIDPrefix: 'bots' | 'flows' | 'projects';
+  testIDPrefix: 'sessions' | 'bots' | 'flows' | 'projects';
   onOpenWorkspaceTools: () => void;
   showSearch?: boolean;
   onOpenSearch?: () => void;

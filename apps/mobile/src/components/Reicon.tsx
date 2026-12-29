@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import Svg, { Circle, Line, Path, Polyline, Rect } from 'react-native-svg';
 
 export type ReiconName =
+  | 'bot'
   | 'bots'
   | 'flows'
   | 'inbox'
@@ -124,6 +125,14 @@ export const Reicon = React.memo(function Reicon({
   return (
     <View style={getBoxStyle(boxSize)}>
       <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        {name === 'bot' && (
+          <>
+            <Rect x={4} y={6.75} width={16} height={12} rx={3.25} stroke={color} strokeWidth={strokeWidth} />
+            <Path d="M12 3.5v3.25" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Circle cx={9.2} cy={12.75} r={1.15} fill={color} />
+            <Circle cx={14.8} cy={12.75} r={1.15} fill={color} />
+          </>
+        )}
         {name === 'bots' && (
           <Path
             d="M4.5 6.75A2.75 2.75 0 0 1 7.25 4h9.5a2.75 2.75 0 0 1 2.75 2.75v7.5A2.75 2.75 0 0 1 16.75 17H9.2l-3.95 2.95a.5.5 0 0 1-.75-.43V6.75Z"

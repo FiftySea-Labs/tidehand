@@ -12,7 +12,8 @@ import { Reicon, type ReiconName } from './Reicon';
 import { useMobileToastClearance } from './toast';
 
 const ROUTE_ICONS: Record<string, ReiconName> = {
-  bots: 'bots',
+  sessions: 'messageSquare',
+  bots: 'bot',
   flows: 'flows',
   projects: 'folder',
   settings: 'settings',
@@ -49,7 +50,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
   const itemWidth = innerWidth > 0 ? innerWidth / count : 0;
 
   const indicatorStyle = useAnimatedStyle(() => ({
-    width: itemWidth > 0 ? itemWidth : 0,
+    width: Math.max(itemWidth, 0),
     transform: [{ translateX: activeIndex.value * itemWidth }],
   }));
 

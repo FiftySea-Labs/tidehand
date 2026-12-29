@@ -2,6 +2,7 @@ import type { Accessor, Setter } from 'solid-js';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
 import { invoke, refreshHostScopes } from '../../../app/host';
 import { go } from '../../../app/navigation';
+import { resolveContextAwareSessionRoute } from '../../sessions/sessions-routing';
 import { clearDraftCropRegion } from '../../../shared/execution/annotation-crop-store';
 import { toast, type ToastTone } from '../../../ui/toast';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
@@ -143,7 +144,7 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
       startQuickNew();
       return;
     }
-    go(`bots/${opts.botId()}/${id}`);
+    go(resolveContextAwareSessionRoute('bot', opts.botId(), id));
     queueMicrotask(opts.focusInput);
   }
 
@@ -158,7 +159,7 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
     const hadActivityOrDraft = Boolean(
       prevSessionId && (opts.inProgress() || opts.draft().trim() || opts.stagedAttachments().length > 0),
     );
-    go(`bots/${opts.botId()}/new`);
+    go(resolveContextAwareSessionRoute('bot', opts.botId(), 'new'));
     queueMicrotask(opts.focusInput);
     if (hadActivityOrDraft && prevSessionId) {
       toast.show(opts.t('common.session.startedNewConversation'), {
@@ -182,7 +183,7 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
       (res) => {
         refreshHostScopes(['messages', 'bot_sessions', 'runs']);
         if (res?.sessionId) {
-          go(`bots/${opts.botId()}/${res.sessionId}`);
+          go(resolveContextAwareSessionRoute('bot', opts.botId(), res.sessionId));
           opts.showNotice(opts.t('common.session.splitQueuedDone'), undefined, 'success');
         }
       },

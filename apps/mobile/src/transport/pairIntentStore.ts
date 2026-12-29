@@ -195,6 +195,9 @@ function resolveMobileEntityRoute(subPath: string, query: string): string | null
     const projectId = encodeSafeSegment(projectMatch[1]!);
     return projectId ? `/projects/${projectId}${query}` : null;
   }
+  if (/^sessions?$/i.test(normalized)) {
+    return `/(tabs)/sessions${query}`;
+  }
   if (/^projects?$/i.test(normalized)) {
     return `/(tabs)/projects${query}`;
   }

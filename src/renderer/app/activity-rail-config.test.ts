@@ -28,10 +28,22 @@ function makeMemoryStorage() {
   };
 }
 
-test('activity-rail-config uses exact default order: bots, flows, projects, schedules, inbox', () => {
-  assert.deepEqual(DEFAULT_VISIBLE_RAIL_DOMAINS, ['bots', 'flows', 'projects', 'schedules', 'inbox']);
+test('activity-rail-config uses exact default order: sessions, bots, flows, projects, schedules, inbox', () => {
+  assert.deepEqual(DEFAULT_VISIBLE_RAIL_DOMAINS, ['sessions', 'bots', 'flows', 'projects', 'schedules', 'inbox']);
   assert.deepEqual(resolveRailOverflowDomains(DEFAULT_VISIBLE_RAIL_DOMAINS), ['runs', 'library']);
   assert.equal(isDefaultRailLayout(DEFAULT_VISIBLE_RAIL_DOMAINS), true);
+});
+
+test('activity-rail-config migrates legacy v1 rail layouts by prepending sessions before bots and clears v1 on reset', () => {
+  const storage = makeMemoryStorage();
+  storage.setItem('tidehand.railLayout.v1', JSON.stringify({ visible: ['projects', 'bots', 'inbox'] }));
+  assert.deepEqual(readRailVisibleDomains(storage), ['projects', 'sessions', 'bots', 'inbox']);
+
+  // Resetting to defaults must clear both v2 and legacy v1 so reload stays on defaults.
+  writeRailVisibleDomains([...DEFAULT_VISIBLE_RAIL_DOMAINS], storage);
+  assert.equal(storage.getItem('tidehand.railLayout.v1'), null);
+  assert.equal(storage.getItem(RAIL_LAYOUT_STORAGE_KEY), null);
+  assert.deepEqual(readRailVisibleDomains(storage), DEFAULT_VISIBLE_RAIL_DOMAINS);
 });
 
 test('activity-rail-config persists custom rail order, sanitizes invalid entries, and clears storage on default', () => {
@@ -51,6 +63,7 @@ test('activity-rail-config persists custom rail order, sanitizes invalid entries
 
 test('activity-rail-config supports drag reordering within visible rail and dragging overflow items into slots', () => {
   assert.deepEqual(reorderRailDomain(DEFAULT_VISIBLE_RAIL_DOMAINS, 'inbox', 'flows', 'before'), [
+    'sessions',
     'bots',
     'inbox',
     'flows',
@@ -59,6 +72,7 @@ test('activity-rail-config supports drag reordering within visible rail and drag
   ]);
 
   assert.deepEqual(reorderRailDomain(DEFAULT_VISIBLE_RAIL_DOMAINS, 'bots', 'projects', 'after'), [
+    'sessions',
     'flows',
     'projects',
     'bots',
@@ -67,6 +81,7 @@ test('activity-rail-config supports drag reordering within visible rail and drag
   ]);
 
   assert.deepEqual(reorderRailDomain(DEFAULT_VISIBLE_RAIL_DOMAINS, 'runs', 'flows', 'after'), [
+    'sessions',
     'bots',
     'flows',
     'runs',
@@ -78,22 +93,38 @@ test('activity-rail-config supports drag reordering within visible rail and drag
 
 test('activity-rail-config moves items in/out of More overflow and prevents emptying the primary rail', () => {
   const afterRemove = moveRailDomainToOverflow(DEFAULT_VISIBLE_RAIL_DOMAINS, 'schedules');
-  assert.deepEqual(afterRemove, ['bots', 'flows', 'projects', 'inbox']);
+  assert.deepEqual(afterRemove, ['sessions', 'bots', 'flows', 'projects', 'inbox']);
   assert.deepEqual(resolveRailOverflowDomains(afterRemove), ['schedules', 'runs', 'library']);
 
   assert.deepEqual(moveRailDomainToOverflow(['bots'], 'bots'), ['bots']);
 
-  assert.deepEqual(moveRailDomainToVisible(afterRemove, 'library'), ['bots', 'flows', 'projects', 'inbox', 'library']);
-  assert.deepEqual(moveRailDomainToVisible(afterRemove, 'runs', 1), ['bots', 'runs', 'flows', 'projects', 'inbox']);
+  assert.deepEqual(moveRailDomainToVisible(afterRemove, 'library'), [
+    'sessions',
+    'bots',
+    'flows',
+    'projects',
+    'inbox',
+    'library',
+  ]);
+  assert.deepEqual(moveRailDomainToVisible(afterRemove, 'runs', 1), [
+    'sessions',
+    'runs',
+    'bots',
+    'flows',
+    'projects',
+    'inbox',
+  ]);
 });
 
 test('activity-rail-config maps routes to active rail domain and intelligent Context List mode', () => {
+  assert.equal(resolveActiveRailDomain('sessions'), 'sessions');
   assert.equal(resolveActiveRailDomain('home'), 'bots');
   assert.equal(resolveActiveRailDomain('groups'), 'bots');
   assert.equal(resolveActiveRailDomain('attention'), 'inbox');
   assert.equal(resolveActiveRailDomain('projects'), 'projects');
   assert.equal(resolveActiveRailDomain('settings'), 'settings');
 
+  assert.equal(resolveContextListMode('sessions', ['sessions']), 'docked');
   assert.equal(resolveContextListMode('bots', ['bots', 'bot-1']), 'docked');
   assert.equal(resolveContextListMode('groups', ['groups', 'grp-1']), 'docked');
   assert.equal(resolveContextListMode('flows', ['flows', 'flow-1']), 'docked');

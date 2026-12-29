@@ -17,6 +17,7 @@ const require = createRequire(import.meta.url);
 const mobileRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
 test('iPad stability (AC-1): resolveTabletDomainNavigationPlan handles tabSwitch, dismissToTab, cold-start replace, and 2-deep sub-detail safely', () => {
+  const sessionsRoot = resolveTabletRouteContext('/(tabs)/sessions');
   const botsRoot = resolveTabletRouteContext('/(tabs)/bots');
   const projectsRoot = resolveTabletRouteContext('/(tabs)/projects');
   const inboxRoute = resolveTabletRouteContext('/inbox');
@@ -26,6 +27,8 @@ test('iPad stability (AC-1): resolveTabletDomainNavigationPlan handles tabSwitch
   const libraryRoute = resolveTabletRouteContext('/library');
   const pairRoute = resolveTabletRouteContext('/pair');
 
+  assert.equal(isTabletTabRoot(sessionsRoot), true);
+  assert.equal(sessionsRoot.supportsSplitMaster, true);
   assert.equal(isTabletTabRoot(botsRoot), true);
   assert.equal(isTabletTabRoot(projectsRoot), true);
   assert.equal(isTabletTabRoot(inboxRoute), false);

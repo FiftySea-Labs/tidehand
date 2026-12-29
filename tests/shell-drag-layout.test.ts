@@ -8,7 +8,7 @@ test('desktop shell places drag strip first followed by ActivityRail, Sidebar, a
   const appSource = await readFile(resolve('src/renderer/app/App.tsx'), 'utf8');
   const dragStripIndex = appSource.indexOf('class="window-drag-strip"');
   const railIndex = appSource.search(/<ActivityRail\b/);
-  const sidebarIndex = appSource.search(/<Sidebar\b/);
+  const sidebarIndex = appSource.search(/<(?:Sidebar|WorkspaceContextList)\b/);
   const workspaceContentIndex = appSource.indexOf('class="workspace-content"');
 
   assert.ok(dragStripIndex > 0, 'window-drag-strip must exist in App.tsx');

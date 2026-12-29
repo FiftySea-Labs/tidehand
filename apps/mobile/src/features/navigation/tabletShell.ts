@@ -8,6 +8,7 @@ import { resolveWindowSizeClass, type WindowSizeClass } from '../../theme/adapti
  */
 
 export type TabletDomain =
+  | 'sessions'
   | 'bots'
   | 'flows'
   | 'projects'
@@ -116,6 +117,18 @@ export function resolveTabletRouteContext(rawPathname: string | null | undefined
       activeEntityId: null,
       supportsSplitMaster: false,
       hideRail: true,
+    };
+  }
+
+  if (head === 'sessions') {
+    return {
+      domain: 'sessions',
+      isDetail: false,
+      isSubDetail: false,
+      activeEntityKind: null,
+      activeEntityId: null,
+      supportsSplitMaster: true,
+      hideRail: false,
     };
   }
 
@@ -312,7 +325,8 @@ export function computeTabletShellGeometry(input: TabletShellGeometryInput): Tab
 export function isTabletTabRoot(routeContext: TabletRouteContext): boolean {
   return (
     !routeContext.isDetail &&
-    (routeContext.domain === 'bots' ||
+    (routeContext.domain === 'sessions' ||
+      routeContext.domain === 'bots' ||
       routeContext.domain === 'flows' ||
       routeContext.domain === 'projects' ||
       routeContext.domain === 'settings')
@@ -337,7 +351,7 @@ export function shouldReserveFloatingTabBarToastClearance(
  */
 export function isTabRouteHref(href: string): boolean {
   const pathOnly = href.split(/[?#]/u, 1)[0] ?? '';
-  return /^\/\(tabs\)(?:\/|$)/u.test(pathOnly) || /^\/(?:bots|flows|projects|settings)\/?$/u.test(pathOnly);
+  return /^\/\(tabs\)(?:\/|$)/u.test(pathOnly) || /^\/(?:sessions|bots|flows|projects|settings)\/?$/u.test(pathOnly);
 }
 
 export type TabReturnNavigationAction = 'dismissTo' | 'navigate' | 'replace';
@@ -405,6 +419,7 @@ export function resolveMasterSelectNavigationMode(
 }
 
 const DOMAIN_DEFAULT_HREF: Record<Exclude<TabletDomain, 'modal'>, string> = {
+  sessions: '/(tabs)/sessions',
   projects: '/(tabs)/projects',
   bots: '/(tabs)/bots',
   flows: '/(tabs)/flows',

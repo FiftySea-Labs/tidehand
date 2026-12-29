@@ -23,6 +23,8 @@ import type {
   RemoteHostUpdateInstallResult,
   RemoteHostUpdateState,
   RemoteSettingsOverviewSnapshot,
+  SessionsOverviewRequestDto,
+  SessionsOverviewResponseDto,
   UnifiedInboxSnapshot,
   WebhookDeliveryLogPublic,
   WebhookRelayStatusSummary,
@@ -525,6 +527,9 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   submitA2uiAction: (input: A2uiSurfaceActionInput) => Promise<void>;
   respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   fetchUnifiedInbox: (hostId?: string) => Promise<UnifiedInboxSnapshot | null>;
+  fetchSessionsOverview: (
+    options?: Omit<SessionsOverviewRequestDto, 'origin'> & { targetHostId?: string },
+  ) => Promise<SessionsOverviewResponseDto | null>;
   dismissInboxItems: (itemIds: string[], hostId?: string) => Promise<InboxDismissResponse>;
   undismissInboxItems: (itemIds: string[], hostId?: string) => Promise<{ restoredCount: number }>;
   runInboxBatchAction: (

@@ -4,11 +4,20 @@
  * intelligent Context List visibility state machine.
  */
 
-export type CustomizableRailDomain = 'bots' | 'flows' | 'projects' | 'schedules' | 'inbox' | 'runs' | 'library';
+export type CustomizableRailDomain =
+  | 'sessions'
+  | 'bots'
+  | 'flows'
+  | 'projects'
+  | 'schedules'
+  | 'inbox'
+  | 'runs'
+  | 'library';
 export type RailDomain = CustomizableRailDomain | 'settings';
 
-/** Default 5 destinations displayed on the primary Activity Rail in user-confirmed order. */
+/** Default 6 destinations displayed on the primary Activity Rail in user-confirmed order. */
 export const DEFAULT_VISIBLE_RAIL_DOMAINS: readonly CustomizableRailDomain[] = [
+  'sessions',
   'bots',
   'flows',
   'projects',
@@ -18,6 +27,7 @@ export const DEFAULT_VISIBLE_RAIL_DOMAINS: readonly CustomizableRailDomain[] = [
 
 /** Canonical superset of all customizable rail destinations. */
 export const ALL_CUSTOMIZABLE_RAIL_DOMAINS: readonly CustomizableRailDomain[] = [
+  'sessions',
   'bots',
   'flows',
   'projects',
@@ -27,7 +37,8 @@ export const ALL_CUSTOMIZABLE_RAIL_DOMAINS: readonly CustomizableRailDomain[] = 
   'library',
 ];
 
-export const RAIL_LAYOUT_STORAGE_KEY = 'tidehand.railLayout.v1';
+export const RAIL_LAYOUT_STORAGE_KEY = 'tidehand.railLayout.v2';
+const LEGACY_RAIL_LAYOUT_STORAGE_KEY = 'tidehand.railLayout.v1';
 
 const VALID_CUSTOMIZABLE_SET = new Set<string>(ALL_CUSTOMIZABLE_RAIL_DOMAINS);
 
@@ -50,7 +61,9 @@ export function isDefaultRailLayout(visible: readonly CustomizableRailDomain[]):
 export function readRailVisibleDomains(storage?: Pick<Storage, 'getItem'>): CustomizableRailDomain[] {
   try {
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-    const raw = store?.getItem(RAIL_LAYOUT_STORAGE_KEY);
+    const rawV2 = store?.getItem(RAIL_LAYOUT_STORAGE_KEY);
+    const rawLegacy = rawV2 ? null : store?.getItem(LEGACY_RAIL_LAYOUT_STORAGE_KEY);
+    const raw = rawV2 ?? rawLegacy;
     if (!raw) return [...DEFAULT_VISIBLE_RAIL_DOMAINS];
     const parsed = JSON.parse(raw) as unknown;
     const list = Array.isArray(parsed)
@@ -65,7 +78,15 @@ export function readRailVisibleDomains(storage?: Pick<Storage, 'getItem'>): Cust
         deduped.push(item);
       }
     }
-    return deduped.length > 0 ? deduped : [...DEFAULT_VISIBLE_RAIL_DOMAINS];
+    if (deduped.length === 0) return [...DEFAULT_VISIBLE_RAIL_DOMAINS];
+    // Seamless v1 -> v2 migration: gently prepend `sessions` (right before `bots` or at index 0)
+    // while preserving the user's customized ordering of all other destinations.
+    if (!rawV2 && rawLegacy && !deduped.includes('sessions')) {
+      const botsIdx = deduped.indexOf('bots');
+      if (botsIdx >= 0) deduped.splice(botsIdx, 0, 'sessions');
+      else deduped.unshift('sessions');
+    }
+    return deduped;
   } catch {
     return [...DEFAULT_VISIBLE_RAIL_DOMAINS];
   }
@@ -88,6 +109,8 @@ export function writeRailVisibleDomains(
       }
     }
     const effective = sanitized.length > 0 ? sanitized : [...DEFAULT_VISIBLE_RAIL_DOMAINS];
+    // Always clear legacy v1 key once v2 writes or resets, so resetting to defaults never resurrects v1 on reload.
+    store.removeItem(LEGACY_RAIL_LAYOUT_STORAGE_KEY);
     if (isDefaultRailLayout(effective)) {
       store.removeItem(RAIL_LAYOUT_STORAGE_KEY);
     } else {
@@ -160,6 +183,8 @@ export function moveRailDomainToVisible(
  */
 export function resolveActiveRailDomain(page: string): RailDomain {
   switch (page) {
+    case 'sessions':
+      return 'sessions';
     case 'home':
     case 'bots':
     case 'groups':
@@ -195,6 +220,7 @@ export type ContextListMode = 'docked' | 'auto-collapsed' | 'hidden';
  */
 export function resolveContextListMode(page: string, parts: readonly string[]): ContextListMode {
   switch (page) {
+    case 'sessions':
     case 'home':
     case 'bots':
     case 'groups':

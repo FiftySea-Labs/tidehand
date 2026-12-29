@@ -245,6 +245,7 @@ const RESULT_FILTERED_READ_ACTIONS = new Set<string>([
   'turnChanges.get',
   'controlActions.list',
   'inbox.snapshot',
+  'sessions.overview',
   'models.list',
   'usage.summary',
   'usage.breakdown',

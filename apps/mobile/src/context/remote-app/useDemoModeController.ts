@@ -78,6 +78,7 @@ export interface DemoModeControllerDeps {
 
 const DEMO_HOST_CAPABILITIES: ReadonlySet<string> = new Set([
   'unified-inbox-v1',
+  'sessions-hub-v1',
   'usage-v1',
   'capabilities-manage-v1',
   'settings-overview-v1',

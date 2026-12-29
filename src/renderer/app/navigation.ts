@@ -12,7 +12,7 @@ export const workspaceItems = [
   { key: 'inbox', icon: 'inbox' },
 ] as const satisfies readonly { key: string; icon: IconName }[];
 
-export type EntityKind = 'bots' | 'flows' | 'projects';
+export type EntityKind = 'sessions' | 'bots' | 'flows' | 'projects';
 
 export type SettingsGroupKey = 'preferences' | 'ai' | 'connections' | 'system';
 export type SettingsScopeKey = 'host' | 'app';
@@ -50,9 +50,22 @@ export function resolveDesktopSettingsPage(parts: readonly string[]): SettingsPa
   return settingsItems.find((item) => item.key === section)?.key ?? 'overview';
 }
 
-const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'library', 'schedules', 'bots', 'flows', 'projects']);
+const STATIC_NAV_TARGETS = new Set([
+  'home',
+  'sessions',
+  'inbox',
+  'runs',
+  'library',
+  'schedules',
+  'bots',
+  'flows',
+  'projects',
+]);
 const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs|projects)\/[A-Za-z0-9._:-]{1,128}$/;
+const SESSIONS_NAV_TARGET_RE =
+  /^sessions\/(?:(?:bot|group)\/[A-Za-z0-9._:-]{1,128}\/[A-Za-z0-9._:-]{1,128}|project\/[A-Za-z0-9._:-]{1,128}\/(?:bot|group)\/[A-Za-z0-9._:-]{1,128}\/[A-Za-z0-9._:-]{1,128})$/;
 const PROJECT_FILE_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?file=(.+)$/;
+const PROJECT_SESSION_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?sessionId=([A-Za-z0-9._:%-]{1,160})$/;
 const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -105,9 +118,19 @@ export function normalizeDesktopNavigationTarget(raw: string): string | undefine
     }
     return undefined;
   }
+  const projectSessionMatch = PROJECT_SESSION_NAV_TARGET_RE.exec(normalized);
+  if (projectSessionMatch) {
+    const [, projectId] = projectSessionMatch;
+    if (projectId && projectId !== '.' && projectId !== '..') return normalized;
+    return undefined;
+  }
   if (trimmed.length <= 200 && ENTITY_NAV_TARGET_RE.test(normalized)) {
     const [, idPart] = normalized.split('/');
     if (idPart && idPart !== '.' && idPart !== '..') return normalized;
+  }
+  if (trimmed.length <= 400 && SESSIONS_NAV_TARGET_RE.test(normalized)) {
+    const segments = normalized.split('/');
+    if (segments.every((seg) => seg && seg !== '.' && seg !== '..')) return normalized;
   }
   return undefined;
 }

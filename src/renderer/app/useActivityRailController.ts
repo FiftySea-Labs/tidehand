@@ -26,6 +26,7 @@ export interface ActivityRailControllerOptions {
   onFinishFirstVisit?: () => void;
   getLastEntityRoute: () => string;
   getLastNonInboxRoute: () => string;
+  getLastSessionsRoute?: () => string | undefined;
   getLastBot: () => string | undefined;
   getLastFlow: () => string | undefined;
   getLastProject: () => string | undefined;
@@ -165,6 +166,13 @@ export function useActivityRailController(opts: ActivityRailControllerOptions) {
     }
     opts.setKind(next);
     setProjectListOverride(false);
+    if (next === 'sessions') {
+      if (!opts.compact()) {
+        opts.setDockedSidebarCollapsed(false);
+      }
+      navigate(opts.getLastSessionsRoute?.() || 'sessions');
+      return;
+    }
     if (next === 'projects') {
       const target =
         opts.activeProjects().find((item) => item.id === opts.getLastProject()) ?? opts.activeProjects()[0];

@@ -2,12 +2,14 @@ import type React from 'react';
 import { useCallback, useMemo, useRef } from 'react';
 import {
   buildLegacyInboxSnapshot,
+  buildLegacySessionsOverviewFallback,
   HOST_UPDATE_CAPABILITY,
   parseRemoteHostUpdateInstallResult,
   parseRemoteHostUpdateState,
   parseRemoteSettingsOverview,
   RemoteProtocolError,
   rhythmToCadence,
+  SESSIONS_HUB_CAPABILITY,
   unwrapQuietHoursResponse,
   type BotEventWaitPublic,
   type BotNotificationLevel,
@@ -19,6 +21,7 @@ import {
   type InboxMarkAllReadResponse,
   type InboxUndoResponse,
   type LegacyAttentionInput,
+  type LegacySessionsFallbackInput,
   type ProactiveConfigPublic,
   type QuietHoursConfig,
   type RemoteHostUpdateInstallRequest,
@@ -26,6 +29,8 @@ import {
   type RemoteHostUpdateState,
   type RemoteRpcClient,
   type RemoteSettingsOverviewSnapshot,
+  type SessionsOverviewRequestDto,
+  type SessionsOverviewResponseDto,
   type UnifiedInboxSnapshot,
   type WebhookDeliveryLogPublic,
   type WebhookRelayStatusSummary,
@@ -363,6 +368,36 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       }
     },
     [chatCtrlRef, getActiveRpc, refreshBotSessionPage, registerRunTarget],
+  );
+
+  const fetchSessionsOverview = useCallback(
+    async (
+      options?: Omit<SessionsOverviewRequestDto, 'origin'> & { targetHostId?: string },
+    ): Promise<SessionsOverviewResponseDto | null> => {
+      const resolved = resolveHostRpc(options?.targetHostId);
+      const roster = useRosterStore.getState();
+      const buildFallback = () =>
+        buildLegacySessionsOverviewFallback({
+          bots: roster.bots as unknown as LegacySessionsFallbackInput['bots'],
+          groupChats: roster.groupChats as unknown as LegacySessionsFallbackInput['groupChats'],
+        });
+      if (!resolved) return buildFallback();
+      const { rpc } = resolved;
+      if (rpc.hasNegotiatedCapability(SESSIONS_HUB_CAPABILITY)) {
+        try {
+          return await rpc.invoke<SessionsOverviewResponseDto>('sessions.overview', {
+            ...(options?.status ? { status: options.status } : {}),
+            ...(options?.includeAutomation !== undefined ? { includeAutomation: options.includeAutomation } : {}),
+            ...(options?.query ? { query: options.query } : {}),
+            ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+          });
+        } catch {
+          return buildFallback();
+        }
+      }
+      return buildFallback();
+    },
+    [resolveHostRpc],
   );
 
   const fetchUnifiedInbox = useCallback(
@@ -792,6 +827,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       manageProactiveLoop,
       sendProactiveFeedbackAction,
       fetchUnifiedInbox,
+      fetchSessionsOverview,
       dismissInboxItems,
       undismissInboxItems,
       runInboxBatchAction,
@@ -837,6 +873,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       manageProactiveLoop,
       sendProactiveFeedbackAction,
       fetchUnifiedInbox,
+      fetchSessionsOverview,
       dismissInboxItems,
       undismissInboxItems,
       runInboxBatchAction,

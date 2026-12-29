@@ -2,7 +2,15 @@ import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { FadeIn, FadeOut, SlideInLeft, SlideOutLeft } from 'react-native-reanimated';
-import { type Href, useNavigation, useNavigationContainerRef, usePathname, useRouter } from 'expo-router';
+import {
+  type Href,
+  useGlobalSearchParams,
+  useNavigation,
+  useNavigationContainerRef,
+  usePathname,
+  useRouter,
+} from 'expo-router';
+import { LEGACY_DEFAULT_SESSION_SENTINEL } from '@tidehand/remote-protocol';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
@@ -36,6 +44,7 @@ import { TabletFlowsMasterPane } from './TabletFlowsMasterPane';
 import { TabletNavigationRail } from './TabletNavigationRail';
 import { TabletRunsMasterPane } from './TabletRunsMasterPane';
 import { TabletSchedulesMasterPane } from './TabletSchedulesMasterPane';
+import { TabletSessionsMasterPane } from './TabletSessionsMasterPane';
 import { INITIAL_TABLET_SHELL_MODAL_STATE, type TabletShellModalState, TabletShellModals } from './TabletShellModals';
 
 const TABLET_SHELL_PREFS_KEY = 'tidehand.mobile.tabletShellPrefs.v1';
@@ -157,6 +166,8 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const showLibrary = canViewLibraryOnHost(hostCapabilities);
 
   const routeContext = useMemo(() => resolveTabletRouteContext(pathname), [pathname]);
+  const { sessionId: activeRouteSessionId } = useGlobalSearchParams<{ sessionId?: string }>();
+  const [stickySessionsSidebar, setStickySessionsSidebar] = useState(false);
 
   const [requestedMasterWidth, setRequestedMasterWidth] = useState(TABLET_MASTER_DEFAULT_WIDTH);
   const [userCollapsed, setUserCollapsed] = useState(false);
@@ -306,6 +317,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
 
   const executeDomainNavigation = useCallback(
     (domain: Exclude<TabletDomain, 'modal'>, hrefOverride?: string) => {
+      if (domain !== 'sessions') setStickySessionsSidebar(false);
       const rootStackDepth = readRootStackDepth(navContainerRef.getRootState());
       const plan = resolveTabletDomainNavigationPlan(routeContext, domain, {
         canDismiss: router.canDismiss(),
@@ -481,6 +493,30 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [navigateEntity],
   );
 
+  const handleSelectSession = useCallback(
+    (item: import('@tidehand/remote-protocol').UnifiedSessionItemDto) => {
+      const isLegacy = Boolean(item.isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL);
+      const sessionArg = isLegacy ? undefined : item.sessionId;
+      if (item.kind === 'group') {
+        setStickySessionsSidebar(true);
+        handleSelectGroup(item.entityId, sessionArg);
+        return;
+      }
+      if (item.projectId) {
+        setStickySessionsSidebar(false);
+        navigateEntity(
+          (sessionArg
+            ? `/projects/${encodeURIComponent(item.projectId)}?sessionId=${encodeURIComponent(sessionArg)}`
+            : `/projects/${encodeURIComponent(item.projectId)}`) as Href,
+        );
+        return;
+      }
+      setStickySessionsSidebar(true);
+      handleSelectBot(item.entityId, sessionArg);
+    },
+    [handleSelectBot, handleSelectGroup, navigateEntity],
+  );
+
   const handleSelectFlow = useCallback(
     (flowId: string) => {
       navigateEntity(`/flows/${encodeURIComponent(flowId)}` as Href);
@@ -631,14 +667,18 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [closeOverlayDrawer, geometry, overlayDrawerOpen, routeContext, setAutoCollapseReason, toggleSidebar],
   );
 
-  const masterDomain: 'bots' | 'flows' | 'schedules' | 'runs' =
-    routeContext.domain === 'flows'
-      ? 'flows'
-      : routeContext.domain === 'schedules'
-        ? 'schedules'
-        : routeContext.domain === 'runs'
-          ? 'runs'
-          : 'bots';
+  const isStickySessionsDetail = stickySessionsSidebar && routeContext.domain === 'bots' && routeContext.isDetail;
+  const effectiveRailDomain: TabletDomain = isStickySessionsDetail ? 'sessions' : routeContext.domain;
+  const masterDomain: 'sessions' | 'bots' | 'flows' | 'schedules' | 'runs' =
+    routeContext.domain === 'sessions' || isStickySessionsDetail
+      ? 'sessions'
+      : routeContext.domain === 'flows'
+        ? 'flows'
+        : routeContext.domain === 'schedules'
+          ? 'schedules'
+          : routeContext.domain === 'runs'
+            ? 'runs'
+            : 'bots';
 
   return (
     <TabletShellContext.Provider value={contextValue}>
@@ -650,7 +690,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
         >
           {geometry.showRail ? (
             <TabletNavigationRail
-              activeDomain={routeContext.domain}
+              activeDomain={effectiveRailDomain}
               language={language}
               pendingAttentionCount={pendingAttentionCount}
               inboxUnreadCount={inboxUnreadCount}
@@ -680,7 +720,14 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
           {geometry.showDockedMaster ? (
             <View testID="tablet.masterColumn" style={styles.masterInner}>
               <PaneWidthProvider width={geometry.masterWidth}>
-                {masterDomain === 'flows' ? (
+                {masterDomain === 'sessions' ? (
+                  <TabletSessionsMasterPane
+                    activeSessionId={typeof activeRouteSessionId === 'string' ? activeRouteSessionId : null}
+                    onSelectSession={handleSelectSession}
+                    onOpenHostSwitcher={handleOpenHostSwitcher}
+                    onOpenSearch={handleOpenSearch}
+                  />
+                ) : masterDomain === 'flows' ? (
                   <TabletFlowsMasterPane
                     activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
                     onSelectFlow={handleSelectFlow}
@@ -761,7 +808,15 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               ]}
             >
               <PaneWidthProvider width={geometry.drawerWidth}>
-                {masterDomain === 'flows' ? (
+                {masterDomain === 'sessions' ? (
+                  <TabletSessionsMasterPane
+                    activeSessionId={typeof activeRouteSessionId === 'string' ? activeRouteSessionId : null}
+                    onSelectSession={handleSelectSession}
+                    onOpenHostSwitcher={handleOpenHostSwitcher}
+                    onOpenSearch={handleOpenSearch}
+                    onCloseDrawer={closeOverlayDrawer}
+                  />
+                ) : masterDomain === 'flows' ? (
                   <TabletFlowsMasterPane
                     activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
                     onSelectFlow={handleSelectFlow}
