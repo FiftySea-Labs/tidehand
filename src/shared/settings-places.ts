@@ -53,6 +53,7 @@ export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
 export const ALLOWED_SHORTCUT_IDS = new Set([
   'search',
   'openInbox',
+  'openSettings',
   'toggleSidebar',
   'toggleInspector',
   'newItem',
