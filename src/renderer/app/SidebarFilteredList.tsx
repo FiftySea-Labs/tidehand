@@ -8,6 +8,20 @@ import { matchesSidebarFilter } from './activity-rail-config';
 import type { EntityKind } from './navigation';
 import type { SidebarEntityRow, UnifiedRosterItem } from './sidebar-types';
 
+function SidebarFilterEmpty(props: { query: string; onSearchGlobal: (query: string) => void }) {
+  const { t } = usePreferences();
+  const trimmed = () => props.query.trim();
+  return (
+    <div class="sidebar-filter-empty" data-testid="sidebar-filter-empty">
+      <p>{t('desktop.nav.noFilterMatches', { query: trimmed() })}</p>
+      <button type="button" class="sidebar-filter-global-btn" onClick={() => props.onSearchGlobal(trimmed())}>
+        <Icon name="search" size="xs" />
+        <span>{t('desktop.nav.searchGlobally')}</span>
+      </button>
+    </div>
+  );
+}
+
 /**
  * Live-filtered flat list rendered inside the Context List Pane while the user
  * types into `#workspace-search`, with a one-click global search (`⌘K`) handoff when empty.
@@ -28,8 +42,6 @@ export function SidebarFilteredList(props: {
   renderRosterRow: (item: () => UnifiedRosterItem) => JSX.Element;
   renderFlowRow: (flow: () => SidebarEntityRow) => JSX.Element;
 }) {
-  const { t } = usePreferences();
-
   const rosterItems = createMemo(() => {
     const q = props.query.trim();
     if (!q) return [];
@@ -52,24 +64,14 @@ export function SidebarFilteredList(props: {
     return props.allProjects.filter((proj) => matchesSidebarFilter(q, [proj.name, proj.folderLabel]));
   });
 
-  function renderEmpty() {
-    const q = props.query.trim();
-    return (
-      <div class="sidebar-filter-empty" data-testid="sidebar-filter-empty">
-        <p>{t('desktop.nav.noFilterMatches', { query: q })}</p>
-        <button type="button" class="sidebar-filter-global-btn" onClick={() => props.onSearchGlobal(q)}>
-          <Icon name="search" size="xs" />
-          <span>{t('desktop.nav.searchGlobally')}</span>
-        </button>
-      </div>
-    );
-  }
-
   return (
     <Show
       when={props.kind !== 'projects'}
       fallback={
-        <Show when={projects().length > 0} fallback={renderEmpty()}>
+        <Show
+          when={projects().length > 0}
+          fallback={<SidebarFilterEmpty query={props.query} onSearchGlobal={props.onSearchGlobal} />}
+        >
           <SidebarProjectList
             projects={projects()}
             bots={props.allBots}
@@ -84,14 +86,20 @@ export function SidebarFilteredList(props: {
       <Show
         when={props.kind === 'bots'}
         fallback={
-          <Show when={flows().length > 0} fallback={renderEmpty()}>
+          <Show
+            when={flows().length > 0}
+            fallback={<SidebarFilterEmpty query={props.query} onSearchGlobal={props.onSearchGlobal} />}
+          >
             <For each={flows()} keyed={(flow) => flow.id}>
               {(flow) => props.renderFlowRow(flow)}
             </For>
           </Show>
         }
       >
-        <Show when={rosterItems().length > 0} fallback={renderEmpty()}>
+        <Show
+          when={rosterItems().length > 0}
+          fallback={<SidebarFilterEmpty query={props.query} onSearchGlobal={props.onSearchGlobal} />}
+        >
           <For each={rosterItems()} keyed={(item) => `${item.kind}:${item.id}`}>
             {(item) => props.renderRosterRow(item)}
           </For>

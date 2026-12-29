@@ -8,7 +8,7 @@ TideHand Desktop uses a two-column left navigation architecture that aligns with
    - Middle slot defaults to five primary destinations in order (**BOTs**, **Flows**, **Projects** always visible, **Schedules**, and **Inbox** with two-tier badge) plus an overflow **`···`** menu initially housing **Runs**, **Library**, and **New Window**. Every destination can be drag-reordered vertically on the rail and freely moved in or out of **`···`** via drag-and-drop, inline action buttons, or context menus (persisted locally with one-click reset to defaults).
    - Bottom slot houses the conditional update indicator, the context-list collapse toggle (`⌘\`), and **Settings** (`⌘,`).
 
-2. **Context List Pane (`256px` default, resizable `210–380px`)**
+2. **Context List Pane (`256px` default, resizable `210–420px`)**
    - Renders for entity browsing domains (**BOTs**, **Flows**, **Projects**) with a streamlined header: domain title, quiet multi-host status line (only when remote hosts are paired), inline live filter input (`Enter` / `⌘K` to jump to global search), and conditional group filter pills.
    - Removes the legacy bottom utility footer so entity lists extend cleanly to the bottom edge.
    - Automatically collapses on standalone destinations (**Inbox**, **Schedules**, **Runs**, **Library**, **Settings**) and inside an active Project (`#/projects/:id`, which owns its internal file/conversation rail) to prevent nested double-sidebar crowding, while keeping the primary Activity Rail always accessible.

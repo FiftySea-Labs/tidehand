@@ -64,12 +64,7 @@ import {
 } from './shell-storage';
 import { useSidebarResize } from './useSidebarResize';
 import { handleRendererDeepLinkEvent } from './deep-link-intake';
-import {
-  buildPreviewGroupFixtures,
-  handlePinnedDigitShortcut,
-  isEditableKeyboardTarget,
-  resolvePinnedSwitcherTargets,
-} from './pinned-switcher';
+import { buildPreviewGroupFixtures, handlePinnedDigitShortcut, resolvePinnedSwitcherTargets } from './pinned-switcher';
 import { matchesAppShortcut, syncShortcutOverrides } from './shortcuts';
 import { ActivityRail } from './ActivityRail';
 import { resolveHostSwitcherTriggerId } from './HostSwitcher';
@@ -694,7 +689,10 @@ export function App() {
     toggleDockedSidebar: panels.toggleSidebar,
     toggleCompactNavigation: panels.toggleNavigation,
     closeCompactNavigation: closeMobileNav,
-    onToggleIntroNavigation: () => setIntroOpen(false),
+    onFinishFirstVisit: () => {
+      finishIntro();
+      setIntroOpen(false);
+    },
     getLastEntityRoute: () => lastEntityRoute,
     getLastNonInboxRoute: () => lastNonInboxRoute,
     getLastBot: () => lastBot,
@@ -732,7 +730,9 @@ export function App() {
     const modalOpen = Boolean(document.querySelector('dialog[open]'));
     if (!modalOpen && matchesAppShortcut(event, 'search')) {
       event.preventDefault();
-      openSearch();
+      const inlineSearch = document.getElementById('workspace-search') as HTMLInputElement | null;
+      const inlineQuery = inlineSearch?.value.trim() || undefined;
+      openSearch(inlineQuery);
       return;
     }
     if (
@@ -758,14 +758,7 @@ export function App() {
       rail.toggleInboxPage();
       return;
     }
-    if (
-      !modalOpen &&
-      (event.metaKey || event.ctrlKey) &&
-      !event.shiftKey &&
-      !event.altKey &&
-      event.key === ',' &&
-      !isEditableKeyboardTarget(event.target)
-    ) {
+    if (!modalOpen && matchesAppShortcut(event, 'openSettings')) {
       event.preventDefault();
       go('settings/overview');
       return;
@@ -828,10 +821,9 @@ export function App() {
   createEffect(
     () => parts(),
     (_, previous) => {
-      panels.closeOverlay();
+      const { skipOverlayClose } = rail.onRouteChanged();
+      if (!skipOverlayClose) panels.closeOverlay();
       closeDialog();
-      rail.resetProjectListOverride();
-      if (page() !== 'projects') rail.setZenModeActive(false);
       if (page() === 'projects') setKind('projects');
       if (page() === 'flows') setKind('flows');
       if (page() === 'bots' || page() === 'groups' || page() === 'home') setKind('bots');
@@ -1000,10 +992,6 @@ export function App() {
               botGroups={activeBotGroups()}
               flowGroups={activeFlowGroups()}
               flows={flowSummaries()}
-              desktop={Boolean(desktop)}
-              examples={examples()}
-              attentionCount={attentionCount()}
-              inboxUnreadCount={inboxUnreadCount()}
               archivedRosterCount={
                 desktop
                   ? (liveBots.data() ?? []).filter((b) => b.archived).length +
@@ -1111,8 +1099,8 @@ export function App() {
                         refreshFlows={liveFlows.refresh}
                         panel={panel}
                         isGlobalSidebarCollapsed={!sidebarOpen()}
-                        setGlobalSidebarCollapsed={panels.setSidebarCollapsed}
-                        onCollapseGlobalSidebar={panels.collapseSidebar}
+                        setGlobalSidebarCollapsed={rail.setListCollapsed}
+                        onCollapseGlobalSidebar={rail.collapseList}
                         onZenModeChange={rail.setZenModeActive}
                         onNew={setDialog}
                         onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}

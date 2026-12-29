@@ -56,9 +56,6 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
       <Sidebar
         page="bots"
         kind="bots"
-        desktop={true}
-        examples={false}
-        attentionCount={0}
         sortMode="recent"
         pinnedKeys={new Set(['bot:b1', 'flow:f1', 'bot:b2'])}
         pinOrder={pinOrder}
@@ -137,10 +134,7 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
       <Sidebar
         page="bots"
         kind="bots"
-        desktop={true}
         canCreate={false}
-        examples={false}
-        attentionCount={0}
         sortMode="recent"
         pinnedKeys={new Set(['bot:b1'])}
         pinOrder={[{ kind: 'bot', id: 'b1' }]}
@@ -210,10 +204,7 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
       <Sidebar
         page="flows"
         kind="flows"
-        desktop={true}
         canCreate={false}
-        examples={false}
-        attentionCount={0}
         pinnedKeys={new Set(['bot:b1', 'flow:f1', 'flow:f2'])}
         pinOrder={pinOrder}
         bots={[{ id: 'b1', name: 'Alpha', title: 'Alpha', updatedAt: 100 }]}

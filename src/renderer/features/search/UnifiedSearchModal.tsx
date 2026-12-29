@@ -1,5 +1,5 @@
 import type { DesktopStaticKey, DesktopTranslate } from '@tidehand/i18n/desktop';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
 import { go, workspaceItems } from '../../app/navigation';
@@ -124,7 +124,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
   const appearance = useAppearance();
   const remote = useRemoteContext();
 
-  const [rawQuery, setRawQuery] = createSignal(props.initialQuery ?? '');
+  const [rawQuery, setRawQuery] = createSignal(untrack(() => props.initialQuery ?? ''));
   const [selectedScope, setSelectedScope] = createSignal<SearchScope>('all');
   const [archiveFilter, setArchiveFilter] = createSignal<'active' | 'archived' | 'all'>('active');
   const [activeIndex, setActiveIndex] = createSignal(0);

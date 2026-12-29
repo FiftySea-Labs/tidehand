@@ -64,17 +64,11 @@ export function Sidebar(props: {
   pinOrder?: readonly SidebarItemRef[];
   itemOrder?: readonly SidebarItemRef[];
   sortMode?: SidebarSortMode;
-  desktop: boolean;
-  attentionCount: number;
-  inboxUnreadCount?: number;
   archivedRosterCount?: number;
   archivedFlowsCount?: number;
-  examples: boolean;
   activeHostId?: string | 'local';
   remoteHosts?: readonly RemoteHostPublicEntry[];
   canCreate?: boolean;
-  onSelectHost?: (hostId: string | 'local') => void;
-  onConnectRemoteHost?: () => void;
   onTogglePin?: (kind: 'bot' | 'group' | 'flow' | 'project', id: string) => void;
   onSetSortMode?: (mode: SidebarSortMode) => void;
   onReorderItems?: (itemOrder: SidebarItemRef[]) => void;

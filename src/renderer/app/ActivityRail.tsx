@@ -95,20 +95,34 @@ export function ActivityRail(props: ActivityRailProps) {
   const [settingsMenu, setSettingsMenu] = createSignal<{ x: number; y: number }>();
 
   // Drag-and-drop state for reordering & moving items between the primary rail and `···` overflow.
-  const [draggingDomain, setDraggingDomain] = createSignal<CustomizableRailDomain>();
-  const [dropIndicator, setDropIndicator] = createSignal<{
+  // Keep a synchronous ref alongside the reactive signal so same-tick drag sequences stay exact.
+  let activeDragDomain: CustomizableRailDomain | undefined;
+  const [draggingDomain, setDraggingDomainSignal] = createSignal<CustomizableRailDomain>();
+  function setDraggingDomain(next: CustomizableRailDomain | undefined) {
+    activeDragDomain = next;
+    setDraggingDomainSignal(next);
+  }
+  let activeDropIndicator: { target: CustomizableRailDomain; position: 'before' | 'after' } | undefined;
+  const [dropIndicator, setDropIndicatorSignal] = createSignal<{
     target: CustomizableRailDomain;
     position: 'before' | 'after';
   }>();
+  function setDropIndicator(next: { target: CustomizableRailDomain; position: 'before' | 'after' } | undefined) {
+    activeDropIndicator = next;
+    setDropIndicatorSignal(next);
+  }
   const [moreDropActive, setMoreDropActive] = createSignal(false);
+  const [tailDropActive, setTailDropActive] = createSignal(false);
 
   function clearDragState() {
     setDraggingDomain(undefined);
     setDropIndicator(undefined);
     setMoreDropActive(false);
+    setTailDropActive(false);
   }
 
   function readDraggedDomain(event: DragEvent): CustomizableRailDomain | undefined {
+    if (activeDragDomain) return activeDragDomain;
     const inMemory = draggingDomain();
     if (inMemory) return inMemory;
     const raw =
@@ -146,12 +160,20 @@ export function ActivityRail(props: ActivityRailProps) {
       return props.inboxBadge.count || props.inboxBadge.dot ? `${props.inboxAriaLabel}${hint}` : `${label}${hint}`;
     }
     if (domain === 'settings') {
-      const isMac =
-        typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-      return `${label} (${isMac ? '⌘,' : 'Ctrl+,'})`;
+      const chord = resolveShortcutChord('openSettings', shortcutOverrides());
+      const hint = chord ? ` (${formatShortcutDisplay(chord, t)})` : '';
+      return `${label}${hint}`;
     }
     return label;
   }
+
+  const moreAriaAndTitle = createMemo(() => {
+    const base = t('desktop.nav.moreDestinations');
+    if (inboxInOverflow() && (props.inboxBadge.count || props.inboxBadge.dot)) {
+      return `${base} · ${props.inboxAriaLabel}`;
+    }
+    return base;
+  });
 
   function handleDomainClick(domain: CustomizableRailDomain) {
     setMoreOpen(false);
@@ -183,7 +205,7 @@ export function ActivityRail(props: ActivityRailProps) {
   }
 
   return (
-    <aside class="activity-rail" aria-label={t('desktop.nav.primaryNavigation')}>
+    <aside class="activity-rail" onKeyDown={handleRailKeyDown}>
       <div class="rail-drag-zone" aria-hidden="true" />
 
       <div class="rail-top">
@@ -200,14 +222,20 @@ export function ActivityRail(props: ActivityRailProps) {
       <div class="rail-divider" role="separator" />
 
       <nav
-        class={['rail-nav', { 'is-dragging': Boolean(draggingDomain()) }]}
+        class={['rail-nav', { 'is-dragging': Boolean(draggingDomain()), 'is-tail-drop': tailDropActive() }]}
         aria-label={t('desktop.nav.primaryNavigation')}
-        onKeyDown={handleRailKeyDown}
         onDragOver={(event) => {
           const dragged = readDraggedDomain(event);
           if (!dragged) return;
           event.preventDefault();
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+          if (!props.visibleDomains.includes(dragged)) {
+            setTailDropActive(true);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+          setTailDropActive(false);
         }}
         onDrop={(event) => {
           const dragged = readDraggedDomain(event);
@@ -280,7 +308,7 @@ export function ActivityRail(props: ActivityRailProps) {
                   if (!dragged) return;
                   event.preventDefault();
                   event.stopPropagation();
-                  const indicator = dropIndicator();
+                  const indicator = activeDropIndicator ?? dropIndicator();
                   const position = indicator && indicator.target === domain ? indicator.position : 'before';
                   if (dragged !== domain) {
                     props.onReorderDomain(dragged, domain, position);
@@ -338,11 +366,11 @@ export function ActivityRail(props: ActivityRailProps) {
           ]}
           data-testid="rail-more-trigger"
           data-rail-focusable="true"
-          aria-label={t('desktop.nav.moreDestinations')}
+          aria-label={moreAriaAndTitle()}
           aria-haspopup="menu"
           aria-expanded={moreOpen() ? 'true' : 'false'}
           aria-current={activeInOverflow() ? 'page' : undefined}
-          title={t('desktop.nav.moreDestinations')}
+          title={moreAriaAndTitle()}
           onClick={() => {
             setItemContextMenu(undefined);
             setSettingsMenu(undefined);
@@ -438,10 +466,11 @@ export function ActivityRail(props: ActivityRailProps) {
         </a>
       </div>
 
-      {/* Overflow menu (`···`): all destinations moved out of the rail (drag out or click to move in) + utility actions */}
+      {/* Overflow menu (`···`): opens cleanly to the right of the Activity Rail so every rail slot stays exposed as a drop target */}
       <AnchoredMenuPortal
         open={moreOpen()}
         anchorEl={moreBtnEl}
+        side="right"
         align="start"
         minWidth={224}
         class="rail-overflow-menu"
@@ -469,6 +498,7 @@ export function ActivityRail(props: ActivityRailProps) {
                     id={isInbox() ? 'workspace-inbox' : undefined}
                     class="nav-link rail-overflow-link"
                     href={href(extra)}
+                    draggable="false"
                     aria-current={active() ? 'page' : undefined}
                     onClick={(event) => {
                       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
@@ -479,7 +509,14 @@ export function ActivityRail(props: ActivityRailProps) {
                   >
                     <Icon name={DOMAIN_ICONS[extra]} size="sm" />
                     <span>{domainLabel(extra)}</span>
-                    <Show when={isInbox() && props.inboxBadge.count}>
+                    <Show
+                      when={isInbox() && props.inboxBadge.count}
+                      fallback={
+                        <Show when={isInbox() && props.inboxBadge.dot}>
+                          <span class="nav-unread-dot" aria-hidden="true" />
+                        </Show>
+                      }
+                    >
                       {(count) => <span class="nav-count">{count() > 99 ? '99+' : count()}</span>}
                     </Show>
                   </a>

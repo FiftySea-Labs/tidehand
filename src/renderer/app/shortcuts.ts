@@ -4,6 +4,7 @@ import { createSignal } from 'solid-js';
 export type AppShortcutId =
   | 'search'
   | 'openInbox'
+  | 'openSettings'
   | 'toggleSidebar'
   | 'toggleInspector'
   | 'newItem'
@@ -26,6 +27,7 @@ export interface AppShortcutDefinition {
 export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   { id: 'search', labelKey: 'desktop.nav.shortcut.search', defaultChord: 'Mod+K' },
   { id: 'openInbox', labelKey: 'desktop.nav.shortcut.openInbox', defaultChord: 'Mod+Shift+I' },
+  { id: 'openSettings', labelKey: 'desktop.nav.shortcut.openSettings', defaultChord: 'Mod+,' },
   { id: 'toggleSidebar', labelKey: 'desktop.nav.shortcut.toggleSidebar', defaultChord: 'Mod+\\' },
   { id: 'toggleInspector', labelKey: 'desktop.nav.shortcut.toggleInspector', defaultChord: 'Mod+I' },
   { id: 'newItem', labelKey: 'desktop.nav.shortcut.newItem', defaultChord: 'Mod+N' },

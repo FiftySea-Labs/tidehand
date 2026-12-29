@@ -49,7 +49,7 @@ export function resolveHostSwitcherTriggerId(state: {
  * (or as a compact header trigger when mounted standalone in tests).
  */
 export function HostSwitcher(props: {
-  variant: 'rail-icon' | 'sidebar-header' | 'collapsed-chip';
+  variant: 'rail-icon' | 'sidebar-header';
   activeHostId: string | 'local';
   remoteHosts: readonly RemoteHostPublicEntry[];
   onSelectHost?: (hostId: string | 'local') => void;
@@ -58,7 +58,6 @@ export function HostSwitcher(props: {
 }) {
   const { t } = usePreferences();
   const isRailIcon = () => props.variant === 'rail-icon';
-  const isCollapsedChip = () => props.variant === 'collapsed-chip';
   const hasRemoteHosts = () => props.remoteHosts.length > 0;
   const activeRemoteHost = () =>
     props.activeHostId === 'local' ? undefined : props.remoteHosts.find((h) => h.hostId === props.activeHostId);
@@ -66,8 +65,8 @@ export function HostSwitcher(props: {
 
   let hostMenu!: HTMLDivElement;
 
-  const triggerId = () => (isCollapsedChip() ? 'collapsed-host-switcher-trigger' : 'host-switcher-trigger');
-  const popoverId = () => (isCollapsedChip() ? 'collapsed-host-switcher-popover' : 'host-switcher-popover');
+  const triggerId = 'host-switcher-trigger';
+  const popoverId = 'host-switcher-popover';
 
   function pickHost(hostId: string | 'local') {
     hostMenu?.hidePopover?.();
@@ -104,21 +103,17 @@ export function HostSwitcher(props: {
   };
 
   return (
-    <Show when={isRailIcon() || (hasRemoteHosts() && (!isCollapsedChip() || Boolean(activeRemoteHost())))}>
-      <div
-        class={
-          isRailIcon() ? 'rail-host-switcher' : isCollapsedChip() ? 'collapsed-host-switcher' : 'sidebar-host-switcher'
-        }
-      >
+    <Show when={isRailIcon() || hasRemoteHosts()}>
+      <div class={isRailIcon() ? 'rail-host-switcher' : 'sidebar-host-switcher'}>
         <Show
           when={isRailIcon()}
           fallback={
             <button
-              id={triggerId()}
-              class={isCollapsedChip() ? 'collapsed-host-chip' : 'host-switcher-trigger'}
-              data-testid={isCollapsedChip() ? 'collapsed-host-switcher' : 'sidebar-host-switcher'}
+              id={triggerId}
+              class="host-switcher-trigger"
+              data-testid="sidebar-host-switcher"
               type="button"
-              popovertarget={popoverId()}
+              popovertarget={popoverId}
               aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
               aria-label={triggerTitle()}
               title={triggerTitle()}
@@ -127,7 +122,7 @@ export function HostSwitcher(props: {
                 {(entry) => <ConnectionDot status={resolveClientConnectionIndicator(entry().connectionState).status} />}
               </Show>
               <span class="host-switcher-label">{activeRemoteHost()?.alias ?? t('desktop.nav.thisMac')}</span>
-              <Show when={!isCollapsedChip() && totalRemotePending() > 0 && props.activeHostId === 'local'}>
+              <Show when={totalRemotePending() > 0 && props.activeHostId === 'local'}>
                 <span class="host-switcher-pending" aria-hidden="true">
                   {totalRemotePending() > 99 ? '99+' : totalRemotePending()}
                 </span>
@@ -141,11 +136,12 @@ export function HostSwitcher(props: {
             when={hasRemoteHosts()}
             fallback={
               <button
-                id={triggerId()}
+                id={triggerId}
                 class="rail-item rail-host-btn is-single-host"
                 data-testid="rail-brand-emblem"
+                data-rail-focusable="true"
                 type="button"
-                popovertarget={popoverId()}
+                popovertarget={popoverId}
                 aria-label={triggerTitle()}
                 title={triggerTitle()}
               >
@@ -156,11 +152,12 @@ export function HostSwitcher(props: {
             }
           >
             <button
-              id={triggerId()}
+              id={triggerId}
               class={['rail-item', 'rail-host-btn', { 'is-remote-active': Boolean(activeRemoteHost()) }]}
               data-testid="sidebar-host-switcher"
+              data-rail-focusable="true"
               type="button"
-              popovertarget={popoverId()}
+              popovertarget={popoverId}
               aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
               aria-label={triggerTitle()}
               title={triggerTitle()}
@@ -193,8 +190,8 @@ export function HostSwitcher(props: {
         <div
           ref={hostMenu}
           class="action-popover host-switcher-menu"
-          data-anchor={isRailIcon() ? 'rail' : isCollapsedChip() ? 'collapsed' : 'sidebar'}
-          id={popoverId()}
+          data-anchor={isRailIcon() ? 'rail' : 'sidebar'}
+          id={popoverId}
           popover="auto"
         >
           <button

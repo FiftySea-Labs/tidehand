@@ -138,4 +138,5 @@ export const zhCNDesktopNav: ExactTranslation<typeof enDesktopNav> = {
   'desktop.nav.noFilterMatches': '未找到匹配「{query}」的项目',
   'desktop.nav.searchGlobally': '在全局搜索中查找（⌘K）',
   'desktop.nav.openGlobalSearch': '全局搜索',
+  'desktop.nav.shortcut.openSettings': '打开设置',
 };

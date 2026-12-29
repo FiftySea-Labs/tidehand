@@ -505,18 +505,10 @@ async function runAudit() {
           }
         }
 
-        // Exercise actual sidebar collapse & re-expand interaction on primary desktop BOT view.
+        // Exercise actual Context List collapse & re-expand interaction on primary desktop BOT view.
         if (route === '#/bots/bot-1' && scenario.viewport.width >= 1000 && metrics.toggleRect) {
-          const beforeLeft = metrics.toggleRect.left;
           await page.locator('.workspace-sidebar-toggle').click();
-          await page.waitForFunction(
-            (prevLeft) => {
-              const el = document.querySelector('.workspace-sidebar-toggle');
-              return Boolean(el && Math.abs(el.getBoundingClientRect().left - prevLeft) > 40);
-            },
-            beforeLeft,
-            { timeout: 5_000 },
-          );
+          await page.locator('.app-shell.sidebar-collapsed').waitFor({ timeout: 5_000 });
           const collapsedToggle = await page.evaluate(() => {
             const el = document.querySelector('.workspace-sidebar-toggle');
             if (!el) return null;
@@ -540,14 +532,7 @@ async function runAudit() {
           }
           // Restore expanded state for subsequent routes.
           await page.locator('.workspace-sidebar-toggle').click();
-          await page.waitForFunction(
-            (prevLeft) => {
-              const el = document.querySelector('.workspace-sidebar-toggle');
-              return Boolean(el && Math.abs(el.getBoundingClientRect().left - prevLeft) < 10);
-            },
-            beforeLeft,
-            { timeout: 5_000 },
-          );
+          await page.locator('.app-shell:not(.sidebar-collapsed)').waitFor({ timeout: 5_000 });
         }
 
         // Verify focused rich composer suppresses inner :focus-visible outline (outer dock halo handles focus).

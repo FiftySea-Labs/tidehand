@@ -1283,6 +1283,12 @@
     z-index: 4;
   }
 }
+:root[data-motion="reduce"] .app-shell,
+:root[data-motion="reduce"] .activity-rail,
+:root[data-motion="reduce"] .sidebar,
+:root[data-motion="reduce"] .rail-item {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .app-shell,
   .activity-rail,

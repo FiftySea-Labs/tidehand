@@ -23,7 +23,7 @@ export interface ActivityRailControllerOptions {
   toggleDockedSidebar: () => void;
   toggleCompactNavigation: () => void;
   closeCompactNavigation: () => void;
-  onToggleIntroNavigation: () => void;
+  onFinishFirstVisit?: () => void;
   getLastEntityRoute: () => string;
   getLastNonInboxRoute: () => string;
   getLastBot: () => string | undefined;
@@ -33,23 +33,35 @@ export interface ActivityRailControllerOptions {
   navigationFlows: Accessor<readonly { id: string }[]>;
   activeProjects: Accessor<readonly { id: string }[]>;
   setKind: (next: EntityKind) => void;
+  navigate?: (path: string) => void;
 }
 
 /**
  * Encapsulates Desktop Activity Rail customization state (drag reorder, move in/out of More,
  * persistence) and intelligent Context List visibility across docked, project auto-collapsed,
- * standalone hidden, compact drawer, and Zen Mode states.
+ * standalone hidden, compact drawer, FirstVisit, and Zen Mode states.
  */
 export function useActivityRailController(opts: ActivityRailControllerOptions) {
+  const navigate = opts.navigate ?? go;
   const [visibleDomains, setVisibleDomains] = createSignal<CustomizableRailDomain[]>(readRailVisibleDomains());
   const [projectListOverride, setProjectListOverride] = createSignal(false);
+  const [firstVisitListOpen, setFirstVisitListOpen] = createSignal(false);
   const [zenModeActive, setZenModeActive] = createSignal(false);
 
+  // One-shot flags coordinating programmatic route jumps initiated by `toggleList()` so the
+  // App-level route effect does not immediately dismiss a freshly opened drawer or project override.
+  let skipNextOverlayClose = false;
+  let preserveProjectOverrideOnce = false;
+
   const contextListMode = () => resolveContextListMode(opts.page(), opts.parts());
-  const railHidden = () => Boolean(opts.firstVisit() || opts.firstVisitPending() || zenModeActive());
+  const isFirstVisit = () => Boolean(opts.firstVisit() || opts.firstVisitPending());
+  // Only Zen Mode hides the primary Activity Rail; FirstVisit keeps the rail visible with
+  // the Context List collapsed so traffic lights stay framed and users/E2E can expand or open Settings.
+  const railHidden = () => zenModeActive();
   const listSupported = () => contextListMode() !== 'hidden';
   const listOpen = () => {
     if (railHidden()) return false;
+    if (isFirstVisit()) return firstVisitListOpen();
     if (opts.compact()) return opts.navigationOpen();
     if (contextListMode() === 'hidden') return false;
     if (contextListMode() === 'auto-collapsed') return projectListOverride();
@@ -81,24 +93,57 @@ export function useActivityRailController(opts: ActivityRailControllerOptions) {
     persistVisible([...DEFAULT_VISIBLE_RAIL_DOMAINS]);
   }
 
+  function setListCollapsed(collapsed: boolean) {
+    if (isFirstVisit()) {
+      setFirstVisitListOpen(!collapsed);
+      return;
+    }
+    if (opts.compact()) {
+      if (collapsed) opts.closeCompactNavigation();
+      else if (!opts.navigationOpen()) opts.toggleCompactNavigation();
+      return;
+    }
+    if (contextListMode() === 'auto-collapsed') {
+      setProjectListOverride(!collapsed);
+      return;
+    }
+    if (contextListMode() === 'hidden') return;
+    opts.setDockedSidebarCollapsed(collapsed);
+  }
+
+  function collapseList() {
+    setListCollapsed(true);
+  }
+
   function toggleList() {
     if (opts.compact()) {
       if (opts.navigationOpen()) {
         opts.closeCompactNavigation();
       } else {
-        if (!listSupported()) go(opts.getLastEntityRoute());
+        if (!listSupported()) {
+          skipNextOverlayClose = true;
+          navigate(opts.getLastEntityRoute());
+        }
         opts.toggleCompactNavigation();
-        queueMicrotask(() => document.getElementById('workspace-search')?.focus({ preventScroll: true }));
+        if (typeof requestAnimationFrame === 'function' && typeof document !== 'undefined') {
+          requestAnimationFrame(() => document.getElementById('workspace-search')?.focus({ preventScroll: true }));
+        }
       }
       return;
     }
-    if (opts.firstVisit()) {
-      opts.onToggleIntroNavigation();
+    if (isFirstVisit()) {
+      setFirstVisitListOpen((open) => !open);
       return;
     }
     if (contextListMode() === 'hidden') {
-      opts.setDockedSidebarCollapsed(false);
-      go(opts.getLastEntityRoute());
+      const target = opts.getLastEntityRoute();
+      if (/^projects\/[^/]+/.test(target)) {
+        preserveProjectOverrideOnce = true;
+        setProjectListOverride(true);
+      } else {
+        opts.setDockedSidebarCollapsed(false);
+      }
+      navigate(target);
       return;
     }
     if (contextListMode() === 'auto-collapsed') {
@@ -109,6 +154,7 @@ export function useActivityRailController(opts: ActivityRailControllerOptions) {
   }
 
   function selectEntityDomain(next: EntityKind) {
+    if (isFirstVisit()) opts.onFinishFirstVisit?.();
     const currentPage = opts.page();
     const isAlreadyActive =
       (next === 'bots' && (currentPage === 'home' || currentPage === 'bots' || currentPage === 'groups')) ||
@@ -119,34 +165,52 @@ export function useActivityRailController(opts: ActivityRailControllerOptions) {
     }
     opts.setKind(next);
     setProjectListOverride(false);
-    if (!opts.compact() && next !== 'projects') {
-      opts.setDockedSidebarCollapsed(false);
-    }
     if (next === 'projects') {
       const target =
         opts.activeProjects().find((item) => item.id === opts.getLastProject()) ?? opts.activeProjects()[0];
-      go(target ? `projects/${target.id}` : 'projects');
+      if (!target && !opts.compact()) {
+        opts.setDockedSidebarCollapsed(false);
+      }
+      navigate(target ? `projects/${target.id}` : 'projects');
       return;
+    }
+    if (!opts.compact()) {
+      opts.setDockedSidebarCollapsed(false);
     }
     const items = next === 'bots' ? opts.navigationBots() : opts.navigationFlows();
     const last = next === 'bots' ? opts.getLastBot() : opts.getLastFlow();
     const selected = items.find((item) => item.id === last) ?? items[0];
-    go(selected ? `${next}/${selected.id}` : next);
+    navigate(selected ? `${next}/${selected.id}` : next);
   }
 
   function toggleInboxPage() {
+    if (isFirstVisit()) opts.onFinishFirstVisit?.();
     if (opts.page() === 'inbox') {
-      go(opts.getLastNonInboxRoute());
+      navigate(opts.getLastNonInboxRoute());
     } else {
-      go('inbox');
+      navigate('inbox');
     }
+  }
+
+  function onRouteChanged() {
+    const shouldSkipOverlayClose = skipNextOverlayClose;
+    skipNextOverlayClose = false;
+    if (preserveProjectOverrideOnce) {
+      preserveProjectOverrideOnce = false;
+    } else {
+      setProjectListOverride(false);
+    }
+    if (opts.page() !== 'projects') {
+      setZenModeActive(false);
+    }
+    return { skipOverlayClose: shouldSkipOverlayClose };
   }
 
   return {
     visibleDomains,
     zenModeActive,
     setZenModeActive,
-    resetProjectListOverride: () => setProjectListOverride(false),
+    onRouteChanged,
     railHidden,
     listSupported,
     listOpen,
@@ -154,6 +218,8 @@ export function useActivityRailController(opts: ActivityRailControllerOptions) {
     moveDomainToOverflow,
     moveDomainToVisible,
     resetLayout,
+    setListCollapsed,
+    collapseList,
     toggleList,
     selectEntityDomain,
     toggleInboxPage,

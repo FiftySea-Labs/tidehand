@@ -19,13 +19,29 @@ export function computeAnchoredMenuPosition(params: {
   viewportWidth: number;
   viewportHeight: number;
   align?: 'start' | 'center' | 'end';
+  side?: 'bottom' | 'right';
   preferPlacement?: 'up' | 'down';
   maxHeight?: number;
 }): MenuPosition {
   const { anchorRect, menuWidth, menuHeight, viewportWidth, viewportHeight } = params;
   const align = params.align ?? 'end';
+  const side = params.side ?? 'bottom';
   const preferPlacement = params.preferPlacement ?? 'down';
   const maxAllowed = params.maxHeight ?? 360;
+
+  if (side === 'right') {
+    const preferredRightLeft = anchorRect.right + ANCHOR_GAP * 2;
+    const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - menuWidth - VIEWPORT_MARGIN);
+    const fitsRight = preferredRightLeft + menuWidth + VIEWPORT_MARGIN <= viewportWidth;
+    const left = fitsRight
+      ? Math.max(VIEWPORT_MARGIN, preferredRightLeft)
+      : Math.min(Math.max(VIEWPORT_MARGIN, anchorRect.left - menuWidth - ANCHOR_GAP * 2), maxLeft);
+    const maxHeight = Math.max(120, Math.min(maxAllowed, viewportHeight - VIEWPORT_MARGIN * 2));
+    const effectiveHeight = Math.min(menuHeight, maxHeight);
+    const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - effectiveHeight - VIEWPORT_MARGIN);
+    const top = Math.min(Math.max(VIEWPORT_MARGIN, anchorRect.top), maxTop);
+    return { top, left, maxHeight, openUpward: false };
+  }
 
   const preferredLeft =
     align === 'start'

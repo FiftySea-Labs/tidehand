@@ -137,4 +137,5 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.noFilterMatches': 'No matches for "{query}"',
   'desktop.nav.searchGlobally': 'Search everywhere (⌘K)',
   'desktop.nav.openGlobalSearch': 'Global search',
+  'desktop.nav.shortcut.openSettings': 'Open settings',
 });

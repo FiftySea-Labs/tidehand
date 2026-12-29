@@ -136,6 +136,16 @@
 .rail-item.is-drop-after::after {
   bottom: -4px;
 }
+.rail-nav.is-tail-drop::after {
+  content: "";
+  width: 32px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  margin-top: 2px;
+  flex: none;
+  pointer-events: none;
+}
 .rail-more-btn.is-drop-target {
   background: var(--accent-wash);
   border-color: var(--accent-outline);
@@ -335,6 +345,9 @@
     border-color var(--motion-fast) var(--ease-out),
     background-color var(--motion-fast) var(--ease-out),
     box-shadow var(--motion-fast) var(--ease-out);
+}
+:root[data-contrast="high"] .sidebar-inline-search {
+  border-color: var(--field-line);
 }
 .sidebar-inline-search:focus-within {
   background: var(--surface);

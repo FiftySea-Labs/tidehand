@@ -29,6 +29,7 @@ export function AnchoredMenuPortal(
     role?: 'menu' | 'dialog';
     ariaLabel?: string;
     align?: 'start' | 'end';
+    side?: 'bottom' | 'right';
     preferPlacement?: 'up' | 'down';
     minWidth?: number;
     maxHeight?: number;
@@ -65,6 +66,7 @@ export function AnchoredMenuPortal(
     anchorEl: HTMLElement | null | undefined,
     anchorPoint: AnchorPoint | undefined,
     align: 'start' | 'end' | undefined,
+    side: 'bottom' | 'right' | undefined,
     preferPlacement: 'up' | 'down' | undefined,
     minWidthOpt: number | undefined,
     maxHeightOpt: number | undefined,
@@ -82,6 +84,7 @@ export function AnchoredMenuPortal(
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         align: anchorPoint ? 'start' : (align ?? 'end'),
+        side: anchorPoint ? 'bottom' : side,
         preferPlacement: anchorPoint ? 'down' : preferPlacement,
         maxHeight: maxHeightOpt ?? 360,
       }),
@@ -95,19 +98,20 @@ export function AnchoredMenuPortal(
         props.anchorEl,
         props.anchorPoint ? { x: props.anchorPoint.x, y: props.anchorPoint.y } : undefined,
         props.align,
+        props.side,
         props.preferPlacement,
         props.minWidth,
         props.maxHeight,
       ] as const,
-    ([isOpen, anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight]) => {
+    ([isOpen, anchorEl, anchorPoint, align, side, preferPlacement, minWidth, maxHeight]) => {
       if (!isOpen) return;
       if (!anchorPoint && !anchorEl?.isConnected) {
         props.onClose();
         return;
       }
-      reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
+      reposition(anchorEl, anchorPoint, align, side, preferPlacement, minWidth, maxHeight);
       const raf = requestAnimationFrame(() =>
-        reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight),
+        reposition(anchorEl, anchorPoint, align, side, preferPlacement, minWidth, maxHeight),
       );
 
       const onPointerDown = (event: PointerEvent) => {
@@ -180,7 +184,7 @@ export function AnchoredMenuPortal(
             props.onClose();
             return;
           }
-          reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
+          reposition(anchorEl, anchorPoint, align, side, preferPlacement, minWidth, maxHeight);
           return;
         }
         props.onClose();
@@ -195,7 +199,7 @@ export function AnchoredMenuPortal(
             props.onClose();
             return;
           }
-          reposition(anchorEl, anchorPoint, align, preferPlacement, minWidth, maxHeight);
+          reposition(anchorEl, anchorPoint, align, side, preferPlacement, minWidth, maxHeight);
           return;
         }
         props.onClose();

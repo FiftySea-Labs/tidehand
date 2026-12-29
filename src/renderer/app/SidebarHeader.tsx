@@ -115,6 +115,7 @@ export function SidebarHeader(props: {
           spellcheck={false}
           onInput={(event) => props.onFilterQueryChange(event.currentTarget.value)}
           onKeyDown={(event) => {
+            if (event.isComposing || event.keyCode === 229) return;
             if (event.key === 'Escape') {
               if (props.filterQuery) {
                 event.preventDefault();
