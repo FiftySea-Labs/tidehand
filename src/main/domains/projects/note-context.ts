@@ -29,7 +29,7 @@ import { OWNER_PRINCIPAL_ID, getProjectExcludedSubdirs, type RemoteAclStore } fr
 import { getVectorBackendForStore } from '../../storage/vector-store';
 import { resolveCallerPrincipalId } from '../entity-list-enrichment';
 import { integer, text } from '../common';
-import { captureProjectFileSnapshot } from './file-history';
+import { captureProjectFileSnapshot, type ProjectFileHistorySource } from './file-history';
 import { resolveSafeProjectPath } from './files';
 import { extractFrontmatterSlices } from './frontmatter';
 import { invalidateProjectIndexCache, syncProjectIndex } from './indexer-core';
@@ -322,7 +322,10 @@ export function createProjectContextHandlers(opts: CreateProjectContextHandlersO
       const projectId = text(input.projectId, 'projectId', 200);
       const sourceRelPath = text(input.sourceRelPath, 'sourceRelPath', 1000);
       const matchedTerm = text(input.matchedTerm, 'matchedTerm', 200);
-      const targetLink = text(input.targetLink, 'targetLink', 240);
+      const targetLink = text(input.targetLink, 'targetLink', 240).trim();
+      if (!targetLink || /[\r\n[\]|]/.test(targetLink)) {
+        throw new HostError('INVALID_FIELD', { field: 'targetLink', reason: 'Invalid wiki-link target.' });
+      }
       const bodyLineNumber = integer(input.lineNumber, 'lineNumber', 1, 100_000);
 
       const project = opts.getProject(projectId);
@@ -333,7 +336,7 @@ export function createProjectContextHandlers(opts: CreateProjectContextHandlersO
       }
       const callerId = resolveCallerPrincipalId(input);
       const immutableDirs = readProjectImmutableDirsSync(project.rootPath);
-      if (callerId !== OWNER_PRINCIPAL_ID && isPathInImmutableDir(safe.realRoot, safe.absPath, immutableDirs)) {
+      if (callerId !== OWNER_PRINCIPAL_ID && isPathInImmutableDir(safe.realRoot, safe.absPath, immutableDirs).blocked) {
         throw new HostError('FILE_READ_ONLY', { relPath: safe.relPath });
       }
 
@@ -344,9 +347,34 @@ export function createProjectContextHandlers(opts: CreateProjectContextHandlersO
       const eol = rawContent.includes('\r\n') ? '\r\n' : '\n';
       const allLines = rawContent.split(/\r?\n/);
 
-      // Try both body-relative line number and absolute line number cleanly.
+      // Compute which body lines are inside fenced code blocks so we never mutate code or frontmatter.
+      const fencedLines = new Set<number>();
+      let inFence = false;
+      let fenceChar = '';
+      let fenceLen = 0;
+      for (let i = bodyStartLine - 1; i < allLines.length; i += 1) {
+        const ln = allLines[i] ?? '';
+        if (!inFence) {
+          const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(ln);
+          if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) {
+            inFence = true;
+            fenceChar = open[1]![0]!;
+            fenceLen = open[1]!.length;
+            fencedLines.add(i);
+          }
+        } else {
+          fencedLines.add(i);
+          const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(ln);
+          if (close && close[1]![0] === fenceChar && close[1]!.length >= fenceLen) {
+            inFence = false;
+          }
+        }
+      }
+
+      // Only allow prose lines strictly inside the Markdown body (never frontmatter or fenced code).
       const candidateIndices = [bodyStartLine + bodyLineNumber - 2, bodyLineNumber - 1].filter(
-        (idx, pos, arr) => idx >= 0 && idx < allLines.length && arr.indexOf(idx) === pos,
+        (idx, pos, arr) =>
+          idx >= bodyStartLine - 1 && idx < allLines.length && !fencedLines.has(idx) && arr.indexOf(idx) === pos,
       );
       let replacedIdx = -1;
       let nextLineText = '';
@@ -373,6 +401,11 @@ export function createProjectContextHandlers(opts: CreateProjectContextHandlersO
 
       allLines[replacedIdx] = nextLineText;
       const nextContent = allLines.join(eol);
+      const origin = input.origin as Data | undefined;
+      const historySource: ProjectFileHistorySource =
+        origin && (origin.remote === true || origin.clientKind === 'mobile' || typeof origin.transport === 'string')
+          ? 'mobile'
+          : 'desktop';
       if (opts.dataRoot) {
         captureProjectFileSnapshot({
           dataRoot: opts.dataRoot,
@@ -380,7 +413,7 @@ export function createProjectContextHandlers(opts: CreateProjectContextHandlersO
           relPath: safe.relPath,
           beforeContent: rawContent,
           afterContent: nextContent,
-          source: 'desktop',
+          source: historySource,
           nowMs: opts.now(),
         });
       }

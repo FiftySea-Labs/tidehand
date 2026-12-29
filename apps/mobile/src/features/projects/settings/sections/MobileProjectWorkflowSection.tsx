@@ -115,6 +115,7 @@ export function MobileProjectWorkflowSection(props: {
     setDailyEnabled(next);
     if (next && !dailyPath.trim()) {
       setDailyPath(detail.obsidianConfig?.dailyNotesPathTemplate || DEFAULT_MOBILE_DAILY_NOTE_PATH_TEMPLATE);
+      setDailyRollover(true);
     }
   };
 
@@ -308,6 +309,17 @@ export function MobileProjectWorkflowSection(props: {
                 placeholderTextColor={c.muted}
                 style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
               />
+              <Text style={[styles.fieldLabel, { color: c.muted }]}>
+                {tMobile(language, 'mobile.projects.settingsDailyNoteTitle')}
+              </Text>
+              <TextInput
+                value={dailyTitle}
+                onChangeText={setDailyTitle}
+                editable={access.canEditWorkflow}
+                placeholder="{{YYYY-MM-DD}}"
+                placeholderTextColor={c.muted}
+                style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
+              />
               <View
                 style={{
                   flexDirection: 'row',
@@ -327,17 +339,6 @@ export function MobileProjectWorkflowSection(props: {
               </View>
             </>
           ) : null}
-          <Text style={[styles.fieldLabel, { color: c.muted }]}>
-            {tMobile(language, 'mobile.projects.settingsDailyNoteTitle')}
-          </Text>
-          <TextInput
-            value={dailyTitle}
-            onChangeText={setDailyTitle}
-            editable={access.canEditWorkflow}
-            placeholder="{{YYYY-MM-DD}}"
-            placeholderTextColor={c.muted}
-            style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
-          />
           <Text style={[styles.fieldLabel, { color: c.muted }]}>
             {tMobile(language, 'mobile.projects.settingsAssetsDir')}
           </Text>

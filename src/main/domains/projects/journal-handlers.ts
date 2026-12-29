@@ -32,7 +32,7 @@ import { OWNER_PRINCIPAL_ID, getProjectExcludedSubdirs, type RemoteAclStore } fr
 import { resolveCallerPrincipalId } from '../entity-list-enrichment';
 import { optionalText, text } from '../common';
 import { buildTemplateDateVars, interpolateTemplateString, renderProjectDocumentTemplate } from './document-templates';
-import { captureProjectFileSnapshot } from './file-history';
+import { captureProjectFileSnapshot, type ProjectFileHistorySource } from './file-history';
 import { resolveSafeProjectPath } from './files';
 import { invalidateProjectIndexCache, syncProjectIndex } from './indexer-core';
 import { readProjectManifest, writeFileAtomicChecked } from './manifest';
@@ -51,6 +51,19 @@ function formatLocalIsoDate(d = new Date()): string {
 function parseIsoDateToLocalDate(isoDate: string): Date {
   const [y, m, d] = isoDate.split('-').map((n) => Number.parseInt(n, 10));
   return new Date(y!, (m ?? 1) - 1, d ?? 1, 12, 0, 0, 0);
+}
+
+function isValidCalendarIsoDate(isoDate: string): boolean {
+  if (!ISO_DATE_RE.test(isoDate)) return false;
+  return formatLocalIsoDate(parseIsoDateToLocalDate(isoDate)) === isoDate;
+}
+
+function resolveHistorySourceFromInput(input: Data): ProjectFileHistorySource {
+  const origin = input.origin as Data | undefined;
+  if (origin && (origin.remote === true || origin.clientKind === 'mobile' || typeof origin.transport === 'string')) {
+    return 'mobile';
+  }
+  return 'desktop';
 }
 
 export function resolveEffectiveDailyNoteTemplate(
@@ -88,22 +101,66 @@ export function expandDailyNotePathForIsoDate(pathTemplate: string, isoDate: str
   return normalizeProjectRelPath(expanded);
 }
 
+function escapeRegexLiteral(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
- * Matches a project relative path against the daily note path template to extract its `YYYY-MM-DD`.
+ * Matches a project relative path against the daily note path template (including segmented
+ * templates like `Journal/{{YYYY}}/{{MM}}/{{DD}}.md`) to extract its validated `YYYY-MM-DD`.
  */
 export function extractDateFromDailyNoteRelPath(relPath: string, pathTemplate: string): string | undefined {
   const cleanRel = normalizeProjectRelPath(relPath);
-  const cleanTpl = pathTemplate.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  const rootPrefix = cleanTpl.includes('/') ? cleanTpl.slice(0, cleanTpl.indexOf('/')) : '';
-  if (rootPrefix && !rootPrefix.includes('{{')) {
-    if (cleanRel !== rootPrefix && !cleanRel.startsWith(`${rootPrefix}/`)) return undefined;
+  let cleanTpl = pathTemplate.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!/\.(md|markdown|txt)$/i.test(cleanTpl)) cleanTpl = `${cleanTpl}.md`;
+
+  const tokenOrder: string[] = [];
+  const pattern = cleanTpl
+    .split(/(\{\{\s*(?:YYYY-MM-DD|YYYY-MM|YYYY|MM|DD|date)\s*\}\})/g)
+    .map((part) => {
+      const m = /^\{\{\s*(YYYY-MM-DD|YYYY-MM|YYYY|MM|DD|date)\s*\}\}$/.exec(part);
+      if (!m?.[1]) return escapeRegexLiteral(part);
+      const tok = m[1];
+      tokenOrder.push(tok);
+      if (tok === 'YYYY-MM-DD' || tok === 'date') return '(\\d{4}-\\d{2}-\\d{2})';
+      if (tok === 'YYYY-MM') return '(\\d{4}-\\d{2})';
+      if (tok === 'YYYY') return '(\\d{4})';
+      return '(\\d{2})';
+    })
+    .join('');
+
+  const match = new RegExp(`^${pattern}$`, 'i').exec(cleanRel);
+  if (!match) return undefined;
+
+  let yyyy: string | undefined;
+  let mm: string | undefined;
+  let dd: string | undefined;
+  for (let i = 0; i < tokenOrder.length; i += 1) {
+    const tok = tokenOrder[i];
+    const val = match[i + 1];
+    if (!val) continue;
+    if (tok === 'YYYY-MM-DD' || tok === 'date') {
+      const [y, m, d] = val.split('-');
+      yyyy = yyyy ?? y;
+      mm = mm ?? m;
+      dd = dd ?? d;
+    } else if (tok === 'YYYY-MM') {
+      const [y, m] = val.split('-');
+      yyyy = yyyy ?? y;
+      mm = mm ?? m;
+    } else if (tok === 'YYYY') {
+      yyyy = yyyy ?? val;
+    } else if (tok === 'MM') {
+      mm = mm ?? val;
+    } else if (tok === 'DD') {
+      dd = dd ?? val;
+    }
   }
-  const m = /(\d{4}-\d{2}-\d{2})(?:\.(?:md|markdown))?$/i.exec(cleanRel);
-  if (!m?.[1]) return undefined;
-  const candidateDate = m[1];
+  if (!yyyy || !mm || !dd) return undefined;
+  const candidateDate = `${yyyy}-${mm}-${dd}`;
+  if (!isValidCalendarIsoDate(candidateDate)) return undefined;
   const expected = expandDailyNotePathForIsoDate(pathTemplate, candidateDate);
-  if (expected.toLowerCase() === cleanRel.toLowerCase()) return candidateDate;
-  return undefined;
+  return expected.toLowerCase() === cleanRel.toLowerCase() ? candidateDate : undefined;
 }
 
 function findMatchingDailyDocumentTemplate(manifest?: ProjectManifestV1): ProjectDocumentTemplate | undefined {
@@ -124,6 +181,7 @@ function buildDailyNoteNeighborsAndCarryover(params: {
   date: string;
   targetRelPath: string;
   pathTemplate: string;
+  rolloverEnabled: boolean;
   excludedSubdirs: readonly string[];
   dataRoot?: string;
 }): Pick<
@@ -156,7 +214,7 @@ function buildDailyNoteNeighborsAndCarryover(params: {
   }
 
   let unfinishedFromPrev: ProjectJournalUnfinishedCarryover | undefined;
-  if (prev) {
+  if (params.rolloverEnabled && prev) {
     let openTasks = (prev.rec.tasks ?? []).filter((t) => !t.checked);
     if (openTasks.length === 0 && prev.rec.indexSchemaRev !== 2) {
       try {
@@ -220,10 +278,13 @@ export function createProjectJournalHandlers(opts: CreateProjectJournalHandlersO
       const project = opts.getProject(projectId);
       const excludedSubdirs = excludedFor(input, projectId);
       const rawDate = optionalText(input.date, 'date', 32)?.trim();
-      const isoDate = rawDate && ISO_DATE_RE.test(rawDate) ? rawDate : formatLocalIsoDate(new Date(opts.now()));
-      if (rawDate && !ISO_DATE_RE.test(rawDate)) {
-        throw new HostError('INVALID_FIELD', { field: 'date', reason: 'date must be YYYY-MM-DD.' });
+      if (rawDate && !isValidCalendarIsoDate(rawDate)) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'date',
+          reason: 'date must be a valid YYYY-MM-DD calendar date.',
+        });
       }
+      const isoDate = rawDate ?? formatLocalIsoDate(new Date(opts.now()));
 
       const manifest = readProjectManifest(project.rootPath).data;
       const effective = resolveEffectiveDailyNoteTemplate(project.rootPath, manifest);
@@ -237,7 +298,10 @@ export function createProjectJournalHandlers(opts: CreateProjectJournalHandlersO
       if (!existsSync(safe.absPath)) {
         const callerId = resolveCallerPrincipalId(input);
         const immutableDirs = readProjectImmutableDirsSync(project.rootPath);
-        if (callerId !== OWNER_PRINCIPAL_ID && isPathInImmutableDir(safe.realRoot, safe.absPath, immutableDirs)) {
+        if (
+          callerId !== OWNER_PRINCIPAL_ID &&
+          isPathInImmutableDir(safe.realRoot, safe.absPath, immutableDirs).blocked
+        ) {
           throw new HostError('FILE_READ_ONLY', { relPath: safe.relPath });
         }
 
@@ -254,7 +318,11 @@ export function createProjectJournalHandlers(opts: CreateProjectJournalHandlersO
             now: dateObj,
           });
           content = rendered.content;
-        } else if (effective.obsidianTemplateRelPath) {
+        } else if (
+          effective.obsidianTemplateRelPath &&
+          (excludedSubdirs.length === 0 ||
+            !isPathInExcludedSubdir(project.rootPath, effective.obsidianTemplateRelPath, excludedSubdirs))
+        ) {
           const rawObsTpl = readObsidianTemplateFile(project.rootPath, effective.obsidianTemplateRelPath);
           if (rawObsTpl !== undefined) {
             content = interpolateTemplateString(rawObsTpl.replace(/\{\{\s*title\s*\}\}/gi, vars.date), vars);
@@ -278,6 +346,7 @@ export function createProjectJournalHandlers(opts: CreateProjectJournalHandlersO
         date: isoDate,
         targetRelPath: safe.relPath,
         pathTemplate: effective.pathTemplate,
+        rolloverEnabled: manifest?.dailyNote?.rolloverUnfinishedTasks === true,
         excludedSubdirs,
         dataRoot: opts.dataRoot,
       });
@@ -309,6 +378,7 @@ export function createProjectJournalHandlers(opts: CreateProjectJournalHandlersO
         date,
         targetRelPath: normalizeProjectRelPath(relPath),
         pathTemplate: effective.pathTemplate,
+        rolloverEnabled: manifest?.dailyNote?.rolloverUnfinishedTasks === true,
         excludedSubdirs,
         dataRoot: opts.dataRoot,
       });
@@ -339,7 +409,7 @@ export function createProjectJournalHandlers(opts: CreateProjectJournalHandlersO
       }
       const callerId = resolveCallerPrincipalId(input);
       const immutableDirs = readProjectImmutableDirsSync(project.rootPath);
-      if (callerId !== OWNER_PRINCIPAL_ID && isPathInImmutableDir(safe.realRoot, safe.absPath, immutableDirs)) {
+      if (callerId !== OWNER_PRINCIPAL_ID && isPathInImmutableDir(safe.realRoot, safe.absPath, immutableDirs).blocked) {
         throw new HostError('FILE_READ_ONLY', { relPath: safe.relPath });
       }
 
@@ -362,7 +432,7 @@ export function createProjectJournalHandlers(opts: CreateProjectJournalHandlersO
           relPath: safe.relPath,
           beforeContent: current,
           afterContent: nextContent,
-          source: 'desktop',
+          source: resolveHistorySourceFromInput(input),
           nowMs: opts.now(),
         });
       }

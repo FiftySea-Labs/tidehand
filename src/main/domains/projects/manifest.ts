@@ -188,7 +188,15 @@ function sanitizeSafeRelDirOrTemplate(raw: unknown): string | undefined {
   const segs = trimmed.split('/');
   for (const s of segs) {
     const lower = s.toLowerCase();
-    if (!s || s === '.' || s === '..' || lower === '.tidehand' || lower === '.git' || lower.startsWith('.env')) {
+    if (
+      !s ||
+      s === '.' ||
+      s === '..' ||
+      lower === '.tidehand' ||
+      lower === '.git' ||
+      lower === '.obsidian' ||
+      lower.startsWith('.env')
+    ) {
       return undefined;
     }
   }

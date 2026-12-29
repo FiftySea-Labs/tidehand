@@ -213,6 +213,19 @@ export function MobileProjectComposerCollar(props: {
   );
 }
 
+export function MobileProjectOfflineBanner(props: { theme: MobileTheme; language: MobileLanguage; visible: boolean }) {
+  if (!props.visible) return null;
+  return (
+    <View style={[styles.offlineBanner, { borderBottomColor: props.theme.colors.border }]}>
+      <View style={[styles.offlineRail, { borderLeftColor: props.theme.colors.fieldBorder }]}>
+        <Text style={[styles.offlineText, { color: props.theme.colors.muted }]}>
+          {tMobile(props.language, 'mobile.projects.offlineReadOnlyBanner')}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 export function MobileProjectRolloverNotice(props: {
   theme: MobileTheme;
   language: MobileLanguage;

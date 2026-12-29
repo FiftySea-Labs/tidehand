@@ -117,7 +117,7 @@ function hasBlockedInternalSegment(relPath: string): boolean {
     .filter(Boolean)
     .some((seg) => {
       const lower = seg.toLowerCase();
-      return lower === PROJECT_METADATA_DIR || lower === '.git';
+      return lower === PROJECT_METADATA_DIR || lower === '.git' || lower === '.obsidian';
     });
 }
 

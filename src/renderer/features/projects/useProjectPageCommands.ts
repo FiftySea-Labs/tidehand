@@ -272,8 +272,9 @@ export function attachProjectPageShortcutsAndCommands(params: {
       const onCmd = (ev: Event) => {
         const detail = (ev as CustomEvent<ProjectCommandEventDetail>).detail;
         if (!detail || (detail.projectId && detail.projectId !== pid)) return;
-        if (detail.action === 'open_today_journal') params.openTodayJournal();
-        else if (detail.action === 'toggle_zen') params.toggleZenMode();
+        if (detail.action === 'open_today_journal') {
+          if (params.dailyJournalEnabled()) params.openTodayJournal();
+        } else if (detail.action === 'toggle_zen') params.toggleZenMode();
         else if (detail.action === 'open_tasks_tags') params.openTasksTags();
         else if (detail.action === 'open_search') params.openSearch();
       };

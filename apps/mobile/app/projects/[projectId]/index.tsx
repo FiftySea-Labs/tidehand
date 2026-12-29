@@ -3,7 +3,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { PaneWidthProvider, useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
@@ -12,11 +12,15 @@ import type { MobileFlowSummary } from '../../../src/features/flows/flowStore';
 import { useProjectScreenKeyboardShortcuts } from '../../../src/features/projects/useProjectScreenKeyboardShortcuts';
 import { useMobileProjectFileEditing } from '../../../src/features/projects/editor/useMobileProjectFileEditing';
 import { MobileProjectConversationsList } from '../../../src/features/projects/MobileProjectConversationsSheet';
-import { MobileProjectDetailHeader } from '../../../src/features/projects/MobileProjectDetailHeader';
+import {
+  MobileProjectDetailHeader,
+  MobileProjectOfflineBanner,
+} from '../../../src/features/projects/MobileProjectDetailHeader';
 import { useProjectConversationActions } from '../../../src/features/projects/useProjectConversationActions';
 import { applyMobileFrontmatterPatch } from '../../../src/features/projects/MobileProjectFolderTable';
 import { MobileSlidingSegmentedControl } from '../../../src/features/projects/MobileProjectPrimitives';
 import { MobileProjectStudioOverlays } from '../../../src/features/projects/MobileProjectStudioOverlays';
+import type { MobileStructuredCaptureState } from '../../../src/features/projects/MobileProjectStructuredCaptureModal';
 import {
   MobileProjectStudioChatStage,
   MobileProjectStudioTasksStage,
@@ -26,6 +30,7 @@ import { hostSupportsProjectsV3 } from '../../../src/features/projects/projectV3
 import { hostSupportsProjectsV6 } from '../../../src/features/projects/projectV6Client';
 import { hasProjectsV10Capability } from '../../../src/features/projects/projectV10Client';
 import {
+  buildInitialMobileProjectDetail,
   buildMobileProjectTabOptions,
   dispatchMobileProjectQuickAction,
   isMobileProjectJournalVisible,
@@ -158,15 +163,7 @@ export default function ProjectDetailScreen() {
   const rosterSummary = useMemo(() => projects.find((p) => p.id === projectId) ?? null, [projectId, projects]);
 
   const [detail, setDetail] = useState<MobileProjectDetail | null>(() =>
-    rosterSummary
-      ? {
-          project: rosterSummary,
-          folderLabel: rosterSummary.folderLabel,
-          manifest: rosterSummary.inboxDir ? { schemaVersion: 1, inboxDir: rosterSummary.inboxDir } : undefined,
-          automations: [],
-          remoteGrantMode: rosterSummary.remoteGrantMode,
-        }
-      : null,
+    buildInitialMobileProjectDetail(rosterSummary),
   );
   const padGeo = resolvePadProjectGeometry(adaptive.width);
   const { useWideSplit, padRailWidth, padChatWidth } = padGeo;
@@ -199,6 +196,7 @@ export default function ProjectDetailScreen() {
   const [entryMenuTarget, setEntryMenuTarget] = useState<MobileProjectFileEntry | null>(null);
   const [entryDialog, setEntryDialog] = useState<MobileProjectEntryDialogState>(null);
   const [captureSheet, setCaptureSheet] = useState<{ title: string; targetDir: string; text: string } | null>(null);
+  const [structuredCapture, setStructuredCapture] = useState<MobileStructuredCaptureState | null>(null);
   const [focusDismissedFor, setFocusDismissedFor] = useState<string | undefined>();
   const [nudge, setNudge] = useState<MobileProjectCrossTopicNudge | null>(null);
   const [nudgeDismissedFor, setNudgeDismissedFor] = useState<string | undefined>();
@@ -629,6 +627,7 @@ export default function ProjectDetailScreen() {
         setPhoneTab,
         setPadRailTab,
         setCaptureSheet,
+        setStructuredCapture,
         createProjectEntry,
         refreshDir,
         openFileRelPath,
@@ -816,7 +815,11 @@ export default function ProjectDetailScreen() {
       supportsV6={supportsV6 && isOnline}
       wordCountSummary={wordCountSummary}
       defaultFolderView={activeDirDefaultView}
-      dailyNotePathTemplate={detail?.manifest?.dailyNote?.pathTemplate}
+      dailyNotePathTemplate={
+        isMobileProjectJournalVisible(detail, rosterSummary?.dailyNoteEnabled)
+          ? detail?.manifest?.dailyNote?.pathTemplate
+          : undefined
+      }
       canEdit={canEdit}
       canAddFiles={canEdit}
       isOwner={isOwner}
@@ -1003,15 +1006,7 @@ export default function ProjectDetailScreen() {
           onOpenSettings={openSettingsSheet}
         />
 
-        {!isOnline ? (
-          <View style={[styles.offlineBanner, { borderBottomColor: theme.colors.border }]}>
-            <View style={[styles.offlineRail, { borderLeftColor: theme.colors.fieldBorder }]}>
-              <Text style={[styles.offlineText, { color: theme.colors.muted }]}>
-                {tMobile(language, 'mobile.projects.offlineReadOnlyBanner')}
-              </Text>
-            </View>
-          </View>
-        ) : null}
+        <MobileProjectOfflineBanner theme={theme} language={language} visible={!isOnline} />
 
         {loading ? (
           <View style={styles.centerWrap}>
@@ -1145,6 +1140,12 @@ export default function ProjectDetailScreen() {
           scheduleEditorOpen={scheduleEditorOpen}
           runInputFlow={runInputFlow}
           captureSheet={captureSheet}
+          structuredCapture={structuredCapture}
+          onCloseStructuredCapture={() => setStructuredCapture(null)}
+          onStructuredCaptureSaved={(relPath) => {
+            if (!useWideSplit) setPhoneTab('files');
+            void openFileRelPath(relPath, false);
+          }}
           entryMenuTarget={entryMenuTarget}
           entryDialog={entryDialog}
           conflictSheetProps={fileEditing.conflictSheetProps}

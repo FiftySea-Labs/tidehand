@@ -1,5 +1,5 @@
 import { findOutlineHeadingByAnchor } from '@tidehand/composer-kit';
-import { createEffect, createSignal } from 'solid-js';
+import { createEffect, createSignal, onCleanup } from 'solid-js';
 import type { ProjectDocumentTemplate, ProjectFrontmatterValue } from '../../../../shared/projects';
 import { invoke } from '../../../app/host';
 import type { ProjectFileReadResult } from '../live-types';
@@ -11,11 +11,50 @@ import {
   type OutlineHeading,
 } from '../project-file-utils';
 import type { WikiLinkHoverPreviewState } from '../ProjectHoverPreviewCard';
+import { runProjectFileExportAction } from './projectExportActions';
 import {
   createProjectConflictCopyFile,
   patchProjectFrontmatterOrDraft,
   writeProjectSimpleTextFile,
 } from './projectReadingActions';
+
+export async function runProjectExportWithToast(params: {
+  kind: 'rich' | 'html' | 'pdf';
+  projectId: string;
+  file?: ProjectFileReadResult;
+  docMode: DocStageMode;
+  editDraft: string;
+  isMarkdown: boolean;
+  isHtml: boolean;
+  isRemote: boolean;
+  onCopied: () => void;
+  onExported: () => void;
+  onError: (msg: string) => void;
+}): Promise<void> {
+  if (!params.file) return;
+  try {
+    const content =
+      params.docMode === 'read' && params.isHtml
+        ? undefined
+        : params.docMode === 'read'
+          ? (params.file.content ?? '')
+          : params.editDraft;
+    const outcome = await runProjectFileExportAction({
+      kind: params.kind,
+      projectId: params.projectId,
+      relPath: params.file.relPath,
+      fileName: params.file.name,
+      content,
+      isMarkdown: params.isMarkdown,
+      isHtml: params.isHtml,
+      isRemote: params.isRemote,
+    });
+    if (outcome === 'copied') params.onCopied();
+    else if (outcome === 'exported') params.onExported();
+  } catch (err) {
+    params.onError(err instanceof Error ? err.message : String(err));
+  }
+}
 
 export async function runProjectSaveConflictCopy(params: {
   projectId: string;
@@ -105,6 +144,47 @@ export async function runProjectFrontmatterPatch(params: {
   } catch (err) {
     params.onError((err as { code?: string })?.code === 'FILE_CONFLICT', String(err));
   }
+}
+
+export async function runProjectSaveAndLeave(params: {
+  target: { kind: 'file' | 'dir'; relPath: string; lineNumber?: number } | null | undefined;
+  clearPending: () => void;
+  isCompanionDirty: boolean;
+  saveCompanion: () => Promise<boolean>;
+  isCsvEditableDirty: boolean;
+  saveCsv: () => Promise<boolean>;
+  saveText: () => Promise<boolean>;
+  onDirtyChange?: (v: boolean) => void;
+  onSelectEntry: (sel: { kind: 'file' | 'dir'; relPath: string; lineNumber?: number } | undefined) => void;
+}): Promise<void> {
+  params.clearPending();
+  const ok = params.isCompanionDirty
+    ? await params.saveCompanion()
+    : params.isCsvEditableDirty
+      ? await params.saveCsv()
+      : await params.saveText();
+  if (!ok) return;
+  params.onDirtyChange?.(false);
+  params.onSelectEntry(params.target ?? undefined);
+}
+
+export function runProjectDiscardUnsaved(params: {
+  target: { kind: 'file' | 'dir'; relPath: string; lineNumber?: number } | null | undefined;
+  clearPending: () => void;
+  clearLocalDraft: () => void;
+  setDirty: (v: boolean) => void;
+  setCsvDirty: (v: boolean) => void;
+  setCompanionDirty: (v: boolean) => void;
+  onDirtyChange?: (v: boolean) => void;
+  onSelectEntry: (sel: { kind: 'file' | 'dir'; relPath: string; lineNumber?: number } | undefined) => void;
+}): void {
+  params.clearPending();
+  params.clearLocalDraft();
+  params.setDirty(false);
+  params.setCsvDirty(false);
+  params.setCompanionDirty(false);
+  params.onDirtyChange?.(false);
+  params.onSelectEntry(params.target ?? undefined);
 }
 
 export function buildProjectReloadDiskReset(params: {
@@ -197,25 +277,55 @@ export function useProjectStageAutosaveAndPreviewEffects(params: {
 
 export function useProjectWikiHoverPreview(projectId: () => string) {
   const [preview, setPreview] = createSignal<WikiLinkHoverPreviewState>();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let openTimer: ReturnType<typeof setTimeout> | undefined;
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+  let reqSeq = 0;
+
+  function cancelTimers() {
+    if (openTimer) clearTimeout(openTimer);
+    if (hideTimer) clearTimeout(hideTimer);
+    openTimer = undefined;
+    hideTimer = undefined;
+  }
 
   function dismiss() {
-    if (timer) clearTimeout(timer);
-    timer = undefined;
+    reqSeq += 1;
+    cancelTimers();
     setPreview(undefined);
   }
+
+  function keepOpen() {
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = undefined;
+    }
+  }
+
+  function scheduleHide() {
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      setPreview(undefined);
+    }, 220);
+  }
+
+  onCleanup(() => {
+    reqSeq += 1;
+    cancelTimers();
+  });
 
   function handleMouseOver(e: MouseEvent) {
     const el = (e.target as HTMLElement | null)?.closest('.cm-lp-wikilink, a[data-wiki-target]') as HTMLElement | null;
     if (!el) return;
     const rawTarget = (el.dataset.wikiTarget || el.textContent || '').trim();
     if (!rawTarget) return;
-    if (timer) clearTimeout(timer);
+    cancelTimers();
     const x = e.clientX;
     const y = e.clientY;
-    timer = setTimeout(() => {
-      void resolveProjectEmbedNote(projectId(), rawTarget.split('#')[0] ?? rawTarget).then((res) => {
-        if (!res) return;
+    const seq = ++reqSeq;
+    const activePid = projectId();
+    openTimer = setTimeout(() => {
+      void resolveProjectEmbedNote(activePid, rawTarget.split('#')[0] ?? rawTarget).then((res) => {
+        if (!res || seq !== reqSeq || projectId() !== activePid) return;
         setPreview({ target: rawTarget, title: res.title, relPath: res.relPath, excerpt: res.excerpt, x, y });
       });
     }, 360);
@@ -224,11 +334,14 @@ export function useProjectWikiHoverPreview(projectId: () => string) {
   function handleMouseOut(e: MouseEvent) {
     const el = (e.target as HTMLElement | null)?.closest('.cm-lp-wikilink, a[data-wiki-target]');
     if (!el) return;
-    if (timer) clearTimeout(timer);
-    timer = undefined;
+    if (openTimer) {
+      clearTimeout(openTimer);
+      openTimer = undefined;
+    }
+    scheduleHide();
   }
 
-  return { preview, dismiss, handleMouseOver, handleMouseOut };
+  return { preview, dismiss, keepOpen, handleMouseOver, handleMouseOut };
 }
 
 export async function saveProjectTextFileWithConflict(params: {

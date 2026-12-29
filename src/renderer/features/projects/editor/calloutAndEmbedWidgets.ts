@@ -123,10 +123,15 @@ export type EmbedNoteResolver = (
   heading?: string,
 ) => Promise<{ relPath: string; title: string; excerpt: string } | null>;
 
-const embedNoteCache = new Map<string, { relPath: string; title: string; excerpt: string } | null>();
+const EMBED_CACHE_TTL_MS = 30_000;
+const embedNoteCache = new Map<
+  string,
+  { value: { relPath: string; title: string; excerpt: string } | null; cachedAt: number }
+>();
 
 export class EmbedNoteWidget extends WidgetType {
   constructor(
+    readonly cacheScopeKey: string,
     readonly target: string,
     readonly heading: string | undefined,
     readonly resolver: EmbedNoteResolver | undefined,
@@ -136,7 +141,7 @@ export class EmbedNoteWidget extends WidgetType {
   }
 
   eq(other: EmbedNoteWidget): boolean {
-    return this.target === other.target && this.heading === other.heading;
+    return this.cacheScopeKey === other.cacheScopeKey && this.target === other.target && this.heading === other.heading;
   }
 
   toDOM(): HTMLElement {
@@ -167,7 +172,7 @@ export class EmbedNoteWidget extends WidgetType {
     body.textContent = '…';
     box.appendChild(body);
 
-    const cacheKey = `${this.target}::${this.heading ?? ''}`;
+    const cacheKey = `${this.cacheScopeKey}::${this.target}::${this.heading ?? ''}`;
     const apply = (res: { relPath: string; title: string; excerpt: string } | null) => {
       if (!box.isConnected) return;
       if (!res) {
@@ -179,13 +184,14 @@ export class EmbedNoteWidget extends WidgetType {
       body.textContent = res.excerpt || '(Empty note)';
     };
 
-    if (embedNoteCache.has(cacheKey)) {
-      apply(embedNoteCache.get(cacheKey) ?? null);
+    const cached = embedNoteCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < EMBED_CACHE_TTL_MS) {
+      apply(cached.value);
     } else if (this.resolver) {
       void this.resolver(this.target, this.heading)
         .then((res) => {
           if (embedNoteCache.size > 120) embedNoteCache.clear();
-          embedNoteCache.set(cacheKey, res);
+          embedNoteCache.set(cacheKey, { value: res, cachedAt: Date.now() });
           apply(res);
         })
         .catch(() => apply(null));

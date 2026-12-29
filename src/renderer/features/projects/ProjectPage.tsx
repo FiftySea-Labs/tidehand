@@ -360,8 +360,11 @@ export function ProjectPage(props: {
   );
 
   const supportsV10 = () => !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('projects-v10'));
-  const dailyJournalEnabled = () =>
-    isProjectDailyNoteEnabled(detail.data()?.manifest?.dailyNote) || Boolean(props.project.dailyNoteEnabled);
+  const dailyJournalEnabled = () => {
+    const loaded = detail.data();
+    if (loaded) return isProjectDailyNoteEnabled(loaded.manifest?.dailyNote);
+    return Boolean(props.project.dailyNoteEnabled);
+  };
 
   const triggerOpenTodayJournal = () => {
     setTopTab('home');

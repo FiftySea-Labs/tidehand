@@ -10,7 +10,10 @@ import { parseDraftFrontmatter } from './editor/frontmatterDraft';
 import { resolveProjectMarkdownImageUrl } from './editor/projectAssetUrlCache';
 import {
   buildProjectReloadDiskReset,
+  runProjectDiscardUnsaved,
+  runProjectExportWithToast,
   runProjectFrontmatterPatch,
+  runProjectSaveAndLeave,
   runProjectSaveConflictCopy,
   runProjectSaveCsvEdit,
   saveProjectTextFileWithConflict,
@@ -25,7 +28,6 @@ import {
   saveProjectDraft,
   writeProjectAutoSavePref,
 } from './editor/projectDraftStore';
-import { runProjectFileExportAction } from './editor/projectExportActions';
 import {
   canSpeakProjectFile,
   isProjectFileCurrentlyReading,
@@ -288,7 +290,11 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   createEffect(
     () => ({ f: fileQuery.data(), canEdit: canEditCurrentFile(), isMd: isMarkdownFile(), kind: props.selection.kind }),
     ({ f, canEdit, isMd, kind }) => {
-      if (kind !== 'file' || !f || !canEdit || !isMd) return;
+      if (kind !== 'file') {
+        autoOpenedKey = '';
+        return;
+      }
+      if (!f || !canEdit || !isMd) return;
       const key = `${props.project.id}:${f.relPath}`;
       if (autoOpenedKey === key) return;
       autoOpenedKey = key;
@@ -690,32 +696,20 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     return r ? { url: r.url, name: r.name } : null;
   };
 
-  const handleExportAction = async (kind: 'rich' | 'html' | 'pdf') => {
-    const f = fileQuery.data();
-    if (!f) return;
-    try {
-      const content =
-        docMode() === 'read' && htmlPreview.isHtmlFile()
-          ? undefined
-          : docMode() === 'read'
-            ? (f.content ?? '')
-            : editDraft();
-      const outcome = await runProjectFileExportAction({
-        kind,
-        projectId: props.project.id,
-        relPath: f.relPath,
-        fileName: f.name,
-        content,
-        isMarkdown: isMarkdownFile(),
-        isHtml: htmlPreview.isHtmlFile(),
-        isRemote: remote.isRemote(),
-      });
-      if (outcome === 'copied') toast.success(t('desktop.projects.exportCopiedRichText'));
-      else if (outcome === 'exported') toast.success(t('desktop.projects.exportSuccess'));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const handleExportAction = (kind: 'rich' | 'html' | 'pdf') =>
+    runProjectExportWithToast({
+      kind,
+      projectId: props.project.id,
+      file: fileQuery.data(),
+      docMode: docMode(),
+      editDraft: editDraft(),
+      isMarkdown: isMarkdownFile(),
+      isHtml: htmlPreview.isHtmlFile(),
+      isRemote: remote.isRemote(),
+      onCopied: () => toast.success(t('desktop.projects.exportCopiedRichText')),
+      onExported: () => toast.success(t('desktop.projects.exportSuccess')),
+      onError: (msg) => toast.error(msg),
+    });
 
   const openProjectLinkTarget = (rawTarget: string) =>
     resolveAndOpenProjectLink({
@@ -1139,6 +1133,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       <ProjectHoverPreviewCard
         preview={wikiHover.preview()}
         onOpen={(relPath) => requestNavigation({ kind: 'file', relPath })}
+        onKeepOpen={wikiHover.keepOpen}
         onDismiss={wikiHover.dismiss}
       />
       <ProjectStageDialogs
@@ -1165,31 +1160,31 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         onCloseConflict={() => setConflictState(undefined)}
         pendingNavOpen={pendingNav() !== undefined}
         onStayUnsaved={() => setPendingNav(undefined)}
-        onDiscardUnsaved={() => {
-          const target = pendingNav();
-          setPendingNav(undefined);
-          clearLocalDraft();
-          setDirty(false);
-          setCsvDirty(false);
-          companionNotes.setDirty(false);
-          props.onDirtyChange?.(false);
-          props.onSelectEntry(target ?? undefined);
-        }}
-        onSaveAndLeave={() => {
-          const target = pendingNav();
-          setPendingNav(undefined);
-          const saveAction = companionNotes.dirty()
-            ? companionNotes.save({ exitEdit: true }).then(() => !companionNotes.dirty())
-            : csvDirty() && !rawCsvMode()
-              ? saveCsvEdit()
-              : saveTextEdit(undefined, true);
-          void saveAction.then((ok) => {
-            if (ok) {
-              props.onDirtyChange?.(false);
-              props.onSelectEntry(target ?? undefined);
-            }
-          });
-        }}
+        onDiscardUnsaved={() =>
+          runProjectDiscardUnsaved({
+            target: pendingNav(),
+            clearPending: () => setPendingNav(undefined),
+            clearLocalDraft,
+            setDirty,
+            setCsvDirty,
+            setCompanionDirty: companionNotes.setDirty,
+            onDirtyChange: props.onDirtyChange,
+            onSelectEntry: props.onSelectEntry,
+          })
+        }
+        onSaveAndLeave={() =>
+          void runProjectSaveAndLeave({
+            target: pendingNav(),
+            clearPending: () => setPendingNav(undefined),
+            isCompanionDirty: companionNotes.dirty(),
+            saveCompanion: () => companionNotes.save({ exitEdit: true }).then(() => !companionNotes.dirty()),
+            isCsvEditableDirty: csvDirty() && !rawCsvMode(),
+            saveCsv: saveCsvEdit,
+            saveText: () => saveTextEdit(undefined, true),
+            onDirtyChange: props.onDirtyChange,
+            onSelectEntry: props.onSelectEntry,
+          })
+        }
       />
     </section>
   );

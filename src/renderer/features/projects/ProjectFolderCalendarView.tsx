@@ -4,7 +4,12 @@ import {
   type ProjectCalendarSubModePref,
 } from '@tidehand/composer-kit';
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
-import type { ProjectManifestV1, ProjectTimelineItem, ProjectTimelineListResult } from '../../../shared/projects';
+import {
+  isProjectDailyNoteEnabled,
+  type ProjectManifestV1,
+  type ProjectTimelineItem,
+  type ProjectTimelineListResult,
+} from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -187,6 +192,7 @@ export function ProjectFolderCalendarView(props: {
   });
 
   const isDailyNoteDir = createMemo(() => {
+    if (!isProjectDailyNoteEnabled(props.manifest?.dailyNote)) return false;
     const tpl = props.manifest?.dailyNote?.pathTemplate;
     if (!tpl) return false;
     const cleanDir = props.relDir.replace(/^\/+|\/+$/g, '');

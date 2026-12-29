@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ProjectPropertiesSummary, ProjectTasksListResult } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
@@ -89,6 +89,14 @@ export function ProjectTagTaskRail(props: {
     true,
   );
 
+  // Clear stale optimistic checkbox overrides whenever project switches or authoritative list refreshes.
+  createEffect(
+    () => ({ projectId: props.projectId, items: tasksQuery.data()?.items }),
+    () => {
+      setOptimisticChecked({});
+    },
+  );
+
   const tagTree = createMemo(() => buildNestedTagTree(propsSummaryQuery.data()?.tags ?? []));
   const todayIso = () => {
     const now = new Date();
@@ -97,7 +105,7 @@ export function ProjectTagTaskRail(props: {
 
   async function handleToggleTask(relPath: string, lineNumber: number, checked: boolean) {
     if (!props.canWrite || togglingKey()) return;
-    const key = `${relPath}:${lineNumber}`;
+    const key = `${props.projectId}:${relPath}:${lineNumber}`;
     setTogglingKey(key);
     setOptimisticChecked((prev) => ({ ...prev, [key]: !checked }));
     try {
@@ -218,7 +226,7 @@ export function ProjectTagTaskRail(props: {
           >
             <For each={tasksQuery.data()?.items ?? []}>
               {(task) => {
-                const key = `${task.relPath}:${task.lineNumber}`;
+                const key = `${props.projectId}:${task.relPath}:${task.lineNumber}`;
                 const isChecked = () => optimisticChecked()[key] ?? task.checked;
                 const overdue = () => !isChecked() && Boolean(task.dueDate && task.dueDate < todayIso());
                 return (

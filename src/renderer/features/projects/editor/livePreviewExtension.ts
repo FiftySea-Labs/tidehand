@@ -29,6 +29,7 @@ export interface LivePreviewCallbacks {
   onToggleCheckbox?: (from: number, to: number, checked: boolean) => void;
   imageResolver?: LivePreviewImageResolver;
   embedNoteResolver?: EmbedNoteResolver;
+  embedCacheScope?: string;
   labels?: LivePreviewWidgetLabels;
 }
 
@@ -303,6 +304,7 @@ function buildBlockPreviewDecorations(state: EditorState, callbacks: LivePreview
         deco: Decoration.replace({
           block: true,
           widget: new EmbedNoteWidget(
+            callbacks.embedCacheScope ?? 'default',
             cleanFile,
             headingPart?.trim() || undefined,
             callbacks.embedNoteResolver,

@@ -192,6 +192,7 @@ export function ProjectMarkdownEditor(props: {
           onOpenLink: (target) => props.onOpenLink?.(target),
           imageResolver,
           embedNoteResolver: resolveEmbedNote,
+          embedCacheScope: `${remote.activeHost()?.hostId ?? 'local'}::${props.projectId}`,
           labels: {
             loadRemoteImage: t('desktop.projects.widgetLoadRemoteImage'),
             addRow: t('desktop.projects.widgetAddRow'),
@@ -766,6 +767,8 @@ export function ProjectMarkdownEditor(props: {
       lastEmittedValue = props.value;
       setSelectionState({ from: 0, to: 0, text: '' });
       setCustomRewriteOpen(false);
+      setInsertAiPos(undefined);
+      setTemplatePickerPos(undefined);
       props.onComposingChange?.(false);
       discardInlineAiDiff();
       view.setState(createEditorStateForDoc(props.value, props.mode, isMd, Boolean(props.readOnly)));

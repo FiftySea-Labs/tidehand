@@ -25,7 +25,7 @@ import {
 import { OWNER_PRINCIPAL_ID, getProjectExcludedSubdirs, type RemoteAclStore } from '../../remote/acl';
 import { resolveCallerPrincipalId } from '../entity-list-enrichment';
 import { integer, optionalText, text } from '../common';
-import { captureProjectFileSnapshot } from './file-history';
+import { captureProjectFileSnapshot, type ProjectFileHistorySource } from './file-history';
 import { resolveSafeProjectPath } from './files';
 import { invalidateProjectIndexCache, syncProjectIndex } from './indexer-core';
 import { writeFileAtomicChecked } from './manifest';
@@ -148,7 +148,7 @@ export function createProjectTasksHandlers(opts: CreateProjectTasksHandlersOptio
       }
       const callerId = resolveCallerPrincipalId(input);
       const immutableDirs = readProjectImmutableDirsSync(project.rootPath);
-      if (callerId !== OWNER_PRINCIPAL_ID && isPathInImmutableDir(safe.realRoot, safe.absPath, immutableDirs)) {
+      if (callerId !== OWNER_PRINCIPAL_ID && isPathInImmutableDir(safe.realRoot, safe.absPath, immutableDirs).blocked) {
         throw new HostError('FILE_READ_ONLY', { relPath: safe.relPath });
       }
 
@@ -177,6 +177,11 @@ export function createProjectTasksHandlers(opts: CreateProjectTasksHandlersOptio
       const nextChecked = !currentlyChecked;
       lines[idx] = `${match[1]}[${nextChecked ? 'x' : ' '}]${match[3]}`;
       const nextContent = lines.join(eol);
+      const origin = input.origin as Data | undefined;
+      const historySource: ProjectFileHistorySource =
+        origin && (origin.remote === true || origin.clientKind === 'mobile' || typeof origin.transport === 'string')
+          ? 'mobile'
+          : 'desktop';
       if (opts.dataRoot) {
         captureProjectFileSnapshot({
           dataRoot: opts.dataRoot,
@@ -184,7 +189,7 @@ export function createProjectTasksHandlers(opts: CreateProjectTasksHandlersOptio
           relPath: safe.relPath,
           beforeContent: raw,
           afterContent: nextContent,
-          source: 'desktop',
+          source: historySource,
           nowMs: opts.now(),
         });
       }

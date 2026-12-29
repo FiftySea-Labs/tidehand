@@ -12,6 +12,7 @@ export interface WikiLinkHoverPreviewState {
 export function ProjectHoverPreviewCard(props: {
   preview?: WikiLinkHoverPreviewState;
   onOpen: (relPath: string) => void;
+  onKeepOpen?: () => void;
   onDismiss: () => void;
 }) {
   return (
@@ -23,6 +24,7 @@ export function ProjectHoverPreviewCard(props: {
             left: `${Math.min(window.innerWidth - 340, Math.max(12, p().x))}px`,
             top: `${Math.min(window.innerHeight - 220, Math.max(12, p().y + 16))}px`,
           }}
+          onMouseEnter={props.onKeepOpen}
           onMouseLeave={props.onDismiss}
           onClick={() => {
             props.onOpen(p().relPath);

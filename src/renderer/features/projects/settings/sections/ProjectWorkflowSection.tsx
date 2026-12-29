@@ -127,6 +127,7 @@ export function ProjectWorkflowSection(props: {
     if (next && !dailyPathDraft().trim()) {
       const obsPath = props.detail?.obsidianConfig?.dailyNotesPathTemplate;
       setDailyPathDraft(obsPath || DEFAULT_PROJECT_DAILY_NOTE_PATH_TEMPLATE);
+      setDailyRolloverDraft(true);
     }
   }
 

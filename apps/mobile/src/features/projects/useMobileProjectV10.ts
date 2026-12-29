@@ -6,10 +6,33 @@
 import { Alert } from 'react-native';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import type { MobileProjectCaptureFieldSpec, MobileProjectDetail, MobileProjectQuickAction } from './projectClient';
+import type { MobileStructuredCaptureState } from './MobileProjectStructuredCaptureModal';
+import type {
+  MobileProjectCaptureFieldSpec,
+  MobileProjectDetail,
+  MobileProjectQuickAction,
+  MobileProjectSummary,
+} from './projectClient';
+
+export function buildInitialMobileProjectDetail(
+  rosterSummary: MobileProjectSummary | null,
+): MobileProjectDetail | null {
+  if (!rosterSummary) return null;
+  return {
+    project: rosterSummary,
+    folderLabel: rosterSummary.folderLabel,
+    manifest: rosterSummary.inboxDir ? { schemaVersion: 1, inboxDir: rosterSummary.inboxDir } : undefined,
+    automations: [],
+    remoteGrantMode: rosterSummary.remoteGrantMode,
+  };
+}
 import { resolveQuickCaptureDailyNoteRelPath } from './quick-capture/quickCaptureActions';
 import { resolveProjectQuickActionDispatch } from './useProjectQuickActions';
 import { isMobileProjectDailyNoteEnabled } from './projectV10Client';
+
+function formatLocalIsoDateMobile(now = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
 
 export function dispatchMobileProjectQuickAction(params: {
   action: MobileProjectQuickAction;
@@ -27,6 +50,7 @@ export function dispatchMobileProjectQuickAction(params: {
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
   setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
   setCaptureSheet: (sheet: { title: string; targetDir: string; text: string } | null) => void;
+  setStructuredCapture?: (state: MobileStructuredCaptureState | null) => void;
   createProjectEntry: (p: {
     projectId: string;
     parentRelDir?: string;
@@ -60,6 +84,7 @@ export function dispatchMobileProjectQuickAction(params: {
       refreshDir: params.refreshDir,
       openFileRelPath: params.openFileRelPath,
       onOpenSimpleCapture: params.setCaptureSheet,
+      onOpenStructuredCapture: params.setStructuredCapture,
       onAfterOpenFile: () => {
         if (!params.useWideSplit) params.setPhoneTab('files');
       },
@@ -114,7 +139,7 @@ export function isMobileProjectJournalVisible(
   detail: MobileProjectDetail | null,
   rosterDailyEnabled?: boolean,
 ): boolean {
-  if (detail?.manifest?.dailyNote) return isMobileProjectDailyNoteEnabled(detail.manifest.dailyNote);
+  if (detail) return isMobileProjectDailyNoteEnabled(detail.manifest?.dailyNote);
   return Boolean(rosterDailyEnabled);
 }
 
@@ -162,9 +187,10 @@ export async function runMobileOpenTodayJournal(params: {
       await params.openFileRelPath(res.relPath, true);
       return;
     }
-    const rel = resolveQuickCaptureDailyNoteRelPath(new Date(), params.detail?.manifest?.dailyNote?.pathTemplate);
+    const now = new Date();
+    const rel = resolveQuickCaptureDailyNoteRelPath(now, params.detail?.manifest?.dailyNote?.pathTemplate);
     const slash = rel.lastIndexOf('/');
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = formatLocalIsoDateMobile(now);
     const res = await params.createProjectEntry({
       projectId: params.projectId,
       parentRelDir: slash > 0 ? rel.slice(0, slash) : '',
@@ -204,6 +230,7 @@ export async function runMobileQuickActionCapture(params: {
   refreshDir: () => Promise<void>;
   openFileRelPath: (relPath: string, openInEdit?: boolean) => Promise<void>;
   onOpenSimpleCapture: (sheet: { title: string; targetDir: string; text: string }) => void;
+  onOpenStructuredCapture?: (state: MobileStructuredCaptureState) => void;
   onAfterOpenFile?: () => void;
 }): Promise<void> {
   const { dispatch, detail } = params;
@@ -228,6 +255,23 @@ export async function runMobileQuickActionCapture(params: {
       }
       return;
     }
+  }
+  if (
+    params.onOpenStructuredCapture &&
+    ((dispatch.fields && dispatch.fields.length > 0) || dispatch.captureMode === 'append_daily')
+  ) {
+    const effectiveFields: MobileProjectCaptureFieldSpec[] =
+      dispatch.fields && dispatch.fields.length > 0
+        ? dispatch.fields
+        : [{ key: 'note', label: dispatch.title, type: 'textarea', required: true, placement: 'body' }];
+    params.onOpenStructuredCapture({
+      title: dispatch.title,
+      targetDir: dispatch.targetDir,
+      captureMode: dispatch.captureMode,
+      targetPathTemplate: dispatch.targetPathTemplate,
+      fields: effectiveFields,
+    });
+    return;
   }
   params.onOpenSimpleCapture({ title: dispatch.title, targetDir: dispatch.targetDir, text: '' });
 }

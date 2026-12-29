@@ -262,4 +262,192 @@ describe('projects-v10: Daily Journal Closure & Obsidian Knowledge Workbench', (
       env.cleanup();
     }
   });
+
+  it('CR regressions: enforces non-owner collaborate/immutableDirs/excludedSubdirs, blocks .obsidian writes, validates calendar dates, supports segmented templates, and honors rolloverUnfinishedTasks=false', () => {
+    const env = createFixtureEnv();
+    try {
+      mkdirSync(join(env.projectDir, '.obsidian'), { recursive: true });
+      mkdirSync(join(env.projectDir, 'Private'), { recursive: true });
+      mkdirSync(join(env.projectDir, 'Locked'), { recursive: true });
+      mkdirSync(join(env.projectDir, 'Journal', '2026', '12'), { recursive: true });
+      writeFileSync(
+        join(env.projectDir, '.obsidian', 'daily-notes.json'),
+        JSON.stringify({ folder: 'Journal', format: 'YYYY/MM/DD', template: 'Private/secret-tpl' }),
+        'utf8',
+      );
+      writeFileSync(join(env.projectDir, 'Private', 'secret-tpl.md'), '# SECRET TEMPLATE DO NOT LEAK\n', 'utf8');
+      writeFileSync(
+        join(env.projectDir, 'Private', 'secret.md'),
+        '# Secret\n\n- [ ] Hidden secret task\nMentions PublicNote.\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(env.projectDir, 'Locked', 'frozen.md'),
+        '# Frozen\n\n- [ ] Frozen task\nMentions PublicNote.\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(env.projectDir, 'Journal', '2026', '12', '28.md'),
+        '---\ndate: 2026-12-28\n---\n\n# 2026-12-28\n\n- [ ] Unfinished segmented task\n',
+        'utf8',
+      );
+      writeFileSync(join(env.projectDir, 'PublicNote.md'), '# PublicNote\n\n- [ ] Public open task\n', 'utf8');
+      writeFileSync(
+        join(env.projectDir, 'Draft.md'),
+        '---\ntitle: Draft\n---\n\n```\nPublicNote inside code fence\n```\n\nPlain PublicNote mention.\n',
+        'utf8',
+      );
+
+      const created = env.projects.createProject({
+        name: 'ACL Hardening',
+        rootPath: env.projectDir,
+        leadBotId: 'bot_lead',
+        immutableDirs: ['Locked'],
+      });
+
+      // 1. Block .obsidian in dailyNote.pathTemplate
+      assert.throws(
+        () =>
+          env.projects.updateProject({
+            projectId: created.id,
+            dailyNote: { enabled: true, pathTemplate: '.obsidian/injected-{{YYYY-MM-DD}}.md' },
+          }),
+        /INVALID_FIELD/,
+      );
+
+      // 2. Set segmented pathTemplate with rolloverUnfinishedTasks: false
+      env.projects.updateProject({
+        projectId: created.id,
+        dailyNote: {
+          enabled: true,
+          pathTemplate: 'Journal/{{YYYY}}/{{MM}}/{{DD}}.md',
+          rolloverUnfinishedTasks: false,
+        },
+      });
+
+      // 3. Reject impossible calendar date 2026-02-31
+      assert.throws(
+        () => env.projects.handlers['projects.journal.openOrCreate']({ projectId: created.id, date: '2026-02-31' }),
+        /INVALID_FIELD/,
+      );
+
+      // 4. Configure non-owner remote collaborator with Private excluded
+      env.aclStore.savePrincipal({
+        id: 'peer_collab',
+        displayName: 'Collab',
+        preset: 'collaborator',
+        projects: {
+          grants: { [created.id]: 'collaborate' },
+          scopes: { [created.id]: { excludedSubdirs: ['Private'] } },
+        },
+      });
+      const collabOrigin = { principalId: 'peer_collab', remote: true };
+
+      // 5. Non-owner succeeds on normal paths (previously failed 100% due to missing `.blocked`)
+      const opened = env.projects.handlers['projects.journal.openOrCreate']({
+        projectId: created.id,
+        date: '2026-12-29',
+        origin: collabOrigin,
+      }) as ProjectJournalOpenResult;
+      assert.equal(opened.created, true);
+      assert.equal(opened.relPath, 'Journal/2026/12/29.md');
+      assert.equal(opened.prevDate, '2026-12-28');
+      assert.equal(opened.prevRelPath, 'Journal/2026/12/28.md');
+      assert.equal(opened.unfinishedFromPrev, undefined, 'rolloverUnfinishedTasks:false must suppress carryover');
+      assert.equal(
+        readFileSync(join(env.projectDir, opened.relPath), 'utf8').includes('SECRET TEMPLATE'),
+        false,
+        'excludedSubdirs must prevent leaking .obsidian external template',
+      );
+
+      // Rollover succeeds for non-owner on normal file
+      const rolled = env.projects.handlers['projects.journal.rolloverTasks']({
+        projectId: created.id,
+        targetRelPath: opened.relPath,
+        tasks: ['Carry task'],
+        origin: collabOrigin,
+      }) as { addedCount: number };
+      assert.equal(rolled.addedCount, 1);
+
+      // Toggle succeeds for non-owner on PublicNote.md, fails FILE_READ_ONLY on Locked/frozen.md, fails FILE_NOT_FOUND on Private/secret.md
+      const toggledPublic = env.projects.handlers['projects.tasks.toggle']({
+        projectId: created.id,
+        relPath: 'PublicNote.md',
+        lineNumber: 3,
+        expectedChecked: false,
+        origin: collabOrigin,
+      }) as { checked: boolean };
+      assert.equal(toggledPublic.checked, true);
+      assert.throws(
+        () =>
+          env.projects.handlers['projects.tasks.toggle']({
+            projectId: created.id,
+            relPath: 'Locked/frozen.md',
+            lineNumber: 3,
+            origin: collabOrigin,
+          }),
+        /FILE_READ_ONLY/,
+      );
+      assert.throws(
+        () =>
+          env.projects.handlers['projects.tasks.toggle']({
+            projectId: created.id,
+            relPath: 'Private/secret.md',
+            lineNumber: 3,
+            origin: collabOrigin,
+          }),
+        /FILE_NOT_FOUND/,
+      );
+
+      // Tasks list & context exclude Private/ completely for non-owner
+      const collabTasks = env.projects.handlers['projects.tasks.list']({
+        projectId: created.id,
+        status: 'all',
+        origin: collabOrigin,
+      }) as ProjectTasksListResult;
+      assert.equal(
+        collabTasks.items.some((t) => t.relPath.startsWith('Private/')),
+        false,
+      );
+
+      const collabCtx = env.projects.handlers['projects.files.context']({
+        projectId: created.id,
+        relPath: 'PublicNote.md',
+        origin: collabOrigin,
+      }) as ProjectFileContextResult;
+      assert.equal(
+        collabCtx.unlinkedMentions.some((m) => m.relPath.startsWith('Private/')),
+        false,
+      );
+      const draftMention = collabCtx.unlinkedMentions.find((m) => m.relPath === 'Draft.md');
+      assert.ok(draftMention);
+
+      // linkMention rejects unsafe targetLink with brackets/newlines and succeeds for non-owner on prose line
+      assert.throws(
+        () =>
+          env.projects.handlers['projects.files.linkMention']({
+            projectId: created.id,
+            sourceRelPath: 'Draft.md',
+            lineNumber: draftMention.lineNumber,
+            matchedTerm: 'PublicNote',
+            targetLink: 'Bad]]\nInject',
+            origin: collabOrigin,
+          }),
+        /INVALID_FIELD/,
+      );
+      env.projects.handlers['projects.files.linkMention']({
+        projectId: created.id,
+        sourceRelPath: 'Draft.md',
+        lineNumber: draftMention.lineNumber,
+        matchedTerm: 'PublicNote',
+        targetLink: 'PublicNote',
+        origin: collabOrigin,
+      });
+      const draftAfter = readFileSync(join(env.projectDir, 'Draft.md'), 'utf8');
+      assert.ok(draftAfter.includes('```\nPublicNote inside code fence\n```'), 'must never rewrite inside code fence');
+      assert.ok(draftAfter.includes('Plain [[PublicNote]] mention.'));
+    } finally {
+      env.cleanup();
+    }
+  });
 });
