@@ -47,6 +47,7 @@ import { BotSplitWorkspace } from './page/BotSplitWorkspace';
 import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
 import { ChatLocalFilePreviewHost, createChatLocalFilePreview } from './files/ChatLocalFilePreviewHost';
 import { BotTerminalHost } from './page/BotTerminalHost';
+import { resolveContextAwareSessionRoute } from '../sessions/sessions-routing';
 import { BotWorkspaceHeaderActions } from './page/BotWorkspaceHeaderActions';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
 import { BOT_REFRESH_SCOPES, reportFocusedBotConversation, type BotPageProps } from './page/bot-page-actions';
@@ -280,7 +281,7 @@ export function BotPage(props: BotPageProps) {
     },
     onSessionResolved: (botIdAtSend, resolvedSessionId) => {
       if (resolvedSessionId !== selected() || !props.sessionId) {
-        go(`bots/${botIdAtSend}/${resolvedSessionId}`);
+        go(resolveContextAwareSessionRoute('bot', botIdAtSend, resolvedSessionId));
       }
     },
   });

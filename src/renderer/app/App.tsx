@@ -837,8 +837,8 @@ export function App() {
       const flowId = selectedFlow();
       const projectId = selectedProject();
       const routeStr = parts().join('/');
-      if (page() === 'sessions' && parts().length > 1) {
-        lastSessionsRoute = routeStr;
+      if (page() === 'sessions') {
+        lastSessionsRoute = parts().length > 1 ? routeStr : undefined;
       }
       if (page() !== 'inbox') {
         lastNonInboxRoute = routeStr;

@@ -292,9 +292,10 @@ export function SessionsSidebarMenus(props: SessionsSidebarMenusProps) {
                     role="menuitem"
                     class="sessions-menu-item"
                     onClick={() => {
-                      const pid = item().projectId!;
+                      const target = item();
+                      const pid = target.projectId!;
                       props.onCloseRowMenu();
-                      go(`projects/${encodeURIComponent(pid)}`);
+                      go(`projects/${encodeURIComponent(pid)}?sessionId=${encodeURIComponent(target.sessionId)}`);
                       props.onNavigate();
                     }}
                   >

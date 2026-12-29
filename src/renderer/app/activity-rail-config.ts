@@ -109,6 +109,8 @@ export function writeRailVisibleDomains(
       }
     }
     const effective = sanitized.length > 0 ? sanitized : [...DEFAULT_VISIBLE_RAIL_DOMAINS];
+    // Always clear legacy v1 key once v2 writes or resets, so resetting to defaults never resurrects v1 on reload.
+    store.removeItem(LEGACY_RAIL_LAYOUT_STORAGE_KEY);
     if (isDefaultRailLayout(effective)) {
       store.removeItem(RAIL_LAYOUT_STORAGE_KEY);
     } else {

@@ -144,6 +144,7 @@ export function WorkspaceContextList(props: WorkspaceContextListProps) {
         onStatusFilterChange={props.sessionsHub.setStatusFilter}
         onIncludeAutomationChange={props.sessionsHub.setIncludeAutomation}
         onRefresh={props.sessionsHub.overview.refresh}
+        onSessionDeleted={props.sessionsHub.markSessionDeleted}
         onSearch={props.onSearch}
         onNavigate={props.onNavigate}
         onPointerEnter={props.onPointerEnter}

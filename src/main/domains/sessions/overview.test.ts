@@ -3,7 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { SessionsOverviewResponseDto } from '@tidehand/remote-protocol';
+import {
+  buildLegacySessionsOverviewFallback,
+  LEGACY_DEFAULT_SESSION_SENTINEL,
+  type SessionsOverviewResponseDto,
+} from '@tidehand/remote-protocol';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../../remote/acl';
 import { openWorkspace } from '../../storage/sqlite';
@@ -269,7 +273,7 @@ test('sessions.overview ACL result filter strips unauthorized BOTs, Projects, an
     const policy = aclStore.resolvePolicy(member.id);
     const enforcer = createRemoteAclEnforcer({ store, aclStore });
 
-    const raw = buildSessionsOverview({ store, now: () => now }, { origin: { principalId: member.id } });
+    const raw = buildSessionsOverview({ store, aclStore, now: () => now }, { origin: { principalId: member.id } });
     const filtered = enforcer.filterRpcResult(policy, 'sessions.overview', {}, raw) as SessionsOverviewResponseDto;
 
     const ids = filtered.items.map((i) => i.sessionId);
@@ -278,6 +282,220 @@ test('sessions.overview ACL result filter strips unauthorized BOTs, Projects, an
     assert.equal(ids.includes('sess-secret-bot'), false, 'unauthorized BOT session must be stripped');
     assert.equal(ids.includes('sess-diary'), false, 'privacy-isolated session must never leak');
     assert.equal(filtered.counts.activeTotal, 2, 'counts must be recomputed after ACL filtering');
+  } finally {
+    cleanup();
+  }
+});
+
+test('CR regressions: secondaryLock fencing, query oracle immunity, lastError redaction, non-owner pagination, turnCount, and legacy fallback', () => {
+  const { store, now, cleanup } = setupFixture();
+  try {
+    // 1. secondaryLock project must be fenced from sessions.overview
+    store.put(STORE_TABLES.projects, {
+      id: 'proj-locked',
+      version: 1,
+      name: 'Locked Vault',
+      rootPath: '/tmp/locked',
+      leadBotId: 'bot-dev',
+      memberBotIds: ['bot-dev'],
+      secondaryLock: true,
+      archived: false,
+      createdAt: now - 5_000,
+      updatedAt: now - 50,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-locked',
+      version: 1,
+      botId: 'bot-dev',
+      projectId: 'proj-locked',
+      title: 'Confidential Passcode',
+      purpose: 'chat',
+      pinned: true,
+      archived: false,
+      createdAt: now - 1_000,
+      updatedAt: now - 50,
+      nextSeq: 3,
+      completedSeq: 1,
+    });
+
+    // 2. Empty BOT session (`nextSeq: 1, completedSeq: 0`) must report 0 turns; 1-turn (`nextSeq: 3, completedSeq: 1`) reports 1 turn
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-empty',
+      version: 1,
+      botId: 'bot-dev',
+      title: 'Fresh Empty',
+      purpose: 'chat',
+      archived: false,
+      createdAt: now - 2_000,
+      updatedAt: now - 2_000,
+      nextSeq: 1,
+      completedSeq: 0,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-one-turn',
+      version: 1,
+      botId: 'bot-dev',
+      title: 'Single Turn',
+      purpose: 'chat',
+      archived: false,
+      createdAt: now - 1_500,
+      updatedAt: now - 1_500,
+      nextSeq: 3,
+      completedSeq: 1,
+    });
+
+    // 3. Failed run with secret token in error must redact `lastError`
+    store.put(STORE_TABLES.runs, {
+      id: 'run-err-secret',
+      status: 'failed',
+      error: 'Auth failed with sk-secret1234567890abcdef1234567890',
+      createdAt: now - 200,
+      endedAt: now - 100,
+      request: {
+        executor: { kind: 'bot', id: 'bot-dev' },
+        target: { sessionId: 'sess-one-turn' },
+      },
+    });
+
+    const ownerOverview = buildSessionsOverview({ store, now: () => now }, {});
+    assert.equal(
+      ownerOverview.items.some((i) => i.sessionId === 'sess-locked'),
+      false,
+    );
+    assert.equal(
+      ownerOverview.workspaces.some((w) => w.id === 'proj-locked'),
+      false,
+    );
+    assert.equal(ownerOverview.items.find((i) => i.sessionId === 'sess-empty')?.turnCount, 0);
+    assert.equal(ownerOverview.items.find((i) => i.sessionId === 'sess-one-turn')?.turnCount, 1);
+    const errSummary = ownerOverview.items.find((i) => i.sessionId === 'sess-one-turn')?.runtimeSummary.lastError;
+    assert.ok(errSummary);
+    assert.equal(errSummary.includes('sk-secret1234567890'), false);
+
+    // 4. Non-owner query oracle immunity + non-starvation behind 160 owner-only sessions + archived query preserves activeTotal
+    store.put(STORE_TABLES.group_chats, {
+      id: 'gc-mixed',
+      version: 1,
+      name: 'Mixed Room',
+      memberBotIds: ['bot-dev', 'bot-secret'],
+      leadBotId: 'bot-dev',
+      archived: false,
+      createdAt: now - 5_000,
+      updatedAt: now - 100,
+    });
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gs-mixed',
+      version: 1,
+      groupChatId: 'gc-mixed',
+      title: 'Mixed Session',
+      visibility: 'shared',
+      archived: false,
+      nextSeq: 2,
+      completedSeq: 1,
+      botCursors: {},
+      createdAt: now - 4_000,
+      updatedAt: now - 100,
+    });
+    store.put(STORE_TABLES.group_messages, {
+      id: 'gmsg-secret',
+      groupChatId: 'gc-mixed',
+      groupSessionId: 'gs-mixed',
+      seq: 2,
+      sender: { kind: 'bot', botId: 'bot-secret', displayName: 'Finance' },
+      text: 'Executive bonus is 987654 USD',
+      createdAt: now - 100,
+    });
+    for (let i = 0; i < 160; i++) {
+      store.put(STORE_TABLES.bot_sessions, {
+        id: `sess-owner-flood-${i}`,
+        version: 1,
+        botId: 'bot-secret',
+        title: `Owner Private ${i}`,
+        purpose: 'chat',
+        archived: false,
+        createdAt: now - 10,
+        updatedAt: now + i,
+        nextSeq: 1,
+        completedSeq: 0,
+      });
+    }
+
+    const aclStore = createRemoteAclStore(store);
+    const member = aclStore.savePrincipal({
+      displayName: 'Scoped Member',
+      preset: 'family',
+      bots: { grants: { 'bot-dev': 'chat_shared' } },
+      groups: { grants: { 'gc-mixed': 'chat_shared' } },
+      projects: {
+        grants: { 'proj-tidehand': 'view_only' },
+        scopes: { 'proj-tidehand': { conversationMode: 'shared' } },
+      },
+      flows: { grants: {} },
+    });
+    const policy = aclStore.resolvePolicy(member.id);
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+
+    // Query oracle check: unauthorized member BOT text MUST NOT match non-owner `query`
+    const oracleProbe = buildSessionsOverview(
+      { store, aclStore, now: () => now },
+      { query: '987654', origin: { principalId: member.id } },
+    );
+    assert.equal(oracleProbe.items.length, 0, 'non-owner query must not oracle-match unauthorized group BOT reply');
+
+    // Non-starvation check: 160 newer owner private sessions MUST NOT crowd out member's authorized sessions
+    const memberOverview = buildSessionsOverview(
+      { store, aclStore, now: () => now },
+      { origin: { principalId: member.id } },
+    );
+    assert.equal(
+      memberOverview.items.some((i) => i.sessionId === 'sess-proj'),
+      true,
+    );
+
+    // Archived query preserves cross-state activeTotal through result-filter
+    const memberArchivedRaw = buildSessionsOverview(
+      { store, aclStore, now: () => now },
+      { status: 'archived', origin: { principalId: member.id } },
+    );
+    const memberArchivedFiltered = enforcer.filterRpcResult(
+      policy,
+      'sessions.overview',
+      { status: 'archived' },
+      memberArchivedRaw,
+    ) as SessionsOverviewResponseDto;
+    assert.ok(memberArchivedFiltered.counts.activeTotal >= 2, 'archived query must preserve activeTotal');
+
+    // 5. Legacy fallback handles wrapped `{ projects: [...] }` and entities without `latestSessionId`
+    const legacy = buildLegacySessionsOverviewFallback({
+      bots: [
+        {
+          id: 'bot-dev',
+          name: 'Dev Assistant',
+          selection: { modelId: 'google/gemini-4-neon', effort: 'high' },
+          lastMessagePreview: 'Hello legacy',
+          unreadCount: 1,
+        },
+      ],
+      projects: {
+        projects: [
+          { id: 'p1', name: 'Open', leadBotId: 'bot-dev' },
+          { id: 'p2', name: 'Locked', secondaryLock: true },
+        ],
+      },
+    });
+    assert.equal(legacy.items.length, 1);
+    assert.equal(legacy.items[0]!.sessionId, LEGACY_DEFAULT_SESSION_SENTINEL);
+    assert.equal(legacy.items[0]!.isLegacyEntityFallback, true);
+    assert.equal(legacy.items[0]!.modelLabel, 'gemini-4-neon');
+    assert.equal(legacy.items[0]!.reasoningEffort, 'high');
+    assert.equal(
+      legacy.workspaces.some((w) => w.id === 'p1'),
+      true,
+    );
+    assert.equal(
+      legacy.workspaces.some((w) => w.id === 'p2'),
+      false,
+    );
   } finally {
     cleanup();
   }

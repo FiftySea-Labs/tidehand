@@ -1,7 +1,7 @@
 import {
+  type ConversationRuntimeSummary,
   resolveConversationRuntimeState,
   sanitizeSessionPreviewText,
-  type ConversationRuntimeSummary,
 } from '@tidehand/composer-kit';
 import {
   DEFAULT_SESSIONS_OVERVIEW_LIMIT,
@@ -14,9 +14,9 @@ import {
   type UnifiedWorkspaceGroupDto,
 } from '@tidehand/remote-protocol';
 import {
-  isSupersededSteerRun,
   type Data,
   type Item,
+  isSupersededSteerRun,
   type ModelSelection,
   type Run,
   type Store,
@@ -25,7 +25,21 @@ import type { ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isProjectPrivacyIsolated, isSessionVisibleForActiveProject } from '../../policy/project-privacy';
 import { redactInlineSecrets } from '../../policy/redact';
-import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
+import {
+  canAccessGroupSession,
+  canAccessSession,
+  filterAuthorizedGroupMembers,
+  getBotGrantMode,
+  getGroupGrantMode,
+  getProjectGrantMode,
+  isBotReadable,
+  isGroupReadable,
+  isOwnerPolicy,
+  isProjectReadable,
+  OWNER_PRINCIPAL_ID,
+  type PrincipalAclPolicy,
+  type RemoteAclStore,
+} from '../../remote/acl';
 import { queryRecentRunsBounded } from '../../storage/domain-indexed-queries';
 import {
   queryActiveRuns,
@@ -37,9 +51,11 @@ import { isInternalProactiveReflectionRun } from '../bots/run-lifecycle';
 import type { Bot, Session } from '../bots/types';
 import { integer, optionalText, terminal } from '../common';
 import { resolveSessionReadCursor } from '../entity-list-enrichment';
-import { selectLatestGroupRoundFailedRun } from '../inbox-group-and-flow-failures';
 import type { GroupChat, GroupSession } from '../group-chat-types';
+import { selectLatestGroupRoundFailedRun } from '../inbox-group-and-flow-failures';
 import type { SessionTitleService } from '../session-title';
+
+const MAX_QUERY_PREVIEW_CANDIDATES = 400;
 
 interface StoredPreviewBotMessage extends Item {
   botId?: string;
@@ -70,6 +86,7 @@ interface StoredModelRecord extends Item {
 
 export interface SessionsOverviewDeps {
   store: Store;
+  aclStore?: RemoteAclStore;
   getSessionTitleService?: () => SessionTitleService | undefined;
   now?: () => number;
 }
@@ -119,10 +136,20 @@ function resolveFriendlyModelLabel(
   };
 }
 
-function computeTurnCount(session: { completedSeq?: number; nextSeq?: number }): number {
+/**
+ * Computes user-facing turn counts accurately without full message scans:
+ * - BOT sessions store `nextSeq` as next-to-assign (starts at 1 for an empty session),
+ *   so existing message count is `max(0, nextSeq - 1)`.
+ * - Group sessions store `nextSeq` as highest assigned seq (starts at 0).
+ */
+function computeTurnCount(kind: 'bot' | 'group', session: { completedSeq?: number; nextSeq?: number }): number {
   const completed = typeof session.completedSeq === 'number' && session.completedSeq > 0 ? session.completedSeq : 0;
-  const approxFromSeq = typeof session.nextSeq === 'number' && session.nextSeq > 0 ? Math.ceil(session.nextSeq / 2) : 0;
-  return Math.max(completed, approxFromSeq);
+  if (kind === 'bot') {
+    const existingMessages = typeof session.nextSeq === 'number' && session.nextSeq > 1 ? session.nextSeq - 1 : 0;
+    return Math.max(completed, Math.floor(existingMessages / 2));
+  }
+  const existingGroupMessages = typeof session.nextSeq === 'number' && session.nextSeq > 0 ? session.nextSeq : 0;
+  return Math.max(completed, Math.floor(existingGroupMessages / 2));
 }
 
 function cleanPreviewFromBotMessage(msg: StoredPreviewBotMessage | undefined): {
@@ -176,11 +203,14 @@ function buildModelNameMap(store: Store): Map<string, string> {
  * Aggregates all visible 1:1 BOT sessions, Multi-BOT Group Chat sessions, and Project
  * workspaces into a single low-latency `sessions.overview` payload (`sessions-hub-v1`).
  *
- * Enforces privacy-isolated project fencing (`isSessionVisibleForActiveProject`) and strips
- * internal cursor/read-map metadata before returning.
+ * Security invariants enforced up front (before counting, pagination, or `query` matching):
+ * - Excludes both `privacyIsolated` and `secondaryLock` projects and all their sessions.
+ * - Filters non-owner principals via `aclStore` before counting, slicing, or searching so
+ *   unauthorized sessions cannot starve pagination or leak via `query` side channels.
+ * - Redacts secrets from both message previews and `runtimeSummary.lastError`.
  */
 export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): SessionsOverviewResponseDto {
-  const { store, getSessionTitleService } = deps;
+  const { store, aclStore, getSessionTitleService } = deps;
   const now = deps.now?.() ?? Date.now();
   const statusFilter = resolveStatusFilter(input.status);
   const includeAutomation = input.includeAutomation === true;
@@ -190,6 +220,9 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       ? DEFAULT_SESSIONS_OVERVIEW_LIMIT
       : integer(input.limit, 'limit', 1, MAX_SESSIONS_OVERVIEW_LIMIT);
   const callerPrincipalId = resolveCallerPrincipalId(input);
+  const callerPolicy: PrincipalAclPolicy | undefined =
+    callerPrincipalId !== OWNER_PRINCIPAL_ID && aclStore ? aclStore.resolvePolicy(callerPrincipalId) : undefined;
+  const nonOwnerPolicy = callerPolicy && !isOwnerPolicy(callerPolicy) ? callerPolicy : undefined;
   const titleSvc = getSessionTitleService?.();
 
   const botsById = new Map<string, Bot>();
@@ -198,14 +231,21 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
   }
 
   const groupsById = new Map<string, GroupChat>();
+  const allowedGroupMembersById = new Map<string, ReadonlySet<string>>();
   for (const gc of store.list<GroupChat>(STORE_TABLES.group_chats)) {
     groupsById.set(gc.id, gc);
+    if (nonOwnerPolicy) {
+      const allowed = filterAuthorizedGroupMembers(nonOwnerPolicy, gc.memberBotIds ?? [], false);
+      allowedGroupMembersById.set(gc.id, new Set(allowed));
+    }
   }
 
   const visibleProjects = new Map<string, ProjectRecord>();
   for (const project of store.list<ProjectRecord>(STORE_TABLES.projects)) {
     if (project.archived) continue;
     if (isProjectPrivacyIsolated(store, project.id)) continue;
+    if (project.secondaryLock === true) continue;
+    if (nonOwnerPolicy && !isProjectReadable(getProjectGrantMode(nonOwnerPolicy, project.id))) continue;
     visibleProjects.set(project.id, project);
   }
 
@@ -223,6 +263,11 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     if (isInternalProactiveReflectionRun(run)) continue;
     const groupSid = run.request.target.groupSessionId;
     if (groupSid) {
+      const gcId = run.request.target.groupChatId;
+      if (nonOwnerPolicy && gcId) {
+        const allowedMembers = allowedGroupMembersById.get(gcId);
+        if (!allowedMembers?.has(run.request.executor.id)) continue;
+      }
       const list = groupRunsBySession.get(groupSid);
       if (list) list.push(run);
       else groupRunsBySession.set(groupSid, [run]);
@@ -241,12 +286,19 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     pendingAttentionByRun.set(att.runId, (pendingAttentionByRun.get(att.runId) ?? 0) + 1);
   }
 
-  // Filter candidate sessions while enforcing privacy isolation.
+  // Up-front visibility & ACL filtering before counting, slicing, or searching.
   const allVisibleBotSessions: Session[] = [];
   for (const sess of store.list<Session>(STORE_TABLES.bot_sessions)) {
     const bot = botsById.get(sess.botId);
     if (!bot || bot.archived) continue;
     if (!isSessionVisibleForActiveProject(store, sess, undefined)) continue;
+    if (sess.projectId && !visibleProjects.has(sess.projectId)) continue;
+    if (nonOwnerPolicy) {
+      const mode = getBotGrantMode(nonOwnerPolicy, sess.botId);
+      if (!isBotReadable(mode) || !canAccessSession(nonOwnerPolicy, mode, sess, { store, botId: sess.botId })) {
+        continue;
+      }
+    }
     allVisibleBotSessions.push(sess);
   }
 
@@ -255,6 +307,18 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     const gc = groupsById.get(gSess.groupChatId);
     if (!gc || gc.archived) continue;
     if (!isSessionVisibleForActiveProject(store, gSess, undefined)) continue;
+    if (gSess.projectId && !visibleProjects.has(gSess.projectId)) continue;
+    if (nonOwnerPolicy) {
+      const mode = getGroupGrantMode(nonOwnerPolicy, gSess.groupChatId);
+      const allowedMembers = allowedGroupMembersById.get(gSess.groupChatId);
+      if (
+        !isGroupReadable(mode) ||
+        (allowedMembers && allowedMembers.size === 0 && (gc.memberBotIds?.length ?? 0) > 0) ||
+        !canAccessGroupSession(nonOwnerPolicy, mode, gSess, { store, groupChatId: gSess.groupChatId })
+      ) {
+        continue;
+      }
+    }
     allVisibleGroupSessions.push(gSess);
   }
 
@@ -266,15 +330,11 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
   const workspaceSessionCounts = new Map<string, number>();
   let unscopedActiveCount = 0;
 
-  const builtBotCandidates: Array<{ session: Session; dto: UnifiedSessionItemDto }> = [];
+  const builtBotCandidates: UnifiedSessionItemDto[] = [];
   for (const sess of allVisibleBotSessions) {
     const bot = botsById.get(sess.botId)!;
     const isArchived = sess.archived === true;
     const project = sess.projectId ? visibleProjects.get(sess.projectId) : undefined;
-    if (sess.projectId && !project) {
-      // Session belongs to an archived or privacy-isolated project; skip from active hub.
-      continue;
-    }
 
     const sRuns = botRunsBySession.get(sess.id) ?? [];
     if (sRuns.length > 1) sRuns.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
@@ -334,6 +394,8 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       continue;
     }
 
+    const safeLastError =
+      hasRecentError && typeof latestRun?.error === 'string' ? redactInlineSecrets(latestRun.error) : undefined;
     const runtimeSummary: ConversationRuntimeSummary = {
       state,
       queuedCount,
@@ -343,7 +405,7 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       readCursorAt: principalLastReadAt,
       ...(sess.planMode ? { planMode: true } : {}),
       ...(isPinned ? { pinned: true } : {}),
-      ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
+      ...(safeLastError ? { lastError: safeLastError } : {}),
       ...(hasRecentError && latestRunErrorAt > 0 ? { lastErrorAt: latestRunErrorAt } : {}),
     };
 
@@ -352,38 +414,34 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     const updatedAt = Math.max(sess.updatedAt ?? 0, sess.lastAssistantMessageAt ?? 0, sess.createdAt ?? 0);
 
     builtBotCandidates.push({
-      session: sess,
-      dto: {
-        sessionId: sess.id,
-        kind: 'bot',
-        entityId: bot.id,
-        entityName: bot.name,
-        ...(bot.avatarColor ? { entityAvatarColor: bot.avatarColor } : {}),
-        ...(bot.avatar ? { entityAvatar: bot.avatar as unknown as Record<string, unknown> } : {}),
-        ...(project ? { projectId: project.id, projectName: project.name } : {}),
-        title: sess.title?.trim() || bot.name,
-        ...(sess.titleSource ? { titleSource: sess.titleSource } : {}),
-        ...(titleSvc?.isNaming(sess.id) ? { titleNaming: true } : {}),
-        purpose: sess.purpose ?? 'chat',
-        pinned: isPinned,
-        archived: isArchived,
-        createdAt: sess.createdAt ?? updatedAt,
-        updatedAt,
-        turnCount: computeTurnCount(sess),
-        ...(modelLabel ? { modelLabel } : {}),
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-        ...(typeof sess.version === 'number' ? { version: sess.version } : {}),
-        runtimeSummary,
-      },
+      sessionId: sess.id,
+      kind: 'bot',
+      entityId: bot.id,
+      entityName: bot.name,
+      ...(bot.avatarColor ? { entityAvatarColor: bot.avatarColor } : {}),
+      ...(bot.avatar ? { entityAvatar: bot.avatar as unknown as Record<string, unknown> } : {}),
+      ...(project ? { projectId: project.id, projectName: project.name } : {}),
+      title: sess.title?.trim() || bot.name,
+      ...(sess.titleSource ? { titleSource: sess.titleSource } : {}),
+      ...(titleSvc?.isNaming(sess.id) ? { titleNaming: true } : {}),
+      purpose: sess.purpose ?? 'chat',
+      pinned: isPinned,
+      archived: isArchived,
+      createdAt: sess.createdAt ?? updatedAt,
+      updatedAt,
+      turnCount: computeTurnCount('bot', sess),
+      ...(modelLabel ? { modelLabel } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(typeof sess.version === 'number' ? { version: sess.version } : {}),
+      runtimeSummary,
     });
   }
 
-  const builtGroupCandidates: Array<{ session: GroupSession; dto: UnifiedSessionItemDto }> = [];
+  const builtGroupCandidates: UnifiedSessionItemDto[] = [];
   for (const gSess of allVisibleGroupSessions) {
     const gc = groupsById.get(gSess.groupChatId)!;
     const isArchived = gSess.archived === true;
     const project = gSess.projectId ? visibleProjects.get(gSess.projectId) : undefined;
-    if (gSess.projectId && !project) continue;
 
     const sRuns = groupRunsBySession.get(gSess.id) ?? [];
     const activeRuns = sRuns.filter((r) => !terminal.has(r.status));
@@ -427,6 +485,10 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     if (statusFilter === 'active' && isArchived) continue;
     if (statusFilter === 'archived' && !isArchived) continue;
 
+    const safeLastError =
+      hasRecentError && typeof recentFailed?.run?.error === 'string'
+        ? redactInlineSecrets(recentFailed.run.error)
+        : undefined;
     const runtimeSummary: ConversationRuntimeSummary = {
       state,
       queuedCount,
@@ -435,7 +497,7 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       hasUnreadMessage,
       readCursorAt: principalLastReadAt,
       ...(isPinned ? { pinned: true } : {}),
-      ...(hasRecentError && recentFailed?.run?.error ? { lastError: recentFailed.run.error } : {}),
+      ...(safeLastError ? { lastError: safeLastError } : {}),
       ...(hasRecentError && recentFailedRunAt > 0 ? { lastErrorAt: recentFailedRunAt } : {}),
     };
 
@@ -446,33 +508,29 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     const updatedAt = Math.max(gSess.updatedAt ?? 0, gSess.lastBotMessageAt ?? 0, gSess.createdAt ?? 0);
 
     builtGroupCandidates.push({
-      session: gSess,
-      dto: {
-        sessionId: gSess.id,
-        kind: 'group',
-        entityId: gc.id,
-        entityName: gc.name,
-        ...(project ? { projectId: project.id, projectName: project.name } : {}),
-        title: gSess.title?.trim() || gc.name,
-        ...(gSess.titleSource ? { titleSource: gSess.titleSource } : {}),
-        ...(titleSvc?.isNaming(gSess.id) ? { titleNaming: true } : {}),
-        purpose: 'chat',
-        pinned: isPinned,
-        archived: isArchived,
-        createdAt: gSess.createdAt ?? updatedAt,
-        updatedAt,
-        turnCount: computeTurnCount(gSess),
-        ...(modelLabel ? { modelLabel } : {}),
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-        ...(typeof gSess.version === 'number' ? { version: gSess.version } : {}),
-        runtimeSummary,
-      },
+      sessionId: gSess.id,
+      kind: 'group',
+      entityId: gc.id,
+      entityName: gc.name,
+      ...(project ? { projectId: project.id, projectName: project.name } : {}),
+      title: gSess.title?.trim() || gc.name,
+      ...(gSess.titleSource ? { titleSource: gSess.titleSource } : {}),
+      ...(titleSvc?.isNaming(gSess.id) ? { titleNaming: true } : {}),
+      purpose: 'chat',
+      pinned: isPinned,
+      archived: isArchived,
+      createdAt: gSess.createdAt ?? updatedAt,
+      updatedAt,
+      turnCount: computeTurnCount('group', gSess),
+      ...(modelLabel ? { modelLabel } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(typeof gSess.version === 'number' ? { version: gSess.version } : {}),
+      runtimeSummary,
     });
   }
 
-  // Prioritize attention + pinned + most-recently-updated before bounding to `limit`
-  // so important threads are never dropped and indexed preview lookups stay bounded.
-  const combined = [...builtBotCandidates.map((c) => c.dto), ...builtGroupCandidates.map((c) => c.dto)];
+  // Prioritize attention + pinned + most-recently-updated before bounding to `limit` (or query hard cap).
+  const combined = [...builtBotCandidates, ...builtGroupCandidates];
   combined.sort((a, b) => {
     const aImportant =
       a.pinned ||
@@ -494,7 +552,7 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     return b.updatedAt - a.updatedAt;
   });
 
-  const bounded = query ? combined : combined.slice(0, limit);
+  const bounded = query ? combined.slice(0, Math.max(limit, MAX_QUERY_PREVIEW_CANDIDATES)) : combined.slice(0, limit);
 
   // Batch-resolve indexed latest previews ONLY for the bounded visible window (O(log N) per row).
   const botPreviewRefs = bounded
@@ -505,7 +563,21 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     .map((item) => ({ groupChatId: item.entityId, groupSessionId: item.sessionId }));
 
   const botPreviews = queryLatestPreviewMessagesForBotSessions<StoredPreviewBotMessage>(store, botPreviewRefs);
-  const groupPreviews = queryLatestPreviewMessagesForGroupSessions<StoredPreviewGroupMessage>(store, groupPreviewRefs);
+  const acceptGroupPreview = nonOwnerPolicy
+    ? (msg: StoredPreviewGroupMessage) => {
+        if (msg.sender?.kind !== 'bot') return true;
+        const gcId = msg.groupChatId;
+        const senderBotId = msg.sender?.botId;
+        if (!gcId || !senderBotId) return false;
+        return Boolean(allowedGroupMembersById.get(gcId)?.has(senderBotId));
+      }
+    : undefined;
+  const groupPreviews = queryLatestPreviewMessagesForGroupSessions<StoredPreviewGroupMessage>(
+    store,
+    groupPreviewRefs,
+    acceptGroupPreview,
+    Boolean(nonOwnerPolicy),
+  );
 
   const enriched: UnifiedSessionItemDto[] = [];
   for (const item of bounded) {
@@ -566,5 +638,11 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       activeTotal,
       archivedTotal,
     },
+  };
+}
+
+export function createSessionsHandlers(deps: SessionsOverviewDeps): Record<string, (input: Data) => unknown> {
+  return {
+    'sessions.overview': (input) => buildSessionsOverview(deps, input),
   };
 }

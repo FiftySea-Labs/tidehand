@@ -597,7 +597,7 @@ export function createHostRouter(options: HostRouterOptions) {
           typeof session.rpc?.hasNegotiatedCapability === 'function' &&
           !session.rpc.hasNegotiatedCapability(SESSIONS_HUB_CAPABILITY)
         ) {
-          const [bots, groupChats, projects] = await Promise.all([
+          const [bots, groupChats, rawProjects] = await Promise.all([
             remoteClients
               .invokeHost<LegacySessionsFallbackInput['bots']>(activeHostId, 'bots.list', {})
               .catch(() => []),
@@ -610,7 +610,7 @@ export function createHostRouter(options: HostRouterOptions) {
           ]);
           return {
             ok: true,
-            value: buildLegacySessionsOverviewFallback({ bots, groupChats, projects }),
+            value: buildLegacySessionsOverviewFallback({ bots, groupChats, projects: rawProjects }),
           };
         }
       }

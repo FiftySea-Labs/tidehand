@@ -2,7 +2,15 @@ import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { FadeIn, FadeOut, SlideInLeft, SlideOutLeft } from 'react-native-reanimated';
-import { type Href, useNavigation, useNavigationContainerRef, usePathname, useRouter } from 'expo-router';
+import {
+  type Href,
+  useGlobalSearchParams,
+  useNavigation,
+  useNavigationContainerRef,
+  usePathname,
+  useRouter,
+} from 'expo-router';
+import { LEGACY_DEFAULT_SESSION_SENTINEL } from '@tidehand/remote-protocol';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
@@ -158,6 +166,8 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const showLibrary = canViewLibraryOnHost(hostCapabilities);
 
   const routeContext = useMemo(() => resolveTabletRouteContext(pathname), [pathname]);
+  const { sessionId: activeRouteSessionId } = useGlobalSearchParams<{ sessionId?: string }>();
+  const [stickySessionsSidebar, setStickySessionsSidebar] = useState(false);
 
   const [requestedMasterWidth, setRequestedMasterWidth] = useState(TABLET_MASTER_DEFAULT_WIDTH);
   const [userCollapsed, setUserCollapsed] = useState(false);
@@ -307,6 +317,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
 
   const executeDomainNavigation = useCallback(
     (domain: Exclude<TabletDomain, 'modal'>, hrefOverride?: string) => {
+      if (domain !== 'sessions') setStickySessionsSidebar(false);
       const rootStackDepth = readRootStackDepth(navContainerRef.getRootState());
       const plan = resolveTabletDomainNavigationPlan(routeContext, domain, {
         canDismiss: router.canDismiss(),
@@ -484,17 +495,24 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
 
   const handleSelectSession = useCallback(
     (item: import('@tidehand/remote-protocol').UnifiedSessionItemDto) => {
+      const isLegacy = Boolean(item.isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL);
+      const sessionArg = isLegacy ? undefined : item.sessionId;
       if (item.kind === 'group') {
-        handleSelectGroup(item.entityId, item.sessionId);
+        setStickySessionsSidebar(true);
+        handleSelectGroup(item.entityId, sessionArg);
         return;
       }
       if (item.projectId) {
+        setStickySessionsSidebar(false);
         navigateEntity(
-          `/projects/${encodeURIComponent(item.projectId)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href,
+          (sessionArg
+            ? `/projects/${encodeURIComponent(item.projectId)}?sessionId=${encodeURIComponent(sessionArg)}`
+            : `/projects/${encodeURIComponent(item.projectId)}`) as Href,
         );
         return;
       }
-      handleSelectBot(item.entityId, item.sessionId);
+      setStickySessionsSidebar(true);
+      handleSelectBot(item.entityId, sessionArg);
     },
     [handleSelectBot, handleSelectGroup, navigateEntity],
   );
@@ -649,8 +667,10 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [closeOverlayDrawer, geometry, overlayDrawerOpen, routeContext, setAutoCollapseReason, toggleSidebar],
   );
 
+  const isStickySessionsDetail = stickySessionsSidebar && routeContext.domain === 'bots' && routeContext.isDetail;
+  const effectiveRailDomain: TabletDomain = isStickySessionsDetail ? 'sessions' : routeContext.domain;
   const masterDomain: 'sessions' | 'bots' | 'flows' | 'schedules' | 'runs' =
-    routeContext.domain === 'sessions'
+    routeContext.domain === 'sessions' || isStickySessionsDetail
       ? 'sessions'
       : routeContext.domain === 'flows'
         ? 'flows'
@@ -670,7 +690,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
         >
           {geometry.showRail ? (
             <TabletNavigationRail
-              activeDomain={routeContext.domain}
+              activeDomain={effectiveRailDomain}
               language={language}
               pendingAttentionCount={pendingAttentionCount}
               inboxUnreadCount={inboxUnreadCount}
@@ -702,6 +722,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               <PaneWidthProvider width={geometry.masterWidth}>
                 {masterDomain === 'sessions' ? (
                   <TabletSessionsMasterPane
+                    activeSessionId={typeof activeRouteSessionId === 'string' ? activeRouteSessionId : null}
                     onSelectSession={handleSelectSession}
                     onOpenHostSwitcher={handleOpenHostSwitcher}
                     onOpenSearch={handleOpenSearch}
@@ -789,6 +810,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               <PaneWidthProvider width={geometry.drawerWidth}>
                 {masterDomain === 'sessions' ? (
                   <TabletSessionsMasterPane
+                    activeSessionId={typeof activeRouteSessionId === 'string' ? activeRouteSessionId : null}
                     onSelectSession={handleSelectSession}
                     onOpenHostSwitcher={handleOpenHostSwitcher}
                     onOpenSearch={handleOpenSearch}

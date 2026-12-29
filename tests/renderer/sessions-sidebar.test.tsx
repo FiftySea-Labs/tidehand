@@ -1,6 +1,6 @@
-import { createSignal } from 'solid-js';
 import type { SessionHubStatusFilter } from '@tidehand/composer-kit';
 import type { SessionsOverviewResponseDto } from '@tidehand/remote-protocol';
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionsSidebar } from '../../src/renderer/features/sessions/SessionsSidebar';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
@@ -25,6 +25,7 @@ const SAMPLE_OVERVIEW: SessionsOverviewResponseDto = {
       lastMessagePreview: 'All quality gates passed.',
       lastMessageRole: 'assistant',
       turnCount: 8,
+      version: 3,
       modelLabel: 'Gemini 4 Neon',
       reasoningEffort: 'high',
       runtimeSummary: {
@@ -48,6 +49,7 @@ const SAMPLE_OVERVIEW: SessionsOverviewResponseDto = {
       lastMessagePreview: 'Ready to tag v0.1.41.',
       lastMessageRole: 'assistant',
       turnCount: 3,
+      version: 2,
       modelLabel: 'Claude Sonnet 4',
       runtimeSummary: {
         state: 'idle',
@@ -112,18 +114,18 @@ describe('Desktop SessionsSidebar unified conversation hub', () => {
           onNavigate={() => {}}
         />
       ),
-      { language: 'zh-CN' },
+      { language: 'en' },
     );
     await flushUi();
 
-    // All 4 confirmed sections appear: 等你处理, 置顶, 最近, 工作区
+    // All 4 confirmed sections appear: Needs you, Pinned, Recent, Workspaces
     const headings = Array.from(view.container.querySelectorAll('.sessions-zone-head')).map((el) =>
       el.textContent?.trim(),
     );
-    expect(headings.some((h) => h?.includes('等你处理'))).toBe(true);
-    expect(headings.some((h) => h?.includes('置顶'))).toBe(true);
-    expect(headings.some((h) => h?.includes('最近'))).toBe(true);
-    expect(headings.some((h) => h?.includes('工作区'))).toBe(true);
+    expect(headings.some((h) => h?.includes('Needs you'))).toBe(true);
+    expect(headings.some((h) => h?.includes('Pinned'))).toBe(true);
+    expect(headings.some((h) => h?.includes('Recent'))).toBe(true);
+    expect(headings.some((h) => h?.includes('Workspaces'))).toBe(true);
 
     // Inline search filters cards live
     const searchInput = view.container.querySelector<HTMLInputElement>('#workspace-search')!;

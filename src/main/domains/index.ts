@@ -30,7 +30,7 @@ import { createProjectsDomain } from './projects';
 import { createControlActions } from './control-actions';
 import type { CompactionSummarizer } from './context';
 import { createBots, type Bots } from './bots';
-import { buildSessionsOverview } from './sessions/overview';
+import { createSessionsHandlers } from './sessions/overview';
 import { createSessionTitleHandlers, createSessionTitleService } from './session-title';
 import { createBotTasksDomain } from './bot-collab-tools';
 import { createGroupChats } from './group-chats';
@@ -870,11 +870,7 @@ export function createDomains(
       ...calls.handlers,
       ...tools.handlers,
       ...createSessionTitleHandlers({ store, runs, sessionTitle, submitBotMessage: (input) => bots.submit(input) }),
-      'sessions.overview': (input) =>
-        buildSessionsOverview(
-          { store, getSessionTitleService: () => sessionTitle, ...(options.now ? { now: options.now } : {}) },
-          input,
-        ),
+      ...createSessionsHandlers({ store, aclStore, getSessionTitleService: () => sessionTitle, now: options.now }),
       'ssh.listHosts': async () => {
         const summary = await listCombinedSshHosts(store, options.sshConfigDiscover);
         return {

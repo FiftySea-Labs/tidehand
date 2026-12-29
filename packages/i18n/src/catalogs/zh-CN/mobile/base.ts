@@ -167,6 +167,7 @@ export const zhCNMobileBase = defineTranslation(enMobileBase, {
   'mobile.base.updateRequestingPermission': '正在请求安装权限…',
   'mobile.base.updateVerifyingApk': '正在校验安装包…',
   'mobile.base.updateNowAction': '前往更新',
+  'mobile.base.tabletSelectSessionPrompt': '从左侧会话列表任选一条对话继续沟通',
   'mobile.base.tabletSelectBotPrompt': '从左侧栏选择一个助手或群聊开始对话',
   'mobile.base.tabletSelectFlowPrompt': '从左侧栏选择一个流程查看步骤与运行记录',
   'mobile.base.tabletShortcutHints': '⌘K 搜索 · ⌘\\ 侧栏 · ⌘1–4 切换',

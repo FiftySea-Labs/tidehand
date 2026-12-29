@@ -34,10 +34,16 @@ test('activity-rail-config uses exact default order: sessions, bots, flows, proj
   assert.equal(isDefaultRailLayout(DEFAULT_VISIBLE_RAIL_DOMAINS), true);
 });
 
-test('activity-rail-config migrates legacy v1 rail layouts by prepending sessions before bots', () => {
+test('activity-rail-config migrates legacy v1 rail layouts by prepending sessions before bots and clears v1 on reset', () => {
   const storage = makeMemoryStorage();
   storage.setItem('tidehand.railLayout.v1', JSON.stringify({ visible: ['projects', 'bots', 'inbox'] }));
   assert.deepEqual(readRailVisibleDomains(storage), ['projects', 'sessions', 'bots', 'inbox']);
+
+  // Resetting to defaults must clear both v2 and legacy v1 so reload stays on defaults.
+  writeRailVisibleDomains([...DEFAULT_VISIBLE_RAIL_DOMAINS], storage);
+  assert.equal(storage.getItem('tidehand.railLayout.v1'), null);
+  assert.equal(storage.getItem(RAIL_LAYOUT_STORAGE_KEY), null);
+  assert.deepEqual(readRailVisibleDomains(storage), DEFAULT_VISIBLE_RAIL_DOMAINS);
 });
 
 test('activity-rail-config persists custom rail order, sanitizes invalid entries, and clears storage on default', () => {

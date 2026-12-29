@@ -73,6 +73,15 @@ export const zhCNMobileCore = defineTranslation(enMobileCore, {
   'mobile.sessions.search': '搜索',
   'mobile.sessions.loading': '正在加载会话…',
   'mobile.sessions.emptyList': '暂无会话',
+  'mobile.sessions.markRead': '标为已读',
+  'mobile.sessions.openInProject': '在项目中打开',
+  'mobile.sessions.filterTitle': '筛选会话',
+  'mobile.sessions.statusActive': '活跃会话（默认）',
+  'mobile.sessions.statusRunning': '运行中',
+  'mobile.sessions.statusArchived': '已归档',
+  'mobile.sessions.showAutomation': '显示已读定时与渠道会话',
+  'mobile.sessions.viewingArchived': '当前查看已归档会话',
+  'mobile.sessions.backToActive': '返回活跃',
 });
 
 export const zhCNMobile = {

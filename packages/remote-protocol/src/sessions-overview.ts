@@ -9,6 +9,7 @@ export const SESSIONS_HUB_CAPABILITY = 'sessions-hub-v1';
 export const SESSIONS_OVERVIEW_SCHEMA_VERSION = 1;
 export const DEFAULT_SESSIONS_OVERVIEW_LIMIT = 150;
 export const MAX_SESSIONS_OVERVIEW_LIMIT = 300;
+export const LEGACY_DEFAULT_SESSION_SENTINEL = '__default__';
 
 export type SessionsOverviewStatusFilter = 'active' | 'archived' | 'all';
 export type UnifiedSessionKind = 'bot' | 'group';
@@ -62,6 +63,8 @@ export interface UnifiedSessionItemDto {
   gitBranch?: string;
   version?: number;
   runtimeSummary: UnifiedSessionRuntimeSummaryDto;
+  /** True when synthesized for a legacy host without per-session IDs (opens entity default). */
+  isLegacyEntityFallback?: boolean;
   /** Reserved for future P2 multi-host blended feed. */
   hostId?: string;
 }
@@ -93,6 +96,16 @@ export interface SessionsOverviewResponseDto {
   legacyFallback?: boolean;
 }
 
+interface LegacyProjectLike {
+  id: string;
+  name: string;
+  archived?: boolean;
+  defaultBotId?: string;
+  leadBotId?: string;
+  privacyIsolated?: boolean;
+  secondaryLock?: boolean;
+}
+
 export interface LegacySessionsFallbackInput {
   bots?: ReadonlyArray<{
     id: string;
@@ -100,7 +113,7 @@ export interface LegacySessionsFallbackInput {
     archived?: boolean;
     avatarColor?: string;
     avatar?: Record<string, unknown>;
-    selection?: { model?: string; reasoningEffort?: string };
+    selection?: { model?: string; modelId?: string; reasoningEffort?: string; effort?: string };
     latestSessionId?: string;
     latestSessionTitle?: string;
     lastActivityAt?: number;
@@ -120,12 +133,7 @@ export interface LegacySessionsFallbackInput {
     lastMessagePreview?: string;
     unreadCount?: number;
   }>;
-  projects?: ReadonlyArray<{
-    id: string;
-    name: string;
-    archived?: boolean;
-    defaultBotId?: string;
-  }>;
+  projects?: ReadonlyArray<LegacyProjectLike> | { projects?: ReadonlyArray<LegacyProjectLike> };
   now?: number;
 }
 
@@ -138,11 +146,20 @@ export function buildLegacySessionsOverviewFallback(input: LegacySessionsFallbac
   const items: UnifiedSessionItemDto[] = [];
 
   for (const bot of input.bots ?? []) {
-    if (bot.archived || !bot.latestSessionId) continue;
+    if (bot.archived) continue;
     const updatedAt = bot.lastActivityAt ?? bot.updatedAt ?? now;
     const hasUnread = (bot.unreadCount ?? 0) > 0;
+    const realSessionId = bot.latestSessionId?.trim();
+    const rawModel = bot.selection?.modelId ?? bot.selection?.model;
+    const slashIdx = rawModel ? rawModel.lastIndexOf('/') : -1;
+    const modelLabel = rawModel
+      ? slashIdx >= 0 && slashIdx < rawModel.length - 1
+        ? rawModel.slice(slashIdx + 1)
+        : rawModel
+      : undefined;
+    const reasoningEffort = bot.selection?.effort ?? bot.selection?.reasoningEffort;
     items.push({
-      sessionId: bot.latestSessionId,
+      sessionId: realSessionId || LEGACY_DEFAULT_SESSION_SENTINEL,
       kind: 'bot',
       entityId: bot.id,
       entityName: bot.name,
@@ -156,8 +173,9 @@ export function buildLegacySessionsOverviewFallback(input: LegacySessionsFallbac
       updatedAt,
       ...(bot.lastMessagePreview ? { lastMessagePreview: bot.lastMessagePreview } : {}),
       turnCount: 0,
-      ...(bot.selection?.model ? { modelLabel: bot.selection.model } : {}),
-      ...(bot.selection?.reasoningEffort ? { reasoningEffort: bot.selection.reasoningEffort } : {}),
+      ...(modelLabel ? { modelLabel } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(!realSessionId ? { isLegacyEntityFallback: true } : {}),
       runtimeSummary: {
         state: hasUnread ? 'unread_done' : 'idle',
         queuedCount: 0,
@@ -169,11 +187,12 @@ export function buildLegacySessionsOverviewFallback(input: LegacySessionsFallbac
   }
 
   for (const group of input.groupChats ?? []) {
-    if (group.archived || !group.latestSessionId) continue;
+    if (group.archived) continue;
     const updatedAt = group.lastActivityAt ?? group.updatedAt ?? now;
     const hasUnread = (group.unreadCount ?? 0) > 0;
+    const realSessionId = group.latestSessionId?.trim();
     items.push({
-      sessionId: group.latestSessionId,
+      sessionId: realSessionId || LEGACY_DEFAULT_SESSION_SENTINEL,
       kind: 'group',
       entityId: group.id,
       entityName: group.name,
@@ -185,6 +204,7 @@ export function buildLegacySessionsOverviewFallback(input: LegacySessionsFallbac
       updatedAt,
       ...(group.lastMessagePreview ? { lastMessagePreview: group.lastMessagePreview } : {}),
       turnCount: 0,
+      ...(!realSessionId ? { isLegacyEntityFallback: true } : {}),
       runtimeSummary: {
         state: hasUnread ? 'unread_done' : 'idle',
         queuedCount: 0,
@@ -197,6 +217,13 @@ export function buildLegacySessionsOverviewFallback(input: LegacySessionsFallbac
 
   items.sort((a, b) => b.updatedAt - a.updatedAt);
 
+  const rawProjects = input.projects;
+  const projectList: readonly LegacyProjectLike[] = Array.isArray(rawProjects)
+    ? rawProjects
+    : rawProjects && typeof rawProjects === 'object' && 'projects' in rawProjects && Array.isArray(rawProjects.projects)
+      ? rawProjects.projects
+      : [];
+
   const workspaces: UnifiedWorkspaceGroupDto[] = [
     {
       id: 'unscoped_bots',
@@ -204,15 +231,18 @@ export function buildLegacySessionsOverviewFallback(input: LegacySessionsFallbac
       name: '',
       sessionCount: items.length,
     },
-    ...(input.projects ?? [])
-      .filter((project) => !project.archived)
-      .map((project) => ({
-        id: project.id,
-        kind: 'project' as const,
-        name: project.name,
-        sessionCount: 0,
-        ...(project.defaultBotId ? { defaultEntityKind: 'bot' as const, defaultEntityId: project.defaultBotId } : {}),
-      })),
+    ...projectList
+      .filter((project) => !project.archived && !project.privacyIsolated && !project.secondaryLock)
+      .map((project) => {
+        const defaultBot = project.leadBotId || project.defaultBotId;
+        return {
+          id: project.id,
+          kind: 'project' as const,
+          name: project.name,
+          sessionCount: 0,
+          ...(defaultBot ? { defaultEntityKind: 'bot' as const, defaultEntityId: defaultBot } : {}),
+        };
+      }),
   ];
 
   const needsAttention = items.filter((item) => item.runtimeSummary.state !== 'idle').length;

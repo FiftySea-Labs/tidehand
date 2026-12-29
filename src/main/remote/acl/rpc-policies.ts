@@ -1,5 +1,6 @@
 import { SKILL_OWNER_RPC_ACTIONS } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
+import { AUTHENTICATED_READ_AND_PREF_ACTIONS } from './authenticated-read-actions';
 import {
   createMemoryRecordWriteEvaluator,
   DELEGATED_MANAGEMENT_RPC_RULES,
@@ -551,53 +552,7 @@ const ALLOW_AUTHENTICATED: RpcAclRule = { kind: 'allow' };
  */
 export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqueRecords(
   // Authenticated read/list & per-principal state actions (scoped by gateway/result-filters)
-  ruleEntries(
-    [
-      'bots.list',
-      'botGroups.list',
-      'flowGroups.list',
-      'groupChats.list',
-      'projects.list',
-      'projects.templates.list',
-      'projects.conversations.evaluateRollover',
-      'projects.conversations.evaluateNudge',
-      'sidebarPrefs.get',
-      'sidebarPrefs.togglePin',
-      'sidebarPrefs.setSortMode',
-      'sidebarPrefs.reorder',
-      'flows.list',
-      'grants.list',
-      'schedules.list',
-      'runs.list',
-      'attention.list',
-      'inbox.snapshot',
-      'sessions.overview',
-      'inbox.dismiss',
-      'inbox.undismiss',
-      'inbox.markAllRead',
-      'inbox.undo',
-      'models.list',
-      'models.readinessSummary',
-      'onboarding.probe',
-      'onboarding.templates',
-      'appearance.get',
-      'avatars.get',
-      'remote.hostSummary',
-      'remote.syncSnapshot',
-      'remote.pushRegister',
-      'remote.pushUnregister',
-      'remote.ackRelayMigration',
-      'remote.transferCommit',
-      'remote.transferCancel',
-      'search.global',
-      'library.list',
-      'library.get',
-      'usage.summary',
-      'usage.breakdown',
-      'usage.quotas',
-    ],
-    ALLOW_AUTHENTICATED,
-  ),
+  ruleEntries(AUTHENTICATED_READ_AND_PREF_ACTIONS, ALLOW_AUTHENTICATED),
 
   // Owner-only management actions (ACL_FORBIDDEN)
   ruleEntries(

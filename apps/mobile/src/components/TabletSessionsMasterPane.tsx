@@ -1,6 +1,8 @@
 import React, { useCallback, useMemo } from 'react';
 import {
+  Alert,
   FlatList,
+  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -9,6 +11,7 @@ import {
   View,
   type ListRenderItemInfo,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { resolveClientConnectionIndicator, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { formatMobileHostDisplayName } from '../features/hosts/hostDisplayName';
@@ -42,16 +45,58 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     language,
     activeHost,
     connectionState,
+    canWriteItem,
     allowGlobalSearch,
     loading,
     refreshing,
+    statusFilter,
+    setStatusFilter,
     query,
     setQuery,
     collapsedGroups,
     toggleGroupCollapsed,
     partitioned,
     refresh,
+    togglePin,
+    markSessionRead,
+    archiveSession,
+    restoreSession,
   } = useMobileSessionsOverview();
+
+  const handleLongPressSession = useCallback(
+    (item: UnifiedSessionItemDto) => {
+      if (!canWriteItem(item)) return;
+      if (Platform.OS === 'ios') {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      }
+      const isUnread =
+        item.runtimeSummary.unreadDone || item.runtimeSummary.hasUnreadMessage || item.runtimeSummary.state === 'error';
+      Alert.alert(item.title, undefined, [
+        ...(!item.archived
+          ? [
+              {
+                text: tMobile(language, item.pinned ? 'mobile.sessions.unpin' : 'mobile.sessions.pin'),
+                onPress: () => void togglePin(item),
+              },
+              ...(isUnread
+                ? [
+                    {
+                      text: tMobile(language, 'mobile.sessions.markRead'),
+                      onPress: () => void markSessionRead(item),
+                    },
+                  ]
+                : []),
+            ]
+          : []),
+        {
+          text: tMobile(language, item.archived ? 'mobile.sessions.restore' : 'mobile.sessions.archive'),
+          onPress: () => (item.archived ? void restoreSession(item) : void archiveSession(item)),
+        },
+        { text: tMobile(language, 'mobile.sessions.cancel'), style: 'cancel' },
+      ]);
+    },
+    [archiveSession, canWriteItem, language, markSessionRead, restoreSession, togglePin],
+  );
 
   const flatRows = useMemo<MobileSessionsFlatRow[]>(() => {
     const rows: MobileSessionsFlatRow[] = [];
@@ -161,10 +206,11 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
             onSelectSession(target);
             onCloseDrawer?.();
           }}
+          onLongPress={handleLongPressSession}
         />
       );
     },
-    [activeSessionId, language, onCloseDrawer, onSelectSession, theme, toggleGroupCollapsed],
+    [activeSessionId, handleLongPressSession, language, onCloseDrawer, onSelectSession, theme, toggleGroupCollapsed],
   );
 
   const indicator = resolveClientConnectionIndicator(connectionState);
@@ -196,6 +242,24 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         </View>
 
         <View style={styles.headerActions}>
+          <Pressable
+            onPress={() => setStatusFilter(statusFilter === 'archived' ? 'active' : 'archived')}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'mobile.sessions.toggleArchived')}
+            style={({ pressed }) => [
+              styles.iconBtn,
+              {
+                backgroundColor:
+                  statusFilter === 'archived' ? theme.colors.accentWash : pressed ? theme.colors.quiet : 'transparent',
+              },
+            ]}
+          >
+            <Reicon
+              name="sliders"
+              color={statusFilter === 'archived' ? theme.colors.accent : theme.colors.muted}
+              size={16}
+            />
+          </Pressable>
           {allowGlobalSearch ? (
             <Pressable
               onPress={onOpenSearch}

@@ -72,6 +72,15 @@ export const enMobileCore = defineMessages('mobile', {
   'mobile.sessions.search': 'Search',
   'mobile.sessions.loading': 'Loading sessions…',
   'mobile.sessions.emptyList': 'No sessions yet',
+  'mobile.sessions.markRead': 'Mark as read',
+  'mobile.sessions.openInProject': 'Open in Project',
+  'mobile.sessions.filterTitle': 'Filter sessions',
+  'mobile.sessions.statusActive': 'Active (default)',
+  'mobile.sessions.statusRunning': 'Running',
+  'mobile.sessions.statusArchived': 'Archived',
+  'mobile.sessions.showAutomation': 'Show read schedule & channel sessions',
+  'mobile.sessions.viewingArchived': 'Viewing archived sessions',
+  'mobile.sessions.backToActive': 'Back to active',
 });
 
 export const enMobile = {

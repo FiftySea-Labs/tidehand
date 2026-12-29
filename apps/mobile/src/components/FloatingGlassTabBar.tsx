@@ -50,7 +50,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
   const itemWidth = innerWidth > 0 ? innerWidth / count : 0;
 
   const indicatorStyle = useAnimatedStyle(() => ({
-    width: itemWidth > 0 ? itemWidth : 0,
+    width: Math.max(itemWidth, 0),
     transform: [{ translateX: activeIndex.value * itemWidth }],
   }));
 

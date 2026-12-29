@@ -81,13 +81,22 @@ import {
   useHostSessionStore,
   useRosterStore,
 } from '../../../src/stores/remoteStores';
+import {
+  useProjectActiveGroupMembers,
+  useProjectBoundMembers,
+  useProjectInitialSessionSync,
+} from '../../../src/features/projects/useProjectInitialSessionSync';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
 
 type PhoneTab = 'chat' | 'files' | 'flows' | 'tasks';
 type PadRailTab = 'files' | 'history' | 'flows' | 'tasks';
 
 export default function ProjectDetailScreen() {
-  const { projectId, file: initialFileParam } = useLocalSearchParams<{ projectId: string; file?: string }>();
+  const {
+    projectId,
+    file: initialFileParam,
+    sessionId: initialSessionIdParam,
+  } = useLocalSearchParams<{ projectId: string; file?: string; sessionId?: string }>();
   const router = useRouter();
   const isFocused = useIsFocused();
   const { theme } = useMobileTheme();
@@ -189,7 +198,7 @@ export default function ProjectDetailScreen() {
   const [activeEntity, setActiveEntity] = useState<{ kind: 'bot' | 'group'; id: string } | null>(() =>
     rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null,
   );
-  const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
+  const [activeSessionId, setActiveSessionId] = useState<string | undefined>(initialSessionIdParam || undefined);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [audioRecorderOpen, setAudioRecorderOpen] = useState(false);
@@ -220,7 +229,7 @@ export default function ProjectDetailScreen() {
     setChanges([]);
     setRelatedConvs([]);
     setBacklinks([]);
-    setActiveSessionId(undefined);
+    setActiveSessionId(initialSessionIdParam || undefined);
     setOpenedFile(null);
     setRelDir('');
     setRolledOverHint(null);
@@ -228,7 +237,13 @@ export default function ProjectDetailScreen() {
     setFocusDismissedFor(undefined);
     setNudgeDismissedFor(undefined);
     setActiveEntity(rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null);
-  }, [projectId, rosterSummary]);
+  }, [initialSessionIdParam, projectId, rosterSummary]);
+  useProjectInitialSessionSync({
+    initialSessionId: initialSessionIdParam,
+    conversations: allConvs,
+    onSelectSession: setActiveSessionId,
+    onSelectEntity: setActiveEntity,
+  });
 
   const prevWideTierRef = useRef(padGeo.shouldDefaultSplitChat);
   useEffect(() => {
@@ -517,29 +532,12 @@ export default function ProjectDetailScreen() {
     openFileRelPath,
   });
 
-  const boundMembers = useMemo(() => {
-    if (!detail) return [] as Array<{ kind: 'bot' | 'group'; id: string; name: string }>;
-    const botIds = new Set([detail.project.leadBotId, ...(detail.project.memberBotIds ?? [])]);
-    const list: Array<{ kind: 'bot' | 'group'; id: string; name: string }> = [];
-    for (const bot of bots) {
-      if (botIds.has(bot.id)) list.push({ kind: 'bot', id: bot.id, name: bot.name });
-    }
-    for (const gc of groupChats) {
-      if (detail.project.groupChatIds?.includes(gc.id)) list.push({ kind: 'group', id: gc.id, name: gc.name });
-    }
-    return list;
-  }, [bots, detail, groupChats]);
+  const boundMembers = useProjectBoundMembers(detail, bots, groupChats);
 
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const activeBot = activeEntity?.kind === 'bot' ? botsById.get(activeEntity.id) : undefined;
   const activeGroup = activeEntity?.kind === 'group' ? groupChats.find((g) => g.id === activeEntity.id) : undefined;
-  const activeGroupMembers = useMemo(
-    () =>
-      (activeGroup?.memberBotIds ?? [])
-        .map((id) => botsById.get(id))
-        .filter((b): b is NonNullable<typeof b> => Boolean(b)),
-    [activeGroup?.memberBotIds, botsById],
-  );
+  const activeGroupMembers = useProjectActiveGroupMembers(activeGroup, botsById);
 
   const activeName = boundMembers.find((m) => m.kind === activeEntity?.kind && m.id === activeEntity?.id)?.name ?? '';
 

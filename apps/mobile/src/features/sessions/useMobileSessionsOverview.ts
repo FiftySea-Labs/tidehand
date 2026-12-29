@@ -48,6 +48,27 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
   );
   const attentionCount = useAttentionStore((s) => s.attentions.length);
 
+  // Lightweight live activity signature so staying on the Sessions screen automatically
+  // refreshes when any reply, unread state, or title updates arrive over topic events.
+  const liveActivitySignature = useMemo(() => {
+    let latestTs = 0;
+    let totalUnread = 0;
+    let previewHash = 0;
+    for (const b of bots) {
+      const ts = b.lastActivityAt ?? b.updatedAt ?? 0;
+      if (ts > latestTs) latestTs = ts;
+      totalUnread += b.unreadCount ?? 0;
+      if (b.lastMessagePreview) previewHash += b.lastMessagePreview.length;
+    }
+    for (const g of groupChats) {
+      const ts = g.lastActivityAt ?? g.updatedAt ?? 0;
+      if (ts > latestTs) latestTs = ts;
+      totalUnread += g.unreadCount ?? 0;
+      if (g.lastMessagePreview) previewHash += g.lastMessagePreview.length;
+    }
+    return `${bots.length}:${groupChats.length}:${attentionCount}:${latestTs}:${totalUnread}:${previewHash}`;
+  }, [attentionCount, bots, groupChats]);
+
   const [overview, setOverview] = useState<SessionsOverviewResponseDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -98,11 +119,14 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     void refresh(false);
   }, [hostId, refresh]);
 
-  // Refresh cleanly when focus returns or high-level workspace signals change.
+  // Throttled live sync whenever workspace activity or screen focus changes.
   useEffect(() => {
     if (options?.isFocused === false) return;
-    void refresh(false);
-  }, [attentionCount, bots.length, groupChats.length, options?.isFocused, refresh]);
+    const timer = setTimeout(() => {
+      void refresh(false);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [liveActivitySignature, options?.isFocused, refresh]);
 
   const effectiveItems = useMemo(() => {
     const raw = overview?.items ?? [];
@@ -149,6 +173,19 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     [],
   );
 
+  const canWriteItem = useCallback(
+    (item: Pick<UnifiedSessionItemDto, 'kind' | 'entityId'>): boolean => {
+      if (!effectiveAcl || effectiveAcl.isOwner) return true;
+      if (item.kind === 'bot') {
+        const mode = effectiveAcl.botModes?.[item.entityId];
+        return mode === 'chat_isolated' || mode === 'chat_shared';
+      }
+      const gMode = effectiveAcl.groupModes?.[item.entityId];
+      return gMode === 'chat_isolated' || gMode === 'chat_shared';
+    },
+    [effectiveAcl],
+  );
+
   const togglePin = useCallback(
     async (item: UnifiedSessionItemDto) => {
       const nextPinned = !item.pinned;
@@ -165,6 +202,22 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
       }
     },
     [actions, patchItem, refresh],
+  );
+
+  const markSessionRead = useCallback(
+    async (item: UnifiedSessionItemDto) => {
+      try {
+        if (item.kind === 'bot') {
+          await actions.markConversationRead(item.entityId, item.sessionId);
+        } else {
+          await actions.markGroupSessionRead(item.entityId, item.sessionId);
+        }
+        void refresh(false);
+      } catch {
+        // Ignore transient network errors; pull-to-refresh reconciles.
+      }
+    },
+    [actions, refresh],
   );
 
   const archiveSession = useCallback(
@@ -209,6 +262,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     activeHost,
     connectionState,
     canWrite,
+    canWriteItem,
     allowGlobalSearch,
     bots,
     groupChats,
@@ -230,6 +284,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     partitioned,
     refresh,
     togglePin,
+    markSessionRead,
     archiveSession,
     restoreSession,
   };

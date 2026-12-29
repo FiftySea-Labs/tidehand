@@ -6,16 +6,18 @@ import {
   type SessionHubStatusFilter,
 } from '@tidehand/composer-kit';
 import {
+  type EntityAttentionEntry,
   resolveClientConnectionIndicator,
   type SessionsOverviewResponseDto,
   type UnifiedSessionItemDto,
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
+import { useAttentionGraceSettle } from '../../app/useAttentionGraceSettle';
 import { usePreferences } from '../../i18n/preferences';
-import { Collapse } from '../../ui/Collapse';
 import { ConnectionDot } from '../../ui/ConnectionDot';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
@@ -24,43 +26,10 @@ import type { GroupChat } from '../groups/live-types';
 import type { ProjectListItem } from '../projects/live-types';
 import type { RemoteHostPublicEntry } from '../remote/remote-clients-types';
 import { SessionListCard } from './SessionListCard';
+import { readSessionsPrefs, writeSessionsPrefs, type SessionsViewPrefs } from './sessions-prefs';
 import { buildSessionsRoute } from './sessions-routing';
 import { SessionsSidebarMenus, type SessionsRowMenuState } from './SessionsSidebarMenus';
 import './sessions-sidebar.css';
-
-interface SessionsViewPrefs {
-  groupBy: SessionHubGroupBy;
-  density: SessionHubDensity;
-  includeAutomation: boolean;
-}
-
-const PREFS_STORAGE_KEY = 'tidehand.sessionsHubPrefs.v1';
-
-function readSessionsPrefs(): SessionsViewPrefs {
-  try {
-    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) return { groupBy: 'workspace', density: 'comfortable', includeAutomation: false };
-    const parsed = JSON.parse(raw) as Partial<SessionsViewPrefs>;
-    return {
-      groupBy:
-        parsed.groupBy === 'entity' || parsed.groupBy === 'timeline' || parsed.groupBy === 'workspace'
-          ? parsed.groupBy
-          : 'workspace',
-      density: parsed.density === 'compact' ? 'compact' : 'comfortable',
-      includeAutomation: parsed.includeAutomation === true,
-    };
-  } catch {
-    return { groupBy: 'workspace', density: 'comfortable', includeAutomation: false };
-  }
-}
-
-function writeSessionsPrefs(prefs: SessionsViewPrefs): void {
-  try {
-    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage errors.
-  }
-}
 
 function readCollapsedGroups(hostId: string): Set<string> {
   try {
@@ -97,6 +66,7 @@ export interface SessionsSidebarProps {
   onStatusFilterChange: (next: SessionHubStatusFilter) => void;
   onIncludeAutomationChange: (next: boolean) => void;
   onRefresh: () => void;
+  onSessionDeleted?: (kind: 'bot' | 'group', sessionId: string) => void;
   onSearch: (initialQuery?: string) => void;
   onNavigate: () => void;
   onPointerEnter?: (event: PointerEvent) => void;
@@ -131,6 +101,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   const [renameTarget, setRenameTarget] = createSignal<{ item: SessionHubItemLike; value: string }>();
   const [deleteTarget, setDeleteTarget] = createSignal<SessionHubItemLike>();
   const [creating, setCreating] = createSignal(false);
+  const [attentionHovered, setAttentionHovered] = createSignal(false);
 
   const [nowMs, setNowMs] = createSignal(Date.now());
   const clock = window.setInterval(() => setNowMs(Date.now()), 60_000);
@@ -169,6 +140,19 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
 
   const activeRemoteHost = () =>
     props.activeHostId === 'local' ? undefined : props.remoteHosts.find((h) => h.hostId === props.activeHostId);
+  const canWriteItem = (item: Pick<SessionHubItemLike, 'kind' | 'entityId'>): boolean => {
+    const remote = activeRemoteHost();
+    if (!remote) return props.canWrite;
+    const acl = remote.effectiveAcl;
+    if (!acl) return props.canWrite;
+    if (acl.isOwner) return true;
+    if (item.kind === 'bot') {
+      const mode = acl.botModes?.[item.entityId];
+      return mode === 'chat_isolated' || mode === 'chat_shared';
+    }
+    const gMode = acl.groupModes?.[item.entityId];
+    return gMode === 'chat_isolated' || gMode === 'chat_shared';
+  };
   const showHostSubtitle = () => props.remoteHosts.length > 0;
   const searchChordDisplay = () => {
     const chord = resolveShortcutChord('search', shortcutOverrides());
@@ -208,6 +192,53 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
       nowMs: nowMs(),
     }),
   );
+
+  // Hold resolved "Needs you" rows briefly while hovering so rapid triage never shifts rows under the pointer.
+  const attentionEntryMap = createMemo<ReadonlyMap<string, EntityAttentionEntry>>(() => {
+    const map = new Map<string, EntityAttentionEntry>();
+    for (const item of partitioned().needsAttention) {
+      const isErr = item.runtimeSummary.state === 'error';
+      const isAwait = item.runtimeSummary.state === 'awaiting';
+      const entityKey = `${item.kind}:${item.sessionId}`;
+      map.set(entityKey, {
+        entityKey,
+        entityKind: item.kind,
+        entityId: item.entityId,
+        tier: isAwait ? 'decide' : 'fix',
+        chipKind: isErr ? 'failed' : isAwait ? 'approval' : 'failed',
+        count: Math.max(1, item.runtimeSummary.pendingAttentionCount),
+        decideCount: isAwait ? Math.max(1, item.runtimeSummary.pendingAttentionCount) : 0,
+        fixCount: isAwait ? 0 : 1,
+        title: item.title,
+        summary: item.lastMessagePreview ?? '',
+        sessionId: item.sessionId,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+      });
+    }
+    return map;
+  });
+  const { effectiveMap: settledAttentionMap } = useAttentionGraceSettle(
+    attentionEntryMap,
+    attentionHovered,
+    () => props.activeHostId,
+  );
+  const needsAttentionDisplay = createMemo(() => {
+    const live = partitioned().needsAttention;
+    // Bypass grace hold while actively typing a filter query so inline filtering stays 0ms crisp.
+    if (filterQuery().trim().length > 0) return live;
+    const settled = settledAttentionMap();
+    if (settled.size <= live.length) return live;
+    const byKey = new Map(effectiveItems().map((item) => [`${item.kind}:${item.sessionId}`, item]));
+    const seen = new Set(live.map((item) => `${item.kind}:${item.sessionId}`));
+    const merged = [...live];
+    for (const key of settled.keys()) {
+      if (seen.has(key)) continue;
+      const item = byKey.get(key);
+      if (item && !item.archived) merged.push(item);
+    }
+    return merged;
+  });
 
   const allGroupsCollapsed = createMemo(() => {
     const groups = partitioned().groups;
@@ -295,21 +326,55 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     }
   }
 
+  async function handleStopSession(item: SessionHubItemLike) {
+    try {
+      const runs = await invoke<Run[]>(
+        'runs.list',
+        item.kind === 'bot' ? { botId: item.entityId, limit: 20 } : { limit: 30 },
+      );
+      const activeRun = (runs ?? []).find((run) => {
+        if (
+          run.status === 'succeeded' ||
+          run.status === 'failed' ||
+          run.status === 'cancelled' ||
+          run.status === 'interrupted'
+        ) {
+          return false;
+        }
+        return item.kind === 'bot'
+          ? run.request.target.sessionId === item.sessionId
+          : (run.request.target.groupSessionId ?? run.request.target.sessionId) === item.sessionId;
+      });
+      if (!activeRun) return;
+      await invoke('runs.cancel', { runId: activeRun.id });
+      props.onRefresh();
+    } catch {
+      toast.error(t('desktop.sessions.actionFailed'));
+    }
+  }
+
   async function handleArchive(item: SessionHubItemLike) {
     patchItemOptimistic(item, { archived: true, pinned: false });
     try {
+      let updatedVersion = item.version;
       if (item.kind === 'bot') {
-        await invoke('conversations.archive', {
+        const archived = await invoke<{ version?: number }>('conversations.archive', {
           botId: item.entityId,
           sessionId: item.sessionId,
           ...(typeof item.version === 'number' ? { expectedVersion: item.version } : {}),
         });
+        if (typeof archived?.version === 'number') {
+          updatedVersion = archived.version;
+        } else if (typeof updatedVersion === 'number') {
+          updatedVersion += 1;
+        }
       } else {
         await invoke('groupChats.sessions.archive', { groupChatId: item.entityId, groupSessionId: item.sessionId });
       }
       props.onRefresh();
+      const restoreTarget = { ...item, version: updatedVersion };
       toast.info(t('desktop.sessions.archivedToast'), {
-        action: { label: t('desktop.sessions.undo'), onClick: () => void handleRestore(item) },
+        action: { label: t('desktop.sessions.undo'), onClick: () => void handleRestore(restoreTarget) },
       });
     } catch {
       patchItemOptimistic(item, { archived: false, pinned: item.pinned });
@@ -402,6 +467,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
           confirmedHighRisk: true,
         });
       }
+      props.onSessionDeleted?.(item.kind, item.sessionId);
       props.onRefresh();
       if (props.selectedSessionId === item.sessionId) go('sessions');
     } catch {
@@ -655,25 +721,31 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
               </div>
             }
           >
-            <Show when={partitioned().needsAttention.length > 0}>
-              <section class="sessions-zone" aria-label={t('desktop.sessions.needsYou')}>
+            <Show when={needsAttentionDisplay().length > 0}>
+              <section
+                class="sessions-zone"
+                aria-label={t('desktop.sessions.needsYou')}
+                onPointerEnter={() => setAttentionHovered(true)}
+                onPointerLeave={() => setAttentionHovered(false)}
+              >
                 <div class="sessions-zone-head">
                   <span>{t('desktop.sessions.needsYou')}</span>
                   <span class="sessions-zone-count">{partitioned().needsAttention.length}</span>
                 </div>
-                <For each={partitioned().needsAttention}>
+                <For each={needsAttentionDisplay()}>
                   {(item) => (
                     <SessionListCard
                       item={item}
                       selected={isSelected(item)}
                       density={density()}
                       menuOpen={rowMenu()?.item.sessionId === item.sessionId}
-                      canWrite={props.canWrite}
+                      canWrite={canWriteItem(item)}
                       nowMs={nowMs()}
                       onSelect={handleSelectSession}
                       onTogglePin={handleTogglePin}
                       onArchive={handleArchive}
                       onRestore={handleRestore}
+                      onStop={handleStopSession}
                       onOpenMenu={openMenuForRow}
                     />
                   )}
@@ -694,12 +766,13 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                       selected={isSelected(item)}
                       density={density()}
                       menuOpen={rowMenu()?.item.sessionId === item.sessionId}
-                      canWrite={props.canWrite}
+                      canWrite={canWriteItem(item)}
                       nowMs={nowMs()}
                       onSelect={handleSelectSession}
                       onTogglePin={handleTogglePin}
                       onArchive={handleArchive}
                       onRestore={handleRestore}
+                      onStop={handleStopSession}
                       onOpenMenu={openMenuForRow}
                     />
                   )}
@@ -719,12 +792,13 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                       selected={isSelected(item)}
                       density={density()}
                       menuOpen={rowMenu()?.item.sessionId === item.sessionId}
-                      canWrite={props.canWrite}
+                      canWrite={canWriteItem(item)}
                       nowMs={nowMs()}
                       onSelect={handleSelectSession}
                       onTogglePin={handleTogglePin}
                       onArchive={handleArchive}
                       onRestore={handleRestore}
+                      onStop={handleStopSession}
                       onOpenMenu={openMenuForRow}
                     />
                   )}
@@ -832,7 +906,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                           </Show>
                         </div>
 
-                        <Collapse open={!isCollapsed()}>
+                        <Show when={!isCollapsed()}>
                           <div class="sessions-ws-children">
                             <Show
                               when={group.items.length > 0}
@@ -848,19 +922,20 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                                       group.kind !== 'today' && group.kind !== 'week' && group.kind !== 'earlier'
                                     }
                                     menuOpen={rowMenu()?.item.sessionId === item.sessionId}
-                                    canWrite={props.canWrite}
+                                    canWrite={canWriteItem(item)}
                                     nowMs={nowMs()}
                                     onSelect={handleSelectSession}
                                     onTogglePin={handleTogglePin}
                                     onArchive={handleArchive}
                                     onRestore={handleRestore}
+                                    onStop={handleStopSession}
                                     onOpenMenu={openMenuForRow}
                                   />
                                 )}
                               </For>
                             </Show>
                           </div>
-                        </Collapse>
+                        </Show>
                       </div>
                     );
                   }}
@@ -890,7 +965,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
         onCloseNewMenu={() => setNewMenuOpen(false)}
         onCreateSession={(target) => void handleCreateSession(target)}
         rowMenu={rowMenu()}
-        canWrite={props.canWrite}
+        canWrite={rowMenu()?.item ? canWriteItem(rowMenu()!.item) : props.canWrite}
         onCloseRowMenu={() => setRowMenu(undefined)}
         onTogglePin={(item) => void handleTogglePin(item)}
         onStartRename={(item) => setRenameTarget({ item, value: item.title })}

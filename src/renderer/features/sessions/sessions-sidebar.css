@@ -517,7 +517,7 @@
   margin: 4px 4px;
 }
 
-/* Focused Project Session Stage Jump Pill */
+/* Focused Project Session Stage Jump Bar (non-overlapping flex strip above chat header) */
 .sessions-focused-stage {
   position: relative;
   display: flex;
@@ -526,11 +526,23 @@
   min-height: 0;
 }
 
+.sessions-focused-stage-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sessions-project-context-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 8px 16px 2px;
+  background: var(--surface);
+  -webkit-app-region: drag;
+}
+
 .sessions-project-context-pill {
-  position: absolute;
-  top: 10px;
-  left: 16px;
-  z-index: 12;
   display: inline-flex;
   align-items: center;
   gap: 6px;

@@ -64,6 +64,7 @@ import {
   type GroupSession,
 } from './live-types';
 import { createGroupChatTranscriptModel } from './use-group-chat-transcript';
+import { resolveContextAwareSessionRoute } from '../sessions/sessions-routing';
 import type { ProjectListItem } from '../projects/live-types';
 import '../../shared/execution/execution.css';
 import '../bots/bots.css';
@@ -185,7 +186,7 @@ export function GroupChatPage(props: {
     },
     onSessionResolved: (groupChatIdAtSend, resolvedSessionId) => {
       if (resolvedSessionId !== props.sessionId) {
-        go(`groups/${groupChatIdAtSend}/${resolvedSessionId}`);
+        go(resolveContextAwareSessionRoute('group', groupChatIdAtSend, resolvedSessionId));
       }
     },
   });
@@ -360,7 +361,7 @@ export function GroupChatPage(props: {
     unreadAnchor.clearForActiveSession();
     scrollController.pinToBottom();
     if (res.groupSessionId && res.groupSessionId !== props.sessionId) {
-      go(`groups/${props.groupChat.id}/${res.groupSessionId}`);
+      go(resolveContextAwareSessionRoute('group', props.groupChat.id, res.groupSessionId));
     }
     refreshHostViews();
   }
@@ -381,7 +382,7 @@ export function GroupChatPage(props: {
     void action.execute(
       () => invoke<GroupSession>('groupChats.sessions.create', { groupChatId: props.groupChat.id }),
       (sess) => {
-        go(`groups/${props.groupChat.id}/${sess.id}`);
+        go(resolveContextAwareSessionRoute('group', props.groupChat.id, sess.id));
         refreshHostViews();
         if (hadActive && currentId) {
           toast.show(t('common.session.startedNewConversation'), {
@@ -389,7 +390,7 @@ export function GroupChatPage(props: {
             action: {
               label: t('common.session.returnToPrevious'),
               accent: true,
-              onClick: () => go(`groups/${props.groupChat.id}/${currentId}`),
+              onClick: () => go(resolveContextAwareSessionRoute('group', props.groupChat.id, currentId)),
             },
           });
         }
@@ -562,7 +563,7 @@ export function GroupChatPage(props: {
           projectNamesById={projectNamesById()}
           selected={selectedSessionId()}
           readOnly={!canCreateSession()}
-          onSelect={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
+          onSelect={(sid) => go(resolveContextAwareSessionRoute('group', props.groupChat.id, sid))}
           onCreate={createSession}
         />
       }
@@ -620,7 +621,7 @@ export function GroupChatPage(props: {
             sessions={activeGroupSessions()}
             activeSessionId={selectedSessionId()}
             canManage={props.canManage}
-            onSelectSession={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
+            onSelectSession={(sid) => go(resolveContextAwareSessionRoute('group', props.groupChat.id, sid))}
             onCreateSession={createSession}
           />
         </Show>

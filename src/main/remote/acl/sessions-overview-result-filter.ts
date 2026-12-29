@@ -4,7 +4,9 @@ import type {
   UnifiedWorkspaceGroupDto,
 } from '@tidehand/remote-protocol';
 import type { Item } from '../../../shared/host';
+import type { ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { redactInlineSecrets } from '../../policy/redact';
 import { scopeSessionRuntimeSummaryForPolicy } from './attention-policy';
 import {
   canAccessGroupSession,
@@ -34,9 +36,10 @@ type GroupSessionAclRow = Item & {
 };
 
 /**
- * Per-principal ACL result filter for `sessions.overview`:
- * enforces BOT, Group Chat, member-BOT preview, and Project read/conversation isolation
- * while recomputing `counts` and `workspaces` so unauthorized totals never leak.
+ * Defense-in-depth per-principal ACL result filter for `sessions.overview`:
+ * enforces BOT, Group Chat, member-BOT preview/error redaction, and Project isolation
+ * (including `secondaryLock` and `privacyIsolated`), while preserving cross-state counts
+ * when no unauthorized rows were dropped and adjusting counts accurately when rows are stripped.
  */
 export function createSessionsOverviewResultFilters(): Record<string, RpcResultFilterSpec> {
   return {
@@ -48,34 +51,67 @@ export function createSessionsOverviewResultFilters(): Record<string, RpcResultF
         const rawWorkspaces = Array.isArray(raw.workspaces) ? raw.workspaces : [];
 
         const filteredItems: UnifiedSessionItemDto[] = [];
-        const projectCounts = new Map<string, number>();
-        let unscopedCount = 0;
-        let needsAttention = 0;
-        let pinned = 0;
-        let activeTotal = 0;
-        let archivedTotal = 0;
+        let strippedActive = 0;
+        let strippedArchived = 0;
+        let strippedNeedsAttention = 0;
+        let strippedPinned = 0;
+        const strippedByProject = new Map<string, number>();
+        let strippedUnscoped = 0;
 
         for (const item of rawItems) {
           if (!item || typeof item !== 'object') continue;
+          let allowed = true;
           if (item.kind === 'bot') {
             const mode = getBotGrantMode(policy, item.entityId);
-            if (!isBotReadable(mode)) continue;
             const sess = ctx.store.get<BotSessionAclRow>(STORE_TABLES.bot_sessions, item.sessionId);
-            if (!sess || !canAccessSession(policy, mode, sess, { store: ctx.store, botId: item.entityId })) continue;
+            if (
+              !isBotReadable(mode) ||
+              !sess ||
+              !canAccessSession(policy, mode, sess, { store: ctx.store, botId: item.entityId })
+            ) {
+              allowed = false;
+            }
           } else if (item.kind === 'group') {
             const mode = getGroupGrantMode(policy, item.entityId);
-            if (!isGroupReadable(mode)) continue;
             const gc = ctx.store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, item.entityId);
-            if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) continue;
             const sess = ctx.store.get<GroupSessionAclRow>(STORE_TABLES.group_sessions, item.sessionId);
-            if (!sess || !canAccessGroupSession(policy, mode, sess, { store: ctx.store, groupChatId: item.entityId })) {
-              continue;
+            if (
+              !isGroupReadable(mode) ||
+              (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) ||
+              !sess ||
+              !canAccessGroupSession(policy, mode, sess, { store: ctx.store, groupChatId: item.entityId })
+            ) {
+              allowed = false;
             }
           } else {
-            continue;
+            allowed = false;
           }
 
-          if (item.projectId && !isProjectReadable(getProjectGrantMode(policy, item.projectId))) {
+          if (allowed && item.projectId) {
+            const prj = ctx.store.get<ProjectRecord>(STORE_TABLES.projects, item.projectId);
+            if (
+              !isProjectReadable(getProjectGrantMode(policy, item.projectId)) ||
+              prj?.privacyIsolated === true ||
+              prj?.secondaryLock === true
+            ) {
+              allowed = false;
+            }
+          }
+
+          if (!allowed) {
+            if (item.archived) {
+              strippedArchived += 1;
+            } else {
+              strippedActive += 1;
+              const st = item.runtimeSummary?.state ?? 'idle';
+              if (st === 'awaiting' || st === 'error' || st === 'unread_done') strippedNeedsAttention += 1;
+              if (item.pinned) strippedPinned += 1;
+              if (item.projectId) {
+                strippedByProject.set(item.projectId, (strippedByProject.get(item.projectId) ?? 0) + 1);
+              } else {
+                strippedUnscoped += 1;
+              }
+            }
             continue;
           }
 
@@ -87,44 +123,54 @@ export function createSessionsOverviewResultFilters(): Record<string, RpcResultF
             item.sessionId,
             item as unknown as Record<string, unknown>,
           ) as unknown as UnifiedSessionItemDto;
-          const nextRuntime = scopedItem.runtimeSummary;
           let nextItem: UnifiedSessionItemDto = scopedItem;
+          if (nextItem.runtimeSummary?.lastError) {
+            nextItem = {
+              ...nextItem,
+              runtimeSummary: {
+                ...nextItem.runtimeSummary,
+                lastError: redactInlineSecrets(nextItem.runtimeSummary.lastError),
+              },
+            };
+          }
           if (item.kind === 'group') {
             const gc = ctx.store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, item.entityId);
             if (gc && (gc.memberBotIds?.length ?? 0) > 0) {
               const allowedMembers = filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false);
-              if (allowedMembers.length < (gc.memberBotIds?.length ?? 0) && nextItem.lastMessageRole === 'assistant') {
-                const { lastMessagePreview: _dropPreview, ...restItem } = nextItem;
-                nextItem = restItem;
+              if (allowedMembers.length < (gc.memberBotIds?.length ?? 0)) {
+                const { lastError: _dropErr, ...safeRuntime } = nextItem.runtimeSummary;
+                const base = { ...nextItem, runtimeSummary: safeRuntime };
+                if (base.lastMessageRole === 'assistant') {
+                  const { lastMessagePreview: _dropPreview, ...restItem } = base;
+                  nextItem = restItem;
+                } else {
+                  nextItem = base;
+                }
               }
             }
           }
           filteredItems.push(nextItem);
-
-          if (nextItem.archived) {
-            archivedTotal += 1;
-          } else {
-            activeTotal += 1;
-            const st = nextRuntime?.state ?? 'idle';
-            if (st === 'awaiting' || st === 'error' || st === 'unread_done') needsAttention += 1;
-            if (nextItem.pinned) pinned += 1;
-            if (nextItem.projectId) {
-              projectCounts.set(nextItem.projectId, (projectCounts.get(nextItem.projectId) ?? 0) + 1);
-            } else {
-              unscopedCount += 1;
-            }
-          }
         }
 
         const filteredWorkspaces: UnifiedWorkspaceGroupDto[] = [];
         for (const ws of rawWorkspaces) {
           if (!ws || typeof ws !== 'object') continue;
           if (ws.kind === 'unscoped_bots') {
-            filteredWorkspaces.push({ ...ws, sessionCount: unscopedCount });
+            filteredWorkspaces.push({
+              ...ws,
+              sessionCount: Math.max(0, ws.sessionCount - strippedUnscoped),
+            });
             continue;
           }
           if (ws.kind === 'project') {
-            if (!isProjectReadable(getProjectGrantMode(policy, ws.id))) continue;
+            const prj = ctx.store.get<ProjectRecord>(STORE_TABLES.projects, ws.id);
+            if (
+              !isProjectReadable(getProjectGrantMode(policy, ws.id)) ||
+              prj?.privacyIsolated === true ||
+              prj?.secondaryLock === true
+            ) {
+              continue;
+            }
             const defaultBotOk =
               ws.defaultEntityKind === 'bot' && ws.defaultEntityId
                 ? isBotReadable(getBotGrantMode(policy, ws.defaultEntityId))
@@ -137,7 +183,7 @@ export function createSessionsOverviewResultFilters(): Record<string, RpcResultF
               id: ws.id,
               kind: 'project',
               name: ws.name,
-              sessionCount: projectCounts.get(ws.id) ?? 0,
+              sessionCount: Math.max(0, ws.sessionCount - (strippedByProject.get(ws.id) ?? 0)),
               ...(defaultBotOk
                 ? { defaultEntityKind: 'bot' as const, defaultEntityId: ws.defaultEntityId }
                 : defaultGroupOk
@@ -152,10 +198,10 @@ export function createSessionsOverviewResultFilters(): Record<string, RpcResultF
           items: filteredItems,
           workspaces: filteredWorkspaces,
           counts: {
-            needsAttention,
-            pinned,
-            activeTotal,
-            archivedTotal,
+            needsAttention: Math.max(0, (raw.counts?.needsAttention ?? 0) - strippedNeedsAttention),
+            pinned: Math.max(0, (raw.counts?.pinned ?? 0) - strippedPinned),
+            activeTotal: Math.max(0, (raw.counts?.activeTotal ?? 0) - strippedActive),
+            archivedTotal: Math.max(0, (raw.counts?.archivedTotal ?? 0) - strippedArchived),
           },
         };
       },

@@ -98,8 +98,18 @@ export function DesktopContent(props: {
     if (route.kind === 'empty' || !route.projectId) return undefined;
     return props.projects.find((value) => value.id === route.projectId);
   };
+  const sessionsProjectLocked = () => Boolean(sessionsProject()?.secondaryLock || sessionsProject()?.privacyIsolated);
+  createEffect(
+    () => ({ locked: sessionsProjectLocked(), projId: sessionsProject()?.id }),
+    ({ locked, projId }) => {
+      if (locked && projId) {
+        go(`projects/${encodeURIComponent(projId)}`);
+      }
+    },
+  );
   const bot = () => {
     if (props.page === 'sessions') {
+      if (sessionsProjectLocked()) return undefined;
       const route = sessionsRoute();
       return route.kind === 'bot' ? props.bots.find((value) => value.id === route.botId) : undefined;
     }
@@ -118,6 +128,7 @@ export function DesktopContent(props: {
   };
   const groupChat = () => {
     if (props.page === 'sessions') {
+      if (sessionsProjectLocked()) return undefined;
       const route = sessionsRoute();
       return route.kind === 'group' ? props.groupChats.find((value) => value.id === route.groupId) : undefined;
     }
@@ -285,32 +296,43 @@ export function DesktopContent(props: {
             <div class="sessions-focused-stage">
               <Show when={sessionsProject()}>
                 {(proj) => (
-                  <button
-                    type="button"
-                    class="sessions-project-context-pill"
-                    data-testid="sessions-open-in-project"
-                    onClick={() => go(`projects/${encodeURIComponent(proj().id)}`)}
-                  >
-                    <Icon name="folder" size="xs" />
-                    <span>{proj().name}</span>
-                    <span class="sessions-project-context-sep" aria-hidden="true">
-                      ·
-                    </span>
-                    <span class="sessions-project-context-link">
-                      {t('desktop.sessions.openInProject')}
-                      <Icon name="arrowUpRight" size="xs" />
-                    </span>
-                  </button>
+                  <div class="sessions-project-context-bar">
+                    <button
+                      type="button"
+                      class="sessions-project-context-pill"
+                      data-testid="sessions-open-in-project"
+                      onClick={() => {
+                        const sid = activeBotSessionId();
+                        go(
+                          sid
+                            ? `projects/${encodeURIComponent(proj().id)}?sessionId=${encodeURIComponent(sid)}`
+                            : `projects/${encodeURIComponent(proj().id)}`,
+                        );
+                      }}
+                    >
+                      <Icon name="folder" size="xs" />
+                      <span>{proj().name}</span>
+                      <span class="sessions-project-context-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span class="sessions-project-context-link">
+                        {t('desktop.sessions.openInProject')}
+                        <Icon name="arrowUpRight" size="xs" />
+                      </span>
+                    </button>
+                  </div>
                 )}
               </Show>
-              <BotPage
-                bot={activeBot()}
-                sessionId={activeBotSessionId()}
-                allBots={props.bots}
-                botGroups={props.botGroups}
-                projects={props.projects}
-                panel={props.panel}
-              />
+              <div class="sessions-focused-stage-body">
+                <BotPage
+                  bot={activeBot()}
+                  sessionId={activeBotSessionId()}
+                  allBots={props.bots}
+                  botGroups={props.botGroups}
+                  projects={props.projects}
+                  panel={props.panel}
+                />
+              </div>
             </div>
           )}
         </Match>
@@ -326,33 +348,44 @@ export function DesktopContent(props: {
               <div class="sessions-focused-stage">
                 <Show when={sessionsProject()}>
                   {(proj) => (
-                    <button
-                      type="button"
-                      class="sessions-project-context-pill"
-                      data-testid="sessions-open-in-project"
-                      onClick={() => go(`projects/${encodeURIComponent(proj().id)}`)}
-                    >
-                      <Icon name="folder" size="xs" />
-                      <span>{proj().name}</span>
-                      <span class="sessions-project-context-sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <span class="sessions-project-context-link">
-                        {t('desktop.sessions.openInProject')}
-                        <Icon name="arrowUpRight" size="xs" />
-                      </span>
-                    </button>
+                    <div class="sessions-project-context-bar">
+                      <button
+                        type="button"
+                        class="sessions-project-context-pill"
+                        data-testid="sessions-open-in-project"
+                        onClick={() => {
+                          const sid = activeGroupSessionId();
+                          go(
+                            sid
+                              ? `projects/${encodeURIComponent(proj().id)}?sessionId=${encodeURIComponent(sid)}`
+                              : `projects/${encodeURIComponent(proj().id)}`,
+                          );
+                        }}
+                      >
+                        <Icon name="folder" size="xs" />
+                        <span>{proj().name}</span>
+                        <span class="sessions-project-context-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span class="sessions-project-context-link">
+                          {t('desktop.sessions.openInProject')}
+                          <Icon name="arrowUpRight" size="xs" />
+                        </span>
+                      </button>
+                    </div>
                   )}
                 </Show>
-                <GroupChatPage
-                  groupChat={props.groupChats.find((value) => value.id === id)!}
-                  sessionId={activeGroupSessionId()}
-                  allBots={props.bots}
-                  botGroups={props.botGroups}
-                  projects={props.projects}
-                  canManage={props.canManage !== false}
-                  panel={props.panel}
-                />
+                <div class="sessions-focused-stage-body">
+                  <GroupChatPage
+                    groupChat={props.groupChats.find((value) => value.id === id)!}
+                    sessionId={activeGroupSessionId()}
+                    allBots={props.bots}
+                    botGroups={props.botGroups}
+                    projects={props.projects}
+                    canManage={props.canManage !== false}
+                    panel={props.panel}
+                  />
+                </div>
               </div>
             </SolidLoading>
           )}

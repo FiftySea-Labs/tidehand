@@ -169,6 +169,7 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.updateOtaReloadFailed': 'Unable to restart automatically. Please reopen TideHand to finish updating.',
   'mobile.base.updateRequestingPermission': 'Opening install permission…',
   'mobile.base.updateVerifyingApk': 'Verifying update…',
+  'mobile.base.tabletSelectSessionPrompt': 'Select a session from the sidebar to continue chatting',
   'mobile.base.tabletSelectBotPrompt': 'Select a BOT or group chat from the sidebar',
   'mobile.base.tabletSelectFlowPrompt': 'Select a Flow from the sidebar to inspect steps and runs',
   'mobile.base.tabletShortcutHints': '⌘K Search · ⌘\\ Sidebar · ⌘1–4 Switch',

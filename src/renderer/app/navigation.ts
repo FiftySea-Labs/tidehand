@@ -65,6 +65,7 @@ const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs|projects)\/[A-Za-z0-9._
 const SESSIONS_NAV_TARGET_RE =
   /^sessions\/(?:(?:bot|group)\/[A-Za-z0-9._:-]{1,128}\/[A-Za-z0-9._:-]{1,128}|project\/[A-Za-z0-9._:-]{1,128}\/(?:bot|group)\/[A-Za-z0-9._:-]{1,128}\/[A-Za-z0-9._:-]{1,128})$/;
 const PROJECT_FILE_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?file=(.+)$/;
+const PROJECT_SESSION_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?sessionId=([A-Za-z0-9._:%-]{1,160})$/;
 const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -115,6 +116,12 @@ export function normalizeDesktopNavigationTarget(raw: string): string | undefine
     if (projectId && projectId !== '.' && projectId !== '..' && encodedFile && isSafeRelativeProjectFile(encodedFile)) {
       return normalized;
     }
+    return undefined;
+  }
+  const projectSessionMatch = PROJECT_SESSION_NAV_TARGET_RE.exec(normalized);
+  if (projectSessionMatch) {
+    const [, projectId] = projectSessionMatch;
+    if (projectId && projectId !== '.' && projectId !== '..') return normalized;
     return undefined;
   }
   if (trimmed.length <= 200 && ENTITY_NAV_TARGET_RE.test(normalized)) {

@@ -16,22 +16,22 @@ import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import type { UnifiedSessionItemDto } from '@tidehand/remote-protocol';
+import { LEGACY_DEFAULT_SESSION_SENTINEL, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { formatMobileHostDisplayName, MobileRootTabHeader } from '../../src/components/MobileRootTabHeader';
-import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
+import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { resolveGlobalSearchNavigationHref } from '../../src/features/roster/rosterHelpers';
 import { MobileSessionCard } from '../../src/features/sessions/MobileSessionCard';
 import {
-  useMobileSessionsOverview,
   type MobileSessionsFlatRow,
   type MobileSessionsQuickFilter,
+  useMobileSessionsOverview,
 } from '../../src/features/sessions/useMobileSessionsOverview';
 import { tMobile } from '../../src/i18n';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
@@ -51,12 +51,14 @@ export default function SessionsTab() {
     language,
     activeHost,
     connectionState,
-    canWrite,
+    canWriteItem,
     allowGlobalSearch,
     loading,
     refreshing,
     statusFilter,
     setStatusFilter,
+    includeAutomation,
+    setIncludeAutomation,
     quickFilter,
     setQuickFilter,
     query,
@@ -66,6 +68,7 @@ export default function SessionsTab() {
     partitioned,
     refresh,
     togglePin,
+    markSessionRead,
     archiveSession,
     restoreSession,
   } = model;
@@ -75,47 +78,99 @@ export default function SessionsTab() {
 
   const openSession = useCallback(
     (item: UnifiedSessionItemDto) => {
+      const isLegacy = Boolean(item.isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL);
+      const q = isLegacy ? '' : `?sessionId=${encodeURIComponent(item.sessionId)}`;
       if (item.kind === 'group') {
-        router.push(
-          `/groups/${encodeURIComponent(item.entityId)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href,
-        );
+        router.push(`/groups/${encodeURIComponent(item.entityId)}${q}` as Href);
         return;
       }
       if (item.projectId) {
-        router.push(
-          `/projects/${encodeURIComponent(item.projectId)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href,
-        );
+        router.push(`/projects/${encodeURIComponent(item.projectId)}${q}` as Href);
         return;
       }
-      router.push(`/bots/${encodeURIComponent(item.entityId)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href);
+      router.push(`/bots/${encodeURIComponent(item.entityId)}${q}` as Href);
     },
     [router],
   );
 
   const openSessionActions = useCallback(
     (item: UnifiedSessionItemDto) => {
-      if (!canWrite) return;
+      const writable = canWriteItem(item);
+      if (!writable && !item.projectId) return;
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       }
+      const isUnread =
+        item.runtimeSummary.unreadDone || item.runtimeSummary.hasUnreadMessage || item.runtimeSummary.state === 'error';
       Alert.alert(item.title, undefined, [
-        ...(!item.archived
+        ...(writable && !item.archived
           ? [
               {
                 text: tMobile(language, item.pinned ? 'mobile.sessions.unpin' : 'mobile.sessions.pin'),
                 onPress: () => void togglePin(item),
               },
+              ...(isUnread
+                ? [
+                    {
+                      text: tMobile(language, 'mobile.sessions.markRead'),
+                      onPress: () => void markSessionRead(item),
+                    },
+                  ]
+                : []),
             ]
           : []),
-        {
-          text: tMobile(language, item.archived ? 'mobile.sessions.restore' : 'mobile.sessions.archive'),
-          onPress: () => (item.archived ? void restoreSession(item) : void archiveSession(item)),
-        },
+        ...(item.projectId
+          ? [
+              {
+                text: tMobile(language, 'mobile.sessions.openInProject'),
+                onPress: () =>
+                  router.push(
+                    `/projects/${encodeURIComponent(item.projectId!)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href,
+                  ),
+              },
+            ]
+          : []),
+        ...(writable
+          ? [
+              {
+                text: tMobile(language, item.archived ? 'mobile.sessions.restore' : 'mobile.sessions.archive'),
+                onPress: () => (item.archived ? void restoreSession(item) : void archiveSession(item)),
+              },
+            ]
+          : []),
         { text: tMobile(language, 'mobile.sessions.cancel'), style: 'cancel' },
       ]);
     },
-    [archiveSession, canWrite, language, restoreSession, togglePin],
+    [archiveSession, canWriteItem, language, markSessionRead, restoreSession, router, togglePin],
   );
+
+  const openFilterSheet = useCallback(() => {
+    Alert.alert(tMobile(language, 'mobile.sessions.filterTitle'), undefined, [
+      {
+        text: tMobile(language, 'mobile.sessions.statusActive'),
+        onPress: () => setStatusFilter('active'),
+      },
+      {
+        text: tMobile(language, 'mobile.sessions.statusRunning'),
+        onPress: () => {
+          setStatusFilter('running');
+          setQuickFilter('all');
+        },
+      },
+      {
+        text: tMobile(language, 'mobile.sessions.statusArchived'),
+        onPress: () => {
+          setStatusFilter('archived');
+          setQuickFilter('all');
+        },
+      },
+      {
+        text: `${includeAutomation ? '✓ ' : ''}${tMobile(language, 'mobile.sessions.showAutomation')}`,
+        onPress: () => setIncludeAutomation(!includeAutomation),
+      },
+      { text: tMobile(language, 'mobile.sessions.cancel'), style: 'cancel' },
+    ]);
+  }, [includeAutomation, language, setIncludeAutomation, setQuickFilter, setStatusFilter]);
 
   const flatRows = useMemo<MobileSessionsFlatRow[]>(() => {
     const rows: MobileSessionsFlatRow[] = [];
@@ -238,7 +293,7 @@ export default function SessionsTab() {
   if (shell.showSplitEmptyStage) {
     return (
       <TabletEmptyDetailStage
-        domain="bots"
+        domain="sessions"
         language={language}
         hostLabel={formatMobileHostDisplayName(activeHost?.hostName)}
         isOnline={connectionState.kind === 'online'}
@@ -283,10 +338,31 @@ export default function SessionsTab() {
         primaryAction={{
           icon: 'sliders',
           accessibilityLabel: tMobile(language, 'mobile.sessions.toggleArchived'),
-          onPress: () => setStatusFilter(statusFilter === 'archived' ? 'active' : 'archived'),
+          onPress: openFilterSheet,
           testID: 'sessions.toggleArchived',
         }}
       />
+
+      {statusFilter !== 'active' ? (
+        <View style={[styles.filterBannerWrap, { paddingHorizontal: adaptive.horizontalPadding }]}>
+          <Pressable
+            onPress={() => {
+              setStatusFilter('active');
+              setQuickFilter('all');
+            }}
+            style={[styles.filterBanner, { backgroundColor: theme.colors.accentWash }]}
+          >
+            <Text style={[styles.filterBannerText, { color: theme.colors.accent }]}>
+              {statusFilter === 'archived'
+                ? tMobile(language, 'mobile.sessions.viewingArchived')
+                : tMobile(language, 'mobile.sessions.statusRunning')}
+            </Text>
+            <Text style={[styles.filterBannerAction, { color: theme.colors.accent }]}>
+              {tMobile(language, 'mobile.sessions.backToActive')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       <View style={[styles.searchWrap, { paddingHorizontal: adaptive.horizontalPadding }]}>
         <View style={[styles.searchBox, { backgroundColor: theme.colors.quiet }]}>
@@ -390,6 +466,25 @@ export default function SessionsTab() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  filterBannerWrap: {
+    paddingBottom: 8,
+  },
+  filterBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  filterBannerText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  filterBannerAction: {
+    fontSize: 12,
+    fontWeight: '500',
   },
   searchWrap: {
     paddingBottom: 8,
