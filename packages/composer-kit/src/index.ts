@@ -23,6 +23,7 @@ export * from './project-folder-view-prefs';
 export * from './project-rel-path';
 export * from './reading-navigation';
 export * from './search';
+export * from './session-hub';
 export * from './session-status';
 export * from './slash-commands';
 export * from './speech-text';

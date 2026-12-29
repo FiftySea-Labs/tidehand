@@ -18,7 +18,8 @@ import { go, href, type EntityKind } from './navigation';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from './shortcuts';
 
 const DOMAIN_ICONS: Record<RailDomain, IconName> = {
-  bots: 'chat',
+  sessions: 'chat',
+  bots: 'bot',
   flows: 'flow',
   projects: 'folder',
   schedules: 'clock',
@@ -46,6 +47,7 @@ export interface ActivityRailProps {
   remoteHosts: readonly RemoteHostPublicEntry[];
   inboxBadge: InboxNavBadgeState;
   inboxAriaLabel: string;
+  sessionsHasSignal?: boolean;
   botsHasSignal: boolean;
   visibleDomains: readonly CustomizableRailDomain[];
   listOpen: boolean;
@@ -133,6 +135,8 @@ export function ActivityRail(props: ActivityRailProps) {
 
   function domainLabel(domain: RailDomain): string {
     switch (domain) {
+      case 'sessions':
+        return t('desktop.base.sessions');
       case 'bots':
         return t('desktop.base.bots');
       case 'inbox':
@@ -179,7 +183,7 @@ export function ActivityRail(props: ActivityRailProps) {
     setMoreOpen(false);
     setItemContextMenu(undefined);
     setSettingsMenu(undefined);
-    if (domain === 'bots' || domain === 'flows' || domain === 'projects') {
+    if (domain === 'sessions' || domain === 'bots' || domain === 'flows' || domain === 'projects') {
       props.onSelectEntityDomain(domain);
       return;
     }
@@ -253,6 +257,7 @@ export function ActivityRail(props: ActivityRailProps) {
             const isActive = () => activeDomain() === domain;
             const isInbox = () => domain === 'inbox';
             const isBots = () => domain === 'bots';
+            const isSessions = () => domain === 'sessions';
             const isDragging = () => draggingDomain() === domain;
             const isDropBefore = () => dropIndicator()?.target === domain && dropIndicator()?.position === 'before';
             const isDropAfter = () => dropIndicator()?.target === domain && dropIndicator()?.position === 'after';
@@ -345,7 +350,12 @@ export function ActivityRail(props: ActivityRailProps) {
                     )}
                   </Show>
                 </Show>
-                <Show when={isBots() && !isActive() && props.botsHasSignal}>
+                <Show
+                  when={
+                    (isBots() && !isActive() && props.botsHasSignal) ||
+                    (isSessions() && !isActive() && props.sessionsHasSignal)
+                  }
+                >
                   <span class="rail-signal-dot" aria-hidden="true" />
                 </Show>
               </button>

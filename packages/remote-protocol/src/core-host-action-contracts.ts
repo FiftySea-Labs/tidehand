@@ -6,6 +6,8 @@
 
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 
+import type { SessionsOverviewRequestDto, SessionsOverviewResponseDto } from './sessions-overview';
+
 export interface BotSummaryDto {
   id: string;
   version?: number;
@@ -839,6 +841,7 @@ export interface CoreHostActionSchemaMap {
     };
   };
   'inbox.snapshot': { input: { includeHandled?: boolean; origin?: Record<string, unknown> }; output: InboxSnapshotDto };
+  'sessions.overview': { input: SessionsOverviewRequestDto; output: SessionsOverviewResponseDto };
   'inbox.dismiss': {
     input: { itemId?: string; itemIds?: string[]; origin?: Record<string, unknown> };
     output: { dismissedIds: string[]; skippedIds: string[]; undoToken?: string };

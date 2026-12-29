@@ -1,4 +1,5 @@
 import {
+  buildLegacySessionsOverviewFallback,
   RemoteProtocolError,
   type FlowStepExecutionState,
   type RemoteMessage,
@@ -821,6 +822,30 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
             currency: 'USD',
           },
         } as T;
+      case 'sessions.overview': {
+        return buildLegacySessionsOverviewFallback({
+          bots: fixtures.bots.map((bot) => {
+            const conv = fixtures.conversationsByBot[bot.id]?.[0];
+            return {
+              id: bot.id,
+              name: bot.name,
+              archived: bot.archived,
+              avatarColor: bot.avatarColor,
+              latestSessionId: conv?.id,
+              latestSessionTitle: conv?.title,
+              lastActivityAt: conv?.updatedAt ?? bot.updatedAt,
+              lastMessagePreview: bot.lastMessagePreview,
+              unreadCount: bot.unreadCount,
+            };
+          }),
+          projects: fixtures.projectsBundle.projects.map((p) => ({
+            id: p.id,
+            name: p.name,
+            archived: p.archived,
+            defaultBotId: p.leadBotId,
+          })),
+        }) as unknown as T;
+      }
       case 'botFiles.list':
       case 'artifacts.list':
       case 'turnChanges.list':
@@ -847,6 +872,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
 
   const DEMO_CAPS = new Set([
     'unified-inbox-v1',
+    'sessions-hub-v1',
     'usage-v1',
     'capabilities-manage-v1',
     'settings-overview-v1',

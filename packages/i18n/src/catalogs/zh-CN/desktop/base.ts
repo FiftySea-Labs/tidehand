@@ -30,6 +30,7 @@ export const zhCNDesktopBase: ExactTranslation<typeof enDesktopBase> = {
   'desktop.base.back': '返回',
   'desktop.base.botMode': '助手',
   'desktop.base.bots': '助手',
+  'desktop.base.sessions': '会话',
   'desktop.base.brief': '每周简报',
   'desktop.base.briefFile': 'weekly-brief.md',
   'desktop.base.byModel': '按模型',

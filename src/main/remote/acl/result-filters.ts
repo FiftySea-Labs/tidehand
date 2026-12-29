@@ -44,6 +44,7 @@ import {
   redactMemoryStepsOnRun,
 } from './memory-step-redaction';
 import { createProjectRpcResultFilters, filterTurnChangeSetRowForPolicy } from './project-result-filters';
+import { createSessionsOverviewResultFilters } from './sessions-overview-result-filter';
 import type { PrincipalAclPolicy } from './types';
 
 type BotSessionAclRow = Item & {
@@ -152,6 +153,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       return out;
     },
   },
+
+  ...createSessionsOverviewResultFilters(),
 
   'inbox.snapshot': {
     applyToOwner: true,

@@ -492,6 +492,7 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
   },
 
   'inbox.snapshot': handleInboxAction,
+  'sessions.overview': handleInboxAction,
   'inbox.dismiss': handleInboxAction,
   'inbox.undismiss': handleInboxAction,
   'inbox.batchAction': handleInboxAction,

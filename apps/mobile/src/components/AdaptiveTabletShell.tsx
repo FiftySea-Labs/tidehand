@@ -36,6 +36,7 @@ import { TabletFlowsMasterPane } from './TabletFlowsMasterPane';
 import { TabletNavigationRail } from './TabletNavigationRail';
 import { TabletRunsMasterPane } from './TabletRunsMasterPane';
 import { TabletSchedulesMasterPane } from './TabletSchedulesMasterPane';
+import { TabletSessionsMasterPane } from './TabletSessionsMasterPane';
 import { INITIAL_TABLET_SHELL_MODAL_STATE, type TabletShellModalState, TabletShellModals } from './TabletShellModals';
 
 const TABLET_SHELL_PREFS_KEY = 'tidehand.mobile.tabletShellPrefs.v1';
@@ -481,6 +482,23 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [navigateEntity],
   );
 
+  const handleSelectSession = useCallback(
+    (item: import('@tidehand/remote-protocol').UnifiedSessionItemDto) => {
+      if (item.kind === 'group') {
+        handleSelectGroup(item.entityId, item.sessionId);
+        return;
+      }
+      if (item.projectId) {
+        navigateEntity(
+          `/projects/${encodeURIComponent(item.projectId)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href,
+        );
+        return;
+      }
+      handleSelectBot(item.entityId, item.sessionId);
+    },
+    [handleSelectBot, handleSelectGroup, navigateEntity],
+  );
+
   const handleSelectFlow = useCallback(
     (flowId: string) => {
       navigateEntity(`/flows/${encodeURIComponent(flowId)}` as Href);
@@ -631,14 +649,16 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [closeOverlayDrawer, geometry, overlayDrawerOpen, routeContext, setAutoCollapseReason, toggleSidebar],
   );
 
-  const masterDomain: 'bots' | 'flows' | 'schedules' | 'runs' =
-    routeContext.domain === 'flows'
-      ? 'flows'
-      : routeContext.domain === 'schedules'
-        ? 'schedules'
-        : routeContext.domain === 'runs'
-          ? 'runs'
-          : 'bots';
+  const masterDomain: 'sessions' | 'bots' | 'flows' | 'schedules' | 'runs' =
+    routeContext.domain === 'sessions'
+      ? 'sessions'
+      : routeContext.domain === 'flows'
+        ? 'flows'
+        : routeContext.domain === 'schedules'
+          ? 'schedules'
+          : routeContext.domain === 'runs'
+            ? 'runs'
+            : 'bots';
 
   return (
     <TabletShellContext.Provider value={contextValue}>
@@ -680,7 +700,13 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
           {geometry.showDockedMaster ? (
             <View testID="tablet.masterColumn" style={styles.masterInner}>
               <PaneWidthProvider width={geometry.masterWidth}>
-                {masterDomain === 'flows' ? (
+                {masterDomain === 'sessions' ? (
+                  <TabletSessionsMasterPane
+                    onSelectSession={handleSelectSession}
+                    onOpenHostSwitcher={handleOpenHostSwitcher}
+                    onOpenSearch={handleOpenSearch}
+                  />
+                ) : masterDomain === 'flows' ? (
                   <TabletFlowsMasterPane
                     activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
                     onSelectFlow={handleSelectFlow}
@@ -761,7 +787,14 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               ]}
             >
               <PaneWidthProvider width={geometry.drawerWidth}>
-                {masterDomain === 'flows' ? (
+                {masterDomain === 'sessions' ? (
+                  <TabletSessionsMasterPane
+                    onSelectSession={handleSelectSession}
+                    onOpenHostSwitcher={handleOpenHostSwitcher}
+                    onOpenSearch={handleOpenSearch}
+                    onCloseDrawer={closeOverlayDrawer}
+                  />
+                ) : masterDomain === 'flows' ? (
                   <TabletFlowsMasterPane
                     activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
                     onSelectFlow={handleSelectFlow}

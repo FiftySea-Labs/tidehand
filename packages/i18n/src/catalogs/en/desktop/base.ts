@@ -29,6 +29,7 @@ export const enDesktopBase = defineMessages('desktop.base', {
   'desktop.base.back': 'Back',
   'desktop.base.botMode': 'BOT',
   'desktop.base.bots': 'BOTs',
+  'desktop.base.sessions': 'Sessions',
   'desktop.base.brief': 'Weekly brief',
   'desktop.base.briefFile': 'weekly-brief.md',
   'desktop.base.byModel': 'By model',

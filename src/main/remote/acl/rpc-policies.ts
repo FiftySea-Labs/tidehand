@@ -571,6 +571,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'runs.list',
       'attention.list',
       'inbox.snapshot',
+      'sessions.overview',
       'inbox.dismiss',
       'inbox.undismiss',
       'inbox.markAllRead',

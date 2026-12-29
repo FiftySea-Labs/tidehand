@@ -137,6 +137,7 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.statusReconnecting': 'Reconnecting…',
   'mobile.base.statusRemoteDisabled': 'Remote access is turned off on Mac',
   'mobile.base.statusRevoked': 'This phone was removed from Mac',
+  'mobile.base.tabSessions': 'Sessions',
   'mobile.base.tabBots': 'BOT',
   'mobile.base.tabFlows': 'Flows',
   'mobile.base.tabSchedules': 'Schedules',

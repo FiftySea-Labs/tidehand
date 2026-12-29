@@ -9,6 +9,7 @@
  */
 
 import { HOST_UPDATE_CAPABILITY } from './host-updates';
+import { SESSIONS_HUB_CAPABILITY } from './sessions-overview';
 import { ATTACHMENT_PREVIEW_CAPABILITY, WORKSPACE_PREVIEW_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from './types';
 
 export type ActionAccessTier = 'remote_read' | 'remote_write' | 'remote_capability' | 'local_only';
@@ -507,6 +508,9 @@ const REMOTE_ACTION_SPECS = {
   'inbox.batchAction': capWrite('unified-inbox-v1', { timeoutMs: 30_000 }),
   'inbox.markAllRead': capWrite('unified-inbox-v1'),
   'inbox.undo': capWrite('unified-inbox-v1'),
+
+  // Unified Sessions Hub aggregation across 1:1 BOTs, Group Chats & Projects (sessions-hub-v1)
+  'sessions.overview': capRead(SESSIONS_HUB_CAPABILITY, { coalescable: true, timeoutMs: 12_000 }),
 
   // Owner-only read-only host health & workspace settings overview (settings-overview-v1)
   'settings.getOverview': capRead('settings-overview-v1'),

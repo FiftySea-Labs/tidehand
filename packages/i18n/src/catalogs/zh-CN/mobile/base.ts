@@ -136,6 +136,7 @@ export const zhCNMobileBase = defineTranslation(enMobileBase, {
   'mobile.base.statusReconnecting': '正在重连…',
   'mobile.base.statusRemoteDisabled': '电脑已关闭远程访问',
   'mobile.base.statusRevoked': '此手机已被 Mac 移除',
+  'mobile.base.tabSessions': '会话',
   'mobile.base.tabBots': '助手',
   'mobile.base.tabFlows': '流程',
   'mobile.base.tabSchedules': '定时',

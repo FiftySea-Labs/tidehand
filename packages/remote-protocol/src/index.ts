@@ -11,6 +11,7 @@ export * from './entity-attention';
 export * from './entity-title';
 export * from './inbox';
 export * from './inbox-card-copy';
+export * from './sessions-overview';
 export * from './version';
 export * from './messages';
 export * from './message-trigger';

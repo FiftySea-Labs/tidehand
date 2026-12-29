@@ -10,7 +10,9 @@ import { closeSubagentDrilldown } from '../shared/execution/subagent-drilldown-s
 import { ErrorNotice, Loading } from '../ui/live';
 import { Action, Empty } from '../ui/components';
 import { usePreferences } from '../i18n/preferences';
-import { registerRoutePreloader, type SettingsPage } from './navigation';
+import { registerRoutePreloader, go, type SettingsPage } from './navigation';
+import { parseSessionsRoute } from '../features/sessions/sessions-routing';
+import { Icon } from '../ui/icons';
 import { useRemoteContext } from './remote-context';
 import type { WorkspacePanel } from './workspace/WorkspaceLayout';
 
@@ -48,6 +50,8 @@ registerRoutePreloader((rawPath) => {
       return DesktopSchedules.preload();
     case 'library':
       return DesktopLibrary.preload();
+    case 'sessions':
+      return GroupChatPage.preload();
     case 'groups':
       return GroupChatPage.preload();
     case 'bots':
@@ -88,14 +92,44 @@ export function DesktopContent(props: {
   canManage?: boolean;
   setting: SettingsPage;
 }) {
-  const bot = () =>
-    props.page === 'home'
+  const sessionsRoute = () => parseSessionsRoute(props.parts);
+  const sessionsProject = () => {
+    const route = sessionsRoute();
+    if (route.kind === 'empty' || !route.projectId) return undefined;
+    return props.projects.find((value) => value.id === route.projectId);
+  };
+  const bot = () => {
+    if (props.page === 'sessions') {
+      const route = sessionsRoute();
+      return route.kind === 'bot' ? props.bots.find((value) => value.id === route.botId) : undefined;
+    }
+    return props.page === 'home'
       ? props.bots.find((value) => !value.archived)
       : props.page === 'bots'
         ? props.bots.find((value) => value.id === props.parts[1])
         : undefined;
-  const groupChat = () =>
-    props.page === 'groups' ? props.groupChats.find((value) => value.id === props.parts[1]) : undefined;
+  };
+  const activeBotSessionId = () => {
+    if (props.page === 'sessions') {
+      const route = sessionsRoute();
+      return route.kind === 'bot' ? route.sessionId : undefined;
+    }
+    return props.parts[2];
+  };
+  const groupChat = () => {
+    if (props.page === 'sessions') {
+      const route = sessionsRoute();
+      return route.kind === 'group' ? props.groupChats.find((value) => value.id === route.groupId) : undefined;
+    }
+    return props.page === 'groups' ? props.groupChats.find((value) => value.id === props.parts[1]) : undefined;
+  };
+  const activeGroupSessionId = () => {
+    if (props.page === 'sessions') {
+      const route = sessionsRoute();
+      return route.kind === 'group' ? route.sessionId : undefined;
+    }
+    return props.parts[2];
+  };
   const flow = () => (props.page === 'flows' ? props.flows.find((value) => value.id === props.parts[1]) : undefined);
   const project = () =>
     props.page === 'projects' ? props.projects.find((value) => value.id === props.parts[1]) : undefined;
@@ -248,14 +282,36 @@ export function DesktopContent(props: {
         </Match>
         <Match when={bot()}>
           {(activeBot) => (
-            <BotPage
-              bot={activeBot()}
-              sessionId={props.parts[2]}
-              allBots={props.bots}
-              botGroups={props.botGroups}
-              projects={props.projects}
-              panel={props.panel}
-            />
+            <div class="sessions-focused-stage">
+              <Show when={sessionsProject()}>
+                {(proj) => (
+                  <button
+                    type="button"
+                    class="sessions-project-context-pill"
+                    data-testid="sessions-open-in-project"
+                    onClick={() => go(`projects/${encodeURIComponent(proj().id)}`)}
+                  >
+                    <Icon name="folder" size="xs" />
+                    <span>{proj().name}</span>
+                    <span class="sessions-project-context-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span class="sessions-project-context-link">
+                      {t('desktop.sessions.openInProject')}
+                      <Icon name="arrowUpRight" size="xs" />
+                    </span>
+                  </button>
+                )}
+              </Show>
+              <BotPage
+                bot={activeBot()}
+                sessionId={activeBotSessionId()}
+                allBots={props.bots}
+                botGroups={props.botGroups}
+                projects={props.projects}
+                panel={props.panel}
+              />
+            </div>
           )}
         </Match>
         <Match when={groupChat()?.id} keyed>
@@ -267,15 +323,37 @@ export function DesktopContent(props: {
                 </section>
               }
             >
-              <GroupChatPage
-                groupChat={props.groupChats.find((value) => value.id === id)!}
-                sessionId={props.parts[2]}
-                allBots={props.bots}
-                botGroups={props.botGroups}
-                projects={props.projects}
-                canManage={props.canManage !== false}
-                panel={props.panel}
-              />
+              <div class="sessions-focused-stage">
+                <Show when={sessionsProject()}>
+                  {(proj) => (
+                    <button
+                      type="button"
+                      class="sessions-project-context-pill"
+                      data-testid="sessions-open-in-project"
+                      onClick={() => go(`projects/${encodeURIComponent(proj().id)}`)}
+                    >
+                      <Icon name="folder" size="xs" />
+                      <span>{proj().name}</span>
+                      <span class="sessions-project-context-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span class="sessions-project-context-link">
+                        {t('desktop.sessions.openInProject')}
+                        <Icon name="arrowUpRight" size="xs" />
+                      </span>
+                    </button>
+                  )}
+                </Show>
+                <GroupChatPage
+                  groupChat={props.groupChats.find((value) => value.id === id)!}
+                  sessionId={activeGroupSessionId()}
+                  allBots={props.bots}
+                  botGroups={props.botGroups}
+                  projects={props.projects}
+                  canManage={props.canManage !== false}
+                  panel={props.panel}
+                />
+              </div>
             </SolidLoading>
           )}
         </Match>
