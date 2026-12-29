@@ -179,24 +179,20 @@ async function effectiveAppRegionAt(page, x, y) {
   );
 }
 
-async function assertToggleClickableAndGeometry(page, expectedCollapsedRect) {
+async function assertToggleClickableAndGeometry(page) {
   const info = await page.locator('.workspace-sidebar-toggle').evaluate((button) => {
     const rect = button.getBoundingClientRect();
     const style = getComputedStyle(button);
     return {
       rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
       transform: style.transform,
-      transitionProperty: style.transitionProperty,
-      transitionDuration: style.transitionDuration,
     };
   });
   assert.equal(
     info.transform,
     'none',
-    'Sidebar toggle must not use CSS transform so Electron no-drag hit-testing stays aligned',
+    'Sidebar toggle inside Activity Rail must not use CSS transform so Electron no-drag hit-testing stays aligned',
   );
-  assert.match(info.transitionProperty, /\bleft\b/);
-  assert.match(info.transitionProperty, /\btop\b/);
   const cx = info.rect.left + info.rect.width / 2;
   const cy = info.rect.top + info.rect.height / 2;
   assert.equal(
@@ -204,17 +200,6 @@ async function assertToggleClickableAndGeometry(page, expectedCollapsedRect) {
     'no-drag',
     `Sidebar toggle at (${cx}, ${cy}) must resolve to no-drag`,
   );
-  if (expectedCollapsedRect) {
-    assert(
-      Math.abs(info.rect.left - expectedCollapsedRect.left) <= 1.5,
-      `Collapsed toggle left (${info.rect.left}) must align with brand emblem (${expectedCollapsedRect.left})`,
-    );
-    assert(
-      Math.abs(info.rect.top - expectedCollapsedRect.top) <= 1.5,
-      `Collapsed toggle top (${info.rect.top}) must align with brand emblem (${expectedCollapsedRect.top})`,
-    );
-    assert(info.rect.top >= 46, `Collapsed toggle top (${info.rect.top}) must stay cleanly below macOS traffic lights`);
-  }
   return info.rect;
 }
 
@@ -283,37 +268,16 @@ try {
   const botTitle = page.getByRole('heading', { level: 1 }).getByRole('button', { name: bot.name });
   const botDetails = page.getByRole('complementary', { name: 'BOT details' });
   const navigation = page.locator('#workspace-navigation');
+  const rail = page.locator('.activity-rail');
   await botDetails.waitFor();
   await screenshot(page, '02-bot-light.png');
-  const brandRect = await page.locator('.brand-emblem').evaluate((el) => {
-    const rect = el.getBoundingClientRect();
-    return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-  });
-  const expandedBotToggleRect = await assertToggleClickableAndGeometry(page);
+  await assertToggleClickableAndGeometry(page);
   await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.app-shell')?.classList.contains('sidebar-collapsed'));
-  await page.waitForFunction(
-    ([targetLeft, targetTop]) => {
-      const rect = document.querySelector('.workspace-sidebar-toggle')?.getBoundingClientRect();
-      return !!rect && Math.abs(rect.left - targetLeft) <= 1.5 && Math.abs(rect.top - targetTop) <= 1.5;
-    },
-    [brandRect.left, brandRect.top],
-  );
-  const collapsedBotToggleRect = await assertToggleClickableAndGeometry(page, brandRect);
-  assert(
-    collapsedBotToggleRect.left < expandedBotToggleRect.left - 150,
-    'Toggle should move left into the brand icon slot on collapse',
-  );
+  await assertToggleClickableAndGeometry(page);
   await screenshot(page, '21-bot-sidebar-collapsed.png');
   await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.app-shell')?.classList.contains('sidebar-collapsed'));
-  await page.waitForFunction(
-    ([targetLeft, targetTop]) => {
-      const rect = document.querySelector('.workspace-sidebar-toggle')?.getBoundingClientRect();
-      return !!rect && Math.abs(rect.left - targetLeft) <= 2 && Math.abs(rect.top - targetTop) <= 1.5;
-    },
-    [expandedBotToggleRect.left, expandedBotToggleRect.top],
-  );
   await assertToggleClickableAndGeometry(page);
   await screenshot(page, '13-bot-two-columns.png', [940, 720]);
   await navigation.waitFor();
@@ -330,11 +294,11 @@ try {
   await botDetails.waitFor({ state: 'hidden' });
   await navigation.waitFor();
   await screenshot(page, '15-bot-narrow-navigation.png');
-  const workspaceMenu = navigation.getByRole('button', { name: 'Workspace', exact: true });
-  await workspaceMenu.click();
-  await navigation.getByRole('link', { name: 'Schedules', exact: true }).waitFor();
+  const moreMenu = rail.locator('[data-testid="rail-more-trigger"]');
+  await moreMenu.click();
+  await page.getByRole('link', { name: 'Runs', exact: true }).waitFor();
   await screenshot(page, '16-workspace-menu.png');
-  await workspaceMenu.click();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await navigation.waitFor({ state: 'hidden' });
   await botTitle.click();
@@ -382,39 +346,25 @@ try {
   const taskDetails = page.getByRole('complementary', { name: 'Flow details' });
   await page.getByRole('heading', { name: 'Run history', exact: true }).waitFor();
   await taskDetails.getByText('Process only the current input.', { exact: true }).waitFor();
-  await navigation.getByRole('button', { name: 'BOTs', exact: true }).click();
+  await rail.getByRole('button', { name: 'BOTs', exact: true }).click();
   await botTitle.waitFor();
-  await navigation.getByRole('button', { name: 'Flows', exact: true }).click();
+  await rail.getByRole('button', { name: 'Flows', exact: true }).click();
   await navigation.getByRole('link', { name: new RegExp(task.name) }).waitFor();
   await page.getByRole('heading', { name: 'Run history', exact: true }).waitFor();
-  await navigation.getByRole('button', { name: 'Search', exact: true }).click();
+  await navigation.locator('.sidebar-inline-search-kbd').click();
   const workspaceSearch = page.getByRole('dialog').getByRole('searchbox');
   await workspaceSearch.fill(bot.name);
   await workspaceSearch.press('Enter');
   await botTitle.waitFor();
-  await navigation.getByRole('button', { name: 'Flows', exact: true }).click();
+  await rail.getByRole('button', { name: 'Flows', exact: true }).click();
   await taskDetails.waitFor();
   await assertToggleClickableAndGeometry(page);
   await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.app-shell')?.classList.contains('sidebar-collapsed'));
-  await page.waitForFunction(
-    ([targetLeft, targetTop]) => {
-      const rect = document.querySelector('.workspace-sidebar-toggle')?.getBoundingClientRect();
-      return !!rect && Math.abs(rect.left - targetLeft) <= 1.5 && Math.abs(rect.top - targetTop) <= 1.5;
-    },
-    [brandRect.left, brandRect.top],
-  );
-  await assertToggleClickableAndGeometry(page, brandRect);
+  await assertToggleClickableAndGeometry(page);
   await screenshot(page, '22-task-sidebar-collapsed.png');
   await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.app-shell')?.classList.contains('sidebar-collapsed'));
-  await page.waitForFunction(
-    ([targetLeft, targetTop]) => {
-      const rect = document.querySelector('.workspace-sidebar-toggle')?.getBoundingClientRect();
-      return !!rect && Math.abs(rect.left - targetLeft) <= 2 && Math.abs(rect.top - targetTop) <= 1.5;
-    },
-    [expandedBotToggleRect.left, expandedBotToggleRect.top],
-  );
   await assertToggleClickableAndGeometry(page);
   if (process.env.TIDEHAND_PI_EXECUTABLE) {
     await page.getByRole('button', { name: 'Run flow', exact: true }).click();
@@ -849,26 +799,9 @@ try {
     );
   }
   await screenshot(page, '23-settings-light-expanded.png');
-  await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.app-shell')?.classList.contains('sidebar-collapsed'));
-  await page.waitForFunction(
-    ([targetLeft, targetTop]) => {
-      const rect = document.querySelector('.workspace-sidebar-toggle')?.getBoundingClientRect();
-      return !!rect && Math.abs(rect.left - targetLeft) <= 1.5 && Math.abs(rect.top - targetTop) <= 1.5;
-    },
-    [brandRect.left, brandRect.top],
-  );
-  await assertToggleClickableAndGeometry(page, brandRect);
+  await assertToggleClickableAndGeometry(page);
   await screenshot(page, '24-settings-light-collapsed.png');
-  await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.app-shell')?.classList.contains('sidebar-collapsed'));
-  await page.waitForFunction(
-    ([targetLeft, targetTop]) => {
-      const rect = document.querySelector('.workspace-sidebar-toggle')?.getBoundingClientRect();
-      return !!rect && Math.abs(rect.left - targetLeft) <= 2 && Math.abs(rect.top - targetTop) <= 1.5;
-    },
-    [expandedBotToggleRect.left, expandedBotToggleRect.top],
-  );
   await page.getByRole('button', { name: 'Dark', exact: true }).click();
   await page.getByRole('button', { name: '简体中文', exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && document.title === '搭把手');

@@ -8,6 +8,8 @@ import type { ProjectListItem } from '../features/projects/live-types';
 import { SubagentDrilldownDrawer } from '../shared/execution/SubagentDrilldownDrawer';
 import { closeSubagentDrilldown } from '../shared/execution/subagent-drilldown-store';
 import { ErrorNotice, Loading } from '../ui/live';
+import { Action, Empty } from '../ui/components';
+import { usePreferences } from '../i18n/preferences';
 import { registerRoutePreloader, type SettingsPage } from './navigation';
 import { useRemoteContext } from './remote-context';
 import type { WorkspacePanel } from './workspace/WorkspaceLayout';
@@ -76,6 +78,7 @@ export function DesktopContent(props: {
   isGlobalSidebarCollapsed?: boolean;
   setGlobalSidebarCollapsed?: (collapsed: boolean) => void;
   onCollapseGlobalSidebar?: () => void;
+  onZenModeChange?: (zen: boolean) => void;
   onNew: (
     kind: 'newGuided' | 'newProject' | 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule',
   ) => void;
@@ -101,6 +104,7 @@ export function DesktopContent(props: {
     return (kind === 'bot' || kind === 'flow') && id ? { kind, id } : undefined;
   };
   const remote = useRemoteContext();
+  const { t } = usePreferences();
   let lastDrilldownScopeKey: string | undefined;
   createEffect(
     () => `${remote.activeHost()?.hostId ?? 'local'}|${props.page}|${props.parts.join('/')}`,
@@ -152,6 +156,17 @@ export function DesktopContent(props: {
                       initial={props.parts[1] === 'archived' ? 'archived' : 'active'}
                     />
                   </Show>
+                </Match>
+                <Match when={props.page === 'projects'}>
+                  <section class="empty-home">
+                    <Empty icon="folder" label={t('desktop.base.noProjects')}>
+                      <Show when={props.canManage !== false}>
+                        <Action primary onClick={() => props.onNew('newProject')}>
+                          {t('desktop.base.newProject')}
+                        </Action>
+                      </Show>
+                    </Empty>
+                  </section>
                 </Match>
                 <Match when={props.page === 'schedules'}>
                   <DesktopSchedules
@@ -226,6 +241,7 @@ export function DesktopContent(props: {
                 isGlobalSidebarCollapsed={props.isGlobalSidebarCollapsed}
                 setGlobalSidebarCollapsed={props.setGlobalSidebarCollapsed}
                 onCollapseGlobalSidebar={props.onCollapseGlobalSidebar}
+                onZenModeChange={props.onZenModeChange}
               />
             </SolidLoading>
           )}

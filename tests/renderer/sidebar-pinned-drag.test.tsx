@@ -56,9 +56,6 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
       <Sidebar
         page="bots"
         kind="bots"
-        desktop={true}
-        examples={false}
-        attentionCount={0}
         sortMode="recent"
         pinnedKeys={new Set(['bot:b1', 'flow:f1', 'bot:b2'])}
         pinOrder={pinOrder}
@@ -76,10 +73,8 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
         onReorderItems={onReorderItems}
         onSetSortMode={onSetSortMode}
         onAssignGroup={onAssignGroup}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));
@@ -139,10 +134,7 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
       <Sidebar
         page="bots"
         kind="bots"
-        desktop={true}
         canCreate={false}
-        examples={false}
-        attentionCount={0}
         sortMode="recent"
         pinnedKeys={new Set(['bot:b1'])}
         pinOrder={[{ kind: 'bot', id: 'b1' }]}
@@ -157,10 +149,8 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
         onReorderItems={onReorderItems}
         onSetSortMode={onSetSortMode}
         onAssignGroup={onAssignGroup}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));
@@ -214,10 +204,7 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
       <Sidebar
         page="flows"
         kind="flows"
-        desktop={true}
         canCreate={false}
-        examples={false}
-        attentionCount={0}
         pinnedKeys={new Set(['bot:b1', 'flow:f1', 'flow:f2'])}
         pinOrder={pinOrder}
         bots={[{ id: 'b1', name: 'Alpha', title: 'Alpha', updatedAt: 100 }]}
@@ -229,10 +216,8 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
         flowGroups={[{ id: 'fg-1', version: 1, name: 'Ops', order: 0, createdAt: 1, updatedAt: 1 }]}
         onReorderPins={onReorderPins}
         onAssignFlowGroup={onAssignFlowGroup}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));

@@ -62,13 +62,12 @@ try {
 
   const toggle = session.page.locator('.workspace-sidebar-toggle');
   await toggle.waitFor({ state: 'visible', timeout: 10_000 });
+  const rail = session.page.locator('.activity-rail');
+  await rail.waitFor({ state: 'visible', timeout: 5_000 });
   if (process.platform === 'darwin') {
     await session.page.locator('.first-visit').waitFor();
     await toggle.click();
     await session.page.locator('.app-shell:not(.sidebar-collapsed)').waitFor();
-    await session.page.waitForFunction(
-      () => document.querySelector('.workspace-sidebar-toggle').getBoundingClientRect().left > 200,
-    );
   }
   const expandedRect = await toggle.evaluate((el) => {
     const r = el.getBoundingClientRect();
@@ -79,20 +78,13 @@ try {
       transform: getComputedStyle(el).transform,
     };
   });
-  assert.equal(expandedRect.transform, 'none', 'Sidebar toggle must animate via layout coordinates, not transform');
+  assert.equal(expandedRect.transform, 'none', 'Sidebar toggle inside Activity Rail must not use CSS transform');
   assert.equal(await effectiveAppRegionAt(session.page, expandedRect.cx, expandedRect.cy), 'no-drag');
 
-  // Collapse sidebar and verify layout-coordinate relocation stays transform-free and no-drag.
+  // Collapse Context List and verify Activity Rail + toggle remain anchored, transform-free, and no-drag.
   await toggle.click();
-  await session.page.waitForFunction(
-    (beforeLeft) => {
-      const el = document.querySelector('.workspace-sidebar-toggle');
-      return Boolean(el && Math.abs(el.getBoundingClientRect().left - beforeLeft) > 40);
-    },
-    expandedRect.left,
-    { timeout: 5_000 },
-  );
-  await session.page.waitForTimeout(300);
+  await session.page.locator('.app-shell.sidebar-collapsed').waitFor({ timeout: 5_000 });
+  await session.page.waitForTimeout(260);
   const collapsedRect = await toggle.evaluate((el) => {
     const r = el.getBoundingClientRect();
     return {
@@ -105,17 +97,10 @@ try {
   assert.equal(collapsedRect.transform, 'none', 'Collapsed sidebar toggle must not use CSS transform');
   assert.equal(await effectiveAppRegionAt(session.page, collapsedRect.cx, collapsedRect.cy), 'no-drag');
 
-  // Re-expand sidebar before continuing.
+  // Re-expand Context List before continuing.
   await toggle.click();
-  await session.page.waitForFunction(
-    (beforeLeft) => {
-      const el = document.querySelector('.workspace-sidebar-toggle');
-      return Boolean(el && Math.abs(el.getBoundingClientRect().left - beforeLeft) < 10);
-    },
-    expandedRect.left,
-    { timeout: 5_000 },
-  );
-  passed.push('E2E-01: cold launch, preload isolation, and expanded/collapsed sidebar no-drag geometry');
+  await session.page.locator('.app-shell:not(.sidebar-collapsed)').waitFor({ timeout: 5_000 });
+  passed.push('E2E-01: cold launch, preload isolation, and Activity Rail / Context List no-drag geometry');
 
   // E2E-02: Wire deterministic local OpenAI-compatible SSE server, create BOT, and complete a real streamed chat turn
   const fixtureConn = await session.invoke('models.saveConnection', {

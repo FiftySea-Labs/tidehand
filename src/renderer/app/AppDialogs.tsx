@@ -54,6 +54,7 @@ export interface AppDialogsProps {
   onPairedRemoteHost: (hostId: string) => void;
   remoteClientsState: RemoteClientsPublicState | undefined;
   dialog: AppDialogKind | undefined;
+  searchInitialQuery?: string;
   fromPicker: boolean;
   onSetDialog: (dialog: AppDialogKind | undefined) => void;
   onCloseDialog: () => void;
@@ -102,6 +103,7 @@ export function AppDialogs(props: AppDialogsProps) {
             flows={props.navigationFlows}
             groupChats={props.activeGroupChats}
             currentPage={props.page}
+            initialQuery={props.searchInitialQuery}
             canManage={props.canManage}
             onNew={(kind) => props.onSetDialog(kind)}
             onOpenGuidedCreate={() => props.onSetDialog('newGuided')}

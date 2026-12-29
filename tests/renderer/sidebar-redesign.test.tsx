@@ -132,9 +132,6 @@ describe('Sidebar pinned companion dock, group filter pills, unread badges, and 
       <Sidebar
         page="bots"
         kind="bots"
-        desktop={true}
-        examples={false}
-        attentionCount={0}
         selectedBot="analyst"
         pinnedKeys={new Set(['bot:adou', 'bot:chief'])}
         pinOrder={pinOrder}
@@ -143,10 +140,8 @@ describe('Sidebar pinned companion dock, group filter pills, unread badges, and 
         botGroups={groups()}
         onReorderPins={onReorderPins}
         onSetSortMode={() => {}}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));
@@ -225,9 +220,6 @@ describe('Sidebar pinned companion dock, group filter pills, unread badges, and 
       <Sidebar
         page="bots"
         kind="bots"
-        desktop={true}
-        examples={false}
-        attentionCount={attentionMap().size}
         attentionMap={attentionMap()}
         pinnedKeys={new Set(['bot:adou'])}
         pinOrder={[{ kind: 'bot', id: 'adou' }]}
@@ -244,10 +236,8 @@ describe('Sidebar pinned companion dock, group filter pills, unread badges, and 
         onReorderPins={() => {}}
         onReorderItems={() => {}}
         onSetSortMode={() => {}}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));

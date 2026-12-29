@@ -81,6 +81,7 @@ export function ProjectPage(props: {
   isGlobalSidebarCollapsed?: boolean;
   setGlobalSidebarCollapsed?: (collapsed: boolean) => void;
   onCollapseGlobalSidebar?: () => void;
+  onZenModeChange?: (zen: boolean) => void;
 }) {
   const { t } = usePreferences();
   const [topTab, setTopTab] = createSignal<ProjectTopTab>('home');
@@ -250,29 +251,28 @@ export function ProjectPage(props: {
       prevOutlineOpen: outlineOpen(),
     };
     setZenMode(true);
+    props.onZenModeChange?.(true);
     props.setGlobalSidebarCollapsed?.(true);
     setRailOpen(false);
     setChatMode('minimized');
     setOutlineOpen(false);
   }
-
   function exitZenMode() {
     if (!zenMode()) return;
     setZenMode(false);
+    props.onZenModeChange?.(false);
     const snap = zenSnapshot;
     zenSnapshot = undefined;
-    if (snap) {
-      props.setGlobalSidebarCollapsed?.(snap.prevGlobalSidebarCollapsed);
-      setRailOpen(snap.prevRailOpen);
-      setChatMode(snap.prevChatMode);
-      setOutlineOpen(snap.prevOutlineOpen);
-    }
+    if (!snap) return;
+    props.setGlobalSidebarCollapsed?.(snap.prevGlobalSidebarCollapsed);
+    setRailOpen(snap.prevRailOpen);
+    setChatMode(snap.prevChatMode);
+    setOutlineOpen(snap.prevOutlineOpen);
   }
-
-  function toggleZenMode() {
-    if (zenMode()) exitZenMode();
-    else enterZenMode();
-  }
+  const toggleZenMode = () => (zenMode() ? exitZenMode() : enterZenMode());
+  onCleanup(() => {
+    if (zenMode()) props.onZenModeChange?.(false);
+  });
 
   function hasBlockingZenOverlay(): boolean {
     if (settingsOpen() || switcherOpen() || searchState().open || pendingSwitchAction()) return true;

@@ -1,6 +1,7 @@
-import type { UnifiedInboxItem, UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
+import { resolveInboxNavBadge, type UnifiedInboxItem, type UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Sidebar } from '../../src/renderer/app/Sidebar';
+import { ActivityRail } from '../../src/renderer/app/ActivityRail';
+import { DEFAULT_VISIBLE_RAIL_DOMAINS } from '../../src/renderer/app/activity-rail-config';
 import { InboxPage } from '../../src/renderer/features/operations/inbox/InboxPage';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
@@ -698,35 +699,62 @@ describe('InboxPage', () => {
     expect(toggleBtn?.textContent).toContain('Show less');
   });
 
-  it('renders Sidebar two-tier inbox badge: numeric pill for actionable, quiet dot for unread-only, hidden when clear', async () => {
+  it('renders ActivityRail two-tier inbox badge: numeric pill for actionable, quiet dot for unread-only, hidden when clear', async () => {
     const baseProps = {
       page: 'bots',
-      kind: 'bots' as const,
+      activeKind: 'bots' as const,
       desktop: true,
       examples: false,
-      bots: [],
-      flows: [],
-      onKindChange: () => {},
-      onSearch: () => {},
-      onNew: () => {},
+      activeHostId: 'local' as const,
+      remoteHosts: [],
+      botsHasSignal: false,
+      visibleDomains: DEFAULT_VISIBLE_RAIL_DOMAINS,
+      listOpen: true,
+      listSupported: true,
+      sidebarToggleLabel: 'Collapse sidebar',
+      onSelectEntityDomain: () => {},
+      onToggleInbox: () => {},
+      onReorderDomain: () => {},
+      onMoveDomainToOverflow: () => {},
+      onMoveDomainToVisible: () => {},
+      onResetRailLayout: () => {},
+      onToggleList: () => {},
       onToggleExamples: () => {},
       onNavigate: () => {},
     };
 
-    view = renderWithProviders(() => <Sidebar {...baseProps} attentionCount={3} inboxUnreadCount={5} />);
+    view = renderWithProviders(() => (
+      <ActivityRail
+        {...baseProps}
+        inboxBadge={resolveInboxNavBadge({ actionable: 3, unread: 5 })}
+        inboxAriaLabel="Inbox, 3 items need your attention"
+      />
+    ));
     await flushUi();
     expect(view.container.querySelector('.sidebar-inbox-badge')?.textContent).toBe('3');
     expect(view.container.querySelector('.sidebar-inbox-dot')).toBeNull();
     view.unmount();
 
-    view = renderWithProviders(() => <Sidebar {...baseProps} attentionCount={0} inboxUnreadCount={4} />);
+    view = renderWithProviders(() => (
+      <ActivityRail
+        {...baseProps}
+        inboxBadge={resolveInboxNavBadge({ actionable: 0, unread: 4 })}
+        inboxAriaLabel="Inbox, 4 unread replies"
+      />
+    ));
     await flushUi();
     expect(view.container.querySelector('.sidebar-inbox-badge')).toBeNull();
     expect(view.container.querySelector('.sidebar-inbox-dot')).not.toBeNull();
     expect(view.container.querySelector('#workspace-inbox')?.getAttribute('aria-label')).toContain('4');
     view.unmount();
 
-    view = renderWithProviders(() => <Sidebar {...baseProps} attentionCount={0} inboxUnreadCount={0} />);
+    view = renderWithProviders(() => (
+      <ActivityRail
+        {...baseProps}
+        inboxBadge={resolveInboxNavBadge({ actionable: 0, unread: 0 })}
+        inboxAriaLabel="Inbox"
+      />
+    ));
     await flushUi();
     expect(view.container.querySelector('.sidebar-inbox-badge')).toBeNull();
     expect(view.container.querySelector('.sidebar-inbox-dot')).toBeNull();

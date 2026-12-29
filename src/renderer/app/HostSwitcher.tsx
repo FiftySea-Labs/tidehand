@@ -7,7 +7,7 @@ import { Icon } from '../ui/icons';
 
 /**
  * Foreground-only TideHand Clasp Tide geometric vector mark.
- * Shared by the single-host sidebar emblem and the compact local-host switcher trigger.
+ * Shared by the single-host rail emblem and the local-host switcher trigger.
  */
 export function ClaspTideMark(props: { class?: string }) {
   return (
@@ -31,25 +31,25 @@ export function ClaspTideMark(props: { class?: string }) {
 }
 
 /**
- * Resolves the visible DOM trigger ID for the `switchHost` (`Mod+Shift+H`)
- * shortcut across expanded, collapsed-remote, and collapsed-local states.
+ * Resolves the visible DOM trigger ID for the `switchHost` (`Mod+Shift+H`) shortcut.
+ * Because the primary Activity Rail stays mounted whenever the shell is visible,
+ * `#host-switcher-trigger` remains reachable in both expanded and collapsed context-list states.
  */
 export function resolveHostSwitcherTriggerId(state: {
-  sidebarHidden: boolean;
-  hasActiveRemoteHost: boolean;
-}): 'host-switcher-trigger' | 'collapsed-host-switcher-trigger' | undefined {
-  if (!state.sidebarHidden) return 'host-switcher-trigger';
-  if (state.hasActiveRemoteHost) return 'collapsed-host-switcher-trigger';
-  return undefined;
+  sidebarHidden?: boolean;
+  railHidden?: boolean;
+  hasActiveRemoteHost?: boolean;
+}): 'host-switcher-trigger' | undefined {
+  if (state.railHidden) return undefined;
+  return 'host-switcher-trigger';
 }
 
 /**
- * Top-level Desktop multi-host scope switcher rendered either in the top-left
- * sidebar header (replacing the static brand emblem when remote hosts exist) or
- * as a compact floating remote-host chip beside the collapsed sidebar toggle.
+ * Top-level Desktop multi-host scope switcher rendered inside the primary Activity Rail
+ * (or as a compact header trigger when mounted standalone in tests).
  */
 export function HostSwitcher(props: {
-  variant: 'sidebar-header' | 'collapsed-chip';
+  variant: 'rail-icon' | 'sidebar-header';
   activeHostId: string | 'local';
   remoteHosts: readonly RemoteHostPublicEntry[];
   onSelectHost?: (hostId: string | 'local') => void;
@@ -57,15 +57,16 @@ export function HostSwitcher(props: {
   onNavigate?: () => void;
 }) {
   const { t } = usePreferences();
-  const isCollapsedChip = () => props.variant === 'collapsed-chip';
+  const isRailIcon = () => props.variant === 'rail-icon';
+  const hasRemoteHosts = () => props.remoteHosts.length > 0;
   const activeRemoteHost = () =>
     props.activeHostId === 'local' ? undefined : props.remoteHosts.find((h) => h.hostId === props.activeHostId);
   const totalRemotePending = () => props.remoteHosts.reduce((sum, h) => sum + (h.pendingAttentionCount || 0), 0);
 
   let hostMenu!: HTMLDivElement;
 
-  const triggerId = () => (isCollapsedChip() ? 'collapsed-host-switcher-trigger' : 'host-switcher-trigger');
-  const popoverId = () => (isCollapsedChip() ? 'collapsed-host-switcher-popover' : 'host-switcher-popover');
+  const triggerId = 'host-switcher-trigger';
+  const popoverId = 'host-switcher-popover';
 
   function pickHost(hostId: string | 'local') {
     hostMenu?.hidePopover?.();
@@ -91,6 +92,9 @@ export function HostSwitcher(props: {
     if (remote) {
       return `${remote.alias} · ${routeTag(remote)} · ${t('desktop.nav.switchComputerH')}`;
     }
+    if (!hasRemoteHosts()) {
+      return `${t('desktop.base.app')} · ${t('desktop.nav.thisMac')}`;
+    }
     const pending = totalRemotePending();
     if (pending > 0) {
       return `${t('desktop.nav.thisMac')} · ${t('desktop.base.inbox')} ${pending} · ${t('desktop.nav.switchComputerH')}`;
@@ -99,36 +103,95 @@ export function HostSwitcher(props: {
   };
 
   return (
-    <Show when={props.remoteHosts.length > 0 && (!isCollapsedChip() || Boolean(activeRemoteHost()))}>
-      <div class={isCollapsedChip() ? 'collapsed-host-switcher' : 'sidebar-host-switcher'}>
-        <button
-          id={triggerId()}
-          class={isCollapsedChip() ? 'collapsed-host-chip' : 'host-switcher-trigger'}
-          data-testid={isCollapsedChip() ? 'collapsed-host-switcher' : 'sidebar-host-switcher'}
-          type="button"
-          popovertarget={popoverId()}
-          aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
-          aria-label={triggerTitle()}
-          title={triggerTitle()}
+    <Show when={isRailIcon() || hasRemoteHosts()}>
+      <div class={isRailIcon() ? 'rail-host-switcher' : 'sidebar-host-switcher'}>
+        <Show
+          when={isRailIcon()}
+          fallback={
+            <button
+              id={triggerId}
+              class="host-switcher-trigger"
+              data-testid="sidebar-host-switcher"
+              type="button"
+              popovertarget={popoverId}
+              aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
+              aria-label={triggerTitle()}
+              title={triggerTitle()}
+            >
+              <Show when={activeRemoteHost()} fallback={<ClaspTideMark class="host-switcher-brand-mark" />}>
+                {(entry) => <ConnectionDot status={resolveClientConnectionIndicator(entry().connectionState).status} />}
+              </Show>
+              <span class="host-switcher-label">{activeRemoteHost()?.alias ?? t('desktop.nav.thisMac')}</span>
+              <Show when={totalRemotePending() > 0 && props.activeHostId === 'local'}>
+                <span class="host-switcher-pending" aria-hidden="true">
+                  {totalRemotePending() > 99 ? '99+' : totalRemotePending()}
+                </span>
+                <span class="host-switcher-pending-dot" aria-hidden="true" />
+              </Show>
+              <Icon name="down" size="xs" />
+            </button>
+          }
         >
-          <Show when={activeRemoteHost()} fallback={<ClaspTideMark class="host-switcher-brand-mark" />}>
-            {(entry) => <ConnectionDot status={resolveClientConnectionIndicator(entry().connectionState).status} />}
+          <Show
+            when={hasRemoteHosts()}
+            fallback={
+              <button
+                id={triggerId}
+                class="rail-item rail-host-btn is-single-host"
+                data-testid="rail-brand-emblem"
+                data-rail-focusable="true"
+                type="button"
+                popovertarget={popoverId}
+                aria-label={triggerTitle()}
+                title={triggerTitle()}
+              >
+                <span class="brand-emblem" role="img" aria-label={t('desktop.base.app')}>
+                  <ClaspTideMark class="brand-emblem-mark" />
+                </span>
+              </button>
+            }
+          >
+            <button
+              id={triggerId}
+              class={['rail-item', 'rail-host-btn', { 'is-remote-active': Boolean(activeRemoteHost()) }]}
+              data-testid="sidebar-host-switcher"
+              data-rail-focusable="true"
+              type="button"
+              popovertarget={popoverId}
+              aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
+              aria-label={triggerTitle()}
+              title={triggerTitle()}
+            >
+              <Show
+                when={activeRemoteHost()}
+                fallback={
+                  <>
+                    <ClaspTideMark class="rail-host-brand-mark" />
+                    <Show when={totalRemotePending() > 0}>
+                      <span class="rail-host-pending-dot" aria-hidden="true" />
+                    </Show>
+                  </>
+                }
+              >
+                {(entry) => (
+                  <>
+                    <Icon name="devices" size="lg" />
+                    <span class="rail-host-status-dot">
+                      <ConnectionDot status={resolveClientConnectionIndicator(entry().connectionState).status} />
+                    </span>
+                  </>
+                )}
+              </Show>
+              <span class="sr-only">{activeRemoteHost()?.alias ?? t('desktop.nav.thisMac')}</span>
+            </button>
           </Show>
-          <span class="host-switcher-label">{activeRemoteHost()?.alias ?? t('desktop.nav.thisMac')}</span>
-          <Show when={!isCollapsedChip() && totalRemotePending() > 0 && props.activeHostId === 'local'}>
-            <span class="host-switcher-pending" aria-hidden="true">
-              {totalRemotePending() > 99 ? '99+' : totalRemotePending()}
-            </span>
-            <span class="host-switcher-pending-dot" aria-hidden="true" />
-          </Show>
-          <Icon name="down" size="xs" />
-        </button>
+        </Show>
 
         <div
           ref={hostMenu}
           class="action-popover host-switcher-menu"
-          data-anchor={isCollapsedChip() ? 'collapsed' : 'sidebar'}
-          id={popoverId()}
+          data-anchor={isRailIcon() ? 'rail' : 'sidebar'}
+          id={popoverId}
           popover="auto"
         >
           <button
