@@ -74,6 +74,7 @@ export function SessionsSidebarMenus(props: SessionsSidebarMenusProps) {
         open={props.filterMenuOpen}
         anchorEl={props.filterAnchorEl}
         align="end"
+        maxHeight={480}
         onClose={props.onCloseFilterMenu}
       >
         <div class="sessions-menu-panel" role="menu">
