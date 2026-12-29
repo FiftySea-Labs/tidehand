@@ -5,10 +5,10 @@
  */
 
 export type CustomizableRailDomain =
-  | 'sessions'
   | 'bots'
   | 'flows'
   | 'projects'
+  | 'sessions'
   | 'schedules'
   | 'inbox'
   | 'runs'
@@ -17,28 +17,37 @@ export type RailDomain = CustomizableRailDomain | 'settings';
 
 /** Default 6 destinations displayed on the primary Activity Rail in user-confirmed order. */
 export const DEFAULT_VISIBLE_RAIL_DOMAINS: readonly CustomizableRailDomain[] = [
-  'sessions',
   'bots',
   'flows',
   'projects',
+  'sessions',
   'schedules',
   'inbox',
 ];
 
 /** Canonical superset of all customizable rail destinations. */
 export const ALL_CUSTOMIZABLE_RAIL_DOMAINS: readonly CustomizableRailDomain[] = [
-  'sessions',
   'bots',
   'flows',
   'projects',
+  'sessions',
   'schedules',
   'inbox',
   'runs',
   'library',
 ];
 
-export const RAIL_LAYOUT_STORAGE_KEY = 'tidehand.railLayout.v2';
-const LEGACY_RAIL_LAYOUT_STORAGE_KEY = 'tidehand.railLayout.v1';
+export const RAIL_LAYOUT_STORAGE_KEY = 'tidehand.railLayout.v3';
+const LEGACY_RAIL_LAYOUT_V2_KEY = 'tidehand.railLayout.v2';
+const LEGACY_RAIL_LAYOUT_V1_KEY = 'tidehand.railLayout.v1';
+const LEGACY_V2_DEFAULT_ORDER: readonly CustomizableRailDomain[] = [
+  'sessions',
+  'bots',
+  'flows',
+  'projects',
+  'schedules',
+  'inbox',
+];
 
 const VALID_CUSTOMIZABLE_SET = new Set<string>(ALL_CUSTOMIZABLE_RAIL_DOMAINS);
 
@@ -54,6 +63,11 @@ export function isDefaultRailLayout(visible: readonly CustomizableRailDomain[]):
   return visible.every((domain, idx) => domain === DEFAULT_VISIBLE_RAIL_DOMAINS[idx]);
 }
 
+function isLegacyV2DefaultLayout(visible: readonly CustomizableRailDomain[]): boolean {
+  if (visible.length !== LEGACY_V2_DEFAULT_ORDER.length) return false;
+  return visible.every((domain, idx) => domain === LEGACY_V2_DEFAULT_ORDER[idx]);
+}
+
 /**
  * Reads the persisted ordered list of visible rail destinations from localStorage.
  * Falls back to `DEFAULT_VISIBLE_RAIL_DOMAINS` when absent, empty, or malformed.
@@ -61,9 +75,10 @@ export function isDefaultRailLayout(visible: readonly CustomizableRailDomain[]):
 export function readRailVisibleDomains(storage?: Pick<Storage, 'getItem'>): CustomizableRailDomain[] {
   try {
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-    const rawV2 = store?.getItem(RAIL_LAYOUT_STORAGE_KEY);
-    const rawLegacy = rawV2 ? null : store?.getItem(LEGACY_RAIL_LAYOUT_STORAGE_KEY);
-    const raw = rawV2 ?? rawLegacy;
+    const rawV3 = store?.getItem(RAIL_LAYOUT_STORAGE_KEY);
+    const rawV2 = rawV3 ? null : store?.getItem(LEGACY_RAIL_LAYOUT_V2_KEY);
+    const rawV1 = rawV3 || rawV2 ? null : store?.getItem(LEGACY_RAIL_LAYOUT_V1_KEY);
+    const raw = rawV3 ?? rawV2 ?? rawV1;
     if (!raw) return [...DEFAULT_VISIBLE_RAIL_DOMAINS];
     const parsed = JSON.parse(raw) as unknown;
     const list = Array.isArray(parsed)
@@ -79,12 +94,22 @@ export function readRailVisibleDomains(storage?: Pick<Storage, 'getItem'>): Cust
       }
     }
     if (deduped.length === 0) return [...DEFAULT_VISIBLE_RAIL_DOMAINS];
-    // Seamless v1 -> v2 migration: gently prepend `sessions` (right before `bots` or at index 0)
-    // while preserving the user's customized ordering of all other destinations.
-    if (!rawV2 && rawLegacy && !deduped.includes('sessions')) {
-      const botsIdx = deduped.indexOf('bots');
-      if (botsIdx >= 0) deduped.splice(botsIdx, 0, 'sessions');
-      else deduped.unshift('sessions');
+    // Seamless v2 -> v3 migration: upgrade unmodified v2 default layout to the new v3 order
+    // (Sessions right after Projects) while preserving user-customized v2 layouts as-is.
+    if (!rawV3 && rawV2 && isLegacyV2DefaultLayout(deduped)) {
+      return [...DEFAULT_VISIBLE_RAIL_DOMAINS];
+    }
+    // Seamless v1 -> v3 migration: insert `sessions` immediately after `projects` (or after
+    // `bots` / at the end if `projects` was hidden) while keeping custom ordering intact.
+    if (!rawV3 && !rawV2 && rawV1 && !deduped.includes('sessions')) {
+      const projectsIdx = deduped.indexOf('projects');
+      if (projectsIdx >= 0) {
+        deduped.splice(projectsIdx + 1, 0, 'sessions');
+      } else {
+        const botsIdx = deduped.indexOf('bots');
+        if (botsIdx >= 0) deduped.splice(botsIdx + 1, 0, 'sessions');
+        else deduped.push('sessions');
+      }
     }
     return deduped;
   } catch {
@@ -109,8 +134,9 @@ export function writeRailVisibleDomains(
       }
     }
     const effective = sanitized.length > 0 ? sanitized : [...DEFAULT_VISIBLE_RAIL_DOMAINS];
-    // Always clear legacy v1 key once v2 writes or resets, so resetting to defaults never resurrects v1 on reload.
-    store.removeItem(LEGACY_RAIL_LAYOUT_STORAGE_KEY);
+    // Always clear legacy v1/v2 keys once v3 writes or resets so resetting to defaults never resurrects them.
+    store.removeItem(LEGACY_RAIL_LAYOUT_V1_KEY);
+    store.removeItem(LEGACY_RAIL_LAYOUT_V2_KEY);
     if (isDefaultRailLayout(effective)) {
       store.removeItem(RAIL_LAYOUT_STORAGE_KEY);
     } else {

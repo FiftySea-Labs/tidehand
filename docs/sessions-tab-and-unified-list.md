@@ -4,9 +4,9 @@ TideHand provides a dedicated first-class **Sessions** destination across Deskto
 
 ## 1. Navigation Alignment
 
-- **Desktop Activity Rail**: Defaults to 6 primary destinations in order (**Sessions**, **BOTs**, **Flows**, **Projects**, **Schedules**, **Inbox**) plus **`···`** (**Runs**, **Library**, **New Window**). Layout persistence migrates seamlessly from `tidehand.railLayout.v1` to `tidehand.railLayout.v2` by prepending **Sessions** while preserving existing custom ordering. **Sessions** uses the `chat` glyph and **BOTs** uses the `bot` glyph to stay visually distinct and aligned with Mobile.
-- **iPad & Android Tablet**: `TabletNavigationRail` places **Sessions** first and mounts a persistent `TabletSessionsMasterPane` outside `<Stack />` (docked Master column in `expanded`, slide-over drawer in `medium`).
-- **iPhone**: The floating Liquid Glass bottom tab bar expands cleanly to 5 tabs (**Sessions**, **BOT**, **Flows**, **Projects**, **Settings**).
+- **Desktop Activity Rail**: Defaults to 6 primary destinations in order (**BOTs**, **Flows**, **Projects**, **Sessions**, **Schedules**, **Inbox**) plus **`···`** (**Runs**, **Library**, **New Window**). Layout persistence migrates seamlessly from `tidehand.railLayout.v1` / `v2` to `tidehand.railLayout.v3` by placing **Sessions** right after **Projects** for default layouts while preserving existing custom ordering. **Sessions** uses the `chat` glyph and **BOTs** uses the `bot` glyph to stay visually distinct and aligned with Mobile.
+- **iPad & Android Tablet**: `TabletNavigationRail` places **Sessions** right after **Projects** (**BOT**, **Flows**, **Projects**, **Sessions**, **Schedules**, **Runs**, **Inbox**, **Library**) and mounts a persistent `TabletSessionsMasterPane` outside `<Stack />` (docked Master column in `expanded`, slide-over drawer in `medium`).
+- **iPhone**: The floating Liquid Glass bottom tab bar expands cleanly to 5 tabs (**BOT**, **Flows**, **Projects**, **Sessions**, **Settings**), with paired cold launch landing on **BOT**.
 
 ## 2. Four-Zone Conversation Hierarchy
 

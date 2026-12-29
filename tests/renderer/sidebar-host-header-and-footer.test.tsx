@@ -125,12 +125,12 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
     );
     await flushUi();
 
-    // Default 6 visible domains in exact order: sessions -> bots -> flows -> projects -> schedules -> inbox.
+    // Default 6 visible domains in exact order: bots -> flows -> projects -> sessions -> schedules -> inbox.
     const readOrder = () =>
       Array.from(view!.container.querySelectorAll<HTMLElement>('.rail-nav [data-rail-domain]')).map(
         (el) => el.dataset.railDomain,
       );
-    expect(readOrder()).toEqual(['sessions', 'bots', 'flows', 'projects', 'schedules', 'inbox']);
+    expect(readOrder()).toEqual(['bots', 'flows', 'projects', 'sessions', 'schedules', 'inbox']);
     expect(view.container.querySelector('#workspace-inbox .sidebar-inbox-badge')?.textContent).toBe('3');
 
     // Single-host -> Multi-host progressive disclosure.
@@ -150,7 +150,7 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
     flowsBtn.dispatchEvent(makeDragEvent('dragover', undefined, -10));
     flowsBtn.dispatchEvent(makeDragEvent('drop', undefined, -10));
     await flushUi();
-    expect(readOrder()).toEqual(['sessions', 'bots', 'inbox', 'flows', 'projects', 'schedules']);
+    expect(readOrder()).toEqual(['bots', 'inbox', 'flows', 'projects', 'sessions', 'schedules']);
 
     // Real drag onto `···` button moves `inbox` into overflow and forwards numeric badge + aria-label.
     const movedInboxBtn = view.container.querySelector<HTMLElement>('[data-rail-domain="inbox"]')!;
@@ -159,7 +159,7 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
     moreBtn.dispatchEvent(makeDragEvent('dragover'));
     moreBtn.dispatchEvent(makeDragEvent('drop'));
     await flushUi();
-    expect(readOrder()).toEqual(['sessions', 'bots', 'flows', 'projects', 'schedules']);
+    expect(readOrder()).toEqual(['bots', 'flows', 'projects', 'sessions', 'schedules']);
     expect(moreBtn.querySelector('.rail-inbox-badge')?.textContent).toBe('3');
     expect(moreBtn.getAttribute('aria-label')).toContain('待处理 3');
 
@@ -180,7 +180,7 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
     currentFlowsBtn.dispatchEvent(makeDragEvent('dragover', undefined, -10));
     currentFlowsBtn.dispatchEvent(makeDragEvent('drop', undefined, -10));
     await flushUi();
-    expect(readOrder()).toEqual(['sessions', 'bots', 'runs', 'flows', 'projects', 'schedules']);
+    expect(readOrder()).toEqual(['bots', 'runs', 'flows', 'projects', 'sessions', 'schedules']);
 
     // Right-click context menu on a rail item moves it out; when only 1 item remains, move-out is disabled.
     setVisible(['bots']);
@@ -196,7 +196,7 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
     await flushUi();
     document.querySelector<HTMLButtonElement>('[data-testid="rail-reset-layout"]')?.click();
     await flushUi();
-    expect(readOrder()).toEqual(['sessions', 'bots', 'flows', 'projects', 'schedules', 'inbox']);
+    expect(readOrder()).toEqual(['bots', 'flows', 'projects', 'sessions', 'schedules', 'inbox']);
   });
 
   it('renders streamlined Context List with zero footer, inline live filter, IME Enter guard, Enter global search handoff, and inline sort', async () => {
