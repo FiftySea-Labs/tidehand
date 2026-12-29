@@ -34,10 +34,10 @@ export default function TabsLayout() {
 
   return (
     <Tabs tabBar={renderTabBar} screenOptions={screenOptions}>
-      <Tabs.Screen name="sessions" options={{ title: tMobile(language, 'mobile.base.tabSessions') }} />
       <Tabs.Screen name="bots" options={{ title: translateMobile(language, 'tabBots') }} />
       <Tabs.Screen name="flows" options={{ title: translateMobile(language, 'tabFlows') }} />
       <Tabs.Screen name="projects" options={{ title: tMobile(language, 'mobile.projects.title') }} />
+      <Tabs.Screen name="sessions" options={{ title: tMobile(language, 'mobile.base.tabSessions') }} />
       <Tabs.Screen name="settings" options={{ title: translateMobile(language, 'tabSettings') }} />
     </Tabs>
   );

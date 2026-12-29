@@ -28,20 +28,34 @@ function makeMemoryStorage() {
   };
 }
 
-test('activity-rail-config uses exact default order: sessions, bots, flows, projects, schedules, inbox', () => {
-  assert.deepEqual(DEFAULT_VISIBLE_RAIL_DOMAINS, ['sessions', 'bots', 'flows', 'projects', 'schedules', 'inbox']);
+test('activity-rail-config uses exact default order: bots, flows, projects, sessions, schedules, inbox', () => {
+  assert.deepEqual(DEFAULT_VISIBLE_RAIL_DOMAINS, ['bots', 'flows', 'projects', 'sessions', 'schedules', 'inbox']);
   assert.deepEqual(resolveRailOverflowDomains(DEFAULT_VISIBLE_RAIL_DOMAINS), ['runs', 'library']);
   assert.equal(isDefaultRailLayout(DEFAULT_VISIBLE_RAIL_DOMAINS), true);
 });
 
-test('activity-rail-config migrates legacy v1 rail layouts by prepending sessions before bots and clears v1 on reset', () => {
+test('activity-rail-config migrates legacy v1 and v2 rail layouts cleanly and clears legacy keys on reset', () => {
   const storage = makeMemoryStorage();
   storage.setItem('tidehand.railLayout.v1', JSON.stringify({ visible: ['projects', 'bots', 'inbox'] }));
   assert.deepEqual(readRailVisibleDomains(storage), ['projects', 'sessions', 'bots', 'inbox']);
 
-  // Resetting to defaults must clear both v2 and legacy v1 so reload stays on defaults.
+  // Legacy v2 unmodified default migrates to the new v3 default (Sessions after Projects).
+  const storageV2Default = makeMemoryStorage();
+  storageV2Default.setItem(
+    'tidehand.railLayout.v2',
+    JSON.stringify({ visible: ['sessions', 'bots', 'flows', 'projects', 'schedules', 'inbox'] }),
+  );
+  assert.deepEqual(readRailVisibleDomains(storageV2Default), DEFAULT_VISIBLE_RAIL_DOMAINS);
+
+  // User-customized v2 layout is preserved intact.
+  const storageV2Custom = makeMemoryStorage();
+  storageV2Custom.setItem('tidehand.railLayout.v2', JSON.stringify({ visible: ['inbox', 'sessions', 'bots'] }));
+  assert.deepEqual(readRailVisibleDomains(storageV2Custom), ['inbox', 'sessions', 'bots']);
+
+  // Resetting to defaults must clear v3, v2, and v1 so reload stays on defaults.
   writeRailVisibleDomains([...DEFAULT_VISIBLE_RAIL_DOMAINS], storage);
   assert.equal(storage.getItem('tidehand.railLayout.v1'), null);
+  assert.equal(storage.getItem('tidehand.railLayout.v2'), null);
   assert.equal(storage.getItem(RAIL_LAYOUT_STORAGE_KEY), null);
   assert.deepEqual(readRailVisibleDomains(storage), DEFAULT_VISIBLE_RAIL_DOMAINS);
 });
@@ -63,29 +77,29 @@ test('activity-rail-config persists custom rail order, sanitizes invalid entries
 
 test('activity-rail-config supports drag reordering within visible rail and dragging overflow items into slots', () => {
   assert.deepEqual(reorderRailDomain(DEFAULT_VISIBLE_RAIL_DOMAINS, 'inbox', 'flows', 'before'), [
-    'sessions',
     'bots',
     'inbox',
     'flows',
     'projects',
+    'sessions',
     'schedules',
   ]);
 
   assert.deepEqual(reorderRailDomain(DEFAULT_VISIBLE_RAIL_DOMAINS, 'bots', 'projects', 'after'), [
-    'sessions',
     'flows',
     'projects',
     'bots',
+    'sessions',
     'schedules',
     'inbox',
   ]);
 
   assert.deepEqual(reorderRailDomain(DEFAULT_VISIBLE_RAIL_DOMAINS, 'runs', 'flows', 'after'), [
-    'sessions',
     'bots',
     'flows',
     'runs',
     'projects',
+    'sessions',
     'schedules',
     'inbox',
   ]);
@@ -93,25 +107,25 @@ test('activity-rail-config supports drag reordering within visible rail and drag
 
 test('activity-rail-config moves items in/out of More overflow and prevents emptying the primary rail', () => {
   const afterRemove = moveRailDomainToOverflow(DEFAULT_VISIBLE_RAIL_DOMAINS, 'schedules');
-  assert.deepEqual(afterRemove, ['sessions', 'bots', 'flows', 'projects', 'inbox']);
+  assert.deepEqual(afterRemove, ['bots', 'flows', 'projects', 'sessions', 'inbox']);
   assert.deepEqual(resolveRailOverflowDomains(afterRemove), ['schedules', 'runs', 'library']);
 
   assert.deepEqual(moveRailDomainToOverflow(['bots'], 'bots'), ['bots']);
 
   assert.deepEqual(moveRailDomainToVisible(afterRemove, 'library'), [
-    'sessions',
     'bots',
     'flows',
     'projects',
+    'sessions',
     'inbox',
     'library',
   ]);
   assert.deepEqual(moveRailDomainToVisible(afterRemove, 'runs', 1), [
-    'sessions',
-    'runs',
     'bots',
+    'runs',
     'flows',
     'projects',
+    'sessions',
     'inbox',
   ]);
 });
