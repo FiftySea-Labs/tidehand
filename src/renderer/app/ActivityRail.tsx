@@ -297,6 +297,7 @@ export function ActivityRail(props: ActivityRailProps) {
                   const rect = event.currentTarget.getBoundingClientRect();
                   const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
                   setMoreDropActive(false);
+                  setTailDropActive(false);
                   setDropIndicator({ target: domain, position });
                 }}
                 onDragLeave={(event) => {
