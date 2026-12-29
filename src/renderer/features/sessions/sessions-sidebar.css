@@ -193,7 +193,8 @@
   align-items: center;
   justify-content: flex-end;
   flex-shrink: 0;
-  min-height: 20px;
+  height: 22px;
+  min-height: 22px;
 }
 
 .session-hub-row-resting {

@@ -11,6 +11,7 @@ import {
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../../remote/acl';
 import { openWorkspace } from '../../storage/sqlite';
+import { enrichBotsList } from '../entity-list-enrichment';
 import { buildSessionsOverview } from './overview';
 
 function setupFixture() {
@@ -495,6 +496,20 @@ test('CR regressions: secondaryLock fencing, query oracle immunity, lastError re
     assert.equal(
       legacy.workspaces.some((w) => w.id === 'p2'),
       false,
+    );
+
+    // 6. enrichBotsList must fence privacyIsolated & secondaryLock project sessions out of bot previews/unreads
+    const enrichedBots = enrichBotsList(store, [{ id: 'bot-dev', updatedAt: now - 100_000 }]);
+    assert.equal(enrichedBots.length, 1);
+    assert.equal(
+      enrichedBots[0]!.lastMessagePreview?.includes('Confidential locked message'),
+      false,
+      'secondaryLock project message must never leak into bots.list preview',
+    );
+    assert.equal(
+      enrichedBots[0]!.lastMessagePreview?.includes('Personal diary entry'),
+      false,
+      'privacyIsolated project message must never leak into bots.list preview',
     );
   } finally {
     cleanup();

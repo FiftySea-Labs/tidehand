@@ -128,3 +128,46 @@ test('partitionUnifiedSessions retains attention/pinned items inside workspace g
     true,
   );
 });
+
+test('partitionUnifiedSessions keys legacy fallback items by entityId so shared __default__ sentinel never collides', () => {
+  const botA = makeItem({
+    entityId: 'bot-a',
+    sessionId: '__default__',
+    title: 'Bot A',
+    runtimeSummary: {
+      state: 'unread_done',
+      queuedCount: 0,
+      pendingAttentionCount: 0,
+      hasUnreadMessage: true,
+      unreadDone: true,
+    },
+    updatedAt: 9_000,
+  });
+  const botB = makeItem({
+    entityId: 'bot-b',
+    sessionId: '__default__',
+    title: 'Bot B',
+    runtimeSummary: {
+      state: 'idle',
+      queuedCount: 0,
+      pendingAttentionCount: 0,
+      hasUnreadMessage: false,
+      unreadDone: false,
+    },
+    updatedAt: 8_000,
+  });
+
+  const partitioned = partitionUnifiedSessions(
+    [botA, botB],
+    [{ id: 'unscoped_bots', kind: 'unscoped_bots', name: 'BOT', sessionCount: 2 }],
+  );
+  assert.deepEqual(
+    partitioned.needsAttention.map((i) => i.entityId),
+    ['bot-a'],
+  );
+  assert.deepEqual(
+    partitioned.recent.map((i) => i.entityId),
+    ['bot-b'],
+    'Bot B with __default__ sentinel must NOT be deduplicated against Bot A',
+  );
+});

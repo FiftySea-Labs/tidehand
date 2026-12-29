@@ -184,7 +184,12 @@ export default function SessionsTab() {
         count: partitioned.needsAttention.length,
       });
       for (const item of partitioned.needsAttention) {
-        rows.push({ key: `att:${item.kind}:${item.sessionId}`, kind: 'session', item, hideOwnerTag: false });
+        rows.push({
+          key: `att:${item.kind}:${item.entityId}:${item.sessionId}`,
+          kind: 'session',
+          item,
+          hideOwnerTag: false,
+        });
       }
     }
 
@@ -196,7 +201,12 @@ export default function SessionsTab() {
         count: partitioned.pinned.length,
       });
       for (const item of partitioned.pinned) {
-        rows.push({ key: `pin:${item.kind}:${item.sessionId}`, kind: 'session', item, hideOwnerTag: false });
+        rows.push({
+          key: `pin:${item.kind}:${item.entityId}:${item.sessionId}`,
+          kind: 'session',
+          item,
+          hideOwnerTag: false,
+        });
       }
     }
 
@@ -207,7 +217,12 @@ export default function SessionsTab() {
         title: tMobile(language, 'mobile.sessions.recent'),
       });
       for (const item of partitioned.recent) {
-        rows.push({ key: `rec:${item.kind}:${item.sessionId}`, kind: 'session', item, hideOwnerTag: false });
+        rows.push({
+          key: `rec:${item.kind}:${item.entityId}:${item.sessionId}`,
+          kind: 'session',
+          item,
+          hideOwnerTag: false,
+        });
       }
     }
 
@@ -232,7 +247,7 @@ export default function SessionsTab() {
         if (!collapsed) {
           for (const item of group.items) {
             rows.push({
-              key: `ws:${group.id}:${item.kind}:${item.sessionId}`,
+              key: `ws:${group.id}:${item.kind}:${item.entityId}:${item.sessionId}`,
               kind: 'session',
               item,
               hideOwnerTag: true,
@@ -267,7 +282,7 @@ export default function SessionsTab() {
             ]}
           >
             <Reicon name={item.collapsed ? 'chevronRight' : 'chevronDown'} color={theme.colors.muted} size={14} />
-            <Reicon name={item.groupKind === 'project' ? 'folder' : 'bots'} color={theme.colors.muted} size={14} />
+            <Reicon name={item.groupKind === 'project' ? 'folder' : 'bot'} color={theme.colors.muted} size={14} />
             <Text numberOfLines={1} style={[styles.wsHeaderTitle, { color: theme.colors.text }]}>
               {item.title}
             </Text>
@@ -346,6 +361,8 @@ export default function SessionsTab() {
       {statusFilter !== 'active' ? (
         <View style={[styles.filterBannerWrap, { paddingHorizontal: adaptive.horizontalPadding }]}>
           <Pressable
+            testID="sessions.filterBanner"
+            accessibilityRole="button"
             onPress={() => {
               setStatusFilter('active');
               setQuickFilter('all');
@@ -390,6 +407,9 @@ export default function SessionsTab() {
           return (
             <Pressable
               key={pill.id}
+              testID={`sessions.pill.${pill.id}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
               onPress={() => setQuickFilter(pill.id)}
               style={[
                 styles.pill,
@@ -504,10 +524,13 @@ const styles = StyleSheet.create({
   },
   pillsScroller: {
     flexGrow: 0,
+    flexShrink: 0,
+    minHeight: 38,
     marginBottom: 6,
   },
   pillsContent: {
     gap: 8,
+    paddingVertical: 2,
     alignItems: 'center',
   },
   pill: {
@@ -517,6 +540,7 @@ const styles = StyleSheet.create({
   },
   pillText: {
     fontSize: 12.5,
+    lineHeight: 17,
   },
   listContent: {
     gap: 2,

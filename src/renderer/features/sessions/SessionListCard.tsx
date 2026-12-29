@@ -28,8 +28,15 @@ export interface SessionListCardProps {
  * - Line 3: source/model pill on left + tabular-nums turn count on right
  */
 export function SessionListCard(props: SessionListCardProps) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
   const state = () => props.item.runtimeSummary?.state ?? 'idle';
+  const snippetText = () => {
+    if (state() === 'error' && props.item.runtimeSummary?.lastError) {
+      const formatted = formatError(props.item.runtimeSummary.lastError).message;
+      return formatted || props.item.lastMessagePreview;
+    }
+    return props.item.lastMessagePreview;
+  };
   const isRunning = () => state() === 'running';
   const hasStateIndicator = () => state() !== 'idle';
 
@@ -168,10 +175,10 @@ export function SessionListCard(props: SessionListCardProps) {
         </div>
       </div>
 
-      <Show when={props.density === 'comfortable' && props.item.lastMessagePreview}>
-        <div class={['session-hub-row-snippet', { 'is-indented': hasStateIndicator() }]}>
-          {props.item.lastMessagePreview}
-        </div>
+      <Show when={props.density === 'comfortable' && snippetText()}>
+        {(snippet) => (
+          <div class={['session-hub-row-snippet', { 'is-indented': hasStateIndicator() }]}>{snippet()}</div>
+        )}
       </Show>
 
       <div class={['session-hub-row-meta', { 'is-indented': hasStateIndicator() }]}>

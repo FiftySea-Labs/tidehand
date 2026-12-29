@@ -60,7 +60,7 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
     },
     {
       domain: 'bots',
-      icon: 'bots',
+      icon: 'bot',
       label: translateMobile(language, 'tabBots'),
       testID: 'tabletRail.bots',
     },

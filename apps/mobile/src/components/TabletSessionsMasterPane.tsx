@@ -108,7 +108,12 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         count: partitioned.needsAttention.length,
       });
       for (const item of partitioned.needsAttention) {
-        rows.push({ key: `att:${item.kind}:${item.sessionId}`, kind: 'session', item, hideOwnerTag: false });
+        rows.push({
+          key: `att:${item.kind}:${item.entityId}:${item.sessionId}`,
+          kind: 'session',
+          item,
+          hideOwnerTag: false,
+        });
       }
     }
     if (partitioned.pinned.length > 0) {
@@ -119,7 +124,12 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         count: partitioned.pinned.length,
       });
       for (const item of partitioned.pinned) {
-        rows.push({ key: `pin:${item.kind}:${item.sessionId}`, kind: 'session', item, hideOwnerTag: false });
+        rows.push({
+          key: `pin:${item.kind}:${item.entityId}:${item.sessionId}`,
+          kind: 'session',
+          item,
+          hideOwnerTag: false,
+        });
       }
     }
     if (partitioned.recent.length > 0) {
@@ -129,7 +139,12 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         title: tMobile(language, 'mobile.sessions.recent'),
       });
       for (const item of partitioned.recent) {
-        rows.push({ key: `rec:${item.kind}:${item.sessionId}`, kind: 'session', item, hideOwnerTag: false });
+        rows.push({
+          key: `rec:${item.kind}:${item.entityId}:${item.sessionId}`,
+          kind: 'session',
+          item,
+          hideOwnerTag: false,
+        });
       }
     }
     if (partitioned.groups.length > 0) {
@@ -153,7 +168,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         if (!collapsed) {
           for (const item of group.items) {
             rows.push({
-              key: `ws:${group.id}:${item.kind}:${item.sessionId}`,
+              key: `ws:${group.id}:${item.kind}:${item.entityId}:${item.sessionId}`,
               kind: 'session',
               item,
               hideOwnerTag: true,
@@ -187,7 +202,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
             ]}
           >
             <Reicon name={item.collapsed ? 'chevronRight' : 'chevronDown'} color={theme.colors.muted} size={13} />
-            <Reicon name={item.groupKind === 'project' ? 'folder' : 'bots'} color={theme.colors.muted} size={13} />
+            <Reicon name={item.groupKind === 'project' ? 'folder' : 'bot'} color={theme.colors.muted} size={13} />
             <Text numberOfLines={1} style={[styles.wsHeaderTitle, { color: theme.colors.text }]}>
               {item.title}
             </Text>

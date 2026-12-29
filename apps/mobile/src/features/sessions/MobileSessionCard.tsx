@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatSessionModelBadge } from '@tidehand/composer-kit';
 import type { UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { Reicon } from '../../components/Reicon';
-import { tMobile, type MobileLanguage } from '../../i18n';
+import { formatMobileError, tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 
 function formatMobileCompactTime(ts: number, language: MobileLanguage): string {
@@ -47,6 +47,11 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
     item.turnCount > 0
       ? tMobile(language, 'mobile.sessions.turnsCount', { count: item.turnCount })
       : tMobile(language, 'mobile.sessions.newTurn');
+
+  const snippetText =
+    state === 'error' && item.runtimeSummary?.lastError
+      ? formatMobileError(language, item.runtimeSummary.lastError).message || item.lastMessagePreview
+      : item.lastMessagePreview;
 
   return (
     <Pressable
@@ -94,12 +99,12 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
         </View>
       </View>
 
-      {item.lastMessagePreview ? (
+      {snippetText ? (
         <Text
           numberOfLines={2}
           style={[styles.snippet, hasState ? styles.indented : null, { color: theme.colors.muted }]}
         >
-          {item.lastMessagePreview}
+          {snippetText}
         </Text>
       ) : null}
 

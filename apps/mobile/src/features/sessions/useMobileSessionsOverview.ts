@@ -119,6 +119,13 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     void refresh(false);
   }, [hostId, refresh]);
 
+  // Re-fetch real `sessions.overview` as soon as the host transport comes online so cold-start
+  // screens (especially iPad's docked `TabletSessionsMasterPane`) never stay stuck on a legacy fallback.
+  useEffect(() => {
+    if (connectionState.kind !== 'online') return;
+    void refresh(false);
+  }, [connectionState.kind, hostId, refresh]);
+
   // Throttled live sync whenever workspace activity or screen focus changes.
   useEffect(() => {
     if (options?.isFocused === false) return;
@@ -133,7 +140,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     if (Object.keys(optimisticPatches).length === 0) return raw;
     const out: UnifiedSessionItemDto[] = [];
     for (const item of raw) {
-      const patch = optimisticPatches[`${item.kind}:${item.sessionId}`];
+      const patch = optimisticPatches[`${item.kind}:${item.entityId}:${item.sessionId}`];
       if (!patch) {
         out.push(item);
         continue;
@@ -162,12 +169,13 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
 
   const patchItem = useCallback(
     (
-      item: Pick<SessionHubItemLike, 'kind' | 'sessionId'>,
+      item: Pick<SessionHubItemLike, 'kind' | 'entityId' | 'sessionId'>,
       patch: Partial<UnifiedSessionItemDto> & { _deleted?: boolean },
     ) => {
+      const key = `${item.kind}:${item.entityId}:${item.sessionId}`;
       setOptimisticPatches((prev) => ({
         ...prev,
-        [`${item.kind}:${item.sessionId}`]: { ...(prev[`${item.kind}:${item.sessionId}`] ?? {}), ...patch },
+        [key]: { ...(prev[key] ?? {}), ...patch },
       }));
     },
     [],

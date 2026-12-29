@@ -77,7 +77,7 @@ export function SessionsSidebarMenus(props: SessionsSidebarMenusProps) {
         maxHeight={480}
         onClose={props.onCloseFilterMenu}
       >
-        <div class="sessions-menu-panel" role="menu">
+        <div class="sessions-menu-panel">
           <div class="sessions-menu-section-label">{t('desktop.sessions.statusLabel')}</div>
           {(
             [
@@ -162,7 +162,7 @@ export function SessionsSidebarMenus(props: SessionsSidebarMenusProps) {
         align="end"
         onClose={props.onCloseNewMenu}
       >
-        <div class="sessions-menu-panel sessions-new-picker" role="menu">
+        <div class="sessions-menu-panel sessions-new-picker">
           <Show when={props.activeBots.length > 0}>
             <div class="sessions-menu-section-label">{t('desktop.base.bots')}</div>
             <For each={props.activeBots.slice(0, 8)}>
@@ -223,7 +223,7 @@ export function SessionsSidebarMenus(props: SessionsSidebarMenusProps) {
               item().runtimeSummary.hasUnreadMessage ||
               item().runtimeSummary.state === 'error';
             return (
-              <div class="sessions-menu-panel" role="menu">
+              <div class="sessions-menu-panel">
                 <Show when={!item().archived && props.canWrite}>
                   <button
                     type="button"

@@ -233,7 +233,7 @@ export function partitionUnifiedSessions<T extends SessionHubItemLike>(
     ? []
     : visibleItems.filter((item) => isSessionNeedsAttention(item)).sort(compareSessionsByAttention);
 
-  const needsAttentionIds = new Set(needsAttention.map((item) => `${item.kind}:${item.sessionId}`));
+  const needsAttentionIds = new Set(needsAttention.map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`));
 
   // Pinned sessions stay visible in active/all views (and are matched against search when searching).
   const pinned = isArchivedOnlyView
@@ -247,13 +247,13 @@ export function partitionUnifiedSessions<T extends SessionHubItemLike>(
         })
         .sort(compareSessionsByRecent);
 
-  const pinnedIds = new Set(pinned.map((item) => `${item.kind}:${item.sessionId}`));
+  const pinnedIds = new Set(pinned.map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`));
 
   // Recent section deduplicates items already surfaced in Needs you or Pinned so the top of the
   // list stays calm and scannable while Workspaces below retain full ownership visibility.
   const allRecentCandidates = visibleItems
     .filter((item) => {
-      const key = `${item.kind}:${item.sessionId}`;
+      const key = `${item.kind}:${item.entityId}:${item.sessionId}`;
       return !needsAttentionIds.has(key) && !pinnedIds.has(key);
     })
     .sort(compareSessionsByRecent);

@@ -19,6 +19,7 @@ import {
 } from '../../shared/active-entity-runs';
 import type { Data, Item, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isProjectPrivacyIsolated } from '../policy/project-privacy';
 import { summarizeGroupSharing, type GroupSharingSummary } from '../policy/trusted-policy';
 import {
   canAccessGroupSession,
@@ -65,6 +66,7 @@ export interface EnrichedFlowFields {
 
 type SessionLike = Item & {
   botId: string;
+  projectId?: string;
   purpose?: string;
   archived?: boolean;
   ownerPrincipalId?: string;
@@ -86,6 +88,7 @@ type MessageLike = Item & {
 
 type GroupSessionLike = Item & {
   groupChatId: string;
+  projectId?: string;
   archived?: boolean;
   ownerPrincipalId?: string;
   visibility?: 'private' | 'shared';
@@ -94,6 +97,18 @@ type GroupSessionLike = Item & {
   lastBotMessageAt?: number;
   updatedAt?: number;
 };
+
+function buildFencedProjectIdSet(store: Store): Set<string> {
+  const fenced = new Set<string>();
+  for (const project of store.list<Item & { secondaryLock?: boolean; privacyIsolated?: boolean }>(
+    STORE_TABLES.projects,
+  )) {
+    if (project.secondaryLock === true || isProjectPrivacyIsolated(store, project.id)) {
+      fenced.add(project.id);
+    }
+  }
+  return fenced;
+}
 
 type GroupMessageLike = Item & {
   groupChatId?: string;
@@ -310,8 +325,10 @@ export function countUnreadForBotPrincipal(
 ): number {
   const policy = resolveNonOwnerPolicy(store, principalId);
   const botMode = policy ? getBotGrantMode(policy, botId) : null;
+  const fencedProjects = buildFencedProjectIdSet(store);
   let unread = 0;
   for (const sess of queryActiveChatBotSessions<SessionLike>(store, new Set([botId]))) {
+    if (sess.projectId && fencedProjects.has(sess.projectId)) continue;
     if (policy && botMode && !canAccessSession(policy, botMode, sess, { store, botId })) continue;
     const readCursor = resolveSessionReadCursor(sess, principalId);
     if (sess.lastAssistantMessageAt && sess.lastAssistantMessageAt > readCursor) {
@@ -333,12 +350,14 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
   if (bots.length === 0) return [];
 
   const policy = resolveNonOwnerPolicy(store, principalId);
+  const fencedProjects = buildFencedProjectIdSet(store);
   const botIdSet = new Set(bots.map((b) => b.id));
   const unreadByBot = new Map<string, number>();
   const latestActivityByBot = new Map<string, number>();
   const visibleSessions: Array<{ botId: string; sessionId: string }> = [];
 
   for (const sess of queryActiveChatBotSessions<SessionLike>(store, botIdSet)) {
+    if (sess.projectId && fencedProjects.has(sess.projectId)) continue;
     if (policy && !canAccessSession(policy, getBotGrantMode(policy, sess.botId), sess, { store, botId: sess.botId }))
       continue;
     visibleSessions.push({ botId: sess.botId, sessionId: sess.id });
@@ -420,12 +439,14 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
   if (groupChats.length === 0) return [];
 
   const policy = resolveNonOwnerPolicy(store, principalId);
+  const fencedProjects = buildFencedProjectIdSet(store);
   const groupIdSet = new Set(groupChats.map((g) => g.id));
   const unreadByGroup = new Map<string, number>();
   const latestActivityByGroup = new Map<string, number>();
   const visibleSessions: Array<{ groupChatId: string; groupSessionId: string }> = [];
 
   for (const sess of queryActiveGroupSessions<GroupSessionLike>(store, groupIdSet)) {
+    if (sess.projectId && fencedProjects.has(sess.projectId)) continue;
     if (
       policy &&
       !canAccessGroupSession(policy, getGroupGrantMode(policy, sess.groupChatId), sess, {

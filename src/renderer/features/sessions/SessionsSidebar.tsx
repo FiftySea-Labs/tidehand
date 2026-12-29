@@ -453,9 +453,20 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     patchItemOptimistic(item, { _deleted: true });
     try {
       if (item.kind === 'bot') {
+        const preview = await invoke<{ version?: number }>('conversations.deletePreview', {
+          botId: item.entityId,
+          sessionId: item.sessionId,
+        }).catch(() => undefined);
+        const expectedVersion =
+          typeof preview?.version === 'number'
+            ? preview.version
+            : typeof item.version === 'number'
+              ? item.version
+              : undefined;
         await invoke('conversations.delete', {
           botId: item.entityId,
           sessionId: item.sessionId,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
           confirmed: true,
           confirmedHighRisk: true,
         });

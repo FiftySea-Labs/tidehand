@@ -13,7 +13,7 @@ import { useMobileToastClearance } from './toast';
 
 const ROUTE_ICONS: Record<string, ReiconName> = {
   sessions: 'messageSquare',
-  bots: 'bots',
+  bots: 'bot',
   flows: 'flows',
   projects: 'folder',
   settings: 'settings',
