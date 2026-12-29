@@ -87,10 +87,26 @@ test('syncHostNotificationAvatars deduplicates unchanged syncs and resets on dig
   assert.equal(second, false);
   assert.equal(syncedCalls.length, 1);
 
-  clearNotificationAvatarSyncDigest('host-1');
-  const third = await syncHostNotificationAvatars({ hostId: 'host-1', bots, flows: [], nativeSealSync: adapter });
-  assert.equal(third, true);
+  // Switching to a different preset with the same tone must invalidate digest (no collision).
+  const switchedBots = [{ id: 'b1', name: 'Bot One', avatar: { kind: 'preset', id: 'beacon', tone: 'coral' } }];
+  const switched = await syncHostNotificationAvatars({
+    hostId: 'host-1',
+    bots: switchedBots,
+    flows: [],
+    nativeSealSync: adapter,
+  });
+  assert.equal(switched, true);
   assert.equal(syncedCalls.length, 2);
+
+  clearNotificationAvatarSyncDigest('host-1');
+  const third = await syncHostNotificationAvatars({
+    hostId: 'host-1',
+    bots: switchedBots,
+    flows: [],
+    nativeSealSync: adapter,
+  });
+  assert.equal(third, true);
+  assert.equal(syncedCalls.length, 3);
 });
 
 test('with-notification-service plugin emits INSendMessageIntent in extension Info.plist for iOS Communication Notifications', async () => {

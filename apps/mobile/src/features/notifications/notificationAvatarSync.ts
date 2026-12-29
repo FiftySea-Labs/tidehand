@@ -22,6 +22,7 @@ export interface NativeNotificationPreferences {
 export interface NativeNotificationAvatarEntry {
   entityKey: string;
   kind: 'vector' | 'emoji' | 'initials' | 'image';
+  presetId?: string;
   bgHex: string;
   fgHex: string;
   emoji?: string;
@@ -69,12 +70,27 @@ export function buildNativeNotificationPreferences(
 }
 
 let registeredAvatarImageResolver: ((assetId: string) => Promise<string | undefined>) | null = null;
+const avatarCacheUpdateListeners = new Set<() => void>();
 
 /** Registers the mobile disk avatar cache resolver without coupling pure notification modules to Expo native APIs. */
 export function setNotificationAvatarImageResolver(
   resolver: ((assetId: string) => Promise<string | undefined>) | null,
 ): void {
   registeredAvatarImageResolver = resolver;
+}
+
+/** Notifies listeners whenever a new custom avatar image finishes caching to disk. */
+export function notifyNotificationAvatarImageCached(): void {
+  for (const listener of avatarCacheUpdateListeners) {
+    listener();
+  }
+}
+
+export function subscribeNotificationAvatarImageCached(listener: () => void): () => void {
+  avatarCacheUpdateListeners.add(listener);
+  return () => {
+    avatarCacheUpdateListeners.delete(listener);
+  };
 }
 
 /**
@@ -109,6 +125,7 @@ export async function buildNotificationAvatarEntries(params: {
         entries.push({
           entityKey,
           kind: 'vector',
+          presetId: avatar.id,
           bgHex: palette.bg,
           fgHex: palette.fg,
           initial,
@@ -182,10 +199,12 @@ const lastSyncedDigestByHost = new Map<string, string>();
 
 function computeEntriesDigest(entries: readonly NativeNotificationAvatarEntry[]): string {
   return entries
-    .map(
-      (e) =>
-        `${e.entityKey}|${e.kind}|${e.bgHex}|${e.emoji ?? ''}|${e.initial ?? ''}|${e.imageUri ?? ''}|${e.layers?.length ?? 0}`,
-    )
+    .map((e) => {
+      const layerSig = e.layers?.length
+        ? `${e.layers.length}:${e.layers[0]?.d.slice(0, 24) ?? ''}:${e.layers[e.layers.length - 1]?.d.slice(0, 24) ?? ''}`
+        : '0';
+      return `${e.entityKey}|${e.kind}|${e.presetId ?? ''}|${e.bgHex}|${e.emoji ?? ''}|${e.initial ?? ''}|${e.imageUri ?? ''}|${layerSig}`;
+    })
     .join(';');
 }
 

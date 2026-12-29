@@ -25,12 +25,14 @@ import { defaultBotWorkspacesRoot } from '../domains/bot-workspace';
 import { redactOutboundText } from '../channels/redact';
 import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, type FlowNotifyPolicy } from '../desktop/notification-policy';
+import { createRemoteAclStore, OWNER_PRINCIPAL_ID, resolveRunPrincipalId } from '../remote/acl';
 import { resolveRunContextLabels } from '../remote/push-sender';
 import { queryPendingAttentionRecords, queryRecentUndeliveredTerminalRuns } from '../storage/indexed-queries';
 import {
   formatAttentionNotification,
   formatRunNotification,
   stripMarkdownForNotification,
+  truncateCodePoints,
 } from './notification-format';
 
 type Preferences = DesktopNotificationPreferences;
@@ -502,10 +504,16 @@ export function createCoreSettings(
               : undefined;
     const intentText = presentation ? resolveLocalizedText(presentation.intentTitle, translateAny) : toolLabel;
     const summaryText = presentation ? resolveLocalizedText(presentation.notification.body, translateAny) : detailText;
+    const requesterPrincipalId = run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
+    const requesterName =
+      record.kind === 'approval' && requesterPrincipalId !== OWNER_PRINCIPAL_ID
+        ? createRemoteAclStore(store).resolvePolicy(requesterPrincipalId).displayName
+        : undefined;
     const formatted = formatAttentionNotification({
       locale: language,
       kind: record.kind === 'input' ? 'input' : 'approval',
       actorName: presentation?.actorLabel?.trim() || entityName,
+      requesterName,
       intentText,
       summaryText,
       isLocationRequest: record.kind === 'input' && details?.type === DEVICE_LOCATION_REQUEST_TYPE,
@@ -547,10 +555,11 @@ export function createCoreSettings(
     const includeSummary = prefs.summarize !== false;
     const cleanSummary =
       includeSummary && summaryBody ? stripMarkdownForNotification(redactOutboundText(summaryBody), 140) : '';
-    const title = includeSummary && customTitle ? redactOutboundText(customTitle).slice(0, 80) : t('common.appName');
+    const title =
+      includeSummary && customTitle ? truncateCodePoints(redactOutboundText(customTitle), 80) : t('common.appName');
     const subtitle =
       includeSummary && customSubtitle
-        ? redactOutboundText(customSubtitle).replace(/\s+/g, ' ').trim().slice(0, 80)
+        ? truncateCodePoints(redactOutboundText(customSubtitle).replace(/\s+/g, ' ').trim(), 80)
         : undefined;
     const body = cleanSummary || baseBody;
     let dispose: (() => void) | undefined;
@@ -617,7 +626,7 @@ export function createCoreSettings(
     });
     if (!decision.deliver || !decision.kind) return;
     const language = opts?.language ?? getLanguage();
-    const isGroup = run.request.trigger === 'group_message' && Boolean(run.request.target.groupChatId);
+    const isGroup = Boolean(run.request.target.groupChatId);
     const entityKind: 'bot' | 'flow' | 'group' = isGroup
       ? 'group'
       : run.request.executor.kind === 'flow'

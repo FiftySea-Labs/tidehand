@@ -92,6 +92,7 @@ function buildExtensionEntitlements(groupIdentifier) {
  */
 function withMainAppGroupEntitlement(config, { groupIdentifier }) {
   const keychainGroup = keychainAccessGroupFor(groupIdentifier);
+  const enableCommunication = process.env.TIDEHAND_DISABLE_IOS_COMMUNICATION_NOTIFICATIONS !== '1';
   const withEntitlements = withEntitlementsPlist(config, (mod) => {
     const existingGroups = Array.isArray(mod.modResults['com.apple.security.application-groups'])
       ? mod.modResults['com.apple.security.application-groups']
@@ -105,12 +106,16 @@ function withMainAppGroupEntitlement(config, { groupIdentifier }) {
     if (!existingKeychain.includes(keychainGroup)) {
       mod.modResults['keychain-access-groups'] = [...existingKeychain, keychainGroup];
     }
-    mod.modResults[COMMUNICATION_ENTITLEMENT] = true;
+    if (enableCommunication) {
+      mod.modResults[COMMUNICATION_ENTITLEMENT] = true;
+    } else {
+      delete mod.modResults[COMMUNICATION_ENTITLEMENT];
+    }
     return mod;
   });
   return withInfoPlist(withEntitlements, (mod) => {
     const types = Array.isArray(mod.modResults.NSUserActivityTypes) ? mod.modResults.NSUserActivityTypes : [];
-    if (!types.includes(SEND_MESSAGE_INTENT)) {
+    if (enableCommunication && !types.includes(SEND_MESSAGE_INTENT)) {
       mod.modResults.NSUserActivityTypes = [...types, SEND_MESSAGE_INTENT];
     }
     return mod;

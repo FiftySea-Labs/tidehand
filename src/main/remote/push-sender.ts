@@ -28,11 +28,17 @@ type ScheduleRuleRow = Item & {
   name?: string;
 };
 
-function senderFromBot(bot: BotEntityRow, isGroup = false, recipientCount?: number): PushNotificationSender {
+function senderFromBot(
+  bot: BotEntityRow,
+  isGroup = false,
+  recipientCount?: number,
+  conversationId?: string,
+): PushNotificationSender {
   const avatar = resolveBotAvatar(bot);
   const name = bot.name?.trim() || 'BOT';
   return {
     id: `bot:${bot.id}`,
+    conversationId: conversationId ?? `bot:${bot.id}`,
     name,
     kind: 'bot',
     tone: avatar.tone,
@@ -48,6 +54,7 @@ function senderFromFlow(flow: FlowEntityRow): PushNotificationSender {
   const name = flow.name?.trim() || 'Flow';
   return {
     id: `flow:${flow.id}`,
+    conversationId: `flow:${flow.id}`,
     name,
     kind: 'flow',
     tone: avatar.tone,
@@ -79,12 +86,13 @@ export function resolvePushSender(
     const speakingBotId = params.botId ?? (executor?.kind === 'bot' ? executor.id : undefined) ?? group?.leadBotId;
     if (speakingBotId) {
       const bot = store.get<BotEntityRow>(STORE_TABLES.bots, speakingBotId);
-      if (bot) return senderFromBot(bot, true, recipientCount);
+      if (bot) return senderFromBot(bot, true, recipientCount, `group:${groupChatId}`);
     }
     const groupName = group?.name?.trim() || params.entityName?.trim();
     if (!groupName) return undefined;
     return {
       id: `group:${groupChatId}`,
+      conversationId: `group:${groupChatId}`,
       name: groupName,
       kind: 'group',
       tone: 'cobalt',
@@ -101,6 +109,7 @@ export function resolvePushSender(
     if (params.entityName?.trim()) {
       return {
         id: `bot:${botId}`,
+        conversationId: `bot:${botId}`,
         name: params.entityName.trim(),
         kind: 'bot',
         tone: 'coral',
@@ -116,6 +125,7 @@ export function resolvePushSender(
     if (params.entityName?.trim()) {
       return {
         id: `flow:${flowId}`,
+        conversationId: `flow:${flowId}`,
         name: params.entityName.trim(),
         kind: 'flow',
         tone: 'cobalt',

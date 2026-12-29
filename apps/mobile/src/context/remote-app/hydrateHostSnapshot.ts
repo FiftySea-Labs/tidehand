@@ -478,7 +478,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     platform,
     rpc,
     secrets: params.secretStorage,
-    locale: params.languageRef.current,
+    locale: useHostSessionStore.getState().language ?? params.languageRef.current,
     resolveNativeToken: resolveNativePushToken,
     nativeSealSync: params.nativePushSealBridge,
   })

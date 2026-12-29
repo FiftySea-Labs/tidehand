@@ -23,8 +23,10 @@ export interface PushQuickAction {
 }
 
 export interface PushNotificationSender {
-  /** Stable host-scoped entity identifier (`bot:<id>`, `flow:<id>`, `group:<id>`). */
+  /** Stable host-scoped speaking entity identifier (`bot:<id>`, `flow:<id>`, `group:<id>`). */
   id: string;
+  /** Host-scoped conversation thread identifier (`group:<id>` for groups, `bot:<id>`/`flow:<id>` for 1:1). */
+  conversationId?: string;
   /** Display name of the speaking BOT, Flow, or Group. */
   name: string;
   kind: 'bot' | 'flow' | 'group';
@@ -88,9 +90,12 @@ export function sealPushNotification(
   }
   const cleanSubtitle = typeof content.subtitle === 'string' ? content.subtitle.trim() : '';
   const cleanSender: PushNotificationSender | undefined =
-    content.sender && content.sender.id.trim() && content.sender.name.trim()
+    content.sender?.id.trim() && content.sender.name.trim()
       ? {
           id: content.sender.id.trim().slice(0, 96),
+          ...(content.sender.conversationId?.trim()
+            ? { conversationId: content.sender.conversationId.trim().slice(0, 96) }
+            : {}),
           name: sliceCodePoints(content.sender.name.trim(), MAX_SENDER_NAME_CHARS),
           kind: content.sender.kind,
           ...(content.sender.tone?.trim() ? { tone: content.sender.tone.trim().slice(0, 24) } : {}),

@@ -13,7 +13,13 @@ import { clearKatexRuntimeCache } from '../../features/media/katexRuntimeAsset';
 import { clearMermaidRuntimeCache } from '../../features/media/mermaidRuntimeAsset';
 import { clearPdfRuntimeCaches } from '../../features/media/pdfRuntimeAsset';
 import { createMobileMemoryPressureController, pruneIdleSessionMessages } from '../../features/memory/memoryPressure';
-import { useChatStore, useHostSessionStore, useRunStreamStore } from '../../stores/remoteStores';
+import {
+  useChatStore,
+  useFlowStore,
+  useHostSessionStore,
+  useRosterStore,
+  useRunStreamStore,
+} from '../../stores/remoteStores';
 import {
   formatKeepaliveNotificationCopy,
   NON_GMS_KEEPALIVE_STORAGE_KEY,
@@ -29,7 +35,11 @@ import {
   resolveNativePushToken,
   subscribeNativePushTokenChanges,
 } from '../../features/notifications/nativePushToken';
-import { buildNativeNotificationPreferences } from '../../features/notifications/notificationAvatarSync';
+import {
+  buildNativeNotificationPreferences,
+  subscribeNotificationAvatarImageCached,
+  syncHostNotificationAvatars,
+} from '../../features/notifications/notificationAvatarSync';
 import {
   presentLocalNotification,
   registerNotificationCategories,
@@ -330,10 +340,14 @@ export function useOsAndPushLifecycle(params: {
     const initialState = useHostSessionStore.getState();
     syncNativePrefs(initialState.language, initialState.hostPoolEntries.length);
 
-    const registerConnectedHosts = (token: string, apnsEnvironment?: 'production' | 'development') => {
+    const registerConnectedHosts = (
+      token: string,
+      apnsEnvironment?: 'production' | 'development',
+      explicitLocale?: MobileLanguage,
+    ) => {
       const connectedIds = new Set(connectionsByHostRef.current.keys());
       pushDedupe.retainHosts(connectedIds);
-      const locale = languageRef.current;
+      const locale = explicitLocale ?? useHostSessionStore.getState().language;
       for (const [hostId, conn] of connectionsByHostRef.current.entries()) {
         if (!pushDedupe.shouldRegister(hostId, token, apnsEnvironment, locale)) continue;
         pushDedupe.markRegistered(hostId, token, apnsEnvironment, locale);
@@ -368,12 +382,48 @@ export function useOsAndPushLifecycle(params: {
         syncNativePrefs(state.language, state.hostPoolEntries.length);
       }
       if (state.language !== prev.language && connectionsByHostRef.current.size > 0) {
+        const nextLocale = state.language;
         void resolveNativePushToken()
           .then((resolved) => {
-            if (resolved.ok) registerConnectedHosts(resolved.token, resolved.apnsEnvironment);
+            if (resolved.ok) registerConnectedHosts(resolved.token, resolved.apnsEnvironment, nextLocale);
           })
           .catch(() => {});
       }
+    });
+
+    let avatarSyncTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleActiveHostAvatarSync = () => {
+      const activeHostId = activeHostRef.current?.hostId;
+      if (!activeHostId) return;
+      if (avatarSyncTimer) clearTimeout(avatarSyncTimer);
+      avatarSyncTimer = setTimeout(() => {
+        avatarSyncTimer = null;
+        const currentHostId = activeHostRef.current?.hostId;
+        if (!currentHostId) return;
+        const roster = useRosterStore.getState();
+        const flowState = useFlowStore.getState();
+        void syncHostNotificationAvatars({
+          hostId: currentHostId,
+          bots: roster.bots,
+          flows: flowState.flows,
+          groupChats: roster.groupChats,
+          nativeSealSync: nativePushSealBridge,
+        }).catch(() => {});
+      }, 350);
+    };
+
+    const unsubRosterAvatars = useRosterStore.subscribe((state, prev) => {
+      if (state.bots !== prev.bots || state.groupChats !== prev.groupChats) {
+        scheduleActiveHostAvatarSync();
+      }
+    });
+    const unsubFlowAvatars = useFlowStore.subscribe((state, prev) => {
+      if (state.flows !== prev.flows) {
+        scheduleActiveHostAvatarSync();
+      }
+    });
+    const unsubAvatarImageCache = subscribeNotificationAvatarImageCached(() => {
+      scheduleActiveHostAvatarSync();
     });
 
     const offResponse = startNotificationResponseListener((action) => {
@@ -419,8 +469,12 @@ export function useOsAndPushLifecycle(params: {
     });
 
     return () => {
+      if (avatarSyncTimer) clearTimeout(avatarSyncTimer);
       offToken();
       unsubPrefs();
+      unsubRosterAvatars();
+      unsubFlowAvatars();
+      unsubAvatarImageCache();
       offResponse();
     };
   }, []);

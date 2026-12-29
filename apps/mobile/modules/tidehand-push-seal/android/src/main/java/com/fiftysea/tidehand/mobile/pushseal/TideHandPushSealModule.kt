@@ -122,7 +122,12 @@ internal object NotificationAvatarStorage {
         if (v != null) json.put(k, v)
       }
       val file = File(context.filesDir, PREFS_FILE)
-      file.writeText(json.toString(), Charsets.UTF_8)
+      val tmp = File(context.filesDir, "$PREFS_FILE.tmp")
+      tmp.writeText(json.toString(), Charsets.UTF_8)
+      if (!tmp.renameTo(file)) {
+        file.writeText(json.toString(), Charsets.UTF_8)
+        tmp.delete()
+      }
     } catch (_: Exception) {
       // Best-effort preference persistence.
     }
@@ -169,9 +174,16 @@ internal object NotificationAvatarStorage {
         activeNames.add(fileName)
         val bitmap = renderAvatarBitmap(entry) ?: continue
         val target = File(hostDir, fileName)
+        val tmp = File(hostDir, "$fileName.tmp")
         try {
-          FileOutputStream(target).use { out ->
+          FileOutputStream(tmp).use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+          }
+          if (!tmp.renameTo(target)) {
+            target.delete()
+            if (!tmp.renameTo(target)) {
+              tmp.delete()
+            }
           }
         } finally {
           bitmap.recycle()
@@ -223,18 +235,21 @@ internal object NotificationAvatarStorage {
       val uri = entry["imageUri"] as? String
       if (!uri.isNullOrBlank()) {
         val rawPath = if (uri.startsWith("file://")) Uri.parse(uri).path else uri
-        val decoded = if (!rawPath.isNullOrBlank()) BitmapFactory.decodeFile(rawPath) else null
+        val decoded = if (!rawPath.isNullOrBlank()) decodeDownsampledBitmap(rawPath, AVATAR_SIZE_PX) else null
         if (decoded != null) {
-          val out = Bitmap.createBitmap(AVATAR_SIZE_PX, AVATAR_SIZE_PX, Bitmap.Config.ARGB_8888)
-          val canvas = Canvas(out)
-          clipCircle(canvas, size)
-          val scale = maxOf(size / decoded.width.coerceAtLeast(1), size / decoded.height.coerceAtLeast(1))
-          val drawW = decoded.width * scale
-          val drawH = decoded.height * scale
-          val dst = RectF((size - drawW) / 2f, (size - drawH) / 2f, (size + drawW) / 2f, (size + drawH) / 2f)
-          canvas.drawBitmap(decoded, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-          decoded.recycle()
-          return out
+          try {
+            val out = Bitmap.createBitmap(AVATAR_SIZE_PX, AVATAR_SIZE_PX, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            clipCircle(canvas, size)
+            val scale = maxOf(size / decoded.width.coerceAtLeast(1), size / decoded.height.coerceAtLeast(1))
+            val drawW = decoded.width * scale
+            val drawH = decoded.height * scale
+            val dst = RectF((size - drawW) / 2f, (size - drawH) / 2f, (size + drawW) / 2f, (size + drawH) / 2f)
+            canvas.drawBitmap(decoded, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            return out
+          } finally {
+            decoded.recycle()
+          }
         }
       }
     }
@@ -261,6 +276,17 @@ internal object NotificationAvatarStorage {
       drawCenteredText(canvas, initial, fgColor, size, false)
     }
     return bitmap
+  }
+
+  private fun decodeDownsampledBitmap(path: String, targetPx: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (bounds.outWidth / (sampleSize * 2) >= targetPx && bounds.outHeight / (sampleSize * 2) >= targetPx) {
+      sampleSize *= 2
+    }
+    return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })
   }
 
   private fun clipCircle(canvas: Canvas, size: Float) {
@@ -311,7 +337,7 @@ internal object NotificationAvatarStorage {
       }
 
       val matrix = parseMatrix(layer["transform"] as? String)
-      if (matrix != null) path.transform(matrix)
+      if (matrix != null) canvas.concat(matrix)
 
       val opacity = ((layer["opacity"] as? Number)?.toFloat() ?: 1f).coerceIn(0f, 1f)
       val alphaByte = (opacity * 255f).toInt().coerceIn(0, 255)

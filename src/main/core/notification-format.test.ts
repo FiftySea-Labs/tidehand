@@ -13,7 +13,7 @@ import {
 test('stripMarkdownForNotification strips Markdown syntax, tables, checkboxes, links, and HTML cleanly', () => {
   const raw = [
     '## 每日持仓汇总',
-    '- [x] **本轮有实际变更**：`601138.SH` 已从 [长桥](https://longbridge.com) 移除',
+    '- [x] **本轮有实际变更**：`601138.SH` 已从 [长桥](https://longbridge.com) 移除（price<max && count>0）',
     '| 股票 | 状态 |',
     '| --- | :---: |',
     '| 工业富联 | 清仓 |',
@@ -30,6 +30,7 @@ test('stripMarkdownForNotification strips Markdown syntax, tables, checkboxes, l
   assert.ok(!cleaned.includes('<!--'));
   assert.ok(cleaned.includes('本轮有实际变更'));
   assert.ok(cleaned.includes('长桥'));
+  assert.ok(cleaned.includes('price<max && count>0'));
   assert.ok(cleaned.includes('工业富联 · 清仓'));
 });
 
@@ -145,7 +146,7 @@ test('formatRunNotification handles 1:1 replies, group chats, Flows, failures, b
   assert.equal(briefingZh.subtitle, '离线简报 · 3 条更新');
   assert.equal(briefingZh.body, '离开期间共汇总了 3 条更新。');
 
-  // Schedule auto-pause localized
+  // Schedule auto-pause localized (reason enum code mapped to localized Chinese)
   const pausedZh = formatRunNotification({
     locale: 'zh-CN',
     entityKind: 'bot',
@@ -155,7 +156,16 @@ test('formatRunNotification handles 1:1 replies, group chats, Flows, failures, b
   });
   assert.equal(pausedZh.title, '每日持仓与关注同步');
   assert.equal(pausedZh.subtitle, '定时任务已自动暂停');
-  assert.equal(pausedZh.body, '连续 3 次受阻，已自动暂停（UNATTENDED_APPROVAL_REQUIRED）。');
+  assert.equal(pausedZh.body, '连续 3 次受阻，已自动暂停（后台运行需要授权）。');
+
+  const pausedToolEn = formatRunNotification({
+    locale: 'en',
+    entityKind: 'flow',
+    entityName: 'Nightly Sync',
+    status: 'failed',
+    autoPaused: { consecutiveBlocks: 2, reason: 'UNATTENDED_BLOCKED (run_shell)' },
+  });
+  assert.equal(pausedToolEn.body, 'Auto-paused after 2 blocked runs (blocked in background: run_shell).');
 });
 
 test('formatAttentionNotification, MCP auth, TCC wait, and test push are fully localized in zh-CN and en', () => {
@@ -198,10 +208,14 @@ test('formatAttentionNotification, MCP auth, TCC wait, and test push are fully l
   assert.equal(mcpZh.subtitle, '需要重新授权');
   assert.ok(mcpZh.body.includes('Notion'));
 
-  const tccZh = formatTccWaitNotification('zh-CN', '辅助功能');
+  const tccZh = formatTccWaitNotification('zh-CN', 'accessibility');
   assert.equal(tccZh.title, 'Mac 需要确认权限');
   assert.equal(tccZh.subtitle, '辅助功能');
   assert.ok(tccZh.body.includes('辅助功能'));
+  assert.ok(!tccZh.body.includes('accessibility'));
+
+  const tccScreenZh = formatTccWaitNotification('zh-CN', 'screen_recording');
+  assert.equal(tccScreenZh.subtitle, '录屏与系统录音');
 
   const testZh = formatTestPushNotification('zh-CN', 'Home');
   assert.equal(testZh.title, '搭把手');

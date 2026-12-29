@@ -195,27 +195,34 @@ enum TideHandCommunicationAvatar {
       return
     }
 
-    let conversationId = "\(opened.hostId)/\(sender.id)"
-    let displayName = sender.isGroup == true ? sender.name : content.title
+    let personId = "\(opened.hostId)/\(sender.id)"
+    let conversationId = "\(opened.hostId)/\(sender.conversationId ?? sender.id)"
     let person = INPerson(
-      personHandle: INPersonHandle(value: conversationId, type: .unknown),
+      personHandle: INPersonHandle(value: personId, type: .unknown),
       nameComponents: nil,
-      displayName: displayName,
+      displayName: sender.name,
       image: INImage(imageData: avatarData),
       contactIdentifier: nil,
-      customIdentifier: conversationId
+      customIdentifier: personId
     )
+    // Preserve custom subtitle details (multi-host suffix, failure/approval status) on group
+    // notifications: `speakableGroupName` causes iOS to replace line 2 with `person.displayName`,
+    // so only enable it when `content.subtitle` carries no extra context beyond `sender.name`.
+    let cleanSubtitle = content.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    let useGroupSpeakableName =
+      sender.isGroup == true &&
+      (cleanSubtitle.isEmpty || cleanSubtitle.caseInsensitiveCompare(sender.name) == .orderedSame)
     let intent = INSendMessageIntent(
       recipients: nil,
       outgoingMessageType: .outgoingMessageText,
       content: nil,
-      speakableGroupName: sender.isGroup == true ? INSpeakableString(spokenPhrase: content.title) : nil,
+      speakableGroupName: useGroupSpeakableName ? INSpeakableString(spokenPhrase: content.title) : nil,
       conversationIdentifier: conversationId,
       serviceName: nil,
       sender: person,
       attachments: nil
     )
-    if sender.isGroup == true, let count = sender.recipientCount, count > 0 {
+    if useGroupSpeakableName, let count = sender.recipientCount, count > 0 {
       let metadata = INSendMessageIntentDonationMetadata()
       metadata.recipientCount = count
       intent.donationMetadata = metadata
@@ -274,6 +281,7 @@ struct PushQuickActionPayload: Decodable {
 
 struct PushNotificationSenderPayload: Decodable {
   let id: String
+  let conversationId: String?
   let name: String
   let kind: String
   let tone: String?

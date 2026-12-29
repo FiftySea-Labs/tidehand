@@ -318,7 +318,8 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
             collapseId: `th:${host.hostId}:att:${record.id}`,
             attentionId: record.id,
             runId: record.runId,
-            requiresUnlock: highRisk || isTruncated || isLocationRequest,
+            requiresUnlock:
+              highRisk || isTruncated || isLocationRequest || (record.kind === 'approval' && !canQuickApprove),
             // AC-M14-4: High-risk or truncated F10 approvals NEVER attach lock-screen quick-approve buttons.
             quickActions: canQuickApprove
               ? [
@@ -365,13 +366,6 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     if (options.isDesktopFocusedAndActive?.()) return 0;
 
     const host = await options.getHostIdentity();
-    const run = params.runId ? options.store.get<Run>(STORE_TABLES.runs, params.runId) : undefined;
-    const sender = resolvePushSender(options.store, {
-      run,
-      botId: params.botId,
-      flowId: params.flowId,
-      groupChatId: params.groupChatId,
-    });
 
     const deepLink = (() => {
       const encodedHost = encodeURIComponent(host.hostId);
@@ -413,7 +407,6 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           ...(params.runId ? { runId: params.runId } : {}),
           requiresUnlock: true,
           quickActions: [],
-          ...(sender ? { sender } : {}),
         };
       },
     );
@@ -421,8 +414,10 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
 
   async function onRunSettled(params: {
     runId: string;
+    scheduleId?: string;
     sessionId?: string;
     botId?: string;
+    flowId?: string;
     groupChatId?: string;
     groupSessionId?: string;
     groupRoundId?: string;
@@ -488,7 +483,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     const effectiveLevel =
       params.botNotificationLevel === 'all' ? 'all' : params.botNotificationLevel === 'needs_me' ? 'needs_me' : level;
     if (effectiveLevel === 'needs_me' && params.status !== 'failed' && params.isProactive !== true) return 0;
-    if (params.quietHours?.enabled && isInQuietHours(Date.now(), params.quietHours)) {
+    if (params.quietHours?.enabled && isInQuietHours(now(), params.quietHours)) {
       const canBypass = params.quietHours.allowUrgent && (params.status === 'failed' || params.urgent === true);
       if (!canBypass) return 0;
     }
@@ -544,11 +539,17 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
         const flowId = encodeURIComponent(run.request.executor.id);
         return `tidehand://host/${encodeURIComponent(host.hostId)}/flows/${flowId}?runId=${encodeURIComponent(params.runId)}`;
       }
+      if (params.flowId) {
+        const flowId = encodeURIComponent(params.flowId);
+        return `tidehand://host/${encodeURIComponent(host.hostId)}/flows/${flowId}`;
+      }
       return `tidehand://host/${encodeURIComponent(host.hostId)}/runs/${encodeURIComponent(params.runId)}`;
     })();
 
     const personalScheduleOwner = (() => {
-      const sid = typeof run?.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : '';
+      const sid =
+        (typeof params.scheduleId === 'string' && params.scheduleId.trim()) ||
+        (typeof run?.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : '');
       if (!sid) return undefined;
       const rule = options.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.schedules, sid);
       const owner = typeof rule?.ownerPrincipalId === 'string' ? rule.ownerPrincipalId.trim() : '';
@@ -556,21 +557,23 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     })();
 
     const entityKind: 'bot' | 'flow' | 'group' =
-      params.entityKind ?? (groupChatId ? 'group' : run?.request.executor.kind === 'flow' ? 'flow' : 'bot');
+      params.entityKind ??
+      (groupChatId ? 'group' : run?.request.executor.kind === 'flow' || params.flowId ? 'flow' : 'bot');
     const contextLabels = resolveRunContextLabels(options.store, run);
     const sender = resolvePushSender(options.store, {
       run,
       botId: params.senderBotId ?? params.botId,
+      flowId: params.flowId,
       groupChatId,
       entityName: params.entityName,
     });
 
     return sendSealedToEligible(
       (_reg, policy) => {
-        if (!run) return isOwnerPolicy(policy);
         if (personalScheduleOwner) {
           return policy.id === personalScheduleOwner && policy.notifications.receiveOwnRunResults;
         }
+        if (!run) return isOwnerPolicy(policy);
         if (groupChatId) {
           return isOwnerPolicy(policy) || (policy.id === originPrincipal && policy.notifications.receiveOwnRunResults);
         }
@@ -627,7 +630,6 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     const groupChatId = params.groupChatId ?? run?.request?.target?.groupChatId;
     const groupSessionId = params.groupSessionId ?? run?.request?.target?.groupSessionId;
     const sessionId = params.sessionId ?? run?.request?.target?.sessionId;
-    const sender = resolvePushSender(options.store, { run, groupChatId });
     const deepLink = (() => {
       if (groupChatId) {
         const encodedGroup = encodeURIComponent(groupChatId);
@@ -659,7 +661,6 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           deepLink,
           collapseId: `th:${host.hostId}:tcc-wait:${params.runId}`,
           runId: params.runId,
-          ...(sender ? { sender } : {}),
         };
       },
     );

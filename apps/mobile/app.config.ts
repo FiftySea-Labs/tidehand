@@ -79,7 +79,9 @@ export default {
       ...(appleTeamId ? { appleTeamId } : {}),
       entitlements: {
         'aps-environment': apsEnvironment,
-        'com.apple.developer.usernotifications.communication': true,
+        ...(process.env.TIDEHAND_DISABLE_IOS_COMMUNICATION_NOTIFICATIONS === '1'
+          ? {}
+          : { 'com.apple.developer.usernotifications.communication': true }),
         'com.apple.security.application-groups': [APP_GROUP_ID],
         'keychain-access-groups': [KEYCHAIN_ACCESS_GROUP],
       },

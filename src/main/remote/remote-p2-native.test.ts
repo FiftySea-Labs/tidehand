@@ -212,3 +212,74 @@ try run()
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('iOS NotificationAvatarRasterizer.parseSvgPath parses T/t and S/s smooth Bezier commands (milk-carton regression)', (t) => {
+  if (process.platform !== 'darwin') {
+    t.skip('Swift CoreGraphics path parser check runs on macOS hosts');
+    return;
+  }
+
+  const modulePath = join(
+    process.cwd(),
+    'apps',
+    'mobile',
+    'modules',
+    'tidehand-push-seal',
+    'ios',
+    'TideHandPushSealModule.swift',
+  );
+  const fullSwift = readFileSync(modulePath, 'utf8');
+  const parseStart = fullSwift.indexOf('static func parseSvgPath(');
+  assert.ok(parseStart > 0, 'TideHandPushSealModule.swift must contain parseSvgPath');
+  const parseSection = fullSwift.slice(parseStart).replace(/\}\s*$/, '');
+
+  const harness = `
+import CoreGraphics
+import Foundation
+
+enum TestParser {
+  ${parseSection}
+}
+
+guard let milkPath = TestParser.parseSvgPath("M16 58Q27 48 40 58T63 58V80H16Z") else {
+  fputs("MILK_PATH_NIL\\n", stderr)
+  exit(2)
+}
+let milkBox = milkPath.boundingBoxOfPath
+guard let smoothCubic = TestParser.parseSvgPath("M10 20C20 10 30 10 40 20S60 30 70 20Z") else {
+  fputs("CUBIC_PATH_NIL\\n", stderr)
+  exit(3)
+}
+let cubicBox = smoothCubic.boundingBoxOfPath
+let out: [String: Any] = [
+  "milkMinX": Double(milkBox.minX),
+  "milkMaxX": Double(milkBox.maxX),
+  "milkMinY": Double(milkBox.minY),
+  "milkMaxY": Double(milkBox.maxY),
+  "cubicMaxX": Double(cubicBox.maxX),
+]
+let data = try JSONSerialization.data(withJSONObject: out)
+print(String(data: data, encoding: .utf8)!)
+`;
+
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-swift-svg-'));
+  try {
+    const file = join(dir, 'main.swift');
+    writeFileSync(file, harness, 'utf8');
+    const stdout = execFileSync('xcrun', ['swift', file], { encoding: 'utf8', timeout: 30_000 });
+    const parsed = JSON.parse(stdout.trim()) as {
+      milkMinX: number;
+      milkMaxX: number;
+      milkMinY: number;
+      milkMaxY: number;
+      cubicMaxX: number;
+    };
+    assert.ok(Math.abs(parsed.milkMinX - 16) < 0.5, `Expected milkMinX ~ 16, got ${parsed.milkMinX}`);
+    assert.ok(Math.abs(parsed.milkMaxX - 63) < 0.5, `Expected milkMaxX ~ 63, got ${parsed.milkMaxX}`);
+    assert.ok(parsed.milkMinY <= 54, `Expected milkMinY <= 54, got ${parsed.milkMinY}`);
+    assert.ok(Math.abs(parsed.milkMaxY - 80) < 0.5, `Expected milkMaxY ~ 80, got ${parsed.milkMaxY}`);
+    assert.ok(Math.abs(parsed.cubicMaxX - 70) < 0.5, `Expected cubicMaxX ~ 70, got ${parsed.cubicMaxX}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

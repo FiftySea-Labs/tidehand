@@ -55,9 +55,10 @@ class TideHandMessagingService : FirebaseMessagingService() {
       setPackage(packageName)
       flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
+    val collapseKey = opened?.collapseId?.takeIf { it.isNotBlank() }
     val pendingIntent = PendingIntent.getActivity(
       this,
-      (opened?.collapseId ?: deepLink).hashCode(),
+      (collapseKey ?: deepLink).hashCode(),
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -88,38 +89,28 @@ class TideHandMessagingService : FirebaseMessagingService() {
     if (opened?.requiresUnlock == true) {
       // AC-M14-4: Hide sensitive details on lock screen for high-risk L1 approvals.
       builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-    } else if (opened?.kind == "attention.approval" && !opened.attentionId.isNullOrBlank()) {
-      // Attach low-risk L2 quick actions via host-scoped deep link (AC-M14-4 preserves L1 unlock guard).
+    } else if (
+      opened?.kind == "attention.approval" &&
+      !opened.attentionId.isNullOrBlank() &&
+      opened.quickActions.isNotEmpty()
+    ) {
+      // Attach ONLY host-authorized L2 quick actions (AC-M14-4 preserves L1 unlock & canQuickApprove guards).
       val sep = if (deepLink.contains("?")) "&" else "?"
-      val allowIntent = Intent(Intent.ACTION_VIEW, Uri.parse("${deepLink}${sep}quickAction=allow_once")).apply {
-        setPackage(packageName)
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      val baseReqCode = (collapseKey ?: deepLink).hashCode()
+      for ((idx, action) in opened.quickActions.withIndex()) {
+        if (action.id != "allow_once" && action.id != "deny") continue
+        val actionIntent = Intent(Intent.ACTION_VIEW, Uri.parse("${deepLink}${sep}quickAction=${action.id}")).apply {
+          setPackage(packageName)
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val actionPi = PendingIntent.getActivity(
+          this,
+          baseReqCode + idx + 1,
+          actionIntent,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        builder.addAction(0, action.label, actionPi)
       }
-      val denyIntent = Intent(Intent.ACTION_VIEW, Uri.parse("${deepLink}${sep}quickAction=deny")).apply {
-        setPackage(packageName)
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      }
-      val baseReqCode = (opened.collapseId ?: deepLink).hashCode()
-      val allowPi = PendingIntent.getActivity(
-        this,
-        baseReqCode + 1,
-        allowIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-      val denyPi = PendingIntent.getActivity(
-        this,
-        baseReqCode + 2,
-        denyIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-      val allowLabel = opened.quickActions.firstOrNull { it.id == "allow_once" }?.label
-        ?: storedPrefs?.allowOnceLabel
-        ?: if (isChinese) "仅本次允许" else "Allow once"
-      val denyLabel = opened.quickActions.firstOrNull { it.id == "deny" }?.label
-        ?: storedPrefs?.declineLabel
-        ?: if (isChinese) "拒绝" else "Decline"
-      builder.addAction(0, allowLabel, allowPi)
-      builder.addAction(0, denyLabel, denyPi)
     }
 
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -131,7 +122,7 @@ class TideHandMessagingService : FirebaseMessagingService() {
       // while preserving active multi-run progress or pending attention items.
       manager.cancel(LIVE_ACTIVITY_NOTIFICATION_ID)
     }
-    val notificationId = (opened?.collapseId ?: message.messageId ?: System.currentTimeMillis().toString()).hashCode()
+    val notificationId = (collapseKey ?: message.messageId ?: System.currentTimeMillis().toString()).hashCode()
     manager.notify(notificationId, builder.build())
   }
 

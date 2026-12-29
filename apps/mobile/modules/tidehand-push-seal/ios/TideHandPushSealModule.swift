@@ -53,12 +53,14 @@ public final class TideHandPushSealModule: Module {
 
       var activeFiles = Set<String>()
       for entry in entries {
-        guard let entityKey = entry["entityKey"] as? String, !entityKey.isEmpty else { continue }
-        let fileName = "\(Self.stableKeyHash(entityKey)).png"
-        activeFiles.insert(fileName)
-        guard let pngData = NotificationAvatarRasterizer.renderPng(entry: entry, size: 128) else { continue }
-        let fileUrl = hostDir.appendingPathComponent(fileName)
-        try? pngData.write(to: fileUrl, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        autoreleasepool {
+          guard let entityKey = entry["entityKey"] as? String, !entityKey.isEmpty else { return }
+          let fileName = "\(Self.stableKeyHash(entityKey)).png"
+          activeFiles.insert(fileName)
+          guard let pngData = NotificationAvatarRasterizer.renderPng(entry: entry, size: 128) else { return }
+          let fileUrl = hostDir.appendingPathComponent(fileName)
+          try? pngData.write(to: fileUrl, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
       }
 
       if let existing = try? fm.contentsOfDirectory(at: hostDir, includingPropertiesForKeys: nil) {
@@ -218,7 +220,10 @@ enum NotificationAvatarRasterizer {
         cg.setAlpha(CGFloat(max(0, min(1, opacity))))
       }
       let transform = parseMatrix(layer["transform"] as? String)
-      if let path = parseSvgPath(d, transform: transform) {
+      if !transform.isIdentity {
+        cg.concatenate(transform)
+      }
+      if let path = parseSvgPath(d, transform: .identity) {
         if let fill = layer["fill"] as? String, fill != "none", let fillColor = parseHexColor(fill) {
           cg.addPath(path)
           cg.setFillColor(fillColor.cgColor)
@@ -277,9 +282,9 @@ enum NotificationAvatarRasterizer {
     )
   }
 
-  /// Parses the subset of SVG path commands emitted by `@tidehand/avatar-kit`'s `VectorPen`
-  /// (`M`, `L`, `H`, `h`, `V`, `v`, `Q`, `C`, `A`, `a`, `Z`, `z`).
-  private static func parseSvgPath(_ d: String, transform: CGAffineTransform) -> CGPath? {
+  /// Parses the SVG path commands emitted by `@tidehand/avatar-kit`
+  /// (`M`, `L`, `H`, `h`, `V`, `v`, `Q`, `q`, `T`, `t`, `C`, `c`, `S`, `s`, `A`, `a`, `Z`, `z`).
+  static func parseSvgPath(_ d: String, transform: CGAffineTransform = .identity) -> CGPath? {
     let path = CGMutablePath()
     let chars = Array(d.utf8)
     let count = chars.count
@@ -289,6 +294,9 @@ enum NotificationAvatarRasterizer {
     var sx: CGFloat = 0
     var sy: CGFloat = 0
     var cmd: UInt8 = 0
+    var prevCmd: UInt8 = 0
+    var lastQuadCtrl = CGPoint.zero
+    var lastCubicCtrl = CGPoint.zero
 
     func skipSeparators() {
       while idx < count {
@@ -349,6 +357,7 @@ enum NotificationAvatarRasterizer {
         let ny = cmd == 109 ? cy + y : y
         path.move(to: CGPoint(x: nx, y: ny))
         cx = nx; cy = ny; sx = nx; sy = ny
+        prevCmd = cmd
         cmd = cmd == 109 ? 108 : 76 // Subsequent pairs are L/l
       case 76, 108: // L / l
         guard let x = nextNumber(), let y = nextNumber() else { idx = count; break }
@@ -356,36 +365,70 @@ enum NotificationAvatarRasterizer {
         let ny = cmd == 108 ? cy + y : y
         path.addLine(to: CGPoint(x: nx, y: ny))
         cx = nx; cy = ny
+        prevCmd = cmd
       case 72, 104: // H / h
         guard let x = nextNumber() else { idx = count; break }
         let nx = cmd == 104 ? cx + x : x
         path.addLine(to: CGPoint(x: nx, y: cy))
         cx = nx
+        prevCmd = cmd
       case 86, 118: // V / v
         guard let y = nextNumber() else { idx = count; break }
         let ny = cmd == 118 ? cy + y : y
         path.addLine(to: CGPoint(x: cx, y: ny))
         cy = ny
+        prevCmd = cmd
       case 81, 113: // Q / q
         guard let qx = nextNumber(), let qy = nextNumber(), let x = nextNumber(), let y = nextNumber() else { idx = count; break }
         let rel = cmd == 113
+        let ctrl = CGPoint(x: rel ? cx + qx : qx, y: rel ? cy + qy : qy)
         let nx = rel ? cx + x : x
         let ny = rel ? cy + y : y
-        path.addQuadCurve(to: CGPoint(x: nx, y: ny), control: CGPoint(x: rel ? cx + qx : qx, y: rel ? cy + qy : qy))
+        path.addQuadCurve(to: CGPoint(x: nx, y: ny), control: ctrl)
+        lastQuadCtrl = ctrl
         cx = nx; cy = ny
+        prevCmd = cmd
+      case 84, 116: // T / t (smooth quadratic Bézier)
+        guard let x = nextNumber(), let y = nextNumber() else { idx = count; break }
+        let rel = cmd == 116
+        let hasPrevQuad = prevCmd == 81 || prevCmd == 113 || prevCmd == 84 || prevCmd == 116
+        let ctrl = hasPrevQuad
+          ? CGPoint(x: 2 * cx - lastQuadCtrl.x, y: 2 * cy - lastQuadCtrl.y)
+          : CGPoint(x: cx, y: cy)
+        let nx = rel ? cx + x : x
+        let ny = rel ? cy + y : y
+        path.addQuadCurve(to: CGPoint(x: nx, y: ny), control: ctrl)
+        lastQuadCtrl = ctrl
+        cx = nx; cy = ny
+        prevCmd = cmd
       case 67, 99: // C / c
         guard let c1x = nextNumber(), let c1y = nextNumber(),
               let c2x = nextNumber(), let c2y = nextNumber(),
               let x = nextNumber(), let y = nextNumber() else { idx = count; break }
         let rel = cmd == 99
+        let ctrl1 = CGPoint(x: rel ? cx + c1x : c1x, y: rel ? cy + c1y : c1y)
+        let ctrl2 = CGPoint(x: rel ? cx + c2x : c2x, y: rel ? cy + c2y : c2y)
         let nx = rel ? cx + x : x
         let ny = rel ? cy + y : y
-        path.addCurve(
-          to: CGPoint(x: nx, y: ny),
-          control1: CGPoint(x: rel ? cx + c1x : c1x, y: rel ? cy + c1y : c1y),
-          control2: CGPoint(x: rel ? cx + c2x : c2x, y: rel ? cy + c2y : c2y)
-        )
+        path.addCurve(to: CGPoint(x: nx, y: ny), control1: ctrl1, control2: ctrl2)
+        lastCubicCtrl = ctrl2
         cx = nx; cy = ny
+        prevCmd = cmd
+      case 83, 115: // S / s (smooth cubic Bézier)
+        guard let c2x = nextNumber(), let c2y = nextNumber(),
+              let x = nextNumber(), let y = nextNumber() else { idx = count; break }
+        let rel = cmd == 115
+        let hasPrevCubic = prevCmd == 67 || prevCmd == 99 || prevCmd == 83 || prevCmd == 115
+        let ctrl1 = hasPrevCubic
+          ? CGPoint(x: 2 * cx - lastCubicCtrl.x, y: 2 * cy - lastCubicCtrl.y)
+          : CGPoint(x: cx, y: cy)
+        let ctrl2 = CGPoint(x: rel ? cx + c2x : c2x, y: rel ? cy + c2y : c2y)
+        let nx = rel ? cx + x : x
+        let ny = rel ? cy + y : y
+        path.addCurve(to: CGPoint(x: nx, y: ny), control1: ctrl1, control2: ctrl2)
+        lastCubicCtrl = ctrl2
+        cx = nx; cy = ny
+        prevCmd = cmd
       case 65, 97: // A / a
         guard let rx = nextNumber(), let ry = nextNumber(), let rotDeg = nextNumber(),
               let largeArc = nextFlag(), let sweep = nextFlag(),
@@ -395,9 +438,11 @@ enum NotificationAvatarRasterizer {
         let ny = rel ? cy + y : y
         addSvgArc(to: path, from: CGPoint(x: cx, y: cy), to: CGPoint(x: nx, y: ny), rx: rx, ry: ry, rotationDeg: rotDeg, largeArc: largeArc != 0, sweep: sweep != 0)
         cx = nx; cy = ny
+        prevCmd = cmd
       case 90, 122: // Z / z
         path.closeSubpath()
         cx = sx; cy = sy
+        prevCmd = cmd
         cmd = 0
       default:
         idx = count

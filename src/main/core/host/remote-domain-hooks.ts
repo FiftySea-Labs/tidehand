@@ -141,7 +141,10 @@ export function createScheduleAutoPauseHandler(deps: {
   onChange: () => void;
   sendUrgentPush: (params: {
     runId: string;
+    scheduleId?: string;
     sessionId?: string;
+    botId?: string;
+    flowId?: string;
     entityKind?: 'bot' | 'flow' | 'group';
     entityName: string;
     status: 'failed';
@@ -153,6 +156,7 @@ export function createScheduleAutoPauseHandler(deps: {
   return (ev: {
     scheduleId: string;
     scheduleName: string;
+    executor?: { kind: 'bot' | 'flow'; id: string };
     sessionId?: string;
     reason: string;
     consecutiveBlocks: number;
@@ -160,11 +164,15 @@ export function createScheduleAutoPauseHandler(deps: {
   }) => {
     deps.notifyInbox();
     deps.onChange();
+    const executorKind = ev.executor?.kind === 'flow' ? 'flow' : 'bot';
     void deps
       .sendUrgentPush({
         runId: `schedule-autopause:${ev.scheduleId}:${ev.autoPausedAt}`,
+        scheduleId: ev.scheduleId,
         sessionId: ev.sessionId,
-        entityKind: 'bot',
+        ...(ev.executor?.kind === 'bot' ? { botId: ev.executor.id } : {}),
+        ...(ev.executor?.kind === 'flow' ? { flowId: ev.executor.id } : {}),
+        entityKind: executorKind,
         entityName: ev.scheduleName,
         status: 'failed',
         autoPaused: {

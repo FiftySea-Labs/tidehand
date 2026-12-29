@@ -42,13 +42,72 @@ const DEFAULT_BODY_MAX_CHARS = 180;
 const DEFAULT_TITLE_MAX_CHARS = 80;
 const DEFAULT_SUBTITLE_MAX_CHARS = 80;
 
-function truncateCodePoints(input: string, maxChars: number): string {
+export function truncateCodePoints(input: string, maxChars: number): string {
   const chars = Array.from(input);
   if (chars.length <= maxChars) return input;
   return `${chars
     .slice(0, Math.max(1, maxChars - 1))
     .join('')
     .trimEnd()}…`;
+}
+
+const PAUSE_REASON_KEY_MAP: Readonly<Record<string, string>> = {
+  UNATTENDED_APPROVAL_REQUIRED: 'main.notifications.pauseReason.unattendedApproval',
+  UNATTENDED_BLOCKED: 'main.notifications.pauseReason.unattendedBlocked',
+  MCP_AUTH_REQUIRED: 'main.notifications.pauseReason.mcpAuth',
+  BROWSER_AUTH_REQUIRED: 'main.notifications.pauseReason.browserAuth',
+  MODEL_AUTH_REQUIRED: 'main.notifications.pauseReason.modelAuth',
+  MODEL_AUTH_FAILED: 'main.notifications.pauseReason.modelAuth',
+  AUTOMATION_CONSENT_REQUIRED: 'main.notifications.pauseReason.automationConsent',
+};
+
+const MAC_PERMISSION_KEY_MAP: Readonly<Record<string, string>> = {
+  accessibility: 'main.notifications.macPerm.accessibility',
+  screenrecording: 'main.notifications.macPerm.screenRecording',
+  screen_recording: 'main.notifications.macPerm.screenRecording',
+  fulldiskaccess: 'main.notifications.macPerm.fullDiskAccess',
+  full_disk_access: 'main.notifications.macPerm.fullDiskAccess',
+  calendar: 'main.notifications.macPerm.calendar',
+  reminders: 'main.notifications.macPerm.reminders',
+  contacts: 'main.notifications.macPerm.contacts',
+  automation: 'main.notifications.macPerm.automation',
+  automationnotes: 'main.notifications.macPerm.automationNotes',
+  automationmail: 'main.notifications.macPerm.automationMail',
+  automationmessages: 'main.notifications.macPerm.automationMessages',
+  automationsafari: 'main.notifications.macPerm.automationSafari',
+  folderdesktop: 'main.notifications.macPerm.folderDesktop',
+  folderdocuments: 'main.notifications.macPerm.folderDocuments',
+  folderdownloads: 'main.notifications.macPerm.folderDownloads',
+  microphone: 'main.notifications.macPerm.microphone',
+  camera: 'main.notifications.macPerm.camera',
+  photos: 'main.notifications.macPerm.photos',
+};
+
+function localizeAutoPauseReason(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  rawReason: string,
+): string {
+  const trimmed = rawReason.trim();
+  const match = /^([A-Z0-9_]+)(?:\s*\(([^)]+)\))?$/.exec(trimmed);
+  if (match) {
+    const key = PAUSE_REASON_KEY_MAP[match[1]!];
+    if (key) {
+      const label = t(key);
+      const detail = match[2]?.trim();
+      return detail ? `${label}: ${detail}` : label;
+    }
+  }
+  return stripMarkdownForNotification(trimmed, 100) || trimmed;
+}
+
+function localizeMacPermissionTarget(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  rawTarget: string,
+): string {
+  const trimmed = rawTarget.trim();
+  const key = MAC_PERMISSION_KEY_MAP[trimmed.toLowerCase()];
+  if (key) return t(key);
+  return normalizeOptionalLabel(trimmed, DEFAULT_SUBTITLE_MAX_CHARS) || 'macOS';
 }
 
 function escapeRegExp(input: string): string {
@@ -65,9 +124,12 @@ export function stripMarkdownForNotification(raw: string | null | undefined, max
     return stripMarkdownPreview(raw, maxLen);
   }
   const preCleaned = raw
-    // Drop HTML comments and tags while preserving inner text.
+    // Drop HTML comments and valid HTML tags while preserving comparisons like `price<max && count>0`.
     .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+    .replace(
+      /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z_:][\w:.-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g,
+      ' ',
+    )
     // Remove GFM table separator rows (e.g., `| --- | :---: |`).
     .replace(/(^|\n)\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*(?=\n|$)/g, ' ')
     // Normalize pipe-delimited table cells into readable spacing.
@@ -183,7 +245,9 @@ export function formatRunNotification(input: FormatRunNotificationInput): Format
     const subtitle = baseContext
       ? truncateCodePoints(`${baseContext} · ${t('main.notifications.scheduleAutoPaused')}`, DEFAULT_SUBTITLE_MAX_CHARS)
       : t('main.notifications.scheduleAutoPaused');
-    const reason = stripMarkdownForNotification(input.autoPaused.reason, 100) || input.autoPaused.reason;
+    const translateAny = (key: string, params?: Record<string, string | number>) =>
+      (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
+    const reason = localizeAutoPauseReason(translateAny, input.autoPaused.reason);
     const body = truncateCodePoints(
       t('main.notifications.scheduleAutoPausedBody', {
         count: input.autoPaused.consecutiveBlocks,
@@ -289,7 +353,9 @@ export function formatMcpAuthNotification(locale: string | undefined, serverName
 
 export function formatTccWaitNotification(locale: string | undefined, targetLabel: string): FormattedNotification {
   const t = translateForMain(resolveLocale(locale));
-  const safeTarget = normalizeOptionalLabel(targetLabel, DEFAULT_SUBTITLE_MAX_CHARS) || 'macOS';
+  const translateAny = (key: string, params?: Record<string, string | number>) =>
+    (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
+  const safeTarget = localizeMacPermissionTarget(translateAny, targetLabel);
   return {
     title: t('main.notifications.macPermissionNeeded'),
     subtitle: safeTarget,

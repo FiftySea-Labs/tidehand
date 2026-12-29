@@ -14,6 +14,7 @@ data class OpenedPushQuickAction(
 
 data class OpenedPushSender(
   val id: String,
+  val conversationId: String?,
   val name: String,
   val kind: String,
   val tone: String?,
@@ -121,6 +122,7 @@ object TideHandPushSealCrypto {
         if (senderId.isNotEmpty() && senderName.isNotEmpty()) {
           OpenedPushSender(
             id = senderId,
+            conversationId = rawSender.optString("conversationId", "").trim().ifEmpty { null },
             name = senderName,
             kind = rawSender.optString("kind", "bot"),
             tone = rawSender.optString("tone", "").ifEmpty { null },

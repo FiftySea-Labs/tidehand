@@ -132,12 +132,15 @@ test('createRemotePushService routes localized copy per registered device locale
   assert.equal(deliveredByDevice.get('dev-en')?.title, 'TideHand');
   assert.equal(deliveredByDevice.get('dev-en')?.subtitle, 'Home · Test Push');
 
-  // 3. TCC wait alert localized per device locale
+  // 3. TCC wait alert localized per device locale (including raw permissionId) and omits chat sender
   deliveredByDevice.clear();
-  await push.onTccWaitAlert({ runId: 'run-sched-1', targetLabel: 'Accessibility' });
+  await push.onTccWaitAlert({ runId: 'run-sched-1', targetLabel: 'accessibility' });
   assert.equal(deliveredByDevice.get('dev-zh')?.title, 'Mac 需要确认权限');
-  assert.equal(deliveredByDevice.get('dev-zh')?.subtitle, 'Accessibility');
+  assert.equal(deliveredByDevice.get('dev-zh')?.subtitle, '辅助功能');
+  assert.equal(deliveredByDevice.get('dev-zh')?.sender, undefined);
   assert.equal(deliveredByDevice.get('dev-en')?.title, 'Permission needed on Mac');
+  assert.equal(deliveredByDevice.get('dev-en')?.subtitle, 'Accessibility');
+  assert.equal(deliveredByDevice.get('dev-en')?.sender, undefined);
 
   // 4. Low-risk L2 attention approval carries localized quickActions + subtitle per device locale
   deliveredByDevice.clear();
@@ -153,4 +156,54 @@ test('createRemotePushService routes localized copy per registered device locale
   assert.equal(deliveredByDevice.get('dev-zh')?.quickActions?.[0]?.label, '仅本次允许');
   assert.equal(deliveredByDevice.get('dev-en')?.subtitle, 'Approval needed · read_file');
   assert.equal(deliveredByDevice.get('dev-en')?.quickActions?.[0]?.label, 'Allow once');
+
+  // 5. Group chat sender decouples speaking BOT id from group conversationId
+  store.put(STORE_TABLES.group_chats, {
+    id: 'grp-research',
+    version: 1,
+    name: '投资研究群',
+    memberBotIds: ['bot-trader', 'bot-news'],
+    leadBotId: 'bot-trader',
+  } as Item);
+  deliveredByDevice.clear();
+  await push.onRunSettled({
+    runId: 'run-group-1',
+    groupChatId: 'grp-research',
+    groupSessionId: 'gsess-1',
+    entityKind: 'group',
+    entityName: '投资研究群',
+    senderBotId: 'bot-trader',
+    senderBotName: '采采交易员',
+    status: 'succeeded',
+    summary: '早盘持仓无异动。',
+  });
+  const grpMsg = deliveredByDevice.get('dev-zh')!;
+  assert.equal(grpMsg.title, '投资研究群');
+  assert.equal(grpMsg.subtitle, '采采交易员');
+  assert.equal(grpMsg.sender?.id, 'bot:bot-trader');
+  assert.equal(grpMsg.sender?.conversationId, 'group:grp-research');
+  assert.equal(grpMsg.sender?.isGroup, true);
+
+  // 6. Schedule auto-pause carries flowId/scheduleId for deep link, sender, and localized reason
+  store.put(STORE_TABLES.flows, {
+    id: 'flow-close',
+    version: 1,
+    name: '每日收盘复盘',
+  } as Item);
+  deliveredByDevice.clear();
+  await push.onRunSettled({
+    runId: 'schedule-autopause:sched-daily:1700000000',
+    scheduleId: 'sched-daily',
+    flowId: 'flow-close',
+    entityKind: 'flow',
+    entityName: '每日持仓与关注同步',
+    status: 'failed',
+    autoPaused: { consecutiveBlocks: 3, reason: 'MCP_AUTH_REQUIRED' },
+    urgent: true,
+  });
+  const pauseMsg = deliveredByDevice.get('dev-zh')!;
+  assert.equal(pauseMsg.subtitle, '定时任务已自动暂停');
+  assert.equal(pauseMsg.body, '连续 3 次受阻，已自动暂停（MCP 服务需要重新登录）。');
+  assert.equal(pauseMsg.deepLink, 'tidehand://host/host-home/flows/flow-close');
+  assert.equal(pauseMsg.sender?.id, 'flow:flow-close');
 });
