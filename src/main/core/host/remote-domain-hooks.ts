@@ -141,16 +141,22 @@ export function createScheduleAutoPauseHandler(deps: {
   onChange: () => void;
   sendUrgentPush: (params: {
     runId: string;
+    scheduleId?: string;
     sessionId?: string;
+    botId?: string;
+    flowId?: string;
+    entityKind?: 'bot' | 'flow' | 'group';
     entityName: string;
     status: 'failed';
-    summary: string;
+    summary?: string;
+    autoPaused?: { consecutiveBlocks: number; reason: string };
     urgent: boolean;
   }) => Promise<unknown>;
 }) {
   return (ev: {
     scheduleId: string;
     scheduleName: string;
+    executor?: { kind: 'bot' | 'flow'; id: string };
     sessionId?: string;
     reason: string;
     consecutiveBlocks: number;
@@ -158,13 +164,21 @@ export function createScheduleAutoPauseHandler(deps: {
   }) => {
     deps.notifyInbox();
     deps.onChange();
+    const executorKind = ev.executor?.kind === 'flow' ? 'flow' : 'bot';
     void deps
       .sendUrgentPush({
         runId: `schedule-autopause:${ev.scheduleId}:${ev.autoPausedAt}`,
+        scheduleId: ev.scheduleId,
         sessionId: ev.sessionId,
+        ...(ev.executor?.kind === 'bot' ? { botId: ev.executor.id } : {}),
+        ...(ev.executor?.kind === 'flow' ? { flowId: ev.executor.id } : {}),
+        entityKind: executorKind,
         entityName: ev.scheduleName,
         status: 'failed',
-        summary: `Auto-paused after ${ev.consecutiveBlocks} blocked runs (${ev.reason}).`,
+        autoPaused: {
+          consecutiveBlocks: ev.consecutiveBlocks,
+          reason: ev.reason,
+        },
         urgent: true,
       })
       .catch(() => {
@@ -174,13 +188,25 @@ export function createScheduleAutoPauseHandler(deps: {
 }
 
 export function createBriefingDeliveredHandler(deps: {
-  notifyBriefing: (params: { key: string; botId: string; sessionId: string; title: string; body: string }) => void;
+  notifyBriefing: (params: {
+    key: string;
+    botId: string;
+    botName?: string;
+    sessionId: string;
+    count?: number;
+    title: string;
+    body: string;
+  }) => void;
   sendBriefingPush: (params: {
     runId: string;
     sessionId: string;
+    botId?: string;
+    entityKind?: 'bot' | 'flow' | 'group';
     entityName: string;
+    briefingTitle?: string;
+    briefingCount?: number;
     status: 'succeeded';
-    summary: string;
+    summary?: string;
     isProactive: true;
     botNotificationLevel?: 'all' | 'needs_me' | 'muted';
   }) => Promise<unknown>;
@@ -189,6 +215,7 @@ export function createBriefingDeliveredHandler(deps: {
     botId: string;
     botName: string;
     sessionId: string;
+    count?: number;
     title: string;
     summary: string;
     botNotificationLevel?: 'all' | 'needs_me' | 'muted';
@@ -198,17 +225,23 @@ export function createBriefingDeliveredHandler(deps: {
     deps.notifyBriefing({
       key,
       botId: info.botId,
+      botName: info.botName,
       sessionId: info.sessionId,
-      title: `${info.botName} · ${info.title}`,
+      count: info.count,
+      title: info.title,
       body: info.summary,
     });
     void deps
       .sendBriefingPush({
         runId: key,
         sessionId: info.sessionId,
+        botId: info.botId,
+        entityKind: 'bot',
         entityName: info.botName,
+        ...(info.title ? { briefingTitle: info.title } : {}),
+        ...(typeof info.count === 'number' ? { briefingCount: info.count } : {}),
         status: 'succeeded',
-        summary: `${info.title}: ${info.summary}`.slice(0, 180),
+        ...(info.summary ? { summary: info.summary.slice(0, 400) } : {}),
         isProactive: true,
         botNotificationLevel: info.botNotificationLevel,
       })

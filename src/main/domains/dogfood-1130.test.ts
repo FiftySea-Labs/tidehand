@@ -386,7 +386,7 @@ test('P1-A: desktop notification defaults enable failure, carry entity/tool deta
 
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-1130-notify-'));
   const store = openWorkspace(dir);
-  const shown: Array<{ title: string; body: string; silent: boolean }> = [];
+  const shown: Array<{ title: string; subtitle?: string; body: string; silent: boolean }> = [];
   const navigated: string[] = [];
   try {
     const settings = createCoreSettings(
@@ -398,7 +398,7 @@ test('P1-A: desktop notification defaults enable failure, carry entity/tool deta
         notify: {
           isSupported: () => true,
           show(opts) {
-            shown.push({ title: opts.title, body: opts.body, silent: opts.silent });
+            shown.push({ title: opts.title, subtitle: opts.subtitle, body: opts.body, silent: opts.silent });
             opts.onShow();
             return () => {};
           },
@@ -434,8 +434,9 @@ test('P1-A: desktop notification defaults enable failure, carry entity/tool deta
     });
     settings.deliver();
     assert.equal(shown.length, 1);
-    assert.equal(shown[0]?.title, '研发助手 · 需要授权');
-    assert.ok(shown[0]?.body.includes('shell_exec'));
+    assert.equal(shown[0]?.title, '研发助手');
+    assert.equal(shown[0]?.subtitle, '需要授权 · shell_exec');
+    assert.ok(shown[0]?.body.includes('npm run build'));
     assert.equal(shown[0]?.body.includes('sk-1234567890abcdefghij'), false, 'Sensitive token must be redacted');
 
     // Test summarize = false hides entity/prompt details for privacy.
@@ -455,6 +456,7 @@ test('P1-A: desktop notification defaults enable failure, carry entity/tool deta
     settings.deliver();
     assert.equal(shown.length, 2);
     assert.equal(shown[1]?.title, '搭把手');
+    assert.equal(shown[1]?.subtitle, undefined);
     assert.equal(shown[1]?.body.includes('Top secret prompt?'), false);
 
     // Test manual testNotification handler.

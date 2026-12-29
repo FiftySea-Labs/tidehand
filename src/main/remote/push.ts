@@ -1,4 +1,4 @@
-import { resolveLocale } from '@tidehand/i18n';
+import { resolveLocale, type SupportedLocale } from '@tidehand/i18n';
 import { translateForMain } from '@tidehand/i18n/main';
 import {
   decodeBase64Url,
@@ -8,6 +8,7 @@ import {
   resolveLocalizedText,
   sealPushNotification,
   type BotNotificationLevel,
+  type PushNotificationSender,
   type PushQuickAction,
   type QuietHoursConfig,
   type RemoteCryptoProvider,
@@ -17,6 +18,13 @@ import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { HostError, type Data, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
+import {
+  formatAttentionNotification,
+  formatMcpAuthNotification,
+  formatRunNotification,
+  formatTccWaitNotification,
+  formatTestPushNotification,
+} from '../core/notification-format';
 import {
   createRemoteAclStore,
   evaluateAttentionAccess,
@@ -30,6 +38,7 @@ import {
 import { REMOTE_DEVICES_TABLE, type PushNotificationLevel, type RemoteDeviceRecord } from './devices';
 import { isHighRiskAttentionDetails } from './guardrails';
 import type { SecretVault } from './identity';
+import { resolvePushSender, resolveRunContextLabels } from './push-sender';
 
 export const REMOTE_PUSH_TABLE = 'remote_push_registrations';
 const pushSecretVaultKey = (deviceId: string) => `remote-push-seal-${deviceId}`;
@@ -40,6 +49,7 @@ export interface RemotePushRegistration extends Item {
   platform: 'ios' | 'android';
   pushToken: string;
   apnsEnvironment?: 'production' | 'development';
+  locale?: SupportedLocale;
   categories: string[];
   updatedAt: number;
 }
@@ -95,6 +105,11 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
   // host runtime passes `remoteSettings.pushNotificationLevel ?? 'needs_me'`.
   const currentPushLevel = (): PushNotificationLevel => options.getPushNotificationLevel?.() ?? 'all';
 
+  function resolveHostLocale(): SupportedLocale {
+    const storedSettings = options.store.get<Item & { language?: string }>(STORE_TABLES.settings, 'desktop');
+    return resolveLocale(storedSettings?.language);
+  }
+
   async function register(deviceId: string, input: Data): Promise<{ registered: true }> {
     const platform = input.platform === 'ios' || input.platform === 'android' ? input.platform : undefined;
     const pushToken = typeof input.pushToken === 'string' ? input.pushToken.trim() : '';
@@ -109,6 +124,8 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       input.apnsEnvironment === 'development' || input.apnsEnvironment === 'production'
         ? input.apnsEnvironment
         : undefined;
+    const rawLocale = typeof input.locale === 'string' ? input.locale.trim() : '';
+    const locale: SupportedLocale | undefined = rawLocale ? resolveLocale(rawLocale) : undefined;
     const categories = Array.isArray(input.categories)
       ? input.categories.filter((c): c is string => typeof c === 'string').slice(0, 16)
       : ['attention', 'run'];
@@ -121,6 +138,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       platform,
       pushToken,
       ...(apnsEnvironment ? { apnsEnvironment } : {}),
+      ...(locale ? { locale } : existing?.locale ? { locale: existing.locale } : {}),
       categories,
       updatedAt: now(),
     });
@@ -133,25 +151,28 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     return { unregistered: true };
   }
 
+  interface SealedDispatchPayload {
+    kind: 'attention.approval' | 'attention.input' | 'run.completed' | 'run.failed';
+    title: string;
+    subtitle?: string;
+    body: string;
+    deepLink: string;
+    collapseId: string;
+    attentionId?: string;
+    runId?: string;
+    requiresUnlock?: boolean;
+    quickActions?: PushQuickAction[];
+    sender?: PushNotificationSender;
+  }
+
   async function sendSealedToEligible(
     predicate: (reg: RemotePushRegistration, policy: PrincipalAclPolicy) => boolean,
-    params: {
-      kind: 'attention.approval' | 'attention.input' | 'run.completed' | 'run.failed';
-      title: string;
-      body: string;
-      deepLink: string;
-      collapseId: string;
-      attentionId?: string;
-      runId?: string;
-      requiresUnlock?: boolean;
-      quickActions?: PushQuickAction[];
-    },
+    buildParams: SealedDispatchPayload | ((locale: SupportedLocale) => SealedDispatchPayload),
   ): Promise<number> {
     const regs = options.store.list<RemotePushRegistration>(REMOTE_PUSH_TABLE);
     if (!regs.length) return 0;
     const host = await options.getHostIdentity();
-    const safeTitle = redactOutboundText(params.title);
-    const safeBody = redactOutboundText(params.body);
+    const hostLocale = resolveHostLocale();
 
     let sent = 0;
     for (const reg of regs) {
@@ -166,11 +187,17 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       const secretBytes = secretStr ? decodeBase64Url(secretStr) : null;
       if (secretBytes?.byteLength !== 32) continue;
       try {
+        const deviceLocale = reg.locale ?? hostLocale;
+        const params = typeof buildParams === 'function' ? buildParams(deviceLocale) : buildParams;
+        const safeTitle = redactOutboundText(params.title);
+        const safeSubtitle = params.subtitle ? redactOutboundText(params.subtitle) : undefined;
+        const safeBody = redactOutboundText(params.body);
         const sealedPayload = sealPushNotification(crypto, secretBytes, {
           hostId: host.hostId,
           hostName: host.hostName,
           kind: params.kind,
           title: safeTitle,
+          ...(safeSubtitle ? { subtitle: safeSubtitle } : {}),
           body: safeBody,
           deepLink: params.deepLink,
           collapseId: params.collapseId,
@@ -178,6 +205,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           ...(params.runId ? { runId: params.runId } : {}),
           ...(params.requiresUnlock ? { requiresUnlock: true } : {}),
           ...(params.quickActions ? { quickActions: params.quickActions } : {}),
+          ...(params.sender ? { sender: params.sender } : {}),
         });
         const delivery = await options.deliverToGateway({
           deviceId: reg.id,
@@ -221,10 +249,6 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     const isFromNonOwner = requesterPrincipalId !== OWNER_PRINCIPAL_ID;
     const requesterPolicy = isFromNonOwner ? aclStore.resolvePolicy(requesterPrincipalId) : undefined;
 
-    const storedSettings = options.store.get<Item & { language?: string }>(STORE_TABLES.settings, 'desktop');
-    const t = translateForMain(resolveLocale(storedSettings?.language));
-    const translateAny = (key: string, params?: Record<string, string | number>) =>
-      (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
     const presentation = extractAttentionPresentation(record.details);
     const isTruncated = presentation?.technical.truncated === true;
     const canQuickApprove =
@@ -232,49 +256,21 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       !highRisk &&
       !isTruncated &&
       (presentation ? presentation.notification.canQuickApprove : true);
-
+    const isLocationRequest = record.kind === 'input' && record.details?.type === DEVICE_LOCATION_REQUEST_TYPE;
     const toolLabel =
       typeof record.details?.toolName === 'string'
         ? record.details.toolName
         : typeof record.details?.tool === 'string'
           ? record.details.tool
-          : 'Action';
-    const intentText = presentation ? resolveLocalizedText(presentation.intentTitle, translateAny) : toolLabel;
-    const summary = presentation
-      ? resolveLocalizedText(presentation.notification.body, translateAny)
-      : typeof record.details?.summary === 'string'
+          : undefined;
+    const rawFallbackSummary =
+      typeof record.details?.summary === 'string'
         ? record.details.summary
         : typeof record.details?.question === 'string'
           ? record.details.question
-          : 'Approval required';
-
-    const isLocationRequest = record.kind === 'input' && record.details?.type === DEVICE_LOCATION_REQUEST_TYPE;
-    const title = presentation
-      ? record.kind === 'approval' && isFromNonOwner && requesterPolicy
-        ? resolveLocalizedText(
-            {
-              key: 'attention.push.delegatedTitle',
-              params: { requester: requesterPolicy.displayName, intent: intentText },
-              fallback: `[${requesterPolicy.displayName}] ${intentText}`,
-            },
-            translateAny,
-          )
-        : resolveLocalizedText(
-            {
-              ...presentation.notification.title,
-              params: presentation.notification.title.params
-                ? { ...presentation.notification.title.params, intent: intentText }
-                : undefined,
-            },
-            translateAny,
-          )
-      : record.kind === 'approval'
-        ? isFromNonOwner && requesterPolicy
-          ? `[${requesterPolicy.displayName}] Approve ${toolLabel}`
-          : `Approve ${toolLabel}`
-        : isLocationRequest
-          ? 'Location requested'
-          : 'Input requested';
+          : undefined;
+    const sender = resolvePushSender(options.store, { run });
+    const actorName = presentation?.actorLabel?.trim() || sender?.name;
 
     const dispatch = async () => {
       pendingAttentionTimers.delete(record.id);
@@ -296,22 +292,43 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           // Self-scoped `isRequester` constraints are already enforced by `evaluateAttentionAccess`.
           return policy.notifications.receiveApprovals;
         },
-        {
-          kind: record.kind === 'approval' ? 'attention.approval' : 'attention.input',
-          title,
-          body: summary,
-          deepLink: `tidehand://host/${encodeURIComponent(host.hostId)}/attention/${encodeURIComponent(record.id)}`,
-          collapseId: `th:${host.hostId}:att:${record.id}`,
-          attentionId: record.id,
-          runId: record.runId,
-          requiresUnlock: highRisk || isTruncated || isLocationRequest,
-          // AC-M14-4: High-risk or truncated F10 approvals NEVER attach lock-screen quick-approve buttons.
-          quickActions: canQuickApprove
-            ? [
-                { id: 'allow_once', label: translateAny('attention.ui.allowOnce') },
-                { id: 'deny', label: translateAny('attention.ui.deny') },
-              ]
-            : [],
+        (locale) => {
+          const t = translateForMain(locale);
+          const translateAny = (key: string, params?: Record<string, string | number>) =>
+            (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
+          const intentText = presentation ? resolveLocalizedText(presentation.intentTitle, translateAny) : toolLabel;
+          const summaryText = presentation
+            ? resolveLocalizedText(presentation.notification.body, translateAny)
+            : rawFallbackSummary;
+          const formatted = formatAttentionNotification({
+            locale,
+            kind: record.kind,
+            actorName,
+            requesterName: record.kind === 'approval' && isFromNonOwner ? requesterPolicy?.displayName : undefined,
+            intentText,
+            summaryText,
+            isLocationRequest,
+          });
+          return {
+            kind: record.kind === 'approval' ? 'attention.approval' : 'attention.input',
+            title: formatted.title,
+            ...(formatted.subtitle ? { subtitle: formatted.subtitle } : {}),
+            body: formatted.body,
+            deepLink: `tidehand://host/${encodeURIComponent(host.hostId)}/attention/${encodeURIComponent(record.id)}`,
+            collapseId: `th:${host.hostId}:att:${record.id}`,
+            attentionId: record.id,
+            runId: record.runId,
+            requiresUnlock:
+              highRisk || isTruncated || isLocationRequest || (record.kind === 'approval' && !canQuickApprove),
+            // AC-M14-4: High-risk or truncated F10 approvals NEVER attach lock-screen quick-approve buttons.
+            quickActions: canQuickApprove
+              ? [
+                  { id: 'allow_once', label: translateAny('attention.ui.allowOnce') },
+                  { id: 'deny', label: translateAny('attention.ui.deny') },
+                ]
+              : [],
+            ...(sender ? { sender } : {}),
+          };
         },
       );
     };
@@ -349,12 +366,6 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     if (options.isDesktopFocusedAndActive?.()) return 0;
 
     const host = await options.getHostIdentity();
-    const storedSettings = options.store.get<Item & { language?: string }>(STORE_TABLES.settings, 'desktop');
-    const t = translateForMain(resolveLocale(storedSettings?.language));
-    const translateAny = (key: string, args?: Record<string, string | number>) =>
-      (t as (k: string, p?: Record<string, string | number>) => string)(key, args);
-    const title = translateAny('attention.push.mcpAuthTitle', { server: params.serverName });
-    const body = translateAny('attention.push.mcpAuthBody', { server: params.serverName });
 
     const deepLink = (() => {
       const encodedHost = encodeURIComponent(host.hostId);
@@ -382,27 +393,46 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       return `tidehand://host/${encodedHost}/settings/mcp`;
     })();
 
-    return sendSealedToEligible((_reg, policy) => isOwnerPolicy(policy), {
-      kind: 'attention.input',
-      title,
-      body,
-      deepLink,
-      collapseId: `th:${host.hostId}:mcp-auth:${params.serverId}`,
-      ...(params.runId ? { runId: params.runId } : {}),
-      requiresUnlock: true,
-      quickActions: [],
-    });
+    return sendSealedToEligible(
+      (_reg, policy) => isOwnerPolicy(policy),
+      (locale) => {
+        const formatted = formatMcpAuthNotification(locale, params.serverName);
+        return {
+          kind: 'attention.input',
+          title: formatted.title,
+          ...(formatted.subtitle ? { subtitle: formatted.subtitle } : {}),
+          body: formatted.body,
+          deepLink,
+          collapseId: `th:${host.hostId}:mcp-auth:${params.serverId}`,
+          ...(params.runId ? { runId: params.runId } : {}),
+          requiresUnlock: true,
+          quickActions: [],
+        };
+      },
+    );
   }
 
   async function onRunSettled(params: {
     runId: string;
+    scheduleId?: string;
     sessionId?: string;
+    botId?: string;
+    flowId?: string;
     groupChatId?: string;
     groupSessionId?: string;
     groupRoundId?: string;
+    entityKind?: 'bot' | 'flow' | 'group';
     entityName: string;
+    senderBotId?: string;
+    senderBotName?: string;
+    scheduleName?: string;
+    proactiveLabel?: string;
+    briefingTitle?: string;
+    briefingCount?: number;
     status: 'succeeded' | 'failed' | 'partial';
     summary?: string;
+    rawError?: string;
+    autoPaused?: { consecutiveBlocks: number; reason: string };
     noUpdate?: boolean;
     isProactive?: boolean;
     botNotificationLevel?: BotNotificationLevel;
@@ -453,7 +483,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     const effectiveLevel =
       params.botNotificationLevel === 'all' ? 'all' : params.botNotificationLevel === 'needs_me' ? 'needs_me' : level;
     if (effectiveLevel === 'needs_me' && params.status !== 'failed' && params.isProactive !== true) return 0;
-    if (params.quietHours?.enabled && isInQuietHours(Date.now(), params.quietHours)) {
+    if (params.quietHours?.enabled && isInQuietHours(now(), params.quietHours)) {
       const canBypass = params.quietHours.allowUrgent && (params.status === 'failed' || params.urgent === true);
       if (!canBypass) return 0;
     }
@@ -498,27 +528,52 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
         }
         return `tidehand://host/${encodeURIComponent(host.hostId)}/bots/${botId}`;
       }
+      if (params.botId) {
+        const botId = encodeURIComponent(params.botId);
+        if (params.sessionId) {
+          return `tidehand://host/${encodeURIComponent(host.hostId)}/bots/${botId}/sessions/${encodeURIComponent(params.sessionId)}`;
+        }
+        return `tidehand://host/${encodeURIComponent(host.hostId)}/bots/${botId}`;
+      }
       if (run?.request.executor.kind === 'flow') {
         const flowId = encodeURIComponent(run.request.executor.id);
         return `tidehand://host/${encodeURIComponent(host.hostId)}/flows/${flowId}?runId=${encodeURIComponent(params.runId)}`;
+      }
+      if (params.flowId) {
+        const flowId = encodeURIComponent(params.flowId);
+        return `tidehand://host/${encodeURIComponent(host.hostId)}/flows/${flowId}`;
       }
       return `tidehand://host/${encodeURIComponent(host.hostId)}/runs/${encodeURIComponent(params.runId)}`;
     })();
 
     const personalScheduleOwner = (() => {
-      const sid = typeof run?.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : '';
+      const sid =
+        (typeof params.scheduleId === 'string' && params.scheduleId.trim()) ||
+        (typeof run?.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : '');
       if (!sid) return undefined;
       const rule = options.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.schedules, sid);
       const owner = typeof rule?.ownerPrincipalId === 'string' ? rule.ownerPrincipalId.trim() : '';
       return owner && owner !== OWNER_PRINCIPAL_ID ? owner : undefined;
     })();
 
+    const entityKind: 'bot' | 'flow' | 'group' =
+      params.entityKind ??
+      (groupChatId ? 'group' : run?.request.executor.kind === 'flow' || params.flowId ? 'flow' : 'bot');
+    const contextLabels = resolveRunContextLabels(options.store, run);
+    const sender = resolvePushSender(options.store, {
+      run,
+      botId: params.senderBotId ?? params.botId,
+      flowId: params.flowId,
+      groupChatId,
+      entityName: params.entityName,
+    });
+
     return sendSealedToEligible(
       (_reg, policy) => {
-        if (!run) return isOwnerPolicy(policy);
         if (personalScheduleOwner) {
           return policy.id === personalScheduleOwner && policy.notifications.receiveOwnRunResults;
         }
+        if (!run) return isOwnerPolicy(policy);
         if (groupChatId) {
           return isOwnerPolicy(policy) || (policy.id === originPrincipal && policy.notifications.receiveOwnRunResults);
         }
@@ -531,13 +586,31 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
         if (policy.id === originPrincipal) return policy.notifications.receiveOwnRunResults;
         return policy.notifications.receiveAuthorizedFlowResults;
       },
-      {
-        kind: params.status === 'failed' ? 'run.failed' : 'run.completed',
-        title: params.status === 'failed' ? `${params.entityName} failed` : `${params.entityName} finished`,
-        body: params.summary ?? (params.status === 'failed' ? 'Tap to inspect error details.' : 'Tap to view result.'),
-        deepLink,
-        collapseId: `th:${host.hostId}:${collapseTarget}`,
-        runId: params.runId,
+      (locale) => {
+        const formatted = formatRunNotification({
+          locale,
+          entityKind,
+          entityName: params.entityName,
+          senderBotName: params.senderBotName ?? contextLabels.senderBotName,
+          scheduleName: params.scheduleName ?? contextLabels.scheduleName,
+          proactiveLabel: params.proactiveLabel ?? contextLabels.proactiveLabel,
+          briefingTitle: params.briefingTitle,
+          briefingCount: params.briefingCount,
+          status: params.status,
+          rawSummary: params.summary,
+          rawError: params.rawError,
+          autoPaused: params.autoPaused,
+        });
+        return {
+          kind: params.status === 'failed' ? 'run.failed' : 'run.completed',
+          title: formatted.title,
+          ...(formatted.subtitle ? { subtitle: formatted.subtitle } : {}),
+          body: formatted.body,
+          deepLink,
+          collapseId: `th:${host.hostId}:${collapseTarget}`,
+          runId: params.runId,
+          ...(sender ? { sender } : {}),
+        };
       },
     );
   }
@@ -576,14 +649,21 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       }
       return `tidehand://host/${encodeURIComponent(host.hostId)}/runs/${encodeURIComponent(params.runId)}`;
     })();
-    return sendSealedToEligible((_reg, policy) => isOwnerPolicy(policy), {
-      kind: 'attention.approval',
-      title: `Action needed on Mac · ${params.targetLabel}`,
-      body: `Waiting for macOS ${params.targetLabel} permission dialog. Check your Mac screen to allow.`,
-      deepLink,
-      collapseId: `th:${host.hostId}:tcc-wait:${params.runId}`,
-      runId: params.runId,
-    });
+    return sendSealedToEligible(
+      (_reg, policy) => isOwnerPolicy(policy),
+      (locale) => {
+        const formatted = formatTccWaitNotification(locale, params.targetLabel);
+        return {
+          kind: 'attention.approval',
+          title: formatted.title,
+          ...(formatted.subtitle ? { subtitle: formatted.subtitle } : {}),
+          body: formatted.body,
+          deepLink,
+          collapseId: `th:${host.hostId}:tcc-wait:${params.runId}`,
+          runId: params.runId,
+        };
+      },
+    );
   }
 
   async function sendTestPush(targetDeviceId?: string): Promise<{
@@ -601,6 +681,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
   }> {
     const regs = options.store.list<RemotePushRegistration>(REMOTE_PUSH_TABLE);
     const host = await options.getHostIdentity();
+    const hostLocale = resolveHostLocale();
     const results: Array<{
       deviceId: string;
       platform: 'ios' | 'android';
@@ -631,12 +712,14 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
         continue;
       }
       try {
+        const formatted = formatTestPushNotification(reg.locale ?? hostLocale, host.hostName);
         const sealedPayload = sealPushNotification(crypto, secretBytes, {
           hostId: host.hostId,
           hostName: host.hostName,
           kind: 'run.completed',
-          title: `${host.hostName} · Test Push`,
-          body: 'Encrypted mobile push notifications are working.',
+          title: formatted.title,
+          ...(formatted.subtitle ? { subtitle: formatted.subtitle } : {}),
+          body: formatted.body,
           deepLink: `tidehand://host/${encodeURIComponent(host.hostId)}/settings/notifications`,
           collapseId: `th:${host.hostId}:test:${now()}`,
         });

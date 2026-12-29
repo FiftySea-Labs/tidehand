@@ -143,9 +143,8 @@ export function flushDuePendingBriefings(deps: FlushBriefingsDeps, nowMs: number
       botName: bot.name,
       sessionId: targetSession.id,
       count: items.length,
-      title: items.length === 1 ? first.title : `Briefing (${items.length})`,
-      summary:
-        items.length === 1 ? first.summary.slice(0, 180) : `${items.length} updates collected while you were away`,
+      title: items.length === 1 ? first.title : '',
+      summary: items.length === 1 ? first.summary.slice(0, 360) : '',
       botNotificationLevel: bot.notificationLevel,
     });
     deliveredBatches += 1;

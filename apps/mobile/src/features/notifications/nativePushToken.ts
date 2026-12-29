@@ -1,5 +1,7 @@
 import type { ApnsEnvironment } from '@tidehand/remote-protocol';
 import { requireOptionalNativeModule } from 'expo-modules-core';
+import type { MobileLanguage } from '../../i18n';
+import type { NativeNotificationAvatarEntry, NativeNotificationPreferences } from './notificationAvatarSync';
 import type { NativePushSealSyncAdapter } from './pushRegistration';
 
 interface OptionalNotificationsModule {
@@ -15,6 +17,8 @@ interface OptionalPushSealNativeModule {
   setHostSecret?: (hostId: string, secretB64u: string) => Promise<void>;
   deleteHostSecret?: (hostId: string) => Promise<void>;
   getPushEnvironment?: () => Promise<string>;
+  syncNotificationPreferences?: (prefs: NativeNotificationPreferences) => Promise<void>;
+  syncNotificationAvatars?: (hostId: string, entries: NativeNotificationAvatarEntry[]) => Promise<void>;
 }
 
 function loadExpoNotificationsJs(): OptionalNotificationsModule | null {
@@ -81,33 +85,34 @@ export async function resolveNativePushToken(): Promise<
 }
 
 export interface HostPushRegistrationDeduplicator {
-  shouldRegister(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): boolean;
-  markRegistered(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): void;
+  shouldRegister(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment, locale?: MobileLanguage): boolean;
+  markRegistered(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment, locale?: MobileLanguage): void;
   clearHost(hostId: string): void;
   retainHosts(connectedHostIds: ReadonlySet<string>): void;
   clearAll(): void;
 }
 
 /**
- * Deduplicates `registerHostSealedPush` calls per `(hostId, token, apnsEnvironment)`
+ * Deduplicates `registerHostSealedPush` calls per `(hostId, token, apnsEnvironment, locale)`
  * so repeated Android FCM token emissions never trigger redundant host RPC traffic,
- * while still allowing re-registration after host disconnect/unpair or token rotation.
+ * while still allowing re-registration after host disconnect/unpair, locale switch, or token rotation.
  */
 export function createHostPushRegistrationDeduplicator(): HostPushRegistrationDeduplicator {
   const registeredKeyByHost = new Map<string, string>();
-  const makeKey = (token: string, apnsEnvironment?: ApnsEnvironment) => `${token.trim()}|${apnsEnvironment ?? ''}`;
+  const makeKey = (token: string, apnsEnvironment?: ApnsEnvironment, locale?: MobileLanguage) =>
+    `${token.trim()}|${apnsEnvironment ?? ''}|${locale ?? ''}`;
 
   return {
-    shouldRegister(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): boolean {
+    shouldRegister(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment, locale?: MobileLanguage): boolean {
       const normalized = token.trim();
       if (!hostId || !normalized) return false;
-      return registeredKeyByHost.get(hostId) !== makeKey(normalized, apnsEnvironment);
+      return registeredKeyByHost.get(hostId) !== makeKey(normalized, apnsEnvironment, locale);
     },
 
-    markRegistered(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment): void {
+    markRegistered(hostId: string, token: string, apnsEnvironment?: ApnsEnvironment, locale?: MobileLanguage): void {
       const normalized = token.trim();
       if (!hostId || !normalized) return;
-      registeredKeyByHost.set(hostId, makeKey(normalized, apnsEnvironment));
+      registeredKeyByHost.set(hostId, makeKey(normalized, apnsEnvironment, locale));
     },
 
     clearHost(hostId: string): void {
@@ -173,6 +178,18 @@ export function createNativePushSealBridge(): NativePushSealSyncAdapter {
       const mod = requireOptionalNativeModule<OptionalPushSealNativeModule>('TideHandPushSeal');
       if (mod?.deleteHostSecret) {
         await mod.deleteHostSecret(hostId).catch(() => {});
+      }
+    },
+    async syncNotificationPreferences(prefs: NativeNotificationPreferences) {
+      const mod = requireOptionalNativeModule<OptionalPushSealNativeModule>('TideHandPushSeal');
+      if (mod?.syncNotificationPreferences) {
+        await mod.syncNotificationPreferences(prefs).catch(() => {});
+      }
+    },
+    async syncNotificationAvatars(hostId: string, entries: NativeNotificationAvatarEntry[]) {
+      const mod = requireOptionalNativeModule<OptionalPushSealNativeModule>('TideHandPushSeal');
+      if (mod?.syncNotificationAvatars) {
+        await mod.syncNotificationAvatars(hostId, entries).catch(() => {});
       }
     },
   };

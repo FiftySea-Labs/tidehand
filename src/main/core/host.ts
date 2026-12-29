@@ -32,6 +32,7 @@ import { openWorkspace } from '../storage/sqlite';
 import { runStartupUserAssetsMigration } from '../storage/migrate-user-assets-layout';
 import { countRunsByStatuses } from '../storage/indexed-queries';
 import { createArtifacts } from '../storage/artifacts';
+import { buildSettledRunPushParams } from '../remote/push-sender';
 import { createRuntime } from '../runtime/runs';
 import { createSecretRedactionRegistry } from '../domains/vault-redaction-registry';
 import { createProcessRegistry, type TrackProcess } from '../runtime/process-registry';
@@ -818,34 +819,19 @@ export function createCoreHost(
       quietHours,
     });
     if (decision.deliver && (run.status === 'succeeded' || run.status === 'failed' || run.status === 'partial')) {
-      const groupRecord = run.request.target.groupChatId
-        ? store.get<{ id: string; name?: string }>(T.group_chats, run.request.target.groupChatId)
-        : undefined;
-      const entityName =
-        groupRecord?.name ||
-        flowRecord?.name ||
-        botRecord?.name ||
-        (run.request.executor.kind === 'flow' ? 'Flow' : 'BOT');
-      const failureText =
-        run.status === 'failed' && typeof run.error === 'string' && run.error.trim()
-          ? run.error.trim().slice(0, 180)
-          : undefined;
       void remotePush
-        .onRunSettled({
-          runId: run.id,
-          sessionId: run.request.target.sessionId,
-          groupChatId: run.request.target.groupChatId,
-          groupSessionId: run.request.target.groupSessionId,
-          groupRoundId: run.request.target.groupRoundId,
-          entityName,
-          status: run.status,
-          summary: typeof run.text === 'string' && run.text.trim() ? run.text.trim().slice(0, 180) : failureText,
-          noUpdate: run.result?.noUpdate === true && !run.result?.mcpAuthRequired && !run.result?.browserAuthRequired,
-          isProactive: isProactiveRun(run),
-          botNotificationLevel: botRecord?.notificationLevel,
-          urgent: run.request.origin?.urgent === true || run.result?.proactiveUrgent === true,
-          quietHours,
-        })
+        .onRunSettled(
+          buildSettledRunPushParams({
+            store,
+            run,
+            flowName: flowRecord?.name,
+            botId: botRecord?.id,
+            botName: botRecord?.name,
+            botNotificationLevel: botRecord?.notificationLevel,
+            isProactive: isProactiveRun(run),
+            quietHours,
+          }),
+        )
         .catch((error) => {
           remoteLog.warn('Failed to dispatch sealed run push', { runId: run.id, error });
         });

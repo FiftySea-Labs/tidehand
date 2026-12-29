@@ -46,14 +46,17 @@ export function createElectronSettingsPlatformHooks(
       const iconPath = process.platform !== 'darwin' ? hookOptions.getNotificationIconPath?.() : undefined;
       const locked = Boolean(hookOptions.isAppLocked?.());
       let title = options.title;
+      let subtitle = options.subtitle;
       let body = options.body;
       if (locked) {
         const t = translateForMain(hookOptions.getLanguage?.() ?? 'en');
         title = t('common.appName');
+        subtitle = undefined;
         body = t('main.notifications.lockedRedactedBody');
       }
       const notification = new Notification({
         title,
+        ...(subtitle ? { subtitle } : {}),
         body,
         silent: options.silent,
         ...(iconPath ? { icon: iconPath } : {}),

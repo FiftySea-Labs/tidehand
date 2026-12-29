@@ -31,6 +31,5 @@ export const enMobileInbox = defineMessages('mobile.inbox', {
   'mobile.inbox.preview': 'Preview',
   'mobile.inbox.respond': 'Respond',
   'mobile.inbox.source': 'Source',
-  'mobile.inbox.tidehandHasANewPending': 'TideHand has a new pending item',
   'mobile.inbox.unlockTidehandToConfirmThis': 'Unlock TideHand to confirm this high-risk action',
 });

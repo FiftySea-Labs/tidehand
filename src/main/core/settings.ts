@@ -2,7 +2,10 @@ import { mkdirSync } from 'node:fs';
 import { translateForMain } from '@tidehand/i18n/main';
 import {
   DEFAULT_QUIET_HOURS,
+  DEVICE_LOCATION_REQUEST_TYPE,
+  extractAttentionPresentation,
   normalizeQuietHours,
+  resolveLocalizedText,
   type BotNotificationLevel,
   type QuietHoursConfig,
 } from '@tidehand/remote-protocol';
@@ -22,7 +25,15 @@ import { defaultBotWorkspacesRoot } from '../domains/bot-workspace';
 import { redactOutboundText } from '../channels/redact';
 import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, type FlowNotifyPolicy } from '../desktop/notification-policy';
+import { createRemoteAclStore, OWNER_PRINCIPAL_ID, resolveRunPrincipalId } from '../remote/acl';
+import { resolveRunContextLabels } from '../remote/push-sender';
 import { queryPendingAttentionRecords, queryRecentUndeliveredTerminalRuns } from '../storage/indexed-queries';
+import {
+  formatAttentionNotification,
+  formatRunNotification,
+  stripMarkdownForNotification,
+  truncateCodePoints,
+} from './notification-format';
 
 type Preferences = DesktopNotificationPreferences;
 export {
@@ -52,6 +63,7 @@ export interface NotificationPlatformAdapter {
   isSupported(): boolean;
   show(options: {
     title: string;
+    subtitle?: string;
     body: string;
     silent: boolean;
     onShow: () => void;
@@ -461,12 +473,17 @@ export function createCoreSettings(
     language: DesktopLanguage,
   ): {
     title: string;
+    subtitle?: string;
     summaryBody?: string;
     path: string;
   } {
     const run = store.get<Run>(STORE_TABLES.runs, record.runId);
     const entityName = resolveEntityName(run);
     const details = record.details && typeof record.details === 'object' ? record.details : undefined;
+    const presentation = extractAttentionPresentation(details);
+    const t = translateForMain(language);
+    const translateAny = (key: string, params?: Record<string, string | number>) =>
+      (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
     const toolLabel =
       typeof details?.toolName === 'string' && details.toolName.trim()
         ? details.toolName.trim()
@@ -485,20 +502,29 @@ export function createCoreSettings(
             : typeof details?.target === 'string' && details.target.trim()
               ? details.target.trim()
               : undefined;
-    const t = translateForMain(language);
-    const isInput = record.kind === 'input';
-    const actionTag = isInput ? t('main.notifications.inputNeeded') : t('main.notifications.approvalNeeded');
-    const title = entityName ? `${entityName} · ${actionTag}` : `${t('common.appName')} · ${actionTag}`;
-    const parts = [toolLabel, detailText].filter((v): v is string => Boolean(v));
-    const summaryBody =
-      parts.length > 0
-        ? parts.join(': ')
-        : entityName
-          ? isInput
-            ? t('main.notifications.waitingReply', { entity: entityName })
-            : t('main.notifications.waitingApproval', { entity: entityName })
-          : undefined;
-    return { title, summaryBody, path: resolveAttentionPath(run) };
+    const intentText = presentation ? resolveLocalizedText(presentation.intentTitle, translateAny) : toolLabel;
+    const summaryText = presentation ? resolveLocalizedText(presentation.notification.body, translateAny) : detailText;
+    const requesterPrincipalId = run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
+    const requesterName =
+      record.kind === 'approval' && requesterPrincipalId !== OWNER_PRINCIPAL_ID
+        ? createRemoteAclStore(store).resolvePolicy(requesterPrincipalId).displayName
+        : undefined;
+    const formatted = formatAttentionNotification({
+      locale: language,
+      kind: record.kind === 'input' ? 'input' : 'approval',
+      actorName: presentation?.actorLabel?.trim() || entityName,
+      requesterName,
+      intentText,
+      summaryText,
+      isLocationRequest: record.kind === 'input' && details?.type === DEVICE_LOCATION_REQUEST_TYPE,
+      maxBodyChars: 140,
+    });
+    return {
+      title: formatted.title,
+      ...(formatted.subtitle ? { subtitle: formatted.subtitle } : {}),
+      summaryBody: formatted.body,
+      path: resolveAttentionPath(run),
+    };
   }
 
   function show(
@@ -507,6 +533,7 @@ export function createCoreSettings(
     path: string,
     summaryBody?: string,
     customTitle?: string,
+    customSubtitle?: string,
   ) {
     if (store.get(STORE_TABLES.notification_deliveries, id)) return;
     const prefs = get().notifications;
@@ -527,12 +554,18 @@ export function createCoreSettings(
     const baseBody = t(baseBodyKey);
     const includeSummary = prefs.summarize !== false;
     const cleanSummary =
-      includeSummary && summaryBody ? redactOutboundText(summaryBody).replace(/\s+/g, ' ').trim().slice(0, 140) : '';
-    const title = includeSummary && customTitle ? redactOutboundText(customTitle).slice(0, 80) : t('common.appName');
+      includeSummary && summaryBody ? stripMarkdownForNotification(redactOutboundText(summaryBody), 140) : '';
+    const title =
+      includeSummary && customTitle ? truncateCodePoints(redactOutboundText(customTitle), 80) : t('common.appName');
+    const subtitle =
+      includeSummary && customSubtitle
+        ? truncateCodePoints(redactOutboundText(customSubtitle).replace(/\s+/g, ' ').trim(), 80)
+        : undefined;
     const body = cleanSummary || baseBody;
     let dispose: (() => void) | undefined;
     dispose = hooks.notify.show({
       title,
+      ...(subtitle ? { subtitle } : {}),
       body,
       silent: prefs.sound === false,
       onShow: () => {
@@ -564,7 +597,7 @@ export function createCoreSettings(
     const deliveryId = `attention:${record.id}`;
     if (store.get(STORE_TABLES.notification_deliveries, deliveryId)) return;
     const copy = buildAttentionNotificationCopy(record, language);
-    show(deliveryId, 'approval', copy.path, copy.summaryBody, copy.title);
+    show(deliveryId, 'approval', copy.path, copy.summaryBody, copy.title, copy.subtitle);
   }
 
   function deliverRun(
@@ -593,22 +626,26 @@ export function createCoreSettings(
     });
     if (!decision.deliver || !decision.kind) return;
     const language = opts?.language ?? getLanguage();
-    const entityName =
-      run.request.trigger === 'group_message' && run.request.target.groupChatId
-        ? (resolveEntityName(run) ?? entity?.name)
-        : entity?.name;
-    const snippet = run.text?.replace(/\s+/g, ' ').trim().slice(0, 120);
-    const errorText = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
-    const t = translateForMain(language);
-    const statusLabel =
-      decision.kind === 'failure' ? t('main.notifications.runFailed') : t('main.notifications.runFinished');
-    const customTitle = entityName ? `${entityName} · ${statusLabel}` : undefined;
-    const summaryBody =
-      decision.kind === 'failure'
-        ? errorText
-          ? t('main.notifications.errorReason', { error: errorText })
-          : snippet || t('main.notifications.inspectErrorDetails')
-        : snippet || (entityName ? t('main.notifications.entityFinished', { entity: entityName }) : undefined);
+    const isGroup = Boolean(run.request.target.groupChatId);
+    const entityKind: 'bot' | 'flow' | 'group' = isGroup
+      ? 'group'
+      : run.request.executor.kind === 'flow'
+        ? 'flow'
+        : 'bot';
+    const entityName = isGroup ? (resolveEntityName(run) ?? entity?.name) : entity?.name;
+    const contextLabels = resolveRunContextLabels(store, run);
+    const formatted = formatRunNotification({
+      locale: language,
+      entityKind,
+      entityName,
+      senderBotName: isGroup ? (entity?.name ?? contextLabels.senderBotName) : undefined,
+      scheduleName: contextLabels.scheduleName,
+      proactiveLabel: contextLabels.proactiveLabel,
+      status: decision.kind === 'failure' ? 'failed' : 'succeeded',
+      rawSummary: run.text,
+      rawError: typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined,
+      maxBodyChars: 140,
+    });
     const targetPath =
       run.request.trigger === 'group_message' && run.request.target.groupChatId
         ? run.request.target.groupSessionId
@@ -617,7 +654,7 @@ export function createCoreSettings(
         : run.request.executor.kind === 'bot' && run.request.target.sessionId
           ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`
           : `runs/${run.id}`;
-    show(deliveryId, decision.kind, targetPath, summaryBody, customTitle);
+    show(deliveryId, decision.kind, targetPath, formatted.body, formatted.title, formatted.subtitle);
   }
 
   function deliver() {
@@ -638,8 +675,33 @@ export function createCoreSettings(
     deliver,
     deliverRun,
     deliverAttention,
-    notifyBriefing(params: { key: string; botId: string; sessionId: string; title: string; body: string }) {
-      show(params.key, 'completion', `bots/${params.botId}/${params.sessionId}`, params.body, params.title);
+    notifyBriefing(params: {
+      key: string;
+      botId: string;
+      botName?: string;
+      sessionId: string;
+      count?: number;
+      title: string;
+      body: string;
+    }) {
+      const formatted = formatRunNotification({
+        locale: getLanguage(),
+        entityKind: 'bot',
+        entityName: params.botName,
+        briefingTitle: params.title,
+        briefingCount: params.count,
+        status: 'succeeded',
+        rawSummary: params.body,
+        maxBodyChars: 140,
+      });
+      show(
+        params.key,
+        'completion',
+        `bots/${params.botId}/${params.sessionId}`,
+        formatted.body,
+        formatted.title,
+        formatted.subtitle,
+      );
     },
     notifySecurityEvent(params: { title: string; body: string; path: string }) {
       if (!hooks.notify?.isSupported()) return;

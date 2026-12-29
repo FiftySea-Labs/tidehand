@@ -10,46 +10,55 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import java.util.Locale
 
 /**
  * Intercepts high-priority sealed FCM data messages, decrypts them locally via
- * Android Keystore backed `pushSealSecret`, and posts a local notification with
- * deep-link routing (`tidehand://host/...`) while respecting high-risk unlock rules.
+ * Android Keystore backed `pushSealSecret`, applies multi-host subtitle gating,
+ * localized channels/fallbacks/actions, and entity avatar large icons while
+ * respecting high-risk unlock rules.
  */
 class TideHandMessagingService : FirebaseMessagingService() {
   override fun onMessageReceived(message: RemoteMessage) {
     val sealedJson = message.data["sealedPayload"] ?: return
     val prefs = PushSealPreferences.open(applicationContext)
+    val storedPrefs = NotificationAvatarStorage.loadPreferences(applicationContext)
     var opened: OpenedSealedPush? = null
+    val secretEntries = prefs?.all?.values?.filterIsInstance<String>() ?: emptyList()
 
-    if (prefs != null) {
-      for ((_, rawVal) in prefs.all) {
-        val b64 = rawVal as? String ?: continue
-        val secret = TideHandPushSealCrypto.decodeBase64Url(b64) ?: continue
-        val candidate = TideHandPushSealCrypto.open(secret, sealedJson)
-        secret.fill(0)
-        if (candidate != null) {
-          opened = candidate
-          break
-        }
+    for (b64 in secretEntries) {
+      val secret = TideHandPushSealCrypto.decodeBase64Url(b64) ?: continue
+      val candidate = TideHandPushSealCrypto.open(secret, sealedJson)
+      secret.fill(0)
+      if (candidate != null) {
+        opened = candidate
+        break
       }
     }
 
-    val title = opened?.title ?: "TideHand"
-    val body = opened?.body ?: "TideHand has a new pending item"
+    val isChinese = isChineseLocale(storedPrefs?.language)
+    val fallbackTitle = storedPrefs?.fallbackTitle ?: if (isChinese) "搭把手" else "TideHand"
+    val fallbackBody = storedPrefs?.fallbackBody ?: if (isChinese) "你有一条新通知。" else "You have a new notification."
+
+    val title = opened?.title ?: fallbackTitle
+    val body = opened?.body ?: fallbackBody
     val deepLink = opened?.deepLink ?: "tidehand://inbox"
     val isAttention = opened?.kind?.startsWith("attention.") == true
     val channelId = if (isAttention) CHANNEL_ATTENTION else CHANNEL_RUNS
 
-    ensureChannels()
+    val pairedHostCount = maxOf(storedPrefs?.pairedHostCount ?: 0, secretEntries.size)
+    val resolvedSubtitle = opened?.let { resolveSubtitle(it.subtitle, it.hostName, pairedHostCount) }
+
+    ensureChannels(storedPrefs, isChinese)
 
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
       setPackage(packageName)
       flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
+    val collapseKey = opened?.collapseId?.takeIf { it.isNotBlank() }
     val pendingIntent = PendingIntent.getActivity(
       this,
-      (opened?.collapseId ?: deepLink).hashCode(),
+      (collapseKey ?: deepLink).hashCode(),
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -61,39 +70,47 @@ class TideHandMessagingService : FirebaseMessagingService() {
       .setSmallIcon(smallIconRes)
       .setContentTitle(title)
       .setContentText(body)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setAutoCancel(true)
       .setContentIntent(pendingIntent)
       .setPriority(if (isAttention) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
 
+    if (!resolvedSubtitle.isNullOrBlank()) {
+      builder.setSubText(resolvedSubtitle)
+    }
+
+    if (opened != null && opened.sender != null) {
+      val avatarBitmap = NotificationAvatarStorage.loadAvatarBitmap(applicationContext, opened.hostId, opened.sender)
+      if (avatarBitmap != null) {
+        builder.setLargeIcon(avatarBitmap)
+      }
+    }
+
     if (opened?.requiresUnlock == true) {
       // AC-M14-4: Hide sensitive details on lock screen for high-risk L1 approvals.
       builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-    } else if (opened?.kind == "attention.approval" && !opened.attentionId.isNullOrBlank()) {
-      // Attach low-risk L2 quick actions via host-scoped deep link (AC-M14-4 preserves L1 unlock guard).
+    } else if (
+      opened?.kind == "attention.approval" &&
+      !opened.attentionId.isNullOrBlank() &&
+      opened.quickActions.isNotEmpty()
+    ) {
+      // Attach ONLY host-authorized L2 quick actions (AC-M14-4 preserves L1 unlock & canQuickApprove guards).
       val sep = if (deepLink.contains("?")) "&" else "?"
-      val allowIntent = Intent(Intent.ACTION_VIEW, Uri.parse("${deepLink}${sep}quickAction=allow_once")).apply {
-        setPackage(packageName)
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      val baseReqCode = (collapseKey ?: deepLink).hashCode()
+      for ((idx, action) in opened.quickActions.withIndex()) {
+        if (action.id != "allow_once" && action.id != "deny") continue
+        val actionIntent = Intent(Intent.ACTION_VIEW, Uri.parse("${deepLink}${sep}quickAction=${action.id}")).apply {
+          setPackage(packageName)
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val actionPi = PendingIntent.getActivity(
+          this,
+          baseReqCode + idx + 1,
+          actionIntent,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        builder.addAction(0, action.label, actionPi)
       }
-      val denyIntent = Intent(Intent.ACTION_VIEW, Uri.parse("${deepLink}${sep}quickAction=deny")).apply {
-        setPackage(packageName)
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      }
-      val baseReqCode = (opened.collapseId ?: deepLink).hashCode()
-      val allowPi = PendingIntent.getActivity(
-        this,
-        baseReqCode + 1,
-        allowIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-      val denyPi = PendingIntent.getActivity(
-        this,
-        baseReqCode + 2,
-        denyIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-      builder.addAction(0, "Allow once", allowPi)
-      builder.addAction(0, "Decline", denyPi)
     }
 
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -105,8 +122,26 @@ class TideHandMessagingService : FirebaseMessagingService() {
       // while preserving active multi-run progress or pending attention items.
       manager.cancel(LIVE_ACTIVITY_NOTIFICATION_ID)
     }
-    val notificationId = (opened?.collapseId ?: message.messageId ?: System.currentTimeMillis().toString()).hashCode()
+    val notificationId = (collapseKey ?: message.messageId ?: System.currentTimeMillis().toString()).hashCode()
     manager.notify(notificationId, builder.build())
+  }
+
+  private fun isChineseLocale(preferredLanguage: String?): Boolean {
+    if (!preferredLanguage.isNullOrBlank()) {
+      return preferredLanguage.lowercase(Locale.ROOT).startsWith("zh")
+    }
+    return Locale.getDefault().language.lowercase(Locale.ROOT).startsWith("zh")
+  }
+
+  private fun resolveSubtitle(subtitle: String?, hostName: String, pairedHostCount: Int): String? {
+    val cleanSubtitle = subtitle?.trim().orEmpty()
+    val cleanHost = hostName.trim()
+    if (pairedHostCount > 1 && cleanHost.isNotEmpty()) {
+      if (cleanSubtitle.isEmpty()) return cleanHost
+      if (cleanSubtitle.contains(cleanHost, ignoreCase = true)) return cleanSubtitle
+      return "$cleanSubtitle · $cleanHost"
+    }
+    return cleanSubtitle.ifEmpty { null }
   }
 
   private fun shouldCancelLiveActivityForTerminalPush(manager: NotificationManager): Boolean {
@@ -126,17 +161,21 @@ class TideHandMessagingService : FirebaseMessagingService() {
     return true
   }
 
-  private fun ensureChannels() {
+  private fun ensureChannels(storedPrefs: StoredNotificationPrefs?, isChinese: Boolean) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val attentionName = storedPrefs?.attentionChannelName
+      ?: if (isChinese) "审批与输入" else "Approvals & Input"
+    val runsName = storedPrefs?.runsChannelName
+      ?: if (isChinese) "助手与流程动态" else "Flow & BOT Updates"
     val attention = NotificationChannel(
       CHANNEL_ATTENTION,
-      "Approvals & Input",
+      attentionName,
       NotificationManager.IMPORTANCE_HIGH,
     )
     val runs = NotificationChannel(
       CHANNEL_RUNS,
-      "Flow & BOT Updates",
+      runsName,
       NotificationManager.IMPORTANCE_DEFAULT,
     )
     manager.createNotificationChannel(attention)

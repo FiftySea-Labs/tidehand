@@ -1,6 +1,10 @@
 import * as FileSystem from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useState } from 'react';
+import {
+  notifyNotificationAvatarImageCached,
+  setNotificationAvatarImageResolver,
+} from '../notifications/notificationAvatarSync';
 
 export const MAX_MOBILE_AVATAR_BYTES = 128 * 1024;
 const ASSET_ID_RE = /^[0-9a-f]{64}$/;
@@ -85,6 +89,7 @@ export async function seedMobileAvatarCache(
     encoding: FileSystem.EncodingType.Base64,
   });
   memoryUriCache.set(normalized, target);
+  notifyNotificationAvatarImageCached();
   return target;
 }
 
@@ -117,6 +122,8 @@ export async function resolveMobileAvatarImageUri(assetId: string): Promise<stri
   inflightFetches.set(normalized, task);
   return task;
 }
+
+setNotificationAvatarImageResolver(resolveMobileAvatarImageUri);
 
 export function useMobileAvatarImageUri(assetId?: string): string | undefined {
   const normalized = assetId?.trim().toLowerCase();

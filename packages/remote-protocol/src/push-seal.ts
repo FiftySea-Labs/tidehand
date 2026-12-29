@@ -6,7 +6,9 @@ import { RemoteProtocolError } from './types';
 const PUSH_SEAL_INFO = new TextEncoder().encode('tidehand-push-seal-v1');
 const PUSH_SEAL_AAD = new TextEncoder().encode('tidehand-push-v1');
 const MAX_PUSH_TITLE_CHARS = 80;
+const MAX_PUSH_SUBTITLE_CHARS = 80;
 const MAX_PUSH_BODY_CHARS = 200;
+const MAX_SENDER_NAME_CHARS = 64;
 const MAX_SEALED_BYTES = 3400; // Fits safely inside APNs 4 KB envelope budget.
 
 export const BLIND_PUSH_PROOF_DOMAIN = 'th-blind-push/1';
@@ -20,12 +22,33 @@ export interface PushQuickAction {
   label: string;
 }
 
+export interface PushNotificationSender {
+  /** Stable host-scoped speaking entity identifier (`bot:<id>`, `flow:<id>`, `group:<id>`). */
+  id: string;
+  /** Host-scoped conversation thread identifier (`group:<id>` for groups, `bot:<id>`/`flow:<id>` for 1:1). */
+  conversationId?: string;
+  /** Display name of the speaking BOT, Flow, or Group. */
+  name: string;
+  kind: 'bot' | 'flow' | 'group';
+  /** Unified avatar tone ID (`coral`, `cobalt`, etc.) for instant native fallback rendering. */
+  tone?: string;
+  /** Single-grapheme emoji when the entity uses an emoji avatar. */
+  emoji?: string;
+  /** Single uppercase initial fallback when no cached avatar image is present yet. */
+  initial?: string;
+  /** True when the notification originates from a multi-BOT group chat. */
+  isGroup?: boolean;
+  /** Optional participant count for iOS Communication Notifications group metadata. */
+  recipientCount?: number;
+}
+
 export interface SealedPushContent {
   v: 1;
   hostId: string;
   hostName: string;
   kind: 'attention.approval' | 'attention.input' | 'run.completed' | 'run.failed';
   title: string;
+  subtitle?: string;
   body: string;
   deepLink: string;
   collapseId: string;
@@ -33,6 +56,16 @@ export interface SealedPushContent {
   runId?: string;
   requiresUnlock?: boolean;
   quickActions?: PushQuickAction[];
+  sender?: PushNotificationSender;
+}
+
+function sliceCodePoints(input: string, maxChars: number): string {
+  const chars = Array.from(input);
+  if (chars.length <= maxChars) return input;
+  return `${chars
+    .slice(0, Math.max(1, maxChars - 1))
+    .join('')
+    .trimEnd()}…`;
 }
 
 export interface SealedPushEnvelope {
@@ -55,11 +88,33 @@ export function sealPushNotification(
   if (pushSealSecret.byteLength !== 32) {
     throw new RemoteProtocolError('INVALID_PUSH_SECRET');
   }
+  const cleanSubtitle = typeof content.subtitle === 'string' ? content.subtitle.trim() : '';
+  const cleanSender: PushNotificationSender | undefined =
+    content.sender?.id.trim() && content.sender.name.trim()
+      ? {
+          id: content.sender.id.trim().slice(0, 96),
+          ...(content.sender.conversationId?.trim()
+            ? { conversationId: content.sender.conversationId.trim().slice(0, 96) }
+            : {}),
+          name: sliceCodePoints(content.sender.name.trim(), MAX_SENDER_NAME_CHARS),
+          kind: content.sender.kind,
+          ...(content.sender.tone?.trim() ? { tone: content.sender.tone.trim().slice(0, 24) } : {}),
+          ...(content.sender.emoji?.trim() ? { emoji: content.sender.emoji.trim().slice(0, 16) } : {}),
+          ...(content.sender.initial?.trim() ? { initial: Array.from(content.sender.initial.trim())[0] } : {}),
+          ...(content.sender.isGroup ? { isGroup: true } : {}),
+          ...(typeof content.sender.recipientCount === 'number' && content.sender.recipientCount > 0
+            ? { recipientCount: Math.min(99, Math.floor(content.sender.recipientCount)) }
+            : {}),
+        }
+      : undefined;
+  const { subtitle: _rawSubtitle, sender: _rawSender, ...rest } = content;
   const normalized: SealedPushContent = {
     v: 1,
-    ...content,
-    title: content.title.slice(0, MAX_PUSH_TITLE_CHARS),
-    body: content.body.slice(0, MAX_PUSH_BODY_CHARS),
+    ...rest,
+    title: sliceCodePoints(content.title.trim(), MAX_PUSH_TITLE_CHARS),
+    ...(cleanSubtitle ? { subtitle: sliceCodePoints(cleanSubtitle, MAX_PUSH_SUBTITLE_CHARS) } : {}),
+    body: sliceCodePoints(content.body.trim(), MAX_PUSH_BODY_CHARS),
+    ...(cleanSender ? { sender: cleanSender } : {}),
   };
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);

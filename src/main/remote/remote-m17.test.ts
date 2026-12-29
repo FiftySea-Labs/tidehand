@@ -316,7 +316,7 @@ test('AC-M17-3: custom relay + blind push enabled signs ciphertext via blind pro
     assert.equal('title' in receivedBlindBodies[0]!, false);
     assert.equal('body' in receivedBlindBodies[0]!, false);
     const opened = openPushNotification(nodeCryptoProvider, pushSecret, receivedBlindBodies[0]!.sealedPayload);
-    assert.equal(opened.title, 'Family Chef BOT finished');
+    assert.equal(opened.title, 'Family Chef BOT');
     assert.equal(opened.body, 'Dinner recipe ready');
 
     // Second push gets unregistered: true -> registration pruned automatically.
