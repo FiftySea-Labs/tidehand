@@ -1,0 +1,624 @@
+import type { InboxNavBadgeState } from '@tidehand/remote-protocol';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
+import { SidebarUpdateBadge } from '../features/updates/SidebarUpdateBadge';
+import { usePreferences } from '../i18n/preferences';
+import { AnchoredMenuPortal } from '../ui/AnchoredMenuPortal';
+import { Icon, type IconName } from '../ui/icons';
+import {
+  isCustomizableRailDomain,
+  isDefaultRailLayout,
+  resolveActiveRailDomain,
+  resolveRailOverflowDomains,
+  type CustomizableRailDomain,
+  type RailDomain,
+} from './activity-rail-config';
+import { HostSwitcher } from './HostSwitcher';
+import { go, href, type EntityKind } from './navigation';
+import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from './shortcuts';
+
+const DOMAIN_ICONS: Record<RailDomain, IconName> = {
+  bots: 'chat',
+  flows: 'flow',
+  projects: 'folder',
+  schedules: 'clock',
+  inbox: 'inbox',
+  runs: 'history',
+  library: 'library',
+  settings: 'settings',
+};
+
+const RAIL_DND_MIME = 'application/x-tidehand-rail-domain';
+
+const SETTINGS_QUICK_LINKS: readonly { key: 'models' | 'appearance' | 'remote' | 'usage'; icon: IconName }[] = [
+  { key: 'models', icon: 'link' },
+  { key: 'appearance', icon: 'palette' },
+  { key: 'remote', icon: 'devices' },
+  { key: 'usage', icon: 'chart' },
+];
+
+export interface ActivityRailProps {
+  page: string;
+  activeKind: EntityKind;
+  desktop: boolean;
+  examples: boolean;
+  activeHostId: string | 'local';
+  remoteHosts: readonly RemoteHostPublicEntry[];
+  inboxBadge: InboxNavBadgeState;
+  inboxAriaLabel: string;
+  botsHasSignal: boolean;
+  visibleDomains: readonly CustomizableRailDomain[];
+  listOpen: boolean;
+  listSupported: boolean;
+  sidebarToggleLabel: string;
+  onSelectHost?: (hostId: string | 'local') => void;
+  onConnectRemoteHost?: () => void;
+  onSelectEntityDomain: (kind: EntityKind) => void;
+  onToggleInbox: () => void;
+  onReorderDomain: (
+    dragged: CustomizableRailDomain,
+    target: CustomizableRailDomain,
+    position: 'before' | 'after',
+  ) => void;
+  onMoveDomainToOverflow: (domain: CustomizableRailDomain) => void;
+  onMoveDomainToVisible: (domain: CustomizableRailDomain, insertAtIndex?: number) => void;
+  onResetRailLayout: () => void;
+  onToggleList: () => void;
+  onNewWindow?: () => void;
+  onToggleExamples: () => void;
+  onNavigate: () => void;
+}
+
+/**
+ * Permanent leftmost Desktop primary navigation rail (72px on macOS, 60px on Windows/Linux).
+ * Default order: BOTs -> Flows -> Projects -> Schedules -> Inbox, plus `···` overflow.
+ * Supports vertical drag-and-drop reordering and moving any item in or out of `···`.
+ */
+export function ActivityRail(props: ActivityRailProps) {
+  const { t } = usePreferences();
+  const shortcutOverrides = useShortcutOverrides();
+
+  const activeDomain = createMemo(() => resolveActiveRailDomain(props.page));
+  const overflowDomains = createMemo(() => resolveRailOverflowDomains(props.visibleDomains));
+  const activeInOverflow = createMemo(() => overflowDomains().includes(activeDomain() as CustomizableRailDomain));
+  const inboxInOverflow = createMemo(() => overflowDomains().includes('inbox'));
+  const isCustomized = createMemo(() => !isDefaultRailLayout(props.visibleDomains));
+  const canRemoveFromRail = () => props.visibleDomains.length > 1;
+
+  let moreBtnEl: HTMLButtonElement | undefined;
+  const [moreOpen, setMoreOpen] = createSignal(false);
+  const [itemContextMenu, setItemContextMenu] = createSignal<{
+    domain: CustomizableRailDomain;
+    x: number;
+    y: number;
+  }>();
+  const [settingsMenu, setSettingsMenu] = createSignal<{ x: number; y: number }>();
+
+  // Drag-and-drop state for reordering & moving items between the primary rail and `···` overflow.
+  const [draggingDomain, setDraggingDomain] = createSignal<CustomizableRailDomain>();
+  const [dropIndicator, setDropIndicator] = createSignal<{
+    target: CustomizableRailDomain;
+    position: 'before' | 'after';
+  }>();
+  const [moreDropActive, setMoreDropActive] = createSignal(false);
+
+  function clearDragState() {
+    setDraggingDomain(undefined);
+    setDropIndicator(undefined);
+    setMoreDropActive(false);
+  }
+
+  function readDraggedDomain(event: DragEvent): CustomizableRailDomain | undefined {
+    const inMemory = draggingDomain();
+    if (inMemory) return inMemory;
+    const raw =
+      event.dataTransfer?.getData(RAIL_DND_MIME) ||
+      event.dataTransfer?.getData('text/plain')?.replace(/^rail-domain:/, '');
+    return isCustomizableRailDomain(raw) ? raw : undefined;
+  }
+
+  function domainLabel(domain: RailDomain): string {
+    switch (domain) {
+      case 'bots':
+        return t('desktop.base.bots');
+      case 'inbox':
+        return t('desktop.base.inbox');
+      case 'flows':
+        return t('desktop.base.flows');
+      case 'projects':
+        return t('desktop.base.projects');
+      case 'schedules':
+        return t('desktop.base.schedules');
+      case 'runs':
+        return t('desktop.base.runs');
+      case 'library':
+        return t('desktop.base.library');
+      case 'settings':
+        return t('desktop.base.settings');
+    }
+  }
+
+  function domainTitle(domain: RailDomain): string {
+    const label = domainLabel(domain);
+    if (domain === 'inbox') {
+      const chord = resolveShortcutChord('openInbox', shortcutOverrides());
+      const hint = chord ? ` (${formatShortcutDisplay(chord, t)})` : '';
+      return props.inboxBadge.count || props.inboxBadge.dot ? `${props.inboxAriaLabel}${hint}` : `${label}${hint}`;
+    }
+    if (domain === 'settings') {
+      const isMac =
+        typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+      return `${label} (${isMac ? '⌘,' : 'Ctrl+,'})`;
+    }
+    return label;
+  }
+
+  function handleDomainClick(domain: CustomizableRailDomain) {
+    setMoreOpen(false);
+    setItemContextMenu(undefined);
+    setSettingsMenu(undefined);
+    if (domain === 'bots' || domain === 'flows' || domain === 'projects') {
+      props.onSelectEntityDomain(domain);
+      return;
+    }
+    if (domain === 'inbox') {
+      props.onToggleInbox();
+      return;
+    }
+    go(domain);
+    props.onNavigate();
+  }
+
+  function handleRailKeyDown(event: KeyboardEvent) {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const nav = event.currentTarget as HTMLElement;
+    const items = Array.from(nav.querySelectorAll<HTMLElement>('[data-rail-focusable="true"]:not(:disabled)'));
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+    if (currentIdx < 0) return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    const next = items[(currentIdx + delta + items.length) % items.length];
+    next?.focus();
+  }
+
+  return (
+    <aside class="activity-rail" aria-label={t('desktop.nav.primaryNavigation')}>
+      <div class="rail-drag-zone" aria-hidden="true" />
+
+      <div class="rail-top">
+        <HostSwitcher
+          variant="rail-icon"
+          activeHostId={props.activeHostId}
+          remoteHosts={props.remoteHosts}
+          onSelectHost={props.onSelectHost}
+          onConnectRemoteHost={props.onConnectRemoteHost}
+          onNavigate={props.onNavigate}
+        />
+      </div>
+
+      <div class="rail-divider" role="separator" />
+
+      <nav
+        class={['rail-nav', { 'is-dragging': Boolean(draggingDomain()) }]}
+        aria-label={t('desktop.nav.primaryNavigation')}
+        onKeyDown={handleRailKeyDown}
+        onDragOver={(event) => {
+          const dragged = readDraggedDomain(event);
+          if (!dragged) return;
+          event.preventDefault();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        }}
+        onDrop={(event) => {
+          const dragged = readDraggedDomain(event);
+          if (!dragged) return;
+          // Dropping onto blank nav area appends overflow items to the end of the rail.
+          if (!props.visibleDomains.includes(dragged)) {
+            event.preventDefault();
+            props.onMoveDomainToVisible(dragged);
+          }
+          clearDragState();
+        }}
+      >
+        <For each={props.visibleDomains}>
+          {(domain) => {
+            const isActive = () => activeDomain() === domain;
+            const isInbox = () => domain === 'inbox';
+            const isBots = () => domain === 'bots';
+            const isDragging = () => draggingDomain() === domain;
+            const isDropBefore = () => dropIndicator()?.target === domain && dropIndicator()?.position === 'before';
+            const isDropAfter = () => dropIndicator()?.target === domain && dropIndicator()?.position === 'after';
+
+            return (
+              <button
+                type="button"
+                id={isInbox() ? 'workspace-inbox' : undefined}
+                class={[
+                  'rail-item',
+                  {
+                    'is-active': isActive(),
+                    'sidebar-inbox-btn': isInbox(),
+                    'is-dragging': isDragging(),
+                    'is-drop-before': isDropBefore(),
+                    'is-drop-after': isDropAfter(),
+                  },
+                ]}
+                draggable="true"
+                data-rail-domain={domain}
+                data-rail-focusable="true"
+                aria-label={isInbox() ? props.inboxAriaLabel : domainLabel(domain)}
+                aria-current={isActive() ? 'page' : undefined}
+                aria-keyshortcuts={isInbox() ? 'Meta+Shift+I Control+Shift+I' : undefined}
+                title={domainTitle(domain)}
+                onClick={() => handleDomainClick(domain)}
+                onDragStart={(event) => {
+                  setMoreOpen(false);
+                  setItemContextMenu(undefined);
+                  setSettingsMenu(undefined);
+                  setDraggingDomain(domain);
+                  event.dataTransfer?.setData(RAIL_DND_MIME, domain);
+                  event.dataTransfer?.setData('text/plain', `rail-domain:${domain}`);
+                  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragOver={(event) => {
+                  const dragged = readDraggedDomain(event);
+                  if (!dragged || dragged === domain) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                  setMoreDropActive(false);
+                  setDropIndicator({ target: domain, position });
+                }}
+                onDragLeave={(event) => {
+                  if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                  if (dropIndicator()?.target === domain) setDropIndicator(undefined);
+                }}
+                onDrop={(event) => {
+                  const dragged = readDraggedDomain(event);
+                  if (!dragged) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const indicator = dropIndicator();
+                  const position = indicator && indicator.target === domain ? indicator.position : 'before';
+                  if (dragged !== domain) {
+                    props.onReorderDomain(dragged, domain, position);
+                  }
+                  clearDragState();
+                }}
+                onDragEnd={clearDragState}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setMoreOpen(false);
+                  setSettingsMenu(undefined);
+                  setItemContextMenu({
+                    domain,
+                    x: event.clientX,
+                    y: event.clientY,
+                  });
+                }}
+              >
+                <Icon name={DOMAIN_ICONS[domain]} size="lg" />
+                <Show when={isInbox()}>
+                  <Show
+                    when={props.inboxBadge.count}
+                    fallback={
+                      <Show when={props.inboxBadge.dot}>
+                        <span class="sidebar-inbox-dot rail-inbox-dot" aria-hidden="true" />
+                      </Show>
+                    }
+                  >
+                    {(count) => (
+                      <span class="sidebar-inbox-badge rail-inbox-badge" aria-hidden="true">
+                        {count() > 99 ? '99+' : count()}
+                      </span>
+                    )}
+                  </Show>
+                </Show>
+                <Show when={isBots() && !isActive() && props.botsHasSignal}>
+                  <span class="rail-signal-dot" aria-hidden="true" />
+                </Show>
+              </button>
+            );
+          }}
+        </For>
+
+        <button
+          ref={moreBtnEl}
+          type="button"
+          class={[
+            'rail-item',
+            'rail-more-btn',
+            {
+              'is-active': activeInOverflow(),
+              'is-open': moreOpen(),
+              'is-drop-target': moreDropActive(),
+            },
+          ]}
+          data-testid="rail-more-trigger"
+          data-rail-focusable="true"
+          aria-label={t('desktop.nav.moreDestinations')}
+          aria-haspopup="menu"
+          aria-expanded={moreOpen() ? 'true' : 'false'}
+          aria-current={activeInOverflow() ? 'page' : undefined}
+          title={t('desktop.nav.moreDestinations')}
+          onClick={() => {
+            setItemContextMenu(undefined);
+            setSettingsMenu(undefined);
+            setMoreOpen((open) => !open);
+          }}
+          onDragOver={(event) => {
+            const dragged = readDraggedDomain(event);
+            if (!dragged || !props.visibleDomains.includes(dragged) || !canRemoveFromRail()) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+            setDropIndicator(undefined);
+            setMoreDropActive(true);
+          }}
+          onDragLeave={() => setMoreDropActive(false)}
+          onDrop={(event) => {
+            const dragged = readDraggedDomain(event);
+            if (!dragged) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (props.visibleDomains.includes(dragged) && canRemoveFromRail()) {
+              props.onMoveDomainToOverflow(dragged);
+            }
+            clearDragState();
+          }}
+        >
+          <Icon name="more" size="lg" />
+          <Show when={inboxInOverflow()}>
+            <Show
+              when={props.inboxBadge.count}
+              fallback={
+                <Show when={props.inboxBadge.dot}>
+                  <span class="sidebar-inbox-dot rail-inbox-dot" aria-hidden="true" />
+                </Show>
+              }
+            >
+              {(count) => (
+                <span class="sidebar-inbox-badge rail-inbox-badge" aria-hidden="true">
+                  {count() > 99 ? '99+' : count()}
+                </span>
+              )}
+            </Show>
+          </Show>
+        </button>
+      </nav>
+
+      <div class="rail-bottom">
+        <SidebarUpdateBadge desktop={props.desktop} variant="rail" />
+
+        <button
+          type="button"
+          class={[
+            'rail-item',
+            'workspace-sidebar-toggle',
+            { 'is-list-open': props.listOpen, 'is-list-muted': !props.listSupported },
+          ]}
+          data-rail-focusable="true"
+          aria-label={props.sidebarToggleLabel}
+          aria-controls="workspace-navigation"
+          aria-expanded={props.listOpen ? 'true' : 'false'}
+          aria-keyshortcuts="Meta+\ Control+\"
+          title={props.sidebarToggleLabel}
+          onClick={props.onToggleList}
+        >
+          <Icon name="sidebarLeft" size="lg" />
+        </button>
+
+        <a
+          class={['rail-item', 'sidebar-settings-btn', { 'is-active': activeDomain() === 'settings' }]}
+          href={href('settings/overview')}
+          data-rail-domain="settings"
+          data-rail-focusable="true"
+          aria-label={t('desktop.base.settings')}
+          aria-current={activeDomain() === 'settings' ? 'page' : undefined}
+          title={domainTitle('settings')}
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+            event.preventDefault();
+            setMoreOpen(false);
+            setItemContextMenu(undefined);
+            setSettingsMenu(undefined);
+            go('settings/overview');
+            props.onNavigate();
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMoreOpen(false);
+            setItemContextMenu(undefined);
+            setSettingsMenu({ x: event.clientX, y: event.clientY });
+          }}
+        >
+          <Icon name="settings" size="lg" />
+        </a>
+      </div>
+
+      {/* Overflow menu (`···`): all destinations moved out of the rail (drag out or click to move in) + utility actions */}
+      <AnchoredMenuPortal
+        open={moreOpen()}
+        anchorEl={moreBtnEl}
+        align="start"
+        minWidth={224}
+        class="rail-overflow-menu"
+        onClose={() => setMoreOpen(false)}
+      >
+        <Show when={overflowDomains().length > 0}>
+          <For each={overflowDomains()}>
+            {(extra) => {
+              const active = () => activeDomain() === extra;
+              const isInbox = () => extra === 'inbox';
+              return (
+                <div
+                  class="rail-overflow-row"
+                  draggable="true"
+                  data-testid={`rail-overflow-item-${extra}`}
+                  onDragStart={(event) => {
+                    setDraggingDomain(extra);
+                    event.dataTransfer?.setData(RAIL_DND_MIME, extra);
+                    event.dataTransfer?.setData('text/plain', `rail-domain:${extra}`);
+                    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragEnd={clearDragState}
+                >
+                  <a
+                    id={isInbox() ? 'workspace-inbox' : undefined}
+                    class="nav-link rail-overflow-link"
+                    href={href(extra)}
+                    aria-current={active() ? 'page' : undefined}
+                    onClick={(event) => {
+                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
+                        return;
+                      event.preventDefault();
+                      handleDomainClick(extra);
+                    }}
+                  >
+                    <Icon name={DOMAIN_ICONS[extra]} size="sm" />
+                    <span>{domainLabel(extra)}</span>
+                    <Show when={isInbox() && props.inboxBadge.count}>
+                      {(count) => <span class="nav-count">{count() > 99 ? '99+' : count()}</span>}
+                    </Show>
+                  </a>
+                  <button
+                    type="button"
+                    class="rail-overflow-pin-btn"
+                    data-testid={`rail-move-in-${extra}`}
+                    aria-label={t('desktop.nav.pinToRail')}
+                    title={t('desktop.nav.pinToRail')}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      props.onMoveDomainToVisible(extra);
+                    }}
+                  >
+                    <Icon name="pin" size="xs" />
+                  </button>
+                </div>
+              );
+            }}
+          </For>
+        </Show>
+
+        <Show when={isCustomized()}>
+          <Show when={overflowDomains().length > 0}>
+            <div class="popover-divider" role="separator" />
+          </Show>
+          <button
+            type="button"
+            class="nav-link"
+            data-testid="rail-reset-layout"
+            onClick={() => {
+              props.onResetRailLayout();
+              setMoreOpen(false);
+            }}
+          >
+            <Icon name="restore" size="sm" />
+            <span>{t('desktop.nav.resetRailLayout')}</span>
+          </button>
+        </Show>
+
+        <Show when={props.desktop && props.onNewWindow}>
+          <div class="popover-divider" role="separator" />
+          <button
+            type="button"
+            class="nav-link"
+            onClick={() => {
+              setMoreOpen(false);
+              props.onNewWindow?.();
+            }}
+          >
+            <Icon name="split" size="sm" />
+            <span>{t('desktop.nav.newWindow')}</span>
+          </button>
+        </Show>
+
+        <Show when={!props.desktop}>
+          <div class="popover-divider" role="separator" />
+          <button
+            type="button"
+            class="nav-link"
+            onClick={() => {
+              setMoreOpen(false);
+              props.onToggleExamples();
+            }}
+          >
+            <Icon name={props.examples ? 'eyeOff' : 'eye'} size="sm" />
+            <span>{t(props.examples ? 'desktop.base.hideExamples' : 'desktop.base.showExamples')}</span>
+          </button>
+        </Show>
+      </AnchoredMenuPortal>
+
+      {/* Right-click context menu on any visible rail icon: move out to More / reset */}
+      <AnchoredMenuPortal
+        open={Boolean(itemContextMenu())}
+        anchorPoint={itemContextMenu() ? { x: itemContextMenu()!.x, y: itemContextMenu()!.y } : undefined}
+        minWidth={192}
+        class="rail-pin-context-menu"
+        onClose={() => setItemContextMenu(undefined)}
+      >
+        <Show when={itemContextMenu()}>
+          {(ctx) => (
+            <>
+              <button
+                type="button"
+                class="nav-link"
+                data-testid={`rail-move-out-${ctx().domain}`}
+                disabled={!canRemoveFromRail()}
+                onClick={() => {
+                  props.onMoveDomainToOverflow(ctx().domain);
+                  setItemContextMenu(undefined);
+                }}
+              >
+                <Icon name="more" size="sm" />
+                <span>{t('desktop.nav.unpinFromRail')}</span>
+              </button>
+              <Show when={isCustomized()}>
+                <div class="popover-divider" role="separator" />
+                <button
+                  type="button"
+                  class="nav-link"
+                  onClick={() => {
+                    props.onResetRailLayout();
+                    setItemContextMenu(undefined);
+                  }}
+                >
+                  <Icon name="restore" size="sm" />
+                  <span>{t('desktop.nav.resetRailLayout')}</span>
+                </button>
+              </Show>
+            </>
+          )}
+        </Show>
+      </AnchoredMenuPortal>
+
+      {/* Right-click quick settings destinations */}
+      <AnchoredMenuPortal
+        open={Boolean(settingsMenu())}
+        anchorPoint={settingsMenu() ? { x: settingsMenu()!.x, y: settingsMenu()!.y } : undefined}
+        minWidth={192}
+        class="rail-settings-context-menu"
+        onClose={() => setSettingsMenu(undefined)}
+      >
+        <For each={SETTINGS_QUICK_LINKS}>
+          {(item) => (
+            <button
+              type="button"
+              class="nav-link"
+              onClick={() => {
+                setSettingsMenu(undefined);
+                go(`settings/${item.key}`);
+                props.onNavigate();
+              }}
+            >
+              <Icon name={item.icon} size="sm" />
+              <span>{t(`desktop.base.${item.key}`)}</span>
+            </button>
+          )}
+        </For>
+      </AnchoredMenuPortal>
+    </aside>
+  );
+}

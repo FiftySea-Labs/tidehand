@@ -76,10 +76,8 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
         onReorderItems={onReorderItems}
         onSetSortMode={onSetSortMode}
         onAssignGroup={onAssignGroup}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));
@@ -157,10 +155,8 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
         onReorderItems={onReorderItems}
         onSetSortMode={onSetSortMode}
         onAssignGroup={onAssignGroup}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));
@@ -229,10 +225,8 @@ describe('Sidebar pinned drag-and-drop reordering (BOTs & Flows)', () => {
         flowGroups={[{ id: 'fg-1', version: 1, name: 'Ops', order: 0, createdAt: 1, updatedAt: 1 }]}
         onReorderPins={onReorderPins}
         onAssignFlowGroup={onAssignFlowGroup}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));

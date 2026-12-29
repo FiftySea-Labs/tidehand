@@ -1,4 +1,44 @@
-/* Multi-Host Scope Switcher (Top-Left Sidebar Header + Collapsed Remote Chip) */
+/* Multi-Host Scope Switcher (Activity Rail Top Slot + Standalone Header Variant) */
+.rail-host-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-app-region: no-drag;
+}
+.rail-host-btn {
+  anchor-name: --host-switcher;
+  color: var(--text-secondary);
+}
+.rail-host-btn.is-remote-active {
+  color: var(--text);
+}
+.rail-host-brand-mark {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+.rail-host-status-dot {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--sidebar);
+  pointer-events: none;
+}
+.rail-host-pending-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--action);
+  box-shadow: 0 0 0 2px var(--sidebar);
+  pointer-events: none;
+}
 .sidebar-host-switcher {
   display: flex;
   align-items: center;
@@ -162,6 +202,12 @@
   justify-self: start;
   min-width: min(244px, calc(100vw - 24px));
   max-width: min(290px, calc(100vw - 24px));
+}
+.host-switcher-menu[data-anchor="rail"] {
+  position-anchor: --host-switcher;
+  position-area: right span-bottom;
+  justify-self: start;
+  margin: 0 0 0 8px;
 }
 .host-switcher-menu[data-anchor="collapsed"] {
   position-anchor: --collapsed-host-switcher;

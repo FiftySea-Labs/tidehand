@@ -1,15 +1,16 @@
 import { Show } from 'solid-js';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { Icon } from '../../ui/icons';
 import { isSidebarUpdateBadgeVisible, resolveTargetUpdateVersion } from './format';
 import type { UpdateStateData } from './types';
 import { openUpdateDialog } from './update-dialog-store';
 
 /**
- * Calm bare-at-rest update badge inside the slim sidebar footer.
+ * Calm bare-at-rest update badge inside the primary Activity Rail or legacy footer.
  * Hidden when no actionable update exists or the user skipped the offered version.
  */
-export function SidebarUpdateBadge(props: { desktop: boolean }) {
+export function SidebarUpdateBadge(props: { desktop: boolean; variant?: 'pill' | 'rail' }) {
   const { t } = usePreferences();
   const updates = createHostQuery<UpdateStateData>('updates.getState', () => (props.desktop ? {} : undefined), true);
 
@@ -54,17 +55,34 @@ export function SidebarUpdateBadge(props: { desktop: boolean }) {
 
   return (
     <Show when={props.desktop && visible()}>
-      <button
-        type="button"
-        class="sidebar-update-pill"
-        data-testid="sidebar-update-badge"
-        title={tooltip()}
-        aria-label={tooltip()}
-        onClick={() => openUpdateDialog('update')}
+      <Show
+        when={props.variant === 'rail'}
+        fallback={
+          <button
+            type="button"
+            class="sidebar-update-pill"
+            data-testid="sidebar-update-badge"
+            title={tooltip()}
+            aria-label={tooltip()}
+            onClick={() => openUpdateDialog('update')}
+          >
+            <span class={dotClass()} aria-hidden="true" />
+            <span class="sidebar-update-pill-label">{label()}</span>
+          </button>
+        }
       >
-        <span class={dotClass()} aria-hidden="true" />
-        <span class="sidebar-update-pill-label">{label()}</span>
-      </button>
+        <button
+          type="button"
+          class="rail-item rail-update-btn"
+          data-testid="sidebar-update-badge"
+          title={`${label()} · ${tooltip()}`}
+          aria-label={`${label()} · ${tooltip()}`}
+          onClick={() => openUpdateDialog('update')}
+        >
+          <Icon name="download" size="lg" />
+          <span class={[dotClass(), 'rail-update-dot']} aria-hidden="true" />
+        </button>
+      </Show>
     </Show>
   );
 }

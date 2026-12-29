@@ -1,100 +1,92 @@
-import type { InboxNavBadgeState } from '@tidehand/remote-protocol';
+import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { Show } from 'solid-js';
 import type { SidebarSortMode } from '../features/groups/live-types';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
-import { ChoiceGroup } from '../ui/components';
+import { ConnectionDot } from '../ui/ConnectionDot';
 import { Icon } from '../ui/icons';
-import { ClaspTideMark, HostSwitcher } from './HostSwitcher';
 import { SidebarSortButton } from './SidebarGroupFilterBar';
-import { href, type EntityKind } from './navigation';
+import type { EntityKind } from './navigation';
+import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from './shortcuts';
 
 /**
- * Top sidebar chrome: macOS traffic-light drag spacer, top-left brand emblem or
- * multi-host scope switcher paired with bare-at-rest Search / Inbox / New
- * buttons, and the `BOTs | Flows` segmented row (with inline sort when zero
- * custom groups exist).
+ * Streamlined two-row Context List header:
+ * 1. Domain heading (`BOTs` / `Flows` / `Projects`) with an optional quiet multi-host
+ *    status subtitle (omitted in single-host mode) and bare-at-rest New / inline sort buttons.
+ * 2. Embedded live filter input that filters the visible list in place and hands off to
+ *    global search (`⌘K` / `Enter`) seamlessly.
  */
 export function SidebarHeader(props: {
-  page: string;
   kind: EntityKind;
   activeHostId: string | 'local';
   remoteHosts: readonly RemoteHostPublicEntry[];
-  inboxBadge: InboxNavBadgeState;
-  inboxAriaLabel: string;
   canCreate: boolean;
-  hasProjects?: boolean;
   sortMode: SidebarSortMode;
   showInlineSortToggle: boolean;
-  onSelectHost?: (hostId: string | 'local') => void;
-  onConnectRemoteHost?: () => void;
-  onKindChange: (kind: EntityKind) => void;
+  filterQuery: string;
+  onFilterQueryChange: (next: string) => void;
   onSetSortMode?: (mode: SidebarSortMode) => void;
-  onSearch: () => void;
+  onSearch: (initialQuery?: string) => void;
   onNew: () => void;
-  onNavigate: () => void;
 }) {
   const { t } = usePreferences();
+  const shortcutOverrides = useShortcutOverrides();
+
+  const activeRemoteHost = () =>
+    props.activeHostId === 'local' ? undefined : props.remoteHosts.find((h) => h.hostId === props.activeHostId);
+  const showHostSubtitle = () => props.remoteHosts.length > 0;
+  const searchChordDisplay = () => {
+    const chord = resolveShortcutChord('search', shortcutOverrides());
+    return chord ? formatShortcutDisplay(chord, t) : '';
+  };
+
+  const titleLabel = () => {
+    if (props.kind === 'flows') return t('desktop.base.flows');
+    if (props.kind === 'projects') return t('desktop.base.projects');
+    return t('desktop.base.bots');
+  };
+
+  const searchPlaceholder = () => {
+    if (props.kind === 'flows') return t('desktop.nav.filterFlowsPlaceholder');
+    if (props.kind === 'projects') return t('desktop.nav.filterProjectsPlaceholder');
+    return t('desktop.nav.filterBotsPlaceholder');
+  };
+
+  function openHostMenuFromSubtitle() {
+    document.getElementById('host-switcher-trigger')?.click();
+  }
 
   return (
-    <>
-      <div class="sidebar-drag-zone" aria-hidden="true" />
-      <div class="sidebar-tools">
-        <Show
-          when={props.remoteHosts.length > 0}
-          fallback={
-            <span class="brand-emblem" role="img" aria-label={t('desktop.base.app')}>
-              <ClaspTideMark class="brand-emblem-mark" />
-            </span>
-          }
-        >
-          <HostSwitcher
-            variant="sidebar-header"
-            activeHostId={props.activeHostId}
-            remoteHosts={props.remoteHosts}
-            onSelectHost={props.onSelectHost}
-            onConnectRemoteHost={props.onConnectRemoteHost}
-            onNavigate={props.onNavigate}
-          />
-        </Show>
-        <div class="sidebar-tool-buttons">
-          <button
-            id="workspace-search"
-            class="icon-button"
-            type="button"
-            aria-label={t('desktop.base.search')}
-            aria-keyshortcuts="Meta+K Control+K"
-            title={t('desktop.base.search')}
-            onClick={props.onSearch}
-          >
-            <Icon name="search" size="md" />
-          </button>
-          <a
-            id="workspace-inbox"
-            class="icon-button sidebar-inbox-btn"
-            href={href('inbox')}
-            aria-label={props.inboxAriaLabel}
-            aria-keyshortcuts="Meta+Shift+I Control+Shift+I"
-            aria-current={props.page === 'inbox' ? 'page' : undefined}
-            title={props.inboxBadge.count || props.inboxBadge.dot ? props.inboxAriaLabel : t('desktop.base.inbox')}
-            onClick={props.onNavigate}
-          >
-            <Icon name="inbox" size="md" />
-            <Show
-              when={props.inboxBadge.count}
-              fallback={
-                <Show when={props.inboxBadge.dot}>
-                  <span class="sidebar-inbox-dot" aria-hidden="true" />
-                </Show>
-              }
+    <div class="sidebar-list-header">
+      <div class="sidebar-list-head-row">
+        <div class="sidebar-list-title-block">
+          <h2 class="sidebar-list-title">{titleLabel()}</h2>
+          <Show when={showHostSubtitle()}>
+            <button
+              type="button"
+              class="sidebar-host-subtitle"
+              data-testid="sidebar-host-subtitle"
+              title={t('desktop.nav.switchComputerH')}
+              onClick={openHostMenuFromSubtitle}
             >
-              {(count) => (
-                <span class="sidebar-inbox-badge" aria-hidden="true">
-                  {count() > 99 ? '99+' : count()}
-                </span>
-              )}
-            </Show>
-          </a>
+              <Show
+                when={activeRemoteHost()}
+                fallback={<span class="sidebar-host-sub-dot is-local" aria-hidden="true" />}
+              >
+                {(entry) => <ConnectionDot status={resolveClientConnectionIndicator(entry().connectionState).status} />}
+              </Show>
+              <span class="sidebar-host-sub-label">{activeRemoteHost()?.alias ?? t('desktop.nav.thisMac')}</span>
+            </button>
+          </Show>
+        </div>
+
+        <div class="sidebar-tool-buttons">
+          <SidebarSortButton
+            sortMode={props.sortMode}
+            visible={props.showInlineSortToggle}
+            inline
+            onSetSortMode={props.onSetSortMode}
+          />
           <Show when={props.canCreate}>
             <button
               class="icon-button sidebar-new"
@@ -109,31 +101,62 @@ export function SidebarHeader(props: {
         </div>
       </div>
 
-      <div class="sidebar-kind-row">
-        <ChoiceGroup
-          label={t('desktop.base.navigation')}
-          items={
-            props.hasProjects
-              ? [
-                  { value: 'bots', label: t('desktop.base.bots') },
-                  { value: 'flows', label: t('desktop.base.flows') },
-                  { value: 'projects', label: t('desktop.base.projects') },
-                ]
-              : [
-                  { value: 'bots', label: t('desktop.base.bots') },
-                  { value: 'flows', label: t('desktop.base.flows') },
-                ]
+      <div class="sidebar-inline-search">
+        <Icon name="search" size="sm" class="sidebar-inline-search-icon" />
+        <input
+          id="workspace-search"
+          type="search"
+          class="sidebar-inline-search-input"
+          value={props.filterQuery}
+          placeholder={searchPlaceholder()}
+          aria-label={searchPlaceholder()}
+          aria-keyshortcuts="Meta+K Control+K"
+          autocomplete="off"
+          spellcheck={false}
+          onInput={(event) => props.onFilterQueryChange(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              if (props.filterQuery) {
+                event.preventDefault();
+                props.onFilterQueryChange('');
+              } else {
+                event.currentTarget.blur();
+              }
+            } else if (event.key === 'Enter') {
+              event.preventDefault();
+              props.onSearch(props.filterQuery.trim() || undefined);
+            }
+          }}
+        />
+        <Show
+          when={props.filterQuery.length > 0}
+          fallback={
+            <Show when={searchChordDisplay()}>
+              {(kbd) => (
+                <button
+                  type="button"
+                  class="sidebar-inline-search-kbd"
+                  aria-label={t('desktop.nav.openGlobalSearch')}
+                  title={t('desktop.nav.openGlobalSearch')}
+                  onClick={() => props.onSearch()}
+                >
+                  {kbd()}
+                </button>
+              )}
+            </Show>
           }
-          value={props.kind}
-          onChange={props.onKindChange}
-        />
-        <SidebarSortButton
-          sortMode={props.sortMode}
-          visible={props.showInlineSortToggle}
-          inline
-          onSetSortMode={props.onSetSortMode}
-        />
+        >
+          <button
+            type="button"
+            class="sidebar-inline-search-clear"
+            aria-label={t('desktop.nav.clearFilter')}
+            title={t('desktop.nav.clearFilter')}
+            onClick={() => props.onFilterQueryChange('')}
+          >
+            <Icon name="close" size="xs" />
+          </button>
+        </Show>
       </div>
-    </>
+    </div>
   );
 }

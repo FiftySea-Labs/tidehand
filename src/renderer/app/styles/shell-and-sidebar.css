@@ -6,35 +6,37 @@
 }
 
 .app-shell {
+  --rail-width: 60px;
   --sidebar-width: 256px;
   display: grid;
-  grid-template: minmax(0, 1fr) / var(--sidebar-width) minmax(0, 1fr);
+  grid-template: minmax(0, 1fr) / var(--rail-width) var(--sidebar-width) minmax(0, 1fr);
   height: 100%;
   position: relative;
   isolation: isolate;
   overflow: clip;
-  padding: 10px 10px 10px 0;
-  transition:
-    grid-template-columns var(--motion-enter) var(--ease-move),
-    padding var(--motion-enter) var(--ease-move);
+  padding: 0;
+  background: var(--sidebar);
+  transition: grid-template-columns var(--motion-base) var(--ease-move);
+}
+.app-shell.is-desktop:not(.has-window-controls) {
+  --rail-width: 72px;
 }
 .app-shell.is-resizing-sidebar {
   transition: none;
   user-select: none;
   cursor: col-resize;
 }
-.app-shell.is-resizing-sidebar .workspace-sidebar-toggle {
-  transition: none;
-}
 .app-shell.sidebar-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr);
-  padding: 8px;
+  grid-template-columns: var(--rail-width) 0px minmax(0, 1fr);
+}
+.app-shell.rail-hidden {
+  grid-template-columns: 0px 0px minmax(0, 1fr);
 }
 .sidebar-resizer {
   position: absolute;
-  top: 10px;
-  bottom: 10px;
-  left: calc(var(--sidebar-width) - 4px);
+  top: 0;
+  bottom: 0;
+  left: calc(var(--rail-width) + var(--sidebar-width) - 4px);
   width: 8px;
   z-index: 4;
   cursor: col-resize;
@@ -59,7 +61,8 @@
 .sidebar-resizer:focus-visible {
   outline: none;
 }
-.app-shell.sidebar-collapsed .sidebar-resizer {
+.app-shell.sidebar-collapsed .sidebar-resizer,
+.app-shell.rail-hidden .sidebar-resizer {
   display: none;
 }
 /* Frameless top window drag strip — ordered first in DOM so interactive controls reliably carve no-drag holes */
@@ -96,65 +99,46 @@
   display: none;
 }
 
-/* Left Sidebar — frameless macOS stone roster with generated coral brand icon */
+/* Secondary Context List Sidebar — clean stone step (--inspector), zero bottom chrome */
 .sidebar {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: 6px 12px 6px 14px;
+  padding: 14px 12px 0 12px;
+  background: var(--inspector);
+  border-right: 1px solid var(--line);
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  transition: opacity var(--motion-base) var(--ease-out);
+  transition:
+    opacity var(--motion-base) var(--ease-out),
+    border-color var(--motion-base) var(--ease-out);
 }
-.sidebar-drag-zone {
-  height: 6px;
-  flex: none;
-  -webkit-app-region: drag;
-}
-.app-shell.is-desktop .sidebar-drag-zone {
-  height: 34px;
-}
-.app-shell.sidebar-collapsed .sidebar {
+.app-shell.sidebar-collapsed .sidebar,
+.app-shell.rail-hidden .sidebar {
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
   padding-inline: 0;
+  border-right-color: transparent;
 }
-.sidebar-tools {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 32px;
-  margin-bottom: 10px;
-  container-type: inline-size;
-  container-name: sidebar-head;
-  -webkit-app-region: drag;
-}
-.sidebar-tool-buttons {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  -webkit-app-region: no-drag;
-}
+
 .brand-emblem {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
   background: transparent;
   flex: none;
   pointer-events: none;
   user-select: none;
 }
 .brand-emblem-mark {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: block;
 }
 .brand-emblem-arm-accent {
@@ -163,57 +147,10 @@
 .brand-emblem-arm-ink {
   stroke: var(--brand-arm-ink);
 }
-.sidebar-tools .icon-button {
-  min-width: 30px;
-  min-height: 30px;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  border: 1px solid transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--muted);
-}
-.sidebar-tools .icon-button:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: transparent;
-  color: var(--text);
-}
-.sidebar-footer .icon-button {
-  min-width: 32px;
-  min-height: 32px;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  border: 1px solid transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--muted);
-}
-.sidebar-footer .icon-button:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: transparent;
-  color: var(--text);
-}
-.sidebar-tools .sidebar-new {
-  color: var(--text-secondary);
-}
-.sidebar-tools .sidebar-new:hover {
-  background: var(--hover);
-  color: var(--accent);
-}
-.sidebar-tools .sidebar-inbox-btn {
-  position: relative;
-}
-.sidebar-tools .sidebar-inbox-btn[aria-current="page"] {
-  background: var(--selected);
-  border-color: transparent;
-  color: var(--text);
-}
 .sidebar-inbox-badge {
   position: absolute;
-  top: -2px;
-  right: -3px;
+  top: 2px;
+  right: 2px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -235,10 +172,10 @@
 }
 .sidebar-inbox-dot {
   position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 6px;
-  height: 6px;
+  top: 6px;
+  right: 6px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   background: var(--action);
   box-shadow: 0 0 0 1.5px var(--sidebar);
@@ -250,21 +187,6 @@
   border-radius: 50%;
   background: var(--action);
   flex: none;
-}
-.sidebar-kind-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-  flex: none;
-  min-width: 0;
-}
-.sidebar-kind-row > .choices {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 /* Horizontal group filter pill strip & compact sort toggle */
@@ -321,9 +243,12 @@
   color: var(--text);
 }
 .sidebar-filter-pill.is-active {
-  background: var(--cta-neutral);
-  color: var(--on-cta-neutral);
+  background: var(--accent-wash);
+  color: var(--accent);
   font-weight: 600;
+}
+:root[data-contrast="high"] .sidebar-filter-pill.is-active {
+  border-color: var(--accent-outline);
 }
 .sidebar-filter-pill-label {
   overflow: hidden;
@@ -947,56 +872,6 @@
   color: var(--muted);
   font-size: 13px;
 }
-.sidebar-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex: none;
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-}
-.sidebar-footer a[aria-current="page"] {
-  color: var(--accent);
-  background: var(--selected);
-  border-color: transparent;
-}
-.sidebar-menu-trigger {
-  anchor-name: --workspace-menu;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-}
-.sidebar-menu-trigger:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.sidebar-menu-trigger > span:nth-child(2) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: start;
-}
-.sidebar-menu-trigger > .icon {
-  color: var(--muted);
-  flex: none;
-}
-.sidebar-menu-trigger:hover > .icon {
-  color: var(--text);
-}
-
 .action-popover {
   inset: auto;
   min-width: min(216px, calc(100vw - 24px));
@@ -1072,7 +947,7 @@
   background: var(--quiet);
 }
 
-/* Primary workspace container — extends cleanly to top edge */
+/* Primary workspace container — clean full-bleed surface beside Activity Rail / Context List */
 .workspace-content {
   display: flex;
   flex-direction: column;
@@ -1082,9 +957,6 @@
   isolation: isolate;
   overflow: hidden;
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-soft);
 }
 .workspace-content > :not(.crash-recovery-banner):not(.speech-tts-dock) {
   flex: 1;
@@ -1323,31 +1195,7 @@
   gap: 6px;
   flex: none;
 }
-/* Sidebar toggle — direct child of app-shell after workspace-content; animates layout left/top so Electron no-drag hit-testing stays exact */
-.workspace-sidebar-toggle {
-  position: absolute;
-  top: 23px;
-  left: calc(var(--sidebar-width) + 15px);
-  z-index: 3;
-  min-width: 34px;
-  min-height: 34px;
-  -webkit-app-region: no-drag;
-  transition:
-    left 260ms var(--ease-move),
-    top 260ms var(--ease-move),
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
-}
-.app-shell.sidebar-collapsed .workspace-sidebar-toggle {
-  top: 23px;
-  left: 22px;
-}
-.app-shell.is-desktop:not(.has-window-controls).sidebar-collapsed .workspace-sidebar-toggle {
-  top: 23px;
-  left: 82px;
-}
+/* Sidebar toggle now lives permanently inside the bottom of ActivityRail (no floating coordinates needed) */
 .page-scroll {
   overflow: auto;
   height: 100%;
@@ -1392,40 +1240,22 @@
   padding: 12px;
 }
 
-@media (max-width: 1220px) {
-  .app-shell.is-desktop.sidebar-collapsed .workspace-content :is(.page, .settings-page) {
-    padding-top: 64px;
-  }
-}
 @media (width < 1120px) {
   .app-shell {
-    --sidebar-width: 232px;
-  }
-}
-@media (max-width: 960px) {
-  .workspace-content :is(.page, .settings-page) {
-    padding-top: 58px;
+    --sidebar-width: 228px;
   }
 }
 @media (max-width: 720px) {
   .app-shell,
   .app-shell.sidebar-collapsed {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 8px;
+    grid-template-columns: var(--rail-width) minmax(0, 1fr);
+    padding: 0;
+  }
+  .app-shell.rail-hidden {
+    grid-template-columns: 0px minmax(0, 1fr);
   }
   .sidebar-resizer {
     display: none;
-  }
-  .workspace-sidebar-toggle {
-    top: 23px;
-    left: 22px;
-  }
-  .app-shell.is-desktop:not(.has-window-controls) .workspace-sidebar-toggle {
-    top: 23px;
-    left: 82px;
-  }
-  .app-shell.is-desktop .workspace-content :is(.page, .settings-page) {
-    padding-top: 64px;
   }
   .sidebar {
     display: none;
@@ -1436,20 +1266,18 @@
     pointer-events: auto;
     visibility: visible;
     position: absolute;
-    inset: 8px auto 8px 8px;
-    width: min(272px, calc(100% - 48px));
+    inset: 0 auto 0 var(--rail-width);
+    width: min(272px, calc(100% - var(--rail-width) - 24px));
     z-index: 5;
-    padding: 12px 12px 12px 14px;
-    background: var(--sidebar);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-panel);
+    padding: 14px 12px 0 12px;
+    background: var(--inspector);
+    border-right: 1px solid var(--line);
     box-shadow: var(--shadow-float);
   }
   .nav-scrim {
     display: block;
     position: absolute;
-    inset: 8px;
-    border-radius: var(--radius-panel);
+    inset: 0 0 0 var(--rail-width);
     background: var(--overlay);
     backdrop-filter: blur(2px);
     z-index: 4;
@@ -1457,8 +1285,9 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .app-shell,
+  .activity-rail,
   .sidebar,
-  .workspace-sidebar-toggle {
+  .rail-item {
     transition: none;
   }
 }

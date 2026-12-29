@@ -1,5 +1,9 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
-import type { UnifiedInboxSnapshot, WorkspaceFrameDocument } from '@tidehand/remote-protocol';
+import {
+  resolveInboxNavBadge,
+  type UnifiedInboxSnapshot,
+  type WorkspaceFrameDocument,
+} from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, lazy, Loading as SolidLoading, onCleanup, Show } from 'solid-js';
 import type { DiagnosticsState } from '../../shared/diagnostics';
 import type { Run } from '../../shared/host';
@@ -55,18 +59,22 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
-  clampSidebarWidth,
-  computeKeyboardSidebarWidth,
   persistAvatarSeenAt,
   readPersistedAvatarSeenAt,
-  readStoredSidebarWidth,
-  writeStoredSidebarWidth,
 } from './shell-storage';
+import { useSidebarResize } from './useSidebarResize';
 import { handleRendererDeepLinkEvent } from './deep-link-intake';
-import { buildPreviewGroupFixtures, handlePinnedDigitShortcut, resolvePinnedSwitcherTargets } from './pinned-switcher';
+import {
+  buildPreviewGroupFixtures,
+  handlePinnedDigitShortcut,
+  isEditableKeyboardTarget,
+  resolvePinnedSwitcherTargets,
+} from './pinned-switcher';
 import { matchesAppShortcut, syncShortcutOverrides } from './shortcuts';
-import { HostSwitcher, resolveHostSwitcherTriggerId } from './HostSwitcher';
+import { ActivityRail } from './ActivityRail';
+import { resolveHostSwitcherTriggerId } from './HostSwitcher';
 import { Sidebar } from './Sidebar';
+import { useActivityRailController } from './useActivityRailController';
 import { useSidebarPeek } from './useSidebarPeek';
 import { createSidebarMutations } from './sidebar-mutations';
 import { computeEntityAttentionMap } from './waiting-keys';
@@ -78,49 +86,8 @@ const AppPreviewContent = lazy(() => import('./AppPreviewContent'), { export: 'A
 
 export function App() {
   const { t, language } = usePreferences();
-  const [sidebarWidth, setSidebarWidth] = createSignal<number | null>(readStoredSidebarWidth());
-  const [resizingSidebar, setResizingSidebar] = createSignal(false);
-
-  function persistSidebarWidth(next: number | null) {
-    setSidebarWidth(next);
-    writeStoredSidebarWidth(next);
-  }
-
-  function startSidebarResize(event: PointerEvent) {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const startX = event.clientX;
-    const shell = (event.currentTarget as HTMLElement | null)?.closest('.app-shell') as HTMLElement | null;
-    const currentWidth =
-      sidebarWidth() ??
-      (shell
-        ? Number.parseFloat(getComputedStyle(shell).getPropertyValue('--sidebar-width')) || SIDEBAR_DEFAULT_WIDTH
-        : SIDEBAR_DEFAULT_WIDTH);
-    setResizingSidebar(true);
-    let latest = currentWidth;
-    const onMove = (moveEvent: PointerEvent) => {
-      latest = clampSidebarWidth(currentWidth + (moveEvent.clientX - startX));
-      setSidebarWidth(latest);
-    };
-    const onEnd = () => {
-      setResizingSidebar(false);
-      persistSidebarWidth(latest);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
-  }
-
-  function handleSidebarResizerKeyDown(event: KeyboardEvent) {
-    const base = sidebarWidth() ?? SIDEBAR_DEFAULT_WIDTH;
-    const result = computeKeyboardSidebarWidth(event.key, base);
-    if (!result.handled) return;
-    event.preventDefault();
-    persistSidebarWidth(result.nextWidth);
-  }
+  const { sidebarWidth, resizingSidebar, resetSidebarWidth, startSidebarResize, handleSidebarResizerKeyDown } =
+    useSidebarResize();
   const parts = createRoute();
   const desktop = desktopBridge();
   const appLock = useDesktopAppLock();
@@ -395,11 +362,18 @@ export function App() {
     setWidth: panels.setInspectorWidth,
     toggle: panels.toggleInspector,
   };
-  const [kind, setKind] = createSignal<EntityKind>(parts()[0] === 'flows' ? 'flows' : 'bots');
+  const [kind, setKind] = createSignal<EntityKind>(
+    parts()[0] === 'flows' ? 'flows' : parts()[0] === 'projects' ? 'projects' : 'bots',
+  );
+  const [searchInitialQuery, setSearchInitialQuery] = createSignal<string | undefined>(undefined);
   const [fromPicker, setFromPicker] = createSignal(false);
-  const openSearch = () => setDialog('search');
+  const openSearch = (initialQuery?: string) => {
+    setSearchInitialQuery(initialQuery);
+    setDialog('search');
+  };
   const closeDialog = () => {
     setDialog(undefined);
+    setSearchInitialQuery(undefined);
     setFromPicker(false);
   };
   const openNew = () => {
@@ -615,15 +589,15 @@ export function App() {
     page() === 'groups' ||
     page() === 'settings' ||
     workspaceItems.some((item) => item.key === page());
-  let navigationButton!: HTMLButtonElement;
   let lastBot: string | undefined;
   let lastNonInboxRoute = '';
+  let lastEntityRoute = '';
   let lastFlow: string | undefined;
+  let lastProject: string | undefined;
 
   function closeMobileNav() {
     if (!panels.navigationOpen()) return;
     panels.closeOverlay();
-    queueMicrotask(() => navigationButton.focus({ preventScroll: true }));
   }
 
   // Passive real-interaction pulse for Layer C `app_active` (throttled to 5m
@@ -662,7 +636,6 @@ export function App() {
   );
 
   const [introOpen, setIntroOpen] = createSignal(shouldIntroduce());
-  const [introNavigation, setIntroNavigation] = createSignal(false);
   const hasAnyActiveLocalEntity = createMemo(
     () =>
       activeHostId() === 'local' &&
@@ -709,37 +682,49 @@ export function App() {
         liveFlows.data()?.every((f) => f.archived),
     ),
   );
-  const sidebarOpen = () => (firstVisit() || firstVisitPending() ? introNavigation() : panels.sidebarOpen());
+  const rail = useActivityRailController({
+    page,
+    parts,
+    firstVisit,
+    firstVisitPending,
+    compact: panels.compact,
+    navigationOpen: panels.navigationOpen,
+    dockedSidebarOpen: panels.sidebarOpen,
+    setDockedSidebarCollapsed: panels.setSidebarCollapsed,
+    toggleDockedSidebar: panels.toggleSidebar,
+    toggleCompactNavigation: panels.toggleNavigation,
+    closeCompactNavigation: closeMobileNav,
+    onToggleIntroNavigation: () => setIntroOpen(false),
+    getLastEntityRoute: () => lastEntityRoute,
+    getLastNonInboxRoute: () => lastNonInboxRoute,
+    getLastBot: () => lastBot,
+    getLastFlow: () => lastFlow,
+    getLastProject: () => lastProject,
+    navigationBots,
+    navigationFlows,
+    activeProjects,
+    setKind,
+  });
+  const sidebarOpen = rail.listOpen;
   const sidebarPeek = useSidebarPeek(
-    () => !panels.compact() && !sidebarOpen() && !firstVisit() && !firstVisitPending(),
+    () => !panels.compact() && !rail.railHidden() && rail.listSupported() && !sidebarOpen(),
   );
 
-  function toggleSidebar() {
-    if (panels.compact()) {
-      if (panels.navigationOpen()) closeMobileNav();
-      else {
-        panels.toggleNavigation();
-        queueMicrotask(() => document.getElementById('workspace-search')?.focus({ preventScroll: true }));
-      }
-      return;
-    }
-    if (firstVisit()) setIntroNavigation((v) => !v);
-    else panels.toggleSidebar();
-  }
-
-  function selectKind(next: EntityKind) {
-    setKind(next);
-    if (panels.navigationOpen() || page() === next || (page() === 'home' && next === 'bots')) return;
-    if (next === 'projects') {
-      const first = activeProjects()[0];
-      go(first ? `projects/${first.id}` : 'projects');
-      return;
-    }
-    const items = next === 'bots' ? navigationBots() : navigationFlows();
-    const last = next === 'bots' ? lastBot : lastFlow;
-    const selected = items.find((item) => item.id === last) ?? items[0];
-    go(selected ? `${next}/${selected.id}` : next);
-  }
+  const inboxBadge = createMemo(() =>
+    resolveInboxNavBadge({ actionable: attentionCount(), unread: inboxUnreadCount() }),
+  );
+  const inboxAriaLabel = createMemo(() => {
+    const b = inboxBadge();
+    if (b.count) return t('inbox.badge.aria', { count: b.count });
+    if (b.dot) return t('inbox.badge.unreadAria', { count: b.unread });
+    return t('inbox.badge.emptyAria');
+  });
+  const botsHasSignal = createMemo(
+    () =>
+      navigationBots().some((item) => ('unreadCount' in item ? (item.unreadCount ?? 0) : 0) > 0) ||
+      activeGroupChats().some((g) => !g.archived && (g.unreadCount ?? 0) > 0) ||
+      Array.from(waitingKeys()).some((key) => key.startsWith('bot:') || key.startsWith('group:')),
+  );
 
   function handleKeys(event: KeyboardEvent) {
     if (isAppLocked()) return;
@@ -770,16 +755,24 @@ export function App() {
     }
     if (!modalOpen && matchesAppShortcut(event, 'openInbox')) {
       event.preventDefault();
-      if (page() === 'inbox') {
-        go(lastNonInboxRoute);
-      } else {
-        go('inbox');
-      }
+      rail.toggleInboxPage();
+      return;
+    }
+    if (
+      !modalOpen &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      event.key === ',' &&
+      !isEditableKeyboardTarget(event.target)
+    ) {
+      event.preventDefault();
+      go('settings/overview');
       return;
     }
     if (!modalOpen && matchesAppShortcut(event, 'toggleSidebar')) {
       event.preventDefault();
-      toggleSidebar();
+      rail.toggleList();
       return;
     }
     if (!modalOpen && matchesAppShortcut(event, 'toggleInspector')) {
@@ -800,8 +793,7 @@ export function App() {
       if (hosts.length > 0) {
         event.preventDefault();
         const triggerId = resolveHostSwitcherTriggerId({
-          sidebarHidden: sidebarHidden(),
-          hasActiveRemoteHost: Boolean(activeRemoteHost()),
+          railHidden: rail.railHidden(),
         });
         const trigger = triggerId ? document.getElementById(triggerId) : null;
         if (trigger) {
@@ -838,16 +830,30 @@ export function App() {
     (_, previous) => {
       panels.closeOverlay();
       closeDialog();
-      if (page() === 'projects') setKind(activeProjects().length > 0 ? 'projects' : 'bots');
+      rail.resetProjectListOverride();
+      if (page() !== 'projects') rail.setZenModeActive(false);
+      if (page() === 'projects') setKind('projects');
       if (page() === 'flows') setKind('flows');
       if (page() === 'bots' || page() === 'groups' || page() === 'home') setKind('bots');
       const botId = selectedBot();
       const flowId = selectedFlow();
+      const projectId = selectedProject();
+      const routeStr = parts().join('/');
       if (page() !== 'inbox') {
-        lastNonInboxRoute = parts().join('/');
+        lastNonInboxRoute = routeStr;
+      }
+      if (
+        page() === 'home' ||
+        page() === 'bots' ||
+        page() === 'groups' ||
+        page() === 'flows' ||
+        page() === 'projects'
+      ) {
+        lastEntityRoute = routeStr;
       }
       if (navigationBots().some((item) => item.id === botId)) lastBot = botId;
       if (navigationFlows().some((item) => item.id === flowId)) lastFlow = flowId;
+      if (projectId && activeProjects().some((item) => item.id === projectId)) lastProject = projectId;
       if (previous) {
         const content = document.getElementById('main-content');
         if (content?.classList.contains('page-scroll')) content.scrollTo(0, 0);
@@ -855,9 +861,6 @@ export function App() {
       }
     },
   );
-
-  const sidebarHidden = () => (panels.compact() ? !panels.navigationOpen() : !sidebarOpen());
-  const showCollapsedRemoteChip = () => Boolean(activeRemoteHost()) && sidebarHidden();
 
   const sidebarToggleLabel = () =>
     panels.compact()
@@ -912,9 +915,10 @@ export function App() {
               {
                 'mobile-nav-open': panels.navigationOpen(),
                 'sidebar-collapsed': !panels.compact() && !sidebarOpen(),
+                'rail-hidden': rail.railHidden(),
+                'is-zen-mode': rail.zenModeActive(),
                 'is-sidebar-peeking': sidebarPeek.peeking(),
                 'is-sidebar-peek-exiting': sidebarPeek.exiting(),
-                'has-collapsed-remote-chip': showCollapsedRemoteChip(),
                 'is-resizing-sidebar': resizingSidebar(),
                 'is-desktop': Boolean(desktop),
                 'has-window-controls': Boolean(showWindowControls()),
@@ -935,7 +939,44 @@ export function App() {
                 onClick={closeMobileNav}
               />
             </Show>
-            <Show when={!panels.compact() && !sidebarOpen() && !firstVisit() && !firstVisitPending()}>
+            <ActivityRail
+              page={page()}
+              activeKind={kind()}
+              desktop={Boolean(desktop)}
+              examples={examples()}
+              activeHostId={activeHostId()}
+              remoteHosts={remoteHosts()}
+              inboxBadge={inboxBadge()}
+              inboxAriaLabel={inboxAriaLabel()}
+              botsHasSignal={botsHasSignal()}
+              visibleDomains={rail.visibleDomains()}
+              listOpen={sidebarOpen()}
+              listSupported={rail.listSupported()}
+              sidebarToggleLabel={sidebarToggleLabel()}
+              onSelectHost={(hostId) => void selectActiveHost(hostId)}
+              onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
+              onSelectEntityDomain={rail.selectEntityDomain}
+              onToggleInbox={rail.toggleInboxPage}
+              onReorderDomain={rail.reorderDomain}
+              onMoveDomainToOverflow={rail.moveDomainToOverflow}
+              onMoveDomainToVisible={rail.moveDomainToVisible}
+              onResetRailLayout={rail.resetLayout}
+              onToggleList={rail.toggleList}
+              onNewWindow={
+                desktop
+                  ? () => void invoke('window.openNew', { route: location.hash.replace(/^#\/?/, '') || undefined })
+                  : undefined
+              }
+              onToggleExamples={() => {
+                setExamples(!examples());
+                closeMobileNav();
+              }}
+              onNavigate={() => {
+                sidebarPeek.closeNow();
+                closeMobileNav();
+              }}
+            />
+            <Show when={!panels.compact() && !rail.railHidden() && rail.listSupported() && !sidebarOpen()}>
               <div class="sidebar-peek-edge" {...sidebarPeek.edgeProps} />
             </Show>
             <Sidebar
@@ -973,8 +1014,6 @@ export function App() {
               activeHostId={activeHostId()}
               remoteHosts={remoteHosts()}
               canCreate={canCreateInActiveHost()}
-              onSelectHost={(hostId) => void selectActiveHost(hostId)}
-              onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
               onTogglePin={desktop ? toggleSidebarPin : undefined}
               onSetSortMode={desktop ? setSidebarSortMode : undefined}
               onReorderItems={desktop ? reorderSidebarItems : undefined}
@@ -993,18 +1032,8 @@ export function App() {
                 desktop && canManageFlowGroupsInActiveHost() ? (grp) => setRenamingFlowGroup(grp) : undefined
               }
               onDeleteFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? deleteFlowGroup : undefined}
-              onNewWindow={
-                desktop
-                  ? () => void invoke('window.openNew', { route: location.hash.replace(/^#\/?/, '') || undefined })
-                  : undefined
-              }
-              onKindChange={selectKind}
               onSearch={openSearch}
               onNew={openNew}
-              onToggleExamples={() => {
-                setExamples(!examples());
-                closeMobileNav();
-              }}
               onNavigate={() => {
                 sidebarPeek.closeNow();
                 closeMobileNav();
@@ -1022,7 +1051,7 @@ export function App() {
               title={t('desktop.nav.dragToResizeSidebarDouble')}
               tabindex={0}
               onPointerDown={startSidebarResize}
-              onDblClick={() => persistSidebarWidth(null)}
+              onDblClick={resetSidebarWidth}
               onKeyDown={handleSidebarResizerKeyDown}
             />
             <div class="workspace-content" inert={panels.navigationOpen()}>
@@ -1081,9 +1110,10 @@ export function App() {
                         refreshBots={liveBots.refresh}
                         refreshFlows={liveFlows.refresh}
                         panel={panel}
-                        isGlobalSidebarCollapsed={!panels.sidebarOpen()}
+                        isGlobalSidebarCollapsed={!sidebarOpen()}
                         setGlobalSidebarCollapsed={panels.setSidebarCollapsed}
                         onCollapseGlobalSidebar={panels.collapseSidebar}
+                        onZenModeChange={rail.setZenModeActive}
                         onNew={setDialog}
                         onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
                         onCloseInbox={() => go(lastNonInboxRoute)}
@@ -1120,31 +1150,6 @@ export function App() {
                 </SolidLoading>
               </Show>
             </div>
-            {/* Placed after workspace-content in DOM pre-order so no drag header can override its no-drag hit region */}
-            <button
-              ref={navigationButton}
-              type="button"
-              class="icon-button outlined workspace-sidebar-toggle"
-              inert={panels.navigationOpen()}
-              aria-label={sidebarToggleLabel()}
-              aria-controls="workspace-navigation"
-              aria-expanded={sidebarOpen() ? 'true' : 'false'}
-              aria-keyshortcuts="Meta+\ Control+\"
-              title={sidebarToggleLabel()}
-              onClick={toggleSidebar}
-            >
-              <Icon name="sidebarLeft" />
-            </button>
-            <Show when={showCollapsedRemoteChip()}>
-              <HostSwitcher
-                variant="collapsed-chip"
-                activeHostId={activeHostId()}
-                remoteHosts={remoteHosts()}
-                onSelectHost={(hostId) => void selectActiveHost(hostId)}
-                onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
-                onNavigate={closeMobileNav}
-              />
-            </Show>
             <DesktopWindowControls visible={showWindowControls()} />
             <AppDialogs
               desktop={Boolean(desktop)}
@@ -1163,6 +1168,7 @@ export function App() {
               }}
               remoteClientsState={remoteClientsState()}
               dialog={dialog()}
+              searchInitialQuery={searchInitialQuery()}
               fromPicker={fromPicker()}
               onSetDialog={setDialog}
               onCloseDialog={closeDialog}

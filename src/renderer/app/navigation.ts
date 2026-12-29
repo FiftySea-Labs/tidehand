@@ -13,7 +13,6 @@ export const workspaceItems = [
 ] as const satisfies readonly { key: string; icon: IconName }[];
 
 export type EntityKind = 'bots' | 'flows' | 'projects';
-export const operationsItems = workspaceItems.slice(2);
 
 export type SettingsGroupKey = 'preferences' | 'ai' | 'connections' | 'system';
 export type SettingsScopeKey = 'host' | 'app';

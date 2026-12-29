@@ -117,13 +117,13 @@ test('desktop popover menus use uniform sm/xs icon slots, matching sigil box dim
   );
   assertMenuIcons(hostSwitcherMenu, 'HostSwitcher (.host-switcher-menu)', 3, ['sm', 'xs']);
 
-  const sidebarFooter = read('src/renderer/app/SidebarFooter.tsx');
-  const workspaceMenu = extractBalancedBlock(
-    sidebarFooter,
-    /<div[^>]*class="action-popover workspace-menu"[^>]*>/,
-    'div',
+  const activityRail = read('src/renderer/app/ActivityRail.tsx');
+  const railOverflowMenu = extractBalancedBlock(
+    activityRail,
+    /<AnchoredMenuPortal[\s\S]*?class="rail-overflow-menu"[^>]*>/,
+    'AnchoredMenuPortal',
   );
-  assertMenuIcons(workspaceMenu, 'SidebarFooter (.workspace-menu)', 3, ['sm']);
+  assertMenuIcons(railOverflowMenu, 'ActivityRail (.rail-overflow-menu)', 3, ['sm', 'xs']);
 
   const composerCss = read('src/renderer/features/bots/styles/composer.css');
   assert.match(

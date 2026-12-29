@@ -475,7 +475,7 @@ function createWindow(options: { initialRoute?: string } = {}) {
     minHeight: MIN_WINDOW_SIZE.height,
     show: false,
     titleBarStyle: 'hidden',
-    trafficLightPosition: { x: 14, y: 19 },
+    trafficLightPosition: { x: 10, y: 18 },
     ...(vibrant
       ? { vibrancy: 'sidebar' as const, backgroundColor: '#00000000' }
       : { backgroundColor: windowBackground() }),

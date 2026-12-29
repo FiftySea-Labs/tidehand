@@ -143,10 +143,8 @@ describe('Sidebar pinned companion dock, group filter pills, unread badges, and 
         botGroups={groups()}
         onReorderPins={onReorderPins}
         onSetSortMode={() => {}}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));
@@ -244,10 +242,8 @@ describe('Sidebar pinned companion dock, group filter pills, unread badges, and 
         onReorderPins={() => {}}
         onReorderItems={() => {}}
         onSetSortMode={() => {}}
-        onKindChange={() => {}}
         onSearch={() => {}}
         onNew={() => {}}
-        onToggleExamples={() => {}}
         onNavigate={() => {}}
       />
     ));

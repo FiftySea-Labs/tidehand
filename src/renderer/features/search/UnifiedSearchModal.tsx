@@ -112,6 +112,7 @@ export interface UnifiedSearchModalProps {
   flows: readonly { id: string; name: string; goal: string }[];
   groupChats?: readonly { id: string; name: string }[];
   currentPage?: string;
+  initialQuery?: string;
   canManage?: boolean;
   onNew?: (kind: 'newBot' | 'newFlow') => void;
   onOpenGuidedCreate?: () => void;
@@ -123,7 +124,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
   const appearance = useAppearance();
   const remote = useRemoteContext();
 
-  const [rawQuery, setRawQuery] = createSignal('');
+  const [rawQuery, setRawQuery] = createSignal(props.initialQuery ?? '');
   const [selectedScope, setSelectedScope] = createSignal<SearchScope>('all');
   const [archiveFilter, setArchiveFilter] = createSignal<'active' | 'archived' | 'all'>('active');
   const [activeIndex, setActiveIndex] = createSignal(0);
