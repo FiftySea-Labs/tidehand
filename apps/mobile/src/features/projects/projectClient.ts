@@ -20,6 +20,17 @@ export const PROJECTS_V2_CAPABILITY = 'projects-v2';
 
 export type MobileProjectFrontmatterValue = string | string[] | number | boolean;
 
+export interface MobileProjectCaptureFieldSpec {
+  key: string;
+  label: string;
+  labelKey?: string;
+  type: 'text' | 'textarea' | 'select' | 'tags' | 'date' | 'number' | 'boolean';
+  options?: string[];
+  required?: boolean;
+  defaultValue?: MobileProjectFrontmatterValue;
+  placement?: 'frontmatter' | 'body';
+}
+
 export interface MobileProjectQuickAction {
   id: string;
   label: string;
@@ -34,6 +45,10 @@ export interface MobileProjectQuickAction {
   automationKey?: string;
   promptTemplate?: string;
   promptForFiles?: boolean;
+  captureMode?: 'new_file' | 'append_daily';
+  targetPathTemplate?: string;
+  templateId?: string;
+  fields?: MobileProjectCaptureFieldSpec[];
 }
 
 export interface MobileProjectDocumentTemplate {
@@ -73,12 +88,22 @@ export interface MobileProjectSummary {
   pendingConsentCount?: number;
   remoteGrantMode?: ProjectGrantMode;
   inboxDir?: string;
+  dailyNoteEnabled?: boolean;
+  dailyNotePathTemplate?: string;
 }
 
 export interface MobileProjectDetail {
   project: MobileProjectSummary;
   folderLabel: string;
   resolvedInstructionsFile?: string;
+  obsidianConfig?: {
+    detected: boolean;
+    dailyNotesPathTemplate?: string;
+    dailyNotesTemplateRelPath?: string;
+    templatesDir?: string;
+    attachmentFolderPath?: string;
+    newFileFolderPath?: string;
+  };
   manifest?: {
     schemaVersion: number;
     name?: string;
@@ -89,7 +114,13 @@ export interface MobileProjectDetail {
     assetsDir?: string;
     immutableDirs?: string[];
     pinnedFiles?: string[];
-    dailyNote?: { pathTemplate: string; titleTemplate?: string };
+    dailyNote?: {
+      enabled?: boolean;
+      pathTemplate: string;
+      titleTemplate?: string;
+      templateId?: string;
+      rolloverUnfinishedTasks?: boolean;
+    };
     documentTemplates?: MobileProjectDocumentTemplate[];
     actions?: MobileProjectQuickAction[];
     autoRolloverEnabled?: boolean;

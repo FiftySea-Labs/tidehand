@@ -16,6 +16,10 @@ import { MobileProjectConversationsSheet } from './MobileProjectConversationsShe
 import { MobileProjectSettingsSheet } from './MobileProjectSettingsSheet';
 import { MobileProjectSharingPanel } from './MobileProjectSharingSheet';
 import { MobileProjectModals, type MobileProjectEntryDialogState } from './MobileProjectSheets';
+import {
+  MobileProjectStructuredCaptureModal,
+  type MobileStructuredCaptureState,
+} from './MobileProjectStructuredCaptureModal';
 import type { ProjectCacheSecurityFence } from './projectOfflineCache';
 import type {
   MobileProjectConversationSummary,
@@ -55,6 +59,9 @@ export function MobileProjectStudioOverlays(props: {
   scheduleEditorOpen: boolean;
   runInputFlow: MobileFlowSummary | null;
   captureSheet: { title: string; targetDir: string; text: string } | null;
+  structuredCapture?: MobileStructuredCaptureState | null;
+  onCloseStructuredCapture?: () => void;
+  onStructuredCaptureSaved?: (relPath: string) => void;
   entryMenuTarget: MobileProjectFileEntry | null;
   entryDialog: MobileProjectEntryDialogState;
   conflictSheetProps: {
@@ -150,6 +157,8 @@ export function MobileProjectStudioOverlays(props: {
     writeProjectMemory,
     trashProjectEntry,
     togglePinProjectFile,
+    appendProjectFile,
+    createProjectEntry,
     listBotConversations,
     uploadAttachment,
     uploadProjectFile,
@@ -388,6 +397,23 @@ export function MobileProjectStudioOverlays(props: {
         onCleanupEmpty={props.convActions?.handleCleanupEmptyConversations}
         onClose={props.onCloseHistorySheet}
       />
+
+      {projectId && props.structuredCapture && props.onCloseStructuredCapture ? (
+        <MobileProjectStructuredCaptureModal
+          state={props.structuredCapture}
+          projectId={projectId}
+          dailyNotePathTemplate={detail?.manifest?.dailyNote?.pathTemplate}
+          theme={theme}
+          language={language}
+          onAppendFile={appendProjectFile}
+          onCreateEntry={createProjectEntry}
+          onSaved={(relPath) => {
+            void props.onRefreshDir();
+            props.onStructuredCaptureSaved?.(relPath);
+          }}
+          onClose={props.onCloseStructuredCapture}
+        />
+      ) : null}
 
       <MobileConflictSheet theme={theme} language={language} busy={props.savingFile} {...props.conflictSheetProps} />
     </>

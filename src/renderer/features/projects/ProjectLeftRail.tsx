@@ -15,6 +15,7 @@ import type { GroupChat } from '../groups/live-types';
 import { ProjectChangeDiffModal } from './ProjectChangeDiffModal';
 import { ProjectConversationsPanel } from './ProjectConversationsPanel';
 import { ProjectSearchPanel } from './ProjectSearchPanel';
+import { ProjectTagTaskRail } from './ProjectTagTaskRail';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 import type {
   ProjectActiveEntity,
@@ -88,6 +89,8 @@ export function ProjectLeftRail(props: {
   onPromoteToFlow?: (conv: ProjectConversationSummary) => void;
   onOpenSearch: (initialQuery?: string) => void;
   onQuoteFileToChat?: (relPath: string) => void;
+  dailyJournalEnabled?: boolean;
+  onOpenTodayJournal?: () => void;
   canWrite: boolean;
   canManage?: boolean;
   fileRefreshTick: number;
@@ -458,6 +461,7 @@ export function ProjectLeftRail(props: {
   const railTabOptions = createMemo(() => [
     { value: 'files' as const, label: t('desktop.projects.railFiles'), icon: 'folder' as const },
     { value: 'conversations' as const, label: t('desktop.projects.railConversations'), icon: 'chat' as const },
+    { value: 'tags_tasks' as const, label: t('desktop.projects.railTagsTasks'), icon: 'checklist' as const },
   ]);
 
   return (
@@ -476,25 +480,42 @@ export function ProjectLeftRail(props: {
       <Show
         when={props.railTab === 'files'}
         fallback={
-          <ProjectConversationsPanel
-            project={props.project}
-            bots={props.bots}
-            groupChats={props.groupChats}
-            activeEntity={props.activeEntity}
-            activeSessionId={props.activeSessionId}
-            openedFileRelPath={props.selection?.kind === 'file' ? props.selection.relPath : undefined}
-            inboxDir={props.inboxDir}
-            canWrite={props.canWrite}
-            onSelectConversation={props.onSelectConversation}
-            onNewConversation={props.onNewConversation}
-            onConversationRemoved={props.onConversationRemoved}
-            onOpenFile={(relPath) => props.onSelectEntry({ kind: 'file', relPath })}
-            onPromoteToFlow={props.onPromoteToFlow}
-            onFilesMutated={() => {
-              props.onFilesMutated();
-              rootDir.refresh();
-            }}
-          />
+          <Show
+            when={props.railTab === 'conversations'}
+            fallback={
+              <ProjectTagTaskRail
+                projectId={props.project.id}
+                canWrite={props.canWrite}
+                refreshTick={props.fileRefreshTick}
+                onOpenSearchWithTag={(tagQ) => props.onOpenSearch(tagQ)}
+                onOpenFileAtLine={(relPath, lineNumber) => props.onSelectEntry({ kind: 'file', relPath, lineNumber })}
+                onMutated={() => {
+                  props.onFilesMutated();
+                  rootDir.refresh();
+                }}
+              />
+            }
+          >
+            <ProjectConversationsPanel
+              project={props.project}
+              bots={props.bots}
+              groupChats={props.groupChats}
+              activeEntity={props.activeEntity}
+              activeSessionId={props.activeSessionId}
+              openedFileRelPath={props.selection?.kind === 'file' ? props.selection.relPath : undefined}
+              inboxDir={props.inboxDir}
+              canWrite={props.canWrite}
+              onSelectConversation={props.onSelectConversation}
+              onNewConversation={props.onNewConversation}
+              onConversationRemoved={props.onConversationRemoved}
+              onOpenFile={(relPath) => props.onSelectEntry({ kind: 'file', relPath })}
+              onPromoteToFlow={props.onPromoteToFlow}
+              onFilesMutated={() => {
+                props.onFilesMutated();
+                rootDir.refresh();
+              }}
+            />
+          </Show>
         }
       >
         <Show when={Boolean(props.selection)}>
@@ -559,6 +580,16 @@ export function ProjectLeftRail(props: {
                   ))}
                 </div>
                 <div class="project-rail-actions">
+                  <Show when={props.dailyJournalEnabled && props.onOpenTodayJournal}>
+                    <button
+                      type="button"
+                      class="icon-button"
+                      title={t('desktop.projects.openTodayJournalTooltip')}
+                      onClick={() => props.onOpenTodayJournal?.()}
+                    >
+                      <Icon name="calendar" size="xs" />
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="icon-button"

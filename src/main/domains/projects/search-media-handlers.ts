@@ -358,6 +358,7 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
       const suffixContext = typeof input.suffixContext === 'string' ? input.suffixContext : undefined;
       const requestId = optionalText(input.requestId, 'requestId', 120);
       const language = optionalText(input.language, 'language', 16);
+      const insertMode = input.insertMode === true;
       return runProjectAiInlineEdit({
         store: deps.store,
         models,
@@ -369,6 +370,7 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
         suffixContext,
         requestId,
         language,
+        insertMode,
         principalId: access.principalId,
         isOwner: access.isOwner,
         excludedSubdirs: access.excludedSubdirs,

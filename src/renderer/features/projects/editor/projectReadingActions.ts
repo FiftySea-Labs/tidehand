@@ -47,6 +47,9 @@ export async function resolveAndOpenProjectLink(params: {
   onSetPendingAnchor: (anchor: string) => void;
   onNavigate: (sel: ProjectActiveSelection) => void;
   onNotFound: (target: string) => void;
+  canCreateOnMiss?: boolean;
+  defaultCreateDir?: string;
+  onCreatedFile?: () => void;
 }): Promise<void> {
   const clean = params.rawTarget.trim();
   if (!clean) return;
@@ -67,16 +70,52 @@ export async function resolveAndOpenProjectLink(params: {
     return;
   }
   if (!targetPath) return;
+  const tryCreateMissingNote = async (): Promise<boolean> => {
+    if (!params.canCreateOnMiss || targetPath.includes('..') || targetPath.startsWith('/')) return false;
+    const cleanRel = targetPath.replace(/^\.\//, '').replace(/\\/g, '/').trim();
+    if (!cleanRel) return false;
+    const lastSlash = cleanRel.lastIndexOf('/');
+    const parentRelDir = lastSlash > 0 ? cleanRel.slice(0, lastSlash) : (params.defaultCreateDir ?? '');
+    const rawBase = lastSlash >= 0 ? cleanRel.slice(lastSlash + 1) : cleanRel;
+    const fileName = /\.(md|markdown|txt)$/i.test(rawBase) ? rawBase : `${rawBase}.md`;
+    const title = rawBase.replace(/\.(md|markdown|txt)$/i, '');
+    try {
+      const created = await invoke<{ relPath: string }>('projects.files.createEntry', {
+        projectId: params.projectId,
+        parentRelDir,
+        name: fileName,
+        kind: 'md',
+        initialContent: `# ${title}\n\n`,
+        onExists: 'open_or_append',
+      });
+      params.onCreatedFile?.();
+      params.onNavigate({ kind: 'file', relPath: created.relPath });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   try {
-    const res = await invoke<{ files: Array<{ relPath: string; name: string }> }>('projects.search', {
+    const cleanTarget = targetPath.replace(/^\.\//, '').replace(/\\/g, '/').trim();
+    const cleanLower = cleanTarget.toLowerCase();
+    const cleanStem = cleanLower.replace(/\.(md|markdown)$/i, '');
+    const res = await invoke<{
+      files: Array<{ relPath: string; name?: string; title?: string; aliases?: string[] }>;
+    }>('projects.search', {
       projectId: params.projectId,
-      query: targetPath.replace(/^\.\//, ''),
-      limit: 8,
+      query: cleanTarget,
+      limit: 12,
     });
+    const stripMd = (s: string) => s.toLowerCase().replace(/\.(md|markdown)$/i, '');
+    const baseOf = (rel: string) => (rel.split('/').pop() ?? rel).toLowerCase();
     const exact =
-      res.files.find((f) => f.relPath.toLowerCase() === targetPath.toLowerCase()) ??
-      res.files.find((f) => f.relPath.toLowerCase() === `${targetPath.toLowerCase()}.md`) ??
-      res.files[0];
+      res.files.find((f) => f.relPath.toLowerCase() === cleanLower || stripMd(f.relPath) === cleanStem) ??
+      res.files.find((f) => baseOf(f.relPath) === cleanLower || stripMd(baseOf(f.relPath)) === cleanStem) ??
+      res.files.find((f) => (f.title ? f.title.trim().toLowerCase() === cleanStem : false)) ??
+      res.files.find((f) =>
+        Array.isArray(f.aliases) ? f.aliases.some((a) => a.trim().toLowerCase() === cleanStem) : false,
+      );
     if (exact) {
       if (anchor) {
         if (exact.relPath === params.currentFile?.relPath) {
@@ -89,10 +128,12 @@ export async function resolveAndOpenProjectLink(params: {
       params.onNavigate({ kind: 'file', relPath: exact.relPath });
       return;
     }
-    params.onNotFound(targetPath);
   } catch {
-    params.onNotFound(targetPath);
+    // Search failed; fall through to optional note creation or onNotFound.
   }
+
+  if (await tryCreateMissingNote()) return;
+  params.onNotFound(targetPath);
 }
 
 /**

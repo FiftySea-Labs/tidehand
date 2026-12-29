@@ -882,6 +882,9 @@ export const PROJECT_READ_ACTIONS = [
   'projects.files.pdfAnnotations.list',
   'projects.spreadsheet.readSheet',
   'projects.spreadsheet.readCell',
+  'projects.journal.neighbors',
+  'projects.files.context',
+  'projects.tasks.list',
 ] as const;
 
 export const WORKSPACE_BOT_READ_ACTIONS = [
@@ -920,6 +923,10 @@ export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.pdfAnnotations.upsert',
   'projects.files.pdfAnnotations.delete',
   'projects.spreadsheet.editCell',
+  'projects.journal.openOrCreate',
+  'projects.journal.rolloverTasks',
+  'projects.files.linkMention',
+  'projects.tasks.toggle',
 ] as const;
 
 const PROJECT_CUSTOM_EVAL_ACTIONS = new Set<string>([

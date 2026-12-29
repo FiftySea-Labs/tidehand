@@ -97,6 +97,7 @@ export async function runProjectAiInlineEdit(params: {
   suffixContext?: string;
   requestId?: string;
   language?: string;
+  insertMode?: boolean;
   principalId?: string;
   isOwner?: boolean;
   excludedSubdirs?: readonly string[];
@@ -132,7 +133,8 @@ export async function runProjectAiInlineEdit(params: {
   }
 
   const selectionText = params.selectionText;
-  if (!selectionText.trim()) {
+  const isInsertMode = params.insertMode === true;
+  if (!isInsertMode && !selectionText.trim()) {
     throw new HostError('INVALID_FIELD', { field: 'selectionText', reason: 'Selection text cannot be empty.' });
   }
   if (selectionText.length > MAX_INLINE_EDIT_SELECTION_CHARS) {
@@ -176,16 +178,26 @@ export async function runProjectAiInlineEdit(params: {
     ? ` Match the document's language (UI locale: ${params.language.trim()}) unless the instruction asks to translate.`
     : '';
 
-  const userPrompt = [
-    `File: ${fileName}`,
-    `Instruction: ${instruction}`,
-    prefixContext ? `\n<context_before>\n${prefixContext}\n</context_before>` : '',
-    `\n<selected_markdown>\n${selectionText}\n</selected_markdown>`,
-    suffixContext ? `\n<context_after>\n${suffixContext}\n</context_after>` : '',
-    '\nReturn ONLY the replacement Markdown for <selected_markdown> without commentary, prefixes, or outer code fences.',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const userPrompt = isInsertMode
+    ? [
+        `File: ${fileName}`,
+        `Instruction: ${instruction}`,
+        prefixContext ? `\n<context_before>\n${prefixContext}\n</context_before>` : '',
+        suffixContext ? `\n<context_after>\n${suffixContext}\n</context_after>` : '',
+        '\nGenerate ONLY the Markdown text to insert at the cursor between <context_before> and <context_after>, without commentary, prefixes, or outer code fences.',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
+        `File: ${fileName}`,
+        `Instruction: ${instruction}`,
+        prefixContext ? `\n<context_before>\n${prefixContext}\n</context_before>` : '',
+        `\n<selected_markdown>\n${selectionText}\n</selected_markdown>`,
+        suffixContext ? `\n<context_after>\n${suffixContext}\n</context_after>` : '',
+        '\nReturn ONLY the replacement Markdown for <selected_markdown> without commentary, prefixes, or outer code fences.',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
   let streamed = '';
   const execution: Execution = {

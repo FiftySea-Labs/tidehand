@@ -14,6 +14,7 @@ import {
 } from '../../../shared/host';
 import type { Secrets } from '../../models/types';
 import {
+  isProjectDailyNoteEnabled,
   MAX_PROJECT_EXTRA_READ_PATHS,
   type ProjectAutomationConsentRecord,
   type ProjectAutomationStatusItem,
@@ -73,8 +74,6 @@ import {
   scaffoldProjectTemplate,
 } from './templates';
 import {
-  applyProjectConfigBundleFiles,
-  buildProjectConfigBundle,
   consentRecordId,
   evaluateProjectAutomationsConsent,
   patchProjectManifestForUpdate,
@@ -94,6 +93,13 @@ import {
 import { createProjectRemoteAdminHandlers } from './remote-admin-handlers';
 import { searchProjectForMcp } from './search-tool';
 import { createProjectSearchAndMediaHandlers } from './search-media-handlers';
+import { readObsidianVaultConfig } from './obsidian-compat';
+import {
+  cleanupDeletedProjectEntity,
+  createProjectV10Handlers,
+  exportProjectConfigBundleHelper,
+  importProjectConfigBundleHelper,
+} from './v10-handlers';
 import type { TranscribeProjectAudioOptions } from './audio-transcribe';
 import type { PdfPageRendererFn } from './ocr-batch';
 import { createProjectWatcher } from './watcher';
@@ -102,7 +108,6 @@ import {
   listProjectMemoryFiles,
   readProjectMemoryFile,
   writeProjectMemoryFile,
-  type ProjectMemoryWriteAuth,
 } from './memory';
 
 export * from './exports';
@@ -745,63 +750,15 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
   }
 
   function cleanupDeletedEntity(kind: ProjectEntityKind, entityId: string): void {
-    const now = nowFn();
-    for (const project of store.list<ProjectRecord>(STORE_TABLES.projects)) {
-      if (kind === 'bot' && project.memberBotIds.includes(entityId)) {
-        const nextMembers = project.memberBotIds.filter((id) => id !== entityId);
-        const nextLead = project.leadBotId === entityId ? (nextMembers[0] ?? project.leadBotId) : project.leadBotId;
-        store.put<ProjectRecord>(STORE_TABLES.projects, {
-          ...project,
-          version: project.version + 1,
-          leadBotId: nextLead,
-          memberBotIds: nextMembers,
-          updatedAt: now,
-        });
-      } else if (kind === 'group' && project.groupChatIds.includes(entityId)) {
-        store.put<ProjectRecord>(STORE_TABLES.projects, {
-          ...project,
-          version: project.version + 1,
-          groupChatIds: project.groupChatIds.filter((id) => id !== entityId),
-          updatedAt: now,
-        });
-      } else if (kind === 'flow' && project.flowIds.includes(entityId)) {
-        store.put<ProjectRecord>(STORE_TABLES.projects, {
-          ...project,
-          version: project.version + 1,
-          flowIds: project.flowIds.filter((id) => id !== entityId),
-          updatedAt: now,
-        });
-      }
-    }
+    cleanupDeletedProjectEntity(store, kind, entityId, nowFn());
   }
 
   function exportConfigBundle(projectId: string): ProjectConfigBundle {
-    const project = get(projectId);
-    const memoryFiles = listProjectMemoryFiles(project.rootPath).map((entry) => ({
-      fileName: entry.fileName,
-      content: readProjectMemoryFile(project.rootPath, entry.fileName).content,
-    }));
-    return buildProjectConfigBundle(project, memoryFiles, nowFn());
+    return exportProjectConfigBundleHelper(get(projectId), nowFn());
   }
 
   function importConfigBundle(input: Data): { imported: true; projectId: string; memoryCount: number } {
-    assertOwnerDirectOrigin(input);
-    const projectId = text(input.projectId, 'projectId', 200);
-    const project = get(projectId);
-    const bundle = input.bundle as ProjectConfigBundle | undefined;
-    if (bundle?.format !== 'tidehand-project-config-v1') {
-      throw new HostError('INVALID_FIELD', { field: 'bundle', reason: 'Unsupported project config bundle format.' });
-    }
-    applyProjectConfigBundleFiles(project.rootPath, bundle);
-    let memoryCount = 0;
-    const auth: ProjectMemoryWriteAuth = { isOwnerUiEdit: true };
-    for (const mem of bundle.memoryFiles ?? []) {
-      if (!mem?.fileName || typeof mem.content !== 'string') continue;
-      writeProjectMemoryFile(project, { fileName: mem.fileName, content: mem.content, auth, nowMs: nowFn() });
-      memoryCount++;
-    }
-    notify();
-    return { imported: true, projectId, memoryCount };
+    return importProjectConfigBundleHelper({ input, getProject: get, assertOwnerDirectOrigin, nowMs: nowFn(), notify });
   }
 
   const handlers: Handlers = {
@@ -809,10 +766,14 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       projects: list(input.includeArchived === true).map((project) => {
         const manifest = readProjectManifest(project.rootPath);
         const automations = evaluateProjectAutomationsConsent(store, project);
+        const dailyEnabled = isProjectDailyNoteEnabled(manifest.data?.dailyNote);
+        const dailyPath = manifest.data?.dailyNote?.pathTemplate?.trim();
         return {
           ...project,
           folderLabel: basename(project.rootPath),
           ...(manifest.data?.inboxDir ? { inboxDir: manifest.data.inboxDir } : {}),
+          ...(dailyEnabled ? { dailyNoteEnabled: true } : {}),
+          ...(dailyPath ? { dailyNotePathTemplate: dailyPath } : {}),
           manifestStatus: manifest.corruptError ? 'corrupt' : manifest.readOnlyHigherVersion ? 'higher_version' : 'ok',
           pendingConsentCount: automations.items.filter((i) => i.status === 'pending_consent').length,
         };
@@ -822,12 +783,14 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const project = get(text(input.projectId ?? input.id, 'projectId', 200));
       const manifest = readProjectManifest(project.rootPath);
       const automations = evaluateProjectAutomationsConsent(store, project);
+      const obsidianConfig = readObsidianVaultConfig(project.rootPath);
       return {
         project,
         folderLabel: basename(project.rootPath),
         resolvedInstructionsFile: resolveInstructionsFileName(project.rootPath, manifest.data),
         manifest: manifest.data,
         manifestSha256: manifest.sha256,
+        ...(obsidianConfig.detected ? { obsidianConfig } : {}),
         ...(manifest.corruptError ? { manifestError: manifest.corruptError } : {}),
         ...(manifest.readOnlyHigherVersion ? { manifestReadOnlyHigherVersion: true } : {}),
         automations: automations.items,
@@ -840,11 +803,10 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const projectId = text(input.projectId ?? input.id, 'projectId', 200);
       assertProjectManagerDirectOrigin(input, projectId);
       const current = get(projectId);
-      const archived = input.archived !== false;
       const updated: ProjectRecord = {
         ...current,
         version: current.version + 1,
-        archived,
+        archived: input.archived !== false,
         updatedAt: nowFn(),
       };
       store.put<ProjectRecord>(STORE_TABLES.projects, updated);
@@ -861,27 +823,24 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       return status;
     },
     'projects.automations.approve': (input) => ({ consent: approveAutomation(input) }),
-    'projects.memory.list': (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      return { files: listProjectMemoryFiles(project.rootPath) };
-    },
-    'projects.memory.get': (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      const fileName = optionalText(input.fileName, 'fileName', 160);
-      return readProjectMemoryFile(project.rootPath, fileName);
-    },
+    'projects.memory.list': (input) => ({
+      files: listProjectMemoryFiles(get(text(input.projectId, 'projectId', 200)).rootPath),
+    }),
+    'projects.memory.get': (input) =>
+      readProjectMemoryFile(
+        get(text(input.projectId, 'projectId', 200)).rootPath,
+        optionalText(input.fileName, 'fileName', 160),
+      ),
     'projects.memory.put': (input) => {
       const projectId = text(input.projectId, 'projectId', 200);
       assertProjectManagerDirectOrigin(input, projectId);
       const project = get(projectId);
       const fileName = optionalText(input.fileName, 'fileName', 160);
-      const content = typeof input.content === 'string' ? input.content : '';
-      const expectedSha256 = optionalText(input.expectedSha256, 'expectedSha256', 128);
       projectWatcher.markInternalWrite(project.id, `.tidehand/memory/${fileName ?? 'MEMORY.md'}`);
       const res = writeProjectMemoryFile(project, {
         fileName,
-        content,
-        expectedSha256,
+        content: typeof input.content === 'string' ? input.content : '',
+        expectedSha256: optionalText(input.expectedSha256, 'expectedSha256', 128),
         auth: { isOwnerUiEdit: true },
         nowMs: nowFn(),
       });
@@ -993,6 +952,15 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       pauseUnapprovedMaterializedAutomations(project, consent.items);
       return listProjectSchedules(store, project, { nowMs: nowFn() });
     },
+    ...createProjectV10Handlers({
+      store,
+      aclStore,
+      dataRoot: options.dataRoot,
+      getProject: get,
+      markInternalWrite: (id, rel) => projectWatcher.markInternalWrite(id, rel),
+      scheduleDelta: (p, rels, full) => projectIndexer.scheduleDelta(p, rels, full),
+      now: nowFn,
+    }),
     ...createProjectSearchAndMediaHandlers({
       store,
       dataRoot: options.dataRoot,
@@ -1125,8 +1093,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     },
     'projects.config.exportBundle': (input) => {
       assertOwnerDirectOrigin(input);
-      const projectId = text(input.projectId, 'projectId', 200);
-      return { bundle: exportConfigBundle(projectId) };
+      return { bundle: exportConfigBundle(text(input.projectId, 'projectId', 200)) };
     },
     'projects.config.importBundle': (input) => importConfigBundle(input),
     ...createProjectRemoteAdminHandlers({

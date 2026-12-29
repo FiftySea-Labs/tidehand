@@ -23,7 +23,8 @@ import {
   type LinePrefixKind,
   type MarkdownTextEdit,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import type { ProjectDocumentTemplate, ProjectPropertiesSummary } from '../../../../shared/projects';
 import { invoke } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
@@ -37,7 +38,9 @@ import {
   createWikiLinkCompletionSource,
 } from './livePreviewExtension';
 import { resolveProjectMarkdownImageUrl } from './projectAssetUrlCache';
+import { renderInlineTemplateBody, resolveProjectEmbedNote } from './editorHelpers';
 import { createSlashCommandCompletionSource } from './slashCommandExtension';
+import { createInlineTagCompletionSource, createInlineTagHighlightExtension } from './tagCompletionExtension';
 
 export type ProjectEditorMode = 'live_preview' | 'source';
 
@@ -67,6 +70,8 @@ export function ProjectMarkdownEditor(props: {
   onChange: (nextValue: string) => void;
   onSave: () => void;
   onOpenLink?: (target: string) => void;
+  onFilterByTag?: (tag: string) => void;
+  documentTemplates?: readonly ProjectDocumentTemplate[];
   onToggleOutline?: () => void;
   outlineOpen?: boolean;
   onAskAiSelection?: (action: ProjectEditorSelectionAction) => void;
@@ -93,12 +98,15 @@ export function ProjectMarkdownEditor(props: {
   const [cursorPos, setCursorPos] = createSignal<{ line: number; col: number }>({ line: 1, col: 1 });
   const [customRewriteOpen, setCustomRewriteOpen] = createSignal(false);
   const [customInstruction, setCustomInstruction] = createSignal('');
+  const [insertAiPos, setInsertAiPos] = createSignal<number | undefined>();
+  const [templatePickerPos, setTemplatePickerPos] = createSignal<number | undefined>();
   const [activeAiRequestId, setActiveAiRequestId] = createSignal<string>();
   const [lastAiRewriteParams, setLastAiRewriteParams] = createSignal<{
     from: number;
     to: number;
     originalText: string;
     instruction: string;
+    insertMode?: boolean;
   }>();
 
   let lastEmittedValue: string | undefined;
@@ -122,6 +130,30 @@ export function ProjectMarkdownEditor(props: {
       return [];
     }
   };
+
+  const queryProjectTags = async () => {
+    try {
+      const res = await invoke<ProjectPropertiesSummary>('projects.files.propertiesSummary', {
+        projectId: props.projectId,
+      });
+      return res.tags ?? [];
+    } catch {
+      return [];
+    }
+  };
+
+  const resolveEmbedNote = (target: string, heading?: string) =>
+    resolveProjectEmbedNote(props.projectId, target, heading);
+
+  function insertTemplateAtCursor(tpl: ProjectDocumentTemplate) {
+    const pos = templatePickerPos();
+    setTemplatePickerPos(undefined);
+    if (!view || props.readOnly) return;
+    const body = renderInlineTemplateBody(tpl);
+    const anchor = pos !== undefined ? Math.min(pos, view.state.doc.length) : view.state.selection.main.head;
+    view.dispatch({ changes: { from: anchor, to: anchor, insert: body }, selection: { anchor: anchor + body.length } });
+    view.focus();
+  }
 
   const queryFileHeadings = async (fileTarget: string) => {
     try {
@@ -159,6 +191,8 @@ export function ProjectMarkdownEditor(props: {
         createMarkdownLivePreviewExtension({
           onOpenLink: (target) => props.onOpenLink?.(target),
           imageResolver,
+          embedNoteResolver: resolveEmbedNote,
+          embedCacheScope: `${remote.activeHost()?.hostId ?? 'local'}::${props.projectId}`,
           labels: {
             loadRemoteImage: t('desktop.projects.widgetLoadRemoteImage'),
             addRow: t('desktop.projects.widgetAddRow'),
@@ -169,6 +203,7 @@ export function ProjectMarkdownEditor(props: {
             renderingDiagram: t('desktop.projects.widgetRenderingDiagram'),
           },
         }),
+        createInlineTagHighlightExtension(props.onFilterByTag),
       ];
     }
     return [];
@@ -303,16 +338,18 @@ export function ProjectMarkdownEditor(props: {
 
   async function triggerInlineAiRewrite(
     instruction: string,
-    overrideRange?: { from: number; to: number; originalText: string },
+    overrideRange?: { from: number; to: number; originalText: string; insertMode?: boolean },
   ) {
     if (!view || props.readOnly) return;
+    const cursorInsert = overrideRange?.insertMode ?? (insertAiPos() !== undefined && !selectionState().text);
     const sel = overrideRange ?? {
-      from: selectionState().from,
-      to: selectionState().to,
-      originalText: selectionState().text,
+      from: cursorInsert ? (insertAiPos() ?? view.state.selection.main.head) : selectionState().from,
+      to: cursorInsert ? (insertAiPos() ?? view.state.selection.main.head) : selectionState().to,
+      originalText: cursorInsert ? '' : selectionState().text,
+      insertMode: cursorInsert,
     };
     const cleanInstruction = instruction.trim();
-    if (!sel.originalText || !cleanInstruction) return;
+    if ((!sel.insertMode && !sel.originalText) || !cleanInstruction) return;
     if (sel.originalText.length > MAX_INLINE_AI_SELECTION) {
       toast.info(t('desktop.projects.aiInlineTooLong'));
       return;
@@ -323,6 +360,7 @@ export function ProjectMarkdownEditor(props: {
     setActiveAiRequestId(requestId);
     setLastAiRewriteParams({ ...sel, instruction: cleanInstruction });
     setCustomRewriteOpen(false);
+    setInsertAiPos(undefined);
     setCustomInstruction('');
 
     const docStr = view.state.doc.toString();
@@ -349,6 +387,7 @@ export function ProjectMarkdownEditor(props: {
         suffixContext,
         requestId,
         language: language(),
+        ...(sel.insertMode ? { insertMode: true } : {}),
       });
       if (activeAiRequestId() !== requestId || !view) return;
       setActiveAiRequestId(undefined);
@@ -446,8 +485,21 @@ export function ProjectMarkdownEditor(props: {
               autocompletion({
                 override: [
                   createWikiLinkCompletionSource(queryProjectFiles, queryFileHeadings),
+                  createInlineTagCompletionSource(queryProjectTags),
                   createSlashCommandCompletionSource({
                     onPickImage: () => imageInputEl?.click(),
+                    onInsertTemplate: (pos) => {
+                      const tpls = props.documentTemplates ?? [];
+                      if (tpls.length === 0) {
+                        toast.info(t('desktop.projects.slashNoTemplates'));
+                        return;
+                      }
+                      setTemplatePickerPos(pos);
+                    },
+                    onInlineAi: (pos) => {
+                      setInsertAiPos(pos);
+                      setCustomRewriteOpen(true);
+                    },
                     getDetail: (id, fallback) => {
                       const map: Record<string, string> = {
                         h1: t('desktop.projects.slashH1'),
@@ -464,6 +516,10 @@ export function ProjectMarkdownEditor(props: {
                         math: t('desktop.projects.slashMath'),
                         hr: t('desktop.projects.slashHr'),
                         date: t('desktop.projects.slashDate'),
+                        time: t('desktop.projects.slashTime'),
+                        link: t('desktop.projects.slashLink'),
+                        template: t('desktop.projects.slashTemplate'),
+                        ai: t('desktop.projects.slashAi'),
                         image: t('desktop.projects.slashImage'),
                       };
                       return map[id] ?? fallback;
@@ -711,6 +767,8 @@ export function ProjectMarkdownEditor(props: {
       lastEmittedValue = props.value;
       setSelectionState({ from: 0, to: 0, text: '' });
       setCustomRewriteOpen(false);
+      setInsertAiPos(undefined);
+      setTemplatePickerPos(undefined);
       props.onComposingChange?.(false);
       discardInlineAiDiff();
       view.setState(createEditorStateForDoc(props.value, props.mode, isMd, Boolean(props.readOnly)));
@@ -939,6 +997,63 @@ export function ProjectMarkdownEditor(props: {
               <Icon name="list" size="xs" />
             </button>
           </Show>
+        </div>
+      </Show>
+
+      <Show when={templatePickerPos() !== undefined && !props.readOnly}>
+        <div class="project-ai-selection-bar">
+          <span class="project-conv-meta">{t('desktop.projects.slashTemplate')}</span>
+          <For each={props.documentTemplates ?? []}>
+            {(tpl) => (
+              <button type="button" class="project-ghost-btn" onClick={() => insertTemplateAtCursor(tpl)}>
+                <Icon name="sparkles" size="xs" />
+                <span>{tpl.label}</span>
+              </button>
+            )}
+          </For>
+          <button type="button" class="icon-button" onClick={() => setTemplatePickerPos(undefined)}>
+            <Icon name="close" size="xs" />
+          </button>
+        </div>
+      </Show>
+
+      <Show when={insertAiPos() !== undefined && !selectionState().text && !props.readOnly}>
+        <div class="project-ai-selection-bar">
+          <form
+            class="project-ai-custom-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void triggerInlineAiRewrite(customInstruction());
+            }}
+          >
+            <Icon name="sparkles" size="xs" />
+            <input
+              type="text"
+              class="project-property-input"
+              placeholder={t('desktop.projects.slashAiPlaceholder')}
+              value={customInstruction()}
+              onInput={(e) => setCustomInstruction(e.currentTarget.value)}
+              autofocus
+            />
+            <button
+              type="submit"
+              class="project-neutral-cta"
+              style={{ height: '24px', padding: '0 10px', 'font-size': '11.5px' }}
+              disabled={!customInstruction().trim()}
+            >
+              {t('desktop.projects.aiInlineApply')}
+            </button>
+            <button
+              type="button"
+              class="icon-button"
+              onClick={() => {
+                setInsertAiPos(undefined);
+                setCustomRewriteOpen(false);
+              }}
+            >
+              <Icon name="close" size="xs" />
+            </button>
+          </form>
         </div>
       </Show>
 

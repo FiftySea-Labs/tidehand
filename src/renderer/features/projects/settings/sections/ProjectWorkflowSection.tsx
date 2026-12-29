@@ -1,11 +1,16 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import type { PluginCatalogItem } from '../../../../../shared/plugins';
-import type { ProjectDocumentTemplate } from '../../../../../shared/projects';
+import {
+  DEFAULT_PROJECT_DAILY_NOTE_PATH_TEMPLATE,
+  isProjectDailyNoteEnabled,
+  type ProjectDocumentTemplate,
+} from '../../../../../shared/projects';
 import { resolveScenarioPackLabel, type ScenarioPackSummary } from '../../../../../shared/scenario-packs';
 import { createHostQuery, invoke, refreshHostViews } from '../../../../app/host';
 import { usePreferences } from '../../../../i18n/preferences';
 import { Action, Modal } from '../../../../ui/components';
 import { Icon } from '../../../../ui/icons';
+import { SwitchField } from '../../../../ui/live';
 import { SelectMenu } from '../../../../ui/SelectMenu';
 import { toast } from '../../../../ui/toast';
 import { navigateToSetting } from '../../../settings/search/anchor';
@@ -39,6 +44,12 @@ export function ProjectWorkflowSection(props: {
   const [immutablePickerOpen, setImmutablePickerOpen] = createSignal(false);
   const [busyInstant, setBusyInstant] = createSignal(false);
 
+  const [dailyEnabledDraft, setDailyEnabledDraft] = createSignal(
+    untrack(() => isProjectDailyNoteEnabled(props.detail?.manifest?.dailyNote)),
+  );
+  const [dailyRolloverDraft, setDailyRolloverDraft] = createSignal(
+    untrack(() => props.detail?.manifest?.dailyNote?.rolloverUnfinishedTasks === true),
+  );
   const [dailyPathDraft, setDailyPathDraft] = createSignal(
     untrack(() => props.detail?.manifest?.dailyNote?.pathTemplate ?? ''),
   );
@@ -52,12 +63,16 @@ export function ProjectWorkflowSection(props: {
 
   createEffect(
     () => ({
+      dailyEnabled: isProjectDailyNoteEnabled(props.detail?.manifest?.dailyNote),
+      dailyRollover: props.detail?.manifest?.dailyNote?.rolloverUnfinishedTasks === true,
       dailyPath: props.detail?.manifest?.dailyNote?.pathTemplate ?? '',
       dailyTitle: props.detail?.manifest?.dailyNote?.titleTemplate ?? '',
       assetsDir: props.detail?.manifest?.assetsDir ?? '',
     }),
-    ({ dailyPath, dailyTitle, assetsDir }) => {
+    ({ dailyEnabled, dailyRollover, dailyPath, dailyTitle, assetsDir }) => {
       if (!untrack(savingAuthoring)) {
+        setDailyEnabledDraft(dailyEnabled);
+        setDailyRolloverDraft(dailyRollover);
         setDailyPathDraft(dailyPath);
         setDailyTitleDraft(dailyTitle);
         setAssetsDirDraft(assetsDir);
@@ -101,23 +116,45 @@ export function ProjectWorkflowSection(props: {
 
   const authoringDirty = () =>
     props.access.canEditWorkflow &&
-    (dailyPathDraft().trim() !== (props.detail?.manifest?.dailyNote?.pathTemplate ?? '') ||
+    (dailyEnabledDraft() !== isProjectDailyNoteEnabled(props.detail?.manifest?.dailyNote) ||
+      dailyRolloverDraft() !== (props.detail?.manifest?.dailyNote?.rolloverUnfinishedTasks === true) ||
+      dailyPathDraft().trim() !== (props.detail?.manifest?.dailyNote?.pathTemplate ?? '') ||
       dailyTitleDraft().trim() !== (props.detail?.manifest?.dailyNote?.titleTemplate ?? '') ||
       assetsDirDraft().trim() !== (props.detail?.manifest?.assetsDir ?? ''));
+
+  function handleToggleDailyEnabled(next: boolean) {
+    setDailyEnabledDraft(next);
+    if (next && !dailyPathDraft().trim()) {
+      const obsPath = props.detail?.obsidianConfig?.dailyNotesPathTemplate;
+      setDailyPathDraft(obsPath || DEFAULT_PROJECT_DAILY_NOTE_PATH_TEMPLATE);
+      setDailyRolloverDraft(true);
+    }
+  }
 
   async function saveAuthoring() {
     if (!props.access.canEditWorkflow || savingAuthoring()) return;
     setSavingAuthoring(true);
     try {
-      const nextDailyPath = dailyPathDraft().trim();
+      const nextDailyEnabled = dailyEnabledDraft();
+      const nextDailyPath =
+        dailyPathDraft().trim() ||
+        (nextDailyEnabled
+          ? (props.detail?.obsidianConfig?.dailyNotesPathTemplate ?? DEFAULT_PROJECT_DAILY_NOTE_PATH_TEMPLATE)
+          : '');
       const nextDailyTitle = dailyTitleDraft().trim();
       const nextAssets = assetsDirDraft().trim();
       await invoke('projects.update', {
         projectId: props.project.id,
         expectedVersion: props.project.version,
-        dailyNote: nextDailyPath
-          ? { pathTemplate: nextDailyPath, ...(nextDailyTitle ? { titleTemplate: nextDailyTitle } : {}) }
-          : null,
+        dailyNote:
+          nextDailyEnabled || nextDailyPath
+            ? {
+                enabled: nextDailyEnabled,
+                pathTemplate: nextDailyPath,
+                ...(nextDailyTitle ? { titleTemplate: nextDailyTitle } : {}),
+                ...(dailyRolloverDraft() ? { rolloverUnfinishedTasks: true } : {}),
+              }
+            : null,
         assetsDir: nextAssets ? nextAssets : null,
       });
       refreshHostViews();
@@ -138,6 +175,8 @@ export function ProjectWorkflowSection(props: {
           saving,
           onSave: saveAuthoring,
           onDiscard: () => {
+            setDailyEnabledDraft(isProjectDailyNoteEnabled(props.detail?.manifest?.dailyNote));
+            setDailyRolloverDraft(props.detail?.manifest?.dailyNote?.rolloverUnfinishedTasks === true);
             setDailyPathDraft(props.detail?.manifest?.dailyNote?.pathTemplate ?? '');
             setDailyTitleDraft(props.detail?.manifest?.dailyNote?.titleTemplate ?? '');
             setAssetsDirDraft(props.detail?.manifest?.assetsDir ?? '');
@@ -394,34 +433,46 @@ export function ProjectWorkflowSection(props: {
         </div>
 
         <div class="ps-row is-stacked">
-          <div class="ps-row-copy">
-            <span class="ps-row-label">{t('desktop.projects.settingsDailyNote')}</span>
-            <span class="ps-row-desc">{t('desktop.projects.settingsDailyNoteHint')}</span>
-          </div>
-          <div class="ps-field-grid">
-            <label class="ps-field-label">
-              <span>{t('desktop.projects.settingsDailyNotePath')}</span>
-              <input
-                type="text"
-                class="project-settings-input"
-                placeholder="01-Daily/{{YYYY}}/{{YYYY-MM-DD}}.md"
-                value={dailyPathDraft()}
-                disabled={!props.access.canEditWorkflow}
-                onInput={(e) => setDailyPathDraft(e.currentTarget.value)}
-              />
-            </label>
-            <label class="ps-field-label">
-              <span>{t('desktop.projects.settingsDailyNoteTitle')}</span>
-              <input
-                type="text"
-                class="project-settings-input"
-                placeholder="{{YYYY-MM-DD}}"
-                value={dailyTitleDraft()}
-                disabled={!props.access.canEditWorkflow}
-                onInput={(e) => setDailyTitleDraft(e.currentTarget.value)}
-              />
-            </label>
-          </div>
+          <SwitchField
+            label={t('desktop.projects.settingsDailyNoteEnable')}
+            description={t('desktop.projects.settingsDailyNoteEnableHint')}
+            checked={dailyEnabledDraft()}
+            disabled={!props.access.canEditWorkflow || savingAuthoring()}
+            onChange={handleToggleDailyEnabled}
+          />
+          <Show when={dailyEnabledDraft()}>
+            <div class="ps-field-grid">
+              <label class="ps-field-label">
+                <span>{t('desktop.projects.settingsDailyNotePath')}</span>
+                <input
+                  type="text"
+                  class="project-settings-input"
+                  placeholder="01-Daily/{{YYYY}}/{{YYYY-MM-DD}}.md"
+                  value={dailyPathDraft()}
+                  disabled={!props.access.canEditWorkflow}
+                  onInput={(e) => setDailyPathDraft(e.currentTarget.value)}
+                />
+              </label>
+              <label class="ps-field-label">
+                <span>{t('desktop.projects.settingsDailyNoteTitle')}</span>
+                <input
+                  type="text"
+                  class="project-settings-input"
+                  placeholder="{{YYYY-MM-DD}}"
+                  value={dailyTitleDraft()}
+                  disabled={!props.access.canEditWorkflow}
+                  onInput={(e) => setDailyTitleDraft(e.currentTarget.value)}
+                />
+              </label>
+            </div>
+            <SwitchField
+              label={t('desktop.projects.settingsDailyNoteRollover')}
+              description={t('desktop.projects.settingsDailyNoteRolloverHint')}
+              checked={dailyRolloverDraft()}
+              disabled={!props.access.canEditWorkflow || savingAuthoring()}
+              onChange={setDailyRolloverDraft}
+            />
+          </Show>
         </div>
 
         <div class="ps-row">

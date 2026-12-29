@@ -5,6 +5,12 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import { blockChatMath, inlineChatMath } from '@tidehand/composer-kit';
 import { createTideHandCmTheme } from './cmTheme';
 import {
+  CalloutHeaderWidget,
+  EmbedNoteWidget,
+  parseCalloutHeaderLine,
+  type EmbedNoteResolver,
+} from './calloutAndEmbedWidgets';
+import {
   CheckboxWidget,
   HorizontalRuleWidget,
   ImagePreviewWidget,
@@ -22,8 +28,12 @@ export interface LivePreviewCallbacks {
   onOpenLink?: (target: string) => void;
   onToggleCheckbox?: (from: number, to: number, checked: boolean) => void;
   imageResolver?: LivePreviewImageResolver;
+  embedNoteResolver?: EmbedNoteResolver;
+  embedCacheScope?: string;
   labels?: LivePreviewWidgetLabels;
 }
+
+const EMBED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif|svg|bmp)$/i;
 
 function stateSelectionOverlaps(state: EditorState, from: number, to: number): boolean {
   for (const range of state.selection.ranges) {
@@ -155,6 +165,28 @@ function buildBlockPreviewDecorations(state: EditorState, callbacks: LivePreview
         return false;
       }
 
+      if (name === 'Blockquote') {
+        if (!stateSelectionOverlaps(state, node.from, node.to)) {
+          const firstLine = state.doc.lineAt(node.from);
+          const parsedCallout = parseCalloutHeaderLine(firstLine.text);
+          if (parsedCallout) {
+            const rawBlock = state.doc.sliceString(node.from, node.to);
+            const rawLines = rawBlock.split(/\r?\n/).slice(1);
+            const bodyLines = rawLines.map((ln) => ln.replace(/^\s*>\s?/, ''));
+            items.push({
+              from: node.from,
+              to: node.to,
+              deco: Decoration.replace({
+                block: true,
+                widget: new CalloutHeaderWidget(parsedCallout, bodyLines),
+              }),
+            });
+            return false;
+          }
+        }
+        return;
+      }
+
       if (name === 'Table') {
         if (!stateSelectionOverlaps(state, node.from, node.to)) {
           const raw = state.doc.sliceString(node.from, node.to);
@@ -235,6 +267,52 @@ function buildBlockPreviewDecorations(state: EditorState, callbacks: LivePreview
       }
     }
     pos += 1;
+  }
+
+  // Scan standalone Obsidian `![[target]]` / `![[image.png|400]]` / `![[note#heading]]` lines outside code ranges.
+  for (let lineNo = 1; lineNo <= state.doc.lines; lineNo += 1) {
+    const ln = state.doc.line(lineNo);
+    if (frontmatterEndPos > 0 && ln.to <= frontmatterEndPos) continue;
+    if (isInsideCode(ln.from, ln.to) || stateSelectionOverlaps(state, ln.from, ln.to)) continue;
+    const embedMatch = /^\s*!\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]\s*$/.exec(ln.text);
+    if (!embedMatch?.[1]) continue;
+    const rawTarget = embedMatch[1].trim();
+    const pipeArg = embedMatch[2]?.trim();
+    const [filePart, headingPart] = rawTarget.split('#');
+    const cleanFile = (filePart ?? '').trim();
+    if (!cleanFile) continue;
+    if (EMBED_IMAGE_EXT_RE.test(cleanFile)) {
+      items.push({
+        from: ln.from,
+        to: ln.to,
+        deco: Decoration.replace({
+          block: true,
+          widget: new ImagePreviewWidget(
+            cleanFile,
+            pipeArg && !/^\d+$/.test(pipeArg) ? pipeArg : cleanFile,
+            '',
+            true,
+            callbacks.imageResolver,
+            callbacks.labels,
+          ),
+        }),
+      });
+    } else {
+      items.push({
+        from: ln.from,
+        to: ln.to,
+        deco: Decoration.replace({
+          block: true,
+          widget: new EmbedNoteWidget(
+            callbacks.embedCacheScope ?? 'default',
+            cleanFile,
+            headingPart?.trim() || undefined,
+            callbacks.embedNoteResolver,
+            callbacks.onOpenLink,
+          ),
+        }),
+      });
+    }
   }
 
   items.sort((a, b) => a.from - b.from || a.to - b.to);
@@ -528,7 +606,7 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
           if (sliceStart < to) {
             const slice = view.state.doc.sliceString(sliceStart, to);
 
-            const wikiRe = /\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g;
+            const wikiRe = /(?<!!)\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g;
             let wm: RegExpExecArray | null;
             while ((wm = wikiRe.exec(slice)) !== null) {
               const mFrom = sliceStart + wm.index;

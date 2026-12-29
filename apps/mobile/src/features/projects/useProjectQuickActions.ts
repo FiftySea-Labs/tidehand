@@ -1,4 +1,4 @@
-import type { MobileProjectQuickAction } from './projectClient';
+import type { MobileProjectCaptureFieldSpec, MobileProjectQuickAction } from './projectClient';
 
 export type ProjectQuickActionDispatch =
   | {
@@ -7,7 +7,15 @@ export type ProjectQuickActionDispatch =
       targetEntity?: { kind: 'bot' | 'group'; id: string };
       dispatchMode?: 'parallel' | 'sequential';
     }
-  | { type: 'open_capture'; title: string; targetDir: string }
+  | {
+      type: 'open_capture';
+      title: string;
+      targetDir: string;
+      templateId?: string;
+      captureMode?: 'new_file' | 'append_daily';
+      targetPathTemplate?: string;
+      fields?: MobileProjectCaptureFieldSpec[];
+    }
   | { type: 'open_flows'; flowId?: string }
   | { type: 'open_tasks' };
 
@@ -29,6 +37,10 @@ export function resolveProjectQuickActionDispatch(params: {
       type: 'open_capture',
       title: action.label,
       targetDir: action.targetDir ?? inboxDir ?? '',
+      ...(action.templateId ? { templateId: action.templateId } : {}),
+      ...(action.captureMode ? { captureMode: action.captureMode } : {}),
+      ...(action.targetPathTemplate ? { targetPathTemplate: action.targetPathTemplate } : {}),
+      ...(action.fields && action.fields.length > 0 ? { fields: action.fields } : {}),
     };
   }
 

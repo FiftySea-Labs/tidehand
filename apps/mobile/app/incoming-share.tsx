@@ -181,9 +181,19 @@ export default function IncomingShareScreen() {
     const mm = String(now.getMonth() + 1).padStart(2, '0');
     const dd = String(now.getDate()).padStart(2, '0');
     const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    // Expand the capture-time local calendar date so offline shares queued before midnight
-    // never drift into tomorrow's daily note upon reconnect.
-    const dailyRelPath = `01-Daily/${yyyy}/${yyyy}-${mm}/${yyyy}-${mm}-${dd}.md`;
+    // Expand the capture-time local calendar date honoring the project's configured dailyNote.pathTemplate
+    // so offline shares queued before midnight never drift into tomorrow's daily note upon reconnect.
+    const rawDailyTpl =
+      selectedProject.dailyNotePathTemplate?.trim() || '01-Daily/{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md';
+    const expandedDaily = rawDailyTpl
+      .replace(/\{\{YYYY-MM-DD\}\}/g, `${yyyy}-${mm}-${dd}`)
+      .replace(/\{\{date\}\}/g, `${yyyy}-${mm}-${dd}`)
+      .replace(/\{\{YYYY-MM\}\}/g, `${yyyy}-${mm}`)
+      .replace(/\{\{YYYY\}\}/g, yyyy)
+      .replace(/\{\{MM\}\}/g, mm)
+      .replace(/\{\{DD\}\}/g, dd)
+      .replace(/^\/+/, '');
+    const dailyRelPath = /\.(md|markdown|txt)$/i.test(expandedDaily) ? expandedDaily : `${expandedDaily}.md`;
     const appendBody = [trimmedNote, batch.text?.trim(), batch.url?.trim()].filter(Boolean).join('\n\n');
 
     if (!isOnline) {

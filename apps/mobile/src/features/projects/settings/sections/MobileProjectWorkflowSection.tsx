@@ -1,6 +1,6 @@
 import { enSharedCatalog, normalizeLocale, translateForShared, type SharedStaticKey } from '@tidehand/i18n';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { mobileToast } from '../../../../components/toast';
 import { tMobile, type MobileLanguage } from '../../../../i18n';
 import type { MobileTheme } from '../../../../theme/tokens';
@@ -13,6 +13,7 @@ import {
 } from '../../../settings/components/SettingsPrimitives';
 import type { MobileProjectDetail, MobileProjectDocumentTemplate } from '../../projectClient';
 import type { MobileProjectUpdateParams } from '../../projectGovernanceClient';
+import { DEFAULT_MOBILE_DAILY_NOTE_PATH_TEMPLATE, isMobileProjectDailyNoteEnabled } from '../../projectV10Client';
 import type { MobileProjectTemplateItem } from '../../projectV3Client';
 import type { MobileProjectSettingsAccess } from '../mobile-project-settings-access';
 
@@ -53,6 +54,8 @@ export function MobileProjectWorkflowSection(props: {
   const [focusPickerOpen, setFocusPickerOpen] = useState(false);
   const [applyingPack, setApplyingPack] = useState(false);
 
+  const [dailyEnabled, setDailyEnabled] = useState(isMobileProjectDailyNoteEnabled(manifest?.dailyNote));
+  const [dailyRollover, setDailyRollover] = useState(manifest?.dailyNote?.rolloverUnfinishedTasks === true);
   const [dailyPath, setDailyPath] = useState(manifest?.dailyNote?.pathTemplate ?? '');
   const [dailyTitle, setDailyTitle] = useState(manifest?.dailyNote?.titleTemplate ?? '');
   const [assetsDir, setAssetsDir] = useState(manifest?.assetsDir ?? '');
@@ -61,10 +64,18 @@ export function MobileProjectWorkflowSection(props: {
   const [savingTpl, setSavingTpl] = useState(false);
 
   useEffect(() => {
+    setDailyEnabled(isMobileProjectDailyNoteEnabled(manifest?.dailyNote));
+    setDailyRollover(manifest?.dailyNote?.rolloverUnfinishedTasks === true);
     setDailyPath(manifest?.dailyNote?.pathTemplate ?? '');
     setDailyTitle(manifest?.dailyNote?.titleTemplate ?? '');
     setAssetsDir(manifest?.assetsDir ?? '');
-  }, [manifest?.assetsDir, manifest?.dailyNote?.pathTemplate, manifest?.dailyNote?.titleTemplate]);
+  }, [
+    manifest?.assetsDir,
+    manifest?.dailyNote?.enabled,
+    manifest?.dailyNote?.pathTemplate,
+    manifest?.dailyNote?.rolloverUnfinishedTasks,
+    manifest?.dailyNote?.titleTemplate,
+  ]);
 
   useEffect(() => {
     if (!access.canApplyScenarioPack || !props.onListTemplates) return;
@@ -90,7 +101,9 @@ export function MobileProjectWorkflowSection(props: {
 
   const authoringDirty =
     access.canEditWorkflow &&
-    (dailyPath.trim() !== (manifest?.dailyNote?.pathTemplate ?? '') ||
+    (dailyEnabled !== isMobileProjectDailyNoteEnabled(manifest?.dailyNote) ||
+      dailyRollover !== (manifest?.dailyNote?.rolloverUnfinishedTasks === true) ||
+      dailyPath.trim() !== (manifest?.dailyNote?.pathTemplate ?? '') ||
       dailyTitle.trim() !== (manifest?.dailyNote?.titleTemplate ?? '') ||
       assetsDir.trim() !== (manifest?.assetsDir ?? ''));
 
@@ -98,15 +111,35 @@ export function MobileProjectWorkflowSection(props: {
     props.onDirtyChange?.(authoringDirty || Boolean(tplDraft));
   }, [authoringDirty, props.onDirtyChange, tplDraft]);
 
+  const handleToggleDailyEnabled = (next: boolean) => {
+    setDailyEnabled(next);
+    if (next && !dailyPath.trim()) {
+      setDailyPath(detail.obsidianConfig?.dailyNotesPathTemplate || DEFAULT_MOBILE_DAILY_NOTE_PATH_TEMPLATE);
+      setDailyRollover(true);
+    }
+  };
+
   const handleSaveAuthoring = async () => {
     if (!access.canEditWorkflow || savingAuthoring) return;
     setSavingAuthoring(true);
     try {
-      const p = dailyPath.trim();
+      const p =
+        dailyPath.trim() ||
+        (dailyEnabled
+          ? (detail.obsidianConfig?.dailyNotesPathTemplate ?? DEFAULT_MOBILE_DAILY_NOTE_PATH_TEMPLATE)
+          : '');
       const tt = dailyTitle.trim();
       const ad = assetsDir.trim();
       await props.onUpdateProject({
-        dailyNote: p ? { pathTemplate: p, ...(tt ? { titleTemplate: tt } : {}) } : null,
+        dailyNote:
+          dailyEnabled || p
+            ? {
+                enabled: dailyEnabled,
+                pathTemplate: p,
+                ...(tt ? { titleTemplate: tt } : {}),
+                ...(dailyRollover ? { rolloverUnfinishedTasks: true } : {}),
+              }
+            : null,
         assetsDir: ad ? ad : null,
       });
       mobileToast.success(tMobile(language, 'mobile.projects.saved'));
@@ -246,28 +279,66 @@ export function MobileProjectWorkflowSection(props: {
 
       <SettingsSection title={tMobile(language, 'mobile.projects.settingsAuthoringSection')}>
         <View style={styles.fieldPad}>
-          <Text style={[styles.fieldLabel, { color: c.muted }]}>
-            {tMobile(language, 'mobile.projects.settingsDailyNotePath')}
-          </Text>
-          <TextInput
-            value={dailyPath}
-            onChangeText={setDailyPath}
-            editable={access.canEditWorkflow}
-            placeholder="01-Daily/{{YYYY}}/{{YYYY-MM-DD}}.md"
-            placeholderTextColor={c.muted}
-            style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
-          />
-          <Text style={[styles.fieldLabel, { color: c.muted }]}>
-            {tMobile(language, 'mobile.projects.settingsDailyNoteTitle')}
-          </Text>
-          <TextInput
-            value={dailyTitle}
-            onChangeText={setDailyTitle}
-            editable={access.canEditWorkflow}
-            placeholder="{{YYYY-MM-DD}}"
-            placeholderTextColor={c.muted}
-            style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
-          />
+          <View
+            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}
+          >
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={[styles.fieldLabel, { color: c.text, fontWeight: '600' }]}>
+                {tMobile(language, 'mobile.projects.settingsDailyNoteEnable')}
+              </Text>
+              <Text style={{ color: c.muted, fontSize: 11.5 }}>
+                {tMobile(language, 'mobile.projects.settingsDailyNoteEnableHint')}
+              </Text>
+            </View>
+            <Switch
+              value={dailyEnabled}
+              disabled={!access.canEditWorkflow || savingAuthoring}
+              onValueChange={handleToggleDailyEnabled}
+            />
+          </View>
+          {dailyEnabled ? (
+            <>
+              <Text style={[styles.fieldLabel, { color: c.muted }]}>
+                {tMobile(language, 'mobile.projects.settingsDailyNotePath')}
+              </Text>
+              <TextInput
+                value={dailyPath}
+                onChangeText={setDailyPath}
+                editable={access.canEditWorkflow}
+                placeholder="01-Daily/{{YYYY}}/{{YYYY-MM-DD}}.md"
+                placeholderTextColor={c.muted}
+                style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
+              />
+              <Text style={[styles.fieldLabel, { color: c.muted }]}>
+                {tMobile(language, 'mobile.projects.settingsDailyNoteTitle')}
+              </Text>
+              <TextInput
+                value={dailyTitle}
+                onChangeText={setDailyTitle}
+                editable={access.canEditWorkflow}
+                placeholder="{{YYYY-MM-DD}}"
+                placeholderTextColor={c.muted}
+                style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
+              />
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginVertical: 6,
+                }}
+              >
+                <Text style={{ color: c.textSecondary, fontSize: 12.5, flex: 1, paddingRight: 8 }}>
+                  {tMobile(language, 'mobile.projects.settingsDailyNoteRollover')}
+                </Text>
+                <Switch
+                  value={dailyRollover}
+                  disabled={!access.canEditWorkflow || savingAuthoring}
+                  onValueChange={setDailyRollover}
+                />
+              </View>
+            </>
+          ) : null}
           <Text style={[styles.fieldLabel, { color: c.muted }]}>
             {tMobile(language, 'mobile.projects.settingsAssetsDir')}
           </Text>

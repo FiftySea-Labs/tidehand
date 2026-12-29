@@ -12,6 +12,7 @@ import { Icon, type IconName } from '../../ui/icons';
 import { GlidingHighlight } from '../../ui/motion/GlidingHighlight';
 import { SectionErrorBoundary } from '../../ui/SectionErrorBoundary';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { dispatchProjectCommand } from '../projects/useProjectPageCommands';
 import { BatchModelSwitchModal } from '../settings/BatchModelSwitchModal';
 import '../settings/settings-overview.css';
 import type { ModelDirectory } from '../settings/model-types';
@@ -387,6 +388,52 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
           props.onOpenGuidedCreate?.();
         },
       });
+    }
+
+    if (props.currentPage?.startsWith('projects/')) {
+      const activeProjectId = props.currentPage.slice('projects/'.length).split('?')[0];
+      list.push(
+        {
+          id: 'cmd:project-today-journal',
+          title: t('desktop.projects.openTodayJournalTooltip'),
+          keywords: 'daily journal today note riji meiri',
+          icon: 'calendar',
+          execute: () => {
+            props.onClose();
+            dispatchProjectCommand({ action: 'open_today_journal', projectId: activeProjectId });
+          },
+        },
+        {
+          id: 'cmd:project-tasks-tags',
+          title: t('desktop.projects.railTagsTasks'),
+          keywords: 'tasks tags todo renwu biaoqian',
+          icon: 'checklist',
+          execute: () => {
+            props.onClose();
+            dispatchProjectCommand({ action: 'open_tasks_tags', projectId: activeProjectId });
+          },
+        },
+        {
+          id: 'cmd:project-zen-mode',
+          title: t('desktop.projects.zenModeEnter'),
+          keywords: 'zen focus mode chan zhuanzhu',
+          icon: 'expand',
+          execute: () => {
+            props.onClose();
+            dispatchProjectCommand({ action: 'toggle_zen', projectId: activeProjectId });
+          },
+        },
+        {
+          id: 'cmd:project-search-files',
+          title: t('desktop.projects.searchProjectTitle'),
+          keywords: 'search files project switcher sousuo wenjian',
+          icon: 'search',
+          execute: () => {
+            props.onClose();
+            dispatchProjectCommand({ action: 'open_search', projectId: activeProjectId });
+          },
+        },
+      );
     }
 
     if (canManage() && props.onNew) {

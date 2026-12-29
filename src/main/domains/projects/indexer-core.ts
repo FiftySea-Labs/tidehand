@@ -50,6 +50,7 @@ import {
   parseMarkdownFrontmatter,
   parseMarkdownFrontmatterYaml,
 } from './frontmatter';
+import { extractFrontmatterAliases, extractInlineMarkdownTags, extractMarkdownTasks } from './markdown-extractors';
 import { mergePdfSidecarWithOcr, readCachedProjectPdfOcrSidecar, type PdfSidecarPagesV1 } from './pdf-sidecar';
 import { DEFAULT_SIDECAR_EXTRACTOR_REGISTRY, getOrExtractFileSidecar } from './sidecar-extractors';
 
@@ -63,6 +64,7 @@ const MAX_FILES_PER_PROJECT_SCAN = 4_000;
 const INDEX_FRESHNESS_MS = 10_000;
 const OFFICE_INDEX_EXTS = new Set(['.docx', '.pptx']);
 const COUNTABLE_TEXT_EXTS = new Set(['.md', '.markdown', '.txt']);
+const CURRENT_MD_INDEX_SCHEMA_REV = 2;
 
 export function isCountableTextExt(ext: string): boolean {
   return COUNTABLE_TEXT_EXTS.has(ext.toLowerCase());
@@ -543,7 +545,8 @@ export function prepareIndexPayload(
         existing &&
         existing.mtimeMs === st.mtimeMs &&
         existing.size === st.size &&
-        !(isCountableTextExt(ext) && existing.wordCount === undefined)
+        !(isCountableTextExt(ext) && existing.wordCount === undefined) &&
+        !(isMd && existing.indexSchemaRev !== CURRENT_MD_INDEX_SCHEMA_REV)
       ) {
         return { action: 'skip' };
       }
@@ -555,8 +558,14 @@ export function prepareIndexPayload(
       const rawText = rawBuf.toString('utf8');
       const fm = isMd ? (parseMarkdownFrontmatterYaml(rawText) ?? parseMarkdownFrontmatter(rawText)) : undefined;
       const title = isMd ? extractTitle(rawText, fm, name) : name;
-      const fmTokens = flattenFrontmatterTokens(fm) || undefined;
-      const fmBaseText = flattenFrontmatterForFts(fm);
+      const inlineTags = isMd ? extractInlineMarkdownTags(rawText) : [];
+      const aliases = isMd ? extractFrontmatterAliases(fm) : [];
+      const tasks = isMd ? extractMarkdownTasks(rawText) : [];
+      const extraTagTokens = inlineTags.map((tag) => `tag:${tag} #${tag}`).join(' ');
+      const extraAliasTokens = aliases.join(' ');
+      const fmTokens =
+        [flattenFrontmatterTokens(fm), extraTagTokens, extraAliasTokens].filter(Boolean).join(' ') || undefined;
+      const fmBaseText = [flattenFrontmatterForFts(fm), extraTagTokens, extraAliasTokens].filter(Boolean).join('\n');
       const outboundLinks = isMd ? extractMarkdownLinks(rawText) : [];
       const extractedSidecar =
         hasSidecarExtractor && options.dataRoot
@@ -601,6 +610,10 @@ export function prepareIndexPayload(
         title,
         ...(fm ? { frontmatter: fm } : {}),
         ...(fmTokens ? { frontmatterTokens: fmTokens } : {}),
+        ...(inlineTags.length > 0 ? { inlineTags } : {}),
+        ...(aliases.length > 0 ? { aliases } : {}),
+        ...(tasks.length > 0 ? { tasks } : {}),
+        ...(isMd ? { indexSchemaRev: CURRENT_MD_INDEX_SCHEMA_REV } : {}),
         ...(outboundLinks.length > 0 ? { outboundLinks } : {}),
         ...(recordBody ? { bodyText: recordBody } : {}),
         ...(docStats ? { wordCount: docStats.words, charCount: docStats.chars } : {}),

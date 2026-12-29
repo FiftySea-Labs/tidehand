@@ -899,8 +899,11 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
         overlayScaffold: {
           directories: ['01-Daily', '03-Reviews'],
           dailyNote: {
+            enabled: true,
             pathTemplate: '01-Daily/{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md',
             titleTemplate: '{{date}}',
+            templateId: 'daily-journal',
+            rolloverUnfinishedTasks: true,
           },
           propertySchemas: {
             '01-Daily': {

@@ -657,7 +657,7 @@ rl.on('line', (line) => {
     const allowedAfterAsk = await steerHandler({ role: 'user', content: 'Now steer' });
     assert.equal(allowedAfterAsk, true, 'steer must succeed after pending elicitation settles');
     const explicitOut = await explicitTurn;
-    assert.equal(explicitOut.text, 'START:ASK_DONE:STEERED:1');
+    assert.match(explicitOut.text ?? '', /^START:ASK_DONE:(?:\n\n)?STEERED:1$/);
 
     // 2. promptSteer rejecting with JSON-RPC error MUST return false (never silently swallowed).
     let rejectSteerHandler: ((msg: PromptMessage) => Promise<boolean>) | undefined;

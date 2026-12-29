@@ -1,0 +1,209 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  ProjectFileContextResult,
+  ProjectJournalNeighborsResult,
+  ProjectPropertiesSummary,
+  ProjectTasksListResult,
+} from '../../src/shared/projects';
+import {
+  readDefaultMarkdownDocMode,
+  writeDefaultMarkdownDocMode,
+} from '../../src/renderer/features/projects/editor/projectDocModePref';
+import { ProjectContextRail } from '../../src/renderer/features/projects/ProjectContextRail';
+import { ProjectDailyNavBar } from '../../src/renderer/features/projects/ProjectDailyNavBar';
+import { ProjectTagTaskRail } from '../../src/renderer/features/projects/ProjectTagTaskRail';
+import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
+
+describe('Desktop Projects v10: Daily Journal & Obsidian Workbench', () => {
+  let view: RenderedView | undefined;
+
+  afterEach(() => {
+    view?.unmount();
+    view = undefined;
+    window.localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('defaults editable Markdown open mode to live_preview and persists user changes', () => {
+    expect(readDefaultMarkdownDocMode()).toBe('live_preview');
+    writeDefaultMarkdownDocMode('read');
+    expect(readDefaultMarkdownDocMode()).toBe('read');
+  });
+
+  it('renders ProjectDailyNavBar with prev/next dates and carries over unfinished tasks on click', async () => {
+    const rolloverCalls: Array<Record<string, unknown>> = [];
+    const onOpenRelPath = vi.fn();
+    const onMutated = vi.fn();
+
+    view = renderWithProviders(
+      () => (
+        <ProjectDailyNavBar
+          projectId="prj_1"
+          relPath="01-Daily/2026/2026-12/2026-12-29.md"
+          canWrite={true}
+          dailyEnabled={true}
+          onOpenRelPath={onOpenRelPath}
+          onMutated={onMutated}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'projects.journal.neighbors': (): ProjectJournalNeighborsResult => ({
+            isDailyNote: true,
+            date: '2026-12-29',
+            prevDate: '2026-12-28',
+            prevRelPath: '01-Daily/2026/2026-12/2026-12-28.md',
+            unfinishedFromPrev: {
+              sourceRelPath: '01-Daily/2026/2026-12/2026-12-28.md',
+              sourceDate: '2026-12-28',
+              tasks: [{ lineNumber: 5, text: 'Finish Q1 review' }],
+            },
+          }),
+          'projects.journal.rolloverTasks': (input = {}) => {
+            rolloverCalls.push(input as Record<string, unknown>);
+            return { relPath: '01-Daily/2026/2026-12/2026-12-29.md', addedCount: 1 };
+          },
+        },
+      },
+    );
+
+    await flushUi();
+    expect(view.container.textContent).toContain('2026-12-29');
+    expect(view.container.textContent).toContain('2026-12-28');
+    expect(view.container.textContent).toContain('1 unfinished task(s) from 2026-12-28');
+
+    const carryBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Carry over'),
+    );
+    expect(carryBtn).toBeTruthy();
+    carryBtn!.click();
+    await flushUi();
+    expect(rolloverCalls.length).toBe(1);
+    expect(rolloverCalls[0]?.tasks).toEqual(['Finish Q1 review']);
+    expect(onMutated).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders ProjectContextRail with backlinks, outgoing links, 1-click mention linking, and related notes', async () => {
+    const linkCalls: Array<Record<string, unknown>> = [];
+    const onMutated = vi.fn();
+
+    view = renderWithProviders(
+      () => (
+        <ProjectContextRail
+          projectId="prj_1"
+          relPath="Vision.md"
+          headings={[{ level: 1, text: 'Overview', slug: 'overview', line: 1 }]}
+          canWrite={true}
+          onJumpHeading={vi.fn()}
+          onOpenFile={vi.fn()}
+          onCreateOrOpenLink={vi.fn()}
+          onMutated={onMutated}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'projects.files.context': (): ProjectFileContextResult => ({
+            relPath: 'Vision.md',
+            backlinks: [{ relPath: 'Notes.md', name: 'Notes.md', title: 'Notes', mtimeMs: 1 }],
+            outgoingLinks: [{ rawTarget: 'Future Note', exists: false }],
+            unlinkedMentions: [
+              {
+                relPath: 'Log.md',
+                title: 'Log',
+                matchedTerm: 'Vision',
+                lineNumber: 3,
+                snippet: 'Discussed Vision today.',
+              },
+            ],
+            relatedNotes: [{ relPath: 'Strategy.md', title: 'Strategy', score: 0.85, reason: 'semantic' }],
+          }),
+          'projects.files.linkMention': (input = {}) => {
+            linkCalls.push(input as Record<string, unknown>);
+            return { relPath: 'Log.md' };
+          },
+        },
+      },
+    );
+
+    await flushUi();
+    expect(view.container.textContent).toContain('Overview');
+    expect(view.container.textContent).toContain('Notes');
+    expect(view.container.textContent).toContain('Future Note');
+    expect(view.container.textContent).toContain('Strategy');
+
+    const linkBtn = view.container.querySelector('.project-ctx-link-btn') as HTMLButtonElement | null;
+    expect(linkBtn).toBeTruthy();
+    linkBtn!.click();
+    await flushUi();
+    expect(linkCalls.length).toBe(1);
+    expect(linkCalls[0]?.sourceRelPath).toBe('Log.md');
+    expect(onMutated).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders ProjectTagTaskRail with cross-file tasks toggle and nested #tag tree', async () => {
+    const toggleCalls: Array<Record<string, unknown>> = [];
+    const onOpenSearchWithTag = vi.fn();
+
+    view = renderWithProviders(
+      () => (
+        <ProjectTagTaskRail
+          projectId="prj_1"
+          canWrite={true}
+          refreshTick={0}
+          onOpenSearchWithTag={onOpenSearchWithTag}
+          onOpenFileAtLine={vi.fn()}
+          onMutated={vi.fn()}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'projects.files.propertiesSummary': (): ProjectPropertiesSummary => ({
+            properties: [],
+            tags: [{ tag: 'work/daily', count: 3 }],
+            totalIndexedFiles: 4,
+          }),
+          'projects.tasks.list': (): ProjectTasksListResult => ({
+            totalOpen: 1,
+            totalDone: 0,
+            overdueCount: 0,
+            todayCount: 1,
+            truncated: false,
+            items: [
+              {
+                relPath: '01-Daily/2026-12-29.md',
+                fileTitle: '2026-12-29',
+                lineNumber: 4,
+                text: 'Review notes',
+                checked: false,
+                dueDate: '2026-12-29',
+                mtimeMs: 1,
+              },
+            ],
+          }),
+          'projects.tasks.toggle': (input = {}) => {
+            toggleCalls.push(input as Record<string, unknown>);
+            return { relPath: '01-Daily/2026-12-29.md', lineNumber: 4, checked: true };
+          },
+        },
+      },
+    );
+
+    await flushUi();
+    expect(view.container.textContent).toContain('Review notes');
+    const checkbox = view.container.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+    expect(checkbox).toBeTruthy();
+    checkbox!.click();
+    await flushUi();
+    expect(toggleCalls.length).toBe(1);
+
+    const tagsBtn = Array.from(view.container.querySelectorAll('button')).find((b) => b.textContent?.includes('Tags'));
+    expect(tagsBtn).toBeTruthy();
+    tagsBtn!.click();
+    await flushUi();
+    expect(view.container.textContent).toContain('#work');
+    expect(view.container.textContent).toContain('#daily');
+  });
+});

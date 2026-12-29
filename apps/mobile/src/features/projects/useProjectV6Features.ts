@@ -28,8 +28,10 @@ export function useProjectV6Features(params: {
   detail: MobileProjectDetail | null;
   isOnline: boolean;
   supportsV6: boolean;
+  supportsV10?: boolean;
   language: MobileLanguage;
   getProjectWordCountSummary: (p: { projectId: string; relDir?: string }) => Promise<MobileProjectWordCountSummary>;
+  openOrCreateProjectJournal?: (p: { projectId: string; date?: string }) => Promise<{ relPath: string }>;
   compileProjectExport: (p: {
     projectId: string;
     relDir?: string;
@@ -46,7 +48,7 @@ export function useProjectV6Features(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, openInEdit?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
 }) {
   const {
     projectId,
@@ -55,8 +57,10 @@ export function useProjectV6Features(params: {
     detail,
     isOnline,
     supportsV6,
+    supportsV10,
     language,
     getProjectWordCountSummary,
+    openOrCreateProjectJournal,
     compileProjectExport,
     createProjectEntry,
     refreshDir,
@@ -121,9 +125,16 @@ export function useProjectV6Features(params: {
   const handleCreateDailyForDate = useCallback(
     async (isoDate: string) => {
       const tpl = detail?.manifest?.dailyNote?.pathTemplate;
-      if (!projectId || !tpl || creatingDailyRef.current) return;
+      if (!projectId || (!tpl && !supportsV10) || creatingDailyRef.current) return;
       creatingDailyRef.current = true;
       try {
+        if (supportsV10 && openOrCreateProjectJournal) {
+          const res = await openOrCreateProjectJournal({ projectId, date: isoDate });
+          await refreshDir();
+          void openFileRelPath(res.relPath, false);
+          return;
+        }
+        if (!tpl) return;
         const targetRel = resolveDailyNoteTemplatePath(tpl, isoDate);
         const slash = targetRel.lastIndexOf('/');
         const res = await createProjectEntry({
@@ -142,7 +153,16 @@ export function useProjectV6Features(params: {
         creatingDailyRef.current = false;
       }
     },
-    [projectId, detail?.manifest?.dailyNote?.pathTemplate, createProjectEntry, refreshDir, openFileRelPath, language],
+    [
+      projectId,
+      detail?.manifest?.dailyNote?.pathTemplate,
+      supportsV10,
+      openOrCreateProjectJournal,
+      createProjectEntry,
+      refreshDir,
+      openFileRelPath,
+      language,
+    ],
   );
 
   return {

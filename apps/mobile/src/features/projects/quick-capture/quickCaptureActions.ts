@@ -25,13 +25,20 @@ export const QUICK_CAPTURE_DAILY_NOTE_REL_PATH = '01-Daily/{{YYYY}}/{{YYYY-MM}}/
  * Expands `{{YYYY}}`, `{{YYYY-MM}}`, and `{{YYYY-MM-DD}}` using the capture-time
  * local calendar date so pre-midnight offline entries never drift into tomorrow's note.
  */
-export function resolveQuickCaptureDailyNoteRelPath(nowDate = new Date()): string {
+export function resolveQuickCaptureDailyNoteRelPath(nowDate = new Date(), pathTemplate?: string): string {
   const yyyy = String(nowDate.getFullYear());
   const mm = String(nowDate.getMonth() + 1).padStart(2, '0');
   const dd = String(nowDate.getDate()).padStart(2, '0');
-  return QUICK_CAPTURE_DAILY_NOTE_REL_PATH.replace(/\{\{YYYY-MM-DD\}\}/g, `${yyyy}-${mm}-${dd}`)
+  const rawTpl = pathTemplate?.trim() || QUICK_CAPTURE_DAILY_NOTE_REL_PATH;
+  const resolved = rawTpl
+    .replace(/\{\{YYYY-MM-DD\}\}/g, `${yyyy}-${mm}-${dd}`)
+    .replace(/\{\{date\}\}/g, `${yyyy}-${mm}-${dd}`)
     .replace(/\{\{YYYY-MM\}\}/g, `${yyyy}-${mm}`)
-    .replace(/\{\{YYYY\}\}/g, yyyy);
+    .replace(/\{\{YYYY\}\}/g, yyyy)
+    .replace(/\{\{MM\}\}/g, mm)
+    .replace(/\{\{DD\}\}/g, dd)
+    .replace(/^\/+/, '');
+  return /\.(md|markdown|txt)$/i.test(resolved) ? resolved : `${resolved}.md`;
 }
 
 /**
@@ -160,7 +167,7 @@ export async function submitQuickCaptureText(
 
   const nowDate = params.deps?.now ? params.deps.now() : new Date();
   const hhmm = `${String(nowDate.getHours()).padStart(2, '0')}:${String(nowDate.getMinutes()).padStart(2, '0')}`;
-  const dailyRelPath = resolveQuickCaptureDailyNoteRelPath(nowDate);
+  const dailyRelPath = resolveQuickCaptureDailyNoteRelPath(nowDate, params.project.dailyNotePathTemplate);
   const markCaptured = params.deps?.onMarkTodayCaptured ?? markQuickCaptureDoneToday;
 
   if (params.isOnline) {

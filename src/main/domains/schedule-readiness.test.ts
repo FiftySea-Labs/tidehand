@@ -583,6 +583,6 @@ test('AC-1/AC-2/AC-3/AC-4: pinned Flow steps auto-allow under workspace_auto, re
     assert.equal(updateApprovals[0]?.safetyFloorCategory, 'privilege_escalation');
     assert.equal(updateApprovals[0]?.reason, 'FLOW_PERMISSION_WIDEN_CONFIRMATION');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

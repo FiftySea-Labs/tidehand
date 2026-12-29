@@ -4,8 +4,14 @@ import {
   type ProjectCalendarSubModePref,
 } from '@tidehand/composer-kit';
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
-import type { ProjectManifestV1, ProjectTimelineItem, ProjectTimelineListResult } from '../../../shared/projects';
+import {
+  isProjectDailyNoteEnabled,
+  type ProjectManifestV1,
+  type ProjectTimelineItem,
+  type ProjectTimelineListResult,
+} from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
@@ -94,6 +100,8 @@ export function ProjectFolderCalendarView(props: {
   onMutated: () => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
+  const supportsV10 = () => !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('projects-v10'));
   const now = new Date();
   const [year, setYear] = createSignal(now.getFullYear());
   const [month, setMonth] = createSignal(now.getMonth());
@@ -184,6 +192,7 @@ export function ProjectFolderCalendarView(props: {
   });
 
   const isDailyNoteDir = createMemo(() => {
+    if (!isProjectDailyNoteEnabled(props.manifest?.dailyNote)) return false;
     const tpl = props.manifest?.dailyNote?.pathTemplate;
     if (!tpl) return false;
     const cleanDir = props.relDir.replace(/^\/+|\/+$/g, '');
@@ -217,6 +226,16 @@ export function ProjectFolderCalendarView(props: {
     if (!props.canWrite || !props.manifest?.dailyNote?.pathTemplate || creatingDate()) return;
     setCreatingDate(isoDate);
     try {
+      if (supportsV10()) {
+        const res = await invoke<{ relPath: string }>('projects.journal.openOrCreate', {
+          projectId: props.projectId,
+          date: isoDate,
+        });
+        props.onMutated();
+        timelineQuery.refresh();
+        props.onSelectEntry({ kind: 'file', relPath: res.relPath });
+        return;
+      }
       const targetRel = resolveDailyNoteRelPathForDate(props.manifest.dailyNote.pathTemplate, isoDate);
       const slash = targetRel.lastIndexOf('/');
       const parentRelDir = slash > 0 ? targetRel.slice(0, slash) : '';

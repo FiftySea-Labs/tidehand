@@ -497,4 +497,8 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.xlsxRecalculatedToast': '已保存 {cell} · 重算 {count} 个关联公式',
   'mobile.projects.xlsxSavedToast': '已保存 {cell}',
   'mobile.projects.xlsxCellLoadFailed': '加载单元格原始公式失败，请重试后再编辑。',
+  'mobile.projects.settingsDailyNoteEnable': '启用每日日记',
+  'mobile.projects.settingsDailyNoteEnableHint': '开启后在本项目顶部显示一键「今日日记」入口；普通项目默认关闭。',
+  'mobile.projects.settingsDailyNoteRollover': '提示顺延昨日未完成任务',
+  'mobile.projects.openTodayJournal': '今日日记',
 });

@@ -51,6 +51,7 @@ export interface MobileProjectTemplateFocusMode {
   description?: string;
   descriptionKey?: string;
   isDefault?: boolean;
+  privacyIsolated?: boolean;
 }
 
 export interface MobileProjectTemplateItem {
@@ -115,6 +116,8 @@ export async function createRemoteProject(
     rootPath: string;
     leadBotId: string;
     templateId?: string;
+    focusMode?: string;
+    privacyIsolated?: boolean;
     icon?: string;
     color?: string;
   },
