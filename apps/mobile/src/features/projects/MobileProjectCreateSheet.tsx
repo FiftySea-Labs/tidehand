@@ -36,6 +36,8 @@ export function MobileProjectCreateSheet(props: {
     rootPath: string;
     leadBotId: string;
     templateId?: string;
+    focusMode?: string;
+    privacyIsolated?: boolean;
     icon?: string;
     color?: string;
   }) => Promise<{ project: { id: string } }>;
@@ -57,6 +59,8 @@ export function MobileProjectCreateSheet(props: {
 
   const [templates, setTemplates] = useState<MobileProjectTemplateItem[]>([]);
   const [templateId, setTemplateId] = useState('blank');
+  const [focusMode, setFocusMode] = useState<string | undefined>(undefined);
+  const [privacyIsolated, setPrivacyIsolated] = useState(false);
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('folder');
   const [color, setColor] = useState('coral');
@@ -83,6 +87,8 @@ export function MobileProjectCreateSheet(props: {
     setIcon('folder');
     setColor('coral');
     setTemplateId('blank');
+    setFocusMode(undefined);
+    setPrivacyIsolated(false);
     setNewFolderName('');
     setLeadBotId(activeBots[0]?.id ?? '');
     void loadDirs();
@@ -127,6 +133,8 @@ export function MobileProjectCreateSheet(props: {
         rootPath: selectedPath,
         leadBotId,
         templateId,
+        ...(templateId !== 'blank' && focusMode ? { focusMode } : {}),
+        ...(privacyIsolated ? { privacyIsolated: true } : {}),
         icon,
         color,
       });
@@ -358,6 +366,9 @@ export function MobileProjectCreateSheet(props: {
                       key={tpl.id}
                       onPress={() => {
                         setTemplateId(tpl.id);
+                        const defMode = tpl.focusModes?.find((m) => m.isDefault) ?? tpl.focusModes?.[0];
+                        setFocusMode(defMode?.id);
+                        setPrivacyIsolated(defMode?.privacyIsolated === true);
                         if (tpl.icon) setIcon(tpl.icon);
                         if (tpl.color) setColor(tpl.color);
                       }}
@@ -391,6 +402,44 @@ export function MobileProjectCreateSheet(props: {
                     }}
                   >
                     <Text style={[styles.meta, { color: c.muted }]}>{desc}</Text>
+                  </View>
+                );
+              })()}
+
+              {(() => {
+                const activeTpl = templates.find((item) => item.id === templateId);
+                const modes = activeTpl?.focusModes ?? [];
+                if (modes.length <= 1) return null;
+                return (
+                  <View style={{ gap: 6, marginTop: 4 }}>
+                    <Text style={[styles.label, { color: c.muted }]}>
+                      {tMobile(language, 'mobile.projects.settingsFocusMode')}
+                    </Text>
+                    <View style={styles.chipWrap}>
+                      {modes.map((m) => {
+                        const modeLabel =
+                          m.labelKey && Object.hasOwn(enSharedCatalog, m.labelKey)
+                            ? translateForShared(normalizeLocale(language))(m.labelKey as SharedStaticKey)
+                            : m.label;
+                        const active = (focusMode ?? modes.find((x) => x.isDefault)?.id) === m.id;
+                        return (
+                          <Pressable
+                            key={m.id}
+                            testID={`projectCreate.focusMode.${m.id}`}
+                            onPress={() => {
+                              setFocusMode(m.id);
+                              setPrivacyIsolated(m.privacyIsolated === true);
+                            }}
+                            style={[
+                              styles.chip,
+                              { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
+                            ]}
+                          >
+                            <Text style={[styles.chipText, { color: c.text }]}>{modeLabel}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
                   </View>
                 );
               })()}

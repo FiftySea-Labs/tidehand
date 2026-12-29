@@ -29,6 +29,7 @@ import { fuseReciprocalRank, type RrfRankedItem } from '../../storage/hybrid-ran
 import { getVectorBackendForStore, type VectorSearchHit } from '../../storage/vector-store';
 import type { SemanticIndexer } from '../semantic-indexer';
 import { extractMatchedPageFromText, matchesSearchKinds, readPdfParsedSidecar, syncProjectIndex } from './indexer-core';
+import { collectAllTagsForRecord, tagMatchesFilter } from './markdown-extractors';
 import { listProjectConversations } from './lifecycle';
 
 const DATE_LIKE_FILTER_KEYS = new Set(['date', 'updated', 'due', 'created', 'mtime']);
@@ -133,10 +134,9 @@ function matchesPropertyFilters(
     const keyLower = filterKey.toLowerCase();
     const needle = expected.toLowerCase();
     if (keyLower === 'tag' || keyLower === 'tags') {
-      const rawTags = lowerMap.get('tags') ?? lowerMap.get('tag');
-      if (!rawTags) return false;
-      const list = Array.isArray(rawTags) ? rawTags : [String(rawTags)];
-      if (!list.some((t) => t.toLowerCase().includes(needle))) return false;
+      const allTags = collectAllTagsForRecord(fm, rec.inlineTags);
+      if (allTags.length === 0) return false;
+      if (!allTags.some((t) => tagMatchesFilter(t, needle))) return false;
       continue;
     }
 
@@ -330,6 +330,17 @@ export function searchProject(
       if (matchesAllTerms(titleLower, parsedTerms)) {
         score += 70;
         matchedBy.push('title');
+      }
+      if (rec.aliases && rec.aliases.length > 0) {
+        const exactAlias = rec.aliases.some((a) => a.toLowerCase() === lowerText);
+        const partialAlias = !exactAlias && rec.aliases.some((a) => matchesAllTerms(a.toLowerCase(), parsedTerms));
+        if (exactAlias) {
+          score += 110;
+          if (!matchedBy.includes('title')) matchedBy.push('title');
+        } else if (partialAlias) {
+          score += 65;
+          if (!matchedBy.includes('title')) matchedBy.push('title');
+        }
       }
       if (fmLower && matchesAllTerms(fmLower, parsedTerms)) {
         score += 55;
@@ -698,7 +709,12 @@ export async function searchProjectHybrid(
   };
 }
 
-function linkTargetsFile(sourceRelPath: string, rawLink: string, targetRelPath: string): boolean {
+function linkTargetsFile(
+  sourceRelPath: string,
+  rawLink: string,
+  targetRelPath: string,
+  targetAliases?: readonly string[],
+): boolean {
   const targetClean = normalizeProjectRelPath(targetRelPath).toLowerCase();
   const targetBase = basename(targetClean);
   const targetStem = targetBase.replace(/\.(md|markdown)$/i, '');
@@ -714,12 +730,13 @@ function linkTargetsFile(sourceRelPath: string, rawLink: string, targetRelPath: 
   const normalizedLink = normalizeProjectRelPath(cleanLink);
   if (normalizedLink === targetClean || `${normalizedLink}.md` === targetClean) return true;
   if (normalizedLink === targetBase || normalizedLink === targetStem) return true;
+  if (targetAliases?.some((alias) => alias.trim().toLowerCase() === cleanLink)) return true;
   return false;
 }
 
 /**
  * Returns all project documents that link to `targetRelPath` via `[[wiki-links]]` or relative links,
- * strictly respecting `excludedSubdirs`.
+ * including Obsidian frontmatter `aliases`, strictly respecting `excludedSubdirs`.
  */
 export function listProjectBacklinks(
   store: Store,
@@ -735,12 +752,18 @@ export function listProjectBacklinks(
   }
   syncProjectIndex(store, project, { dataRoot: options.dataRoot });
 
+  const allRecords = store
+    .list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)
+    .filter((rec) => rec.projectId === project.id);
+  const targetRec = allRecords.find((rec) => rec.relPath === targetRelPath);
+  const targetAliases = targetRec?.aliases;
+
   const out: ProjectBacklinkEntry[] = [];
-  for (const rec of store.list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)) {
-    if (rec.projectId !== project.id || rec.relPath === targetRelPath) continue;
+  for (const rec of allRecords) {
+    if (rec.relPath === targetRelPath) continue;
     if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(project.rootPath, rec.relPath, excludedSubdirs)) continue;
     if (!rec.outboundLinks || rec.outboundLinks.length === 0) continue;
-    const hitLink = rec.outboundLinks.find((lnk) => linkTargetsFile(rec.relPath, lnk, targetRelPath));
+    const hitLink = rec.outboundLinks.find((lnk) => linkTargetsFile(rec.relPath, lnk, targetRelPath, targetAliases));
     if (!hitLink) continue;
     const { snippet } = buildBodySnippetAndLine(rec.bodyText, [hitLink]);
     out.push({
@@ -790,21 +813,16 @@ export function getProjectPropertiesSummary(
       : allRecords;
 
   for (const rec of visibleRecords) {
-    if (!rec.frontmatter) continue;
-    for (const [key, val] of Object.entries(rec.frontmatter)) {
-      const bucket = propValues.get(key) ?? [];
-      bucket.push(val);
-      propValues.set(key, bucket);
-      if (
-        (key.toLowerCase() === 'tags' || key.toLowerCase() === 'tag') &&
-        (Array.isArray(val) || typeof val === 'string')
-      ) {
-        const list = Array.isArray(val) ? val : [val];
-        for (const t of list) {
-          const clean = t.trim();
-          if (clean) tagCounts.set(clean, (tagCounts.get(clean) ?? 0) + 1);
-        }
+    if (rec.frontmatter) {
+      for (const [key, val] of Object.entries(rec.frontmatter)) {
+        const bucket = propValues.get(key) ?? [];
+        bucket.push(val);
+        propValues.set(key, bucket);
       }
+    }
+    const mergedTags = collectAllTagsForRecord(rec.frontmatter, rec.inlineTags);
+    for (const tag of mergedTags) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
     }
   }
 

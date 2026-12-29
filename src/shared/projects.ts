@@ -78,11 +78,50 @@ export interface ProjectCaptureFieldSpec {
   placement?: ProjectCaptureFieldPlacement;
 }
 
+export const DEFAULT_PROJECT_DAILY_NOTE_PATH_TEMPLATE = '01-Daily/{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md';
+
 export interface ProjectDailyNoteConfig {
+  /** Explicit per-project switch controlling Daily Journal visibility (default false when omitted on blank projects). */
+  enabled?: boolean;
   /** Relative path template with date placeholders, e.g. `01-Daily/{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md`. */
   pathTemplate: string;
   /** Optional default heading for newly created daily notes. */
   titleTemplate?: string;
+  /** Optional document template ID to apply when creating a daily note. */
+  templateId?: string;
+  /** When true, surfaces a 1-click banner to carry over unfinished tasks from the previous daily note. */
+  rolloverUnfinishedTasks?: boolean;
+}
+
+/**
+ * Resolves whether Daily Journal entry points are enabled for a project.
+ * - Absent config -> false (keeps blank/ordinary projects clean by default).
+ * - Explicit `enabled: false` -> false (preserves pathTemplate for later re-enabling).
+ * - Explicit `enabled: true` -> true.
+ * - Legacy config without `enabled` field -> true iff `pathTemplate` is non-empty.
+ */
+export function isProjectDailyNoteEnabled(dailyNote?: ProjectDailyNoteConfig | null): boolean {
+  if (!dailyNote) return false;
+  if (dailyNote.enabled === false) return false;
+  if (dailyNote.enabled === true) return true;
+  return Boolean(dailyNote.pathTemplate?.trim());
+}
+
+export interface ProjectObsidianCompatConfig {
+  detected: boolean;
+  dailyNotesPathTemplate?: string;
+  dailyNotesTemplateRelPath?: string;
+  templatesDir?: string;
+  attachmentFolderPath?: string;
+  newFileFolderPath?: string;
+}
+
+export interface ProjectIndexedTaskItem {
+  lineNumber: number;
+  text: string;
+  checked: boolean;
+  dueDate?: string;
+  tags?: string[];
 }
 
 export interface ProjectDocumentTemplate {
@@ -230,6 +269,10 @@ export interface ProjectFileIndexRecord extends Item {
   title?: string;
   frontmatter?: Record<string, ProjectFrontmatterValue>;
   frontmatterTokens?: string;
+  inlineTags?: string[];
+  aliases?: string[];
+  tasks?: ProjectIndexedTaskItem[];
+  indexSchemaRev?: number;
   outboundLinks?: string[];
   bodyText?: string;
   wordCount?: number;
@@ -363,6 +406,84 @@ export interface ProjectBacklinkEntry {
   title: string;
   snippet?: string;
   mtimeMs: number;
+}
+
+export interface ProjectOutgoingLinkItem {
+  rawTarget: string;
+  resolvedRelPath?: string;
+  title?: string;
+  exists: boolean;
+}
+
+export interface ProjectUnlinkedMentionItem {
+  relPath: string;
+  title: string;
+  matchedTerm: string;
+  lineNumber: number;
+  snippet: string;
+}
+
+export interface ProjectRelatedNoteItem {
+  relPath: string;
+  title: string;
+  score: number;
+  reason: 'semantic' | 'tags_and_links';
+  sharedTags?: string[];
+}
+
+export interface ProjectFileContextResult {
+  relPath: string;
+  backlinks: ProjectBacklinkEntry[];
+  outgoingLinks: ProjectOutgoingLinkItem[];
+  unlinkedMentions: ProjectUnlinkedMentionItem[];
+  relatedNotes: ProjectRelatedNoteItem[];
+}
+
+export interface ProjectJournalUnfinishedCarryover {
+  sourceRelPath: string;
+  sourceDate: string;
+  tasks: Array<{ lineNumber: number; text: string }>;
+}
+
+export interface ProjectJournalOpenResult {
+  relPath: string;
+  created: boolean;
+  date: string;
+  prevDate?: string;
+  prevRelPath?: string;
+  nextDate?: string;
+  nextRelPath?: string;
+  unfinishedFromPrev?: ProjectJournalUnfinishedCarryover;
+}
+
+export interface ProjectJournalNeighborsResult {
+  isDailyNote: boolean;
+  date?: string;
+  prevDate?: string;
+  prevRelPath?: string;
+  nextDate?: string;
+  nextRelPath?: string;
+  unfinishedFromPrev?: ProjectJournalUnfinishedCarryover;
+}
+
+export interface ProjectTaskAggregateItem {
+  relPath: string;
+  fileTitle: string;
+  lineNumber: number;
+  text: string;
+  checked: boolean;
+  dueDate?: string;
+  tags?: string[];
+  mtimeMs: number;
+}
+
+export interface ProjectTasksListResult {
+  totalOpen: number;
+  totalDone: number;
+  overdueCount: number;
+  todayCount: number;
+  items: ProjectTaskAggregateItem[];
+  truncated: boolean;
 }
 
 export interface ProjectPropertySummaryItem {

@@ -511,4 +511,8 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.xlsxRecalculatedToast': 'Saved {cell} · {count} formula(s) updated',
   'mobile.projects.xlsxSavedToast': 'Saved {cell}',
   'mobile.projects.xlsxCellLoadFailed': 'Could not load the cell formula. Retry to edit.',
+  'mobile.projects.settingsDailyNoteEnable': 'Enable daily journal',
+  'mobile.projects.settingsDailyNoteEnableHint': "Show the one-tap Today's journal button in this project header.",
+  'mobile.projects.settingsDailyNoteRollover': 'Offer to carry over unfinished tasks',
+  'mobile.projects.openTodayJournal': "Today's journal",
 });

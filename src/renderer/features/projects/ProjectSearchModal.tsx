@@ -12,6 +12,8 @@ import { Icon } from '../../ui/icons';
 export function ProjectSearchModal(props: {
   projectId: string;
   initialQuery?: string;
+  canWrite?: boolean;
+  onCreateNote?: (title: string) => void;
   onOpenFile: (relPath: string, lineNumber?: number) => void;
   onOpenConversation: (conv: ProjectConversationSummary) => void;
   onClose: () => void;
@@ -70,6 +72,16 @@ export function ProjectSearchModal(props: {
     inputRef?.focus();
   }
 
+  const creatableTitle = () => {
+    const raw = query().trim();
+    if (!props.canWrite || !props.onCreateNote || !raw || raw.startsWith('#') || raw.includes(':')) return '';
+    const hasExact = (result()?.files ?? []).some((f) => {
+      const stem = f.name.replace(/\.(md|markdown)$/i, '').toLowerCase();
+      return stem === raw.toLowerCase() || f.title.toLowerCase() === raw.toLowerCase();
+    });
+    return hasExact ? '' : raw;
+  };
+
   return (
     <Modal title={t('desktop.projects.searchProjectTitle')} class="project-quick-dialog" onClose={props.onClose}>
       <div class="project-search-modal-body">
@@ -81,6 +93,21 @@ export function ProjectSearchModal(props: {
             value={query()}
             placeholder={t('desktop.projects.searchProjectPlaceholder')}
             onInput={(e) => setQuery(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.isComposing) {
+                const firstFile = result()?.files?.[0];
+                if (firstFile) {
+                  e.preventDefault();
+                  props.onClose();
+                  props.onOpenFile(firstFile.relPath, firstFile.lineNumber);
+                } else if (creatableTitle()) {
+                  e.preventDefault();
+                  const title = creatableTitle();
+                  props.onClose();
+                  props.onCreateNote?.(title);
+                }
+              }
+            }}
           />
           <Show when={loading()}>
             <span class="project-conv-meta">{t('desktop.projects.searching')}</span>
@@ -171,6 +198,27 @@ export function ProjectSearchModal(props: {
                 )}
               </For>
             </Show>
+          </Show>
+          <Show when={creatableTitle()}>
+            {(title) => (
+              <div class="project-search-create-row">
+                <button
+                  type="button"
+                  class="project-search-hit"
+                  onClick={() => {
+                    props.onClose();
+                    props.onCreateNote?.(title());
+                  }}
+                >
+                  <div class="project-search-hit-top">
+                    <Icon name="plus" size="sm" />
+                    <span class="project-search-hit-title">
+                      {t('desktop.projects.searchCreateNote', { title: title() })}
+                    </span>
+                  </div>
+                </button>
+              </div>
+            )}
           </Show>
         </div>
       </div>

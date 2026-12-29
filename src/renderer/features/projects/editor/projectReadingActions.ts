@@ -47,6 +47,9 @@ export async function resolveAndOpenProjectLink(params: {
   onSetPendingAnchor: (anchor: string) => void;
   onNavigate: (sel: ProjectActiveSelection) => void;
   onNotFound: (target: string) => void;
+  canCreateOnMiss?: boolean;
+  defaultCreateDir?: string;
+  onCreatedFile?: () => void;
 }): Promise<void> {
   const clean = params.rawTarget.trim();
   if (!clean) return;
@@ -89,8 +92,50 @@ export async function resolveAndOpenProjectLink(params: {
       params.onNavigate({ kind: 'file', relPath: exact.relPath });
       return;
     }
+    if (params.canCreateOnMiss && !targetPath.includes('..') && !targetPath.startsWith('/')) {
+      const cleanRel = targetPath.replace(/^\.\//, '').replace(/\\/g, '/').trim();
+      if (cleanRel) {
+        const lastSlash = cleanRel.lastIndexOf('/');
+        const parentRelDir = lastSlash > 0 ? cleanRel.slice(0, lastSlash) : (params.defaultCreateDir ?? '');
+        const rawBase = lastSlash >= 0 ? cleanRel.slice(lastSlash + 1) : cleanRel;
+        const fileName = /\.(md|markdown|txt)$/i.test(rawBase) ? rawBase : `${rawBase}.md`;
+        const title = rawBase.replace(/\.(md|markdown|txt)$/i, '');
+        const created = await invoke<{ relPath: string }>('projects.files.createEntry', {
+          projectId: params.projectId,
+          parentRelDir,
+          name: fileName,
+          kind: 'md',
+          initialContent: `# ${title}\n\n`,
+          onExists: 'open_or_append',
+        });
+        params.onCreatedFile?.();
+        params.onNavigate({ kind: 'file', relPath: created.relPath });
+        return;
+      }
+    }
     params.onNotFound(targetPath);
   } catch {
+    if (params.canCreateOnMiss && !targetPath.includes('..') && !targetPath.startsWith('/')) {
+      const cleanRel = targetPath.replace(/^\.\//, '').replace(/\\/g, '/').trim();
+      if (cleanRel) {
+        const lastSlash = cleanRel.lastIndexOf('/');
+        const parentRelDir = lastSlash > 0 ? cleanRel.slice(0, lastSlash) : (params.defaultCreateDir ?? '');
+        const rawBase = lastSlash >= 0 ? cleanRel.slice(lastSlash + 1) : cleanRel;
+        const fileName = /\.(md|markdown|txt)$/i.test(rawBase) ? rawBase : `${rawBase}.md`;
+        const title = rawBase.replace(/\.(md|markdown|txt)$/i, '');
+        const created = await invoke<{ relPath: string }>('projects.files.createEntry', {
+          projectId: params.projectId,
+          parentRelDir,
+          name: fileName,
+          kind: 'md',
+          initialContent: `# ${title}\n\n`,
+          onExists: 'open_or_append',
+        });
+        params.onCreatedFile?.();
+        params.onNavigate({ kind: 'file', relPath: created.relPath });
+        return;
+      }
+    }
     params.onNotFound(targetPath);
   }
 }

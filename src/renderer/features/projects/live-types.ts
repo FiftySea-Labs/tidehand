@@ -9,6 +9,7 @@ import type {
   ProjectGrantMode,
   ProjectManifestV1,
   ProjectMemoryFileEntry,
+  ProjectObsidianCompatConfig,
   ProjectRecord,
   ProjectScheduleItem,
   ProjectSchedulesSummary,
@@ -25,6 +26,7 @@ export type {
   ProjectGrantMode,
   ProjectManifestV1,
   ProjectMemoryFileEntry,
+  ProjectObsidianCompatConfig,
   ProjectRecord,
   ProjectScheduleItem,
   ProjectSchedulesSummary,
@@ -33,6 +35,8 @@ export type {
 export interface ProjectListItem extends ProjectRecord {
   folderLabel: string;
   inboxDir?: string;
+  dailyNoteEnabled?: boolean;
+  dailyNotePathTemplate?: string;
   manifestStatus?: 'ok' | 'corrupt' | 'higher_version';
   pendingConsentCount?: number;
   remoteGrantMode?: ProjectGrantMode;
@@ -48,6 +52,7 @@ export interface ProjectDetailResponse {
   resolvedInstructionsFile?: string;
   manifest?: ProjectManifestV1;
   manifestSha256?: string;
+  obsidianConfig?: ProjectObsidianCompatConfig;
   manifestError?: string;
   manifestReadOnlyHigherVersion?: boolean;
   automations: ProjectAutomationStatusItem[];
@@ -65,7 +70,7 @@ export interface ProjectListDirResponse {
 }
 
 export type ProjectTopTab = 'home' | 'flows' | 'schedules';
-export type ProjectLeftRailTab = 'files' | 'conversations';
+export type ProjectLeftRailTab = 'files' | 'conversations' | 'tags_tasks';
 export type ProjectChatMode = 'full' | 'split' | 'floating' | 'minimized';
 export type ProjectFolderViewMode = 'list' | 'table' | 'gallery' | 'calendar';
 

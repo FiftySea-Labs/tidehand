@@ -114,7 +114,13 @@ export interface MobileProjectUpdateParams {
   inboxDir?: string | null;
   instructionsFile?: string | null;
   assetsDir?: string | null;
-  dailyNote?: { pathTemplate: string; titleTemplate?: string } | null;
+  dailyNote?: {
+    enabled?: boolean;
+    pathTemplate: string;
+    titleTemplate?: string;
+    templateId?: string;
+    rolloverUnfinishedTasks?: boolean;
+  } | null;
   documentTemplates?: MobileProjectDocumentTemplate[] | null;
   immutableDirs?: string[];
   autoRolloverEnabled?: boolean;

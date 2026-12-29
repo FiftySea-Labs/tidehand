@@ -1,7 +1,10 @@
-import { resolveProjectFileLinkCandidate } from '@tidehand/composer-kit';
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import { ChatLocalFilePreviewHost, createChatLocalFilePreview } from '../bots/files/ChatLocalFilePreviewHost';
-import type { ProjectFsDeltaEvent, ProjectMemoryProposalRecord } from '../../../shared/projects';
+import {
+  isProjectDailyNoteEnabled,
+  type ProjectFsDeltaEvent,
+  type ProjectMemoryProposalRecord,
+} from '../../../shared/projects';
 import { consumeProjectDraft, useProjectDraftVersion } from '../../app/deep-link-intake';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
@@ -27,12 +30,12 @@ import type {
   ProjectTopTab,
 } from './live-types';
 import { ProjectChatPane } from './ProjectChatPane';
-import { ProjectFileStage } from './ProjectFileStage';
 import { ProjectFlowsView } from './ProjectFlowsView';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 import { ProjectLeftRail } from './ProjectLeftRail';
 import { ProjectSchedulesView } from './ProjectSchedulesView';
 import { ProjectSearchModal } from './ProjectSearchModal';
+import { ProjectStageWorkspace } from './ProjectStageWorkspace';
 import {
   clearAllUnlockedProjectsInSession,
   isProjectUnlockedInSession,
@@ -42,10 +45,18 @@ import {
 import { ProjectSettingsModal } from './settings/ProjectSettingsModal';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
+import {
+  attachProjectPageShortcutsAndCommands,
+  createNoteFromSearchDesktop,
+  openOrCreateTodayJournalDesktop,
+  openProjectLocalPathDesktop,
+} from './useProjectPageCommands';
+import { useProjectTabs } from './useProjectTabs';
 import './projects.css';
 import './projects-motion.css';
 import './projects-studio.css';
 import './projects-writing-calendar.css';
+import './projects-workbench.css';
 
 const RAIL_WIDTH_KEY = 'tidehand.project.railWidth';
 const SPLIT_WIDTH_KEY = 'tidehand.project.splitChatWidth';
@@ -79,6 +90,7 @@ export function ProjectPage(props: {
   const [resizingTarget, setResizingTarget] = createSignal<'rail' | 'split' | undefined>();
   const [railTab, setRailTab] = createSignal<ProjectLeftRailTab>('files');
   const [selection, setSelection] = createSignal<ProjectActiveSelection>();
+  const projectTabs = useProjectTabs();
   const [chatMode, setChatMode] = createSignal<ProjectChatMode>('full');
   const [activeEntity, setActiveEntity] = createSignal<ProjectActiveEntity>({
     kind: 'bot',
@@ -287,6 +299,7 @@ export function ProjectPage(props: {
       if (zenMode()) exitZenMode();
       setTopTab('home');
       setSelection(undefined);
+      projectTabs.reset();
       setChatMode('full');
       setActiveEntity({ kind: 'bot', id: props.project.leadBotId });
       setActiveSessionId(undefined);
@@ -346,48 +359,50 @@ export function ProjectPage(props: {
     { skipInitial: false },
   );
 
-  // Global project shortcuts: Cmd+P / Cmd+Shift+F search, Cmd+Alt+F Zen Mode, Cmd+B toggle rail, Cmd+. cycle chat mode.
-  createKeyedEffect(
-    () => props.project.id,
-    () => {
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && zenMode()) {
-          if (e.defaultPrevented || hasBlockingZenOverlay()) return;
-          e.preventDefault();
-          exitZenMode();
-          return;
-        }
-        if (!(e.metaKey || e.ctrlKey)) return;
-        const key = e.key.toLowerCase();
-        if (e.altKey && !e.shiftKey && (e.code === 'KeyF' || key === 'f') && topTab() === 'home' && selection()) {
-          e.preventDefault();
-          toggleZenMode();
-          return;
-        }
-        if (key === 'p' || (e.shiftKey && key === 'f')) {
-          e.preventDefault();
-          setSearchState({ open: true });
-          return;
-        }
-        if (key === 'b' && !e.shiftKey && !e.altKey && topTab() === 'home') {
-          const target = e.target as HTMLElement | null;
-          if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.isContentEditable) return;
-          e.preventDefault();
-          setRailOpen((v) => !v);
-          return;
-        }
-        if (e.key === '.' && selection()) {
-          e.preventDefault();
-          setChatMode((cur) => (cur === 'split' ? 'floating' : cur === 'floating' ? 'minimized' : 'split'));
-        }
-      };
-      window.addEventListener('keydown', onKey);
-      return () => {
-        window.removeEventListener('keydown', onKey);
-      };
+  const supportsV10 = () => !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('projects-v10'));
+  const dailyJournalEnabled = () =>
+    isProjectDailyNoteEnabled(detail.data()?.manifest?.dailyNote) || Boolean(props.project.dailyNoteEnabled);
+
+  const triggerOpenTodayJournal = () => {
+    setTopTab('home');
+    void openOrCreateTodayJournalDesktop({
+      projectId: props.project.id,
+      detail: detail.data(),
+      supportsV10: supportsV10(),
+      canWrite: canWrite(),
+      onSelectEntry: (sel) => handleSelectEntry(sel),
+      onMutated: () => setFileRefreshTick((v) => v + 1),
+    });
+  };
+
+  attachProjectPageShortcutsAndCommands({
+    projectId: () => props.project.id,
+    topTab,
+    selection,
+    zenMode,
+    dailyJournalEnabled,
+    hasBlockingZenOverlay,
+    exitZenMode,
+    toggleZenMode,
+    openSearch: () => setSearchState({ open: true }),
+    toggleRail: () => setRailOpen((v) => !v),
+    cycleChatMode: () =>
+      setChatMode((cur) => (cur === 'split' ? 'floating' : cur === 'floating' ? 'minimized' : 'split')),
+    openTodayJournal: triggerOpenTodayJournal,
+    openTasksTags: () => {
+      setTopTab('home');
+      setRailOpen(true);
+      setRailTab('tags_tasks');
     },
-    { skipInitial: false },
-  );
+    goBack: () => {
+      const prev = projectTabs.stepBack();
+      if (prev) handleSelectEntry(prev, { fromHistory: true });
+    },
+    goForward: () => {
+      const next = projectTabs.stepForward();
+      if (next) handleSelectEntry(next, { fromHistory: true });
+    },
+  });
 
   function startPaneResize(kind: 'rail' | 'split', e: PointerEvent) {
     if (e.button !== 0) return;
@@ -434,11 +449,12 @@ export function ProjectPage(props: {
     action();
   }
 
-  function handleSelectEntry(next: ProjectActiveSelection | undefined) {
+  function handleSelectEntry(next: ProjectActiveSelection | undefined, opts?: { fromHistory?: boolean }) {
     const apply = () => {
       setFileStageDirty(false);
       setSelection(next);
       if (next) {
+        projectTabs.recordSelection(next, opts);
         // Spatial continuity: auto-collapse outer global sidebar when opening a file/folder beside chat.
         props.onCollapseGlobalSidebar?.();
         if (chatMode() === 'full') setChatMode('split');
@@ -670,91 +686,18 @@ export function ProjectPage(props: {
     }
   }
 
-  async function handleOpenProjectLocalPath(rawPath: string, senderBotId?: string): Promise<boolean> {
+  function handleOpenProjectLocalPath(rawPath: string, senderBotId?: string): Promise<boolean> {
     const prj = currentProject();
-    const rawFolderLabel = detail.data()?.folderLabel ?? prj.folderLabel;
-
-    // 1. Prefer host-side `projects.files.resolve` (supports subdirectory bare filenames, session history & line ranges).
-    try {
-      const resolved = await invoke<{
-        found: boolean;
-        relPath?: string;
-        entryKind?: 'file' | 'directory';
-        ambiguous?: boolean;
-        candidates?: Array<{ displayPath: string; relativePath: string }>;
-        lineStart?: number;
-        lineEnd?: number;
-      }>('projects.files.resolve', {
-        projectId: prj.id,
-        query: rawPath,
-        ...(activeSessionId() ? { sessionId: activeSessionId() } : {}),
-      });
-      if (resolved.ambiguous && resolved.candidates && resolved.candidates.length > 0) {
-        const displayName = rawPath.split(/[\\/]/).filter(Boolean).pop() ?? rawPath;
-        setProjectAmbiguous({
-          queryName: displayName,
-          candidates: resolved.candidates,
-          lineStart: resolved.lineStart,
-          lineEnd: resolved.lineEnd,
-        });
-        return true;
-      }
-      if (resolved.found && typeof resolved.relPath === 'string') {
-        applyProjectFileJump(
-          { kind: resolved.entryKind === 'directory' ? 'dir' : 'file', relPath: resolved.relPath },
-          resolved.lineStart,
-          resolved.lineEnd,
-        );
-        return true;
-      }
-    } catch {
-      // Fall back to direct candidate probe (e.g. older remote hosts without `workspace-preview-v1`).
-      const candidate = resolveProjectFileLinkCandidate({
-        rawPath,
-        projectRootPath: typeof prj.rootPath === 'string' ? prj.rootPath : undefined,
-        folderLabel: typeof rawFolderLabel === 'string' ? rawFolderLabel : undefined,
-      });
-      if (candidate) {
-        const tryOpenDir = async (relDir: string): Promise<boolean> => {
-          try {
-            const res = await invoke<ProjectListDirResponse>('projects.files.listDir', {
-              projectId: prj.id,
-              relDir,
-            });
-            applyProjectFileJump({ kind: 'dir', relPath: res.relDir ?? relDir });
-            return true;
-          } catch {
-            return false;
-          }
-        };
-        if (candidate.isExplicitDir || !candidate.relPath) {
-          if (await tryOpenDir(candidate.relPath)) return true;
-        } else {
-          try {
-            const res = await invoke<{ relPath?: string }>('projects.files.read', {
-              projectId: prj.id,
-              relPath: candidate.relPath,
-            });
-            const resolvedRel = typeof res?.relPath === 'string' && res.relPath ? res.relPath : candidate.relPath;
-            applyProjectFileJump({ kind: 'file', relPath: resolvedRel }, candidate.lineNumber, candidate.lineEnd);
-            return true;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err ?? '');
-            const lastSeg = candidate.relPath.split('/').pop() ?? '';
-            if (
-              /INVALID_FIELD|Path is not a file|INVALID_DIRECTORY|EISDIR|IS_A_DIRECTORY|NOT_A_FILE/i.test(msg) ||
-              (lastSeg && !lastSeg.includes('.'))
-            ) {
-              if (await tryOpenDir(candidate.relPath)) return true;
-            }
-          }
-        }
-      }
-    }
-
-    // 2. Seamless outside-project fallback: preview BOT workspace or Owner external file in a modal
-    // without switching the active project stage or disturbing unsaved project drafts.
-    return outsideProjectPreview.openLocalPath(rawPath, senderBotId);
+    return openProjectLocalPathDesktop({
+      project: prj,
+      folderLabel: detail.data()?.folderLabel ?? (typeof prj.folderLabel === 'string' ? prj.folderLabel : undefined),
+      activeSessionId: activeSessionId(),
+      rawPath,
+      senderBotId,
+      onAmbiguous: setProjectAmbiguous,
+      onJump: applyProjectFileJump,
+      onOutsideFallback: (p, botId) => outsideProjectPreview.openLocalPath(p, botId),
+    });
   }
 
   function handleAskPdfPrompt(params: { prompt: string; sendImmediately?: boolean }) {
@@ -899,6 +842,16 @@ export function ProjectPage(props: {
           </div>
 
           <div class="project-header-right">
+            <Show when={dailyJournalEnabled() && canWrite()}>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.projects.openTodayJournalTooltip')}
+                onClick={triggerOpenTodayJournal}
+              >
+                <Icon name="calendar" size="md" />
+              </button>
+            </Show>
             <Show when={Boolean(currentProject().secondaryLock)}>
               <button
                 type="button"
@@ -970,6 +923,8 @@ export function ProjectPage(props: {
                   onPromoteToFlow={handlePromoteConversationToFlow}
                   onOpenSearch={(q) => setSearchState({ open: true, initialQuery: q })}
                   onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
+                  dailyJournalEnabled={dailyJournalEnabled() && canWrite()}
+                  onOpenTodayJournal={triggerOpenTodayJournal}
                   canWrite={canWrite()}
                   canManage={props.canManage}
                   fileRefreshTick={fileRefreshTick()}
@@ -995,22 +950,46 @@ export function ProjectPage(props: {
               <div class="project-stage">
                 <Show when={selection()}>
                   {(sel) => (
-                    <ProjectFileStage
+                    <ProjectStageWorkspace
                       project={currentProject()}
                       manifest={detail.data()?.manifest}
                       selection={sel()}
-                      isFullWidth={chatMode() !== 'split'}
+                      tabs={projectTabs.tabs()}
+                      secondary={projectTabs.secondarySelection()}
+                      activeDirty={fileStageDirty()}
+                      canGoBack={projectTabs.canGoBack()}
+                      canGoForward={projectTabs.canGoForward()}
+                      isFullWidth={chatMode() !== 'split' && !projectTabs.secondarySelection()}
                       canWrite={canWrite()}
                       canManage={props.canManage}
+                      dailyJournalEnabled={dailyJournalEnabled()}
+                      obsidianNewFileFolder={detail.data()?.obsidianConfig?.newFileFolderPath}
                       zenMode={zenMode()}
                       outlineOpen={outlineOpen()}
-                      onOutlineOpenChange={setOutlineOpen}
-                      onToggleZenMode={toggleZenMode}
                       lastFsDelta={lastFsDelta()}
                       pdfTargetPage={pdfJump()?.page}
                       pdfTargetPageSeq={pdfJump()?.seq}
                       lineJump={lineJump()}
+                      onBack={() => {
+                        const prev = projectTabs.stepBack();
+                        if (prev) handleSelectEntry(prev, { fromHistory: true });
+                      }}
+                      onForward={() => {
+                        const next = projectTabs.stepForward();
+                        if (next) handleSelectEntry(next, { fromHistory: true });
+                      }}
                       onSelectEntry={handleSelectEntry}
+                      onCloseTab={(relPath) => {
+                        const fallback = projectTabs.closeTab(relPath, selection()?.relPath);
+                        if (selection()?.relPath === relPath) handleSelectEntry(fallback);
+                      }}
+                      onOpenSecondary={(tab) => {
+                        projectTabs.setSecondarySelection(tab);
+                        if (chatMode() === 'split') setChatMode('minimized');
+                      }}
+                      onCloseSecondary={() => projectTabs.setSecondarySelection(undefined)}
+                      onOutlineOpenChange={setOutlineOpen}
+                      onToggleZenMode={toggleZenMode}
                       onOpenConversation={handleSelectConversation}
                       onOpenSearchWithQuery={(q) => setSearchState({ open: true, initialQuery: q })}
                       onAskAiSelection={({ relPath, selectedText, promptPrefix }) =>
@@ -1115,6 +1094,19 @@ export function ProjectPage(props: {
           <ProjectSearchModal
             projectId={props.project.id}
             initialQuery={searchState().initialQuery}
+            canWrite={canWrite()}
+            onCreateNote={(title) =>
+              void createNoteFromSearchDesktop({
+                projectId: props.project.id,
+                title,
+                defaultDir: detail.data()?.obsidianConfig?.newFileFolderPath,
+                onSelectEntry: (sel) => {
+                  setTopTab('home');
+                  handleSelectEntry(sel);
+                },
+                onMutated: () => setFileRefreshTick((v) => v + 1),
+              })
+            }
             onOpenFile={(relPath, lineNumber) => {
               setTopTab('home');
               handleSelectEntry({ kind: 'file', relPath, lineNumber });

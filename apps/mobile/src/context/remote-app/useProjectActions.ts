@@ -15,6 +15,15 @@ import {
   type MobileProjectCompileFormat,
 } from '../../features/projects/projectV6Client';
 import {
+  getRemoteProjectFileContext,
+  getRemoteProjectJournalNeighbors,
+  linkRemoteProjectMention,
+  listRemoteProjectTasks,
+  openOrCreateRemoteProjectJournal,
+  rolloverRemoteProjectJournalTasks,
+  toggleRemoteProjectTask,
+} from '../../features/projects/projectV10Client';
+import {
   applyRemoteProjectMemoryProposal,
   applyRemoteProjectTemplate,
   archiveRemoteProject,
@@ -264,6 +273,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
       rootPath: string;
       leadBotId: string;
       templateId?: string;
+      focusMode?: string;
+      privacyIsolated?: boolean;
       icon?: string;
       color?: string;
     }) => {
@@ -775,6 +786,52 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const openOrCreateProjectJournal = useCallback(
+    async (params: { projectId: string; date?: string }) =>
+      openOrCreateRemoteProjectJournal(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+  const getProjectJournalNeighbors = useCallback(
+    async (params: { projectId: string; relPath: string }) =>
+      getRemoteProjectJournalNeighbors(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+  const rolloverProjectJournalTasks = useCallback(
+    async (params: { projectId: string; targetRelPath: string; sourceDate?: string; tasks: string[] }) =>
+      rolloverRemoteProjectJournalTasks(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+  const getProjectFileContext = useCallback(
+    async (params: { projectId: string; relPath: string }) =>
+      getRemoteProjectFileContext(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+  const linkProjectMention = useCallback(
+    async (params: {
+      projectId: string;
+      sourceRelPath: string;
+      lineNumber: number;
+      matchedTerm: string;
+      targetLink: string;
+    }) => linkRemoteProjectMention(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+  const listProjectTasks = useCallback(
+    async (params: {
+      projectId: string;
+      status?: 'open' | 'done' | 'all';
+      relDir?: string;
+      tag?: string;
+      limit?: number;
+    }) => listRemoteProjectTasks(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+  const toggleProjectTask = useCallback(
+    async (params: { projectId: string; relPath: string; lineNumber: number; expectedChecked?: boolean }) =>
+      toggleRemoteProjectTask(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
   return useMemo(
     () => ({
       listProjects,
@@ -849,6 +906,13 @@ export function useProjectActions(deps: ProjectActionDeps) {
       getProjectWordCountSummary,
       listProjectTimeline,
       compileProjectExport,
+      openOrCreateProjectJournal,
+      getProjectJournalNeighbors,
+      rolloverProjectJournalTasks,
+      getProjectFileContext,
+      linkProjectMention,
+      listProjectTasks,
+      toggleProjectTask,
     }),
     [
       listProjects,
@@ -923,6 +987,13 @@ export function useProjectActions(deps: ProjectActionDeps) {
       getProjectWordCountSummary,
       listProjectTimeline,
       compileProjectExport,
+      openOrCreateProjectJournal,
+      getProjectJournalNeighbors,
+      rolloverProjectJournalTasks,
+      getProjectFileContext,
+      linkProjectMention,
+      listProjectTasks,
+      toggleProjectTask,
     ],
   );
 }

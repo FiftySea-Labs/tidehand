@@ -24,6 +24,13 @@ import {
 } from '../../../src/features/projects/MobileProjectStudioStages';
 import { hostSupportsProjectsV3 } from '../../../src/features/projects/projectV3Client';
 import { hostSupportsProjectsV6 } from '../../../src/features/projects/projectV6Client';
+import { hasProjectsV10Capability } from '../../../src/features/projects/projectV10Client';
+import {
+  buildMobileProjectTabOptions,
+  dispatchMobileProjectQuickAction,
+  isMobileProjectJournalVisible,
+  runMobileOpenTodayJournal,
+} from '../../../src/features/projects/useMobileProjectV10';
 import { useProjectBatchOcrHandler } from '../../../src/features/projects/useProjectBatchOcrHandler';
 import { useProjectV6Features } from '../../../src/features/projects/useProjectV6Features';
 import {
@@ -55,7 +62,6 @@ import {
   useProjectStudioLoaders,
   useProjectViewerFrontmatterPatch,
 } from '../../../src/features/projects/useProjectFileOpening';
-import { resolveProjectQuickActionDispatch } from '../../../src/features/projects/useProjectQuickActions';
 import { useProjectLiveWatch } from '../../../src/features/projects/useProjectLiveWatch';
 import { useProjectMediaDrop } from '../../../src/features/projects/useProjectMediaDrop';
 import { MobileProjectSecondaryLockScreen } from '../../../src/features/projects/MobileProjectLockGate';
@@ -108,6 +114,7 @@ export default function ProjectDetailScreen() {
     getProjectWordCountSummary,
     listProjectTimeline,
     compileProjectExport,
+    openOrCreateProjectJournal,
     runScheduleNow,
     startFlow,
   } = useRemoteActions();
@@ -143,6 +150,7 @@ export default function ProjectDetailScreen() {
   const supportsV3 = hostSupportsProjectsV3(hostCapabilities);
   const supportsV7 = hostCapabilities.has('projects-v7');
   const supportsV9 = hostCapabilities.has('projects-v9');
+  const supportsV10 = hasProjectsV10Capability(hostCapabilities);
   const cacheFence = useMemo(
     () => resolveProjectCacheFence(activeHost?.hostId, effectiveAcl),
     [activeHost?.hostId, effectiveAcl],
@@ -604,55 +612,41 @@ export default function ProjectDetailScreen() {
   });
 
   const handleQuickAction = useCallback(
-    (qa: MobileProjectQuickAction) => {
-      const boundGroupChats = groupChats
-        .filter((g) => detail?.project.groupChatIds?.includes(g.id))
-        .map((g) => ({ id: g.id, name: g.name }));
-      const dispatch = resolveProjectQuickActionDispatch({
+    (qa: MobileProjectQuickAction) =>
+      dispatchMobileProjectQuickAction({
         action: qa,
-        inboxDir: detail?.manifest?.inboxDir,
-        leadBotId: detail?.project.leadBotId,
-        boundGroupChats,
-        boundFlows: projectFlows.map((f) => ({ id: f.id, name: f.name })),
-      });
-      if (dispatch.type === 'open_capture') {
-        setCaptureSheet({ title: dispatch.title, targetDir: dispatch.targetDir, text: '' });
-        return;
-      }
-      if (dispatch.type === 'open_tasks') {
-        if (useWideSplit) setPadRailTab('tasks');
-        else setPhoneTab('tasks');
-        return;
-      }
-      if (dispatch.type === 'open_flows') {
-        if (dispatch.flowId && isOnline) {
-          void handleRunProjectFlow(dispatch.flowId);
-          return;
-        }
-        if (useWideSplit) setPadRailTab('flows');
-        else setPhoneTab('flows');
-        return;
-      }
-      if (dispatch.targetEntity) {
-        const switchingEntity =
-          activeEntity?.kind !== dispatch.targetEntity.kind || activeEntity?.id !== dispatch.targetEntity.id;
-        if (switchingEntity) {
-          setActiveEntity(dispatch.targetEntity);
-          setActiveSessionId(undefined);
-        }
-      }
-      if (useWideSplit) setPadShowSplitChat(true);
-      else setPhoneTab('chat');
-      setTimeout(() => draftSetterRef.current?.(dispatch.prompt), 40);
-    },
+        projectId,
+        detail,
+        groupChats,
+        projectFlows,
+        isOnline,
+        useWideSplit,
+        language,
+        activeEntity,
+        setActiveEntity,
+        setActiveSessionId,
+        setPadShowSplitChat,
+        setPhoneTab,
+        setPadRailTab,
+        setCaptureSheet,
+        createProjectEntry,
+        refreshDir,
+        openFileRelPath,
+        handleRunProjectFlow,
+        onPrefillDraft: (prompt) => draftSetterRef.current?.(prompt),
+      }),
     [
-      detail?.manifest?.inboxDir,
-      detail?.project.groupChatIds,
-      detail?.project.leadBotId,
+      activeEntity,
+      createProjectEntry,
+      detail,
       groupChats,
       handleRunProjectFlow,
       isOnline,
+      language,
+      openFileRelPath,
       projectFlows,
+      projectId,
+      refreshDir,
       useWideSplit,
     ],
   );
@@ -687,23 +681,8 @@ export default function ProjectDetailScreen() {
     onUploaded: refreshDir,
   });
 
-  const phoneTabOptions = useMemo(
-    () => [
-      { value: 'chat' as const, label: tMobile(language, 'mobile.projects.tabChat') },
-      { value: 'files' as const, label: tMobile(language, 'mobile.projects.tabFiles') },
-      { value: 'flows' as const, label: tMobile(language, 'mobile.projects.tabFlows') },
-      { value: 'tasks' as const, label: tMobile(language, 'mobile.projects.tabTasks'), dot: pendingConsentCount > 0 },
-    ],
-    [language, pendingConsentCount],
-  );
-
-  const padRailOptions = useMemo(
-    () => [
-      { value: 'files' as const, label: tMobile(language, 'mobile.projects.railFiles') },
-      { value: 'history' as const, label: tMobile(language, 'mobile.projects.railConversations') },
-      { value: 'flows' as const, label: tMobile(language, 'mobile.projects.tabFlows') },
-      { value: 'tasks' as const, label: tMobile(language, 'mobile.projects.tabTasks'), dot: pendingConsentCount > 0 },
-    ],
+  const { phoneTabOptions, padRailOptions } = useMemo(
+    () => buildMobileProjectTabOptions(language, pendingConsentCount),
     [language, pendingConsentCount],
   );
 
@@ -791,8 +770,10 @@ export default function ProjectDetailScreen() {
       detail,
       isOnline,
       supportsV6,
+      supportsV10,
       language,
       getProjectWordCountSummary,
+      openOrCreateProjectJournal,
       compileProjectExport,
       createProjectEntry,
       refreshDir,
@@ -926,6 +907,12 @@ export default function ProjectDetailScreen() {
     />
   );
 
+  const openChangedFile = (relPath: string) =>
+    fileEditing.confirmLeaveIfDirty(() => {
+      void openFileRelPath(relPath, false);
+      if (!useWideSplit) setPhoneTab('files');
+    });
+
   const renderTasksView = () => (
     <MobileProjectStudioTasksStage
       theme={theme}
@@ -942,12 +929,7 @@ export default function ProjectDetailScreen() {
       onRunNow={handleRunScheduleNow}
       onNewSchedule={() => setScheduleEditorOpen(true)}
       onPushRoute={(href) => router.push(href)}
-      onOpenChangedFile={(relPath) => {
-        fileEditing.confirmLeaveIfDirty(() => {
-          void openFileRelPath(relPath, false);
-          if (!useWideSplit) setPhoneTab('files');
-        });
-      }}
+      onOpenChangedFile={openChangedFile}
       onOpenChangeConversation={(botId, sessionId) => openConversationTarget('bot', botId, sessionId)}
       onRefreshMetadata={refreshMetadata}
       onRefreshDir={refreshDir}
@@ -985,6 +967,9 @@ export default function ProjectDetailScreen() {
           pendingConsentCount={pendingConsentCount}
           useWideSplit={useWideSplit}
           showNewChat={canChatInProject && (useWideSplit || phoneTab === 'chat')}
+          showTodayJournal={
+            canEdit && isOnline && isMobileProjectJournalVisible(detail, rosterProject?.dailyNoteEnabled)
+          }
           showHistory={!useWideSplit && boundMembers.length > 0}
           showSettings={showSettings}
           hasMembers={boundMembers.length > 0}
@@ -994,6 +979,21 @@ export default function ProjectDetailScreen() {
           activeName={activeName}
           onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
           onSwitchProject={projects.length > 1 ? () => setProjectSwitcherOpen(true) : undefined}
+          onOpenTodayJournal={() =>
+            void runMobileOpenTodayJournal({
+              projectId,
+              detail,
+              supportsV10,
+              language,
+              openOrCreateProjectJournal,
+              createProjectEntry,
+              refreshDir,
+              openFileRelPath,
+              onAfterOpen: () => {
+                if (!useWideSplit) setPhoneTab('files');
+              },
+            })
+          }
           onCreateFreshSession={() => void handleCreateFreshSession()}
           onOpenHistory={() => {
             setHistorySheetOpen(true);

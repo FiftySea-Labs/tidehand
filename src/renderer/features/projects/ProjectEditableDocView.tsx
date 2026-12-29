@@ -4,6 +4,7 @@ import type { PluginCatalogItem } from '../../../shared/plugins';
 import type {
   ProjectBacklinkEntry,
   ProjectDirectoryPropertySchema,
+  ProjectDocumentTemplate,
   ProjectFrontmatterValue,
   ProjectPropertiesSummary,
 } from '../../../shared/projects';
@@ -16,6 +17,7 @@ import { toast } from '../../ui/toast';
 import { ProjectMarkdownEditor, type ProjectEditorSelectionAction } from './editor/ProjectMarkdownEditor';
 import type { ProjectFileReadResult } from './live-types';
 import { preprocessProjectReadingMarkdown, type DocStageMode } from './project-file-utils';
+import { ProjectDailyNavBar } from './ProjectDailyNavBar';
 import { ProjectBacklinksSection, ProjectHtmlStageView } from './ProjectFileStagePanels';
 import { ProjectFrontmatterPanel } from './ProjectFrontmatterPanel';
 
@@ -41,6 +43,8 @@ export function ProjectEditableDocView(props: {
   onOpenExternalHtml?: () => void;
   onSwitchHtmlToSource?: () => void;
   canEditCurrentFile: boolean;
+  dailyJournalEnabled?: boolean;
+  documentTemplates?: readonly ProjectDocumentTemplate[];
   docMode: DocStageMode;
   editDraft: string;
   splitPreviewText: string;
@@ -129,6 +133,16 @@ export function ProjectEditableDocView(props: {
 
   return (
     <>
+      <Show when={props.isMarkdownFile && props.dailyJournalEnabled}>
+        <ProjectDailyNavBar
+          projectId={props.projectId}
+          relPath={props.file.relPath}
+          canWrite={props.canEditCurrentFile}
+          dailyEnabled={Boolean(props.dailyJournalEnabled)}
+          onOpenRelPath={(relPath) => props.onSelectBacklink(relPath)}
+          onMutated={props.onAssetSaved}
+        />
+      </Show>
       <Show when={props.isMarkdownFile}>
         <ProjectFrontmatterPanel
           frontmatter={props.effectiveFrontmatter}
@@ -286,6 +300,8 @@ export function ProjectEditableDocView(props: {
                 onChange={props.onDraftChange}
                 onSave={props.onSave}
                 onOpenLink={props.onOpenLink}
+                onFilterByTag={props.onFilterByTag}
+                documentTemplates={props.documentTemplates}
                 onToggleOutline={props.onToggleOutline}
                 outlineOpen={props.outlineOpen}
                 onAskAiSelection={props.onAskAiSelection}
@@ -331,6 +347,8 @@ export function ProjectEditableDocView(props: {
             onChange={props.onDraftChange}
             onSave={props.onSave}
             onOpenLink={props.onOpenLink}
+            onFilterByTag={props.onFilterByTag}
+            documentTemplates={props.documentTemplates}
             onToggleOutline={props.isMarkdownFile ? props.onToggleOutline : undefined}
             outlineOpen={props.outlineOpen}
             onAskAiSelection={props.onAskAiSelection}

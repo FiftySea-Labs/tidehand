@@ -36,6 +36,12 @@ import type {
   MobileProjectTranscribeAudioResult,
 } from '../../features/projects/projectMediaClient';
 import type {
+  MobileProjectFileContextResult,
+  MobileProjectJournalNeighborsResult,
+  MobileProjectJournalOpenResult,
+  MobileProjectTasksListResult,
+} from '../../features/projects/projectV10Client';
+import type {
   MobileHostDirEntry,
   MobileHostDirListResult,
   MobileProjectSharingMember,
@@ -301,6 +307,8 @@ export interface ProjectRemoteAppActions {
     rootPath: string;
     leadBotId: string;
     templateId?: string;
+    focusMode?: string;
+    privacyIsolated?: boolean;
     icon?: string;
     color?: string;
   }) => Promise<{ project: MobileProjectSummary }>;
@@ -380,4 +388,36 @@ export interface ProjectRemoteAppActions {
     pageBreakBetweenChapters?: boolean;
     stripFrontmatter?: boolean;
   }) => Promise<MobileProjectCompileExportResult>;
+  openOrCreateProjectJournal: (params: { projectId: string; date?: string }) => Promise<MobileProjectJournalOpenResult>;
+  getProjectJournalNeighbors: (params: {
+    projectId: string;
+    relPath: string;
+  }) => Promise<MobileProjectJournalNeighborsResult>;
+  rolloverProjectJournalTasks: (params: {
+    projectId: string;
+    targetRelPath: string;
+    sourceDate?: string;
+    tasks: string[];
+  }) => Promise<{ relPath: string; addedCount: number }>;
+  getProjectFileContext: (params: { projectId: string; relPath: string }) => Promise<MobileProjectFileContextResult>;
+  linkProjectMention: (params: {
+    projectId: string;
+    sourceRelPath: string;
+    lineNumber: number;
+    matchedTerm: string;
+    targetLink: string;
+  }) => Promise<{ relPath: string }>;
+  listProjectTasks: (params: {
+    projectId: string;
+    status?: 'open' | 'done' | 'all';
+    relDir?: string;
+    tag?: string;
+    limit?: number;
+  }) => Promise<MobileProjectTasksListResult>;
+  toggleProjectTask: (params: {
+    projectId: string;
+    relPath: string;
+    lineNumber: number;
+    expectedChecked?: boolean;
+  }) => Promise<{ relPath: string; lineNumber: number; checked: boolean }>;
 }

@@ -350,11 +350,19 @@ function sanitizeDailyNoteConfig(raw: unknown): ProjectDailyNoteConfig | undefin
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
   const pathTemplate = sanitizeSafeRelDirOrTemplate(obj.pathTemplate);
-  if (!pathTemplate) return undefined;
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : undefined;
+  if (!pathTemplate && enabled === undefined) return undefined;
   return {
-    pathTemplate,
+    ...(enabled !== undefined ? { enabled } : {}),
+    pathTemplate: pathTemplate ?? '',
     ...(typeof obj.titleTemplate === 'string' && obj.titleTemplate.trim()
       ? { titleTemplate: obj.titleTemplate.trim().slice(0, 120) }
+      : {}),
+    ...(typeof obj.templateId === 'string' && obj.templateId.trim()
+      ? { templateId: obj.templateId.trim().slice(0, 64) }
+      : {}),
+    ...(typeof obj.rolloverUnfinishedTasks === 'boolean'
+      ? { rolloverUnfinishedTasks: obj.rolloverUnfinishedTasks }
       : {}),
   };
 }
@@ -783,6 +791,20 @@ export function patchProjectManifestForUpdate(params: {
     if (patch.dailyNote === null) {
       validatedDailyNote = undefined;
     } else {
+      const rawDaily = patch.dailyNote as Record<string, unknown> | undefined;
+      if (
+        rawDaily &&
+        typeof rawDaily === 'object' &&
+        !Array.isArray(rawDaily) &&
+        typeof rawDaily.pathTemplate === 'string' &&
+        rawDaily.pathTemplate.trim() &&
+        !sanitizeSafeRelDirOrTemplate(rawDaily.pathTemplate)
+      ) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'dailyNote',
+          reason: 'dailyNote.pathTemplate must be a safe project-relative path template.',
+        });
+      }
       const sanitized = sanitizeDailyNoteConfig(patch.dailyNote);
       if (!sanitized) {
         throw new HostError('INVALID_FIELD', {

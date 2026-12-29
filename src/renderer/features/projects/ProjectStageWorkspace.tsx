@@ -1,0 +1,102 @@
+import { Show } from 'solid-js';
+import type { ProjectFsDeltaEvent, ProjectManifestV1 } from '../../../shared/projects';
+import type { ProjectActiveSelection, ProjectConversationSummary, ProjectRecord } from './live-types';
+import { ProjectFileStage } from './ProjectFileStage';
+import { ProjectSecondaryDocPane } from './ProjectSecondaryDocPane';
+import { ProjectTabsBar } from './ProjectTabsBar';
+
+export function ProjectStageWorkspace(props: {
+  project: ProjectRecord;
+  manifest?: ProjectManifestV1;
+  selection: ProjectActiveSelection;
+  tabs: readonly ProjectActiveSelection[];
+  secondary?: ProjectActiveSelection;
+  activeDirty: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  isFullWidth: boolean;
+  canWrite: boolean;
+  canManage: boolean;
+  dailyJournalEnabled: boolean;
+  obsidianNewFileFolder?: string;
+  zenMode: boolean;
+  outlineOpen: boolean;
+  lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
+  pdfTargetPage?: number;
+  pdfTargetPageSeq?: number;
+  lineJump?: { relPath: string; lineStart: number; lineEnd?: number; seq: number };
+  onBack: () => void;
+  onForward: () => void;
+  onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
+  onCloseTab: (relPath: string) => void;
+  onOpenSecondary: (sel: ProjectActiveSelection) => void;
+  onCloseSecondary: () => void;
+  onOutlineOpenChange: (next: boolean) => void;
+  onToggleZenMode: () => void;
+  onOpenConversation: (conv: ProjectConversationSummary) => void;
+  onOpenSearchWithQuery: (q: string) => void;
+  onAskAiSelection: (payload: { relPath: string; selectedText: string; promptPrefix: string }) => void;
+  onQuoteFileToChat: (relPath: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onFileMutated: () => void;
+  onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onAskPdfPrompt: (params: { prompt: string; sendImmediately?: boolean }) => void;
+}) {
+  return (
+    <div style={{ display: 'flex', 'flex-direction': 'column', flex: 1, 'min-width': 0, 'min-height': 0 }}>
+      <ProjectTabsBar
+        tabs={props.tabs}
+        active={props.selection}
+        secondary={props.secondary}
+        activeDirty={props.activeDirty}
+        canGoBack={props.canGoBack}
+        canGoForward={props.canGoForward}
+        onBack={props.onBack}
+        onForward={props.onForward}
+        onSelectTab={(tab) => props.onSelectEntry(tab)}
+        onCloseTab={props.onCloseTab}
+        onOpenSecondary={props.onOpenSecondary}
+        onCloseSecondary={props.onCloseSecondary}
+      />
+      <div style={{ display: 'flex', flex: 1, 'min-width': 0, 'min-height': 0 }}>
+        <ProjectFileStage
+          project={props.project}
+          manifest={props.manifest}
+          selection={props.selection}
+          isFullWidth={props.isFullWidth}
+          canWrite={props.canWrite}
+          canManage={props.canManage}
+          dailyJournalEnabled={props.dailyJournalEnabled}
+          obsidianNewFileFolder={props.obsidianNewFileFolder}
+          zenMode={props.zenMode}
+          outlineOpen={props.outlineOpen}
+          onOutlineOpenChange={props.onOutlineOpenChange}
+          onToggleZenMode={props.onToggleZenMode}
+          lastFsDelta={props.lastFsDelta}
+          pdfTargetPage={props.pdfTargetPage}
+          pdfTargetPageSeq={props.pdfTargetPageSeq}
+          lineJump={props.lineJump}
+          onSelectEntry={props.onSelectEntry}
+          onOpenConversation={props.onOpenConversation}
+          onOpenSearchWithQuery={props.onOpenSearchWithQuery}
+          onAskAiSelection={props.onAskAiSelection}
+          onQuoteFileToChat={props.onQuoteFileToChat}
+          onDirtyChange={props.onDirtyChange}
+          onFileMutated={props.onFileMutated}
+          onOpenPdfCitation={props.onOpenPdfCitation}
+          onAskPdfPrompt={props.onAskPdfPrompt}
+        />
+        <Show when={props.secondary}>
+          {(sec) => (
+            <ProjectSecondaryDocPane
+              projectId={props.project.id}
+              selection={sec()}
+              onFocusInMain={(s) => props.onSelectEntry(s)}
+              onClose={props.onCloseSecondary}
+            />
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}

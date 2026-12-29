@@ -35,6 +35,7 @@ export const BASE_REMOTE_GATEWAY_CAPABILITIES = [
   'projects-v7',
   'projects-v8',
   'projects-v9',
+  'projects-v10',
   'mobile-manage-v1',
   'subagent-worktree-v1',
   'attachment-download-v1',

@@ -15,6 +15,10 @@ export type SlashCommandId =
   | 'math'
   | 'hr'
   | 'date'
+  | 'time'
+  | 'link'
+  | 'template'
+  | 'ai'
   | 'image';
 
 interface SlashItem {
@@ -24,7 +28,7 @@ interface SlashItem {
   keywords: string;
   snippet: string;
   caretOffset?: number;
-  action?: 'upload_image';
+  action?: 'upload_image' | 'insert_template' | 'inline_ai';
 }
 
 const SLASH_ITEMS: readonly SlashItem[] = [
@@ -95,6 +99,37 @@ const SLASH_ITEMS: readonly SlashItem[] = [
     snippet: '__TODAY__',
   },
   {
+    id: 'time',
+    label: '/time',
+    defaultDetail: 'Current time HH:MM',
+    keywords: 'time clock shijian',
+    snippet: '__TIME__',
+  },
+  {
+    id: 'link',
+    label: '/link',
+    defaultDetail: 'Insert wiki-link',
+    keywords: 'link wikilink note shuanglian',
+    snippet: '[[]]',
+    caretOffset: 2,
+  },
+  {
+    id: 'template',
+    label: '/template',
+    defaultDetail: 'Insert document template',
+    keywords: 'template moban snippet',
+    snippet: '',
+    action: 'insert_template',
+  },
+  {
+    id: 'ai',
+    label: '/ai',
+    defaultDetail: 'Draft or write with AI at cursor',
+    keywords: 'ai write draft generate xuxie',
+    snippet: '',
+    action: 'inline_ai',
+  },
+  {
     id: 'image',
     label: '/image',
     defaultDetail: 'Insert local image',
@@ -109,6 +144,8 @@ const SLASH_ITEMS: readonly SlashItem[] = [
  */
 export function createSlashCommandCompletionSource(callbacks?: {
   onPickImage?: () => void;
+  onInsertTemplate?: (pos: number) => void;
+  onInlineAi?: (pos: number) => void;
   getDetail?: (id: SlashCommandId, fallback: string) => string;
 }) {
   return (context: CompletionContext): CompletionResult | null => {
@@ -145,7 +182,20 @@ export function createSlashCommandCompletionSource(callbacks?: {
           callbacks?.onPickImage?.();
           return;
         }
-        const inserted = item.snippet === '__TODAY__' ? new Date().toISOString().slice(0, 10) : item.snippet;
+        if (item.action === 'insert_template') {
+          view.dispatch({ changes: { from: applyFrom, to: applyTo, insert: '' }, selection: { anchor: applyFrom } });
+          callbacks?.onInsertTemplate?.(applyFrom);
+          return;
+        }
+        if (item.action === 'inline_ai') {
+          view.dispatch({ changes: { from: applyFrom, to: applyTo, insert: '' }, selection: { anchor: applyFrom } });
+          callbacks?.onInlineAi?.(applyFrom);
+          return;
+        }
+        const now = new Date();
+        const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const timeHm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const inserted = item.snippet === '__TODAY__' ? todayIso : item.snippet === '__TIME__' ? timeHm : item.snippet;
         const anchor = item.caretOffset !== undefined ? applyFrom + item.caretOffset : applyFrom + inserted.length;
         view.dispatch({
           changes: { from: applyFrom, to: applyTo, insert: inserted },

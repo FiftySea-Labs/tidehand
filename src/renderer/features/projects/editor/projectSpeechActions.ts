@@ -11,6 +11,8 @@ export interface ProjectFileStageProps {
   isFullWidth: boolean;
   canWrite: boolean;
   canManage?: boolean;
+  dailyJournalEnabled?: boolean;
+  obsidianNewFileFolder?: string;
   zenMode?: boolean;
   outlineOpen?: boolean;
   onOutlineOpenChange?: (next: boolean) => void;

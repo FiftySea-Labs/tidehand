@@ -17,6 +17,7 @@ export function MobileProjectDetailHeader(props: {
   pendingConsentCount: number;
   useWideSplit: boolean;
   showNewChat: boolean;
+  showTodayJournal?: boolean;
   showHistory?: boolean;
   showSettings: boolean;
   hasMembers: boolean;
@@ -26,6 +27,7 @@ export function MobileProjectDetailHeader(props: {
   activeName: string;
   onBack: () => void;
   onSwitchProject?: () => void;
+  onOpenTodayJournal?: () => void;
   onCreateFreshSession: () => void;
   onOpenHistory?: () => void;
   onOpenSwitcher: () => void;
@@ -74,6 +76,18 @@ export function MobileProjectDetailHeader(props: {
           </Text>
         ) : null}
       </Pressable>
+
+      {props.showTodayJournal && props.onOpenTodayJournal ? (
+        <Pressable
+          onPress={props.onOpenTodayJournal}
+          hitSlop={8}
+          accessibilityLabel={tMobile(language, 'mobile.projects.openTodayJournal')}
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          testID="projectHeader.todayJournal"
+        >
+          <Reicon name="calendar" color={theme.colors.text} size={15} boxSize={20} />
+        </Pressable>
+      ) : null}
 
       {props.showHistory && props.onOpenHistory ? (
         <Pressable

@@ -333,6 +333,15 @@ const REMOTE_ACTION_SPECS = {
   'projects.spreadsheet.readCell': capRead('projects-v9', { timeoutMs: 15_000 }),
   'projects.spreadsheet.editCell': capWrite('projects-v9', { timeoutMs: 25_000 }),
 
+  // Projects Daily Journal Closure & Obsidian Knowledge Workbench (projects-v10)
+  'projects.journal.openOrCreate': capWrite('projects-v10', { timeoutMs: 15_000 }),
+  'projects.journal.neighbors': capRead('projects-v10', { timeoutMs: 12_000 }),
+  'projects.journal.rolloverTasks': capWrite('projects-v10', { timeoutMs: 15_000 }),
+  'projects.files.context': capRead('projects-v10', { timeoutMs: 15_000 }),
+  'projects.files.linkMention': capWrite('projects-v10', { timeoutMs: 15_000 }),
+  'projects.tasks.list': capRead('projects-v10', { timeoutMs: 15_000 }),
+  'projects.tasks.toggle': capWrite('projects-v10', { timeoutMs: 15_000 }),
+
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),
   'remote.botUpdate': capWrite('mobile-manage-v1'),
