@@ -1,12 +1,12 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileGroupChat } from '../groups/groupChatStore';
 import type { MobileProjectConversationSummary, MobileProjectDetail } from './projectClient';
 
 /**
- * Applies an incoming `?sessionId=` deep-link parameter onto a Project detail screen,
- * aligning both the active conversation ID and owning BOT/Group entity once conversations load,
- * and computes the project's bound BOT/Group member list.
+ * Applies an incoming `?sessionId=` deep-link parameter onto a Project detail screen once,
+ * aligning both the active conversation ID and owning BOT/Group entity without bouncing
+ * back on subsequent metadata refreshes after the user switches conversations manually.
  */
 export function useProjectInitialSessionSync(params: {
   initialSessionId?: string;
@@ -15,11 +15,23 @@ export function useProjectInitialSessionSync(params: {
   onSelectEntity: (entity: { kind: 'bot' | 'group'; id: string }) => void;
 }) {
   const { initialSessionId, conversations, onSelectSession, onSelectEntity } = params;
+  const appliedSessionRef = useRef<string | undefined>(undefined);
+  const appliedEntityRef = useRef<string | undefined>(undefined);
+
   useEffect(() => {
     if (!initialSessionId) return;
-    onSelectSession(initialSessionId);
-    const match = conversations.find((c) => c.sessionId === initialSessionId);
-    if (match) onSelectEntity({ kind: match.kind, id: match.entityId });
+    if (appliedSessionRef.current !== initialSessionId) {
+      appliedSessionRef.current = initialSessionId;
+      appliedEntityRef.current = undefined;
+      onSelectSession(initialSessionId);
+    }
+    if (appliedEntityRef.current !== initialSessionId) {
+      const match = conversations.find((c) => c.sessionId === initialSessionId);
+      if (match) {
+        appliedEntityRef.current = initialSessionId;
+        onSelectEntity({ kind: match.kind, id: match.entityId });
+      }
+    }
   }, [conversations, initialSessionId, onSelectEntity, onSelectSession]);
 }
 

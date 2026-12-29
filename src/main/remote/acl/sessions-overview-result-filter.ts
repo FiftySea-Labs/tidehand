@@ -115,6 +115,9 @@ export function createSessionsOverviewResultFilters(): Record<string, RpcResultF
             continue;
           }
 
+          const beforeState = item.runtimeSummary?.state ?? 'idle';
+          const wasAttention =
+            !item.archived && (beforeState === 'awaiting' || beforeState === 'error' || beforeState === 'unread_done');
           const scopedItem = scopeSessionRuntimeSummaryForPolicy(
             ctx.store,
             policy,
@@ -123,6 +126,13 @@ export function createSessionsOverviewResultFilters(): Record<string, RpcResultF
             item.sessionId,
             item as unknown as Record<string, unknown>,
           ) as unknown as UnifiedSessionItemDto;
+          const afterState = scopedItem.runtimeSummary?.state ?? 'idle';
+          const isStillAttention =
+            !scopedItem.archived &&
+            (afterState === 'awaiting' || afterState === 'error' || afterState === 'unread_done');
+          if (wasAttention && !isStillAttention) {
+            strippedNeedsAttention += 1;
+          }
           let nextItem: UnifiedSessionItemDto = scopedItem;
           if (nextItem.runtimeSummary?.lastError) {
             nextItem = {

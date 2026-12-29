@@ -148,7 +148,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     if (acl.isOwner) return true;
     if (item.kind === 'bot') {
       const mode = acl.botModes?.[item.entityId];
-      return mode === 'chat_isolated' || mode === 'chat_shared';
+      return mode === 'chat_isolated' || mode === 'chat_shared' || mode === 'dedicated';
     }
     const gMode = acl.groupModes?.[item.entityId];
     return gMode === 'chat_isolated' || gMode === 'chat_shared';

@@ -178,7 +178,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
       if (!effectiveAcl || effectiveAcl.isOwner) return true;
       if (item.kind === 'bot') {
         const mode = effectiveAcl.botModes?.[item.entityId];
-        return mode === 'chat_isolated' || mode === 'chat_shared';
+        return mode === 'chat_isolated' || mode === 'chat_shared' || mode === 'dedicated';
       }
       const gMode = effectiveAcl.groupModes?.[item.entityId];
       return gMode === 'chat_isolated' || gMode === 'chat_shared';
