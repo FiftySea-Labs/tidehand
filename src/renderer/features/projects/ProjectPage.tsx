@@ -338,6 +338,7 @@ export function ProjectPage(props: {
           const fileParam = sp.get('file');
           if (!fileParam) return;
           setSelection({ kind: 'file', relPath: fileParam });
+          projectTabs.recordSelection({ kind: 'file', relPath: fileParam });
           setChatMode('split');
           props.onCollapseGlobalSidebar?.();
           sp.delete('file');
@@ -988,10 +989,16 @@ export function ProjectPage(props: {
                       }}
                       onOpenSecondary={(tab) => {
                         projectTabs.setSecondarySelection(tab);
+                        setOutlineOpen(false);
                         if (chatMode() === 'split') setChatMode('minimized');
                       }}
                       onCloseSecondary={() => projectTabs.setSecondarySelection(undefined)}
-                      onOutlineOpenChange={setOutlineOpen}
+                      onOutlineOpenChange={(next) => {
+                        setOutlineOpen(next);
+                        if (next && projectTabs.secondarySelection()) {
+                          projectTabs.setSecondarySelection(undefined);
+                        }
+                      }}
                       onToggleZenMode={toggleZenMode}
                       onOpenConversation={handleSelectConversation}
                       onOpenSearchWithQuery={(q) => setSearchState({ open: true, initialQuery: q })}

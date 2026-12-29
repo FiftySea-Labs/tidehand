@@ -660,7 +660,7 @@ export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
   'desktop.projects.journalCarryoverPrompt': '{date} 还有 {count} 项未完成任务',
   'desktop.projects.journalCarryoverAction': '一键带入',
   'desktop.projects.journalCarryoverDone': '已带入 {count} 项任务',
-  'desktop.projects.railTagsTasks': '任务与标签',
+  'desktop.projects.railTagsTasks': '任务',
   'desktop.projects.railTasks': '任务',
   'desktop.projects.railTags': '标签',
   'desktop.projects.tasksFilterOpen': '未完成',

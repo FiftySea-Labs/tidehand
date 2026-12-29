@@ -48,7 +48,7 @@ export function useProjectV6Features(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, openInEdit?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
 }) {
   const {
     projectId,
@@ -131,7 +131,7 @@ export function useProjectV6Features(params: {
         if (supportsV10 && openOrCreateProjectJournal) {
           const res = await openOrCreateProjectJournal({ projectId, date: isoDate });
           await refreshDir();
-          void openFileRelPath(res.relPath, true);
+          void openFileRelPath(res.relPath, false);
           return;
         }
         if (!tpl) return;
@@ -146,7 +146,7 @@ export function useProjectV6Features(params: {
           onExists: 'open_or_append',
         });
         await refreshDir();
-        void openFileRelPath(res.relPath, true);
+        void openFileRelPath(res.relPath, false);
       } catch (err) {
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
       } finally {

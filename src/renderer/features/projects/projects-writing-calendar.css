@@ -468,7 +468,7 @@
     gap: 3px;
   }
 
-  .project-file-actions .project-ghost-btn > span:not(.icon) {
+  .project-file-actions .project-ghost-btn:not(.project-secondary-focus-btn) > span:not(.icon) {
     display: none;
   }
 

@@ -154,6 +154,17 @@
   gap: 4px;
 }
 
+.project-ctx-label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.project-secondary-focus-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .project-ctx-empty {
   margin: 2px 8px;
   font-size: 12px;

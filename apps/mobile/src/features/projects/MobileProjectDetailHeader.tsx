@@ -34,17 +34,29 @@ export function MobileProjectDetailHeader(props: {
   onOpenSettings: () => void;
 }) {
   const { theme, language, detail, useWideSplit } = props;
+  const compactJournalHeader = !useWideSplit && Boolean(props.showTodayJournal && props.onOpenTodayJournal);
+  const compactBtnStyle = compactJournalHeader ? { width: 31, height: 31, borderRadius: 16 } : undefined;
   const showSubFolder =
     Boolean(detail?.folderLabel) &&
     detail!.folderLabel.toLowerCase().replace(/[-_\s]+/g, '') !==
       detail!.project.name.toLowerCase().replace(/[-_\s]+/g, '');
 
   return (
-    <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+    <View
+      style={[
+        styles.header,
+        compactJournalHeader ? { paddingHorizontal: 10, gap: 5 } : undefined,
+        { borderBottomColor: theme.colors.border },
+      ]}
+    >
       <Pressable
         onPress={props.onBack}
         hitSlop={8}
-        style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+        style={[
+          styles.iconBtn,
+          compactBtnStyle,
+          { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+        ]}
       >
         <Reicon name="back" color={theme.colors.text} size={16} boxSize={20} />
       </Pressable>
@@ -82,7 +94,11 @@ export function MobileProjectDetailHeader(props: {
           onPress={props.onOpenTodayJournal}
           hitSlop={8}
           accessibilityLabel={tMobile(language, 'mobile.projects.openTodayJournal')}
-          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          style={[
+            styles.iconBtn,
+            compactBtnStyle,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
           testID="projectHeader.todayJournal"
         >
           <Reicon name="calendar" color={theme.colors.text} size={15} boxSize={20} />
@@ -94,7 +110,11 @@ export function MobileProjectDetailHeader(props: {
           onPress={props.onOpenHistory}
           hitSlop={8}
           accessibilityLabel={tMobile(language, 'mobile.projects.historyTitle')}
-          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          style={[
+            styles.iconBtn,
+            compactBtnStyle,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
           testID="projectHeader.history"
         >
           <Reicon name="clock" color={theme.colors.text} size={15} boxSize={20} />
@@ -106,7 +126,11 @@ export function MobileProjectDetailHeader(props: {
           onPress={props.onCreateFreshSession}
           hitSlop={8}
           accessibilityLabel={tMobile(language, 'mobile.projects.newChat')}
-          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          style={[
+            styles.iconBtn,
+            compactBtnStyle,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
         >
           <Reicon name="squarePen" color={theme.colors.text} size={15} boxSize={20} />
         </Pressable>
@@ -121,7 +145,11 @@ export function MobileProjectDetailHeader(props: {
           accessibilityLabel={props.activeName || 'BOT'}
           style={[
             styles.memberPill,
-            !useWideSplit ? { paddingHorizontal: 8, maxWidth: 52 } : undefined,
+            !useWideSplit
+              ? compactJournalHeader
+                ? { paddingHorizontal: 6, height: 31, maxWidth: 44 }
+                : { paddingHorizontal: 8, maxWidth: 52 }
+              : undefined,
             { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
           ]}
         >
@@ -149,7 +177,11 @@ export function MobileProjectDetailHeader(props: {
           onPress={props.onOpenSettings}
           hitSlop={8}
           accessibilityLabel={tMobile(language, 'mobile.projects.settingsTitle')}
-          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          style={[
+            styles.iconBtn,
+            compactBtnStyle,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
         >
           <Reicon name="moreHorizontal" color={theme.colors.text} size={16} boxSize={20} />
         </Pressable>

@@ -18,10 +18,18 @@ export function buildInitialMobileProjectDetail(
   rosterSummary: MobileProjectSummary | null,
 ): MobileProjectDetail | null {
   if (!rosterSummary) return null;
+  const manifest =
+    rosterSummary.inboxDir || rosterSummary.dailyNoteEnabled
+      ? {
+          schemaVersion: 1 as const,
+          ...(rosterSummary.inboxDir ? { inboxDir: rosterSummary.inboxDir } : {}),
+          ...(rosterSummary.dailyNoteEnabled ? { dailyNote: { enabled: true, pathTemplate: '' } } : {}),
+        }
+      : undefined;
   return {
     project: rosterSummary,
     folderLabel: rosterSummary.folderLabel,
-    manifest: rosterSummary.inboxDir ? { schemaVersion: 1, inboxDir: rosterSummary.inboxDir } : undefined,
+    manifest,
     automations: [],
     remoteGrantMode: rosterSummary.remoteGrantMode,
   };
@@ -60,7 +68,7 @@ export function dispatchMobileProjectQuickAction(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, openInEdit?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
   handleRunProjectFlow: (flowId: string) => Promise<void>;
   onPrefillDraft: (prompt: string) => void;
 }): void {
@@ -159,7 +167,7 @@ export async function runMobileOpenTodayJournal(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, openInEdit?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
   onAfterOpen?: () => void;
 }): Promise<void> {
   try {
@@ -167,7 +175,7 @@ export async function runMobileOpenTodayJournal(params: {
       const res = await params.openOrCreateProjectJournal({ projectId: params.projectId });
       await params.refreshDir();
       params.onAfterOpen?.();
-      await params.openFileRelPath(res.relPath, true);
+      await params.openFileRelPath(res.relPath, false);
       return;
     }
     const dailyTpl = params.detail?.manifest?.documentTemplates?.find(
@@ -184,7 +192,7 @@ export async function runMobileOpenTodayJournal(params: {
       });
       await params.refreshDir();
       params.onAfterOpen?.();
-      await params.openFileRelPath(res.relPath, true);
+      await params.openFileRelPath(res.relPath, false);
       return;
     }
     const now = new Date();
@@ -201,7 +209,7 @@ export async function runMobileOpenTodayJournal(params: {
     });
     await params.refreshDir();
     params.onAfterOpen?.();
-    await params.openFileRelPath(res.relPath, true);
+    await params.openFileRelPath(res.relPath, false);
   } catch (err) {
     Alert.alert(tMobile(params.language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
   }
@@ -228,7 +236,7 @@ export async function runMobileQuickActionCapture(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, openInEdit?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
   onOpenSimpleCapture: (sheet: { title: string; targetDir: string; text: string }) => void;
   onOpenStructuredCapture?: (state: MobileStructuredCaptureState) => void;
   onAfterOpenFile?: () => void;
@@ -249,7 +257,7 @@ export async function runMobileQuickActionCapture(params: {
         });
         await params.refreshDir();
         params.onAfterOpenFile?.();
-        await params.openFileRelPath(res.relPath, true);
+        await params.openFileRelPath(res.relPath, false);
       } catch (err) {
         mobileToast.error(err instanceof Error ? err.message : String(err));
       }

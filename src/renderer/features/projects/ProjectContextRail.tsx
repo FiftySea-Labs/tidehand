@@ -165,8 +165,10 @@ export function ProjectContextRail(props: {
         <Show when={(ctx()?.relatedNotes.length ?? 0) > 0}>
           <section class="project-ctx-section">
             <div class="project-rail-section-label">
-              <Icon name="sparkles" size="xs" />
-              <span>{t('desktop.projects.contextRelated')}</span>
+              <span class="project-ctx-label-inline">
+                <Icon name="sparkles" size="xs" />
+                <span>{t('desktop.projects.contextRelated')}</span>
+              </span>
             </div>
             <For each={ctx()?.relatedNotes ?? []}>
               {(rel) => (

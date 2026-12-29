@@ -322,208 +322,211 @@ export function MobileProjectCreateSheet(props: {
               )}
             </View>
           ) : (
-            <ScrollView
-              style={styles.scroll}
-              contentContainerStyle={styles.bodyWrap}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
-                {selectedPath}
-              </Text>
+            <>
+              <ScrollView
+                style={styles.scroll}
+                contentContainerStyle={styles.bodyWrap}
+                keyboardShouldPersistTaps="handled"
+              >
+                <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
+                  {selectedPath}
+                </Text>
 
-              <View style={styles.identityRow}>
-                <MobileProjectIdentityBadge
-                  theme={theme}
-                  projectId="new-project"
-                  icon={icon}
-                  color={color}
-                  templateId={templateId}
-                  size="lg"
-                />
-                <TextInput
-                  value={name}
-                  onChangeText={setName}
-                  placeholder={tMobile(language, 'mobile.projects.projectName')}
-                  placeholderTextColor={c.muted}
-                  style={[
-                    styles.input,
-                    { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
-                  ]}
-                />
-              </View>
+                <View style={styles.identityRow}>
+                  <MobileProjectIdentityBadge
+                    theme={theme}
+                    projectId="new-project"
+                    icon={icon}
+                    color={color}
+                    templateId={templateId}
+                    size="lg"
+                  />
+                  <TextInput
+                    value={name}
+                    onChangeText={setName}
+                    placeholder={tMobile(language, 'mobile.projects.projectName')}
+                    placeholderTextColor={c.muted}
+                    style={[
+                      styles.input,
+                      { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
+                    ]}
+                  />
+                </View>
 
-              <Text style={[styles.label, { color: c.muted }]}>
-                {tMobile(language, 'mobile.projects.templateLabel')}
-              </Text>
-              <View style={styles.chipWrap}>
-                {(templates.length > 0 ? templates : [{ id: 'blank', name: 'Blank' }]).map((tpl) => {
-                  const displayName =
-                    tpl.nameKey && Object.hasOwn(enSharedCatalog, tpl.nameKey)
-                      ? translateForShared(normalizeLocale(language))(tpl.nameKey as SharedStaticKey)
-                      : tpl.name;
+                <Text style={[styles.label, { color: c.muted }]}>
+                  {tMobile(language, 'mobile.projects.templateLabel')}
+                </Text>
+                <View style={styles.chipWrap}>
+                  {(templates.length > 0 ? templates : [{ id: 'blank', name: 'Blank' }]).map((tpl) => {
+                    const displayName =
+                      tpl.nameKey && Object.hasOwn(enSharedCatalog, tpl.nameKey)
+                        ? translateForShared(normalizeLocale(language))(tpl.nameKey as SharedStaticKey)
+                        : tpl.name;
+                    return (
+                      <Pressable
+                        key={tpl.id}
+                        onPress={() => {
+                          setTemplateId(tpl.id);
+                          const defMode = tpl.focusModes?.find((m) => m.isDefault) ?? tpl.focusModes?.[0];
+                          setFocusMode(defMode?.id);
+                          setPrivacyIsolated(defMode?.privacyIsolated === true);
+                          if (tpl.icon) setIcon(tpl.icon);
+                          if (tpl.color) setColor(tpl.color);
+                        }}
+                        style={[
+                          styles.chip,
+                          { backgroundColor: templateId === tpl.id ? c.selected : c.surfaceL2, borderColor: c.border },
+                        ]}
+                      >
+                        <Text style={[styles.chipText, { color: c.text }]}>{displayName}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {(() => {
+                  const activeTpl = templates.find((item) => item.id === templateId);
+                  const desc =
+                    activeTpl && activeTpl.id !== 'blank'
+                      ? activeTpl.descriptionKey && Object.hasOwn(enSharedCatalog, activeTpl.descriptionKey)
+                        ? translateForShared(normalizeLocale(language))(activeTpl.descriptionKey as SharedStaticKey)
+                        : activeTpl.description
+                      : undefined;
+                  if (!desc) return null;
                   return (
-                    <Pressable
-                      key={tpl.id}
-                      onPress={() => {
-                        setTemplateId(tpl.id);
-                        const defMode = tpl.focusModes?.find((m) => m.isDefault) ?? tpl.focusModes?.[0];
-                        setFocusMode(defMode?.id);
-                        setPrivacyIsolated(defMode?.privacyIsolated === true);
-                        if (tpl.icon) setIcon(tpl.icon);
-                        if (tpl.color) setColor(tpl.color);
+                    <View
+                      style={{
+                        borderLeftWidth: 1.5,
+                        borderLeftColor: c.fieldBorder,
+                        paddingLeft: 10,
+                        marginTop: -2,
+                        marginBottom: 4,
                       }}
-                      style={[
-                        styles.chip,
-                        { backgroundColor: templateId === tpl.id ? c.selected : c.surfaceL2, borderColor: c.border },
-                      ]}
                     >
-                      <Text style={[styles.chipText, { color: c.text }]}>{displayName}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-              {(() => {
-                const activeTpl = templates.find((item) => item.id === templateId);
-                const desc =
-                  activeTpl && activeTpl.id !== 'blank'
-                    ? activeTpl.descriptionKey && Object.hasOwn(enSharedCatalog, activeTpl.descriptionKey)
-                      ? translateForShared(normalizeLocale(language))(activeTpl.descriptionKey as SharedStaticKey)
-                      : activeTpl.description
-                    : undefined;
-                if (!desc) return null;
-                return (
-                  <View
-                    style={{
-                      borderLeftWidth: 1.5,
-                      borderLeftColor: c.fieldBorder,
-                      paddingLeft: 10,
-                      marginTop: -2,
-                      marginBottom: 4,
-                    }}
-                  >
-                    <Text style={[styles.meta, { color: c.muted }]}>{desc}</Text>
-                  </View>
-                );
-              })()}
-
-              {(() => {
-                const activeTpl = templates.find((item) => item.id === templateId);
-                const modes = activeTpl?.focusModes ?? [];
-                if (modes.length <= 1) return null;
-                return (
-                  <View style={{ gap: 6, marginTop: 4 }}>
-                    <Text style={[styles.label, { color: c.muted }]}>
-                      {tMobile(language, 'mobile.projects.settingsFocusMode')}
-                    </Text>
-                    <View style={styles.chipWrap}>
-                      {modes.map((m) => {
-                        const modeLabel =
-                          m.labelKey && Object.hasOwn(enSharedCatalog, m.labelKey)
-                            ? translateForShared(normalizeLocale(language))(m.labelKey as SharedStaticKey)
-                            : m.label;
-                        const active = (focusMode ?? modes.find((x) => x.isDefault)?.id) === m.id;
-                        return (
-                          <Pressable
-                            key={m.id}
-                            testID={`projectCreate.focusMode.${m.id}`}
-                            onPress={() => {
-                              setFocusMode(m.id);
-                              setPrivacyIsolated(m.privacyIsolated === true);
-                            }}
-                            style={[
-                              styles.chip,
-                              { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
-                            ]}
-                          >
-                            <Text style={[styles.chipText, { color: c.text }]}>{modeLabel}</Text>
-                          </Pressable>
-                        );
-                      })}
+                      <Text style={[styles.meta, { color: c.muted }]}>{desc}</Text>
                     </View>
-                  </View>
-                );
-              })()}
+                  );
+                })()}
 
-              <Text style={[styles.label, { color: c.muted }]}>
-                {tMobile(language, 'mobile.projects.identityColor')}
-              </Text>
-              <View style={styles.chipWrap}>
-                {MOBILE_PROJECT_TONES.map((tone) => {
-                  const pal = theme.avatarTones[tone] ?? theme.avatarTones.coral;
-                  const selected = color === tone;
+                {(() => {
+                  const activeTpl = templates.find((item) => item.id === templateId);
+                  const modes = activeTpl?.focusModes ?? [];
+                  if (modes.length <= 1) return null;
                   return (
+                    <View style={{ gap: 6, marginTop: 4 }}>
+                      <Text style={[styles.label, { color: c.muted }]}>
+                        {tMobile(language, 'mobile.projects.settingsFocusMode')}
+                      </Text>
+                      <View style={styles.chipWrap}>
+                        {modes.map((m) => {
+                          const modeLabel =
+                            m.labelKey && Object.hasOwn(enSharedCatalog, m.labelKey)
+                              ? translateForShared(normalizeLocale(language))(m.labelKey as SharedStaticKey)
+                              : m.label;
+                          const active = (focusMode ?? modes.find((x) => x.isDefault)?.id) === m.id;
+                          return (
+                            <Pressable
+                              key={m.id}
+                              testID={`projectCreate.focusMode.${m.id}`}
+                              onPress={() => {
+                                setFocusMode(m.id);
+                                setPrivacyIsolated(m.privacyIsolated === true);
+                              }}
+                              style={[
+                                styles.chip,
+                                { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
+                              ]}
+                            >
+                              <Text style={[styles.chipText, { color: c.text }]}>{modeLabel}</Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  );
+                })()}
+
+                <Text style={[styles.label, { color: c.muted }]}>
+                  {tMobile(language, 'mobile.projects.identityColor')}
+                </Text>
+                <View style={styles.chipWrap}>
+                  {MOBILE_PROJECT_TONES.map((tone) => {
+                    const pal = theme.avatarTones[tone] ?? theme.avatarTones.coral;
+                    const selected = color === tone;
+                    return (
+                      <Pressable
+                        key={tone}
+                        onPress={() => setColor(tone)}
+                        style={[
+                          styles.toneDot,
+                          {
+                            backgroundColor: pal.bg,
+                            borderColor: selected ? c.text : c.border,
+                            borderWidth: selected ? 2 : 1,
+                          },
+                        ]}
+                      />
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.label, { color: c.muted }]}>
+                  {tMobile(language, 'mobile.projects.identityIcon')}
+                </Text>
+                <View style={styles.chipWrap}>
+                  {MOBILE_PROJECT_ICONS.map((ic) => (
                     <Pressable
-                      key={tone}
-                      onPress={() => setColor(tone)}
+                      key={ic}
+                      onPress={() => setIcon(ic)}
                       style={[
-                        styles.toneDot,
+                        styles.iconChoice,
                         {
-                          backgroundColor: pal.bg,
-                          borderColor: selected ? c.text : c.border,
-                          borderWidth: selected ? 2 : 1,
+                          backgroundColor: icon === ic ? c.selected : c.surfaceL2,
+                          borderColor: icon === ic ? c.text : c.border,
                         },
                       ]}
-                    />
-                  );
-                })}
-              </View>
+                    >
+                      <Reicon name={resolveMobileProjectIcon(ic)} color={c.text} size={15} boxSize={18} />
+                    </Pressable>
+                  ))}
+                </View>
 
-              <Text style={[styles.label, { color: c.muted }]}>
-                {tMobile(language, 'mobile.projects.identityIcon')}
-              </Text>
-              <View style={styles.chipWrap}>
-                {MOBILE_PROJECT_ICONS.map((ic) => (
-                  <Pressable
-                    key={ic}
-                    onPress={() => setIcon(ic)}
-                    style={[
-                      styles.iconChoice,
-                      {
-                        backgroundColor: icon === ic ? c.selected : c.surfaceL2,
-                        borderColor: icon === ic ? c.text : c.border,
-                      },
-                    ]}
-                  >
-                    <Reicon name={resolveMobileProjectIcon(ic)} color={c.text} size={15} boxSize={18} />
-                  </Pressable>
-                ))}
-              </View>
-
-              <Text style={[styles.label, { color: c.muted }]}>
-                {tMobile(language, 'mobile.projects.leadBotLabel')}
-              </Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-                {activeBots.map((b) => (
-                  <Pressable
-                    key={b.id}
-                    onPress={() => setLeadBotId(b.id)}
-                    style={[
-                      styles.chip,
-                      { backgroundColor: leadBotId === b.id ? c.selected : c.surfaceL2, borderColor: c.border },
-                    ]}
-                  >
-                    <Text style={[styles.chipText, { color: c.text }]}>{b.name}</Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-
-              <Pressable
-                disabled={submitting || !name.trim() || !selectedPath || !leadBotId}
-                onPress={() => void handleSubmit()}
-                style={[
-                  styles.submitBtn,
-                  {
-                    backgroundColor: c.ctaNeutral,
-                    opacity: submitting || !name.trim() || !selectedPath || !leadBotId ? 0.5 : 1,
-                  },
-                ]}
-                testID="projectCreate.submit"
-              >
-                <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
-                  {tMobile(language, submitting ? 'mobile.projects.saving' : 'mobile.projects.createSubmit')}
+                <Text style={[styles.label, { color: c.muted }]}>
+                  {tMobile(language, 'mobile.projects.leadBotLabel')}
                 </Text>
-              </Pressable>
-            </ScrollView>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+                  {activeBots.map((b) => (
+                    <Pressable
+                      key={b.id}
+                      onPress={() => setLeadBotId(b.id)}
+                      style={[
+                        styles.chip,
+                        { backgroundColor: leadBotId === b.id ? c.selected : c.surfaceL2, borderColor: c.border },
+                      ]}
+                    >
+                      <Text style={[styles.chipText, { color: c.text }]}>{b.name}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </ScrollView>
+              <View style={[styles.footer, { borderTopColor: c.border }]}>
+                <Pressable
+                  disabled={submitting || !name.trim() || !selectedPath || !leadBotId}
+                  onPress={() => void handleSubmit()}
+                  style={[
+                    styles.submitBtn,
+                    {
+                      backgroundColor: c.ctaNeutral,
+                      opacity: submitting || !name.trim() || !selectedPath || !leadBotId ? 0.5 : 1,
+                    },
+                  ]}
+                  testID="projectCreate.submit"
+                >
+                  <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
+                    {tMobile(language, submitting ? 'mobile.projects.saving' : 'mobile.projects.createSubmit')}
+                  </Text>
+                </Pressable>
+              </View>
+            </>
           )}
         </View>
       </KeyboardAvoidingView>
@@ -555,8 +558,13 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   title: { fontSize: 16, fontWeight: '600' },
-  scroll: { maxHeight: 540 },
+  scroll: { maxHeight: 500 },
   bodyWrap: { padding: 16, gap: 10 },
+  footer: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
   chipRow: { gap: 8 },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {

@@ -446,6 +446,49 @@ describe('projects-v10: Daily Journal Closure & Obsidian Knowledge Workbench', (
       const draftAfter = readFileSync(join(env.projectDir, 'Draft.md'), 'utf8');
       assert.ok(draftAfter.includes('```\nPublicNote inside code fence\n```'), 'must never rewrite inside code fence');
       assert.ok(draftAfter.includes('Plain [[PublicNote]] mention.'));
+      // 7. Independent test: when manifest.dailyNote is unset, .obsidian/daily-notes.json external template in excludedSubdirs MUST NOT leak
+      const obsDir = mkdtempSync(join(tmpdir(), 'tidehand-v10-obs-'));
+      try {
+        mkdirSync(join(obsDir, '.obsidian'), { recursive: true });
+        mkdirSync(join(obsDir, 'Private'), { recursive: true });
+        writeFileSync(
+          join(obsDir, '.obsidian', 'daily-notes.json'),
+          JSON.stringify({ folder: 'Daily', format: 'YYYY-MM-DD', template: 'Private/secret-tpl' }),
+          'utf8',
+        );
+        writeFileSync(
+          join(obsDir, 'Private', 'secret-tpl.md'),
+          '# SECRET OBSIDIAN TEMPLATE\nTop secret body.\n',
+          'utf8',
+        );
+        const obsProject = env.projects.createProject({
+          name: 'Obsidian Isolated',
+          rootPath: obsDir,
+          leadBotId: 'bot_lead',
+        });
+        env.aclStore.savePrincipal({
+          id: 'peer_obs_collab',
+          displayName: 'Obs Collab',
+          preset: 'collaborator',
+          projects: {
+            grants: { [obsProject.id]: 'collaborate' },
+            scopes: { [obsProject.id]: { excludedSubdirs: ['Private'] } },
+          },
+        });
+        const obsOpened = env.projects.handlers['projects.journal.openOrCreate']({
+          projectId: obsProject.id,
+          date: '2026-12-29',
+          origin: { principalId: 'peer_obs_collab', remote: true },
+        }) as ProjectJournalOpenResult;
+        assert.equal(obsOpened.relPath, 'Daily/2026-12-29.md');
+        assert.equal(
+          readFileSync(join(obsDir, obsOpened.relPath), 'utf8').includes('SECRET OBSIDIAN TEMPLATE'),
+          false,
+          'excludedSubdirs must block .obsidian/daily-notes.json external template when manifest.dailyNote is unset',
+        );
+      } finally {
+        rmSync(obsDir, { recursive: true, force: true });
+      }
     } finally {
       env.cleanup();
     }

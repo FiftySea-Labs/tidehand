@@ -97,15 +97,25 @@ export async function resolveAndOpenProjectLink(params: {
   };
 
   try {
-    const res = await invoke<{ files: Array<{ relPath: string; name: string }> }>('projects.search', {
+    const cleanTarget = targetPath.replace(/^\.\//, '').replace(/\\/g, '/').trim();
+    const cleanLower = cleanTarget.toLowerCase();
+    const cleanStem = cleanLower.replace(/\.(md|markdown)$/i, '');
+    const res = await invoke<{
+      files: Array<{ relPath: string; name?: string; title?: string; aliases?: string[] }>;
+    }>('projects.search', {
       projectId: params.projectId,
-      query: targetPath.replace(/^\.\//, ''),
-      limit: 8,
+      query: cleanTarget,
+      limit: 12,
     });
+    const stripMd = (s: string) => s.toLowerCase().replace(/\.(md|markdown)$/i, '');
+    const baseOf = (rel: string) => (rel.split('/').pop() ?? rel).toLowerCase();
     const exact =
-      res.files.find((f) => f.relPath.toLowerCase() === targetPath.toLowerCase()) ??
-      res.files.find((f) => f.relPath.toLowerCase() === `${targetPath.toLowerCase()}.md`) ??
-      res.files[0];
+      res.files.find((f) => f.relPath.toLowerCase() === cleanLower || stripMd(f.relPath) === cleanStem) ??
+      res.files.find((f) => baseOf(f.relPath) === cleanLower || stripMd(baseOf(f.relPath)) === cleanStem) ??
+      res.files.find((f) => (f.title ? f.title.trim().toLowerCase() === cleanStem : false)) ??
+      res.files.find((f) =>
+        Array.isArray(f.aliases) ? f.aliases.some((a) => a.trim().toLowerCase() === cleanStem) : false,
+      );
     if (exact) {
       if (anchor) {
         if (exact.relPath === params.currentFile?.relPath) {

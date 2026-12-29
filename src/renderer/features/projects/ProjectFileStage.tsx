@@ -285,26 +285,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     },
   );
 
-  // Auto-open editable Markdown in user's preferred mode (Live Preview by default).
-  let autoOpenedKey = '';
-  createEffect(
-    () => ({ f: fileQuery.data(), canEdit: canEditCurrentFile(), isMd: isMarkdownFile(), kind: props.selection.kind }),
-    ({ f, canEdit, isMd, kind }) => {
-      if (kind !== 'file') {
-        autoOpenedKey = '';
-        return;
-      }
-      if (!f || !canEdit || !isMd) return;
-      const key = `${props.project.id}:${f.relPath}`;
-      if (autoOpenedKey === key) return;
-      autoOpenedKey = key;
-      const pref = readDefaultMarkdownDocMode();
-      if (pref !== 'read' && docMode() === 'read') {
-        startEdit(pref === 'split' ? (props.isFullWidth ? 'split' : 'live_preview') : pref);
-      }
-    },
-  );
-
   // Register local video preview stream URL (PDFs stream via ProjectPdfReader).
   createEffect(
     () => ({ f: fileQuery.data(), isRemote: remote.isRemote() }),
@@ -399,6 +379,26 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     const ext = fileQuery.data()?.ext.toLowerCase() ?? '';
     return ext === '.md' || ext === '.markdown';
   });
+
+  // Auto-open editable Markdown in user's preferred mode (Live Preview by default).
+  let autoOpenedKey = '';
+  createEffect(
+    () => ({ f: fileQuery.data(), canEdit: canEditCurrentFile(), isMd: isMarkdownFile(), kind: props.selection.kind }),
+    ({ f, canEdit, isMd, kind }) => {
+      if (kind !== 'file') {
+        autoOpenedKey = '';
+        return;
+      }
+      if (!f || !canEdit || !isMd) return;
+      const key = `${props.project.id}:${f.relPath}`;
+      if (autoOpenedKey === key) return;
+      autoOpenedKey = key;
+      const pref = readDefaultMarkdownDocMode();
+      if (pref !== 'read' && docMode() === 'read') {
+        startEdit(pref === 'split' ? (props.isFullWidth ? 'split' : 'live_preview') : pref);
+      }
+    },
+  );
 
   const outlineHeadings = createMemo(() => {
     if (!isMarkdownFile()) return [];

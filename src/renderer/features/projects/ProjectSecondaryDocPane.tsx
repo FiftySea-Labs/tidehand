@@ -25,15 +25,23 @@ export function ProjectSecondaryDocPane(props: {
     return ext === '.md' || ext === '.markdown';
   };
 
+  const fileName = () => props.selection.relPath.split('/').pop() ?? props.selection.relPath;
+
   return (
     <aside class="project-secondary-doc-pane" aria-label={props.selection.relPath}>
       <div class="project-file-toolbar">
-        <div class="project-file-crumb">
+        <div class="project-file-crumb" title={props.selection.relPath}>
           <Icon name="file" size="sm" />
-          <span class="project-file-path">{props.selection.relPath}</span>
+          <span class="project-file-path">{fileName()}</span>
         </div>
         <div class="project-file-actions">
-          <button type="button" class="project-ghost-btn" onClick={() => props.onFocusInMain(props.selection)}>
+          <button
+            type="button"
+            class="project-ghost-btn project-secondary-focus-btn"
+            title={t('desktop.projects.openInMainPane')}
+            onClick={() => props.onFocusInMain(props.selection)}
+          >
+            <Icon name="arrowUpRight" size="xs" />
             <span>{t('desktop.projects.openInMainPane')}</span>
           </button>
           <button type="button" class="icon-button" aria-label={t('desktop.base.close')} onClick={props.onClose}>
