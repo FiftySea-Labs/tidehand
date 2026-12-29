@@ -207,11 +207,18 @@ enum TideHandCommunicationAvatar {
     )
     // Preserve custom subtitle details (multi-host suffix, failure/approval status) on group
     // notifications: `speakableGroupName` causes iOS to replace line 2 with `person.displayName`,
-    // so only enable it when `content.subtitle` carries no extra context beyond `sender.name`.
+    // while omitting `speakableGroupName` causes iOS to display `person.displayName` as line 1.
+    // Whenever `content.title` differs from `sender.name` (e.g. delegated `[requester]` approval,
+    // schedule auto-pause, or multi-host/failed group chat), deliver the crisp standard banner
+    // so iOS never overwrites critical title/subtitle information.
     let cleanSubtitle = content.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
     let useGroupSpeakableName =
       sender.isGroup == true &&
       (cleanSubtitle.isEmpty || cleanSubtitle.caseInsensitiveCompare(sender.name) == .orderedSame)
+    if !useGroupSpeakableName && content.title.caseInsensitiveCompare(sender.name) != .orderedSame {
+      completion(content)
+      return
+    }
     let intent = INSendMessageIntent(
       recipients: nil,
       outgoingMessageType: .outgoingMessageText,

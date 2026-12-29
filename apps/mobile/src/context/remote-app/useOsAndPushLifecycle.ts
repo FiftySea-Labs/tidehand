@@ -399,7 +399,8 @@ export function useOsAndPushLifecycle(params: {
       avatarSyncTimer = setTimeout(() => {
         avatarSyncTimer = null;
         const currentHostId = activeHostRef.current?.hostId;
-        if (!currentHostId) return;
+        if (!currentHostId || !connectionsByHostRef.current.has(currentHostId)) return;
+        if (useHostSessionStore.getState().hydrationState !== 'live') return;
         const roster = useRosterStore.getState();
         const flowState = useFlowStore.getState();
         void syncHostNotificationAvatars({
