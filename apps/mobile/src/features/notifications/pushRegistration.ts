@@ -8,6 +8,13 @@ import {
 import { mobileCryptoProvider } from '../../transport/mobileCrypto';
 import type { SecretStorageAdapter } from '../../transport/secureStore';
 
+import type { MobileLanguage } from '../../i18n';
+import {
+  clearNotificationAvatarSyncDigest,
+  type NativeNotificationAvatarEntry,
+  type NativeNotificationPreferences,
+} from './notificationAvatarSync';
+
 const pushSealSecretKey = (hostId: string) => `tidehand.push.seal.${hostId}`;
 
 export interface PushRegistrationStatus {
@@ -23,6 +30,8 @@ export type NativePushTokenResolver = () => Promise<
 export interface NativePushSealSyncAdapter {
   setHostSecret(hostId: string, secretB64u: string): Promise<void>;
   deleteHostSecret(hostId: string): Promise<void>;
+  syncNotificationPreferences?(prefs: NativeNotificationPreferences): Promise<void>;
+  syncNotificationAvatars?(hostId: string, entries: NativeNotificationAvatarEntry[]): Promise<void>;
 }
 
 /**
@@ -66,6 +75,7 @@ export async function clearHostPushSealSecret(
   hostId: string,
   nativeSealSync?: NativePushSealSyncAdapter,
 ): Promise<void> {
+  clearNotificationAvatarSyncDigest(hostId);
   await Promise.all([
     secrets.deleteItemAsync(pushSealSecretKey(hostId)).catch(() => {}),
     nativeSealSync?.deleteHostSecret(hostId).catch(() => {}) ?? Promise.resolve(),
@@ -81,6 +91,7 @@ export async function registerHostSealedPush(params: {
   platform: 'ios' | 'android';
   rpc: RemoteRpcClient;
   secrets: SecretStorageAdapter;
+  locale?: MobileLanguage;
   pushTokenOverride?: string;
   apnsEnvironmentOverride?: ApnsEnvironment;
   resolveNativeToken?: NativePushTokenResolver;
@@ -108,6 +119,7 @@ export async function registerHostSealedPush(params: {
       pushToken,
       pushSealSecret: secretB64u,
       ...(params.platform === 'ios' && apnsEnvironment ? { apnsEnvironment } : {}),
+      ...(params.locale ? { locale: params.locale } : {}),
       categories: ['attention', 'run'],
     });
     return { registered: true };

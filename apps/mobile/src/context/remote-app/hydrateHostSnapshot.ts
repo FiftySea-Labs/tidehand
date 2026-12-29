@@ -35,6 +35,7 @@ import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import { applyPendingReadQueueToSnapshot, type DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
 import { type createNativePushSealBridge, resolveNativePushToken } from '../../features/notifications/nativePushToken';
+import { syncHostNotificationAvatars } from '../../features/notifications/notificationAvatarSync';
 import { registerHostSealedPush, type PushRegistrationStatus } from '../../features/notifications/pushRegistration';
 import type { MobileLanguage } from '../../i18n';
 import {
@@ -477,6 +478,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     platform,
     rpc,
     secrets: params.secretStorage,
+    locale: params.languageRef.current,
     resolveNativeToken: resolveNativePushToken,
     nativeSealSync: params.nativePushSealBridge,
   })
@@ -484,6 +486,14 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
       if (params.activeHostRef.current?.hostId === hostId) params.setPushStatus(res);
     })
     .catch(() => {});
+
+  void syncHostNotificationAvatars({
+    hostId,
+    bots: botList ?? useRosterStore.getState().bots,
+    flows: overview ? overview.flows : useFlowStore.getState().flows,
+    groupChats: Array.isArray(groupChatList) ? groupChatList : useRosterStore.getState().groupChats,
+    nativeSealSync: params.nativePushSealBridge,
+  }).catch(() => {});
 
   if (fetched.activeRunIds && params.onSettleStaleStreamingRows) {
     params.onSettleStaleStreamingRows(fetched.activeRunIds);

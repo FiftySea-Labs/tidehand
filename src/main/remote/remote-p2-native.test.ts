@@ -34,22 +34,31 @@ test('M14 P2 cross-engine interop: iOS NotificationService.swift CryptoKit decry
 
   const l2Envelope = sealPushNotification(nodeCryptoProvider, secret, {
     hostId: 'host-mac-1',
-    hostName: 'Studio Mac',
+    hostName: 'Home',
     kind: 'attention.approval',
-    title: 'Approve read_file',
-    body: 'Read README.md in workspace',
+    title: '采采交易员',
+    subtitle: '每日持仓与关注同步',
+    body: '本轮有实际变更：601138.SH 已清仓',
     deepLink: 'tidehand://host/host-mac-1/attention/att-1',
     collapseId: 'th:host-mac-1:att:att-1',
     attentionId: 'att-1',
     quickActions: [
-      { id: 'allow_once', label: 'Allow once' },
-      { id: 'deny', label: 'Decline' },
+      { id: 'allow_once', label: '仅允许一次' },
+      { id: 'deny', label: '拒绝' },
     ],
+    sender: {
+      id: 'bot:trader-1',
+      name: '采采交易员',
+      kind: 'bot',
+      tone: 'coral',
+      emoji: '📈',
+      initial: '采',
+    },
   });
 
   const l1HighRiskEnvelope = sealPushNotification(nodeCryptoProvider, secret, {
     hostId: 'host-mac-1',
-    hostName: 'Studio Mac',
+    hostName: 'Home',
     kind: 'attention.approval',
     title: 'Approve exec_shell',
     body: 'Run rm -rf dist',
@@ -109,13 +118,33 @@ func run() throws {
     exit(6)
   }
 
+  let subSingleWithTask = TideHandNotificationFormat.resolveSubtitle(subtitle: l2.subtitle, hostName: l2.hostName, pairedHostCount: 1) ?? ""
+  let subSingleEmpty = TideHandNotificationFormat.resolveSubtitle(subtitle: nil, hostName: l2.hostName, pairedHostCount: 1) ?? ""
+  let subMultiWithTask = TideHandNotificationFormat.resolveSubtitle(subtitle: l2.subtitle, hostName: l2.hostName, pairedHostCount: 2) ?? ""
+  let subMultiEmpty = TideHandNotificationFormat.resolveSubtitle(subtitle: nil, hostName: l2.hostName, pairedHostCount: 2) ?? ""
+  let subMultiDedupe = TideHandNotificationFormat.resolveSubtitle(subtitle: "Home · 测试推送", hostName: "Home", pairedHostCount: 2) ?? ""
+  let zhFallback = TideHandNotificationFormat.localizedFallback(prefsTitle: nil, prefsBody: nil, preferredLanguages: ["zh-Hans-CN"])
+  let enFallback = TideHandNotificationFormat.localizedFallback(prefsTitle: nil, prefsBody: nil, preferredLanguages: ["en-US"])
+
   let out: [String: Any] = [
     "l2Title": l2.title,
+    "l2Subtitle": l2.subtitle ?? "",
     "l2Body": l2.body,
     "l2DeepLink": l2.deepLink,
     "l2ActionsCount": l2.quickActions?.count ?? 0,
+    "l2SenderId": l2.sender?.id ?? "",
+    "l2SenderEmoji": l2.sender?.emoji ?? "",
     "l1RequiresUnlock": l1.requiresUnlock == true,
     "l1ActionsCount": l1.quickActions?.count ?? 0,
+    "subSingleWithTask": subSingleWithTask,
+    "subSingleEmpty": subSingleEmpty,
+    "subMultiWithTask": subMultiWithTask,
+    "subMultiEmpty": subMultiEmpty,
+    "subMultiDedupe": subMultiDedupe,
+    "zhFallbackTitle": zhFallback.title,
+    "zhFallbackBody": zhFallback.body,
+    "enFallbackTitle": enFallback.title,
+    "enFallbackBody": enFallback.body,
   ]
   let data = try JSONSerialization.data(withJSONObject: out)
   print(String(data: data, encoding: .utf8)!)
@@ -143,18 +172,42 @@ try run()
     );
     const result = JSON.parse(stdout.trim()) as {
       l2Title: string;
+      l2Subtitle: string;
       l2Body: string;
       l2DeepLink: string;
       l2ActionsCount: number;
+      l2SenderId: string;
+      l2SenderEmoji: string;
       l1RequiresUnlock: boolean;
       l1ActionsCount: number;
+      subSingleWithTask: string;
+      subSingleEmpty: string;
+      subMultiWithTask: string;
+      subMultiEmpty: string;
+      subMultiDedupe: string;
+      zhFallbackTitle: string;
+      zhFallbackBody: string;
+      enFallbackTitle: string;
+      enFallbackBody: string;
     };
-    assert.equal(result.l2Title, 'Approve read_file');
-    assert.equal(result.l2Body, 'Read README.md in workspace');
+    assert.equal(result.l2Title, '采采交易员');
+    assert.equal(result.l2Subtitle, '每日持仓与关注同步');
+    assert.equal(result.l2Body, '本轮有实际变更：601138.SH 已清仓');
     assert.equal(result.l2DeepLink, 'tidehand://host/host-mac-1/attention/att-1');
     assert.equal(result.l2ActionsCount, 2);
+    assert.equal(result.l2SenderId, 'bot:trader-1');
+    assert.equal(result.l2SenderEmoji, '📈');
     assert.equal(result.l1RequiresUnlock, true);
     assert.equal(result.l1ActionsCount, 0);
+    assert.equal(result.subSingleWithTask, '每日持仓与关注同步');
+    assert.equal(result.subSingleEmpty, '');
+    assert.equal(result.subMultiWithTask, '每日持仓与关注同步 · Home');
+    assert.equal(result.subMultiEmpty, 'Home');
+    assert.equal(result.subMultiDedupe, 'Home · 测试推送');
+    assert.equal(result.zhFallbackTitle, '搭把手');
+    assert.equal(result.zhFallbackBody, '你有一条新通知。');
+    assert.equal(result.enFallbackTitle, 'TideHand');
+    assert.equal(result.enFallbackBody, 'You have a new notification.');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

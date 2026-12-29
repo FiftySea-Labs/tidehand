@@ -7,17 +7,35 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+data class OpenedPushQuickAction(
+  val id: String,
+  val label: String,
+)
+
+data class OpenedPushSender(
+  val id: String,
+  val name: String,
+  val kind: String,
+  val tone: String?,
+  val emoji: String?,
+  val initial: String?,
+  val isGroup: Boolean,
+)
+
 data class OpenedSealedPush(
   val hostId: String,
   val hostName: String,
   val kind: String,
   val title: String,
+  val subtitle: String?,
   val body: String,
   val deepLink: String,
   val collapseId: String,
   val attentionId: String?,
   val runId: String?,
   val requiresUnlock: Boolean,
+  val quickActions: List<OpenedPushQuickAction>,
+  val sender: OpenedPushSender?,
 )
 
 /**
@@ -82,17 +100,55 @@ object TideHandPushSealCrypto {
       val hostId = parsed.optString("hostId", "")
       val title = parsed.optString("title", "")
       if (hostId.isEmpty() || title.isEmpty()) return null
+
+      val quickActions = mutableListOf<OpenedPushQuickAction>()
+      val rawActions = parsed.optJSONArray("quickActions")
+      if (rawActions != null) {
+        for (i in 0 until rawActions.length()) {
+          val item = rawActions.optJSONObject(i) ?: continue
+          val id = item.optString("id", "").trim()
+          val label = item.optString("label", "").trim()
+          if (id.isNotEmpty() && label.isNotEmpty()) {
+            quickActions.add(OpenedPushQuickAction(id = id, label = label))
+          }
+        }
+      }
+
+      val rawSender = parsed.optJSONObject("sender")
+      val sender = if (rawSender != null) {
+        val senderId = rawSender.optString("id", "").trim()
+        val senderName = rawSender.optString("name", "").trim()
+        if (senderId.isNotEmpty() && senderName.isNotEmpty()) {
+          OpenedPushSender(
+            id = senderId,
+            name = senderName,
+            kind = rawSender.optString("kind", "bot"),
+            tone = rawSender.optString("tone", "").ifEmpty { null },
+            emoji = rawSender.optString("emoji", "").ifEmpty { null },
+            initial = rawSender.optString("initial", "").ifEmpty { null },
+            isGroup = rawSender.optBoolean("isGroup", false),
+          )
+        } else {
+          null
+        }
+      } else {
+        null
+      }
+
       OpenedSealedPush(
         hostId = hostId,
         hostName = parsed.optString("hostName", ""),
         kind = parsed.optString("kind", "attention.approval"),
         title = title,
+        subtitle = parsed.optString("subtitle", "").trim().ifEmpty { null },
         body = parsed.optString("body", ""),
         deepLink = parsed.optString("deepLink", "tidehand://inbox"),
         collapseId = parsed.optString("collapseId", ""),
         attentionId = parsed.optString("attentionId", "").ifEmpty { null },
         runId = parsed.optString("runId", "").ifEmpty { null },
         requiresUnlock = parsed.optBoolean("requiresUnlock", false),
+        quickActions = quickActions,
+        sender = sender,
       )
     } catch (_: Exception) {
       null

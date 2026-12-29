@@ -32,6 +32,5 @@ export const zhCNMobileInbox = defineTranslation(enMobileInbox, {
   'mobile.inbox.preview': '视图',
   'mobile.inbox.respond': '回复',
   'mobile.inbox.source': '源码',
-  'mobile.inbox.tidehandHasANewPending': '搭把手有新的待处理提醒',
   'mobile.inbox.unlockTidehandToConfirmThis': '高危操作需解锁并打开搭把手确认',
 });

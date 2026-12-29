@@ -13,6 +13,7 @@ import type { MobileAttentionItem } from '../attention/attentionStore';
 export interface DecryptedMobileNotification {
   decrypted: boolean;
   title: string;
+  subtitle?: string;
   body: string;
   deepLink: string;
   collapseId?: string;
@@ -37,6 +38,7 @@ export function decryptIncomingPushNotification(
     return {
       decrypted: true,
       title: content.title,
+      ...(content.subtitle ? { subtitle: content.subtitle } : {}),
       body: content.body,
       deepLink: content.deepLink,
       collapseId: content.collapseId,
@@ -49,7 +51,7 @@ export function decryptIncomingPushNotification(
     return {
       decrypted: false,
       title: tMobile(lang, 'common.appName'),
-      body: tMobile(lang, 'mobile.inbox.tidehandHasANewPending'),
+      body: tMobile(lang, 'mobile.base.pushFallbackBody'),
       deepLink: 'tidehand://inbox',
       requiresUnlock: true,
       quickActions: [],

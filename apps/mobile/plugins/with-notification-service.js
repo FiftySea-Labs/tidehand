@@ -1,8 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { withDangerousMod, withEntitlementsPlist, withXcodeProject } = require('expo/config-plugins');
+const { withDangerousMod, withEntitlementsPlist, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
 
 const SOURCE_FILE = 'NotificationService.swift';
+const COMMUNICATION_ENTITLEMENT = 'com.apple.developer.usernotifications.communication';
+const SEND_MESSAGE_INTENT = 'INSendMessageIntent';
 
 function keychainAccessGroupFor(groupIdentifier) {
   return `$(AppIdentifierPrefix)${groupIdentifier}`;
@@ -43,7 +45,18 @@ function buildExtensionInfoPlist({ targetName, groupIdentifier }) {
     <string>com.apple.usernotifications.service</string>
     <key>NSExtensionPrincipalClass</key>
     <string>$(PRODUCT_MODULE_NAME).NotificationService</string>
+    <key>NSExtensionAttributes</key>
+    <dict>
+      <key>IntentsSupported</key>
+      <array>
+        <string>${SEND_MESSAGE_INTENT}</string>
+      </array>
+    </dict>
   </dict>
+  <key>NSUserActivityTypes</key>
+  <array>
+    <string>${SEND_MESSAGE_INTENT}</string>
+  </array>
   <key>TideHandAppGroup</key>
   <string>${groupIdentifier}</string>
   <key>TideHandKeychainAccessGroup</key>
@@ -79,7 +92,7 @@ function buildExtensionEntitlements(groupIdentifier) {
  */
 function withMainAppGroupEntitlement(config, { groupIdentifier }) {
   const keychainGroup = keychainAccessGroupFor(groupIdentifier);
-  return withEntitlementsPlist(config, (mod) => {
+  const withEntitlements = withEntitlementsPlist(config, (mod) => {
     const existingGroups = Array.isArray(mod.modResults['com.apple.security.application-groups'])
       ? mod.modResults['com.apple.security.application-groups']
       : [];
@@ -91,6 +104,14 @@ function withMainAppGroupEntitlement(config, { groupIdentifier }) {
       : [];
     if (!existingKeychain.includes(keychainGroup)) {
       mod.modResults['keychain-access-groups'] = [...existingKeychain, keychainGroup];
+    }
+    mod.modResults[COMMUNICATION_ENTITLEMENT] = true;
+    return mod;
+  });
+  return withInfoPlist(withEntitlements, (mod) => {
+    const types = Array.isArray(mod.modResults.NSUserActivityTypes) ? mod.modResults.NSUserActivityTypes : [];
+    if (!types.includes(SEND_MESSAGE_INTENT)) {
+      mod.modResults.NSUserActivityTypes = [...types, SEND_MESSAGE_INTENT];
     }
     return mod;
   });

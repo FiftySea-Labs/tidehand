@@ -265,9 +265,7 @@ export const enAttention = {
   // Push notifications
   'attention.push.approvalTitle': '{actor} requests approval: {intent}',
   'attention.push.approvalTitleNoActor': 'Approval needed: {intent}',
-  'attention.push.delegatedTitle': '[{requester}] {intent}',
   'attention.push.inputTitle': '{actor} needs your input',
   'attention.push.inputTitleNoActor': 'Input needed',
-  'attention.push.mcpAuthTitle': '{server} needs re-authorization',
   'attention.push.mcpAuthBody': '{server} needs re-authorization to continue running',
 } as const;

@@ -79,12 +79,14 @@ export default {
       ...(appleTeamId ? { appleTeamId } : {}),
       entitlements: {
         'aps-environment': apsEnvironment,
+        'com.apple.developer.usernotifications.communication': true,
         'com.apple.security.application-groups': [APP_GROUP_ID],
         'keychain-access-groups': [KEYCHAIN_ACCESS_GROUP],
       },
       infoPlist: {
         ITSAppUsesNonExemptEncryption: false,
         UIBackgroundModes: ['remote-notification', 'audio'],
+        NSUserActivityTypes: ['INSendMessageIntent'],
         TideHandAppGroup: APP_GROUP_ID,
         TideHandKeychainAccessGroup: KEYCHAIN_ACCESS_GROUP,
         NSAppTransportSecurity: {

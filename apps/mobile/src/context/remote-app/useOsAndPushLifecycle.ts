@@ -26,8 +26,10 @@ import type { getSharedMobilePrefsStorage } from '../../transport/persistentStor
 import {
   createHostPushRegistrationDeduplicator,
   type createNativePushSealBridge,
+  resolveNativePushToken,
   subscribeNativePushTokenChanges,
 } from '../../features/notifications/nativePushToken';
+import { buildNativeNotificationPreferences } from '../../features/notifications/notificationAvatarSync';
 import {
   presentLocalNotification,
   registerNotificationCategories,
@@ -318,18 +320,29 @@ export function useOsAndPushLifecycle(params: {
   useEffect(() => {
     const { platform } = resolveMobileDeviceIdentity();
     const pushDedupe = createHostPushRegistrationDeduplicator();
-    const offToken = subscribeNativePushTokenChanges((token, apnsEnvironment) => {
-      // Prune entries for hosts that are no longer connected so reconnecting hosts re-register cleanly.
+
+    const syncNativePrefs = (language: MobileLanguage, pairedHostCount: number) => {
+      void nativePushSealBridge
+        .syncNotificationPreferences?.(buildNativeNotificationPreferences(language, pairedHostCount))
+        .catch(() => {});
+    };
+
+    const initialState = useHostSessionStore.getState();
+    syncNativePrefs(initialState.language, initialState.hostPoolEntries.length);
+
+    const registerConnectedHosts = (token: string, apnsEnvironment?: 'production' | 'development') => {
       const connectedIds = new Set(connectionsByHostRef.current.keys());
       pushDedupe.retainHosts(connectedIds);
+      const locale = languageRef.current;
       for (const [hostId, conn] of connectionsByHostRef.current.entries()) {
-        if (!pushDedupe.shouldRegister(hostId, token, apnsEnvironment)) continue;
-        pushDedupe.markRegistered(hostId, token, apnsEnvironment);
+        if (!pushDedupe.shouldRegister(hostId, token, apnsEnvironment, locale)) continue;
+        pushDedupe.markRegistered(hostId, token, apnsEnvironment, locale);
         void registerHostSealedPush({
           hostId,
           platform,
           rpc: conn.rpc,
           secrets: secretStorage,
+          locale,
           pushTokenOverride: token,
           apnsEnvironmentOverride: apnsEnvironment,
           nativeSealSync: nativePushSealBridge,
@@ -343,6 +356,23 @@ export function useOsAndPushLifecycle(params: {
           .catch(() => {
             pushDedupe.clearHost(hostId);
           });
+      }
+    };
+
+    const offToken = subscribeNativePushTokenChanges((token, apnsEnvironment) => {
+      registerConnectedHosts(token, apnsEnvironment);
+    });
+
+    const unsubPrefs = useHostSessionStore.subscribe((state, prev) => {
+      if (state.language !== prev.language || state.hostPoolEntries.length !== prev.hostPoolEntries.length) {
+        syncNativePrefs(state.language, state.hostPoolEntries.length);
+      }
+      if (state.language !== prev.language && connectionsByHostRef.current.size > 0) {
+        void resolveNativePushToken()
+          .then((resolved) => {
+            if (resolved.ok) registerConnectedHosts(resolved.token, resolved.apnsEnvironment);
+          })
+          .catch(() => {});
       }
     });
 
@@ -390,6 +420,7 @@ export function useOsAndPushLifecycle(params: {
 
     return () => {
       offToken();
+      unsubPrefs();
       offResponse();
     };
   }, []);
