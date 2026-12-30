@@ -98,6 +98,8 @@ export function ProjectLeftRail(props: {
   onMarkdownCreated?: (relPath: string) => void;
   onRevealTree?: () => void;
   onBeforePathChange?: (action: () => void) => void;
+  onPathRemoved?: (path: string) => void;
+  onPinnedChange?: (paths: string[]) => void;
   onPathChanged?: (oldPath: string, newPath: string, kind: 'file' | 'dir') => void;
   onSelectConversation: (conv: ProjectConversationSummary) => void;
   onNewConversation: (targetEntity?: ProjectActiveEntity) => void;
@@ -154,6 +156,12 @@ export function ProjectLeftRail(props: {
     true,
   );
 
+  createEffect(
+    () => rootDir.data()?.pinnedEntries,
+    (entries) => {
+      if (entries) props.onPinnedChange?.(entries.map((item) => item.relPath));
+    },
+  );
   const multi = createTreeSelection(
     () => rootDir.data()?.entries ?? [],
     expandedDirs,
@@ -439,6 +447,7 @@ export function ProjectLeftRail(props: {
       }
       props.onFilesMutated();
       rootDir.refresh();
+      props.onPathRemoved?.(entry.relPath);
       if (props.selection && isInside(props.selection.relPath, entry.relPath)) {
         props.onSelectEntry(undefined);
       }

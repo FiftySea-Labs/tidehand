@@ -1,3 +1,4 @@
+import { selectionTable } from '../../src/renderer/features/projects/editor/ProjectSelectionActions';
 import { describe, expect, it } from 'vitest';
 import { createRoot, flush } from 'solid-js';
 import { CompletionContext } from '@codemirror/autocomplete';
@@ -52,6 +53,34 @@ describe('Project editing continuity', () => {
     expect(t.closed()).toEqual([file('4.md')]);
     dispose();
   });
+  it('protects a pinned tab and forgets trashed descendants without matching adjacent folders', () => {
+    const { t, dispose } = createRoot((dispose) => ({ t: useProjectTabs(), dispose }));
+    t.setPinned(['a/1.md']);
+    for (const name of ['a/1.md', 'a/2.md', 'ab/3.md', ...Array.from({ length: 10 }, (_, i) => i + '.md')]) {
+      t.recordSelection(file(name));
+      flush();
+    }
+    expect(t.closed()).toEqual([file('a/2.md')]);
+    t.setSecondarySelection(file('a/1.md'));
+    flush();
+    t.remove('a');
+    flush();
+    expect(t.secondarySelection()).toBeUndefined();
+    expect(t.closed()).toEqual([]);
+    expect(t.tabs()[0]).toEqual(file('ab/3.md'));
+    expect(t.recentEntries().some((entry) => entry.relPath.startsWith('a/'))).toBe(false);
+    dispose();
+  });
+
+  it('keeps line order, escapes pipes, pads short rows and preserves a trailing newline', () => {
+    expect(selectionTable('Name\tStatus\nA|B\tReady\nC\n')).toEqual(
+      '| Name | Status |\n| --- | --- |\n| A\\|B | Ready |\n| C |  |\n',
+    );
+    expect(selectionTable('Name\nA\\|B')).toEqual('| Name |\n| --- |\n| A\\|B |');
+    expect(selectionTable('Name\n')).toBeUndefined();
+    expect(selectionTable('\nDatum')).toBeUndefined();
+  });
+
   it('adds only enough path information to distinguish colliding names', () => {
     const entries = ['East/Now/Report.md', 'South/Now/Report.md', 'East/Past/Report.md', 'Intro.md'].map(file);
     expect(entries.map((e) => tabLabel(e, entries))).toEqual([

@@ -297,6 +297,7 @@ export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
   'desktop.projects.excerptSnippet': '## 摘录\n\n来源\n\n> 原文\n\n想法',
   'desktop.projects.meetingNotes': '会议纪要',
   'desktop.projects.researchExcerpt': '摘录',
+  'desktop.projects.selectionTable': '转为表格',
   'desktop.projects.snippetSaved': '已保存到此窗口的项目片段',
   'desktop.projects.templateRemoteTitle': '请只填写标题，创建后再输入正文',
   'desktop.projects.unsavedStay': '继续编辑',

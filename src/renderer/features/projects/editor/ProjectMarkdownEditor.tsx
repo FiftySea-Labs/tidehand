@@ -1,3 +1,4 @@
+import { ProjectSelectionActions } from './ProjectSelectionActions';
 import { ProjectSnippetPicker } from './ProjectSnippetPicker';
 import { mountDocumentMemory } from './document-view-memory';
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
@@ -1059,21 +1060,8 @@ export function ProjectMarkdownEditor(props: {
 
       <Show when={selectionState().text && !props.compact}>
         <div class="project-ai-selection-bar">
-          <Show when={props.memory && !props.readOnly && props.isMarkdown}>
-            <button
-              type="button"
-              class="project-ghost-btn"
-              onClick={() => {
-                if (!view) return;
-                const { from, to } = view.state.selection.main;
-                if (to <= from) return;
-                props.memory?.saveSnippet(view.state.sliceDoc(from, to));
-                toast.success(t('desktop.projects.snippetSaved'));
-                view.focus();
-              }}
-            >
-              {t('desktop.projects.saveSnippet')}
-            </button>
+          <Show when={!props.readOnly && props.isMarkdown && props.memory}>
+            {(memory) => <ProjectSelectionActions memory={memory()} editor={() => view} text={selectionState().text} />}
           </Show>
           <span class="project-conv-meta">{t('desktop.projects.aiSelectionHint')}</span>
           <Show when={!props.readOnly}>

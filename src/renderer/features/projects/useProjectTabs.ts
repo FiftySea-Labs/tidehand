@@ -1,24 +1,29 @@
 import { createSignal } from 'solid-js';
 import type { ProjectActiveSelection } from './live-types';
-import { movedPath } from './projectDocumentState';
+import { isInside } from './project-entry-navigation';
+import { createDocumentMemory, movedPath } from './projectDocumentState';
 
 const MAX_OPEN_TABS = 12;
 const MAX_HISTORY_ENTRIES = 60;
 type Entry = ProjectActiveSelection;
 
 export function useProjectTabs() {
+  const memory = createDocumentMemory();
   const [tabs, setTabs] = createSignal<Entry[]>([]);
   const [history, setHistory] = createSignal<Entry[]>([]);
   const [historyIndex, setHistoryIndex] = createSignal(-1);
   const [secondarySelection, setSecondarySelection] = createSignal<Entry>();
   const [closed, setClosed] = createSignal<Entry[]>([]);
   let recent: string[] = [];
+  let pinned = new Set<string>();
 
   function reset() {
     setTabs([]);
     setHistory([]);
     setClosed([]);
     recent = [];
+    pinned.clear();
+    memory.reset();
     setHistoryIndex(-1);
     setSecondarySelection(undefined);
   }
@@ -36,10 +41,13 @@ export function useProjectTabs() {
     const open = tabs();
     if (!open.some((t) => t.relPath === entry.relPath)) {
       const next = [...open, entry];
-      if (next.length > MAX_OPEN_TABS) {
-        const path = [...recent].reverse().find((p) => p !== secondarySelection()?.relPath && p !== entry.relPath);
+      while (next.length > MAX_OPEN_TABS) {
+        const path = [...recent]
+          .reverse()
+          .find((p) => !pinned.has(p) && p !== secondarySelection()?.relPath && p !== entry.relPath);
         const index = next.findIndex((t) => t.relPath === path);
-        if (index >= 0) retire(next.splice(index, 1)[0]);
+        if (index < 0) break;
+        retire(next.splice(index, 1)[0]);
       }
       setTabs(next);
     }
@@ -60,14 +68,31 @@ export function useProjectTabs() {
   }
 
   function move(oldPath: string, next: string, kind: 'dir' | 'file') {
+    memory.move(oldPath, next, kind);
     const rename = (path: string) => movedPath(path, oldPath, next, kind);
     const map = (t: Entry) => (rename(t.relPath) === t.relPath ? t : { ...t, relPath: rename(t.relPath) });
     const unique = (entries: Entry[]) => [...new Map(entries.map(map).map((t) => [t.relPath, t])).values()];
+    pinned = new Set([...pinned].map(rename));
     recent = [...new Set(recent.map(rename))];
     setTabs(unique(tabs()));
     setClosed(unique(closed()).filter((t) => !recent.includes(t.relPath)));
     setHistory(history().map(map));
     setSecondarySelection((t) => (t ? map(t) : undefined));
+  }
+
+  function remove(path: string) {
+    memory.remove(path);
+    const keep = (item: Entry) => !isInside(item.relPath, path);
+    const prior = history()
+      .slice(0, historyIndex() + 1)
+      .filter(keep);
+    setHistoryIndex(prior.length - 1);
+    setHistory((items) => items.filter(keep));
+    setTabs((items) => items.filter(keep));
+    setClosed((items) => items.filter(keep));
+    setSecondarySelection((item) => (item && keep(item) ? item : undefined));
+    recent = recent.filter((p) => !isInside(p, path));
+    pinned = new Set([...pinned].filter((p) => !isInside(p, path)));
   }
 
   function step(delta: number) {
@@ -81,6 +106,11 @@ export function useProjectTabs() {
     return [...recent, ...closed().map((t) => t.relPath)].flatMap((path) => entries.filter((t) => t.relPath === path));
   }
   return {
+    memory,
+    remove,
+    setPinned: (paths: string[]) => {
+      pinned = new Set(paths);
+    },
     recentEntries,
     tabs,
     secondarySelection,

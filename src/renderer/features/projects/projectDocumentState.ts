@@ -1,3 +1,4 @@
+import { isInside } from './project-entry-navigation';
 import type { ProjectActiveSelection } from './live-types';
 
 export interface DraftActions {
@@ -71,6 +72,11 @@ export function createDocumentMemory() {
       return (location: Location) => {
         if (active.delete(entry)) remember(entry.path, location);
       };
+    },
+    remove(path: string) {
+      for (const entry of active) if (isInside(entry.path, path)) active.delete(entry);
+      for (const key of records.keys()) if (isInside(key, path)) records.delete(key);
+      if (newPath && isInside(newPath, path)) newPath = undefined;
     },
     move(oldPath: string, next: string, kind: 'file' | 'dir') {
       for (const entry of active) entry.path = movedPath(entry.path, oldPath, next, kind);

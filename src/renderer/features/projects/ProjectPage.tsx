@@ -53,7 +53,7 @@ import {
   openProjectLocalPathDesktop,
 } from './useProjectPageCommands';
 import { createProjectNavigationGuard } from './project-navigation-guard';
-import { createDocumentMemory, movedPath } from './projectDocumentState';
+import { movedPath } from './projectDocumentState';
 import { useProjectTabs } from './useProjectTabs';
 import './projects.css';
 import './projects-motion.css';
@@ -121,7 +121,7 @@ export function ProjectPage(props: {
     fileRelPaths?: string[];
   }>();
   const [fileStageDirty, setFileStageDirty] = createSignal(false);
-  const memory = createDocumentMemory();
+  const { memory } = projectTabs;
   const {
     GuardDialog,
     runWithUnsavedGuard,
@@ -299,7 +299,7 @@ export function ProjectPage(props: {
     );
   }
 
-  // Never trap the user in a blank Zen canvas if the active file/folder closes or topTab leaves Home.
+  // Keep a way out of Zen if the active document is removed.
   createKeyedEffect(
     () => Boolean(zenMode() && (!selection() || topTab() !== 'home')),
     (shouldExit) => {
@@ -316,7 +316,6 @@ export function ProjectPage(props: {
       setTopTab('home');
       setSelection(undefined);
       projectTabs.reset();
-      memory.reset();
       setFileStageDirty(false);
       resetGuard();
       setChatMode('full');
@@ -468,7 +467,6 @@ export function ProjectPage(props: {
   function handlePathChange(oldPath: string, next: string, kind: 'file' | 'dir') {
     const active = selection();
     projectTabs.move(oldPath, next, kind);
-    memory.move(oldPath, next, kind);
     if (!active) return;
     const relPath = movedPath(active.relPath, oldPath, next, kind);
     if (relPath !== active.relPath) setSelection({ kind: active.kind, relPath });
@@ -936,6 +934,8 @@ export function ProjectPage(props: {
                   onMarkdownCreated={openCreatedMarkdown}
                   onBeforePathChange={guardPathChange}
                   onPathChanged={handlePathChange}
+                  onPinnedChange={projectTabs.setPinned}
+                  onPathRemoved={projectTabs.remove}
                   project={currentProject()}
                   manifest={detail.data()?.manifest}
                   bots={props.bots}

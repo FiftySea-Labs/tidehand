@@ -24,3 +24,5 @@ Use this Skill when outlining, drafting, reviewing, or checking continuity acros
 Use New chapter to allocate the next file in the chapter folder. Keep the title on one line. In local desktop capture, paste body paragraphs into the optional body field. For a remote host, open the created chapter before adding the body. File-level templates that need a sequence number cannot be inserted as a paragraph.
 
 Desktop project search requires an explicit create selection. Confirm the destination and resolve unsaved changes before moving or renaming files. Use the tab menu for recently closed documents. Insert meeting notes or an excerpt with `/meeting` or `/excerpt`. Reuse selected Markdown via Save snippet in the current project window. These snippets do not sync to other devices. Mobile provides meeting and excerpt buttons and a destination picker for ordinary new documents.
+
+For tab-separated notes, select multiple lines and choose Convert to table. The first line becomes the header. The editor preserves pinned files when making room for new tabs and removes discarded paths from navigation after successful trash operations.

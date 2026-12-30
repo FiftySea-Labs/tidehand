@@ -303,6 +303,7 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.excerptSnippet': '## Excerpt\n\nSource\n\n> Quote\n\nNotes',
   'desktop.projects.meetingNotes': 'Meeting notes',
   'desktop.projects.researchExcerpt': 'Excerpt',
+  'desktop.projects.selectionTable': 'Convert to table',
   'desktop.projects.snippetSaved': 'Saved in this project window',
   'desktop.projects.templateRemoteTitle': 'Enter only a title. Add the body after opening the file.',
   'desktop.projects.unsavedStay': 'Keep editing',

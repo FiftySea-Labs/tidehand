@@ -46,6 +46,7 @@ export function ProjectEntryDialog(props: {
   const [allowFolder, setAllowFolder] = createSignal(false);
   let disposed = false;
   let submitting = false;
+  let initialFocus = true;
   onCleanup(() => {
     disposed = true;
   });
@@ -191,6 +192,8 @@ export function ProjectEntryDialog(props: {
               maxlength={160}
               disabled={busy()}
               onFocus={(e) => {
+                if (!initialFocus) return;
+                initialFocus = false;
                 const initial = e.currentTarget.value;
                 const stem = initial.replace(/\.(md|markdown|csv)$/i, '');
                 e.currentTarget.setSelectionRange(0, stem.length);

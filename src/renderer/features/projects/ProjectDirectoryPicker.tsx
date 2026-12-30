@@ -115,7 +115,11 @@ export function ProjectDirectoryPicker(props: {
               if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
+                const form = e.currentTarget.form;
                 props.onOpenChange(false);
+                requestAnimationFrame(() =>
+                  form?.querySelector<HTMLElement>('input[type=text], button.project-dir-target')?.focus(),
+                );
               }
               if (e.key !== 'Enter') return;
               e.preventDefault();

@@ -129,3 +129,7 @@ button.project-file-path b {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+
+.project-file-search-bar input::-webkit-search-cancel-button {
+  display: none;
+}
