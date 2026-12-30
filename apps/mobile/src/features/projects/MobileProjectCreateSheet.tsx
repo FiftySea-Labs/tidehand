@@ -1,5 +1,5 @@
 import { enSharedCatalog, normalizeLocale, translateForShared, type SharedStaticKey } from '@tidehand/i18n';
-import { useEffect, useState } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -34,6 +34,7 @@ export function MobileProjectCreateSheet(props: {
   onCreateProject: (params: {
     name: string;
     rootPath: string;
+    creationId?: string;
     leadBotId: string;
     templateId?: string;
     focusMode?: string;
@@ -123,12 +124,17 @@ export function MobileProjectCreateSheet(props: {
     }
   };
 
+  const creation = useRef<{ key: string; id: string } | null>(null);
   const handleSubmit = async () => {
     const cleanName = name.trim();
     if (!cleanName || !selectedPath || !leadBotId || submitting) return;
     setSubmitting(true);
     try {
+      const key = JSON.stringify([selectedPath, cleanName, leadBotId, templateId, focusMode, privacyIsolated]);
+      if (creation.current?.key !== key)
+        creation.current = { key, id: 'create-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
       const res = await props.onCreateProject({
+        creationId: creation.current.id,
         name: cleanName,
         rootPath: selectedPath,
         leadBotId,

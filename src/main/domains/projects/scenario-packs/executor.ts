@@ -1,3 +1,4 @@
+import type { ProjectInitialization } from '../initialization';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { HostError, type Store } from '../../../../shared/host';
@@ -175,6 +176,7 @@ function mergeQuickActions(
  * - Automations written from a pack start strictly in `pending_consent` until approved by the host owner.
  */
 export function scaffoldScenarioPack(params: {
+  initialization?: ProjectInitialization;
   rootPath: string;
   pack?: ScenarioPackManifestV1;
   focusMode?: string;
@@ -184,6 +186,11 @@ export function scaffoldScenarioPack(params: {
   immutableDirs?: readonly string[];
   privacyIsolated?: boolean;
 }): ScaffoldScenarioPackResult {
+  const init = params.initialization;
+  const ensureDirectory = (path: string) => {
+    if (init) init.mkdir(path);
+    else mkdirSync(path, { recursive: true });
+  };
   const createdFiles: string[] = [];
   const createdDirs: string[] = [];
   let mergedManifest = false;
@@ -205,7 +212,9 @@ export function scaffoldScenarioPack(params: {
           : {}),
         ...(resolvedPrivacy === true ? { privacyIsolated: true } : {}),
       };
-      writeProjectManifest(params.rootPath, manifestData);
+      ensureDirectory(join(params.rootPath, PROJECT_METADATA_DIR));
+      const saved = writeProjectManifest(params.rootPath, manifestData, '');
+      init?.track(join(params.rootPath, '.tidehand/project.json'), saved.sha256);
       createdFiles.push('.tidehand/project.json');
     }
     return {
@@ -228,11 +237,16 @@ export function scaffoldScenarioPack(params: {
         ? true
         : existingManifest.data?.privacyIsolated === true;
 
+  if (init) {
+    for (const path of [...pack.scaffold.directories, ...(pack.scaffold.seedFiles ?? []).map((f) => f.relPath)]) {
+      init.check(resolveSafeProjectPath(params.rootPath, path, { allowEmpty: false }).absPath);
+    }
+  }
   // 1. Create declared scaffold directories non-destructively (strictly confined inside rootPath).
   for (const rel of pack.scaffold.directories) {
     const safe = resolveSafeProjectPath(params.rootPath, rel, { allowEmpty: false });
     if (!existsSync(safe.absPath)) {
-      mkdirSync(safe.absPath, { recursive: true });
+      ensureDirectory(safe.absPath);
       createdDirs.push(safe.relPath);
     }
   }
@@ -245,7 +259,13 @@ export function scaffoldScenarioPack(params: {
     !existsSync(instructionsAbs) &&
     instructionsFile === PROJECT_DEFAULT_INSTRUCTIONS_FILE
   ) {
-    writeFileAtomicChecked(instructionsAbs, pack.scaffold.instructionsMarkdown);
+    const saved = writeFileAtomicChecked(
+      instructionsAbs,
+      pack.scaffold.instructionsMarkdown,
+      undefined,
+      instructionsFile,
+    );
+    init?.track(instructionsAbs, saved.sha256);
     createdFiles.push(instructionsFile);
   }
 
@@ -253,8 +273,9 @@ export function scaffoldScenarioPack(params: {
   for (const seed of pack.scaffold.seedFiles ?? []) {
     const safe = resolveSafeProjectPath(params.rootPath, seed.relPath, { allowEmpty: false });
     if (!existsSync(safe.absPath)) {
-      mkdirSync(dirname(safe.absPath), { recursive: true });
-      writeFileAtomicChecked(safe.absPath, seed.content);
+      ensureDirectory(dirname(safe.absPath));
+      const saved = writeFileAtomicChecked(safe.absPath, seed.content, undefined, safe.relPath);
+      init?.track(safe.absPath, saved.sha256);
       createdFiles.push(safe.relPath);
     }
   }
@@ -265,8 +286,9 @@ export function scaffoldScenarioPack(params: {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(cleanRel) || cleanRel.includes('..')) continue;
     const memAbs = join(params.rootPath, PROJECT_METADATA_DIR, PROJECT_MEMORY_DIR, cleanRel);
     if (!existsSync(memAbs)) {
-      mkdirSync(dirname(memAbs), { recursive: true });
-      writeFileAtomicChecked(memAbs, memSeed.content);
+      ensureDirectory(dirname(memAbs));
+      const saved = writeFileAtomicChecked(memAbs, memSeed.content, undefined, cleanRel);
+      init?.track(memAbs, saved.sha256);
       createdFiles.push(`${PROJECT_METADATA_DIR}/${PROJECT_MEMORY_DIR}/${cleanRel}`);
     }
   }
@@ -276,23 +298,29 @@ export function scaffoldScenarioPack(params: {
   if (!existingManifest.exists) {
     const propertySchemas = mergePropertySchemas(undefined, pack.scaffold.propertySchemas);
     const documentTemplates = mergeDocumentTemplates(undefined, pack.scaffold.documentTemplates);
-    writeProjectManifest(params.rootPath, {
-      name: params.projectName,
-      ...(params.icon ? { icon: params.icon } : { icon: pack.icon }),
-      ...(params.color ? { color: params.color } : { color: pack.color }),
-      templateId: pack.id,
-      templateVersion: pack.version,
-      ...(resolvedFocusMode ? { focusMode: resolvedFocusMode } : {}),
-      instructionsFile,
-      ...(pack.scaffold.inboxDir ? { inboxDir: pack.scaffold.inboxDir } : {}),
-      ...(pack.scaffold.assetsDir ? { assetsDir: pack.scaffold.assetsDir } : {}),
-      ...(pack.scaffold.dailyNote ? { dailyNote: pack.scaffold.dailyNote } : {}),
-      ...(documentTemplates ? { documentTemplates } : {}),
-      ...(propertySchemas ? { propertySchemas } : {}),
-      ...(mergedImmutable.length > 0 ? { immutableDirs: mergedImmutable } : {}),
-      ...(resolvedPrivacyIsolated ? { privacyIsolated: true } : {}),
-      ...(pack.scaffold.actions.length > 0 ? { actions: pack.scaffold.actions.map((a) => ({ ...a })) } : {}),
-    });
+    ensureDirectory(join(params.rootPath, PROJECT_METADATA_DIR));
+    const saved = writeProjectManifest(
+      params.rootPath,
+      {
+        name: params.projectName,
+        ...(params.icon ? { icon: params.icon } : { icon: pack.icon }),
+        ...(params.color ? { color: params.color } : { color: pack.color }),
+        templateId: pack.id,
+        templateVersion: pack.version,
+        ...(resolvedFocusMode ? { focusMode: resolvedFocusMode } : {}),
+        instructionsFile,
+        ...(pack.scaffold.inboxDir ? { inboxDir: pack.scaffold.inboxDir } : {}),
+        ...(pack.scaffold.assetsDir ? { assetsDir: pack.scaffold.assetsDir } : {}),
+        ...(pack.scaffold.dailyNote ? { dailyNote: pack.scaffold.dailyNote } : {}),
+        ...(documentTemplates ? { documentTemplates } : {}),
+        ...(propertySchemas ? { propertySchemas } : {}),
+        ...(mergedImmutable.length > 0 ? { immutableDirs: mergedImmutable } : {}),
+        ...(resolvedPrivacyIsolated ? { privacyIsolated: true } : {}),
+        ...(pack.scaffold.actions.length > 0 ? { actions: pack.scaffold.actions.map((a) => ({ ...a })) } : {}),
+      },
+      '',
+    );
+    init?.track(join(params.rootPath, '.tidehand/project.json'), saved.sha256);
     createdFiles.push('.tidehand/project.json');
   } else if (existingManifest.data && !existingManifest.corruptError && !existingManifest.readOnlyHigherVersion) {
     const cur = existingManifest.data;
@@ -337,7 +365,8 @@ export function scaffoldScenarioPack(params: {
     ((pack.automations.schedules?.length ?? 0) > 0 || (pack.automations.watchers?.length ?? 0) > 0)
   ) {
     if (!existingAutos.exists) {
-      writeProjectAutomations(params.rootPath, pack.automations);
+      const saved = writeProjectAutomations(params.rootPath, pack.automations, '');
+      init?.track(join(params.rootPath, '.tidehand/automations.json'), saved.sha256);
       createdFiles.push('.tidehand/automations.json');
     } else if (existingAutos.data && !existingAutos.corruptError && !existingAutos.readOnlyHigherVersion) {
       const curSchedules = [...(existingAutos.data.schedules ?? [])];

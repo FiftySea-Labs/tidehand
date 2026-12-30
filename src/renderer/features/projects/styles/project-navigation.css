@@ -173,3 +173,41 @@ button.project-file-path b {
 .project-snippet-preview strong {
   overflow-wrap: anywhere;
 }
+
+.project-reading-list {
+  max-height: min(46vh, 320px);
+  overflow-y: auto;
+}
+.project-reading-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  gap: 4px;
+  align-items: center;
+}
+.project-reading-row > button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.project-reading-row > button:first-child > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.project-reading-forget {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.project-reading-forget:hover {
+  background: var(--hover);
+  color: var(--text);
+}

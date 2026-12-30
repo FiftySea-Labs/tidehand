@@ -234,6 +234,7 @@ export function ProjectCreateModal(props: {
     }
   }
 
+  let creation: { key: string; id: string } | undefined;
   async function handleSubmit(e: Event) {
     e.preventDefault();
     const folder = rootPath().trim();
@@ -269,7 +270,10 @@ export function ProjectCreateModal(props: {
           ...(rec.allowWebSearch ? { allowWebSearch: true } : {}),
         };
       }
+      const key = JSON.stringify([folder, projectName, botId, pack.id, selectedFocusMode(), privacyIsolated()]);
+      if (creation?.key !== key) creation = { key, id: crypto.randomUUID() };
       const res = await invoke<{ project: ProjectRecord }>('projects.create', {
+        creationId: creation.id,
         name: projectName,
         rootPath: folder,
         ...(dedicatedBot ? { dedicatedBot } : { leadBotId: botId }),
@@ -284,6 +288,10 @@ export function ProjectCreateModal(props: {
       toast.success(projectName);
       props.onCreated(res.project);
     } catch (err) {
+      if (err instanceof HostFailure && Array.isArray(err.details?.retained)) {
+        setError(t('desktop.projects.creationRetained', { paths: err.details.retained.join(', ') }));
+        return;
+      }
       if (
         err instanceof HostFailure &&
         err.code === 'PROJECT_ROOT_ALREADY_BOUND' &&

@@ -14,6 +14,7 @@ export * from './inbox';
 export * from './inbox-card-copy';
 export * from './sessions-overview';
 export * from './version';
+export * from './project-reading';
 export * from './project-snippets';
 export * from './messages';
 export * from './message-trigger';

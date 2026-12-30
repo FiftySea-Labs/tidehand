@@ -552,7 +552,12 @@ export function writeProjectManifest(
       reason: 'project.json exceeds the 256 KiB maximum manifest size.',
     });
   }
-  const written = writeFileAtomicChecked(projectManifestPath(rootPath), serialized, expectedSha256);
+  const written = writeFileAtomicChecked(
+    projectManifestPath(rootPath),
+    serialized,
+    expectedSha256,
+    expectedSha256 === '' ? PROJECT_MANIFEST_FILE : undefined,
+  );
   return { data: normalized, sha256: written.sha256 };
 }
 
@@ -606,7 +611,12 @@ export function writeProjectAutomations(
     });
   }
   const serialized = `${JSON.stringify({ ...manifest, schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION }, null, 2)}\n`;
-  const written = writeFileAtomicChecked(projectAutomationsPath(rootPath), serialized, expectedSha256);
+  const written = writeFileAtomicChecked(
+    projectAutomationsPath(rootPath),
+    serialized,
+    expectedSha256,
+    expectedSha256 === '' ? PROJECT_AUTOMATIONS_FILE : undefined,
+  );
   return { sha256: written.sha256 };
 }
 

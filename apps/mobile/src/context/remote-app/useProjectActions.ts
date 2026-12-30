@@ -111,6 +111,11 @@ import type {
   MobileProjectFileUploadParams,
   MobileProjectFileUploadResult,
 } from '../../features/media/transferClient';
+import {
+  PROJECT_READING_CAPABILITY,
+  type ProjectReadingState,
+  type ProjectReadingChange,
+} from '@tidehand/remote-protocol';
 import { flushProjectOfflineQueueOnConnect } from '../../features/projects/projectOfflineQueueRuntime';
 import type { MobileKeyValueStorage } from '../../transport/persistentStorage';
 import { useHostSessionStore } from '../../stores/remoteStores';
@@ -135,6 +140,17 @@ export function useProjectActions(deps: ProjectActionDeps) {
 
   const caps = () => useHostSessionStore.getState().hostCapabilities;
 
+  const projectReading = useCallback(
+    async (projectId: string, change?: ProjectReadingChange) => {
+      const rpc = getActiveRpc();
+      if (!rpc || !caps().has(PROJECT_READING_CAPABILITY)) throw new Error('HOST_UPGRADE_REQUIRED');
+      return rpc.invoke<ProjectReadingState>(change ? 'projects.reading.update' : 'projects.reading.list', {
+        projectId,
+        ...change,
+      });
+    },
+    [getActiveRpc],
+  );
   const projectSnippets = useMemo(
     () => createProjectSnippetActions(getActiveRpc, useHostSessionStore.getState),
     [getActiveRpc],
@@ -852,6 +868,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
 
   return useMemo(
     () => ({
+      projectReading,
       flushOfflineProjectWrites,
       listProjects,
       getProject,
@@ -935,6 +952,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       toggleProjectTask,
     }),
     [
+      projectReading,
       flushOfflineProjectWrites,
       listProjects,
       getProject,

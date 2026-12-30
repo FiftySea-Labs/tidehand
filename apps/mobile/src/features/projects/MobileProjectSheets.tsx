@@ -58,7 +58,7 @@ export function MobileProjectModals(props: {
   entryDialog: MobileProjectEntryDialogState;
   documentTemplates?: readonly MobileProjectDocumentTemplate[];
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
-  onSubmitEntryDialog: () => void;
+  onSubmitEntryDialog: (afterDismiss: (action: () => void) => void) => void;
   onAddFiles?: (source: 'camera' | 'photos' | 'files' | 'scan') => void;
   onRecordAudio?: () => void;
   uploadingFiles?: boolean;
@@ -599,7 +599,7 @@ export function MobileProjectModals(props: {
                   <Pressable
                     onPress={() => {
                       setBrowsingMoveDir(false);
-                      props.onSubmitEntryDialog();
+                      props.onSubmitEntryDialog(runAfterEntryDialogDismiss);
                     }}
                     style={[styles.saveBtn, { backgroundColor: theme.colors.ctaNeutral }]}
                   >

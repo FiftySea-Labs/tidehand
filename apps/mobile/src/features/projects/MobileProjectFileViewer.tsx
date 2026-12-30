@@ -1,3 +1,5 @@
+import { ProjectReading } from './ProjectReading';
+import { useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -71,38 +73,8 @@ import {
 } from './projectMediaClient';
 import { projectMobileViewStyles as styles } from './projectMobileViewStyles';
 
-function ViewerGhostBtn(p: {
-  theme: MobileTheme;
-  label: string;
-  onPress: () => void;
-  primary?: boolean;
-  disabled?: boolean;
-}) {
-  const c = p.theme.colors;
-  return (
-    <Pressable
-      disabled={p.disabled}
-      onPress={p.onPress}
-      style={[styles.ghostBtn, { borderColor: c.border, opacity: p.disabled ? 0.5 : 1 }]}
-    >
-      <Text style={[styles.ghostBtnText, { color: p.primary ? c.text : c.textSecondary }]}>{p.label}</Text>
-    </Pressable>
-  );
-}
-
-function ViewerNeutralCta(p: { theme: MobileTheme; label: string; onPress: () => void; disabled?: boolean }) {
-  const c = p.theme.colors;
-  return (
-    <Pressable
-      disabled={p.disabled}
-      onPress={p.onPress}
-      style={[styles.neutralCta, { backgroundColor: c.ctaNeutral, opacity: p.disabled ? 0.5 : 1 }]}
-    >
-      <Text style={[styles.neutralCtaText, { color: c.onCtaNeutral }]}>{p.label}</Text>
-    </Pressable>
-  );
-}
-
+import { ViewerGhostBtn, ViewerNeutralCta } from './ViewerActions';
+import { CachedNoteAction } from './quick-capture/CachedNoteAction';
 export function MobileProjectFileViewer(props: {
   theme: MobileTheme;
   language: MobileLanguage;
@@ -217,6 +189,9 @@ export function MobileProjectFileViewer(props: {
   const [previewDraft, setPreviewDraft] = useState(false);
   const [htmlSourceMode, setHtmlSourceMode] = useState(false);
   const bundledHtmlRef = useRef<string | null>(null);
+  const progress = useRef(0);
+  const resumed = useRef<string | undefined>(undefined);
+  const resume = useLocalSearchParams<{ file?: string; readingLine?: string; readingVersion?: string }>();
   const viewerScrollRef = useRef<ScrollView | null>(null);
   const handleEmbeddedLineOffset = useCallback((y: number) => {
     viewerScrollRef.current?.scrollTo({ y: Math.max(0, y - 48), animated: true });
@@ -680,9 +655,37 @@ export function MobileProjectFileViewer(props: {
           />
         </View>
       ) : (
-        <ScrollView ref={viewerScrollRef} contentContainerStyle={styles.viewerPad} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          ref={viewerScrollRef}
+          onScroll={({ nativeEvent: e }) => {
+            progress.current = e.contentOffset.y / Math.max(1, e.contentSize.height);
+          }}
+          scrollEventThrottle={100}
+          onContentSizeChange={(_, height) => {
+            if (
+              !resume.readingVersion ||
+              resume.file !== file.relPath ||
+              resumed.current === file.relPath ||
+              editing ||
+              !file.content
+            )
+              return;
+            resumed.current = file.relPath;
+            if (resume.readingVersion !== file.sha256) {
+              mobileToast.info(t('mobile.projects.handoffChanged'));
+              return;
+            }
+            const ratio = (Number(resume.readingLine) - 1) / Math.max(1, file.content.split('\n').length - 1);
+            if (ratio > 0 && ratio <= 1) viewerScrollRef.current?.scrollTo({ y: ratio * height, animated: false });
+          }}
+          contentContainerStyle={styles.viewerPad}
+          keyboardShouldPersistTaps="handled"
+        >
           {props.offlineCached ? (
             <View style={[styles.frontmatterRail, { borderLeftColor: c.warning }]}>
+              {props.projectId && props.hostId && isMarkdown && file.capability.editable && file.sha256 ? (
+                <CachedNoteAction file={file} hostId={props.hostId} projectId={props.projectId} />
+              ) : null}
               <Text style={[styles.metaText, { color: c.muted }]}>{t('mobile.projects.offlineReadOnly')}</Text>
             </View>
           ) : null}
@@ -1026,6 +1029,14 @@ export function MobileProjectFileViewer(props: {
               </Pressable>
             </View>
             <View style={styles.viewerSheetBody}>
+              {moreSheetOpen && props.projectId && isMarkdown && !editing && !props.offlineCached ? (
+                <ProjectReading
+                  projectId={props.projectId}
+                  file={file}
+                  progress={() => progress.current}
+                  close={() => setMoreSheetOpen(false)}
+                />
+              ) : null}
               {canReadDocAloud ? (
                 <Pressable
                   onPress={() => {

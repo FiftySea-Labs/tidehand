@@ -328,3 +328,184 @@ test('anonymous cleanup releases only confirmed, permanently inaccessible writes
     ['other'],
   );
 });
+
+const fence = { hostId: 'h1', principalId: 'member', aclVersion: 4 };
+const createInput = {
+  ...fence,
+  projectId: 'p',
+  kind: 'create_note' as const,
+  fileName: 'first.md',
+  parentRelDir: 'notes',
+  content: 'a',
+};
+
+test('continued drafts retain one slot, rotate mutation IDs and resolve name conflicts without overwriting', async () => {
+  const storage = createMemoryStorage();
+  let queue = createProjectOfflineQueueStore({ storage });
+  const first = await queue.enqueue(createInput);
+  for (let n = 0; n < 99; n++) await queue.enqueue({ ...createInput, template: { id: 'daily', kind: 'md' } });
+  await assert.rejects(
+    queue.revise(first, { content: 'locked' }, () => false),
+    /ACCESS_REVOKED/,
+  );
+  const second = await queue.revise(first, { content: 'b' }, () => true);
+  assert.notEqual(first.clientMutationId, second.clientMutationId);
+  assert.equal(second.id, first.id);
+  queue = createProjectOfflineQueueStore({ storage });
+  const rows = await queue.loadHost(fence.hostId);
+  assert.equal(rows.length, 100);
+  assert.equal(rows[0]?.content, 'b');
+  await queue.flushHost(fence.hostId, async () => ({ ok: false, errorCode: 'FILE_ALREADY_EXISTS' }), fence);
+  const collision = queue.listForHost(fence.hostId)[0]!;
+  assert.equal(collision.status, 'conflict');
+  assert.equal(await queue.retryEntry(fence.hostId, collision.id), false);
+  const renamed = await queue.revise(collision, { name: 'other' }, () => true);
+  assert.equal(renamed.fileName, 'other.md');
+  assert.equal(renamed.content, 'b');
+  await queue.flushHost(fence.hostId, async () => ({ ok: true, relPath: 'notes/other.md', sha256: 's' }), fence);
+  assert.equal(queue.countPendingForHost(fence.hostId), 99);
+  assert.deepEqual(
+    queue.listRecent(fence, 'p').map((e) => e.relPath),
+    ['notes/other.md'],
+  );
+  assert.deepEqual(queue.listRecent({ ...fence, principalId: 'other' }, 'p'), []);
+  await queue.history(fence, 'p', { enabled: false }, () => true);
+  await queue.history(fence, 'p', { record: { relPath: 'notes/x.md' } }, () => true);
+  assert.deepEqual(queue.listRecent(fence, 'p'), []);
+});
+
+test('a lost acknowledgement can only query status, including after a second crash while updating the local index', async () => {
+  const { projectReplayExecutor } = await import('./projectOfflineReplay');
+  const storage = createMemoryStorage();
+  let queue = createProjectOfflineQueueStore({ storage });
+  const entry = await queue.enqueue(createInput);
+  const calls: string[] = [];
+  const rpc = {
+    invoke: async (action: string, input: { clientMutationId: string }) => {
+      calls.push(action);
+      assert.equal(input.clientMutationId, entry.clientMutationId);
+      if (action === 'projects.files.createEntry') throw Object.assign(new Error('timeout'), { code: 'RPC_TIMEOUT' });
+      return { state: 'committed', relPath: 'notes/first.md', sha256: 'a' };
+    },
+  };
+  const executor = projectReplayExecutor(rpc as never, ['projects-v1', 'project-write-receipts-v1'], async () => {
+    throw new Error('Unexpected upload');
+  });
+  await queue.flushHost(fence.hostId, executor, fence);
+  assert.equal(queue.listForHost('h1')[0]?.status, 'checking');
+  const write = storage.setItem;
+  storage.setItem = async (key, value) => {
+    if (!JSON.parse(value).entries.length) throw new Error('Storage unavailable');
+    return write(key, value);
+  };
+  await assert.rejects(queue.flushHost(fence.hostId, executor, fence), /Storage unavailable/);
+  storage.setItem = write;
+  queue = createProjectOfflineQueueStore({ storage });
+  await queue.flushHost(fence.hostId, executor, fence);
+  assert.deepEqual(calls, ['projects.files.createEntry', 'projects.operations.status', 'projects.operations.status']);
+  assert.equal(queue.countPendingForHost(fence.hostId), 0);
+  assert.equal(queue.listRecent(fence, 'p')[0]?.relPath, 'notes/first.md');
+});
+
+test('in-flight edits wait for the previous receipt and use the verified host version', async () => {
+  const queue = createProjectOfflineQueueStore({ storage: createMemoryStorage() });
+  const initial = await queue.enqueue(createInput);
+  const firstId = initial.clientMutationId;
+  let calls = 0;
+  await queue.flushHost(
+    fence.hostId,
+    async (snapshot) => {
+      if (!calls++) {
+        await queue.revise(initial, { content: 'after' }, () => true);
+        assert.equal(snapshot.content, 'a');
+        return { ok: true, relPath: 'notes/first.md', sha256: 'one' };
+      }
+      assert.equal(snapshot.kind, 'edit_file');
+      assert.equal(snapshot.content, 'after');
+      assert.equal(snapshot.baseSha256, 'one');
+      assert.notEqual(snapshot.clientMutationId, firstId);
+      return { ok: true, relPath: 'notes/first.md', sha256: 'two' };
+    },
+    fence,
+  );
+  assert.equal(calls, 2);
+  assert.equal(queue.countPendingForHost('h1'), 0);
+  assert.equal(queue.listRecent(fence, 'p').length, 1);
+  assert.equal(queue.listRecent(fence, 'p')[0]?.sha256, 'two');
+});
+
+test('an interrupted legacy append and partially uploaded share never replay automatically', async () => {
+  const { projectReplayExecutor } = await import('./projectOfflineReplay');
+  const storage = createMemoryStorage();
+  let queue = createProjectOfflineQueueStore({ storage });
+  await queue.enqueue({ ...createInput, kind: 'append_note', relPath: 'daily.md' });
+  await queue.enqueue({
+    ...createInput,
+    kind: 'share_drop',
+    files: [{ id: 'id', name: 'a', mimeType: 'audio/mp4', persistedUri: 'file:///a' }],
+  });
+  await queue.flushHost(
+    'h1',
+    async (entry, _, checkpoint) => {
+      if (entry.kind === 'share_drop') await checkpoint(['a']);
+      return { ok: false, checking: true };
+    },
+    fence,
+  );
+  queue = createProjectOfflineQueueStore({ storage });
+  let calls = 0;
+  const executor = projectReplayExecutor(
+    { invoke: async () => calls++ } as never,
+    ['projects-v1', 'projects-v5'],
+    async () => {
+      calls++;
+      return { ok: true };
+    },
+  );
+  await queue.flushHost('h1', executor, fence);
+  assert.equal(calls, 0);
+  assert.deepEqual(
+    queue.listForHost('h1').map((e) => e.status),
+    ['checking', 'checking'],
+  );
+  assert.deepEqual(queue.listForHost('h1')[1]?.uploadedPaths, ['a']);
+});
+
+test('a save after the editor opened and the original upload finished uses its matching receipt even with history disabled', async () => {
+  const queue = createProjectOfflineQueueStore({ storage: createMemoryStorage() });
+  await queue.history(fence, 'p', { enabled: false }, () => true);
+  const edited = await queue.enqueue(createInput);
+  await queue.flushHost('h1', async () => ({ ok: true, relPath: 'notes/first.md', sha256: 'version' }), fence);
+  assert.deepEqual(queue.listRecent(fence, 'p'), []);
+  assert.ok(queue.hasSettled(edited));
+  const saved = await queue.revise(edited, { content: 'next' }, () => true);
+  assert.equal(saved.kind, 'edit_file');
+  assert.equal(saved.baseSha256, 'version');
+  assert.equal(saved.content, 'next');
+  assert.equal(queue.hasSettled(edited), false);
+  await assert.rejects(queue.revise(edited, { content: 'stale' }, () => true));
+});
+
+test('template-backed notes wait for explicit confirmation, then use a fresh mutation id and never request append', async () => {
+  const { projectReplayExecutor } = await import('./projectOfflineReplay');
+  const queue = createProjectOfflineQueueStore({ storage: createMemoryStorage() });
+  const draft = await queue.enqueue({ ...createInput, template: { id: 'weekly', kind: 'md' } });
+  const rpc = {
+    invoke: async (action: string, input: Record<string, unknown>) => {
+      assert.equal(action, 'projects.files.createEntry');
+      assert.equal(input.templateId, 'weekly');
+      assert.equal(input.onExists, undefined);
+      assert.notEqual(input.clientMutationId, draft.clientMutationId);
+      return { operationId: input.clientMutationId, relPath: 'weekly.md', sha256: 'version' };
+    },
+  };
+  const executor = projectReplayExecutor(rpc as never, ['projects-v1', 'project-write-receipts-v1'], async () => {
+    throw new Error('Unexpected upload');
+  });
+  await queue.flushHost('h1', executor, fence);
+  assert.equal(queue.listForHost('h1')[0]?.status, 'paused');
+  assert.equal(await queue.retryEntry('h1', draft.id), false);
+  await queue.revise(draft, { submitTemplate: true }, () => true);
+  await queue.flushHost('h1', executor, fence);
+  assert.equal(queue.listRecent(fence, 'p')[0]?.relPath, 'weekly.md');
+});

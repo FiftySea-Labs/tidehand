@@ -1,3 +1,4 @@
+import { ProjectSyncManager } from '../../src/features/projects/ProjectSyncManager';
 import * as Haptics from 'expo-haptics';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
@@ -71,6 +72,7 @@ export default function ProjectsTab() {
   const [loading, setLoading] = useState(() => cachedProjects.length === 0 && isOnline && supported);
   const [refreshing, setRefreshing] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
   const [showWorkspaceTools, setShowWorkspaceTools] = useState(false);
   const loadSeqRef = useRef(0);
 
@@ -78,6 +80,7 @@ export default function ProjectsTab() {
 
   useEffect(() => {
     setQuery('');
+    setSyncOpen(false);
   }, [activeHost?.hostId]);
 
   useEffect(() => {
@@ -218,6 +221,7 @@ export default function ProjectsTab() {
         }
       />
 
+      {syncOpen ? <ProjectSyncManager onClose={() => setSyncOpen(false)} /> : null}
       {!isOnline && viewState === 'ready' ? (
         <View
           style={[
@@ -434,6 +438,10 @@ export default function ProjectsTab() {
           language={language}
           allowLibrary={allowLibrary}
           rightOffset={adaptive.horizontalPadding}
+          onSync={() => {
+            setShowWorkspaceTools(false);
+            setSyncOpen(true);
+          }}
           testID="projects.workspaceToolsMenu"
           onClose={() => setShowWorkspaceTools(false)}
         />
