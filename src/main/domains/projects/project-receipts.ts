@@ -16,6 +16,7 @@ type Outcome = { relPath: string; sha256?: string; bytes?: number; mtimeMs?: num
 export type PrepareWrite = (path: string, before: string, after: string) => void;
 const rowId = (project: ProjectRecord, access: Access) => JSON.stringify([project.id, access.principalId]);
 const visible = (p: ProjectRecord, a: Access, r: ProjectWriteReceipt) =>
+  r.aclVersion === a.aclVersion &&
   [r.relPath, r.previousPath, ...(r.links ?? []).map((l) => l.path)].every(
     (path) => !path || !isPathInExcludedSubdir(p.rootPath, path, a.excludedSubdirs),
   );
@@ -64,7 +65,7 @@ export function projectReceipts(
     const rest = load(p, a).filter((r) => r.id !== entry.id && r.at >= nowFn() - 30 * day);
     if (rest.length >= 4096)
       throw new HostError('INVALID_FIELD', { field: 'clientMutationId', reason: 'Write receipt capacity reached' });
-    store.put(table, { id: rowId(p, a), projectId: p.id, receipts: [entry, ...rest] });
+    store.put(table, { id: rowId(p, a), projectId: p.id, receipts: [{ ...entry, aclVersion: a.aclVersion }, ...rest] });
   }
   function perform<T extends Outcome>(
     p: ProjectRecord,
@@ -147,6 +148,7 @@ export function projectReceipts(
   function context(input: Data) {
     const p = getProject(text(input.projectId, 'projectId', 200));
     const a = resolveCallerAccess(input, p.id);
+    if (!a.canWrite || p.archived) throw new HostError('FORBIDDEN');
     return { p, a, records: load(p, a).filter((r) => visible(p, a, r)) };
   }
   const handlers: Handlers = {
@@ -180,7 +182,6 @@ export function projectReceipts(
     },
     'projects.operations.undo': (input) => {
       const { p, a, records } = context(input);
-      if (!a.canWrite || p.archived) throw new HostError('FORBIDDEN');
       const id = text(input.operationId, 'operationId', 128);
       const r = records.find((item) => item.id === id);
       if (r && (r.kind === 'move' || r.kind === 'rename')) {
@@ -196,8 +197,7 @@ export function projectReceipts(
         return result;
       }
       if (
-        !r ||
-        r.kind !== 'append' ||
+        r?.kind !== 'append' ||
         !r.range ||
         !r.undoUntil ||
         r.undoUntil < nowFn() ||

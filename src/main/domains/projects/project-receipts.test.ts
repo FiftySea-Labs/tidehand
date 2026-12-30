@@ -1,3 +1,4 @@
+import { createRemoteAclStore } from '../../remote/acl';
 import { writeProjectManifest } from './manifest';
 import assert from 'node:assert/strict';
 import { mkdirSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
@@ -13,8 +14,9 @@ async function fixture(t: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), 'receipts-files-'));
   function start() {
     const store = openWorkspace(dataRoot);
-    const domain = createProjectsDomain(store, { dataRoot });
-    return { domain, store };
+    const aclStore = createRemoteAclStore(store);
+    const domain = createProjectsDomain(store, { dataRoot, aclStore });
+    return { domain, store, aclStore };
   }
   let host = start();
   function close() {
@@ -39,6 +41,8 @@ async function fixture(t: TestContext) {
   }
   return {
     call,
+    projectId: created.project.id,
+    aclStore: host.aclStore,
     folder,
     restart() {
       close();
@@ -149,4 +153,30 @@ test('templates replay the confirmed path, while a different request never silen
   assert.equal((await f.call('files.createEntry', params)).replayed, true);
   await assert.rejects(f.call('files.createEntry', { ...params, clientMutationId: 'another' }), /FILE_ALREADY_EXISTS/);
   await assert.rejects(f.call('files.createEntry', { ...params, templateBody: 'Changed' }), /FILE_CONFLICT/);
+});
+
+test('receipt access tracks the authorization that created the operation', async (t) => {
+  const f = await fixture(t);
+  const save = (mode: 'view_only' | 'collaborate', id?: string) =>
+    f.aclStore.savePrincipal({
+      id,
+      displayName: 'Reader',
+      preset: 'family',
+      projects: { grants: { [f.projectId]: mode } },
+    });
+  const user = save('collaborate');
+  const origin = { source: 'remote', principalId: user.id };
+  const input = { origin, clientMutationId: 'first' };
+  const result = await f.call('files.append', { ...input, content: 'A', relPath: 'log.md' });
+  assert.equal((await f.call('operations.status', input)).state, 'committed');
+  assert.equal((await f.call('operations.status', { clientMutationId: 'first' })).state, 'unknown');
+  save('view_only', user.id);
+  await assert.rejects(f.call('operations.status', input), /FORBIDDEN/);
+  await assert.rejects(f.call('operations.list', { origin }), /FORBIDDEN/);
+  save('collaborate', user.id);
+  assert.equal((await f.call('operations.status', input)).state, 'unknown');
+  await assert.rejects(
+    f.call('operations.undo', { origin, operationId: 'first', expectedAfterVersion: result.sha256 }),
+    /FILE_CONFLICT/,
+  );
 });

@@ -35,7 +35,7 @@ export function ProjectWorkHistory(props: {
             {t('desktop.projects.clearWorkspace')}
           </Action>
         </div>
-        <Show when={supportsReceipts(remote)}>
+        <Show when={supportsReceipts(remote) && props.canWrite}>
           <OperationRows
             projectId={props.projectId}
             canWrite={props.canWrite}

@@ -90,6 +90,7 @@ export interface ProjectFileHandlersDeps {
   ) => {
     isRemote: boolean;
     principalId: string;
+    aclVersion?: number;
     isOwner: boolean;
     canWrite: boolean;
     excludedSubdirs: string[];

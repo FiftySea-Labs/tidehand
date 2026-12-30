@@ -121,6 +121,7 @@ export type ChannelOutboundDeliveryRecord = Item & {
  * `records.scope` table across `src/main/` (enforced by parity test).
  */
 export interface ProjectWriteReceipt {
+  aclVersion?: number;
   id: string;
   at: number;
   kind: 'append' | 'create' | 'write' | 'rename' | 'move' | 'trash';
