@@ -12,7 +12,7 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
 | ---------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------- |
 | **桌面端**             | `package.json`（`version`）                                                                                    | `vX.Y.Z` / `vX.Y.Z-beta.N`            | 仅桌面稳定版 `vX.Y.Z` 为 `true` |
 | **移动端**             | `apps/mobile/package.json`、`apps/mobile/app.config.ts`（`version`、`ios.buildNumber`、`android.versionCode`） | `mobile-vX.Y.Z`                       | `false`                         |
-| **移动端 OTA**         | 读取 `apps/mobile/package.json` + 自动计算原生 Expo 指纹                                                       | `mobile-ota-<channel>-vX.Y.Z-<短SHA>` | `false`                         |
+| **移动端 OTA**         | 读取 `apps/mobile/package.json` 和原生运行时指纹                                                       | `mobile-ota-<channel>-vX.Y.Z-<短SHA>` | `false`                         |
 | **自建中继**           | `packages/remote-relay/package.json`（`version`）                                                              | `relay-vX.Y.Z`                        | `false`                         |
 | **Cloudflare Workers** | 从 `main` 直接按环境部署（`relay-cf`、`push-cf`、`mobile-updates-worker`）                                     | 无                                    | 无                              |
 
@@ -54,7 +54,8 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
 ### 移动端 OTA（`Mobile OTA Release` — `.github/workflows/mobile-ota.yml`）
 
 - **触发方式**：在 **Actions → Mobile OTA Release → Run workflow** 选择 `action`（`publish` / `rollout` / `rollback` / `status`）。
-- `runtime_version` 留空时会自动基于 `apps/mobile` 计算当前原生指纹（如需在原生指纹过渡期内一并覆盖历史已发冷包，可在 `extra_runtime_versions` 中传入逗号分隔的额外指纹）。
+- Android 生产通道的 `runtime_version` 留空时，工作流从同版本已公开的 `mobile-v<版本号>` 下载并校验正式包，读取包内指纹。`android_variant=all` 默认覆盖双包，也可单选 `production-apk` 或 `production-aab`。发布时最多等待所选包和校验文件 40 分钟，其他操作立即检查。
+- 缺包或校验失败时自动流程停止。原生输入与发布标签存在差异时自动发布也会停止。请检查原生构建摘要，原生变更需重新发包。使用自定义原生标签或已人工核实兼容性的包时，可指定 `runtime_version`，用 `extra_runtime_versions` 追加已验证的指纹。iOS 和 Android 预览通道继续按源码计算默认指纹。
 - 执行 `publish` 时，除签名发布至 Cloudflare R2 外，还会自动将 OTA 导出包与元数据打包为 `tidehand-mobile-ota-<channel>-<platform>-<指纹前12位>-<短SHA>.tar.gz` + `.sha256` 上传至 GitHub Release。
 
 ### 自建中继（`Publish Relay Docker Image` — `.github/workflows/publish-relay-docker.yml`）
