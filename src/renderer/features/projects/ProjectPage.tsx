@@ -1,3 +1,6 @@
+import { projectDraftScope } from './editor/projectDraftStore';
+import { useProjectPaneSizing } from './useProjectPaneSizing';
+import { ProjectWorkHistory } from './ProjectWorkHistory';
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import { ChatLocalFilePreviewHost, createChatLocalFilePreview } from '../bots/files/ChatLocalFilePreviewHost';
 import {
@@ -29,7 +32,7 @@ import type {
   ProjectListItem,
   ProjectTopTab,
 } from './live-types';
-import { consumeProjectHashParams } from './editor/projectHashParams';
+import { createProjectWorkspace } from './project-workspace';
 import { ProjectChatPane, type ProjectChatInsert } from './ProjectChatPane';
 import { ProjectFlowsView } from './ProjectFlowsView';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
@@ -60,19 +63,6 @@ import './projects-studio.css';
 import './projects-writing-calendar.css';
 import './projects-workbench.css';
 
-const RAIL_WIDTH_KEY = 'tidehand.project.railWidth';
-const SPLIT_WIDTH_KEY = 'tidehand.project.splitChatWidth';
-
-function readStoredPx(key: string, fallback: number, min: number, max: number): number {
-  try {
-    const raw = Number(window.localStorage.getItem(key));
-    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
-  } catch {
-    // Ignore storage access failures.
-  }
-  return fallback;
-}
-
 export function ProjectPage(props: {
   project: ProjectListItem;
   projects?: readonly ProjectListItem[];
@@ -88,14 +78,21 @@ export function ProjectPage(props: {
   const { t } = usePreferences();
   const [topTab, setTopTab] = createSignal<ProjectTopTab>('home');
   const [railOpen, setRailOpen] = createSignal(true);
-  const [railWidth, setRailWidth] = createSignal(readStoredPx(RAIL_WIDTH_KEY, 272, 236, 360));
-  const [splitChatWidth, setSplitChatWidth] = createSignal(readStoredPx(SPLIT_WIDTH_KEY, 440, 340, 640));
-  const [resizingTarget, setResizingTarget] = createSignal<'rail' | 'split' | undefined>();
+  const {
+    startPaneResize,
+    railWidth,
+    setRailWidth,
+    splitChatWidth,
+    setSplitChatWidth,
+    resizingTarget,
+    RAIL_WIDTH_KEY,
+    SPLIT_WIDTH_KEY,
+  } = useProjectPaneSizing();
   const [railTab, setRailTab] = createSignal<ProjectLeftRailTab>('files');
   const [selection, setSelection] = createSignal<ProjectActiveSelection>();
   const remote = useRemoteContext();
   const projectTabs = useProjectTabs({
-    scope: () => [remote.activeHost()?.hostId ?? 'local', props.project.id],
+    scope: () => [projectDraftScope(remote.activeHost()), props.project.id],
     failed: () => toast.error(t('desktop.projects.recoveryFailed')),
   });
   const [chatMode, setChatMode] = createSignal<ProjectChatMode>('full');
@@ -152,10 +149,6 @@ export function ProjectPage(props: {
   let pdfPromptSeq = 0;
   let creatingConversation = false;
   let switcherBtnRef: HTMLButtonElement | undefined;
-  let stopResizeListeners: (() => void) | undefined;
-
-  onCleanup(() => stopResizeListeners?.());
-
   const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
   const pendingProposals = createHostQuery<{ proposals: ProjectMemoryProposalRecord[] }>(
     'projects.memory.proposals.list',
@@ -341,26 +334,6 @@ export function ProjectPage(props: {
     { skipInitial: false },
   );
 
-  createKeyedEffect(
-    () => props.project.id,
-    (projectId) => {
-      const applyHashParams = () => {
-        const hit = consumeProjectHashParams(projectId);
-        if (!hit) return;
-        if (hit.file) {
-          handleSelectEntry({ kind: 'file', relPath: hit.file });
-          setChatMode('split');
-          props.onCollapseGlobalSidebar?.();
-        }
-        if (hit.sessionId) setActiveSessionId(hit.sessionId);
-      };
-      applyHashParams();
-      window.addEventListener('hashchange', applyHashParams);
-      return () => window.removeEventListener('hashchange', applyHashParams);
-    },
-    { skipInitial: false },
-  );
-
   const supportsV10 = () => !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('projects-v10'));
   const dailyJournalEnabled = () => {
     const loaded = detail.data();
@@ -402,40 +375,6 @@ export function ProjectPage(props: {
     goBack: () => navigateHistory(-1),
     goForward: () => navigateHistory(1),
   });
-
-  function startPaneResize(kind: 'rail' | 'split', e: PointerEvent) {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    stopResizeListeners?.();
-    setResizingTarget(kind);
-    const startX = e.clientX;
-    const base = kind === 'rail' ? railWidth() : splitChatWidth();
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      if (kind === 'rail') {
-        setRailWidth(Math.min(360, Math.max(236, Math.round(base + dx))));
-      } else {
-        setSplitChatWidth(Math.min(640, Math.max(340, Math.round(base - dx))));
-      }
-    };
-    const cleanup = () => {
-      setResizingTarget(undefined);
-      try {
-        if (kind === 'rail') window.localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth()));
-        else window.localStorage.setItem(SPLIT_WIDTH_KEY, String(splitChatWidth()));
-      } catch {
-        // Ignore storage errors.
-      }
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      stopResizeListeners = undefined;
-    };
-    stopResizeListeners = cleanup;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', cleanup);
-    window.addEventListener('pointercancel', cleanup);
-  }
 
   const canWrite = () =>
     props.canManage || props.project.remoteGrantMode === 'collaborate' || props.project.remoteGrantMode === 'manage';
@@ -739,6 +678,21 @@ export function ProjectPage(props: {
   const currentProject = () => detail.data()?.project ?? props.project;
   const isSecondaryLocked = () =>
     Boolean(currentProject().secondaryLock) && !isProjectUnlockedInSession(currentProject().id);
+  const [workHistory, setWorkHistory] = createSignal('');
+  const workspace = createProjectWorkspace({
+    id: () => props.project.id,
+    locked: isSecondaryLocked,
+    selection,
+    tabs: projectTabs,
+    session: setActiveSessionId,
+    blocked: () => !!activeSessionId() || fileStageDirty() || topTab() !== 'home' || !!pendingPdfPrompt(),
+    open: handleSelectEntry,
+    restore: (entry) => {
+      setSelection(entry);
+      setChatMode('split');
+      props.onCollapseGlobalSidebar?.();
+    },
+  });
   const leadBot = () => props.bots.find((b) => b.id === currentProject().leadBotId);
   const allProjects = () => props.projects ?? [props.project];
 
@@ -837,6 +791,17 @@ export function ProjectPage(props: {
                 )}
               </For>
               <div class="project-popover-divider" />
+              <button
+                type="button"
+                class="project-popover-item"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setWorkHistory(workspace.key());
+                }}
+              >
+                <Icon name="clock" size="sm" />
+                <span>{t('desktop.projects.workHistory')}</span>
+              </button>
               <button
                 type="button"
                 class="project-popover-item"
@@ -1147,6 +1112,16 @@ export function ProjectPage(props: {
               handleSelectConversation(conv);
             }}
             onClose={() => setSearchState({ open: false })}
+          />
+        </Show>
+        <Show when={workHistory() && workHistory() === workspace.key()}>
+          <ProjectWorkHistory
+            projectId={props.project.id}
+            workspace={workspace}
+            canWrite={canWrite() && !fileStageDirty()}
+            onSelect={handleSelectEntry}
+            onPathChange={handlePathChange}
+            onClose={() => setWorkHistory('')}
           />
         </Show>
         <GuardDialog />

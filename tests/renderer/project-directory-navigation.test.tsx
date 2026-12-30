@@ -63,6 +63,16 @@ describe('Project file operations', () => {
     }
   });
 
+  it('previews each generated filename and respects explicit overrides without overwriting', () => {
+    const entries = [entry('A/path.md'), entry('C/path.md')];
+    const present = [entry('D/path.md'), entry('D/path (2).md')];
+    const plan = plannedMoves(entries, 'D', present, { keepBoth: true });
+    expect(plan.map((item) => item.name)).toEqual(['path (3).md', 'path (4).md']);
+    const names = new Map([['C/path.md', 'path (2).md']]);
+    expect(plannedMoves(entries, 'D', present, { keepBoth: true, names })[1]?.conflict).toBe(true);
+    names.set('C/path.md', '../escape.md');
+    expect(plannedMoves(entries, 'D', present, { names })[1]?.conflict).toBe(true);
+  });
   it('deduplicates descendants, preserves adjacent prefixes and skips target collisions', () => {
     const dir = entry('A', 'dir');
     const nested = entry('A/path.md');

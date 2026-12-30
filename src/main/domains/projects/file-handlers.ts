@@ -1,3 +1,4 @@
+import type { LinkSnapshot } from './project-move-history';
 import { projectReceipts } from './project-receipts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -144,11 +145,15 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     indexAndEnqueueFile(project, newRelPath);
   }
 
-  const receipts = projectReceipts(deps, (p, path) => {
-    projectWatcher.markInternalWrite(p.id, path);
-    indexAndEnqueueFile(p, path);
-    notify();
-  });
+  const receipts = projectReceipts(
+    deps,
+    (p, path) => {
+      projectWatcher.markInternalWrite(p.id, path);
+      indexAndEnqueueFile(p, path);
+      notify();
+    },
+    reindexAfterMoveOrRename,
+  );
   return {
     ...receipts.handlers,
     'projects.files.classify': (input) => {
@@ -527,7 +532,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
           initialContent: typeof input.initialContent === 'string' ? input.initialContent : undefined,
           ...(templateId ? { templateId } : {}),
           ...(templateVars ? { templateVars } : {}),
-          ...(onExists ? { onExists } : {}),
+          onExists: prepareWrite ? 'error' : onExists,
           isRemote: access.isRemote,
           isOwner: access.isOwner,
           excludedSubdirs: access.excludedSubdirs,
@@ -559,6 +564,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         oldRelPath: res.oldRelPath,
         newRelPath: res.newRelPath,
       });
+      const links: LinkSnapshot[] = [];
       const updatedLinks =
         input.updateLinks === false
           ? undefined
@@ -569,6 +575,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
               dataRoot,
               excludedSubdirs: access.excludedSubdirs,
               nowMs: nowFn(),
+              onSnapshot: (link) => links.push(link),
               onBeforeWrite: (touchedRel) => projectWatcher.markInternalWrite(project.id, touchedRel),
             });
       if (updatedLinks && updatedLinks.touchedFiles.length > 0) {
@@ -578,7 +585,17 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       }
       reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
       notify();
-      return { ...res, ...(updatedLinks ? { updatedLinks } : {}) };
+      const receipt = receipts.record(
+        project,
+        access,
+        'rename',
+        res.oldRelPath,
+        res.newRelPath,
+        links,
+        updatedLinks?.touchedFiles.length ?? 0,
+        input.batchId,
+      );
+      return { ...res, ...receipt, ...(updatedLinks ? { updatedLinks } : {}) };
     },
     'projects.files.move': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
@@ -588,6 +605,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const res = moveProjectEntry(project, {
         relPath,
         targetParentRelDir: optionalText(input.targetParentRelDir, 'targetParentRelDir', 600),
+        targetName: optionalText(input.targetName, 'targetName', 160),
         isOwner: access.isOwner,
         excludedSubdirs: access.excludedSubdirs,
       });
@@ -598,6 +616,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         oldRelPath: res.oldRelPath,
         newRelPath: res.newRelPath,
       });
+      const links: LinkSnapshot[] = [];
       const updatedLinks =
         input.updateLinks === false
           ? undefined
@@ -608,6 +627,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
               dataRoot,
               excludedSubdirs: access.excludedSubdirs,
               nowMs: nowFn(),
+              onSnapshot: (link) => links.push(link),
               onBeforeWrite: (touchedRel) => projectWatcher.markInternalWrite(project.id, touchedRel),
             });
       if (updatedLinks && updatedLinks.touchedFiles.length > 0) {
@@ -617,7 +637,17 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       }
       reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
       notify();
-      return { ...res, ...(updatedLinks ? { updatedLinks } : {}) };
+      const receipt = receipts.record(
+        project,
+        access,
+        'move',
+        res.oldRelPath,
+        res.newRelPath,
+        links,
+        updatedLinks?.touchedFiles.length ?? 0,
+        input.batchId,
+      );
+      return { ...res, ...receipt, ...(updatedLinks ? { updatedLinks } : {}) };
     },
     'projects.files.history.list': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
@@ -846,6 +876,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         },
         trashItem,
       );
+      receipts.record(project, access, 'trash', res.relPath, res.relPath);
       removeSingleProjectFileIndex(store, project.id, res.relPath);
       invalidateProjectIndexCache(project.id);
       notify();

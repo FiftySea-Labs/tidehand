@@ -1,3 +1,5 @@
+import { useRemoteContext } from '../../app/remote-context';
+import { supportsReceipts } from './project-operation-feedback';
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { ProjectDocumentTemplate } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
@@ -35,6 +37,14 @@ export function ProjectEntryDialog(props: {
 }) {
   const { t, formatError } = usePreferences();
   const request = props.request;
+  const remote = useRemoteContext();
+  const enhanced = () => supportsReceipts(remote);
+  const [keepBoth, setKeepBoth] = createSignal(false);
+  const [names, setNames] = createSignal(new Map<string, string>());
+  const [stop, setStop] = createSignal(false);
+  function updateName(path: string, value: string) {
+    setNames((prev) => new Map(prev).set(path, value));
+  }
   const projectId = untrack(() => props.projectId);
   const [value, setValue] = createSignal(request.value);
   const [directory, setDirectory] = createSignal(request.mode === 'rename' ? '' : request.directory);
@@ -61,7 +71,13 @@ export function ProjectEntryDialog(props: {
   );
   const loaded = () => listing.data()?.relDir === directory() && !listing.error() && !listing.loading();
   const moves = createMemo(() =>
-    request.mode === 'move' && loaded() ? plannedMoves(request.sources, directory(), listing.data()!.entries) : [],
+    request.mode === 'move' && loaded()
+      ? plannedMoves(request.sources, directory(), listing.data()!.entries, {
+          keepBoth: enhanced() && keepBoth(),
+          names: enhanced() ? names() : undefined,
+          manager: props.canManage,
+        })
+      : [],
   );
   const movable = createMemo(() => moves().filter((item) => !item.conflict));
   const stillHere = () => !disposed && projectId === props.projectId;
@@ -77,20 +93,24 @@ export function ProjectEntryDialog(props: {
     let moved = 0;
     const destination = directory();
     if (!movable().length) return;
-    for (const { entry, conflict } of moves()) {
+    const batchId = crypto.randomUUID();
+    setStop(false);
+    for (const { entry, conflict, name } of moves()) {
       if (!stillHere()) return;
-      if (conflict || !props.canWrite || (props.canManage === false && entry.aiReadOnly)) {
+      if (stop() || conflict || !props.canWrite || (props.canManage === false && entry.aiReadOnly)) {
         pending.push(entry);
         continue;
       }
       try {
-        const res = await invoke<{ newRelPath: string }>('projects.files.move', {
+        const res = await invoke<{ newRelPath: string; historyUnavailable?: boolean }>('projects.files.move', {
           projectId,
           relPath: entry.relPath,
           targetParentRelDir: destination,
+          ...(enhanced() ? { batchId, ...(name !== entry.name ? { targetName: name } : {}) } : {}),
         });
         if (!stillHere()) return;
         props.onPathChanged(entry.relPath, res.newRelPath, entry.kind);
+        if (res.historyUnavailable) toast.warning(t('desktop.projects.moveHistoryError'));
         moved += 1;
       } catch (error) {
         pending.push(entry);
@@ -231,6 +251,8 @@ export function ProjectEntryDialog(props: {
             onSelect={(dir) => {
               if (target()) setValue(target()!.name);
               setDirectory(dir);
+              setNames(new Map());
+              setKeepBoth(false);
               clearError();
             }}
           />
@@ -262,13 +284,33 @@ export function ProjectEntryDialog(props: {
           <Show when={listing.error()}>
             <p role="alert">{formatError(listing.error()).message}</p>
           </Show>
+          <Show when={enhanced() && (keepBoth() || moves().some((row) => row.duplicate && !row.blocked))}>
+            <label class="project-dir-confirm">
+              <input
+                type="checkbox"
+                checked={keepBoth()}
+                disabled={busy()}
+                onChange={(e) => setKeepBoth(e.currentTarget.checked)}
+              />
+              {t('desktop.projects.moveKeepBoth')}
+            </label>
+          </Show>
           <div class="project-dir-list">
-            <For each={moves()}>
+            <For each={moves()} keyed={(r) => r.entry.relPath}>
               {(row) => (
                 <div class="project-move-preview">
-                  <span>{row.entry.relPath}</span>
-                  <Show when={row.conflict}>
-                    <span>{t('desktop.projects.navBatchSkip')}</span>
+                  <span>{row().entry.relPath}</span>
+                  <Show when={enhanced() && !row().blocked}>
+                    <input
+                      class="project-target-name"
+                      aria-label={t('desktop.projects.moveRename') + ' ' + row().entry.relPath}
+                      disabled={busy()}
+                      value={row().name}
+                      onInput={(e) => updateName(row().entry.relPath, e.currentTarget.value)}
+                    />
+                  </Show>
+                  <Show when={row().conflict}>
+                    <span>{t(row().blocked ? 'desktop.projects.moveBlocked' : 'desktop.projects.navBatchSkip')}</span>
                   </Show>
                 </div>
               )}
@@ -279,6 +321,11 @@ export function ProjectEntryDialog(props: {
           <p role="alert">{failure()}</p>
         </Show>
         <div class="project-modal-actions">
+          <Show when={busy() && request.mode === 'move' && moves().length > 1}>
+            <Action disabled={stop()} onClick={() => setStop(true)}>
+              {t('desktop.projects.moveStop')}
+            </Action>
+          </Show>
           <Action disabled={busy()} onClick={props.onClose}>
             {t('desktop.projects.cancelEdit')}
           </Action>

@@ -9,7 +9,7 @@ import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { createKeyedEffect } from '../../../ui/reactivity';
-import { toast } from '../../../ui/toast';
+import { supportsReceipts, createOperationFeedback, type ProjectWriteResult } from '../project-operation-feedback';
 import type { ProjectActiveSelection } from '../live-types';
 import { ProjectDirectoryPicker } from '../ProjectDirectoryPicker';
 import { useDirectoryShortcuts } from '../project-directory-shortcuts';
@@ -122,6 +122,8 @@ export function ProjectSelectionWorkflows(props: Source) {
 
 function SelectionDialog(props: { source: Source; scope: Scope; request: Request; onClose: () => void }) {
   const { t, formatError } = usePreferences();
+  const showResult = createOperationFeedback();
+  const receiptHost = useRemoteContext();
   const { scope, request } = untrack(() => ({ scope: props.scope, request: props.request }));
   const getEditor = props.source.editor;
   const original = untrack(getEditor);
@@ -226,7 +228,7 @@ function SelectionDialog(props: { source: Source; scope: Scope; request: Request
         }
       }
       const result = journal
-        ? await invoke<{ relPath: string }>('projects.files.append', {
+        ? await invoke<ProjectWriteResult>('projects.files.append', {
             projectId,
             relPath: journal.relPath,
             sectionHeading: journal.section,
@@ -244,6 +246,7 @@ function SelectionDialog(props: { source: Source; scope: Scope; request: Request
             name: extract!.name,
             kind: 'md',
             initialContent: body,
+            ...(supportsReceipts(receiptHost) ? { clientMutationId: request.mutationId } : {}),
           });
       if (!active || !sameProject()) return;
       if ('existed' in result && result.existed) {
@@ -265,17 +268,15 @@ function SelectionDialog(props: { source: Source; scope: Scope; request: Request
           : retained
             ? t('desktop.projects.selectionRetained', { path: relPath })
             : t('desktop.projects.convSavedToNote', { path: relPath });
-      const notify = unexpected ? toast.info : toast.success;
-      notify(message, {
-        duration: 5000,
-        action: {
-          label: t('desktop.projects.convActionOpenNote'),
-          accent: true,
-          onClick: () => {
-            if (sameProject()) scope.onSelectEntry({ kind: 'file', relPath });
-          },
+      showResult(
+        projectId,
+        result,
+        message,
+        () => {
+          if (sameProject()) scope.onSelectEntry({ kind: 'file', relPath });
         },
-      });
+        unexpected,
+      );
     } catch (error) {
       const message =
         error instanceof Error && error.message === 'FILE_ALREADY_EXISTS'

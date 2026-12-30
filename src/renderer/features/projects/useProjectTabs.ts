@@ -119,6 +119,13 @@ export function useProjectTabs(recovery?: { scope: () => [string, string]; faile
   }
   return {
     memory,
+    restore(entries: Entry[], order: string[], active: Entry, secondary?: Entry) {
+      setTabs(entries);
+      recent = order;
+      setSecondarySelection(secondary);
+      setHistory([active]);
+      setHistoryIndex(0);
+    },
     remove,
     setPinned: (paths: string[]) => {
       pinned = new Set(paths);

@@ -52,15 +52,37 @@ export function plannedMoves(
   sources: readonly ProjectFileEntry[],
   targetDir: string,
   existing: readonly ProjectFileEntry[],
+  options: { keepBoth?: boolean; names?: ReadonlyMap<string, string>; manager?: boolean } = {},
 ) {
-  const occupied = new Set(existing.map((entry) => entry.name));
+  const key = (name: string) => name.normalize().toLowerCase();
+  const occupied = new Set(existing.map((row) => key(row.name)));
   return collapseSources(sources).map((entry) => {
-    const conflict =
-      occupied.has(entry.name) ||
+    const custom = options.names?.get(entry.relPath);
+    let name = custom?.trim() ?? entry.name;
+    const blocked =
+      (entry.kind === 'dir' && isInside(targetDir, entry.relPath)) ||
       parentDir(entry.relPath) === targetDir ||
-      (entry.kind === 'dir' && isInside(targetDir, entry.relPath));
-    occupied.add(entry.name);
-    return { entry, conflict };
+      (options.manager === false && !!entry.aiReadOnly);
+    const duplicate = occupied.has(key(name));
+    if (!blocked && duplicate && options.keepBoth && custom === undefined) {
+      const dot = entry.kind === 'file' ? name.lastIndexOf('.') : -1;
+      const stem = dot > 0 ? name.slice(0, dot) : name;
+      const suffix = dot > 0 ? name.slice(dot) : '';
+      let index = 2;
+      do {
+        name = stem + ' (' + index++ + ')' + suffix;
+      } while (occupied.has(key(name)));
+    }
+    const conflict =
+      blocked ||
+      occupied.has(key(name)) ||
+      !name ||
+      !validDirectory(name) ||
+      name.includes('/') ||
+      name.includes('..') ||
+      name.length > 160;
+    if (!conflict) occupied.add(key(name));
+    return { entry, name, blocked, duplicate, conflict };
   });
 }
 

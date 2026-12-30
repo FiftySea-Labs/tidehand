@@ -1,3 +1,4 @@
+import type { PrepareWrite } from './project-receipts';
 /**
  * Declarative document template renderer for TideHand Projects.
  *
@@ -203,6 +204,7 @@ export function renderProjectDocumentTemplate(params: {
 }
 
 export function createProjectFileFromTemplate(params: {
+  prepareWrite?: PrepareWrite;
   project: ProjectRecord;
   template: ProjectDocumentTemplate;
   parentRelDir?: string;
@@ -295,6 +297,7 @@ export function createProjectFileFromTemplate(params: {
     throw new HostError('FILE_TOO_LARGE', { relPath: canonicalRelPath, bytes: byteLen, maxBytes });
   }
   mkdirSync(dirname(absPath), { recursive: true });
+  params.prepareWrite?.(canonicalRelPath, '', content);
   const written = writeFileAtomicChecked(absPath, content, undefined, canonicalRelPath);
   return { relPath: canonicalRelPath, kind: 'file', sha256: written.sha256 };
 }

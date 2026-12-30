@@ -24,7 +24,7 @@ import {
 import { captureProjectFileSnapshot } from './file-history';
 import { extractFrontmatterSlices } from './frontmatter';
 import { listProjectFileRelPaths } from './indexer-core';
-import { writeFileAtomicChecked } from './manifest';
+import { sha256Utf8, writeFileAtomicChecked } from './manifest';
 
 const MAX_REWRITE_DOC_BYTES = 2 * 1024 * 1024;
 const MD_EXTS = new Set(['.md', '.markdown']);
@@ -390,6 +390,7 @@ export function rewriteProjectLinksAfterMove(params: {
   excludedSubdirs?: readonly string[];
   nowMs?: number;
   onBeforeWrite?: (relPath: string) => void;
+  onSnapshot?: (link: { path: string; id: string; after: string }) => void;
 }): RewriteProjectLinksResult {
   const oldClean = normalizeProjectRelPath(params.oldRelPath);
   const newClean = normalizeProjectRelPath(params.newRelPath);
@@ -558,7 +559,7 @@ export function rewriteProjectLinksAfterMove(params: {
 
     try {
       params.onBeforeWrite?.(rel);
-      captureProjectFileSnapshot({
+      const snapshot = captureProjectFileSnapshot({
         dataRoot: params.dataRoot,
         project: params.project,
         relPath: rel,
@@ -568,7 +569,8 @@ export function rewriteProjectLinksAfterMove(params: {
         nowMs: params.nowMs,
         forceNewSnapshot: true,
       });
-      writeFileAtomicChecked(abs, nextContent);
+      const result = writeFileAtomicChecked(abs, nextContent, sha256Utf8(rawContent));
+      if (snapshot) params.onSnapshot?.({ path: rel, id: snapshot.id, after: result.sha256 });
       filesUpdated += 1;
       linksRewritten += docRewrites;
       touchedFiles.push(rel);

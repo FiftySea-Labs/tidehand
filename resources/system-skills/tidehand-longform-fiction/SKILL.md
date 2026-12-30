@@ -34,3 +34,5 @@ When transferring selected text across directories, verify project-relative link
 After moving a file or folder, look for saved conflict copies under the new path. If local storage is full, keep the original recovery data until the move can be verified.
 
 On compatible hosts, check the project write receipt before repeating an interrupted creation, edit or append. Only undo an append if the host still confirms the same file version. If a newer change exists, compare the file instead.
+
+Use Recent file activity in the project switcher to review changes, undo eligible moves and appends, clear saved positions or turn off document restoration. A move skips duplicate names by default. Preview Keep both or type a new name to avoid a collision. Restored tabs only include verified paths for this host and identity. If a moved document or a linked file changes, review it instead of forcing a reversal.

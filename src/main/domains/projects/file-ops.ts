@@ -161,6 +161,7 @@ export function moveProjectEntry(
   params: {
     relPath: string;
     targetParentRelDir?: string;
+    targetName?: string;
     isOwner?: boolean;
     excludedSubdirs?: readonly string[];
   },
@@ -193,7 +194,16 @@ export function moveProjectEntry(
     throw new HostError('INVALID_DIRECTORY', { relDir: targetParent });
   }
 
-  const baseName = basename(src.relPath);
+  const baseName = params.targetName?.trim() ?? basename(src.relPath);
+  if (
+    params.targetName !== undefined &&
+    (!baseName ||
+      baseName.length > 160 ||
+      baseName.startsWith('.') ||
+      baseName.includes('..') ||
+      /[\\/:*?"<>|\x00-\x1f]/.test(baseName))
+  )
+    throw new HostError('INVALID_FIELD', { field: 'targetName' });
   const newRelPath = dstDir.relPath ? `${dstDir.relPath}/${baseName}` : baseName;
   if (newRelPath === src.relPath) {
     return { oldRelPath: src.relPath, newRelPath: src.relPath };

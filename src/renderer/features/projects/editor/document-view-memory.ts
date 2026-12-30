@@ -10,7 +10,11 @@ export function mountDocumentMemory(
   const outer = editor.dom.closest<HTMLElement>('.project-file-body');
   const fresh = memory.consumeCreation(path);
   const previous = memory.read(path);
-  const release = memory.track(path);
+  const capture = () => {
+    const { anchor, head } = editor.state.selection.main;
+    return { anchor, head, scroll: top, innerScroll: editor.scrollDOM.scrollTop };
+  };
+  const release = memory.track(path, capture);
   const original = editor.state;
   const frame = requestAnimationFrame(() => {
     if (editor.state.doc !== original.doc || props.scrollToLine || editor.hasFocus) return;
@@ -32,7 +36,6 @@ export function mountDocumentMemory(
   return () => {
     cancelAnimationFrame(frame);
     outer?.removeEventListener('scroll', captureScroll);
-    const { anchor, head } = editor.state.selection.main;
-    release({ anchor, head, scroll: top, innerScroll: editor.scrollDOM.scrollTop });
+    release(capture());
   };
 }

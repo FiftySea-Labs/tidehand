@@ -3,6 +3,11 @@
  * `localStorage` fallback), strictly scoped by `hostId` to keep local & remote drafts isolated.
  */
 
+export function projectDraftScope(host?: { hostId: string; effectiveAcl?: { principalId?: string } | null }) {
+  if (!host) return 'local';
+  return host.hostId + '::account:' + encodeURIComponent(host.effectiveAcl?.principalId ?? 'unresolved');
+}
+
 export interface StoredProjectDraft {
   key: string;
   hostId: string;
@@ -219,7 +224,7 @@ export async function clearProjectDraftsForHost(hostId: string): Promise<void> {
       resolve([]);
     }
   });
-  const matching = all.filter((d) => d.hostId === scope);
+  const matching = all.filter((d) => d.hostId === scope || d.hostId.startsWith(scope + '::account:'));
   if (matching.length === 0) return;
   await new Promise<void>((resolve) => {
     try {

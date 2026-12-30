@@ -21,6 +21,7 @@ import { readDefaultMarkdownDocMode, writeDefaultMarkdownDocMode } from './edito
 import {
   deleteProjectDraft,
   loadProjectDraft,
+  projectDraftScope,
   readProjectAutoSavePref,
   saveProjectDraft,
   writeProjectAutoSavePref,
@@ -103,6 +104,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   let readingContainerRef: HTMLDivElement | undefined;
   let splitPreviewScrollRef: HTMLDivElement | undefined;
   let ignoreNextSplitPreviewScroll = false;
+  const draftScope = () => projectDraftScope(remote.activeHost());
   const hostScope = () => remote.activeHost()?.hostId ?? 'local';
 
   const wikiHover = useProjectWikiHoverPreview(() => props.project.id);
@@ -148,7 +150,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     props,
     fileQuery,
     canEditCurrentFile,
-    hostScope,
+    hostScope: draftScope,
     docMode,
     setDocMode,
     editDraft,
@@ -431,7 +433,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   function clearLocalDraft(relPath?: string) {
     const target = relPath ?? fileQuery.data()?.relPath ?? props.selection.relPath;
     if (!target) return;
-    void deleteProjectDraft(hostScope(), props.project.id, target);
+    void deleteProjectDraft(draftScope(), props.project.id, target);
   }
 
   const requestNavigation = props.onSelectEntry;
@@ -452,10 +454,10 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       }
       const openRel = f.relPath;
       const openSha = f.sha256 ?? '';
-      const openedHost = hostScope();
+      const openedHost = draftScope();
       const openedProject = props.project.id;
       void loadProjectDraft(openedHost, openedProject, openRel).then((stored) => {
-        if (openedHost !== hostScope() || openedProject !== props.project.id || f.sha256 !== fileQuery.data()?.sha256)
+        if (openedHost !== draftScope() || openedProject !== props.project.id || f.sha256 !== fileQuery.data()?.sha256)
           return;
         if (!stored || dirty() || fileQuery.data()?.relPath !== openRel || editDraft() !== initial) return;
         if (stored.draft === initial) return;
@@ -503,7 +505,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     if (f) {
       if (isChanged) {
         void saveProjectDraft({
-          hostId: hostScope(),
+          hostId: draftScope(),
           projectId: props.project.id,
           relPath: f.relPath,
           draft: next,
@@ -511,7 +513,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           baseSha256: decision?.baseSha256 ?? keptDraftBaseSha256() ?? f.sha256 ?? '',
         });
       } else {
-        void deleteProjectDraft(hostScope(), props.project.id, f.relPath);
+        void deleteProjectDraft(draftScope(), props.project.id, f.relPath);
       }
     }
   }
@@ -521,6 +523,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     if (!f || saving() || !canEditCurrentFile() || externalConflict() || (conflictState() && !overrideSha256))
       return false;
     const targetProjectId = props.project.id;
+    const targetIdentity = draftScope();
     const targetRelPath = f.relPath;
     const submittedDraft = editDraft();
     setSaving(true);
@@ -532,13 +535,13 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         expectedSha256: overrideSha256 ?? keptDraftBaseSha256() ?? f.sha256,
         autoTouchFrontmatter: isMarkdownFile(),
       });
-      if (props.project.id !== targetProjectId || fileQuery.data()?.relPath !== targetRelPath) {
-        if (result.ok) {
-          clearLocalDraft(targetRelPath);
-          props.onFileMutated();
-        }
-        return result.ok;
-      }
+      // A previous host or tab may have a newer draft. Never clear it from a late save.
+      if (
+        targetIdentity !== draftScope() ||
+        props.project.id !== targetProjectId ||
+        fileQuery.data()?.relPath !== targetRelPath
+      )
+        return false;
       if (!result.ok) {
         if (result.conflict) {
           setConflictState({ ...result.conflict, localContent: editDraft() });
@@ -562,7 +565,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         }
       } else {
         void saveProjectDraft({
-          hostId: hostScope(),
+          hostId: draftScope(),
           projectId: targetProjectId,
           relPath: targetRelPath,
           draft: editDraft(),

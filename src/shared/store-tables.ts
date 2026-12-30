@@ -123,7 +123,11 @@ export type ChannelOutboundDeliveryRecord = Item & {
 export interface ProjectWriteReceipt {
   id: string;
   at: number;
-  kind: 'append' | 'create' | 'write';
+  kind: 'append' | 'create' | 'write' | 'rename' | 'move' | 'trash';
+  previousPath?: string;
+  entryKind?: 'file' | 'dir';
+  batchId?: string;
+  links?: Array<{ path: string; id: string; after: string }>;
   hash: string;
   state: 'pending' | 'committed' | 'undone';
   relPath: string;

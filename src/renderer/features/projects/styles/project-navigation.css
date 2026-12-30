@@ -173,3 +173,17 @@ button.project-file-path b {
 .project-snippet-preview strong {
   overflow-wrap: anywhere;
 }
+
+.project-move-preview .project-target-name {
+  width: 42%;
+  min-width: 96px;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+.project-move-preview .project-target-name:is(:hover, :focus-visible) {
+  background: var(--quiet);
+}

@@ -30,11 +30,11 @@ export function tabLabel(tab: ProjectActiveSelection, all: readonly ProjectActiv
   return tab.relPath.includes('/') ? '/' + tab.relPath : '/' + (tab.relPath || label);
 }
 
-type Location = { anchor: number; head: number; scroll: number; innerScroll: number };
+export type DocumentLocation = { anchor: number; head: number; scroll: number; innerScroll: number };
 export function createDocumentMemory() {
-  const records = new Map<string, Location>();
-  const active = new Set<{ path: string }>();
-  function remember(path: string, location: Location) {
+  const records = new Map<string, DocumentLocation>();
+  const active = new Set<{ path: string; capture?: () => DocumentLocation }>();
+  function remember(path: string, location: DocumentLocation) {
     records.delete(path);
     records.set(path, location);
     if (records.size > 60) records.delete(records.keys().next().value!);
@@ -66,10 +66,17 @@ export function createDocumentMemory() {
     read(path: string) {
       return records.get(path);
     },
-    track(path: string) {
-      const entry = { path };
+    restore(path: string, position: DocumentLocation) {
+      remember(path, position);
+    },
+    snapshot(path: string) {
+      const live = [...active].find((entry) => entry.path === path);
+      return live?.capture?.() ?? records.get(path);
+    },
+    track(path: string, capture?: () => DocumentLocation) {
+      const entry = { path, capture };
       active.add(entry);
-      return (location: Location) => {
+      return (location: DocumentLocation) => {
         if (active.delete(entry)) remember(entry.path, location);
       };
     },

@@ -1,3 +1,4 @@
+import { undoPathChange, recordPathChange, type LinkSnapshot } from './project-move-history';
 import type { Data, Store, Handlers } from '../../../shared/host';
 import { HostError } from '../../../shared/host';
 import type { ProjectRecord } from '../../../shared/projects';
@@ -15,7 +16,9 @@ type Outcome = { relPath: string; sha256?: string; bytes?: number; mtimeMs?: num
 export type PrepareWrite = (path: string, before: string, after: string) => void;
 const rowId = (project: ProjectRecord, access: Access) => JSON.stringify([project.id, access.principalId]);
 const visible = (p: ProjectRecord, a: Access, r: ProjectWriteReceipt) =>
-  !isPathInExcludedSubdir(p.rootPath, r.relPath, a.excludedSubdirs);
+  [r.relPath, r.previousPath, ...(r.links ?? []).map((l) => l.path)].every(
+    (path) => !path || !isPathInExcludedSubdir(p.rootPath, path, a.excludedSubdirs),
+  );
 const picked = [
   'name',
   'kind',
@@ -33,6 +36,8 @@ const picked = [
   'insertAt',
   'exactMarkdown',
   'templateId',
+  'templateBody',
+  'templateVars',
   'onExists',
 ];
 
@@ -48,7 +53,11 @@ export function clearProjectReceipts(store: Store, projectId: string) {
   for (const row of store.list(table)) if (row.projectId === projectId) store.remove(table, row.id);
 }
 
-export function projectReceipts(deps: ProjectFileHandlersDeps, changed: (project: ProjectRecord, rel: string) => void) {
+export function projectReceipts(
+  deps: ProjectFileHandlersDeps,
+  changed: (project: ProjectRecord, rel: string) => void,
+  reindex: (project: ProjectRecord, from: string, to: string) => void,
+) {
   const { store, nowFn, getProject, resolveCallerAccess } = deps;
   const load = (p: ProjectRecord, a: Access) => store.get(table, rowId(p, a))?.receipts ?? [];
   function put(p: ProjectRecord, a: Access, entry: ProjectWriteReceipt) {
@@ -83,8 +92,7 @@ export function projectReceipts(deps: ProjectFileHandlersDeps, changed: (project
         undoUntil: old.undoUntil,
       };
     }
-    if (kind === 'create' && (input.kind !== 'md' || input.templateId || input.onExists === 'open_or_append'))
-      throw new HostError('INVALID_FIELD', { field: 'kind' });
+    if (kind === 'create' && input.kind === 'folder') throw new HostError('INVALID_FIELD', { field: 'kind' });
     let receipt: ProjectWriteReceipt | undefined;
     const result = run((relPath, before, after) => {
       const range = kind === 'append' ? insertion(before, after) : undefined;
@@ -107,6 +115,35 @@ export function projectReceipts(deps: ProjectFileHandlersDeps, changed: (project
     put(p, a, { ...receipt, state: 'committed', result: { bytes, created, mtimeMs, kind: entryKind } });
     return { ...result, operationId: id, undoUntil: receipt.undoUntil };
   }
+  function record(
+    p: ProjectRecord,
+    a: Access,
+    kind: 'rename' | 'move' | 'trash',
+    from: string,
+    to: string,
+    links: LinkSnapshot[] = [],
+    total = 0,
+    batchId?: unknown,
+  ) {
+    try {
+      const item = recordPathChange(
+        p,
+        a,
+        kind,
+        from,
+        to,
+        nowFn(),
+        links,
+        total,
+        typeof batchId === 'string' && batchId.length <= 128 ? batchId : undefined,
+      );
+      put(p, a, item);
+      return { operationId: item.id, sha256: item.sha256, undoUntil: item.undoUntil };
+    } catch {
+      // A completed file operation cannot be reported as a failure just because history was unavailable.
+      return { historyUnavailable: true };
+    }
+  }
   function context(input: Data) {
     const p = getProject(text(input.projectId, 'projectId', 200));
     const a = resolveCallerAccess(input, p.id);
@@ -127,7 +164,10 @@ export function projectReceipts(deps: ProjectFileHandlersDeps, changed: (project
         operations: records
           .filter((r) => r.at >= nowFn() - 7 * day)
           .slice(0, 50)
-          .map(({ id, kind, state, at, relPath, sha256, undoUntil }) => ({
+          .map(({ id, kind, state, at, relPath, sha256, undoUntil, previousPath, entryKind, batchId }) => ({
+            previousPath,
+            entryKind,
+            batchId,
             operationId: id,
             kind,
             state,
@@ -143,6 +183,18 @@ export function projectReceipts(deps: ProjectFileHandlersDeps, changed: (project
       if (!a.canWrite || p.archived) throw new HostError('FORBIDDEN');
       const id = text(input.operationId, 'operationId', 128);
       const r = records.find((item) => item.id === id);
+      if (r && (r.kind === 'move' || r.kind === 'rename')) {
+        if (!r.undoUntil || r.undoUntil < nowFn() || r.sha256 !== input.expectedAfterVersion)
+          throw new HostError('FILE_CONFLICT');
+        if (r.state === 'undone') return { replayed: true, relPath: r.previousPath };
+        if (r.state !== 'committed') throw new HostError('FILE_CONFLICT');
+        const { touched, ...result } = undoPathChange(deps, p, a, r);
+        put(p, a, { ...r, state: 'undone' });
+        reindex(p, result.oldRelPath, result.relPath);
+        for (const path of touched) changed(p, path);
+        deps.notify();
+        return result;
+      }
       if (
         !r ||
         r.kind !== 'append' ||
@@ -171,5 +223,5 @@ export function projectReceipts(deps: ProjectFileHandlersDeps, changed: (project
       return { relPath: r.relPath, sha256: out.sha256 };
     },
   };
-  return { perform, handlers };
+  return { perform, handlers, record };
 }

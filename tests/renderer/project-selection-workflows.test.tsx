@@ -92,6 +92,7 @@ describe('Project selection workflows', () => {
       parentRelDir: 'Area',
       name: 'First.md',
       initialContent: 'First\n',
+      clientMutationId: expect.any(String),
       projectId: 'a',
     });
     expect(editor.state.doc.toString()).toBe(doc);
