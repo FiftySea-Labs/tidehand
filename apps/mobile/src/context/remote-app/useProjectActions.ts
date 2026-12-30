@@ -105,12 +105,12 @@ import {
   type MobileProjectSearchResult,
   type MobileProjectSummary,
 } from '../../features/projects/projectClient';
+import { createProjectSnippetActions } from '../../features/projects/projectSnippetClient';
 import type {
   MobileProjectFileDownloadResult,
   MobileProjectFileUploadParams,
   MobileProjectFileUploadResult,
 } from '../../features/media/transferClient';
-import { createProjectSnippetActions } from '../../features/projects/projectSnippetClient';
 import { useHostSessionStore } from '../../stores/remoteStores';
 
 export interface ProjectActionDeps {
@@ -121,11 +121,12 @@ export interface ProjectActionDeps {
 export function useProjectActions(deps: ProjectActionDeps) {
   const { getActiveRpc, setProjects } = deps;
 
+  const caps = () => useHostSessionStore.getState().hostCapabilities;
+
   const projectSnippets = useMemo(
     () => createProjectSnippetActions(getActiveRpc, useHostSessionStore.getState),
     [getActiveRpc],
   );
-  const caps = () => useHostSessionStore.getState().hostCapabilities;
 
   const listProjects = useCallback(async (): Promise<MobileProjectSummary[]> => {
     const list = await listRemoteProjects(getActiveRpc(), caps());
@@ -839,7 +840,6 @@ export function useProjectActions(deps: ProjectActionDeps) {
 
   return useMemo(
     () => ({
-      projectSnippets,
       listProjects,
       getProject,
       updateProject,
@@ -917,11 +917,11 @@ export function useProjectActions(deps: ProjectActionDeps) {
       rolloverProjectJournalTasks,
       getProjectFileContext,
       linkProjectMention,
+      projectSnippets,
       listProjectTasks,
       toggleProjectTask,
     }),
     [
-      projectSnippets,
       listProjects,
       getProject,
       updateProject,
@@ -999,6 +999,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       rolloverProjectJournalTasks,
       getProjectFileContext,
       linkProjectMention,
+      projectSnippets,
       listProjectTasks,
       toggleProjectTask,
     ],
