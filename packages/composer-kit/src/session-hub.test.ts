@@ -45,10 +45,12 @@ test('sanitizeSessionPreviewText strips markdown syntax and truncates cleanly', 
   assert.ok(clipped.endsWith('…'));
 });
 
-test('formatSessionModelBadge combines model and meaningful reasoning effort', () => {
+test('formatSessionModelBadge combines model and meaningful reasoning effort and filters opaque UUID/pool IDs', () => {
   assert.equal(formatSessionModelBadge('Gemini 4 Neon', 'high'), 'Gemini 4 Neon · high');
   assert.equal(formatSessionModelBadge('Gemini 4 Neon', 'none'), 'Gemini 4 Neon');
   assert.equal(formatSessionModelBadge('', 'high'), undefined);
+  assert.equal(formatSessionModelBadge('d7159f85-39bc-4416-b2a9-97a1bcdef012', 'high'), undefined);
+  assert.equal(formatSessionModelBadge('pool-deadbeef1234567890', 'medium'), undefined);
 });
 
 test('partitionUnifiedSessions retains attention/pinned items inside workspace groups while deduplicating recent', () => {

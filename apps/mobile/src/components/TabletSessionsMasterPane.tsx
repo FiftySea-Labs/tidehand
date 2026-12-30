@@ -139,6 +139,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
             item,
             hideProjectTag: false,
             hideEntityTag: false,
+            inAttentionZone: true,
           });
         }
       }
@@ -330,6 +331,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
           density={density}
           hideProjectTag={item.hideProjectTag}
           hideEntityTag={item.hideEntityTag}
+          inAttentionZone={item.inAttentionZone}
           compactModelLabel
           nowMs={nowMs}
           language={language}

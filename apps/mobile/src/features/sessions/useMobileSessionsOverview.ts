@@ -48,6 +48,7 @@ export type MobileSessionsFlatRow =
       item: UnifiedSessionItemDto;
       hideProjectTag: boolean;
       hideEntityTag: boolean;
+      inAttentionZone?: boolean;
     };
 
 const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);

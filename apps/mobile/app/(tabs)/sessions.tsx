@@ -193,6 +193,7 @@ export default function SessionsTab() {
             item,
             hideProjectTag: false,
             hideEntityTag: false,
+            inAttentionZone: true,
           });
         }
       }
@@ -386,6 +387,7 @@ export default function SessionsTab() {
           density={density}
           hideProjectTag={item.hideProjectTag}
           hideEntityTag={item.hideEntityTag}
+          inAttentionZone={item.inAttentionZone}
           nowMs={nowMs}
           language={language}
           theme={theme}

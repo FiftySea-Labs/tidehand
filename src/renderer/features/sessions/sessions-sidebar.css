@@ -113,6 +113,7 @@
 
 /* Zero-box-in-box Session Row */
 .session-hub-row {
+  container-type: inline-size;
   padding: 8px 9px;
   border-radius: 10px;
   display: flex;
@@ -444,6 +445,25 @@
   color: var(--text-disabled);
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+/* Narrow-sidebar information budget: never crush metadata into 1-char stubs or dangling dots. */
+@container (max-width: 285px) {
+  .session-hub-row-meta[data-has-entity="true"][data-has-project="true"] .session-hub-meta-model,
+  .session-hub-row-meta[data-has-badge="true"] .session-hub-meta-model {
+    display: none;
+  }
+}
+
+@container (max-width: 265px) {
+  .session-hub-row-meta[data-has-entity="true"][data-has-project="true"][data-has-badge="true"]
+    .session-hub-meta-project {
+    display: none;
+  }
+}
+
+.sessions-sidebar .sidebar-inline-search-input {
+  text-overflow: ellipsis;
 }
 
 /* Workspace / Entity Folding Groups */

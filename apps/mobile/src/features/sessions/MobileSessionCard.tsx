@@ -4,6 +4,7 @@ import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import {
   formatSessionCardTime,
   formatSessionModelBadge,
+  normalizeSessionModelLabel,
   resolveSessionCardSnippet,
   type SessionHubDensity,
 } from '@tidehand/composer-kit';
@@ -30,6 +31,8 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
   hideEntityTag?: boolean;
   /** Omit reasoning effort suffix in narrow tablet sidebars to preserve model name legibility. */
   compactModelLabel?: boolean;
+  /** True when rendered inside the `Needs you` zone so redundant `Needs you` text badges are omitted. */
+  inAttentionZone?: boolean;
   nowMs?: number;
   language: MobileLanguage;
   theme: MobileTheme;
@@ -43,6 +46,7 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
     hideProjectTag = false,
     hideEntityTag = false,
     compactModelLabel = false,
+    inAttentionZone = false,
     nowMs = Date.now(),
     language,
     theme,
@@ -72,15 +76,9 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
     yesterday: tMobile(language, 'mobile.sessions.yesterday'),
   });
 
-  const showEntity = !hideEntityTag && Boolean(item.entityName);
-  const showProject = !hideProjectTag && Boolean(item.projectName);
-  const modelText = compactModelLabel
-    ? item.modelLabel?.trim() || undefined
-    : formatSessionModelBadge(item.modelLabel, item.reasoningEffort);
-
   const queuedCount = item.runtimeSummary?.queuedCount ?? 0;
   const statusBadge: { label: string; bg: string; fg: string } | undefined =
-    state === 'awaiting'
+    state === 'awaiting' && !inAttentionZone
       ? {
           label: tMobile(language, 'mobile.sessions.needsYou'),
           bg: theme.colors.warningBg,
@@ -99,6 +97,22 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
               fg: theme.colors.muted,
             }
           : undefined;
+
+  const hasEntity = !hideEntityTag && Boolean(item.entityName);
+  const hasProject = !hideProjectTag && Boolean(item.projectName);
+  const hasBadge = Boolean(statusBadge);
+  const showEntity = hasEntity;
+  // Narrow tablet pane (`compactModelLabel`): drop project when entity + project + badge all compete on one line.
+  const showProject = hasProject && !(compactModelLabel && hasEntity && hasBadge);
+  // Information budget: prevent 3-way cramping into 1-char stubs or dangling `·…` suffixes.
+  const suppressModelForBudget = compactModelLabel
+    ? (hasEntity && hasProject) || hasBadge
+    : hasEntity && hasProject && hasBadge;
+  const modelText = suppressModelForBudget
+    ? undefined
+    : compactModelLabel || (hasEntity && hasProject)
+      ? normalizeSessionModelLabel(item.modelLabel)
+      : formatSessionModelBadge(item.modelLabel, item.reasoningEffort);
 
   const turnText =
     item.turnCount > 0

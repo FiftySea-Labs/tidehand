@@ -2,6 +2,7 @@ import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import {
   formatSessionCardTime,
   formatSessionModelBadge,
+  normalizeSessionModelLabel,
   resolveSessionCardSnippet,
   type SessionHubDensity,
   type SessionHubItemLike,
@@ -20,6 +21,8 @@ export interface SessionListCardProps {
   hideProjectTag?: boolean;
   /** Hide owning BOT / group name inside an entity-grouped folder to avoid redundancy. */
   hideEntityTag?: boolean;
+  /** True when rendered inside the `Needs you` zone so redundant `Needs you` text badges are omitted. */
+  inAttentionZone?: boolean;
   menuOpen?: boolean;
   canWrite?: boolean;
   nowMs: number;
@@ -87,7 +90,7 @@ export function SessionListCard(props: SessionListCardProps) {
   const fullTimestampTooltip = () => new Date(props.item.updatedAt).toLocaleString();
 
   const fullModelBadge = () => formatSessionModelBadge(props.item.modelLabel, props.item.reasoningEffort);
-  const shortModelLabel = () => props.item.modelLabel?.trim() || undefined;
+  const shortModelLabel = () => normalizeSessionModelLabel(props.item.modelLabel);
   const showEntity = () => !props.hideEntityTag && Boolean(props.item.entityName);
   const showProject = () => !props.hideProjectTag && Boolean(props.item.projectName);
 
@@ -101,7 +104,7 @@ export function SessionListCard(props: SessionListCardProps) {
   };
 
   const statusBadge = (): { label: string; kind: 'awaiting' | 'queued' | 'plan' } | undefined => {
-    if (state() === 'awaiting') {
+    if (state() === 'awaiting' && !props.inAttentionZone) {
       return { label: t('desktop.sessions.needsYou'), kind: 'awaiting' };
     }
     const queued = props.item.runtimeSummary?.queuedCount ?? 0;
@@ -260,7 +263,13 @@ export function SessionListCard(props: SessionListCardProps) {
         )}
       </Show>
 
-      <div class={['session-hub-row-meta', { 'is-indented': hasStateIndicator() }]} title={metaTooltip()}>
+      <div
+        class={['session-hub-row-meta', { 'is-indented': hasStateIndicator() }]}
+        data-has-entity={showEntity() ? 'true' : undefined}
+        data-has-project={showProject() ? 'true' : undefined}
+        data-has-badge={statusBadge() ? 'true' : undefined}
+        title={metaTooltip()}
+      >
         <div class="session-hub-meta-left">
           <Show when={showEntity()}>
             <span class="session-hub-meta-entity">

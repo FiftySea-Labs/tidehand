@@ -160,6 +160,19 @@ export function sanitizeSessionPreviewText(raw: string | undefined | null, maxCh
   return `${stripped.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
+const RAW_OPAQUE_MODEL_ID_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:pool|accounts)-[0-9a-f]{16,})$/i;
+
+/**
+ * Normalizes a raw model display label, discarding opaque UUIDs or internal pool IDs
+ * that may arrive from older remote hosts or deleted routes.
+ */
+export function normalizeSessionModelLabel(modelLabel?: string | null): string | undefined {
+  const model = modelLabel?.trim();
+  if (!model || RAW_OPAQUE_MODEL_ID_RE.test(model)) return undefined;
+  return model;
+}
+
 /**
  * Formats an optional model display name + reasoning effort into a compact pill label
  * such as `Gemini 4 Neon · high`.
@@ -168,7 +181,7 @@ export function formatSessionModelBadge(
   modelLabel?: string | null,
   reasoningEffort?: string | null,
 ): string | undefined {
-  const model = modelLabel?.trim();
+  const model = normalizeSessionModelLabel(modelLabel);
   if (!model) return undefined;
   const effort = reasoningEffort?.trim();
   if (!effort || effort === 'none' || effort === 'off' || effort === 'default') {

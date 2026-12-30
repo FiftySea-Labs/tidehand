@@ -297,6 +297,15 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     return merged;
   });
 
+  const needsAttentionDisplayKeySet = createMemo(
+    () => new Set(needsAttentionDisplay().map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`)),
+  );
+  const recentDisplay = createMemo(() => {
+    const held = needsAttentionDisplayKeySet();
+    if (held.size === 0) return partitioned().recent;
+    return partitioned().recent.filter((item) => !held.has(`${item.kind}:${item.entityId}:${item.sessionId}`));
+  });
+
   const allGroupsCollapsed = createMemo(() => {
     const groups = partitioned().groups;
     if (groups.length === 0) return false;
@@ -824,6 +833,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                         item={item}
                         selected={isSelected(item)}
                         density={density()}
+                        inAttentionZone
                         menuOpen={rowMenu()?.item.sessionId === item.sessionId}
                         canWrite={canWriteItem(item)}
                         nowMs={nowMs()}
@@ -877,7 +887,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
               </section>
             </Show>
 
-            <Show when={partitioned().recent.length > 0}>
+            <Show when={recentDisplay().length > 0}>
               <section class="sessions-zone" aria-label={t('desktop.sessions.recent')}>
                 <button
                   type="button"
@@ -892,7 +902,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                   <span class="sessions-zone-count">{partitioned().recentTotal}</span>
                 </button>
                 <Show when={!isZoneCollapsed('sec:recent')}>
-                  <For each={partitioned().recent}>
+                  <For each={recentDisplay()}>
                     {(item) => (
                       <SessionListCard
                         item={item}
