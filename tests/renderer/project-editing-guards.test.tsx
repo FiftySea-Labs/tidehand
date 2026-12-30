@@ -196,6 +196,25 @@ describe('Project editor safeguards', () => {
     await deleteProjectDraft('local', 'docs', 'Old.md');
   });
 
+  it('isolates a manually reopened file after rejecting a different host at startup', async () => {
+    const original = { hostId: 'local', projectId: 'docs', relPath: 'Old.md', draft: 'source only', baseSha256: 'abc' };
+    await saveProjectDraft(original);
+    try {
+      window.history.replaceState(null, '', '#/projects/docs?file=Old.md&host=another');
+      const { root, button, click, label } = await mount();
+      expect(root.querySelector('.project-doc-tab')).toBeNull();
+      await click('.open');
+      await vi.waitFor(() => expect(button('.edit')?.dataset.path).toBe('Old.md'));
+      expect(button('.edit').textContent).toBe('saved');
+      await click('.edit');
+      await click('.project-doc-tab-close');
+      await label('Discard');
+      expect((await loadProjectDraft('local', 'docs', 'Old.md'))?.draft).toBe('source only');
+    } finally {
+      await deleteProjectDraft('local', 'docs', 'Old.md');
+    }
+  });
+
   it('targets a background tab and cancels a bulk close without losing edits or the split', async () => {
     const { root, button, click, label } = await mount();
     await click('.create');

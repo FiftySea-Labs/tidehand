@@ -16,6 +16,10 @@ function draftWindowId() {
   }
 }
 
+export function isIndependentDraftWindow() {
+  return Boolean(draftWindowId());
+}
+
 export function startIndependentDraftWindow() {
   if (draftWindowId()) return;
   const id = crypto.randomUUID();

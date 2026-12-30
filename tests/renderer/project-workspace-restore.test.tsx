@@ -150,3 +150,55 @@ it('preserves the current host workspace when the new window target is rejected'
   expect(probe.selection()?.relPath).not.toBe('notes.md');
   expect(JSON.parse(localStorage.getItem(key)!).tabs).toEqual(saved.tabs);
 });
+
+it('never restores a same-named local tab into a rejected file window, even after unlocking', async () => {
+  const original = JSON.stringify(saved);
+  localStorage.setItem(key, original);
+  window.history.replaceState(null, '', '#/projects/p?file=a.md&host=other');
+  const probe = mount();
+  await flushUi();
+  expect(probe.resolve).not.toHaveBeenCalled();
+  expect(probe.selection()).toBeUndefined();
+  probe.setLocked(true);
+  await flushUi();
+  probe.setLocked(false);
+  await flushUi();
+  expect(probe.resolve).not.toHaveBeenCalled();
+  expect(probe.tabs.tabs()).toEqual([]);
+  expect(localStorage.getItem(key)).toBe(original);
+});
+
+it('rejects late history validation and does not publish an empty workspace on interaction', async () => {
+  const original = JSON.stringify(saved);
+  localStorage.setItem(key, original);
+  const pending = Promise.withResolvers<boolean>();
+  const probe = mount(() => pending.promise);
+  await vi.waitFor(() => expect(probe.resolve).toHaveBeenCalled());
+  window.history.replaceState(null, '', '#/projects/p?file=a.md&host=other');
+  window.dispatchEvent(new Event('hashchange'));
+  window.dispatchEvent(new Event('focus'));
+  window.dispatchEvent(new Event('pointerdown'));
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  pending.resolve(true);
+  await flushUi();
+  window.dispatchEvent(new Event('blur'));
+  window.dispatchEvent(new Event('pagehide'));
+  expect(probe.tabs.tabs()).toEqual([]);
+  expect(probe.selection()).toBeUndefined();
+  expect(localStorage.getItem(key)).toBe(original);
+  expect(sessionStorage.getItem(key)).toBeNull();
+});
+
+it('keeps a valid independent window tab set private across focus switches', async () => {
+  const original = JSON.stringify(saved);
+  localStorage.setItem(key, original);
+  window.history.replaceState(null, '', '#/projects/p?file=c.md&host=local');
+  const probe = mount();
+  await flushUi();
+  probe.tabs.recordSelection(probe.selection());
+  await flushUi();
+  window.dispatchEvent(new Event('focus'));
+  window.dispatchEvent(new Event('blur'));
+  expect(localStorage.getItem(key)).toBe(original);
+  expect(parseWorkspace(sessionStorage.getItem(key))?.active).toBe('c.md');
+});
