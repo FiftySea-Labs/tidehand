@@ -335,6 +335,8 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.modeLivePreview': 'Live Preview',
   'desktop.projects.modeSource': 'Source',
   'desktop.projects.editorPlaceholder': 'Start writing Markdown… Type [[ to link a project file.',
+  'desktop.projects.prevTools': 'Earlier formatting tools',
+  'desktop.projects.nextTools': 'More formatting tools',
   'desktop.projects.editorToolbar': 'Markdown formatting toolbar',
   'desktop.projects.findInDoc': 'Find and replace (⌘F)',
   'desktop.projects.outlineToc': 'Outline',

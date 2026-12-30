@@ -1,6 +1,8 @@
+import type { ReactNode } from 'react';
+import type { DirectoryState } from './projectFolderLoad';
 import { normalizeProjectFolderRelDir } from '@tidehand/composer-kit';
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon, type ReiconName } from '../../components/Reicon';
 import { SafeModal } from '../../components/SafeModal';
@@ -104,6 +106,9 @@ export function MobileProjectFileBrowser(props: {
   fenceKey?: string;
   relDir: string;
   dirData: MobileProjectDirResponse | null;
+  directoryState?: DirectoryState;
+  onRetryDirectory?: () => void;
+  syncAction?: ReactNode;
   selectedRelPath?: string;
   filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
   sort?: 'name' | 'recent';
@@ -262,24 +267,29 @@ export function MobileProjectFileBrowser(props: {
   return (
     <ScrollView contentContainerStyle={styles.listPad} keyboardShouldPersistTaps="handled">
       {props.supportsSearch !== false && props.onSearchChange ? (
-        <View style={[styles.searchRow, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder }]}>
-          <Reicon name="search" color={c.muted} size={14} boxSize={18} />
-          <TextInput
-            value={searchQuery}
-            onChangeText={props.onSearchChange}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setSearchFocused(false)}
-            placeholder={t('mobile.projects.searchPlaceholder')}
-            placeholderTextColor={c.muted}
-            style={[styles.searchInput, { color: c.text }]}
-          />
-          {isSearching ? (
-            <Pressable onPress={() => props.onSearchChange?.('')} hitSlop={8}>
-              <Reicon name="closeCircle" color={c.muted} size={13} boxSize={16} />
-            </Pressable>
-          ) : null}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <View style={[styles.searchRow, { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder }]}>
+            <Reicon name="search" color={c.muted} size={14} boxSize={18} />
+            <TextInput
+              value={searchQuery}
+              onChangeText={props.onSearchChange}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              placeholder={t(compactControls ? 'mobile.projects.compactSearch' : 'mobile.projects.searchPlaceholder')}
+              placeholderTextColor={c.muted}
+              style={[styles.searchInput, { color: c.text }]}
+            />
+            {isSearching ? (
+              <Pressable onPress={() => props.onSearchChange?.('')} hitSlop={8}>
+                <Reicon name="closeCircle" color={c.muted} size={13} boxSize={16} />
+              </Pressable>
+            ) : null}
+          </View>
+          {props.syncAction}
         </View>
-      ) : null}
+      ) : (
+        (props.syncAction ?? null)
+      )}
 
       {props.supportsSearch !== false &&
       props.onSearchChange &&
@@ -512,6 +522,13 @@ export function MobileProjectFileBrowser(props: {
             </View>
           ) : null}
 
+          {props.directoryState === 'cached' ? (
+            <Pressable accessibilityRole="button" onPress={props.onRetryDirectory} style={{ paddingVertical: 8 }}>
+              <Text style={{ color: c.muted }}>
+                {t('mobile.projects.folderCache')} · {t('common.action.retry')}
+              </Text>
+            </Pressable>
+          ) : null}
           {wordSummary && wordSummary.fileCount > 0 ? (
             <View style={{ gap: 5, paddingHorizontal: 2, paddingVertical: 2 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -606,6 +623,25 @@ export function MobileProjectFileBrowser(props: {
               onOpenFile={(relPath) => props.onOpenSearchHit?.(relPath)}
               onCreateDailyForDate={props.onCreateDailyForDate}
             />
+          ) : !dirData && props.directoryState ? (
+            props.directoryState === 'loading' ? (
+              <ActivityIndicator style={{ marginTop: 24 }} color={c.muted} />
+            ) : (
+              <View style={{ alignItems: 'center', paddingVertical: 20, gap: 8 }}>
+                <Text style={{ color: c.muted }}>
+                  {t(
+                    props.directoryState === 'unavailable'
+                      ? 'mobile.projects.offlineUnavailable'
+                      : 'mobile.projects.folderLoadFailed',
+                  )}
+                </Text>
+                {props.onRetryDirectory && (
+                  <Pressable accessibilityRole="button" onPress={props.onRetryDirectory} style={{ padding: 12 }}>
+                    <Text style={{ color: c.accent }}>{t('common.action.retry')}</Text>
+                  </Pressable>
+                )}
+              </View>
+            )
           ) : (dirData?.entries?.length ?? 0) === 0 ? (
             <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.emptyFolder')}</Text>
           ) : activeMode === 'table' ? (

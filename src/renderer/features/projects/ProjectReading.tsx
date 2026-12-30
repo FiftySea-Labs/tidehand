@@ -1,3 +1,4 @@
+import { EditorView } from '@codemirror/view';
 import { Icon } from '../../ui/icons';
 import {
   PROJECT_READING_CAPABILITY,
@@ -55,7 +56,20 @@ export function ProjectReading(props: {
         (el) => el.scrollTop > 0 && el.scrollHeight > el.clientHeight,
       );
     const ratio = scroller ? Math.min(1, scroller.scrollTop / scroller.scrollHeight) : 0;
-    const line = 1 + Math.floor((file.content.split('\n').length - 1) * ratio);
+    let line = 1 + Math.floor((file.content.split('\n').length - 1) * ratio);
+    const editorRoot = surface?.querySelector<HTMLElement>('.cm-editor');
+    const editor = editorRoot && EditorView.findFromDOM(editorRoot);
+    if (editor && surface) {
+      if (editor.state.doc.toString() !== file.content.replace(/\r\n/g, '\n')) {
+        toast.info(t('desktop.projects.selectionChanged'));
+        return;
+      }
+      const start = Math.max(surface.getBoundingClientRect().top, editor.scrollDOM.getBoundingClientRect().top);
+      const visible = Array.from(editor.contentDOM.querySelectorAll<HTMLElement>('.cm-line')).find(
+        (el) => el.getBoundingClientRect().bottom > start + 2 && el.textContent?.trim(),
+      );
+      if (visible) line = editor.state.doc.lineAt(editor.posAtDOM(visible)).number;
+    }
     void update({ action: 'share', relPath: file.relPath, sha256: file.sha256, line });
   };
   const open = async (position: ProjectReadingPosition) => {

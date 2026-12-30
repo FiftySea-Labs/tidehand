@@ -114,9 +114,15 @@ export async function saveMobileProjectDraft(params: {
   return true;
 }
 
-export async function deleteMobileProjectDraft(hostId: string, projectId: string, relPath: string): Promise<void> {
+export async function deleteMobileProjectDraft(
+  hostId: string,
+  projectId: string,
+  relPath: string,
+  expected?: string,
+): Promise<void> {
   await ensureHydrated();
   const key = makeKey(hostId, projectId, relPath);
+  if (expected !== undefined && memoryDrafts.get(key)?.draft !== expected) return;
   if (memoryDrafts.delete(key)) {
     await persistAll();
   }
@@ -192,9 +198,9 @@ export type MobileDraftFrontmatterVal = string | string[] | number | boolean;
 function formatYamlScalar(val: MobileDraftFrontmatterVal): string {
   if (typeof val === 'boolean' || typeof val === 'number') return String(val);
   if (Array.isArray(val)) {
-    return `[${val.map((item) => (/[,\[\]#:"]/.test(item) ? JSON.stringify(item) : item)).join(', ')}]`;
+    return `[${val.map((item) => (/[,[\]#:"]/.test(item) ? JSON.stringify(item) : item)).join(', ')}]`;
   }
-  return /[:#\n"'\[\]{}]|^\s|\s$/.test(val) ? JSON.stringify(val) : val;
+  return /[:#\n"'[\]{}]|^\s|\s$/.test(val) ? JSON.stringify(val) : val;
 }
 
 /**

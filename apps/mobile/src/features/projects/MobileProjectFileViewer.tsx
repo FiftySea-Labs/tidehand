@@ -1,5 +1,5 @@
 import { ProjectReading } from './ProjectReading';
-import { useLocalSearchParams } from 'expo-router';
+import { useProjectReaderViewport } from './useProjectReaderViewport';
 import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -189,13 +189,6 @@ export function MobileProjectFileViewer(props: {
   const [previewDraft, setPreviewDraft] = useState(false);
   const [htmlSourceMode, setHtmlSourceMode] = useState(false);
   const bundledHtmlRef = useRef<string | null>(null);
-  const progress = useRef(0);
-  const resumed = useRef<string | undefined>(undefined);
-  const resume = useLocalSearchParams<{ file?: string; readingLine?: string; readingVersion?: string }>();
-  const viewerScrollRef = useRef<ScrollView | null>(null);
-  const handleEmbeddedLineOffset = useCallback((y: number) => {
-    viewerScrollRef.current?.scrollTo({ y: Math.max(0, y - 48), animated: true });
-  }, []);
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
@@ -382,6 +375,9 @@ export function MobileProjectFileViewer(props: {
   const rawDisplayProse =
     isMarkdown && file.frontmatter ? stripProjectFrontmatter(file.content ?? '') : (file.content ?? '');
   const displayProse = isMarkdown ? formatProjectWikiLinksForPreview(rawDisplayProse) : rawDisplayProse;
+  const writing = editing && !previewDraft;
+  const viewport = useProjectReaderViewport(file, language, displayProse, writing);
+  const autoStart = useRef(file.focusNewMarkdown === true);
   const cardL2 = [styles.cardL2, { backgroundColor: c.surfaceL2, borderColor: c.border }];
   const snippetTarget =
     props.hostId && props.projectId && props.isFocused !== false
@@ -447,6 +443,13 @@ export function MobileProjectFileViewer(props: {
     });
   };
 
+  const [firstInput, setFirstInput] = useState(false);
+  useEffect(() => {
+    if (!autoStart.current || !editable || !isMarkdown) return;
+    autoStart.current = false;
+    setFirstInput(true);
+    beginEdit();
+  }, [editable, isMarkdown]);
   const confirmLeaveOrAction = (onProceedDiscard: () => void, onSaveAndProceed?: () => void) => {
     if (!dirty) return onProceedDiscard();
     showMobileUnsavedAlert({
@@ -463,8 +466,7 @@ export function MobileProjectFileViewer(props: {
       onSaveAndLeave: onSaveAndProceed
         ? () =>
             void props.onSaveContent(draft).then((ok) => {
-              if (ok) {
-                clearDraftStorage();
+              if (ok && draftRef.current === draft && mountedRef.current) {
                 onSaveAndProceed();
               }
             })
@@ -552,8 +554,7 @@ export function MobileProjectFileViewer(props: {
                   label={t(props.saving ? 'mobile.projects.saving' : 'mobile.projects.save')}
                   onPress={() =>
                     void props.onSaveContent(draft).then((ok) => {
-                      if (ok) {
-                        clearDraftStorage();
+                      if (ok && draftRef.current === draft && mountedRef.current) {
                         setEditing(false);
                         setPreviewDraft(false);
                       }
@@ -656,29 +657,19 @@ export function MobileProjectFileViewer(props: {
         </View>
       ) : (
         <ScrollView
-          ref={viewerScrollRef}
+          ref={viewport.reader}
           onScroll={({ nativeEvent: e }) => {
-            progress.current = e.contentOffset.y / Math.max(1, e.contentSize.height);
+            viewport.progress.current = e.contentOffset.y / Math.max(1, e.contentSize.height);
           }}
           scrollEventThrottle={100}
-          onContentSizeChange={(_, height) => {
-            if (
-              !resume.readingVersion ||
-              resume.file !== file.relPath ||
-              resumed.current === file.relPath ||
-              editing ||
-              !file.content
-            )
-              return;
-            resumed.current = file.relPath;
-            if (resume.readingVersion !== file.sha256) {
-              mobileToast.info(t('mobile.projects.handoffChanged'));
-              return;
-            }
-            const ratio = (Number(resume.readingLine) - 1) / Math.max(1, file.content.split('\n').length - 1);
-            if (ratio > 0 && ratio <= 1) viewerScrollRef.current?.scrollTo({ y: ratio * height, animated: false });
-          }}
-          contentContainerStyle={styles.viewerPad}
+          onContentSizeChange={viewport.onContentSizeChange}
+          onLayout={(e) => viewport.setHeight(e.nativeEvent.layout.height)}
+          onScrollBeginDrag={viewport.cancel}
+          style={writing ? { marginBottom: viewport.keyboard } : undefined}
+          contentContainerStyle={[
+            styles.viewerPad,
+            writing ? { height: viewport.height || undefined, minHeight: 180, paddingVertical: 8, gap: 8 } : undefined,
+          ]}
           keyboardShouldPersistTaps="handled"
         >
           {props.offlineCached ? (
@@ -754,6 +745,9 @@ export function MobileProjectFileViewer(props: {
                   const split = isMarkdown ? splitProjectFrontmatter(draft) : { frontmatterBlock: '', body: draft };
                   return (
                     <MobileMarkdownEditor
+                      fillHeight
+                      focusAtEnd={firstInput}
+                      onInitialFocus={() => setFirstInput(false)}
                       snippetTarget={snippetTarget}
                       theme={theme}
                       language={language}
@@ -798,6 +792,7 @@ export function MobileProjectFileViewer(props: {
             ) : isMarkdown ? (
               <RichMessageContent
                 text={displayProse}
+                {...viewport.headings}
                 language={language}
                 selectable={true}
                 onResolveLocalImage={props.onResolveLocalImage}
@@ -814,7 +809,7 @@ export function MobileProjectFileViewer(props: {
                   targetLineSeq={props.targetLineSeq}
                   language={language}
                   embedded={true}
-                  onTargetLineOffset={handleEmbeddedLineOffset}
+                  onTargetLineOffset={viewport.lineOffset}
                 />
               ) : (
                 <MobileProjectCodeView theme={theme} file={file} />
@@ -1033,7 +1028,7 @@ export function MobileProjectFileViewer(props: {
                 <ProjectReading
                   projectId={props.projectId}
                   file={file}
-                  progress={() => progress.current}
+                  progress={() => viewport.progress.current}
                   close={() => setMoreSheetOpen(false)}
                 />
               ) : null}

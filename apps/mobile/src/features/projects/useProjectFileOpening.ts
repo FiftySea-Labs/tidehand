@@ -1,3 +1,4 @@
+import { readLocalPage, loadProjectFolder, type DirectoryState } from './projectFolderLoad';
 import { getSharedProjectOfflineQueue } from './projectOfflineQueueRuntime';
 import { canWriteOffline } from './projectWriteAccess';
 import * as FileSystem from 'expo-file-system';
@@ -153,8 +154,8 @@ export function useProjectStudioLoaders(params: {
     if (!projectId) return;
     const seq = ++metaSeqRef.current;
     const cache = getSharedProjectOfflineCache();
-    if (cache && cacheFence) {
-      const cachedDetail = await cache.readDetail(cacheFence, projectId).catch(() => null);
+    if (!isOnline && cache && cacheFence) {
+      const cachedDetail = await readLocalPage(cache.readDetail(cacheFence, projectId));
       if (seq !== metaSeqRef.current) return;
       if (cachedDetail) {
         setDetail((prev) => prev ?? cachedDetail);
@@ -202,34 +203,74 @@ export function useProjectStudioLoaders(params: {
     setSchedules,
   ]);
 
+  const [directoryState, setDirectoryState] = useState<DirectoryState>('loading');
+  const lastSeen = useRef<{ scope: string; dir: MobileProjectDirResponse } | undefined>(undefined);
+  const folderScope = JSON.stringify([
+    cacheFence?.hostId,
+    cacheFence?.principalId,
+    cacheFence?.aclVersion,
+    projectId,
+    relDir,
+    fileFilter,
+    fileSort,
+  ]);
+  const directoryScope = JSON.stringify([
+    cacheFence?.hostId,
+    cacheFence?.principalId,
+    cacheFence?.aclVersion,
+    projectId,
+    relDir,
+    fileFilter,
+    fileSort,
+    isOnline,
+  ]);
+  if (lastSeen.current?.scope !== folderScope) lastSeen.current = undefined;
+  const scopeRef = useRef(directoryScope);
+  scopeRef.current = directoryScope;
+  useEffect(
+    () => () => {
+      dirSeqRef.current += 1;
+    },
+    [dirSeqRef, directoryScope],
+  );
   const refreshDir = useCallback(async () => {
-    if (!projectId) return;
+    if (!projectId || scopeRef.current !== directoryScope) return;
     const seq = ++dirSeqRef.current;
-    const isDefaultQuery = fileFilter === 'all' && fileSort === 'name';
-    const cache = getSharedProjectOfflineCache();
-    if (isDefaultQuery && cache && cacheFence) {
-      const cachedDir = await cache.readDir(cacheFence, projectId, relDir).catch(() => null);
-      if (seq !== dirSeqRef.current) return;
-      if (cachedDir) setDirData(cachedDir);
-    }
-    if (!isOnline) return;
-    try {
-      const dir = await listProjectDir({
-        projectId,
-        relDir,
-        filter: fileFilter,
-        sort: fileSort,
-        includeFrontmatter: true,
-      });
-      if (seq !== dirSeqRef.current) return;
-      setDirData(dir);
-      if (isDefaultQuery && cache && cacheFence) void cache.saveDir(cacheFence, projectId, relDir, dir).catch(() => {});
-    } catch {
-      // Keep cached/existing directory listing on transient error.
-    }
-  }, [cacheFence, dirSeqRef, fileFilter, fileSort, isOnline, listProjectDir, projectId, relDir, setDirData]);
-
-  return { refreshMetadata, refreshDir };
+    const cache = fileFilter === 'all' && fileSort === 'name' ? getSharedProjectOfflineCache() : null;
+    await loadProjectFolder({
+      lastSeen: cacheFence && lastSeen.current?.scope === folderScope ? lastSeen.current.dir : undefined,
+      online: isOnline,
+      relDir,
+      current: () => seq === dirSeqRef.current && scopeRef.current === directoryScope,
+      network: () =>
+        listProjectDir({ projectId, relDir, filter: fileFilter, sort: fileSort, includeFrontmatter: true }),
+      cache: cache && cacheFence ? () => cache.readDir(cacheFence, projectId, relDir) : undefined,
+      remember: (dir) => {
+        if (cache && cacheFence) void cache.saveDir(cacheFence, projectId, relDir, dir).catch(() => {});
+      },
+      publish: (dir, state) => {
+        if (dir && cacheFence) lastSeen.current = { scope: folderScope, dir };
+        else if (state === 'failed') lastSeen.current = undefined;
+        setDirData(dir);
+        setDirectoryState(state);
+      },
+    });
+  }, [
+    cacheFence,
+    directoryScope,
+    folderScope,
+    dirSeqRef,
+    fileFilter,
+    fileSort,
+    isOnline,
+    listProjectDir,
+    projectId,
+    relDir,
+    setDirData,
+  ]);
+  useEffect(() => void refreshMetadata(), [refreshMetadata]);
+  useEffect(() => void refreshDir(), [refreshDir]);
+  return { refreshMetadata, refreshDir, directoryState };
 }
 
 export function useProjectViewerFrontmatterPatch(params: {
@@ -355,15 +396,15 @@ export function useProjectFileOpener(params: {
   } = params;
 
   return useCallback(
-    async (relPath: string, createNotesIfMissing = false) => {
+    async (relPath: string, createNotesIfMissing = false, focusNewMarkdown = false) => {
       if (!projectId) return;
       const cache = getSharedProjectOfflineCache();
       if (!isOnline) {
         let cachedFile = createNotesIfMissing
           ? null
-          : await readFencedOfflineProjectFile({ cache, fence: cacheFence, projectId, relPath });
+          : await readLocalPage(readFencedOfflineProjectFile({ cache, fence: cacheFence, projectId, relPath }));
         if (!cachedFile && !createNotesIfMissing && cache && cacheFence && relPath.toLowerCase().endsWith('.pdf')) {
-          const pdfMeta = await cache.readPdfMeta(cacheFence, projectId, relPath).catch(() => null);
+          const pdfMeta = await readLocalPage(cache.readPdfMeta(cacheFence, projectId, relPath));
           if (pdfMeta) {
             const diskInfo = await FileSystem.getInfoAsync(pdfMeta.localUri).catch(() => ({ exists: false }));
             if (diskInfo.exists) {
@@ -407,7 +448,7 @@ export function useProjectFileOpener(params: {
             )
             .catch(() => {});
         }
-        setOpenedFile(f);
+        setOpenedFile(focusNewMarkdown && f.relPath === relPath ? { ...f, focusNewMarkdown: true } : f);
         setOpenedOffline(false);
         setRelatedConvs(rel);
         setBacklinks(bl);

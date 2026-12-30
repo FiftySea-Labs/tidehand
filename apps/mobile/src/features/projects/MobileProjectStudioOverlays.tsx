@@ -203,7 +203,7 @@ export function MobileProjectStudioOverlays(props: {
         }}
         onStartRename={props.onStartRename}
         onStartMove={props.onStartMove}
-        onListDir={projectId ? (d) => listProjectDir({ projectId, relDir: d }) : undefined}
+        onListDir={projectId && props.isOnline ? (d) => listProjectDir({ projectId, relDir: d }) : undefined}
         onDeleteEntry={(target) => {
           if (!projectId) return;
           Alert.alert(

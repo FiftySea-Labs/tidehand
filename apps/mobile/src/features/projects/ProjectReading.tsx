@@ -5,7 +5,7 @@ import {
   type ProjectReadingPosition,
 } from '@tidehand/remote-protocol';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Alert, Pressable, Text, View } from 'react-native';
 import { mobileToast } from '../../components/toast';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { useHostSessionStore, useMobileLanguage, useRosterStore } from '../../stores/remoteStores';
@@ -121,8 +121,8 @@ function ReadingActions({
     open?.({ file: p.relPath, ...(draft ? {} : { readingLine: String(p.line), readingVersion: p.sha256 }) });
   };
   const command = (label: string, action: () => void) => (
-    <Pressable style={{ paddingVertical: 8 }} accessibilityRole="button" onPress={action}>
-      <Text style={{ color: c.accent }}>{label}</Text>
+    <Pressable style={{ minHeight: 44, justifyContent: 'center' }} accessibilityRole="button" onPress={action}>
+      <Text style={{ color: c.textSecondary }}>{label}</Text>
     </Pressable>
   );
   if (error)
@@ -138,16 +138,33 @@ function ReadingActions({
       {file?.sha256 && file.content ? command(tMobile(language, 'mobile.projects.handoffSend'), share) : null}
       {open
         ? state.positions.map((p) => (
-            <View key={p.relPath}>
-              {command(tMobile(language, 'mobile.projects.handoffContinue') + ' · ' + p.relPath, () => void resume(p))}
+            <View key={p.relPath} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void resume(p)}
+                style={{ flex: 1, minHeight: 44, justifyContent: 'center' }}
+              >
+                <Text numberOfLines={2} style={{ color: c.text }}>
+                  {tMobile(language, 'mobile.projects.handoffContinue')} · {p.relPath}
+                </Text>
+              </Pressable>
               {command(
-                tMobile(language, 'mobile.projects.forget'),
+                tMobile(language, 'mobile.projects.handoffRemove'),
                 () => void refresh({ action: 'forget', relPath: p.relPath }),
               )}
             </View>
           ))
         : null}
-      {command(tMobile(language, 'mobile.projects.handoffOff'), () => void refresh({ action: 'disable' }))}
+      {command(tMobile(language, 'mobile.projects.handoffOff'), () =>
+        Alert.alert(tMobile(language, 'mobile.projects.handoffConfirmOff'), undefined, [
+          { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+          {
+            text: tMobile(language, 'mobile.projects.handoffOff'),
+            style: 'destructive',
+            onPress: () => void refresh({ action: 'disable' }),
+          },
+        ]),
+      )}
     </View>
   );
 }

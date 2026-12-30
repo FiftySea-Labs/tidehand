@@ -15,7 +15,7 @@ type ProjectEntrySubmitOptions = Omit<Parameters<typeof executeMobileProjectEntr
   setEntryDialog: Dispatch<SetStateAction<MobileProjectEntryDialogState>>;
   language: MobileLanguage;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, createNotesIfMissing: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing: boolean, focusNewMarkdown?: boolean) => Promise<void>;
 };
 
 export function useProjectEntrySubmit({
@@ -34,6 +34,17 @@ export function useProjectEntrySubmit({
   openFileRelPath,
 }: ProjectEntrySubmitOptions) {
   const submittingEntry = useRef(false);
+  const identity = JSON.stringify([cacheFence?.hostId, cacheFence?.principalId, cacheFence?.aclVersion, projectId]);
+  const active = useRef(identity);
+  const currentDialog = useRef(entryDialog);
+  currentDialog.current = entryDialog;
+  active.current = identity;
+  useEffect(
+    () => () => {
+      active.current = '';
+    },
+    [],
+  );
   const [draft, setDraft] = useState<NewDraft>();
   useEffect(() => {
     setDraft(undefined);
@@ -81,17 +92,34 @@ export function useProjectEntrySubmit({
           renameProjectEntry,
           moveProjectEntry,
         });
-        setEntryDialog((current) => (current === cur ? null : current));
-        await refreshDir();
-        if (outcome?.createdRelPath && outcome.createdKind === 'file')
-          void openFileRelPath(outcome.createdRelPath, false);
+        if (active.current !== identity || currentDialog.current !== cur) return;
+        const path = outcome?.createdRelPath;
+        const fresh =
+          cur.mode === 'create' && cur.kind === 'md' && !cur.templateId && /\.(md|markdown)$/i.test(path ?? '');
+        afterDismiss(() => {
+          if (active.current !== identity) return;
+          void refreshDir();
+          if (path && outcome?.createdKind === 'file') void openFileRelPath(path, false, fresh);
+        });
       } catch (err) {
-        Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
+        if (active.current !== identity || currentDialog.current !== cur) return;
+        const duplicate =
+          (err as { code?: string })?.code === 'FILE_ALREADY_EXISTS' ||
+          (err instanceof Error && err.message === 'FILE_ALREADY_EXISTS');
+        Alert.alert(
+          tMobile(language, 'mobile.projects.title'),
+          duplicate
+            ? tMobile(language, 'mobile.projects.syncNameTaken')
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        );
       } finally {
         submittingEntry.current = false;
       }
     },
     [
+      identity,
       offline,
       cacheFence,
       knownDirectory,

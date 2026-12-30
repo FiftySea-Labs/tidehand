@@ -273,3 +273,40 @@ button.project-file-path b {
   background: var(--hover);
   color: var(--text);
 }
+
+.project-file-toolbar {
+  flex-wrap: wrap;
+}
+.project-file-crumb button.project-file-path {
+  min-width: 0;
+  max-width: 100%;
+}
+.project-file-crumb button.project-file-path b {
+  flex: 0 1 auto;
+}
+@container (max-width: 680px) {
+  .project-file-toolbar .project-file-crumb {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .project-file-toolbar .project-file-actions {
+    flex: 1 1 100%;
+    max-width: 100%;
+    justify-content: flex-start;
+    gap: 3px;
+  }
+  .project-file-toolbar .project-file-actions > button.icon-button {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    flex: 0 0 28px;
+    padding: 0;
+  }
+  .project-file-toolbar .project-file-actions > .project-ghost-btn {
+    min-width: 0;
+    padding: 4px;
+  }
+  .project-file-toolbar .project-file-actions .project-tab-btn {
+    padding: 4px 6px;
+  }
+}

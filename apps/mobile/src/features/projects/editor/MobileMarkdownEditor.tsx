@@ -1,7 +1,9 @@
+import { TabletEditorViewport } from './TabletEditorViewport';
 import { fillProjectSnippet, snippetContext, type FilledSnippet, type SnippetCursor } from '@tidehand/remote-protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Alert,
   Pressable,
   ScrollView,
@@ -48,6 +50,8 @@ export function MobileMarkdownEditor(props: {
   canAiInlineEdit?: boolean;
   uploadingImage?: boolean;
   fillHeight?: boolean;
+  focusAtEnd?: boolean;
+  onInitialFocus?: () => void;
   frameless?: boolean;
   jumpToOffset?: { offset: number; length?: number; seq: number } | null;
   insertSnippet?: { seq: number; text: string } | null;
@@ -73,6 +77,24 @@ export function MobileMarkdownEditor(props: {
   });
   const lastHandledSnippetSeqRef = useRef<number>(props.insertSnippet?.seq ?? 0);
   const [pendingSelection, setPendingSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  const initialFocus = useRef(props.focusAtEnd);
+  useEffect(() => {
+    if (!initialFocus.current) return;
+    initialFocus.current = false;
+    const id = requestAnimationFrame(() => {
+      const end = valueRef.current.length;
+      selectionRef.current = { start: end, end };
+      setPendingSelection({ start: end, end });
+      inputRef.current?.focus();
+      props.onInitialFocus?.();
+      selectionTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setPendingSelection(undefined);
+      }, 80);
+    });
+    return () => cancelAnimationFrame(id);
+  }, []);
+  const padScroll = Platform.OS === 'ios' && Platform.isPad && props.fillHeight && !props.frameless;
+  const [cursorEnd, setCursorEnd] = useState(props.value.length);
   const [hasSelection, setHasSelection] = useState(false);
   const [wikiQuery, setWikiQuery] = useState<{ start: number; query: string } | null>(null);
   const [session, setSession] = useState<{ text: string; cursors: SnippetCursor[]; index: number }>();
@@ -216,6 +238,7 @@ export function MobileMarkdownEditor(props: {
   const handleSelectionChange = (e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
     const sel = e.nativeEvent.selection;
     selectionRef.current = sel;
+    if (padScroll) setCursorEnd(sel.end);
     setHasSelection(Math.abs(sel.end - sel.start) > 0);
     if (props.isMarkdown && props.onSearchWikiTargets) {
       setWikiQuery(detectOpenWikiQuery(valueRef.current, sel.end));
@@ -409,6 +432,27 @@ export function MobileMarkdownEditor(props: {
     },
   ];
 
+  const input = (
+    <TextInput
+      ref={inputRef}
+      testID="projectEditor.text"
+      multiline
+      scrollEnabled={!padScroll}
+      value={props.value}
+      selection={pendingSelection}
+      onChangeText={handleTextChange}
+      onSelectionChange={handleSelectionChange}
+      textAlignVertical="top"
+      style={[
+        styles.input,
+        props.fillHeight && styles.inputFill,
+        padScroll && { flex: undefined, flexGrow: 1, minHeight: 76, paddingBottom: 28 },
+        props.frameless
+          ? [styles.inputFrameless, { borderTopColor: c.border, color: c.text }]
+          : { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
+      ]}
+    />
+  );
   return (
     <View style={[styles.root, props.fillHeight && styles.rootFill]}>
       {props.isMarkdown && hasSelection && (props.canAiInlineEdit || props.onAskAiSelection) ? (
@@ -552,25 +596,13 @@ export function MobileMarkdownEditor(props: {
         </ScrollView>
       ) : null}
 
-      <TextInput
-        ref={inputRef}
-        testID="projectEditor.text"
-        multiline
-        scrollEnabled
-        value={props.value}
-        selection={pendingSelection}
-        onChangeText={handleTextChange}
-        onSelectionChange={handleSelectionChange}
-        textAlignVertical="top"
-        style={[
-          styles.input,
-          props.fillHeight && styles.inputFill,
-          props.frameless
-            ? [styles.inputFrameless, { borderTopColor: c.border, color: c.text }]
-            : { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
-        ]}
-      />
-
+      {padScroll ? (
+        <TabletEditorViewport value={props.value} end={pendingSelection?.end ?? cursorEnd}>
+          {input}
+        </TabletEditorViewport>
+      ) : (
+        input
+      )}
       {stats ? (
         <View style={styles.statsBar}>
           <Text style={[styles.statsText, { color: c.muted }]}>

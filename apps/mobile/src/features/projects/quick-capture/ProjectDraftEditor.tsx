@@ -138,7 +138,7 @@ export function ProjectDraftEditor({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              disabled={saving}
+              disabled={saving || (rename && !name.trim())}
               onPress={() => void save()}
               style={{ backgroundColor: c.ctaNeutral, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 }}
             >
@@ -147,34 +147,60 @@ export function ProjectDraftEditor({
               </Text>
             </Pressable>
           </View>
-          <Text style={{ color: c.textSecondary }}>{path}</Text>
+          <Text numberOfLines={2} ellipsizeMode="middle" style={{ color: c.textSecondary }}>
+            {path}
+          </Text>
           {conflict && !draft.template ? (
-            <TextInput
-              accessibilityLabel={label('mobile.projects.saveAsNew')}
-              value={name}
-              onChangeText={setName}
-              style={{ color: c.text, fontSize: 18, fontWeight: '600', paddingVertical: 8 }}
-            />
+            <View style={{ gap: 5 }}>
+              <Text style={{ color: c.textSecondary, fontSize: 13 }}>{label('mobile.projects.newFileName')}</Text>
+              <TextInput
+                testID="project.renameConflict"
+                selectTextOnFocus
+                autoCorrect={false}
+                autoCapitalize="none"
+                accessibilityLabel={label('mobile.projects.saveAsNew')}
+                value={name}
+                onChangeText={setName}
+                style={{
+                  color: c.text,
+                  fontSize: 16,
+                  paddingHorizontal: 12,
+                  minHeight: 44,
+                  borderRadius: 10,
+                  borderColor: c.fieldBorder,
+                  borderWidth: 1,
+                  backgroundColor: c.surfaceL2,
+                }}
+              />
+            </View>
           ) : null}
           {conflict && online ? (
-            <Pressable onPress={() => void compare()}>
-              <Text style={{ color: c.accent }}>{label('mobile.projects.compareHost')}</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => (disk === undefined ? void compare() : setDisk(undefined))}
+            >
+              <Text style={{ color: c.accent }}>
+                {label(disk === undefined ? 'mobile.projects.compareHost' : 'mobile.projects.hideHost')}
+              </Text>
             </Pressable>
           ) : null}
           {disk !== undefined ? (
-            <ScrollView style={{ maxHeight: '35%' }}>
+            <ScrollView style={{ maxHeight: 116, flexGrow: 0 }}>
               <Text selectable style={{ color: c.textSecondary }}>
                 {disk}
               </Text>
             </ScrollView>
           ) : null}
+          {conflict && (
+            <Text style={{ color: c.textSecondary, fontWeight: '600' }}>{label('mobile.projects.localVersion')}</Text>
+          )}
           {draft.template ? (
             <Text style={{ color: c.text }}>
               {draft.template.id ?? draft.template.kind} · {label('mobile.projects.templateLocal')}
             </Text>
           ) : (
             <TextInput
-              autoFocus
+              autoFocus={!conflict}
               multiline
               editable={!saving}
               textAlignVertical="top"

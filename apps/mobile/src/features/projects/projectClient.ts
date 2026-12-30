@@ -181,6 +181,8 @@ export interface MobileProjectDirResponse {
 }
 
 export interface MobileProjectFileReadResult {
+  /** Ephemeral view hint, not part of the host response or offline cache. */
+  focusNewMarkdown?: boolean;
   relPath: string;
   name: string;
   ext: string;

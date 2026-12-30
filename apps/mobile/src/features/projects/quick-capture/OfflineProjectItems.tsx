@@ -44,9 +44,26 @@ interface OfflineItemsProps {
   fence: ProjectCacheSecurityFence;
   project: MobileProjectSummary;
   online: boolean;
+  compact?: boolean;
   grouped?: boolean;
   attention?: boolean;
   onClose?: () => void;
+}
+
+export function ProjectSyncAction(props: {
+  fence: ProjectCacheSecurityFence | null;
+  project: MobileProjectSummary | null;
+  online: boolean;
+}) {
+  return props.fence && props.project ? (
+    <OfflineProjectItems
+      compact
+      key={JSON.stringify([props.fence, props.project.id])}
+      fence={props.fence}
+      project={props.project}
+      online={props.online}
+    />
+  ) : null;
 }
 
 export function OfflineProjectItems(props: OfflineItemsProps) {
@@ -196,8 +213,8 @@ function UnlockedItems(props: OfflineItemsProps & { isCurrent: () => boolean }) 
       if (allowed() && online) await flushOfflineProjectWrites(fence.hostId);
     });
   const command = (name: string, action: () => void) => (
-    <Pressable accessibilityRole="button" style={{ paddingVertical: 8 }} onPress={action}>
-      <Text style={{ color: c.accent }}>{name}</Text>
+    <Pressable accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={action}>
+      <Text style={{ color: c.textSecondary }}>{name}</Text>
     </Pressable>
   );
 
@@ -316,31 +333,34 @@ function UnlockedItems(props: OfflineItemsProps & { isCurrent: () => boolean }) 
         <View key={item.id} style={{ gap: 5, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: c.fieldBorder }}>
           <Text style={{ color: c.text }}>{offlineTarget(item)}</Text>
           <Text style={{ color: c.textSecondary }}>
-            {tMobile(language, statusKeys[item.status])}
+            {item.lastErrorCode === 'FILE_ALREADY_EXISTS'
+              ? label('mobile.projects.syncNameTaken')
+              : tMobile(language, statusKeys[item.status])}
             {item.files?.length ? ' · ' + (item.uploadedPaths?.length ?? 0) + '/' + item.files.length : null}
-            {item.lastErrorCode ? ' · ' + item.lastErrorCode : ''}
           </Text>
-          {!item.files?.length &&
-          !item.template &&
-          ['create_note', 'edit_file', 'append_note'].includes(item.kind) &&
-          !(item.kind === 'append_note' && ['syncing', 'checking'].includes(item.status))
-            ? command(
-                label(
-                  item.status === 'conflict' || item.status === 'checking'
-                    ? 'mobile.projects.compareAndSave'
-                    : 'mobile.projects.continueDraft',
-                ),
-                () => {
-                  if (allowed()) setEditor(item);
-                },
-              )
-            : null}
-          {item.status === 'queued_offline'
-            ? command(
-                label('mobile.projects.pause'),
-                () => void run(() => queue.revise(item, { pause: true }, allowed)),
-              )
-            : null}
+          <View style={{ flexDirection: 'row', gap: 18, flexWrap: 'wrap' }}>
+            {!item.files?.length &&
+            !item.template &&
+            ['create_note', 'edit_file', 'append_note'].includes(item.kind) &&
+            !(item.kind === 'append_note' && ['syncing', 'checking'].includes(item.status))
+              ? command(
+                  label(
+                    item.status === 'conflict' || item.status === 'checking'
+                      ? 'mobile.projects.compareAndSave'
+                      : 'mobile.projects.continueDraft',
+                  ),
+                  () => {
+                    if (allowed()) setEditor(item);
+                  },
+                )
+              : null}
+            {item.status === 'queued_offline'
+              ? command(
+                  label('mobile.projects.pause'),
+                  () => void run(() => queue.revise(item, { pause: true }, allowed)),
+                )
+              : null}
+          </View>
           {item.template ? (
             <Text style={{ color: c.muted }}>
               {item.template.id ?? item.template.kind} · {label('mobile.projects.templateLocal')}
@@ -438,7 +458,18 @@ function UnlockedItems(props: OfflineItemsProps & { isCurrent: () => boolean }) 
             </View>
           ))}
           <View style={{ flexDirection: 'row', gap: 16, flexWrap: 'wrap' }}>
-            {recent.length ? command(label('mobile.projects.clearRecent'), () => void history({})) : null}
+            {recent.length
+              ? command(label('mobile.projects.clearRecent'), () =>
+                  Alert.alert(label('mobile.projects.recentConfirmClear'), undefined, [
+                    { text: label('common.action.cancel'), style: 'cancel' },
+                    {
+                      text: label('mobile.projects.clearRecent'),
+                      style: 'destructive',
+                      onPress: () => void history({}),
+                    },
+                  ]),
+                )
+              : null}
             {command(
               label(
                 queue.historyEnabled(fence, projectId) ? 'mobile.projects.stopHistory' : 'mobile.projects.startHistory',
@@ -455,17 +486,55 @@ function UnlockedItems(props: OfflineItemsProps & { isCurrent: () => boolean }) 
   );
   if (props.grouped) return contents;
   return (
-    <View style={{ paddingHorizontal: 16 }}>
-      {command(
-        label('mobile.projects.syncManagement') +
-          (items.length ? ' · ' + tMobile(language, 'mobile.projects.outboxCount', { count: items.length }) : ''),
-        () => setExpanded(true),
+    <View style={props.compact ? undefined : { paddingHorizontal: 16 }}>
+      {props.compact ? (
+        <Pressable
+          testID="project.sync"
+          accessibilityRole="button"
+          accessibilityLabel={label('mobile.projects.syncManagement') + (items.length ? ' ' + items.length : '')}
+          onPress={() => setExpanded(true)}
+          style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+        >
+          <Text style={{ color: items.length ? c.accent : c.textSecondary, fontSize: 13, fontWeight: '600' }}>
+            {label('mobile.projects.syncShort')}
+          </Text>
+          {!!items.length && (
+            <Text style={{ position: 'absolute', right: 0, top: 0, color: c.accent, fontWeight: '600', fontSize: 11 }}>
+              {items.length}
+            </Text>
+          )}
+        </Pressable>
+      ) : (
+        command(
+          label('mobile.projects.syncManagement') +
+            (items.length ? ' · ' + tMobile(language, 'mobile.projects.outboxCount', { count: items.length }) : ''),
+          () => setExpanded(true),
+        )
       )}
       {expanded ? (
         <Modal visible onRequestClose={() => setExpanded(false)} animationType="slide" presentationStyle="pageSheet">
           <SafeAreaView style={{ flex: 1, backgroundColor: c.surface, padding: 20 }}>
-            {command(label('common.action.back'), () => setExpanded(false))}
-            <ScrollView keyboardShouldPersistTaps="handled">{contents}</ScrollView>
+            <View
+              style={{
+                flexDirection: 'row',
+                width: '100%',
+                maxWidth: 640,
+                alignSelf: 'center',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <Text style={{ color: c.text, fontSize: 20, fontWeight: '600' }}>
+                {label('mobile.projects.syncManagement')}
+              </Text>
+              {command(label('common.action.back'), () => setExpanded(false))}
+            </View>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingVertical: 16, width: '100%', maxWidth: 640, alignSelf: 'center' }}
+            >
+              {contents}
+            </ScrollView>
           </SafeAreaView>
         </Modal>
       ) : null}

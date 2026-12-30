@@ -526,11 +526,11 @@ export function MobileProjectModals(props: {
                     </View>
                   </>
                 ) : null}
-                {props.entryDialog?.mode === 'create' && props.onListDir ? (
+                {props.entryDialog?.mode === 'create' ? (
                   <Pressable
                     testID="projectEntry.directory"
                     accessibilityRole="button"
-                    disabled={!!props.entryDialog.templateDir}
+                    disabled={!props.onListDir || !!props.entryDialog.templateDir}
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12 }}
                     onPress={() => setBrowsingMoveDir(true)}
                   >
@@ -540,7 +540,7 @@ export function MobileProjectModals(props: {
                     <Text numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, color: theme.colors.text }}>
                       {props.entryDialog.templateDir || (props.entryDialog.targetDir ?? props.relDir) || '/'}
                     </Text>
-                    {!props.entryDialog.templateDir && (
+                    {props.onListDir && !props.entryDialog.templateDir && (
                       <Text style={{ color: theme.colors.text }}>
                         {tMobile(language, 'mobile.projects.chooseFolder')}
                       </Text>
@@ -549,6 +549,7 @@ export function MobileProjectModals(props: {
                 ) : null}
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
                   <TextInput
+                    selectTextOnFocus={props.entryDialog?.mode === 'create' && props.entryDialog.value === 'note.md'}
                     value={props.entryDialog?.value ?? ''}
                     onChangeText={(value) =>
                       props.onChangeEntryDialog(props.entryDialog ? { ...props.entryDialog, value } : null)

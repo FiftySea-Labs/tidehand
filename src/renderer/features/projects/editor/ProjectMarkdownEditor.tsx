@@ -1,3 +1,4 @@
+import { ProjectFormattingBar } from './ProjectFormattingBar';
 import { writingFieldExtension } from './snippet-fields';
 import { createWritingSlash } from './writing-slash';
 import '../styles/project-writing.css';
@@ -871,7 +872,7 @@ export function ProjectMarkdownEditor(props: {
       />
 
       <Show when={props.isMarkdown && !props.readOnly}>
-        <div class="project-md-toolbar" role="toolbar" aria-label={t('desktop.projects.editorToolbar')}>
+        <ProjectFormattingBar>
           <button type="button" class="project-md-tool-btn" title="H1" onClick={() => runToggleHeading(1)}>
             H1
           </button>
@@ -988,7 +989,7 @@ export function ProjectMarkdownEditor(props: {
               <Icon name="list" size="xs" />
             </button>
           </Show>
-        </div>
+        </ProjectFormattingBar>
       </Show>
 
       <writing.Prompt />

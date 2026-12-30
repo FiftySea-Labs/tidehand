@@ -329,6 +329,8 @@ export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
   'desktop.projects.modeLivePreview': '实时预览',
   'desktop.projects.modeSource': '源码',
   'desktop.projects.editorPlaceholder': '开始编写 Markdown… 输入 [[ 可补全项目内文档双链。',
+  'desktop.projects.prevTools': '上一组格式工具',
+  'desktop.projects.nextTools': '下一组格式工具',
   'desktop.projects.editorToolbar': 'Markdown 格式工具栏',
   'desktop.projects.findInDoc': '文档内查找与替换 (⌘F)',
   'desktop.projects.outlineToc': '文档大纲',

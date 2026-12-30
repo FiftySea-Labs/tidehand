@@ -56,3 +56,5 @@ Never remove source text after an uncertain transfer or a replayed receipt. Movi
 Use the command list or configure project shortcuts to duplicate the current Markdown document or create one from clipboard text. Review the destination and contents before confirming.
 
 For linked documents moved together, undo the batch from Recent file activity. The host checks each restored link before continuing in reverse order. If an outside edit blocks a step, keep that edit and review the remaining operations.
+
+On phone and tablet, creating a writable blank Markdown note opens its editor after the title. Use Sync beside file search for pending notes, recent work and reading handoff. When offline, drafts target the current known folder. If a name is already taken, compare both versions and choose a new filename. A cached listing may be stale, so retry when the host is online. Desktop formatting tools scroll horizontally in narrow panes. Use the arrows to reach additional tools. Share the reading position only after saving edits.
