@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -754,5 +754,24 @@ test('searches older archived titles and exposes only the live run, even after n
     );
   } finally {
     cleanup();
+  }
+});
+
+test('a re-imported directory with a stricter manifest never contributes session titles or project names', () => {
+  const { store, cleanup } = setupFixture();
+  const root = mkdtempSync(join(tmpdir(), 'th-directory-lock-'));
+  try {
+    const record = store.get(STORE_TABLES.projects, 'proj-tidehand')!;
+    store.put(STORE_TABLES.projects, { ...record, rootPath: root });
+    mkdirSync(join(root, '.tidehand'));
+    for (const field of ['secondaryLock', 'privacyIsolated']) {
+      writeFileSync(join(root, '.tidehand/project.json'), JSON.stringify({ schemaVersion: 1, [field]: true }));
+      const data = buildSessionsOverview({ store }, {});
+      assert.ok(!data.workspaces.some((w) => w.id === 'proj-tidehand'));
+      assert.ok(!data.items.some((r) => r.projectId === 'proj-tidehand'));
+    }
+  } finally {
+    cleanup();
+    rmSync(root, { recursive: true, force: true });
   }
 });

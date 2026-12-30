@@ -151,8 +151,9 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       sessionObjects.find((item) => item.archived !== true && (!item.purpose || item.purpose === 'chat')) ??
       sessionObjects.find((item) => item.archived !== true) ??
       sessionObjects[0];
-    const activeSessionId =
-      requestedSessionId && accessibleIds.has(requestedSessionId) ? requestedSessionId : (defaultSession?.id ?? null);
+    if (requestedSessionId && !accessibleIds.has(requestedSessionId))
+      return { ok: false, error: { code: 'CONVERSATION_NOT_FOUND' } };
+    const activeSessionId = requestedSessionId ?? defaultSession?.id ?? null;
 
     // Flush any buffered run deltas for this device before snapshotting `runs.list`
     // so coalesced stream frames never overlap with the returned `activeRuns` cursor.

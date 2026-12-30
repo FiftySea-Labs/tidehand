@@ -26,7 +26,7 @@ export function SessionOverviewNotice(props: {
             })
           : tMobile(language, noticeKeys[props.notice])}
       </Text>
-      {props.notice === 'failed' || props.notice === 'stale' ? (
+      {props.notice === 'offline' || props.notice === 'failed' || props.notice === 'stale' ? (
         <Pressable accessibilityRole="button" onPress={props.retry} style={{ paddingVertical: 9 }}>
           <Text style={{ color: theme.colors.accent }}>{tMobile(language, 'common.action.retry')}</Text>
         </Pressable>

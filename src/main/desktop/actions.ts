@@ -76,6 +76,7 @@ function valid(value: unknown, depth: number, state: { nodes: number; size: numb
 }
 
 export interface CreateActionsOptions {
+  onSessionMutation?: (action: string, input: Data) => void;
   onTrace?: (span: { category: 'ipc'; name: string; durationMs: number; ok: boolean; errorCode?: string }) => void;
   /** Emits a single warning if a non-quiet IPC handler stays pending longer than this threshold (defaults to 15000ms). */
   stuckActionMs?: number;
@@ -126,6 +127,15 @@ export function createActions(handlers: Handlers, options: CreateActionsOptions 
     }
     try {
       const value = await handlers[name](input as Data);
+      if (
+        /^(conversations|groupChats\.sessions)\.(create|rename|archive|restore|delete|setPinned|markUnread)$/.test(name)
+      ) {
+        try {
+          options.onSessionMutation?.(name, input as Data);
+        } catch {
+          actionLog.warn('Failed to invalidate session views', { action: name });
+        }
+      }
       const durationMs = Date.now() - startedAt;
       if (!QUIET_ACTIONS.has(name)) {
         if (durationMs >= SLOW_ACTION_MS) {

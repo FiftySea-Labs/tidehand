@@ -62,6 +62,7 @@ const SAFE_PROJECT_OUTBOX_FILE_PREFIX = `kv-${PROJECT_OUTBOX_KEY_PREFIX.replace(
  */
 export const LEGACY_ENCRYPTED_META_PREFIXES: readonly string[] = [
   'tidehand:workspace-meta:',
+  'tidehand:session-directory:',
   'tidehand:workspace-frame:',
   'tidehand:host-ui-prefs:',
   'tidehand:drafts:',
@@ -149,6 +150,8 @@ export function safeFileKvName(prefix: string, key: string): string {
 export function decodeKnownFileNameToKey(fileName: string): string | null {
   if (!fileName.endsWith('.json') || fileName.includes('.tmp.')) return null;
   const stem = fileName.slice(0, -5);
+  const directoryPrefix = 'kv-tidehand_session-directory_v1_';
+  if (stem.startsWith(directoryPrefix)) return 'tidehand:session-directory:v1:' + stem.slice(directoryPrefix.length);
   if (stem.startsWith(SAFE_META_FILE_PREFIX)) {
     return `${WORKSPACE_META_KEY_PREFIX}${stem.slice(SAFE_META_FILE_PREFIX.length)}`;
   }

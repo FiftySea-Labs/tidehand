@@ -1,3 +1,4 @@
+import { readProjectManifest } from '../projects/manifest';
 import {
   type ConversationRuntimeSummary,
   resolveConversationRuntimeState,
@@ -311,6 +312,15 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     if (isProjectPrivacyIsolated(store, project.id)) continue;
     if (project.secondaryLock === true) continue;
     if (nonOwnerPolicy && !isProjectReadable(getProjectGrantMode(nonOwnerPolicy, project.id))) continue;
+    // A directory can carry stricter access settings from another workspace.
+    const manifest = readProjectManifest(project.rootPath);
+    if (
+      manifest.corruptError ||
+      manifest.readOnlyHigherVersion ||
+      manifest.data?.secondaryLock ||
+      manifest.data?.privacyIsolated
+    )
+      continue;
     visibleProjects.set(project.id, project);
   }
 

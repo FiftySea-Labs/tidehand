@@ -1,5 +1,6 @@
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import {
+  RemoteProtocolError,
   ACTIVE_RUN_STATUSES,
   isTerminalRunStatus,
   MOBILE_CONTEXT_CAPABILITY,
@@ -380,6 +381,7 @@ export function createBotChatController(
                 : {}),
             },
           );
+          if (sessionId && raw.activeSessionId !== sessionId) throw new RemoteProtocolError('CONVERSATION_NOT_FOUND');
           const normalized = normalizeOpenBotResponse(
             raw,
             options?.ifNoneMatch,
@@ -393,8 +395,14 @@ export function createBotChatController(
             };
           }
           return normalized;
-        } catch {
-          // Graceful fallback to legacy 2-step load below.
+        } catch (error) {
+          if (
+            !['REMOTE_ACTION_NOT_ALLOWED', 'ACTION_UNSUPPORTED', 'UNSUPPORTED_ACTION'].includes(
+              String((error as { code?: string }).code),
+            )
+          )
+            throw error;
+          // Only unsupported composite reads can safely retry as separate calls.
         }
       }
 

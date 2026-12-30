@@ -243,6 +243,11 @@ export function DesktopContent(props: {
                     desktop
                   />
                 </Match>
+                <Match when={props.page === 'sessions'}>
+                  <section class="empty-home">
+                    <Empty icon="chat" label={t('desktop.sessions.pickConversation')} />
+                  </section>
+                </Match>
                 <Match when={props.firstVisit}>
                   <FirstVisit
                     onNew={props.onNew}
@@ -275,6 +280,28 @@ export function DesktopContent(props: {
           </main>
         }
       >
+        <Match
+          when={
+            remote.activeHost() &&
+            remote.activeHost()?.connectionState.kind !== 'online' &&
+            (props.page === 'sessions' ||
+              (!remote.activeHost()?.effectiveAcl?.isOwner &&
+                ['home', 'bots', 'groups', 'projects'].includes(props.page)))
+          }
+        >
+          <main class="empty-home" id="main-content" tabindex={-1}>
+            <Empty
+              icon="chat"
+              label={t(
+                remote.activeHost()?.effectiveAcl?.isOwner
+                  ? 'desktop.sessions.pickConversation'
+                  : props.page === 'sessions'
+                    ? 'desktop.base.sessions'
+                    : 'desktop.sessions.cacheConnect',
+              )}
+            />
+          </main>
+        </Match>
         <Match when={project()?.id} keyed>
           {(id) => (
             <SolidLoading

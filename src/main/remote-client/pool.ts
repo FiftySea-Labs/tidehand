@@ -1,3 +1,4 @@
+import { tryReadWarmSnapshotSlice } from './warm-snapshot';
 import { hostname } from 'node:os';
 import WebSocket from 'ws';
 import {
@@ -65,6 +66,7 @@ export interface RemoteHostPublicEntry {
   dynamicLanHint?: string;
   pairedAt: number;
   lastConnectedAt?: number;
+  directoryRevision?: number;
   connectionState: ConnectionState;
   route?: TransportMode;
   subscriptionMode: 'full' | 'presence' | 'disconnected';
@@ -290,7 +292,6 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
   const platform = options.platform ?? detectDesktopPlatform();
   const appVersion = options.appVersion ?? '0.1.0';
 
-  const WARM_SNAPSHOT_TTL_MS = 2_500;
   const MAX_VIEWED_TOPICS = 12;
 
   const persisted = options.storage.loadState();
@@ -303,6 +304,12 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
   const aclByHost = new Map<string, EffectiveAclView>();
   const buildInfoByHost = new Map<string, { hostVersion?: string; hostCommit?: string }>();
   const actionableSync = createHostActionableCountSync({ sessions, emit });
+  const directoryRevisions = new Map<string, number>();
+  options.storage.workspaceCache.sessions?.subscribe((id) => {
+    directoryRevisions.set(id, (directoryRevisions.get(id) ?? 0) + 1);
+    conversationEtagCache.clearHost(id);
+    emit();
+  });
   const warmSnapshotByHost = new Map<string, { fetchedAt: number; data: Record<string, unknown> }>();
   const cacheEpochByHost = new Map<string, number>();
   const conversationEtagCache = createRemoteConversationEtagCache(now);
@@ -317,16 +324,10 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     return next;
   }
 
-  function hasEffectiveAclChanged(prev: EffectiveAclView | undefined, next: EffectiveAclView): boolean {
-    if (!prev) return false;
-    if (prev.aclVersion !== next.aclVersion) return true;
-    return JSON.stringify(prev) !== JSON.stringify(next);
-  }
-
   function applyEffectiveAcl(hostId: string, nextAcl: EffectiveAclView, persistIndex: boolean): void {
     const entry = indexByHost.get(hostId);
     const prevAcl = aclByHost.get(hostId) ?? entry?.lastEffectiveAcl;
-    const changed = hasEffectiveAclChanged(prevAcl, nextAcl);
+    const changed = !!prevAcl && JSON.stringify(prevAcl) !== JSON.stringify(nextAcl);
     aclByHost.set(hostId, nextAcl);
     if (entry) {
       entry.lastEffectiveAcl = nextAcl;
@@ -351,6 +352,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
 
   for (const entry of persisted.hosts) {
     indexByHost.set(entry.hostId, { ...entry });
+    options.storage.workspaceCache.sessions?.restore(entry, entry.lastEffectiveAcl);
     if (entry.lastEffectiveAcl) {
       aclByHost.set(entry.hostId, entry.lastEffectiveAcl);
     }
@@ -410,6 +412,8 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       applyEffectiveAcl(hostId, session.ready.effectiveAcl, false);
     }
 
+    if (entryForMeta)
+      options.storage.workspaceCache.sessions?.connect(entryForMeta, session.ready.effectiveAcl, session.rpc);
     const offTopic = session.rpc.onTopicEvent((event) => {
       if (
         event.type === 'acl.updated' &&
@@ -418,6 +422,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       ) {
         const nextAcl = event.payload.effectiveAcl as EffectiveAclView;
         applyEffectiveAcl(hostId, nextAcl, true);
+        if (entryForMeta) options.storage.workspaceCache.sessions?.connect(entryForMeta, nextAcl, session.rpc);
         emit();
       }
       if (handleDesktopRelayTopicEvent(relayMigrationDeps(), hostId, event, session)) {
@@ -935,6 +940,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     started = false;
     pendingPairing?.abort.abort();
     pendingPairing = undefined;
+    for (const id of indexByHost.keys())
+      void options.storage.workspaceCache.sessions
+        ?.current(id)
+        ?.flush()
+        .catch(() => {});
     mdns.stop();
     pool.stopAll();
     for (const s of sessions.values()) s.close(1000, 'client_stopped');
@@ -1135,28 +1145,6 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     return undefined;
   }
 
-  function tryReadWarmSnapshotSlice(
-    hostId: string,
-    action: string,
-    input: Record<string, unknown>,
-  ): { hit: true; value: unknown } | { hit: false } {
-    if (Object.keys(input).length > 0) return { hit: false };
-    const cached = warmSnapshotByHost.get(hostId);
-    if (!cached) return { hit: false };
-    if (now() - cached.fetchedAt > WARM_SNAPSHOT_TTL_MS) {
-      warmSnapshotByHost.delete(hostId);
-      return { hit: false };
-    }
-    const data = cached.data;
-    if (action === 'attention.list' && Array.isArray(data.attentions)) return { hit: true, value: data.attentions };
-    if (action === 'botGroups.list' && Array.isArray(data.botGroups)) return { hit: true, value: data.botGroups };
-    if (action === 'flowGroups.list' && Array.isArray(data.flowGroups)) return { hit: true, value: data.flowGroups };
-    if (action === 'sidebarPrefs.get' && data.sidebarPrefs !== undefined)
-      return { hit: true, value: data.sidebarPrefs };
-    if (action === 'groupChats.list' && Array.isArray(data.groupChats)) return { hit: true, value: data.groupChats };
-    return { hit: false };
-  }
-
   async function setViewedTopics(topics: readonly string[]): Promise<{ topics: RemoteTopic[] }> {
     const next = new Set<RemoteTopic>();
     for (const raw of topics) {
@@ -1198,7 +1186,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     if (!session) {
       throw new RemoteProtocolError('HOST_OFFLINE', { hostId });
     }
-    const warm = tryReadWarmSnapshotSlice(hostId, action, input);
+    const warm = tryReadWarmSnapshotSlice(warmSnapshotByHost, now, hostId, action, input);
     if (warm.hit) {
       return warm.value as T;
     }
@@ -1244,6 +1232,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         const route: TransportMode | undefined = connectionState.kind === 'online' ? connectionState.route : undefined;
         return {
           hostId: entry.hostId,
+          directoryRevision: directoryRevisions.get(entry.hostId),
           alias: entry.alias,
           hostName: entry.hostName,
           fingerprint: fp,
@@ -1305,12 +1294,18 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     setViewedTopics,
     invokeHost,
     readOfflineCache,
+    retryHost: (id: string) => pool.retryHost(id),
+    sessionDirectory: (hostId: string) => options.storage.workspaceCache.sessions.current(hostId),
     getPublicState,
     async onNetworkChange(kind: MobileNetworkKind) {
       networkKind = kind;
       await pool.onNetworkChange(kind);
     },
     async onSystemSuspend() {
+      await options.storage.workspaceCache.sessions
+        ?.current(activeHostId)
+        ?.flush()
+        .catch(() => {});
       await pool.onAppStateChange('background');
     },
     async onSystemResume() {

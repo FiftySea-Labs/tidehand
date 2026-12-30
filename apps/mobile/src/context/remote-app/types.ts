@@ -528,7 +528,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   fetchUnifiedInbox: (hostId?: string) => Promise<UnifiedInboxSnapshot | null>;
   fetchSessionsOverview: (
-    options?: Omit<SessionsOverviewRequestDto, 'origin'> & { targetHostId?: string },
+    options?: Omit<SessionsOverviewRequestDto, 'origin'> & { targetHostId?: string; refresh?: boolean },
   ) => Promise<SessionsOverviewResponseDto | null>;
   dismissInboxItems: (itemIds: string[], hostId?: string) => Promise<InboxDismissResponse>;
   undismissInboxItems: (itemIds: string[], hostId?: string) => Promise<{ restoredCount: number }>;

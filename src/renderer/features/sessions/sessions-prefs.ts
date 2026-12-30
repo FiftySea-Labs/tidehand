@@ -33,3 +33,22 @@ export function writeSessionsPrefs(prefs: SessionsViewPrefs): void {
     // Ignore storage errors.
   }
 }
+
+export function readCollapsedGroups(hostId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(`tidehand.sessionsCollapsed:${hostId}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function writeCollapsedGroups(hostId: string, set: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(`tidehand.sessionsCollapsed:${hostId}`, JSON.stringify([...set]));
+  } catch {
+    // Ignore storage errors.
+  }
+}

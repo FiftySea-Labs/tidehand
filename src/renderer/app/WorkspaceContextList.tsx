@@ -122,16 +122,24 @@ export function WorkspaceContextList(props: WorkspaceContextListProps) {
     >
       <SessionsSidebar
         overview={props.sessionsHub.overview.data()}
+        onViewCached={props.sessionsHub.viewCached}
+        onCached={props.sessionsHub.openCached}
+        readOnly={props.sessionsHub.readonly()}
+        identity={props.sessionsHub.identity()}
+        offline={props.sessionsHub.offline()}
+        failed={!!props.sessionsHub.overview.error()}
         loading={props.sessionsHub.overview.loading()}
         selectedSessionId={
-          props.sessionsHub.parsedRoute().kind === 'empty'
+          props.sessionsHub.preview()?.sessionId ??
+          (props.sessionsHub.parsedRoute().kind === 'empty'
             ? undefined
-            : (props.sessionsHub.parsedRoute() as { sessionId: string }).sessionId
+            : (props.sessionsHub.parsedRoute() as { sessionId: string }).sessionId)
         }
         selectedKind={
-          props.sessionsHub.parsedRoute().kind === 'empty'
+          props.sessionsHub.preview()?.kind ??
+          (props.sessionsHub.parsedRoute().kind === 'empty'
             ? undefined
-            : (props.sessionsHub.parsedRoute() as { kind: 'bot' | 'group' }).kind
+            : (props.sessionsHub.parsedRoute() as { kind: 'bot' | 'group' }).kind)
         }
         bots={props.rawBots}
         groupChats={props.groupChats}

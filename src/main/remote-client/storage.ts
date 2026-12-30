@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
+  DIRECTORY_PREFIX,
   decodeBase64Url,
   encodeBase64Url,
   WorkspaceFrameCache,
@@ -107,6 +108,7 @@ function createDesktopEncryptedKeyValueStorage(
         await Promise.resolve(inner.removeItem(key)).catch(() => {});
         return null;
       }
+      if (key.startsWith(DIRECTORY_PREFIX)) return null;
       // Backward-compatible read of pre-encryption legacy plaintext cache file.
       return raw;
     },
@@ -114,6 +116,7 @@ function createDesktopEncryptedKeyValueStorage(
     async setItem(key: string, value: string): Promise<void> {
       const cacheKey = await resolveCacheKey();
       if (!cacheKey) {
+        if (key.startsWith(DIRECTORY_PREFIX)) throw new Error('KEYCHAIN_LOCKED');
         // Fail closed: never persist remote conversation caches in plaintext.
         return;
       }
@@ -325,6 +328,8 @@ export function createDesktopRemoteClientStorage(
   }
 
   function keyToFilePath(key: string): string {
+    if (key.startsWith(DIRECTORY_PREFIX))
+      return join(cacheDir, safeFileSegment(key.slice(DIRECTORY_PREFIX.length)) + '.sessions.json');
     if (key.startsWith('tidehand:workspace-meta:v2:')) {
       return cacheFilePath(key.slice('tidehand:workspace-meta:v2:'.length));
     }
@@ -364,6 +369,7 @@ export function createDesktopRemoteClientStorage(
   };
 
   function resolveAadSlot(key: string): string {
+    if (key.startsWith(DIRECTORY_PREFIX)) return safeFileSegment(key.slice(DIRECTORY_PREFIX.length)) + '.sessions';
     if (key.startsWith('tidehand:workspace-pages:v2:')) {
       return `${safeFileSegment(key.slice('tidehand:workspace-pages:v2:'.length))}.pages`;
     }

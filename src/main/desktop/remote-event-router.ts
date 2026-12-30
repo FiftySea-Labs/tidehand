@@ -137,6 +137,8 @@ export function mapRemoteTopicEventToRendererDispatch(
     return { scopes: ['attention_requests', 'attention_responses', 'inbox_triage'] };
   }
 
+  if (event.type === 'sessions.invalidated')
+    return { scopes: ['bot_sessions', 'group_sessions', 'projects', 'bots', 'group_chats'] };
   if (event.type === 'sessions.changed') {
     return { scopes: ['bot_sessions', 'messages', 'session_compactions'] };
   }
@@ -146,7 +148,19 @@ export function mapRemoteTopicEventToRendererDispatch(
   }
 
   if (event.type === 'sidebar.changed') {
-    return { scopes: ['bots', 'bot_groups', 'flows', 'flow_groups', 'sidebar_prefs', 'group_chats'] };
+    return {
+      scopes: [
+        'bots',
+        'bot_groups',
+        'flows',
+        'flow_groups',
+        'sidebar_prefs',
+        'group_chats',
+        'projects',
+        'bot_sessions',
+        'group_sessions',
+      ],
+    };
   }
 
   if (event.type === 'flow.run.changed' || event.type === 'schedule.changed') {

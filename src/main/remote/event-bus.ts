@@ -780,6 +780,26 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     }
   }
 
+  // Keep identifiers on the owner's authenticated channel. Shared devices
+  // only receive a generic invalidation and must refetch through the ACL.
+  function emitSessionMutation(action: string, input: Record<string, unknown>) {
+    const group = action.startsWith('groupChats.');
+    const entityId = group ? input.groupChatId : input.botId;
+    const sessionId = input.groupSessionId ?? input.sessionId;
+    for (const [deviceId, state] of devices) {
+      if (!state.topics.has('host:status')) continue;
+      const policy = resolvePolicyForDevice(deviceId);
+      const exact = policy && isOwnerPolicy(policy) && typeof entityId === 'string' && typeof sessionId === 'string';
+      deliverToDevice(deviceId, state, {
+        kind: 'topic.event',
+        topic: 'host:status',
+        seq: nextSyntheticSeq(state, 'host:status'),
+        type: 'sessions.invalidated',
+        payload: exact ? { action, entityId, sessionId } : {},
+      });
+    }
+  }
+
   let sidebarChangedTimer: ReturnType<typeof setTimeout> | undefined;
 
   function emitSidebarChanged(): void {
@@ -1138,6 +1158,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitMemoryChanged,
     emitGroupSessionsChanged,
     emitProjectFsChanged,
+    emitSessionMutation,
     emitSidebarChanged,
     emitFlowsOverview,
     emitScheduleSelfHealed,

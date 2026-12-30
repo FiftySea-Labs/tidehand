@@ -1,9 +1,11 @@
+import { CrashRecoveryBanner } from './CrashRecoveryBanner';
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import {
   resolveInboxNavBadge,
   type UnifiedInboxSnapshot,
   type WorkspaceFrameDocument,
 } from '@tidehand/remote-protocol';
+import { CachedSessionStage } from '../features/sessions/CachedSessionStage';
 import { useDesktopSessionsHub } from '../features/sessions/useDesktopSessionsHub';
 import { WorkspaceContextList } from './WorkspaceContextList';
 import { createEffect, createMemo, createSignal, lazy, Loading as SolidLoading, onCleanup, Show } from 'solid-js';
@@ -36,8 +38,7 @@ import {
 } from '../features/remote/remote-clients-types';
 import { exampleFlows } from '../features/flows/examples';
 import { usePreferences } from '../i18n/preferences';
-import { Action } from '../ui/components';
-import { Icon } from '../ui/icons';
+
 import { ToastHost } from '../ui/toast';
 import {
   createRoute,
@@ -127,6 +128,7 @@ export function App() {
         hostId: state.activeHostId ?? 'local',
         hostSignatures: state.hosts.map((h) => ({
           hostId: h.hostId,
+          blocked: h.connectionState.kind !== 'online' && !h.effectiveAcl?.isOwner,
           aclSig: buildRemoteHostAclSignature(h.effectiveAcl),
         })),
         revokedHostId: state.lastRevokedHostId,
@@ -150,14 +152,20 @@ export function App() {
       for (const prevId of knownRemoteHostIds) {
         if (!nextSet.has(prevId)) clearHostClientState(prevId, true);
       }
-      for (const { hostId: id, aclSig } of hostSignatures) {
+      for (const { hostId: id, aclSig, blocked } of hostSignatures) {
+        if (blocked) clearQueryCacheForHost(id);
         const prevSig = aclSignatureByHost.get(id);
         if (prevSig !== undefined && prevSig !== aclSig) clearHostClientState(id, false);
         aclSignatureByHost.set(id, aclSig);
       }
       if (revokedHostId && !nextSet.has(revokedHostId)) clearHostClientState(revokedHostId, true);
       knownRemoteHostIds = nextSet;
-      if (desktop && hostId !== 'local' && !hydratedOfflineHosts.has(hostId)) {
+      if (
+        desktop &&
+        hostId !== 'local' &&
+        !hydratedOfflineHosts.has(hostId) &&
+        !hostSignatures.find((h) => h.hostId === hostId)?.blocked
+      ) {
         hydratedOfflineHosts.add(hostId);
         void invoke<WorkspaceFrameDocument | null>('remoteClients.getOfflineCache', { hostId })
           .then((doc) => {
@@ -381,13 +389,17 @@ export function App() {
   const schedules = () => (examples() ? exampleSchedules : []);
   const runs = () => (examples() ? exampleRuns : []);
   const page = () => parts()[0] ?? 'home';
-  const sessionsHub = useDesktopSessionsHub({ hostScopeReady, page, parts });
+  const sessionsHub = useDesktopSessionsHub({ hostScopeReady, page, parts, activeRemoteHost, activeHostId });
   const bot = () =>
     page() === 'home' ? bots()[0] : page() === 'bots' ? bots().find((item) => item.id === parts()[1]) : undefined;
   const flow = () => (page() === 'flows' ? flows().find((item) => item.id === parts()[1]) : undefined);
   const schedule = () => schedules().find((item) => item.id === parts()[1]);
   const run = () => runs().find((item) => item.id === parts()[1]);
   const setting = () => resolveDesktopSettingsPage(parts());
+  const shield = () =>
+    activeRemoteHost() &&
+    activeRemoteHost()?.connectionState.kind !== 'online' &&
+    !activeRemoteHost()?.effectiveAcl?.isOwner;
   function buildNavigationBots() {
     return desktop
       ? (liveBots.data() ?? [])
@@ -395,8 +407,8 @@ export function App() {
           .map((item) => ({
             id: item.id,
             name: item.name,
-            title: item.lastMessagePreview || '',
-            lastMessagePreview: item.lastMessagePreview,
+            title: shield() ? '' : item.lastMessagePreview || '',
+            lastMessagePreview: shield() ? undefined : item.lastMessagePreview,
             lastActivityAt: item.lastActivityAt ?? item.updatedAt,
             unreadCount: item.unreadCount ?? 0,
             avatarColor: item.avatarColor,
@@ -425,7 +437,7 @@ export function App() {
   );
   const activeBotGroups = () => (desktop ? (liveBotGroups.data() ?? []) : previewGroups().botGroups);
   const activeFlowGroups = () => (desktop ? (liveFlowGroups.data() ?? []) : []);
-  const activeGroupChats = () => (desktop ? (liveGroupChats.data() ?? []) : previewGroups().groupChats);
+  const activeGroupChats = () => (shield() ? [] : desktop ? (liveGroupChats.data() ?? []) : previewGroups().groupChats);
   const navigationFlows = createMemo(() =>
     desktop
       ? (liveFlows.data() ?? []).filter((item) => !item.archived)
@@ -1064,63 +1076,50 @@ export function App() {
                 }
               />
               <Show when={showCrashBanner()}>
-                <div class="crash-recovery-banner" role="status">
-                  <span>{t('desktop.nav.tidehandExitedUnexpectedlyInThe')}</span>
-                  <div class="crash-recovery-actions">
-                    <Action
-                      onClick={() => {
-                        setCrashBannerDismissed(true);
-                        go('settings/diagnostics');
-                      }}
-                    >
-                      {t('desktop.nav.diagnostics')}
-                    </Action>
-                    <button
-                      type="button"
-                      class="icon-button"
-                      aria-label={t('desktop.base.close')}
-                      onClick={() => setCrashBannerDismissed(true)}
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </div>
-                </div>
+                <CrashRecoveryBanner dismiss={() => setCrashBannerDismissed(true)} />
               </Show>
               <Show
                 when={!desktop}
                 fallback={
                   <div ref={workspaceDockSplitEl} class="workspace-dock-split">
                     <div class="workspace-dock-main">
-                      <DesktopContent
-                        firstVisit={firstVisit()}
-                        firstVisitPending={firstVisitPending()}
-                        onFinishIntro={() => setIntroOpen(false)}
-                        page={page()}
-                        parts={parts()}
-                        bots={liveBots.data() ?? []}
-                        groupChats={liveGroupChats.data() ?? []}
-                        botGroups={liveBotGroups.data() ?? []}
-                        flows={liveFlows.data() ?? []}
-                        projects={activeProjects()}
-                        projectsQuery={liveProjects}
-                        loadingBots={liveBots.loading()}
-                        loadingFlows={liveFlows.loading()}
-                        botsError={liveBots.error()}
-                        flowsError={liveFlows.error()}
-                        refreshBots={liveBots.refresh}
-                        refreshFlows={liveFlows.refresh}
-                        panel={panel}
-                        isGlobalSidebarCollapsed={!sidebarOpen()}
-                        setGlobalSidebarCollapsed={rail.setListCollapsed}
-                        onCollapseGlobalSidebar={rail.collapseList}
-                        onZenModeChange={rail.setZenModeActive}
-                        onNew={setDialog}
-                        onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
-                        onCloseInbox={() => go(lastNonInboxRoute)}
-                        remoteActive={Boolean(activeRemoteHost())}
-                        canManage={canCreateInActiveHost()}
-                        setting={setting()}
-                      />
+                      <Show
+                        when={sessionsHub.preview()}
+                        fallback={
+                          <DesktopContent
+                            firstVisit={firstVisit()}
+                            firstVisitPending={firstVisitPending()}
+                            onFinishIntro={() => setIntroOpen(false)}
+                            page={page()}
+                            parts={parts()}
+                            bots={liveBots.data() ?? []}
+                            groupChats={liveGroupChats.data() ?? []}
+                            botGroups={liveBotGroups.data() ?? []}
+                            flows={liveFlows.data() ?? []}
+                            projects={activeProjects()}
+                            projectsQuery={liveProjects}
+                            loadingBots={liveBots.loading()}
+                            loadingFlows={liveFlows.loading()}
+                            botsError={liveBots.error()}
+                            flowsError={liveFlows.error()}
+                            refreshBots={liveBots.refresh}
+                            refreshFlows={liveFlows.refresh}
+                            panel={panel}
+                            isGlobalSidebarCollapsed={!sidebarOpen()}
+                            setGlobalSidebarCollapsed={rail.setListCollapsed}
+                            onCollapseGlobalSidebar={rail.collapseList}
+                            onZenModeChange={rail.setZenModeActive}
+                            onNew={setDialog}
+                            onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+                            onCloseInbox={() => go(lastNonInboxRoute)}
+                            remoteActive={Boolean(activeRemoteHost())}
+                            canManage={canCreateInActiveHost()}
+                            setting={setting()}
+                          />
+                        }
+                      >
+                        {(data) => <CachedSessionStage data={data()} onClose={sessionsHub.closePreview} />}
+                      </Show>
                     </div>
                     <BrowserDockPane activeHostId={activeHostId()} containerRef={() => workspaceDockSplitEl} />
                   </div>

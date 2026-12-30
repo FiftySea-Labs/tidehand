@@ -6,6 +6,7 @@ export interface ScopedSessionsResponse {
   scope: string;
   result: SessionsOverviewResponseDto | null;
   stale?: boolean;
+  transportFailure?: boolean;
   query: string;
 }
 
@@ -50,5 +51,7 @@ export function failedSessionResponse(
   ) {
     return { ...previous, stale: true };
   }
-  return { scope, query, result: null };
+  const transportFailure =
+    hasIdentity && (code === 'RPC_TIMEOUT' || code === 'TRANSPORT_CLOSED' || code === 'NETWORK_ERROR');
+  return { scope, query, result: null, ...(transportFailure ? { transportFailure: true } : {}) };
 }

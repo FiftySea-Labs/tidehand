@@ -1,3 +1,4 @@
+import { CachedSessionPreview, type PreviewProps } from '../features/sessions/CachedSessionPreview';
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
@@ -167,6 +168,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
 
   const routeContext = useMemo(() => resolveTabletRouteContext(pathname), [pathname]);
   const { sessionId: activeRouteSessionId } = useGlobalSearchParams<{ sessionId?: string }>();
+  const [offlinePreview, setOfflinePreview] = useState<PreviewProps>();
   const [stickySessionsSidebar, setStickySessionsSidebar] = useState(false);
 
   const [requestedMasterWidth, setRequestedMasterWidth] = useState(TABLET_MASTER_DEFAULT_WIDTH);
@@ -744,6 +746,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               <PaneWidthProvider width={geometry.masterWidth}>
                 {masterDomain === 'sessions' ? (
                   <TabletSessionsMasterPane
+                    onPreview={setOfflinePreview}
                     activeSessionId={typeof activeRouteSessionId === 'string' ? activeRouteSessionId : null}
                     onSelectSession={handleSelectSession}
                     onOpenHostSwitcher={handleOpenHostSwitcher}
@@ -807,7 +810,14 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
 
         <View key="detail-stage" style={styles.detailStage}>
           <SafeAreaInsetsContext.Provider value={detailSafeAreaInsets}>
-            <PaneWidthProvider width={geometry.detailPaneWidth}>{props.children}</PaneWidthProvider>
+            <PaneWidthProvider width={geometry.detailPaneWidth}>
+              {props.children}
+              {geometry.showDockedMaster && masterDomain === 'sessions' && offlinePreview && (
+                <View accessibilityViewIsModal style={StyleSheet.absoluteFill}>
+                  <CachedSessionPreview inline {...offlinePreview} />
+                </View>
+              )}
+            </PaneWidthProvider>
           </SafeAreaInsetsContext.Provider>
         </View>
 

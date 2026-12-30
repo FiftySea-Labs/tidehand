@@ -1,3 +1,5 @@
+import { useSessionsPrefsStore } from '../sessions/sessionsPrefsStore';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import { readLocalPage, loadProjectFolder, type DirectoryState } from './projectFolderLoad';
 import { getSharedProjectOfflineQueue } from './projectOfflineQueueRuntime';
 import { canWriteOffline } from './projectWriteAccess';
@@ -271,6 +273,35 @@ export function useProjectStudioLoaders(params: {
     setDirData,
   ]);
   useEffect(() => void refreshMetadata(), [refreshMetadata]);
+  useEffect(() => {
+    if (!isOnline || !projectId) {
+      if (!useHostSessionStore.getState().effectiveAcl?.isOwner) setAllConvs([]);
+      return;
+    }
+    // Refresh only the affected surface, without resetting file navigation.
+    let seq = 0;
+    const unsubscribe = useSessionsPrefsStore.subscribe((state, previous) => {
+      if (state.refreshNonce === previous.refreshNonce) return;
+      const ticket = ++seq;
+      const host = useHostSessionStore.getState();
+      void listProjectConversations({ projectId, limit: 100, includeArchived: true })
+        .then((rows) => {
+          const current = useHostSessionStore.getState();
+          if (
+            ticket === seq &&
+            host.activeHost === current.activeHost &&
+            host.effectiveAcl === current.effectiveAcl &&
+            current.connectionState.kind === 'online'
+          )
+            setAllConvs(rows);
+        })
+        .catch(() => {});
+    });
+    return () => {
+      seq++;
+      unsubscribe();
+    };
+  }, [isOnline, projectId, listProjectConversations, setAllConvs]);
   useEffect(() => void refreshDir(), [refreshDir]);
   return { refreshMetadata, refreshDir, directoryState };
 }

@@ -34,6 +34,7 @@ export * from './route-selector';
 export * from './recovery';
 export * from './connection-indicator';
 export * from './workspace-cache';
+export * from './session-directory';
 export * from './rpc-client';
 export * from './schedule-delivery';
 export * from './schedule-human';

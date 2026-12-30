@@ -372,7 +372,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
 
   const fetchSessionsOverview = useCallback(
     async (
-      options?: Omit<SessionsOverviewRequestDto, 'origin'> & { targetHostId?: string },
+      options?: Omit<SessionsOverviewRequestDto, 'origin'> & { targetHostId?: string; refresh?: boolean },
     ): Promise<SessionsOverviewResponseDto | null> => {
       const resolved = resolveHostRpc(options?.targetHostId);
       const roster = useRosterStore.getState();
@@ -383,6 +383,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
         });
       if (!resolved) return null;
       const { rpc } = resolved;
+      if (options?.refresh) rpc.sessionReads?.refreshOverview();
       if (rpc.hasNegotiatedCapability(SESSIONS_HUB_CAPABILITY)) {
         return rpc.invoke<SessionsOverviewResponseDto>('sessions.overview', {
           ...(options?.status ? { status: options.status } : {}),
