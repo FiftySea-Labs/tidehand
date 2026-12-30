@@ -1,3 +1,4 @@
+import type { ProjectInitialization } from './initialization';
 import type { ScenarioPackCategory, ScenarioPackSummary } from '../../../shared/scenario-packs';
 import {
   DEFAULT_SCENARIO_PACK_REGISTRY,
@@ -25,6 +26,7 @@ export function listProjectTemplates(options?: {
  */
 export function scaffoldProjectTemplate(params: {
   rootPath: string;
+  initialization?: ProjectInitialization;
   templateId?: string;
   focusMode?: string;
   projectName: string;
@@ -45,6 +47,7 @@ export function scaffoldProjectTemplate(params: {
   const pack = params.templateId ? registry.get(params.templateId) : undefined;
   const res = scaffoldScenarioPack({
     rootPath: params.rootPath,
+    initialization: params.initialization,
     pack,
     focusMode: params.focusMode,
     projectName: params.projectName,

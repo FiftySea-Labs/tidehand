@@ -752,6 +752,14 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       onMouseOut={wikiHover.handleMouseOut}
     >
       <ProjectFileToolbar
+        readingEnabled={Boolean(
+          props.canWrite &&
+            !props.project.secondaryLock &&
+            !props.project.privacyIsolated &&
+            !props.manifest?.secondaryLock &&
+            !props.manifest?.privacyIsolated,
+        )}
+        onResume={requestNavigation}
         canCreateEntry={
           props.canWrite &&
           (props.canManage !== false || !(fileQuery.data()?.capability.aiReadOnly || dirQuery.data()?.aiReadOnlyDir))

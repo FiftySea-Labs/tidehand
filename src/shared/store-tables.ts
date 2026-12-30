@@ -1,4 +1,4 @@
-import type { ProjectSnippet } from '@tidehand/remote-protocol';
+import type { ProjectReadingPosition, ProjectSnippet } from '@tidehand/remote-protocol';
 import type { EmbeddingSettingsRecord } from './embeddings';
 import type { ApprovalRuleRecord, ControlActionRecord, Data, Item, TurnChangeSetSummary } from './host-primitives';
 import type { Run } from './host-run';
@@ -242,6 +242,7 @@ export interface StoreTableRecordMap {
   project_automation_consents: ProjectAutomationConsentRecord;
   project_file_index: ProjectFileIndexRecord;
   project_memory_proposals: ProjectMemoryProposalRecord;
+  project_reading: Item & { projectId: string; version: number; positions: ProjectReadingPosition[] };
   project_write_receipts: Item & { projectId: string; receipts: ProjectWriteReceipt[] };
   project_snippets: Item & { projectId: string; snippets: (ProjectSnippet & { mutation?: string })[] };
   projects: ProjectRecord;
@@ -363,6 +364,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'project_automation_consents',
   'project_file_index',
   'project_memory_proposals',
+  'project_reading',
   'project_write_receipts',
   'project_snippets',
   'projects',

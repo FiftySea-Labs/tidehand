@@ -1,3 +1,5 @@
+import { getSharedProjectOfflineQueue } from './projectOfflineQueueRuntime';
+import { canWriteOffline } from './projectWriteAccess';
 import * as FileSystem from 'expo-file-system';
 import {
   useCallback,
@@ -398,6 +400,13 @@ export function useProjectFileOpener(params: {
             ? listProjectBacklinks(projectId, relPath).catch(() => [] as MobileProjectBacklinkEntry[])
             : Promise.resolve([] as MobileProjectBacklinkEntry[]),
         ]);
+        if (cacheFence && canWriteOffline(cacheFence, projectId)) {
+          void getSharedProjectOfflineQueue()
+            ?.history(cacheFence, projectId, { record: { relPath: f.relPath, sha256: f.sha256 } }, () =>
+              canWriteOffline(cacheFence, projectId),
+            )
+            .catch(() => {});
+        }
         setOpenedFile(f);
         setOpenedOffline(false);
         setRelatedConvs(rel);

@@ -28,6 +28,7 @@ export interface ProjectSyncEnvFlags {
 }
 
 export interface ProjectRecord extends Item {
+  creationId?: string;
   id: string;
   version: number;
   name: string;

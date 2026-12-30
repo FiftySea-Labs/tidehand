@@ -1,3 +1,4 @@
+import { ProjectReading } from './ProjectReading';
 import { createSignal, For, Show } from 'solid-js';
 import { invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
@@ -22,6 +23,8 @@ import { ProjectFileHistoryModal } from './ProjectFileHistoryModal';
 
 export function ProjectFileToolbar(props: {
   projectId: string;
+  readingEnabled?: boolean;
+  onResume?: (selection: ProjectActiveSelection) => void;
   canCreateEntry?: boolean;
   onOpenDirectory?: (relPath: string) => void;
   selection: ProjectActiveSelection;
@@ -141,6 +144,15 @@ export function ProjectFileToolbar(props: {
               <Icon name="copy" size="xs" />
               {t('desktop.projects.copyRelPath')}
             </button>
+          </Show>
+          <Show when={locationOpen() && props.readingEnabled && !props.dirty && !props.csvDirty}>
+            <ProjectReading
+              projectId={props.projectId}
+              file={props.file}
+              stage={pathButton?.closest<HTMLElement>('.project-file-stage') ?? undefined}
+              onOpen={props.onResume}
+              onClose={() => setLocationOpen(false)}
+            />
           </Show>
           <Show when={props.canCreateEntry}>
             <button

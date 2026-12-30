@@ -1,3 +1,6 @@
+import { canWriteOffline } from '../../../src/features/projects/projectWriteAccess';
+import { ProjectDraftEditor } from '../../../src/features/projects/quick-capture/ProjectDraftEditor';
+import { OfflineProjectItems } from '../../../src/features/projects/quick-capture/OfflineProjectItems';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
@@ -451,7 +454,11 @@ export default function ProjectDetailScreen() {
     setSettingsOpen(true);
   }, [detail, projectId]);
 
-  const submitEntryDialog = useProjectEntrySubmit({
+  const knownDirectory = !relDir || dirData?.relDir === relDir;
+  const { submitEntryDialog, draft, setDraft } = useProjectEntrySubmit({
+    offline: !isOnline,
+    cacheFence,
+    knownDirectory,
     projectId,
     relDir,
     entryDialog,
@@ -774,6 +781,10 @@ export default function ProjectDetailScreen() {
     [listProjectTimeline],
   );
 
+  const canCreateOffline = Boolean(
+    !isOnline && knownDirectory && cacheFence && projectId && canWriteOffline(cacheFence, projectId),
+  );
+  const showSync = (useWideSplit ? padRailTab : phoneTab) === 'files' && !openedFile;
   const renderFileBrowser = (selectedPath?: string) => (
     <MobileProjectFileBrowser
       theme={theme}
@@ -805,6 +816,7 @@ export default function ProjectDetailScreen() {
       onFilterChange={setFileFilter}
       onSortToggle={() => setFileSort((s) => (s === 'name' ? 'recent' : 'name'))}
       onSearchChange={setSearchQuery}
+      canCreateOffline={canCreateOffline}
       onOpenCreate={() => setEntryDialog({ mode: 'create', kind: 'md', value: 'note.md' })}
       onAddFiles={(src) => void handleAddProjectFiles(src)}
       onLoadThumb={projectId && isOnline ? handleLoadProjectThumb : undefined}
@@ -927,14 +939,12 @@ export default function ProjectDetailScreen() {
     onCloseOpenedFile: () => fileEditing.confirmLeaveIfDirty(() => setOpenedFile(null)),
   });
 
-  const rosterProject = projects.find((p) => p.id === projectId);
-
   return (
     <MobileProjectSecondaryLockScreen
       projectId={projectId}
-      projectName={detail?.project.name ?? rosterProject?.name ?? ''}
+      projectName={detail?.project.name ?? rosterSummary?.name ?? ''}
       enabled={Boolean(
-        rosterProject?.secondaryLock || detail?.project.secondaryLock || detail?.manifest?.secondaryLock,
+        rosterSummary?.secondaryLock || detail?.project.secondaryLock || detail?.manifest?.secondaryLock,
       )}
       theme={theme}
       language={language}
@@ -949,7 +959,7 @@ export default function ProjectDetailScreen() {
           useWideSplit={useWideSplit}
           showNewChat={canChatInProject && (useWideSplit || phoneTab === 'chat')}
           showTodayJournal={
-            canEdit && isOnline && isMobileProjectJournalVisible(detail, rosterProject?.dailyNoteEnabled)
+            canEdit && isOnline && isMobileProjectJournalVisible(detail, rosterSummary?.dailyNoteEnabled)
           }
           showHistory={!useWideSplit && boundMembers.length > 0}
           showSettings={showSettings}
@@ -985,6 +995,17 @@ export default function ProjectDetailScreen() {
         />
 
         <MobileProjectOfflineBanner theme={theme} language={language} visible={!isOnline} />
+        {cacheFence && rosterSummary && showSync && (
+          <OfflineProjectItems
+            key={JSON.stringify([cacheFence, projectId])}
+            fence={cacheFence}
+            project={rosterSummary}
+            online={isOnline}
+          />
+        )}
+        {draft && draft.projectId === projectId && canWriteOffline(draft, draft.projectId) && (
+          <ProjectDraftEditor draft={draft} onClose={() => setDraft(undefined)} />
+        )}
 
         {loading ? (
           <View style={styles.centerWrap}>
@@ -1151,7 +1172,7 @@ export default function ProjectDetailScreen() {
           }
           onClearOpenedFile={() => setOpenedFile(null)}
           onChangeEntryDialog={setEntryDialog}
-          onSubmitEntryDialog={() => void submitEntryDialog()}
+          onSubmitEntryDialog={submitEntryDialog}
           onCloseSettings={() => setSettingsOpen(false)}
           onCloseRunInputFlow={() => setRunInputFlow(null)}
           onCloseScheduleEditor={() => setScheduleEditorOpen(false)}

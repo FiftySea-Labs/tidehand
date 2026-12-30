@@ -10,12 +10,11 @@ import type { EffectiveAclView, KeyValueStorage } from '@tidehand/remote-protoco
 import { offlineQueueFull } from '../offlineWrites';
 import { useHostSessionStore } from '../../stores/remoteStores';
 import { readLocalFileBytes } from '../media/nativeFileIo';
-import { saveMobileProjectDraft } from './editor/mobileDraftStore';
+import { canWriteOffline } from './projectWriteAccess';
+import { projectReplayExecutor } from './projectOfflineReplay';
 import {
-  appendRemoteProjectFile,
   createRemoteProjectEntry,
   uploadRemoteProjectFile,
-  writeRemoteProjectFile,
   type MobileCapabilitiesCollection,
   type RemoteRpcClient,
 } from './projectClient';
@@ -24,6 +23,7 @@ import { resolveProjectCacheFence } from './projectOfflineCache';
 import {
   createProjectOfflineQueueStore,
   type ProjectOfflineQueueEntry,
+  type ProjectOfflineFlushExecutor,
   type ProjectOfflineQueueStore,
   type ProjectOfflineStagedFile,
 } from './projectOfflineQueue';
@@ -179,7 +179,6 @@ export async function flushProjectOfflineQueueOnConnect(
   hostContext?: { effectiveAcl?: EffectiveAclView | null; capabilities?: MobileCapabilitiesCollection },
 ): Promise<void> {
   const queue = sharedProjectOfflineQueue ?? createMobileProjectOfflineQueue(storage);
-  await queue.loadHost(hostId);
   const session = useHostSessionStore.getState();
   // Only fall back to global session store when the reconnecting host IS the active host.
   const isActiveHost = session.activeHost?.hostId === hostId;
@@ -192,122 +191,100 @@ export async function flushProjectOfflineQueueOnConnect(
         ? (session.effectiveAcl ?? null)
         : null;
   const currentFence = resolveProjectCacheFence(hostId, effectiveAcl);
-  if (!currentFence) return;
-  await queue.flushHost(
-    hostId,
-    async (entry) => {
-      if (entry.kind === 'create_note' && entry.fileName) {
-        await createRemoteProjectEntry(rpc, capabilities, {
+  if (!currentFence || !isActiveHost) return;
+  const allowed = (projectId: string) => canWriteOffline(currentFence, projectId);
+  const upload: ProjectOfflineFlushExecutor = async (entry, _checking, checkpoint) => {
+    if (entry.kind === 'share_drop') {
+      const files = entry.files ?? [];
+      if (files.length === 0 && entry.fileName) {
+        const created = await createRemoteProjectEntry(rpc, capabilities, {
           projectId: entry.projectId,
           parentRelDir: entry.parentRelDir,
           name: entry.fileName,
           kind: 'md',
           initialContent: entry.content ?? '',
+          ...(new Set(capabilities).has('project-write-receipts-v1')
+            ? { clientMutationId: entry.clientMutationId }
+            : {}),
         });
-        return { ok: true };
-      }
-      if (entry.kind === 'append_note' && entry.relPath && entry.content) {
-        await appendRemoteProjectFile(rpc, capabilities, {
-          projectId: entry.projectId,
-          relPath: entry.relPath,
-          content: entry.content,
-          sectionHeading: entry.sectionHeading,
-          createIfMissing: true,
-          clientMutationId: entry.clientMutationId,
-        });
-        return { ok: true };
-      }
-      if (entry.kind === 'edit_file' && entry.relPath && typeof entry.content === 'string') {
-        try {
-          await writeRemoteProjectFile(rpc, capabilities, {
-            projectId: entry.projectId,
-            relPath: entry.relPath,
-            content: entry.content,
-            expectedSha256: entry.baseSha256,
-            autoTouchFrontmatter: /\.(md|markdown)$/i.test(entry.relPath),
-          });
-          return { ok: true };
-        } catch (err) {
-          const code = (err as { code?: string })?.code;
-          if (code === 'FILE_CONFLICT') {
-            void saveMobileProjectDraft({
-              hostId: entry.hostId,
+        if (
+          new Set(capabilities).has('project-write-receipts-v1') &&
+          (created.operationId !== entry.clientMutationId || !created.sha256)
+        )
+          return { ok: false, checking: true };
+        if (allowed(entry.projectId) && entry.askLeadBot && entry.leadBotId && created?.relPath) {
+          try {
+            const conv = await rpc.invoke<{ id?: string; session?: { id?: string } }>('conversations.create', {
+              botId: entry.leadBotId,
               projectId: entry.projectId,
-              relPath: entry.relPath,
-              draft: entry.content,
-              baseSha256: entry.baseSha256 ?? '',
-            }).catch(() => {});
-            return { ok: false, conflict: true, errorCode: 'FILE_CONFLICT' };
-          }
-          throw err;
-        }
-      }
-      if (entry.kind === 'share_drop') {
-        const files = entry.files ?? [];
-        if (files.length === 0 && entry.fileName) {
-          const created = await createRemoteProjectEntry(rpc, capabilities, {
-            projectId: entry.projectId,
-            parentRelDir: entry.parentRelDir,
-            name: entry.fileName,
-            kind: 'md',
-            initialContent: entry.content ?? '',
-          });
-          if (entry.askLeadBot && entry.leadBotId && created?.relPath) {
-            try {
-              const conv = await rpc.invoke<{ id?: string; session?: { id?: string } }>('conversations.create', {
+            });
+            const sessionId = conv?.session?.id ?? conv?.id;
+            if (sessionId && allowed(entry.projectId)) {
+              const prompt = entry.note
+                ? `Saved \`${created.relPath}\` into this project.\n\nNote: ${entry.note}\n\nPlease review and summarize it.`
+                : `Saved \`${created.relPath}\` into this project. Please review and summarize its key takeaways.`;
+              await rpc.invoke('conversations.send', {
                 botId: entry.leadBotId,
-                projectId: entry.projectId,
-              });
-              const sessionId = conv?.session?.id ?? conv?.id;
-              if (sessionId) {
-                const prompt = entry.note
-                  ? `Saved \`${created.relPath}\` into this project.\n\nNote: ${entry.note}\n\nPlease review and summarize it.`
-                  : `Saved \`${created.relPath}\` into this project. Please review and summarize its key takeaways.`;
-                await rpc.invoke('conversations.send', {
-                  botId: entry.leadBotId,
-                  sessionId,
-                  text: prompt,
-                  contextRefs: [
-                    { kind: 'file', id: created.relPath, label: created.relPath.split('/').pop() ?? created.relPath },
-                  ],
-                });
-              }
-            } catch {
-              // File is already saved; best-effort Lead BOT follow-up.
-            }
-          }
-          return { ok: true };
-        }
-        for (let i = 0; i < files.length; i++) {
-          const f = files[i]!;
-          const bytes = await readLocalFileBytes(f.persistedUri);
-          const isLast = i === files.length - 1;
-          const uploaded = await uploadRemoteProjectFile(rpc, capabilities, {
-            projectId: entry.projectId,
-            name: f.name,
-            mimeType: f.mimeType,
-            bytes,
-            targetRelDir: entry.parentRelDir,
-            autoTriggerLeadBot: isLast && Boolean(entry.askLeadBot),
-            note: isLast ? entry.note : undefined,
-          });
-          if (entry.autoTranscribeAfterSync && uploaded?.relPath) {
-            const dotIdx = uploaded.relPath.lastIndexOf('.');
-            const ext = dotIdx >= 0 ? uploaded.relPath.slice(dotIdx).toLowerCase() : '';
-            if (isProjectAudioExt(ext)) {
-              void transcribeRemoteProjectAudio(rpc, capabilities, {
-                projectId: entry.projectId,
-                relPath: uploaded.relPath,
-              }).catch(() => {
-                // Recording is already committed on the host; run auto-transcribe asynchronously
-                // so long transcription never stalls subsequent queued offline notes.
+                sessionId,
+                text: prompt,
+                contextRefs: [
+                  { kind: 'file', id: created.relPath, label: created.relPath.split('/').pop() ?? created.relPath },
+                ],
               });
             }
+          } catch {
+            // File is already saved; best-effort Lead BOT follow-up.
           }
         }
-        return { ok: true };
+        return { ok: true, relPath: created.relPath, sha256: created.sha256 };
       }
-      return { ok: false, errorCode: 'INVALID_INPUT', errorMessage: 'Unknown offline queue mutation kind.' };
+      const uploadedPaths = [...(entry.uploadedPaths ?? [])];
+      if (!files.length) return { ok: false, errorCode: 'INVALID_INPUT' };
+      for (let i = uploadedPaths.length; i < files.length; i++) {
+        const f = files[i]!;
+        const bytes = await readLocalFileBytes(f.persistedUri);
+        if (!allowed(entry.projectId)) return { ok: false, deferred: true };
+        const isLast = i === files.length - 1;
+        const uploaded = await uploadRemoteProjectFile(rpc, capabilities, {
+          projectId: entry.projectId,
+          name: f.name,
+          mimeType: f.mimeType,
+          bytes,
+          targetRelDir: entry.parentRelDir,
+          autoTriggerLeadBot: isLast && Boolean(entry.askLeadBot),
+          note: isLast ? entry.note : undefined,
+        });
+        if (!uploaded?.relPath) return { ok: false, checking: true };
+        uploadedPaths.push(uploaded.relPath);
+        try {
+          await checkpoint([...uploadedPaths]);
+        } catch {
+          return { ok: false, checking: true };
+        }
+        if (allowed(entry.projectId) && entry.autoTranscribeAfterSync && uploaded?.relPath) {
+          const dotIdx = uploaded.relPath.lastIndexOf('.');
+          const ext = dotIdx >= 0 ? uploaded.relPath.slice(dotIdx).toLowerCase() : '';
+          if (isProjectAudioExt(ext)) {
+            void transcribeRemoteProjectAudio(rpc, capabilities, {
+              projectId: entry.projectId,
+              relPath: uploaded.relPath,
+            }).catch(() => {
+              // Recording is already committed on the host; run auto-transcribe asynchronously
+              // so long transcription never stalls subsequent queued offline notes.
+            });
+          }
+        }
+      }
+      return { ok: true, relPath: uploadedPaths.at(-1) };
+    }
+    return { ok: false, errorCode: 'INVALID_INPUT', errorMessage: 'Unknown offline queue mutation kind.' };
+  };
+  const replay = projectReplayExecutor(rpc, capabilities, upload);
+  await queue.flushHost(
+    hostId,
+    async (entry, checking, checkpoint) => {
+      if (!allowed(entry.projectId)) return { ok: false, deferred: true };
+      return replay(entry, checking, checkpoint);
     },
     currentFence,
   );

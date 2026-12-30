@@ -1,3 +1,4 @@
+import { ProjectReading } from './ProjectReading';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { ProjectReadinessSummary } from '../../../shared/plugins';
 import type { ProjectQuickAction } from '../../../shared/projects';
@@ -196,6 +197,16 @@ export function ProjectStudioLanding(props: {
         </div>
       </Show>
 
+      <Show
+        when={
+          !props.project.secondaryLock &&
+          !props.project.privacyIsolated &&
+          !props.detail?.manifest?.secondaryLock &&
+          !props.detail?.manifest?.privacyIsolated
+        }
+      >
+        <ProjectReading projectId={props.project.id} onOpen={props.onSelectEntry} />
+      </Show>
       <Show when={pinnedFiles().length > 0 && props.onSelectEntry}>
         <div>
           <div class="project-studio-section-title">{t('desktop.projects.studioRecentPinned')}</div>

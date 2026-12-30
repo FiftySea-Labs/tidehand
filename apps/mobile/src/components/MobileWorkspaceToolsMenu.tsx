@@ -55,6 +55,7 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
   visible: boolean;
   language: MobileLanguage;
   allowLibrary: boolean;
+  onSync?: () => void;
   topOffset?: number;
   rightOffset?: number;
   testID?: string;
@@ -108,8 +109,16 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
         },
       });
     }
+    if (props.onSync)
+      list.push({
+        key: 'sync',
+        label: tMobile(props.language, 'mobile.projects.syncManagement'),
+        icon: 'clock',
+        testID: 'workspaceTools.sync',
+        onPress: props.onSync,
+      });
     return list;
-  }, [activeRunCount, props.allowLibrary, props.language, router, scheduleSummary]);
+  }, [activeRunCount, props.onSync, props.allowLibrary, props.language, router, scheduleSummary]);
 
   const fontScale = Math.min(Math.max(PixelRatio.getFontScale(), 1), 1.35);
   const defaultTopOffset = Math.max(insets.top, 12) + Math.round(82 * fontScale);

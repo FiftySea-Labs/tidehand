@@ -1,6 +1,5 @@
 import { ProjectDraftMenu } from './ProjectDraftMenu';
 import type { DocumentMemory } from './projectDocumentState';
-import { buildEffectiveAclSignature } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show, onCleanup, onSettled } from 'solid-js';
 import type { TurnChangeSetSummary } from '../../../shared/host';
 import type { ProjectDocumentTemplate, ProjectManifestV1 } from '../../../shared/projects';

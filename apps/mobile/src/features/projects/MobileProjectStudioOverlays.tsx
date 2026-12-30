@@ -86,7 +86,7 @@ export function MobileProjectStudioOverlays(props: {
   onStartMove: (target: MobileProjectFileEntry) => void;
   onClearOpenedFile: () => void;
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
-  onSubmitEntryDialog: () => void;
+  onSubmitEntryDialog: (afterDismiss: (action: () => void) => void) => void;
   onCloseSettings: () => void;
   onCloseRunInputFlow: () => void;
   onCloseScheduleEditor: () => void;

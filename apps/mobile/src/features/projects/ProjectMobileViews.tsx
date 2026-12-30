@@ -123,6 +123,7 @@ export function MobileProjectFileBrowser(props: {
   onFilterChange?: (next: 'all' | 'md' | 'pdf' | 'media' | 'sheet') => void;
   onSortToggle?: () => void;
   onSearchChange?: (q: string) => void;
+  canCreateOffline?: boolean;
   onOpenCreate?: () => void;
   onAddFiles?: (source: 'camera' | 'photos' | 'files' | 'scan') => void;
   onLoadThumb?: (relPath: string) => Promise<{ dataUrl: string }>;
@@ -401,7 +402,7 @@ export function MobileProjectFileBrowser(props: {
           {props.onFilterChange ||
           props.onSortToggle ||
           availableModes.length > 1 ||
-          (canEdit && props.onOpenCreate) ? (
+          ((canEdit || props.canCreateOffline) && props.onOpenCreate) ? (
             <View
               style={styles.filterBarRow}
               onLayout={(e) => {
@@ -495,7 +496,7 @@ export function MobileProjectFileBrowser(props: {
                   <Reicon name="share" color={c.textSecondary} size={13} boxSize={18} />
                 </Pressable>
               ) : null}
-              {canEdit && props.onOpenCreate ? (
+              {(canEdit || props.canCreateOffline) && props.onOpenCreate ? (
                 compactControls ? (
                   <Pressable
                     onPress={props.onOpenCreate}

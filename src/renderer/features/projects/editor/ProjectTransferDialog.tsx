@@ -17,7 +17,7 @@ import { documentSections } from './document-sections';
 import { ProjectSelectionScope } from './ProjectSelectionWorkflows';
 import { captureSelection } from './project-selection-target';
 import { checkTransferPaths, transferWarnings } from './project-markdown-transfer';
-import { loadProjectDraft } from './projectDraftStore';
+import { loadProjectDraft, projectDraftScope } from './projectDraftStore';
 
 type Source = {
   projectId: string;
@@ -111,7 +111,7 @@ export function ProjectTransferDialog(props: { source: Source }) {
   const identity = () =>
     JSON.stringify([remote.activeHost()?.hostId, buildEffectiveAclSignature(remote.activeHost()?.effectiveAcl)]);
   const key = identity(),
-    hostId = remote.activeHost()?.hostId ?? 'local';
+    hostId = projectDraftScope(remote.activeHost());
   const { projectId, sourcePath, selection } = src;
   const [path, setPath] = createSignal(src.target ?? '');
   const [file, setFile] = createSignal<File>();
