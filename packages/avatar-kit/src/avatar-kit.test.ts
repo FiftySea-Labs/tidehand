@@ -106,11 +106,32 @@ describe('@tidehand/avatar-kit', () => {
   it('preserves new custom selections and derives preset tones from the catalog', () => {
     assert.equal(isSingleGrapheme('🧭'), true);
     assert.equal(isSingleGrapheme('👨‍💻'), true);
+    assert.equal(isSingleGrapheme('❤️‍🔥'), true);
     assert.equal(isSingleGrapheme('A'), true);
     assert.equal(isSingleGrapheme('AB'), false);
     assert.equal(isSingleGrapheme(' 🧭 '), false);
     assert.equal(isSingleGrapheme(''), false);
     assert.equal(entityInitial('搭把手'), '搭');
+
+    // Verify Hermes-compatible fallback when `Intl.Segmenter` is absent.
+    const originalSegmenter = Intl.Segmenter;
+    try {
+      (Intl as unknown as { Segmenter?: unknown }).Segmenter = undefined;
+      assert.equal(isSingleGrapheme('👨‍💻'), true);
+      assert.equal(isSingleGrapheme('❤️‍🔥'), true);
+      assert.equal(isSingleGrapheme('👍🏽'), true);
+      assert.equal(isSingleGrapheme('🇺🇸'), true);
+      assert.equal(isSingleGrapheme('1️⃣'), true);
+      assert.equal(isSingleGrapheme('🧭'), true);
+      assert.equal(isSingleGrapheme('A'), true);
+      assert.equal(isSingleGrapheme('AB'), false);
+      assert.equal(isSingleGrapheme('🧭🧭'), false);
+      assert.equal(isSingleGrapheme('👨‍💻🤖'), false);
+      assert.equal(entityInitial('👨‍💻 极客助手'), '👨‍💻');
+      assert.equal(entityInitial('硬件创客搭档'), '硬');
+    } finally {
+      (Intl as unknown as { Segmenter?: unknown }).Segmenter = originalSegmenter;
+    }
     for (const avatar of [
       { kind: 'image', version: 2, assetId: 'b'.repeat(64), mimeType: 'image/webp', tone: 'ink' },
       { kind: 'initials', version: 2, tone: 'cobalt' },

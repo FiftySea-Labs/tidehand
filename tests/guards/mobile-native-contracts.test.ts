@@ -332,6 +332,7 @@ test('Live Activity & Dynamic Island entity avatar rasterization enforces strict
     'apps/mobile/modules/tidehand-live-activity/android/src/main/java/com/fiftysea/tidehand/mobile/liveactivity/TideHandLiveActivityModule.kt',
   );
   assert.match(liveActivityKt, /BreakIterator\.getCharacterInstance\(\)/);
+  assert.doesNotMatch(liveActivityKt, /trimmed\.take\(1\)/);
   assert.match(liveActivityKt, /takeGraphemes\(/);
 
   const deliveryKt = readRepoFile(
@@ -348,4 +349,14 @@ test('Live Activity & Dynamic Island entity avatar rasterization enforces strict
     deliveryKt.indexOf('val isOngoing ='),
   );
   assert.doesNotMatch(publicNotifBlock, /setLargeIcon/);
+});
+
+test('Flow islands keep a visible zero-step indicator and a minimal entity avatar', () => {
+  const widget = readRepoFile('apps/mobile/plugins/live-activity-widget/TideHandLiveActivityWidget.swift');
+  const compact = widget.split('} compactTrailing: {')[1]?.split('} minimal: {')[0] ?? '';
+  const minimal = widget.split('} minimal: {')[1]?.split('.keylineTint')[0] ?? '';
+  assert.match(compact, /state\.stepCompleted > 0/);
+  assert.match(compact, /TideHandMiniWaveView/);
+  assert.doesNotMatch(minimal, /Gauge\(/);
+  assert.match(minimal, /TideHandEntityAvatarView/);
 });

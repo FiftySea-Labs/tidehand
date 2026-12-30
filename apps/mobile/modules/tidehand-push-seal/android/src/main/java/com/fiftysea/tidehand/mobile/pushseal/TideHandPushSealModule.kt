@@ -252,18 +252,13 @@ internal object NotificationAvatarStorage {
         val target = File(dir, safeName)
         val tmp = File(dir, "$safeName.tmp")
         try {
-          FileOutputStream(tmp).use { out ->
+          val encoded = FileOutputStream(tmp).use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
           }
-          if (!tmp.renameTo(target)) {
-            target.delete()
-            if (!tmp.renameTo(target)) {
-              tmp.delete()
-              return@synchronized null
-            }
-          }
+          if (!encoded || !tmp.renameTo(target)) return@synchronized null
           target.setLastModified(System.currentTimeMillis())
         } finally {
+          if (tmp.exists()) tmp.delete()
           bitmap.recycle()
         }
         pruneLiveActivityAvatarCache(dir)
@@ -351,7 +346,9 @@ internal object NotificationAvatarStorage {
     canvas.drawColor(bgColor)
 
     if (kind == "vector" && !vectorLayers.isNullOrEmpty()) {
-      drawVectorLayers(canvas, vectorLayers, size)
+      val entityKey = (entry["entityKey"] as? String) ?: ""
+      val insetScale = if (entityKey.startsWith("flow:")) 1.0f else 0.86f
+      drawVectorLayers(canvas, vectorLayers, size, insetScale)
       return bitmap
     }
 
@@ -394,10 +391,20 @@ internal object NotificationAvatarStorage {
     canvas.drawText(text, size / 2f, baseline, paint)
   }
 
-  private fun drawVectorLayers(canvas: Canvas, layers: List<Map<String, Any?>>, size: Float) {
+  private fun drawVectorLayers(
+    canvas: Canvas,
+    layers: List<Map<String, Any?>>,
+    size: Float,
+    insetScale: Float = 1.0f,
+  ) {
     canvas.save()
     val scale = size / 100f
     canvas.scale(scale, scale)
+    if (insetScale < 0.999f) {
+      canvas.translate(50f, 50f)
+      canvas.scale(insetScale, insetScale)
+      canvas.translate(-50f, -50f)
+    }
 
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

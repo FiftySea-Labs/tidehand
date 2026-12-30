@@ -287,7 +287,12 @@ enum NotificationAvatarRasterizer {
       cg.fill(CGRect(x: 0, y: 0, width: size, height: size))
 
       if kind == "vector", let layers = vectorLayers, !layers.isEmpty {
-        drawVectorLayers(layers, in: cg, size: size)
+        // Apply optical inset for circular BOT portraits so ears/antennae breathe
+        // inside circular masks (Dynamic Island, Lock Screen, Push); Flow badges
+        // already draw their own 94x94 rounded frame.
+        let entityKey = (entry["entityKey"] as? String) ?? ""
+        let insetScale: CGFloat = entityKey.hasPrefix("flow:") ? 1.0 : 0.86
+        drawVectorLayers(layers, in: cg, size: size, insetScale: insetScale)
       } else if kind == "emoji", let emoji = entry["emoji"] as? String, !emoji.isEmpty {
         drawCenteredText(emoji, font: UIFont.systemFont(ofSize: size * 0.54), color: fgColor, size: size)
       } else {
@@ -348,10 +353,20 @@ enum NotificationAvatarRasterizer {
     ns.draw(at: CGPoint(x: (size - textSize.width) / 2, y: (size - textSize.height) / 2), withAttributes: attrs)
   }
 
-  private static func drawVectorLayers(_ layers: [[String: Any]], in cg: CGContext, size: CGFloat) {
+  private static func drawVectorLayers(
+    _ layers: [[String: Any]],
+    in cg: CGContext,
+    size: CGFloat,
+    insetScale: CGFloat = 1.0
+  ) {
     cg.saveGState()
     let artScale = size / 100.0
     cg.scaleBy(x: artScale, y: artScale)
+    if insetScale < 0.999 {
+      cg.translateBy(x: 50, y: 50)
+      cg.scaleBy(x: insetScale, y: insetScale)
+      cg.translateBy(x: -50, y: -50)
+    }
 
     for layer in layers {
       guard let d = layer["d"] as? String, !d.isEmpty else { continue }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { avatarPresets, presetAvatar } from '@tidehand/avatar-kit';
 import type { LiveActivityDismissEvent, LiveActivityPayload } from '../../../modules/tidehand-live-activity';
 import {
   bindLiveActivityPrefsStorage,
@@ -111,7 +112,7 @@ test('computeLiveActivitySnapshot builds running Flow progress and attention pri
   assert.equal(runningFlow.stepTotal, 3);
   assert.equal(runningFlow.runningCount, 1);
   assert.equal(runningFlow.attentionCount, 0);
-  assert.equal(runningFlow.deepLink, 'tidehand://host/host-mac-1/flows/flow-1');
+  assert.equal(runningFlow.deepLink, 'tidehand://host/host-mac-1/flows/flow-1/runs/run-flow-1');
   assert.equal(runningFlow.shortCriticalText, '1/3');
 
   // High-risk L1 approval takes visual priority and NEVER exposes quick-approve action fields;
@@ -1601,4 +1602,97 @@ test('computeLiveActivitySnapshot and controller resolve cached preset avatars f
   assert.equal(fake.started.length, 2);
   assert.equal(fake.started[1]?.avatarFileName, 'p1-snail-sage.png');
   ctrl.dispose();
+});
+
+test('only the displayed run resolves an avatar even when the active roster exceeds disk capacity', () => {
+  const bots = avatarPresets('bot')
+    .slice(0, 59)
+    .map(({ id }) => ({ id, name: id, avatar: presetAvatar(id) }));
+  const input = makeBaseInput({ bots });
+  const resolved: string[] = [];
+  input.resolveAvatarFile = (_config, _kind, name) => {
+    resolved.push(name);
+    return 'p1-sequence-cobalt.png';
+  };
+  for (let i = 0; i < 60; i++) {
+    const runId = 'run ' + i;
+    input.activeRuns[runId] = {
+      runId,
+      startedAt: 1000 + i,
+      status: 'running',
+      text: '',
+      reasoningText: '',
+      steps: [],
+      lastSeq: 1,
+    };
+    input.runTargets[runId] =
+      i === 0 ? { kind: 'flow', flowId: 'flow-1' } : { kind: 'bot', botId: bots[i - 1]!.id, sessionId: 's' + i };
+  }
+  const { adapter, started } = createFakeAdapter();
+  const controller = createLiveActivityController({ adapter, isEnabled: () => false });
+  try {
+    controller.reconcile(input);
+    assert.deepEqual(resolved, []);
+    controller.setEnabled(true);
+    controller.reconcile(input);
+    assert.deepEqual(resolved, ['Nightly Release Pipeline']);
+    assert.equal(started[0]?.avatarFileName, 'p1-sequence-cobalt.png');
+    assert.equal(started[0]?.deepLink, 'tidehand://host/host-mac-1/flows/flow-1/runs/run%200');
+    assert.equal(started[0]?.runningCount, 60);
+    assert.equal('resolveAvatarFile' in started[0]!, false);
+  } finally {
+    controller.dispose();
+  }
+});
+
+test('a pending Flow resolved by entityName warms its own badge and keeps its review link', () => {
+  const chosen: string[] = [];
+  const snapshot = computeLiveActivitySnapshot(
+    makeBaseInput({
+      attentions: [
+        {
+          id: 'decision',
+          version: 1,
+          runId: 'untracked',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: 1000,
+          details: { entityName: 'Nightly Release Pipeline' },
+        },
+      ],
+      resolveAvatarFile: (_config, kind, name) => {
+        chosen.push(kind + '/' + name);
+        return 'p1-sequence-cobalt.png';
+      },
+    }),
+  );
+  assert.deepEqual(chosen, ['flow/Nightly Release Pipeline']);
+  assert.equal(snapshot?.avatarKind, 'image');
+  assert.equal(snapshot?.deepLink, 'tidehand://host/host-mac-1/attention/decision');
+});
+
+test('a pending decision on another host never borrows an active host portrait', () => {
+  const snapshot = computeLiveActivitySnapshot(
+    makeBaseInput({
+      allPendingAttentions: [
+        {
+          id: 'other-approval',
+          version: 1,
+          runId: 'same-run',
+          hostId: 'other-host',
+          hostAlias: 'Other',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: 1000,
+          details: { entityName: 'Research Assistant' },
+        },
+      ],
+      runTargets: { 'same-run': { kind: 'bot', botId: 'bot-1', sessionId: 's' } },
+      resolveAvatarFile: () => 'active-host-photo.png',
+    }),
+  );
+  assert.equal(snapshot?.avatarFileName, undefined);
+  assert.equal(snapshot?.avatarKind, 'initials');
+  assert.equal(snapshot?.avatarGlyph, 'R');
+  assert.equal(snapshot?.deepLink, 'tidehand://host/other-host/attention/other-approval');
 });

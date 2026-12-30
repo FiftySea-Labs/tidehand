@@ -1,14 +1,14 @@
 package com.fiftysea.tidehand.mobile.liveactivity
 
 import android.content.Intent
+import android.icu.text.BreakIterator
 import android.os.Build
 import android.provider.Settings
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import java.text.BreakIterator
 
 class TideHandLiveActivityModule : Module() {
-  private fun takeGraphemes(raw: String, maxGraphemes: Int = 2, maxChars: Int = 16): String {
+  private fun takeGraphemes(raw: String, maxGraphemes: Int = 2, maxChars: Int = 32): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return "T"
     val iterator = BreakIterator.getCharacterInstance()
@@ -21,8 +21,9 @@ class TideHandLiveActivityModule : Module() {
       end = next
       count += 1
     }
-    return if (end > 0) trimmed.substring(0, end) else trimmed.take(1)
+    return if (end > 0) trimmed.substring(0, end) else "T"
   }
+
   private fun parseState(raw: Map<String, Any?>?): LiveActivityState? {
     if (raw == null) return null
     val cycleId = (raw["cycleId"] as? String)?.trim() ?: ""

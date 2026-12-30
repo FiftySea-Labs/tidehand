@@ -29,13 +29,13 @@ However, iOS Lock Screen Live Activities, Dynamic Island (`compactLeading`, `min
 
 Cohesive pure TypeScript module shared by `liveActivityPresentation.ts` and `LiveActivitySyncBridge.tsx`:
 
-- `LIVE_ACTIVITY_AVATAR_CACHE_LIMIT = 48`: aligned across JS LRU, iOS App Group pruning, and Android `filesDir` pruning so workspaces with 20–40 entities never thrash.
+- `LIVE_ACTIVITY_AVATAR_CACHE_LIMIT = 48`: aligned across the JS write-order cache, iOS App Group pruning, and Android `filesDir` pruning so workspaces with 20–40 entities never thrash.
 - `buildLiveActivityAvatarCacheKey(config)`:
   - `preset` -> `preset:${config.id}:${config.tone}`
   - `image` -> `image:${config.assetId.toLowerCase()}`
   - `emoji` / `initials` -> `null` (no pre-rasterized file required on iOS; Android renders lightweight fallback badge directly when no file is provided)
 - `buildLiveActivityAvatarFileName(config)`:
-  - Strictly matches native sanitizer `^[a-zA-Z0-9._-]{1,48}\.png$` (no path separators, no `..`).
+  - Strictly matches native sanitizer `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,43}\.png$` (no path separators, no `..`).
   - `image` -> `avatar-${assetId.slice(0, 16)}.png` (backward-compatible with existing format).
   - `preset` -> `p1-${presetId}-${tone}.png` when length `<= 48` and ASCII-safe, else deterministic FNV-1a hash `p1-${fnv1aHex(id)}-${tone}.png`.
 - `buildLiveActivityAvatarRasterEntry(config, entityKind, entityName, imageUri?)`:
@@ -44,9 +44,9 @@ Cohesive pure TypeScript module shared by `liveActivityPresentation.ts` and `Liv
 ### 2. Presentation & Sync Bridge (`liveActivityPresentation.ts`, `LiveActivitySyncBridge.tsx`)
 
 - `LiveActivityInputSnapshot` adds `avatarFilesByKey?: Readonly<Record<string, string>>` while keeping `avatarFilesByAssetId?: Readonly<Record<string, string>>` backward-compatible.
-- `avatarFromConfig()` looks up `avatarFilesByKey` for both `config.kind === 'preset'` and `config.kind === 'image'` (with `avatarFilesByAssetId` fallback for `image`). When a cached filename is present, it emits `avatarKind: 'image'` with `avatarFileName` (still preserving `avatarTone` and `avatarGlyph` as safe fallback metadata if disk read fails in the extension). When not yet cached, it degrades cleanly to `avatarKind: 'initials'`.
+- `avatarFromConfig()` looks up `avatarFilesByKey` for both `config.kind === 'preset'` and `config.kind === 'image'` (with `avatarFilesByAssetId` fallback for `image`). When a cached filename is present, it emits `avatarKind: 'image'` with `avatarFileName` (still preserving `avatarTone` and `avatarGlyph` as safe fallback metadata if disk read fails in the extension). On a miss the bridge looks up or schedules the selected portrait through `resolveAvatarFile`. Until ready, the view uses the entity fallback.
 - `LiveActivitySyncBridge.tsx`:
-  - Resolves every active run target and pending attention entity via `resolveBotAvatar(bot)` / `resolveFlowAvatar(flowItem)` so explicit presets, auto-allocated default presets, and custom images are all warmed.
+  - Resolves the visible primary run or pending attention entity via `resolveBotAvatar(bot)` / `resolveFlowAvatar(flowItem)` so explicit presets, auto-allocated default presets, and custom images are all warmed.
   - For `preset`: invokes `cacheLiveActivityAvatarEntry(fileName, entry)` (bridged to `TideHandPushSeal.cacheLiveActivityAvatar`).
   - For `image`: resolves local disk URI via `resolveMobileAvatarImageUri(assetId)`, invokes `cacheLiveActivityAvatarImage(fileName, uri)` on iOS and falls back to `cacheLiveActivityAvatarEntry(fileName, imageEntry)` on Android.
   - Calls `scheduler.flushNow()` upon cache completion so newly rasterized avatars appear on the Live Activity / Dynamic Island immediately instead of waiting for the 1500 ms running throttle.
@@ -66,8 +66,11 @@ Reuse the existing CoreGraphics (`NotificationAvatarRasterizer`) and Android Can
 
 ### 4. iOS WidgetKit Extension (`TideHandLiveActivityWidget.swift`)
 
-- Keep `loadCachedAvatarImage` strictly scoped to flat sanitized `*.png` files in `<AppGroup>/live-activity-avatars/` (zero new directory traversal surface) and bump `WidgetAvatarImageCache.countLimit` from `16` to `24`.
-- Add a subtle `0.75 pt` hairline inner ring around `avatarKind == "image"` (`Color.white.opacity(0.16)` on Dynamic Island / Dark Mode, `Color.black.opacity(0.08)` in Light Mode) while preserving `.privacySensitive()` redaction to the Clasp Tide brand mark on locked screens.
+- `TideHandLiveActivityWidget.swift`:
+  - Keep `loadCachedAvatarImage` strictly scoped to flat sanitized `*.png` files in `<AppGroup>/live-activity-avatars/` (zero new directory traversal surface) and bump `WidgetAvatarImageCache.countLimit` from `16` to `24`.
+  - Add a subtle `0.75 pt` hairline inner ring (`.strokeBorder`) around `avatarKind == "image"` (`Color.white.opacity(0.16)` on Dynamic Island / Dark Mode, `Color.black.opacity(0.08)` in Light Mode) while preserving `.privacySensitive()` redaction to the Clasp Tide brand mark on locked screens.
+- Circular BOT vector presets apply a `0.86×` centered optical inset inside `NotificationAvatarRasterizer` / `NotificationAvatarStorage` (while Flow presets keep `1.0×` to align with their built-in `94×94` rounded frame) so companion ears, antennae, and limbs never clip against circular masks.
+- `packages/avatar-kit/src/schema.ts`: provide a Unicode grapheme-cluster regex fallback for `isSingleGrapheme` and `entityInitial` on JS runtimes lacking `Intl.Segmenter` (React Native Hermes) so composite / ZWJ emojis (`👨‍💻`, `❤️‍🔥`, `👍🏽`, `🇺🇸`, `1️⃣`) validate consistently across Desktop, iPhone, and iPad.
 
 ### 5. Android Live Updates (`TideHandLiveActivityModule.kt` & `LiveActivityDelivery.kt`)
 
@@ -90,3 +93,12 @@ Reuse the existing CoreGraphics (`NotificationAvatarRasterizer`) and Android Can
 3. Changing an active BOT/Flow's avatar updates `avatarFileName` and refreshes the active Live Activity immediately without stale cache collisions.
 4. Lock-screen privacy redaction stays intact: iOS `.privacySensitive()` still masks image/preset avatars to the Clasp Tide brand mark when locked; Android `publicNotification` never attaches `setLargeIcon`.
 5. Native contracts, Swift SDK typecheck (`TideHandPushSealModule.swift`, `TideHandLiveActivityModule.swift`, `TideHandLiveActivityWidget.swift`), mobile unit tests, guard tests (`tests/guards/mobile-native-contracts.test.ts`), and `pnpm check:system-skills` all pass.
+
+## Follow-up interaction checks
+
+- Derive the visual and tap destination from the same selected run. Open the host-scoped Flow run detail (including the run ID), even when several runs share a Flow. Keep BOT session and actionable attention destinations intact. Opening a Flow definition alone does not subscribe to all remote runs.
+- Warm only the selected visual. More than 48 concurrent targets must not evict one another in a continuous render loop. Respect the local opt-out.
+- Show a running wave at zero completed steps on the compact island. After the first completion, show a bounded progress ring with a visible track. Keep the Flow badge inside the minimal island ring and allow moderate title scaling in expanded mode.
+- Keep composite avatar glyphs intact on clients without a segmenter. Use a safe fallback if an Android cluster exceeds the rendering budget. Do not promote incomplete PNG writes to cache hits.
+- Verify by following a live run on phone and tablet, leaving the app, expanding and tapping the activity, and checking the selected run, avatar and eventual dismissal. Test notification shade and locked privacy separately.
+- A pending item from a different host must not borrow a same-name entity or matching run ID from the active host. Use its sanitized name and a fallback badge, and leave the review destination scoped to the originating host.

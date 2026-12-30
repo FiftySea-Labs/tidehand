@@ -535,7 +535,7 @@ private struct TideHandEntityAvatarGraphic: View {
           .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
           .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-              .stroke(
+              .strokeBorder(
                 onIsland || colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
                 lineWidth: 0.75
               )
@@ -597,6 +597,26 @@ private struct TideHandEntityAvatarView: View {
             .offset(x: size * 0.04, y: size * 0.04)
         }
       }
+  }
+}
+
+private struct TideHandIslandProgressRing: View {
+  let completed: Int
+  let total: Int
+  let tint: Color
+
+  var body: some View {
+    let progress = CGFloat(max(0, min(completed, total))) / CGFloat(max(1, total))
+    ZStack {
+      Circle().stroke(Color.white.opacity(0.28), lineWidth: 2)
+      Circle()
+        .trim(from: 0, to: progress)
+        .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+        .rotationEffect(.degrees(-90))
+    }
+    .frame(width: 18, height: 18)
+    .accessibilityElement()
+    .accessibilityValue(Text("\(completed) / \(total)"))
   }
 }
 
@@ -934,6 +954,7 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
                 .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(TideHandPalette.islandPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .privacySensitive()
               if state.runningCount > 1 && state.status == "running" {
                 Text("+\(state.runningCount - 1)")
@@ -1065,15 +1086,11 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(tint)
         } else if isDeterminateFlow {
-          Gauge(
-            value: Double(min(state.stepCompleted, state.stepTotal)),
-            in: 0...Double(max(1, state.stepTotal))
-          ) {
-            EmptyView()
+          if state.stepCompleted > 0 {
+            TideHandIslandProgressRing(completed: state.stepCompleted, total: state.stepTotal, tint: tint)
+          } else {
+            TideHandMiniWaveView(color: tint, scale: 0.95)
           }
-          .gaugeStyle(.accessoryCircularCapacity)
-          .tint(tint)
-          .frame(width: 18, height: 18)
         } else if state.runningCount > 1 {
           HStack(spacing: 4) {
             TideHandMiniWaveView(color: tint, scale: 0.88)
@@ -1097,15 +1114,10 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
           .font(.system(size: 15, weight: .semibold))
           .foregroundStyle(tint)
       } else if isDeterminateFlow {
-        Gauge(
-          value: Double(min(state.stepCompleted, state.stepTotal)),
-          in: 0...Double(max(1, state.stepTotal))
-        ) {
-          EmptyView()
+        ZStack {
+          TideHandIslandProgressRing(completed: state.stepCompleted, total: state.stepTotal, tint: tint)
+          TideHandEntityAvatarView(state: state, size: 13, onIsland: true)
         }
-        .gaugeStyle(.accessoryCircularCapacity)
-        .tint(tint)
-        .frame(width: 19, height: 19)
       } else {
         TideHandEntityAvatarView(
           state: state,
