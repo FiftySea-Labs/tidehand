@@ -2,6 +2,7 @@ import {
   attentionMatchesScopedRuns,
   formatDelegationChainLabel,
   isDelegatedAttention,
+  hasApprovalContext,
   isReadonlyDelegatedApproval,
   normalizeReadonlyApprovalOutcome,
   resolveAttentionExecutor,
@@ -20,7 +21,6 @@ import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { SwapNumber } from '../../ui/motion/SwapNumber';
 import { toast } from '../../ui/toast';
-import { hasApprovalContext } from './approval-context';
 import { AttentionCardView, resolveDesktopPresentation } from './AttentionCardView';
 import { ReadonlyApprovalWaitingBar } from './ReadonlyApprovalWaitingBar';
 import { UnsentFormDraftPanel } from './UnsentFormDraftPanel';

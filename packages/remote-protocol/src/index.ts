@@ -5,6 +5,7 @@ export * from './a2ui';
 export * from './a2ui-action-message';
 export * from './artifact-sandbox';
 export * from './attention-presentation';
+export * from './approval-context';
 export * from './attention-lineage';
 export * from './trusted-upgrade-eligibility';
 export * from './entity-attention';

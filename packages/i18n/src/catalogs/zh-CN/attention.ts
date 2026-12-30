@@ -203,6 +203,7 @@ export const zhCNAttention = {
   'attention.ui.expiresInHours': '{hours} 小时内有效',
   'attention.ui.expiresInMinutes': '{minutes} 分钟内有效',
   'attention.ui.expiresSoon': '即将过期',
+  'attention.ui.insufficientContext': '审批信息不完整，请查看原对话或拒绝。',
   'attention.ui.waitingAdminPrompt': '该操作需要管理员审批，请等待或联系管理员处理',
   'attention.ui.waitingAdminCategory': '受限操作 · {category}',
   'attention.ui.waitingAdminApproved': '管理员已批准，继续执行…',

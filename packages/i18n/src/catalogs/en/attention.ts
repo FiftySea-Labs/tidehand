@@ -220,6 +220,7 @@ export const enAttention = {
   'attention.ui.expiresInHours': '{hours}h left',
   'attention.ui.expiresInMinutes': '{minutes}m left',
   'attention.ui.expiresSoon': 'Expiring soon',
+  'attention.ui.insufficientContext': 'Request details are missing. Check the original conversation or decline.',
   'attention.ui.waitingAdminPrompt': 'This action requires host admin approval. Please wait or contact the admin.',
   'attention.ui.waitingAdminCategory': 'Restricted action · {category}',
   'attention.ui.waitingAdminApproved': 'Approved by admin, resuming…',

@@ -2,6 +2,7 @@ import {
   buildFallbackAttentionPresentation,
   extractAttentionPresentation,
   formatBytesCompact,
+  hasApprovalContext,
   isReadonlyDelegatedApproval,
   isTrustedUpgradeEligibleApprovalDetails,
   resolveAttentionExecutor,
@@ -14,7 +15,6 @@ import {
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
-import { hasApprovalContext } from './approval-context';
 import { invoke } from '../../app/host';
 import { openBrowserDock } from '../../features/browser/browser-dock-store';
 import { href } from '../../app/navigation';

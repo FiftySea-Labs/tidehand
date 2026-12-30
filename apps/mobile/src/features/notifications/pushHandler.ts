@@ -1,5 +1,7 @@
 import { tMobile } from '../../i18n';
 import {
+  canQuickApproveDetails,
+  isReadonlyDelegatedApproval,
   openPushNotification,
   RemoteProtocolError,
   type RemoteCryptoProvider,
@@ -96,8 +98,16 @@ export async function executeLockScreenQuickApproval(params: {
       return { ok: false, code: 'BACKGROUND_DEADLINE_EXCEEDED' };
     }
     const target = list.find((item) => item.id === params.attentionId);
-    if (!target || target.status !== 'pending') {
+    if (
+      target?.status !== 'pending' ||
+      target.kind !== 'approval' ||
+      isReadonlyDelegatedApproval(target) ||
+      (target.expiresAt !== undefined && target.expiresAt <= now())
+    ) {
       return { ok: false, code: 'ATTENTION_INACTIVE' };
+    }
+    if (params.decision === 'allow' && !canQuickApproveDetails(target.details)) {
+      return { ok: false, code: 'HIGH_RISK_LOCKSCREEN_FORBIDDEN' };
     }
     if (params.expectedSummaryFragment) {
       const summary = String(target.details?.summary ?? '');

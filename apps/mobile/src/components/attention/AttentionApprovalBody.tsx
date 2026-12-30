@@ -15,6 +15,7 @@ export interface AttentionApprovalBodyProps {
   delegatedToOwner: boolean;
   highRisk: boolean;
   armedHighRisk: boolean;
+  missingContext: boolean;
   isTruncatedLocked: boolean;
   submitting: boolean;
   actionError: string | null;
@@ -42,6 +43,7 @@ export const AttentionApprovalBody = React.memo(function AttentionApprovalBody(p
     highRisk,
     armedHighRisk,
     isTruncatedLocked,
+    missingContext,
     submitting,
     actionError,
     canRememberForRun,
@@ -103,6 +105,9 @@ export const AttentionApprovalBody = React.memo(function AttentionApprovalBody(p
 
   return (
     <View style={{ gap: 8 }}>
+      {missingContext ? (
+        <Text style={{ color: theme.colors.textSecondary }}>{translateAny('attention.ui.insufficientContext')}</Text>
+      ) : null}
       <View style={styles.actionsPrimaryRow}>
         <Pressable
           disabled={submitting}
@@ -120,49 +125,53 @@ export const AttentionApprovalBody = React.memo(function AttentionApprovalBody(p
           </Text>
         </Pressable>
 
-        <Pressable
-          disabled={submitting || isTruncatedLocked}
-          onPress={() => void onApproval('allow')}
-          style={[
-            styles.btn,
-            styles.btnPrimary,
-            {
-              backgroundColor:
-                highRisk && armedHighRisk ? theme.colors.danger : highRisk ? 'transparent' : theme.colors.ctaNeutral,
-              borderWidth: highRisk && !armedHighRisk ? 1 : 0,
-              borderColor: theme.colors.dangerBorderSoft,
-              borderRadius: theme.radius.pill,
-              opacity: submitting || isTruncatedLocked ? 0.45 : 1,
-            },
-          ]}
-        >
-          <Text
-            style={{
-              color:
-                highRisk && !armedHighRisk
-                  ? theme.colors.dangerFg
-                  : highRisk && armedHighRisk
-                    ? theme.colors.onDanger
-                    : theme.colors.onCtaNeutral,
-              fontSize: 14,
-              fontWeight: '600',
-            }}
-            numberOfLines={1}
+        {!missingContext && (
+          <Pressable
+            disabled={submitting || isTruncatedLocked}
+            onPress={() => void onApproval('allow')}
+            style={[
+              styles.btn,
+              styles.btnPrimary,
+              {
+                backgroundColor:
+                  highRisk && armedHighRisk ? theme.colors.danger : highRisk ? 'transparent' : theme.colors.ctaNeutral,
+                borderWidth: highRisk && !armedHighRisk ? 1 : 0,
+                borderColor: theme.colors.dangerBorderSoft,
+                borderRadius: theme.radius.pill,
+                opacity: submitting || isTruncatedLocked ? 0.45 : 1,
+              },
+            ]}
           >
-            {isTruncatedLocked
-              ? translateAny('attention.ui.loadFullFirst')
-              : highRisk
-                ? armedHighRisk
-                  ? translateAny('attention.ui.highRiskMobileStep2')
-                  : translateAny('attention.ui.highRiskMobileStep1')
-                : presentation.capabilities.allowOnceLabel
-                  ? trLoc(presentation.capabilities.allowOnceLabel)
-                  : translateAny('attention.ui.allowOnce')}
-          </Text>
-        </Pressable>
+            <Text
+              style={{
+                color:
+                  highRisk && !armedHighRisk
+                    ? theme.colors.dangerFg
+                    : highRisk && armedHighRisk
+                      ? theme.colors.onDanger
+                      : theme.colors.onCtaNeutral,
+                fontSize: 14,
+                fontWeight: '600',
+              }}
+              numberOfLines={1}
+            >
+              {isTruncatedLocked
+                ? translateAny('attention.ui.loadFullFirst')
+                : highRisk
+                  ? armedHighRisk
+                    ? translateAny('attention.ui.highRiskMobileStep2')
+                    : translateAny('attention.ui.highRiskMobileStep1')
+                  : presentation.capabilities.allowOnceLabel
+                    ? trLoc(presentation.capabilities.allowOnceLabel)
+                    : translateAny('attention.ui.allowOnce')}
+            </Text>
+          </Pressable>
+        )}
       </View>
 
-      {!isTruncatedLocked && (canRememberForRun || canRememberForSession || canUpgradeTrusted || actionError) ? (
+      {!missingContext &&
+      !isTruncatedLocked &&
+      (canRememberForRun || canRememberForSession || canUpgradeTrusted || actionError) ? (
         <AttentionSecondaryApprovalPills
           language={language}
           disabled={submitting}

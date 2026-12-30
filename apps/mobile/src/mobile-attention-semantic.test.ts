@@ -48,6 +48,7 @@ test('Mobile attention controller forwards rememberForSession on non-high-risk a
     createdAt: 999_000,
     details: {
       toolName: 'edit_file',
+      path: 'notes.md',
       riskLevel: 'low',
       sessionApprovalEligible: true,
     },
@@ -61,6 +62,7 @@ test('Mobile attention controller forwards rememberForSession on non-high-risk a
     createdAt: 999_000,
     details: {
       toolName: 'run_shell',
+      command: 'echo hello',
       riskLevel: 'high',
       destructive: true,
       sessionApprovalEligible: true,
@@ -166,4 +168,39 @@ test('Mobile screens wire onLoadFullPayload and fallback leaves unknown sandboxe
     const src = readFileSync(resolve(mobileRoot, rel), 'utf8');
     assert.ok(src.includes('onLoadFullPayload={'), `Expected ${rel} to wire onLoadFullPayload`);
   }
+});
+
+test('old and delegated approvals never acquire a remembered rule without a visible operation', async () => {
+  const { client, calls } = makeStubClient();
+  const ctrl = createAttentionController(client);
+  const item: MobileAttentionItem = {
+    id: 'legacy',
+    version: 1,
+    runId: 'r',
+    kind: 'approval',
+    status: 'pending',
+    createdAt: Date.now(),
+    details: {
+      toolName: 'write_file',
+      riskLevel: 'low',
+      summary: 'Save document',
+      sessionApprovalEligible: true,
+      runApprovalEligible: true,
+    },
+  };
+  ctrl.hydrate([item, { ...item, id: 'readonly', delegatedToOwner: true, details: {} }]);
+  await assert.rejects(
+    ctrl.respond({ attentionId: 'legacy', decision: 'allow', rememberForRun: true, rememberForSession: true }),
+    { code: 'APPROVAL_DETAILS_REQUIRED' },
+  );
+  for (const decision of ['allow', 'deny'] as const) {
+    await assert.rejects(ctrl.respond({ attentionId: 'readonly', decision }), { code: 'ACL_FORBIDDEN' });
+  }
+  assert.equal(calls.length, 0);
+  await ctrl.respond({ attentionId: 'legacy', decision: 'deny' });
+  assert.equal(calls[0]?.input.decision, 'deny');
+  ctrl.hydrate([{ ...item, version: 2, details: { ...item.details, args: { path: 'notes.md' } } }]);
+  await ctrl.respond({ attentionId: 'legacy', decision: 'allow' });
+  assert.equal(calls[1]?.input.expectedVersion, 2);
+  ctrl.dispose();
 });
