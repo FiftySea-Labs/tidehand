@@ -1,11 +1,18 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
+import { isUnansweredReply } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
-import { isFailedDisplayRun, type ControlActionRecord, type Run } from '../../../../shared/host';
+import {
+  dismissedBotReply,
+  findUnansweredSessionRun,
+  isFailedDisplayRun,
+  type ControlActionRecord,
+  type Run,
+} from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
-import { createHostAction, HostFailure, invoke, refreshHostScopes } from '../../../app/host';
+import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostScopes } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
-import { canSwitchBotModelForHost } from '../../../app/remote-privilege-gates';
+import { canChatWithBotForHost, canSwitchBotModelForHost } from '../../../app/remote-privilege-gates';
 import { useI18n, usePreferences } from '../../../i18n/preferences';
 import {
   collectA2uiBlocksFromMessages,
@@ -25,7 +32,7 @@ import {
   createChatVirtualizer,
   estimateChatMessageHeight,
 } from '../../../shared/execution/createChatVirtualizer';
-import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
+import { ChatTurnErrorCard, DismissedReplyRow } from '../../../shared/execution/ChatTurnErrorCard';
 import type { DesktopConversationShareController } from '../../../shared/execution/ConversationShareOverlay';
 import { resolveDesktopFailedTurnEditableUserMessage } from '../../../shared/execution/failedTurnRecovery';
 import type { ModelSetupBannerMode } from './bot-page-actions';
@@ -111,7 +118,7 @@ export interface BotTranscriptBodyProps {
   onSendMessage: (text: string) => void;
   onOpenMemoryPanel?: () => void;
   onInsertDraft: (text: string) => void;
-  onDismissFailedRun: (runId: string) => void;
+  onDismissFailedRun: (runId: string | null) => void;
   onNotice: (text: string) => void;
   onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
@@ -165,6 +172,41 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   const remote = useRemoteContext();
   const { formatError } = useI18n();
   const resetRetryAction = createHostAction();
+  const canRetry = () => !props.session?.archived && canChatWithBotForHost(remote.activeHost(), props.bot);
+  // A busy BOT can push every turn of an older session out of its recent run list.
+  const recoveryRuns = createHostQuery<unknown>(
+    'runs.list',
+    () =>
+      !props.latestRun &&
+      props.runsById.size === 0 &&
+      !props.inProgress &&
+      !props.loading &&
+      props.sessionId &&
+      props.transcript.at(-1)?.role === 'user'
+        ? { botId: props.bot.id, sessionId: props.sessionId, limit: 30, projection: 'chat' }
+        : undefined,
+    true,
+    { scopes: ['runs', 'inbox_triage'] },
+  );
+  const recoveryRun = createMemo(() => {
+    if (props.latestRun) return props.latestRun;
+    const tail = props.transcript.at(-1);
+    if (!props.sessionId || tail?.role !== 'user') return;
+    const runs = recoveryRuns.data();
+    if (Array.isArray(runs)) return findUnansweredSessionRun(runs, props.bot.id, props.sessionId, tail);
+  });
+  const dismissedReply = createMemo(() => {
+    if (props.inProgress) return;
+    const reply = dismissedBotReply(recoveryRun(), props.dismissedFailedRunId);
+    return reply && isUnansweredReply(reply, props.transcript.at(-1)) ? reply : undefined;
+  });
+  // Once the host confirms dismissal, an Inbox restore must be able to show the full card again.
+  createEffect(
+    () => recoveryRun()?.errorDismissed && recoveryRun()?.id === props.dismissedFailedRunId,
+    (confirmed) => {
+      if (confirmed) props.onDismissFailedRun(null);
+    },
+  );
 
   const streamHold = createDesktopBotRunStreamHold({
     sessionKey: () => (props.sessionId ? `${props.bot.id}:${props.sessionId}` : props.bot.id),
@@ -637,14 +679,21 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
           )}
         </Show>
 
+        <Show when={dismissedReply()}>
+          {(reply) => (
+            <DismissedReplyRow
+              reply={reply()}
+              retrying={props.actionPending || resetRetryAction.pending()}
+              onRetry={canRetry() ? () => props.onRetryRun(reply().runId) : undefined}
+            />
+          )}
+        </Show>
         <Show
           when={
-            isFailedDisplayRun(props.latestRun) &&
-            !props.inProgress &&
-            props.dismissedFailedRunId !== props.latestRun?.id
+            isFailedDisplayRun(recoveryRun()) && !props.inProgress && props.dismissedFailedRunId !== recoveryRun()?.id
           }
         >
-          <Show when={props.latestRun}>
+          <Show when={recoveryRun()}>
             {(failed) => {
               const editableUser = () => resolveDesktopFailedTurnEditableUserMessage(failed(), props.transcript);
               return (
@@ -672,9 +721,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                           );
                         }
                   }
-                  onRetry={
-                    props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)
-                  }
+                  onRetry={canRetry() ? () => props.onRetryRun(failed().id) : undefined}
                   onEditAndResend={
                     props.bot.archived || props.session?.archived || !editableUser()
                       ? undefined
@@ -684,8 +731,9 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                         }
                   }
                   onDismiss={() => {
-                    props.onDismissFailedRun(failed().id);
-                    persistFailedTurnDismiss(props.session?.id, failed().id);
+                    const runId = failed().id;
+                    props.onDismissFailedRun(runId);
+                    persistFailedTurnDismiss(props.sessionId, runId);
                   }}
                   onSwitched={() =>
                     refreshHostScopes([

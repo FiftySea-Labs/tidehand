@@ -2,12 +2,24 @@ import {
   deriveLiveFailedRunTriggerFields,
   isInteractiveAssistantMessageRetryable,
   isScheduleFailedTurn,
+  isUnansweredReply,
   resolveFailedTurnEditableUserMessage,
   type LiveFailedRunTriggerFields,
 } from '@tidehand/remote-protocol';
 import type { MobileChatMessage, MobileFailedRunSummary } from './botChatStore';
 
 export { deriveLiveFailedRunTriggerFields, isScheduleFailedTurn, type LiveFailedRunTriggerFields };
+
+export function mobileFailedTurnPresentation(
+  failed: MobileFailedRunSummary | undefined,
+  lastMessage: MobileChatMessage | undefined,
+  streaming: boolean,
+): 'card' | 'compact' | 'hidden' {
+  if (!failed || streaming) return 'hidden';
+  if (!failed.errorDismissed) return 'card';
+  if (failed.trigger || failed.retryable === false || !isUnansweredReply(failed, lastMessage)) return 'hidden';
+  return 'compact';
+}
 
 /**
  * Returns true when a settled assistant message in a BOT chat can be regenerated

@@ -24,7 +24,7 @@ import {
 import { portableCompressionProvider } from '@tidehand/remote-protocol/noble';
 import { nodeCompressionProvider, nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { createRelayTransportLink } from '@tidehand/remote-client';
-import type { Item, Store } from '../../shared/host';
+import type { Item, Run, Store } from '../../shared/host';
 import { mapRemoteTopicEventToRendererDispatch } from '../desktop/remote-event-router';
 import { downloadArtifactFromRemoteHost } from '../remote-client/transfers';
 import { inferWatchedScopes, shouldRefreshForScopes } from '../../renderer/app/query-stabilizer';
@@ -837,6 +837,9 @@ test('AC-RP-7: system proxy parsing, HTTP CONNECT tunnel agent, diagnostics, rel
 
 test('conversations.openBot exposes latestFailedRun when newest session run failed and clears once superseded', async () => {
   const store = createMemoryStore();
+  let outsideWindow = false;
+  let answered = false;
+  const sessionLookups: unknown[] = [];
   let runs: unknown[] = [
     {
       id: 'run-failed-1',
@@ -865,10 +868,15 @@ test('conversations.openBot exposes latestFailedRun when newest session run fail
       if (action === 'conversations.page') {
         return {
           ok: true,
-          value: { items: [{ id: 'm1', seq: 1, role: 'user', text: 'hi', createdAt: 200 }], hasMore: false },
+          value: {
+            items: [{ id: 'm1', seq: 1, role: answered ? 'assistant' : 'user', text: 'hi', createdAt: 200 }],
+            hasMore: false,
+          },
         };
       }
       if (action === 'runs.list') {
+        if (input.sessionId) sessionLookups.push(input);
+        else if (outsideWindow) return { ok: true, value: [] };
         return { ok: true, value: runs };
       }
       return { ok: true, value: [] };
@@ -920,6 +928,48 @@ test('conversations.openBot exposes latestFailedRun when newest session run fail
   const vSteered = afterSteered.value as { latestFailedRun: { id: string; error: string } | null };
   assert.equal(vSteered.latestFailedRun?.id, 'run-failed-1');
 
+  const original = runs[0] as Run;
+  const dismiss = (trigger: string, origin = {}) => {
+    runs[0] = { ...original, errorDismissed: true, request: { ...original.request, trigger, origin } };
+    return gateway.dispatchInvoke(device, 'conversations.openBot', { botId: 'bot-1' });
+  };
+  const compact = await dismiss('bot_message');
+  assert.equal(compact.ok, true);
+  const summary = compact.value as { latestFailedRun: unknown; dismissedFailedRun: unknown };
+  assert.equal(summary.latestFailedRun, null, 'legacy clients must not reopen the full error card');
+  assert.deepEqual(summary.dismissedFailedRun, {
+    runId: 'run-failed-1',
+    status: 'failed',
+    error: 'MODEL_DUPLICATE_DISPATCH',
+    triggerKind: 'bot_message',
+    userMessageId: 'm1',
+    errorDismissed: true,
+  });
+  for (const automated of [await dismiss('schedule'), await dismiss('bot_message', { delegationWakeup: true })]) {
+    assert.equal(automated.ok, true);
+    assert.equal((automated.value as Record<string, unknown>).dismissedFailedRun, undefined);
+  }
+  await dismiss('bot_message');
+  assert.equal(sessionLookups.length, 0);
+  outsideWindow = true;
+  const older = await gateway.dispatchInvoke(device, 'conversations.openBot', {
+    botId: 'bot-1',
+    sessionId: 's1',
+    ifNoneMatch: (compact.value as { etag: string }).etag,
+    ifNoneMatchSessionId: 's1',
+  });
+  assert.equal(older.ok, true);
+  assert.equal((older.value as { pageUnchanged: boolean }).pageUnchanged, true);
+  assert.deepEqual((older.value as typeof summary).dismissedFailedRun, summary.dismissedFailedRun);
+  assert.deepEqual(sessionLookups, [{ botId: 'bot-1', sessionId: 's1', limit: 30, origin: { principalId: 'owner' } }]);
+  answered = true;
+  const answeredPage = await gateway.dispatchInvoke(device, 'conversations.openBot', { botId: 'bot-1' });
+  assert.equal(answeredPage.ok, true);
+  assert.equal((answeredPage.value as typeof summary).dismissedFailedRun, undefined);
+  assert.equal(sessionLookups.length, 1);
+  answered = false;
+  outsideWindow = false;
+
   // Once a newer succeeded run lands in the same session, latestFailedRun must be null even if a
   // newer steered placeholder run was created during that succeeded run.
   runs = [
@@ -946,6 +996,7 @@ test('conversations.openBot exposes latestFailedRun when newest session run fail
   assert.equal(second.ok, true);
   const v2 = second.value as { latestFailedRun: unknown };
   assert.equal(v2.latestFailedRun, null);
+  assert.equal((second.value as Record<string, unknown>).dismissedFailedRun, undefined);
 });
 
 test('runs.list omits reasoning and steps on historical failed runs to preserve 700 KiB relay frame budget', () => {

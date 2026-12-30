@@ -212,6 +212,7 @@ export interface MobileFailedRunSummary {
   runId: string;
   status: 'failed' | 'interrupted';
   error: string;
+  errorDismissed?: boolean;
   errorDetail?: MobileRunErrorDetail;
   startedAt?: number;
   endedAt?: number;

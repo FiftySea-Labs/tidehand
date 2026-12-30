@@ -1,5 +1,6 @@
 import {
   buildEffectiveAclSignature,
+  canChatWithBotAcl,
   canConfigureHostModels,
   canCreateBotSession,
   canCreateGroupSession,
@@ -33,6 +34,13 @@ function toHostAclContext(host: RemoteHostPublicEntry | undefined): AclEvalConte
  */
 export function buildRemoteHostAclSignature(effectiveAcl: EffectiveAclView | null | undefined): string {
   return buildEffectiveAclSignature(effectiveAcl);
+}
+
+export function canChatWithBotForHost(
+  host: RemoteHostPublicEntry | undefined,
+  bot: { id: string; archived?: boolean },
+) {
+  return canChatWithBotAcl(toHostAclContext(host), bot);
 }
 
 /**

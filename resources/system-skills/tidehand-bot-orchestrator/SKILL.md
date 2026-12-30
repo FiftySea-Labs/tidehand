@@ -29,6 +29,8 @@ Use this Skill when creating/updating BOTs or coordinating work across ephemeral
 
 ## BOT Lifecycle & Self-Profile Management
 
+- When the last prompt in a one-to-one BOT conversation has no reply, check its run status before suggesting a resend. Closing the failure card or dismissing the Inbox item clears the alert. Desktop and Mobile keep a quiet **Reply failed** or **Reply interrupted** line under the unanswered prompt. Use **Retry** there when permitted to reuse the original input and attachments. **Inbox → Handled → Restore** brings the full card back. A new turn replaces the line.
+
 - Always call `list_bots` first to inspect existing workspace BOTs, live runtime status (`idle` / `running` / `waiting_approval` / `waiting_input`), and groups before creating a new BOT.
 - When the user asks to create, update, rename, change avatar, reorganize into groups, or archive a BOT, do it directly via `create_bot`, `update_bot`, `manage_bot_group`, and `archive_bot` instead of telling the user to do it manually.
 - Omit `botId` in `get_bot` or `update_bot` for your own profile. Keep existing avatars during unrelated edits. Omit `avatar` on creation for automatic assignment from the 152 Default companions in 13 groups, including People with 24 professions, or pick any of the 216 BOT presets across the five style packs (Default, Editorial Ink, Origami, Bauhaus, and Signal) explicitly.

@@ -55,7 +55,6 @@ import { clearDraftCropRegion } from '../../shared/execution/annotation-crop-sto
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
 import { BOT_SEND_REFRESH_SCOPES, createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
-import { persistFailedTurnDismiss } from './page/dismissFailedBotTurn';
 import { hasScopedPendingAskUser, resolveSessionDisplayActiveRun } from './page/session-attention-state';
 import { isInternalProactiveReflectionRun, isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
@@ -205,7 +204,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
           }
         : undefined,
     true,
-    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'] },
+    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'] },
   );
   const turnChanges = createHostQuery<TurnChangeSetSummary[]>(
     'turnChanges.list',
@@ -622,7 +621,6 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
 
   function retryRun(runId: string) {
     if (inProgress() || props.bot.archived || session()?.archived) return;
-    setDismissedFailedRunId(null);
     void action.execute(
       () =>
         invoke('conversations.retry', {
@@ -867,11 +865,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
               setDraft((prev) => (prev ? `${prev}\n${text}` : text));
               queueMicrotask(() => inputEl?.focus());
             }}
-            onDismissFailedRun={(runId) => {
-              setDismissedFailedRunId(runId);
-              const sid = resolvedSessionId();
-              if (sid) persistFailedTurnDismiss(sid, runId);
-            }}
+            onDismissFailedRun={setDismissedFailedRunId}
             onNotice={emitNotice}
             share={share}
             getScrollElement={() => scrollEl}

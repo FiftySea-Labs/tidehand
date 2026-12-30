@@ -18,6 +18,8 @@ export const enErrors = defineMessages('errors', {
   'errors.ui.working': 'Working…',
   'errors.turn.title': 'Could not finish this turn',
   'errors.turn.interruptedTitle': 'This turn was interrupted',
+  'errors.turn.replyFailed': 'Reply failed',
+  'errors.turn.replyInterrupted': 'Reply interrupted',
   'errors.turn.editAndResend': 'Edit & resend',
   'errors.turn.viewSchedule': 'View schedule',
   'errors.turn.technicalDetails': 'Technical details',

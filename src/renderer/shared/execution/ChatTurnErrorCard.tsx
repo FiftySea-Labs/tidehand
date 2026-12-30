@@ -1,6 +1,6 @@
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { formatToolDenialSummary, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
-import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
+import { deriveMessageTriggerMeta, isRetryRestricted, type DismissedBotReply } from '@tidehand/remote-protocol';
 import type { JSX } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
@@ -16,6 +16,26 @@ import { timestamp } from '../../ui/live';
 import { resolveDesktopFailedTurnScheduleId } from './failedTurnRecovery';
 import { MessageSteps } from './MessageSteps';
 import './chat-turn-error-card.css';
+
+export function DismissedReplyRow(props: { reply: DismissedBotReply; retrying?: boolean; onRetry?: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div class="chat-dismissed-reply">
+      <span aria-hidden="true">
+        <Icon name="alertCircle" size="sm" />
+      </span>
+      <span>
+        {t(props.reply.status === 'interrupted' ? 'errors.turn.replyInterrupted' : 'errors.turn.replyFailed')}
+      </span>
+      <Show when={props.onRetry && !isRetryRestricted(props.reply.error)}>
+        <span aria-hidden="true">·</span>
+        <button type="button" disabled={props.retrying} onClick={() => props.onRetry?.()}>
+          {t('common.action.retry')}
+        </button>
+      </Show>
+    </div>
+  );
+}
 
 function isModelConfigErrorCode(code: string | undefined): boolean {
   if (!code) return false;
@@ -99,11 +119,9 @@ export function ChatTurnErrorCard(props: {
     Boolean(
       props.hasSessionModelOverride && props.onResetModelAndRetry && isModelConfigError() && isRetryableTrigger(),
     );
-  const isRemoteRestricted = () =>
-    errorCode() === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || errorCode() === 'REMOTE_PRIVILEGE_REQUIRED';
   const isRetryableTrigger = () =>
     props.run.request.trigger === 'bot_message' || props.run.request.trigger === 'group_message';
-  const showRetryAction = () => Boolean(props.onRetry && !isRemoteRestricted() && isRetryableTrigger());
+  const showRetryAction = () => Boolean(props.onRetry && !isRetryRestricted(errorCode()) && isRetryableTrigger());
   const showEditAndResendAction = () => Boolean(props.onEditAndResend && isRetryableTrigger());
 
   const titleText = () =>

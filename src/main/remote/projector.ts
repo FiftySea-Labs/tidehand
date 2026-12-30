@@ -792,6 +792,7 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
       latestFailedRun: obj.latestFailedRun
         ? projectRunSummary(obj.latestFailedRun, { includeFailedDetail: true })
         : null,
+      ...(obj.dismissedFailedRun ? { dismissedFailedRun: sanitizeGenericValue(obj.dismissedFailedRun) } : {}),
       turnChanges: projectRemoteResult('turnChanges.list', obj.turnChanges ?? []),
       controlActions: projectRemoteResult('controlActions.list', obj.controlActions ?? []),
     };

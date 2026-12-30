@@ -5,6 +5,7 @@
  */
 
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import type { DismissedBotReply } from './failed-turn-recovery';
 
 import type { SessionsOverviewRequestDto, SessionsOverviewResponseDto } from './sessions-overview';
 
@@ -464,6 +465,7 @@ export interface CoreHostActionSchemaMap {
       etag?: string;
       activeRuns: RunSummaryDto[];
       latestFailedRun: RunSummaryDto | null;
+      dismissedFailedRun?: DismissedBotReply;
       turnChanges: Array<Record<string, unknown>>;
       controlActions: ControlActionSummaryDto[];
     };

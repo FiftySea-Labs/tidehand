@@ -81,7 +81,7 @@ export function BotPage(props: BotPageProps) {
     {
       // Ephemeral local/remote run stream overlays deliver incremental text/reasoning deltas directly;
       // exclude `runs:delta` so active streaming never triggers full `runs.list` IPC refetches.
-      scopes: ['runs', 'runs:step', 'run_events', 'run_attempts'],
+      scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'],
     },
   );
   const activeDelegations = createHostQuery<AsyncBotTaskItem[]>(

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
+import { isRetryRestricted } from '@tidehand/remote-protocol';
 import { formatToolDenialSummary, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import type { MobileFailedRunSummary } from '../features/bots/botChatStore';
 import { isScheduleFailedTurn } from '../features/bots/failedTurnRecovery';
@@ -9,6 +10,48 @@ import { formatMobileError, tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RunActivityPanel } from './RunActivityPanel';
+
+export function DismissedReplyRow({
+  failedRun,
+  language,
+  retrying,
+  onRetry,
+}: {
+  failedRun: MobileFailedRunSummary;
+  language: MobileLanguage;
+  retrying: boolean;
+  onRetry?: (failedRun: MobileFailedRunSummary) => void;
+}) {
+  const { theme } = useMobileTheme();
+  const label = tMobile(
+    language,
+    failedRun.status === 'interrupted' ? 'errors.turn.replyInterrupted' : 'errors.turn.replyFailed',
+  );
+  return (
+    <View style={styles.dismissedReply}>
+      <Reicon name="alertCircle" color={theme.colors.dangerFg} size={14} boxSize={16} />
+      <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{label}</Text>
+      {onRetry && !isRetryRestricted(failedRun.error) ? (
+        <>
+          <Text accessible={false} style={{ color: theme.colors.muted }}>
+            ·
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: retrying, busy: retrying }}
+            disabled={retrying}
+            onPress={() => onRetry(failedRun)}
+            style={({ pressed }) => [styles.dismissedRetry, { opacity: pressed || retrying ? 0.55 : 1 }]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+              {tMobile(language, 'common.action.retry')}
+            </Text>
+          </Pressable>
+        </>
+      ) : null}
+    </View>
+  );
+}
 
 function isModelConfigErrorCode(code: string | undefined): boolean {
   if (!code) return false;
@@ -180,9 +223,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     steps: failedRun.steps,
     stepNotes: failedRun.stepNotes,
   });
-  const isRemoteRestricted =
-    failedRun.error === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || failedRun.error === 'REMOTE_PRIVILEGE_REQUIRED';
-  const canOfferRetry = Boolean(props.onRetry && !isRemoteRestricted && failedRun.retryable !== false);
+  const canOfferRetry = Boolean(props.onRetry && !isRetryRestricted(failedRun.error) && failedRun.retryable !== false);
   const canOfferEditAndResend = Boolean(props.onEditAndResend && failedRun.retryable !== false);
   const canOfferOpenSchedule = Boolean(props.onOpenSchedule && isScheduleFailedTurn(failedRun));
 
@@ -422,6 +463,17 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
 });
 
 const styles = StyleSheet.create({
+  dismissedReply: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 44,
+    gap: 6,
+  },
+  dismissedRetry: {
+    minWidth: 44,
+    minHeight: 44,
+    justifyContent: 'center',
+  },
   wrap: {
     gap: 8,
   },

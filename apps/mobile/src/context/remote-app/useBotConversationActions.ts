@@ -550,20 +550,14 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
 
   const retryBotMessage = useCallback(
     async (botId: string, sessionId: string, messageId?: string, runId?: string) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl) return;
-      const prevFailed = useRunStreamStore.getState().failedRunBySession[sessionId] ?? null;
-      useRunStreamStore.getState().setSessionFailedRun(sessionId, null);
-      let res: { runId?: string };
-      try {
-        res = await ctrl.retryMessage(botId, sessionId, messageId, runId);
-      } catch (err) {
-        if (prevFailed) {
-          useRunStreamStore.getState().setSessionFailedRun(sessionId, prevFailed);
-        }
-        throw err;
-      }
+      const ctrl = requireOnlineHandle(chatCtrlRef.current);
+      const res = await ctrl.retryMessage(botId, sessionId, messageId, runId);
+      if (chatCtrlRef.current !== ctrl) return;
       if (res.runId) {
+        const store = useRunStreamStore.getState();
+        if (runId && store.failedRunBySession[sessionId]?.runId === runId) {
+          store.setSessionFailedRun(sessionId, null);
+        }
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
         useRunStreamStore.getState().updateActiveRuns((prev) => ({
           ...prev,

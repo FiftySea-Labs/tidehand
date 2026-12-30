@@ -3,10 +3,26 @@ import test from 'node:test';
 import {
   deriveLiveFailedRunTriggerFields,
   isInteractiveAssistantMessageRetryable,
+  isRetryRestricted,
   isScheduleFailedTurn,
   isScheduleTriggerKind,
+  isUnansweredReply,
   resolveFailedTurnEditableUserMessage,
 } from './failed-turn-recovery';
+
+test('dismissed replies match only the current user prompt, including legacy messages without a run ID', () => {
+  const failure = { runId: 'r1', userMessageId: 'u1', triggerKind: 'bot_message' };
+  const user = { id: 'u1', role: 'user' };
+  assert.equal(isUnansweredReply(failure, undefined), false);
+  assert.equal(isUnansweredReply(failure, user), true);
+  assert.equal(isUnansweredReply(failure, { ...user, id: 'u2' }), false);
+  assert.equal(isUnansweredReply(failure, { ...user, runId: 'retried' }), false);
+  assert.equal(isUnansweredReply(failure, { ...user, role: 'assistant', runId: 'r1' }), false);
+  assert.equal(isUnansweredReply({ ...failure, triggerKind: 'follow_up' }, user), false);
+  assert.equal(isRetryRestricted('REMOTE_HOST_ACTION_LOCAL_ONLY'), true);
+  assert.equal(isRetryRestricted('REMOTE_PRIVILEGE_REQUIRED'), true);
+  assert.equal(isRetryRestricted('MODEL_PROTOCOL_TIMEOUT'), false);
+});
 
 test('isScheduleTriggerKind and isScheduleFailedTurn match schedule and schedule_trial strictly', () => {
   assert.equal(isScheduleTriggerKind('schedule'), true);

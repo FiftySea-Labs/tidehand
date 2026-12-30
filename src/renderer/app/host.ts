@@ -506,12 +506,15 @@ export interface HostActionExecuteOptions {
 export function createHostAction() {
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
+  // Solid can batch the pending signal across two clicks in the same task.
+  let executing = false;
   async function execute<T>(
     work: () => Promise<T>,
     onSuccess?: (result: T) => void,
     options?: HostActionExecuteOptions,
   ) {
-    if (pending()) return;
+    if (executing) return;
+    executing = true;
     setPending(true);
     setError(undefined);
     try {
@@ -527,6 +530,7 @@ export function createHostAction() {
     } catch (failure) {
       setError(failure);
     } finally {
+      executing = false;
       setPending(false);
     }
   }

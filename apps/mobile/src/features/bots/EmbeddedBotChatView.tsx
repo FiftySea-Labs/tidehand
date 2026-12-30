@@ -304,6 +304,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     [archivedConversations, conversations, resolvedSessionId],
   );
   const canSwitchModel = !bot?.archived && canSwitchBotModel(effectiveAcl, botId, activeConversation);
+  const canRecoverTurn = canChat && !bot?.archived && !activeConversation?.archived;
   const messages = useSessionMessages(resolvedSessionId);
   const hasMore = useSessionHasMore(resolvedSessionId);
   // Subscribe only to active run ID + status so per-token text deltas never re-render BotChatScreen.
@@ -937,10 +938,10 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             retryingFailedRunId={sendActions.retryingFailedRunId}
             hasSessionModelOverride={Boolean(activeConversation?.modelOverride)}
             onResetModelAndRetryFailedRun={
-              canChat && botId && resolvedSessionId ? handleResetModelAndRetryFailedRunCb : undefined
+              canRecoverTurn && botId && resolvedSessionId ? handleResetModelAndRetryFailedRunCb : undefined
             }
-            onRetryFailedRun={canChat ? sendActions.handleRetryFailedRun : undefined}
-            onEditFailedUserMessage={canChat ? sendActions.handleEditFailedUserMessage : undefined}
+            onRetryFailedRun={canRecoverTurn ? sendActions.handleRetryFailedRun : undefined}
+            onEditFailedUserMessage={canRecoverTurn ? sendActions.handleEditFailedUserMessage : undefined}
             onOpenSchedule={allowCreateSchedule ? handleOpenFailedSchedule : undefined}
             onInspectFailedRun={sendActions.handleInspectFailedRun}
             onDismissFailedRun={sendActions.handleDismissFailedRun}

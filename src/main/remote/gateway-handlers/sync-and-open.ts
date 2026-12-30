@@ -1,6 +1,13 @@
 import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
 import { type ActiveEntityRunInput, collectActiveEntityRunsFromList } from '../../../shared/active-entity-runs';
-import { isFailedDisplayRun, isSupersededSteerRun, type HostResponse, type Run } from '../../../shared/host';
+import {
+  dismissedBotReply,
+  findUnansweredSessionRun,
+  isFailedDisplayRun,
+  isSupersededSteerRun,
+  type HostResponse,
+  type Run,
+} from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { queryActiveRuns } from '../../storage/indexed-queries';
 import { isOwnerPolicy, isRunWaitingOnlyOnDelegatedApproval } from '../acl';
@@ -184,8 +191,8 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       if (!r || typeof r !== 'object') return false;
       return isActiveRunStatus((r as { status?: unknown }).status);
     });
-    const latestFailedRun = (() => {
-      if (!activeSessionId || visibleScopedRuns.length === 0) return null;
+    let newestSessionRun = (() => {
+      if (!activeSessionId || visibleScopedRuns.length === 0) return undefined;
       const sessionRuns = visibleScopedRuns
         .filter((r) => {
           if (!r || typeof r !== 'object') return false;
@@ -200,13 +207,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
           const tb = Number((b as { createdAt?: unknown }).createdAt ?? 0);
           return tb - ta;
         });
-      const newest = sessionRuns[0] as
-        | { status?: unknown; error?: unknown; errorDismissed?: unknown; steeredIntoRunId?: unknown }
-        | undefined;
-      if (isFailedDisplayRun(newest)) {
-        return newest;
-      }
-      return null;
+      return sessionRuns[0] as Run | undefined;
     })();
     const scopedTurnChanges =
       activeSessionId && turnChangesRes.ok
@@ -229,6 +230,20 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const rawPage = pageRes.ok
       ? ctx.aclEnforcer.filterRpcResult(policy, 'conversations.page', { botId }, pageRes.value)
       : null;
+    // Other sessions can fill the entire BOT-wide window. Keep its active subscriptions intact.
+    if (!newestSessionRun && activeSessionId && runsRes.ok) {
+      const tail = (rawPage as { items?: { id: string; role: string; runId?: string }[] } | null)?.items?.at(-1);
+      if (tail?.role === 'user') {
+        const scope = { botId, sessionId: activeSessionId };
+        const recent = await ctx
+          .invokeHostAction('runs.list', { ...scope, limit: 30, origin: { principalId: policy.id } })
+          .catch(() => undefined);
+        const scoped = recent?.ok && ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', scope, recent.value);
+        if (Array.isArray(scoped)) newestSessionRun = findUnansweredSessionRun(scoped, botId, activeSessionId, tail);
+      }
+    }
+    const latestFailedRun = isFailedDisplayRun(newestSessionRun) ? newestSessionRun : null;
+    const dismissedFailedRun = dismissedBotReply(newestSessionRun);
     const rewrittenPage = rawPage
       ? rewriteRemotePayloadProjectLinks(
           ctx.store,
@@ -264,6 +279,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         ...(etag ? { etag } : {}),
         activeRuns,
         latestFailedRun,
+        ...(dismissedFailedRun ? { dismissedFailedRun } : {}),
         turnChanges: Array.isArray(scopedTurnChanges) ? scopedTurnChanges : [],
         controlActions: Array.isArray(scopedControlActions) ? scopedControlActions : [],
       },

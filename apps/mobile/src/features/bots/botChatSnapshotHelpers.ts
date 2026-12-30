@@ -167,13 +167,15 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
           ? trigger.sourceId
           : undefined;
   const retryable =
-    typeof obj.retryable === 'boolean' ? obj.retryable : triggerKind ? triggerKind === 'bot_message' : true;
+    reqOrigin?.delegationWakeup !== true &&
+    (typeof obj.retryable === 'boolean' ? obj.retryable : triggerKind ? triggerKind === 'bot_message' : true);
   const source = obj.source === 'live' ? 'live' : 'hydrated';
   const errorDetail = asMobileRunErrorDetail(obj.errorDetail);
   return {
     runId,
     status,
     error,
+    errorDismissed: obj.errorDismissed === true,
     ...(errorDetail ? { errorDetail } : {}),
     ...(typeof startedAt === 'number' ? { startedAt } : {}),
     ...(typeof obj.endedAt === 'number' ? { endedAt: obj.endedAt } : {}),

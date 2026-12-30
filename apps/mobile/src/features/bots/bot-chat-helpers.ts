@@ -130,6 +130,7 @@ export interface RawOpenBotPayload<TSession, TMessage> {
   etag?: string;
   pageUnchanged?: boolean;
   latestFailedRun?: unknown;
+  dismissedFailedRun?: unknown;
   page?: {
     items?: TMessage[];
     messages?: TMessage[];
@@ -162,7 +163,9 @@ export function normalizeOpenBotResponse<TSession, TMessage, TRun, TFailed>(
     typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
   const activeRuns = normalizeRuns(raw?.activeRuns);
   const hasLatestFailedField = Boolean(raw && typeof raw === 'object' && 'latestFailedRun' in raw);
-  const latestFailedRun = hasLatestFailedField ? normalizeFailed(raw?.latestFailedRun) : undefined;
+  const latestFailedRun = hasLatestFailedField
+    ? normalizeFailed(raw?.latestFailedRun ?? raw?.dismissedFailedRun)
+    : undefined;
   const etag = typeof raw?.etag === 'string' ? raw.etag : raw?.pageUnchanged === true ? fallbackEtag : undefined;
   const common = {
     sessions,

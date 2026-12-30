@@ -545,6 +545,9 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     }
     if (opened.activeSessionId) {
       params.activeBotSessionRef.current.set(target.botId, opened.activeSessionId);
+      if (opened.latestFailedRun !== undefined) {
+        useRunStreamStore.getState().setSessionFailedRun(opened.activeSessionId, opened.latestFailedRun);
+      }
     }
     if (opened.activeRuns) {
       params.hydrateBotActiveRuns(target.botId, opened.activeRuns, opened.activeSessionId, rpc, {

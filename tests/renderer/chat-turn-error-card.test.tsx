@@ -1,6 +1,8 @@
 import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatTurnErrorCard } from '../../src/renderer/shared/execution/ChatTurnErrorCard';
+import { EmbeddedBotChatPane } from '../../src/renderer/features/bots/EmbeddedBotChatPane';
+import { refreshHostScopes } from '../../src/renderer/app/host';
 import { isFailedDisplayRun, isSupersededSteerRun, type Run } from '../../src/shared/host';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
@@ -55,6 +57,84 @@ describe('ChatTurnErrorCard', () => {
       clipboardPatched = false;
       originalClipboard = undefined;
     }
+  });
+
+  it('keeps the original unanswered prompt retryable after local dismissal, host refresh and restore', async () => {
+    const bot = { id: 'bot-1', name: 'Helper', version: 1, role: 'Helper', archived: false, updatedAt: 1 };
+    const initial = makeFailedRun({ error: 'MODEL_PROTOCOL_TIMEOUT' });
+    const [run, setRun] = createSignal<Run | undefined>(initial);
+    const sessionRuns = vi
+      .fn<() => unknown>()
+      .mockReturnValueOnce({})
+      .mockReturnValue([{ ...initial, errorDismissed: true }]);
+    const user = { id: 'msg-1', seq: 1, role: 'user', text: 'Check the design', runId: initial.id, createdAt: 1 };
+    const retryRequest = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('HOST_OFFLINE'))
+      .mockResolvedValueOnce({ runId: 'retry-2' });
+    view = renderWithProviders(
+      () => <EmbeddedBotChatPane bot={bot} sessionId="sess-1" runs={run() ? [run()!] : []} />,
+      {
+        language: 'zh-CN',
+        handlers: {
+          'conversations.list': () => [{ id: 'sess-1', botId: bot.id, title: 'Chat', updatedAt: 1 }],
+          'conversations.page': () => ({ items: [user] }),
+          'conversations.retry': retryRequest,
+          'runs.list': sessionRuns,
+          'turnChanges.list': () => [],
+          'controlActions.list': () => [],
+          'attention.list': () => [],
+          'models.list': () => ({ connections: [], models: [], routes: [] }),
+        },
+      },
+    );
+    await flushUi();
+    const { container, bridge } = view;
+    const row = () => container.querySelector('.chat-dismissed-reply');
+    const retry = () => row()?.querySelector('button');
+    expect(row()).toBeNull();
+    container.querySelector<HTMLButtonElement>('.chat-error-dismiss')!.click();
+    await flushUi();
+    expect(container.querySelector('.chat-error-card')).toBeNull();
+    expect(row()?.textContent).toBe('回复失败·重试');
+    expect(bridge.calls.filter((call) => call.action === 'inbox.dismiss')).toHaveLength(1);
+    expect(retryRequest).not.toHaveBeenCalled();
+    setRun({ ...initial, errorDismissed: true });
+    await flushUi();
+    retry()!.click();
+    retry()!.click();
+    await flushUi();
+    expect(retryRequest).toHaveBeenCalledTimes(1);
+    expect(retryRequest).toHaveBeenCalledWith(expect.objectContaining({ botId: bot.id, runId: initial.id }));
+    expect(retry()?.disabled).toBe(false);
+    retry()!.click();
+    await flushUi();
+    expect(retryRequest).toHaveBeenCalledTimes(2);
+    setRun({ ...initial, id: 'retry-2', status: 'succeeded', error: undefined });
+    await flushUi();
+    expect(row()).toBeNull();
+    setRun({ ...initial, errorDismissed: true });
+    await flushUi();
+    expect(row()).not.toBeNull();
+    setRun(initial);
+    await flushUi();
+    expect(row()).toBeNull();
+    expect(container.querySelector('.chat-error-card')).not.toBeNull();
+    setRun({ ...initial, errorDismissed: true, status: 'interrupted', error: 'REMOTE_PRIVILEGE_REQUIRED' });
+    await flushUi();
+    expect(row()?.textContent).toBe('回复已中断');
+    expect(retry()).toBeNull();
+    setRun({ ...initial, id: 'unrelated', errorDismissed: true });
+    await flushUi();
+    expect(row()).toBeNull();
+    expect(sessionRuns).not.toHaveBeenCalled();
+    setRun(undefined);
+    await flushUi();
+    expect(sessionRuns).toHaveBeenCalledWith(expect.objectContaining({ botId: bot.id, sessionId: 'sess-1' }));
+    expect(row()).toBeNull();
+    refreshHostScopes(['inbox_triage']);
+    await flushUi();
+    expect(row()?.textContent).toBe('回复失败·重试');
   });
 
   it('renders model settings CTA for model config errors and wires retry/edit/dismiss callbacks', async () => {
