@@ -864,3 +864,36 @@
   font-size: 12px;
   color: var(--muted);
 }
+
+.sessions-cache-notice {
+  margin: 4px 16px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.sessions-cache-stage {
+  flex: 1;
+  overflow: auto;
+  padding: 40px max(24px, (100% - 700px) / 2);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.sessions-cache-stage header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sessions-cache-stage small {
+  color: var(--muted);
+}
+.sessions-cache-stage article {
+  margin-block: 28px;
+}
+.sessions-cache-stage article div {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  color: var(--prose-body);
+  font-size: var(--text-chat);
+  line-height: 1.65;
+}

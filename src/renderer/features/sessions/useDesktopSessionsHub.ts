@@ -1,7 +1,9 @@
 import type { SessionHubStatusFilter } from '@tidehand/composer-kit';
-import type { SessionsOverviewResponseDto } from '@tidehand/remote-protocol';
+import type { RemoteHostPublicEntry } from '../remote/remote-clients-types';
+import type { SessionHubItemLike } from '@tidehand/composer-kit';
+import type { SessionPreview, CachedOverview, SessionsOverviewResponseDto } from '@tidehand/remote-protocol';
 import { type Accessor, createEffect, createMemo, createSignal } from 'solid-js';
-import { createHostQuery } from '../../app/host';
+import { createHostQuery, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { readSessionsPrefs } from './sessions-prefs';
 import { buildSessionsRoute, parseSessionsRoute } from './sessions-routing';
@@ -15,6 +17,8 @@ export function useDesktopSessionsHub(opts: {
   hostScopeReady: Accessor<boolean>;
   page: Accessor<string>;
   parts: Accessor<string[]>;
+  activeRemoteHost?: Accessor<RemoteHostPublicEntry | undefined>;
+  activeHostId?: Accessor<string>;
 }) {
   const [statusFilter, setStatusFilter] = createSignal<SessionHubStatusFilter>('active');
   const [includeAutomation, setIncludeAutomation] = createSignal(readSessionsPrefs().includeAutomation);
@@ -24,19 +28,129 @@ export function useDesktopSessionsHub(opts: {
     const status = statusFilter();
     return status === 'archived' || status === 'all' ? status : 'active';
   };
-  const overview = createHostQuery<SessionsOverviewResponseDto>(
+  const remote = () => opts.activeRemoteHost?.();
+  const host = () => opts.activeHostId?.() ?? 'local';
+  const offline = () => host() !== 'local' && remote()?.connectionState.kind !== 'online';
+  const identity = createMemo(() =>
+    JSON.stringify([host(), remote()?.fingerprint, remote()?.pairedAt, remote()?.effectiveAcl]),
+  );
+  const connectionIdentity = () => JSON.stringify([identity(), offline()]);
+  const live = createHostQuery<SessionsOverviewResponseDto>(
     'sessions.overview',
     () => {
-      if (!opts.hostScopeReady() || opts.page() !== 'sessions') return undefined;
+      if (offline() || !opts.hostScopeReady() || opts.page() !== 'sessions') return undefined;
       return {
         status: archiveFilter(),
         includeAutomation: includeAutomation(),
       };
     },
     true,
-    { scopes: ['bot_sessions', 'group_sessions', 'runs', 'attention', 'projects', 'bots', 'group_chats'] },
+    {
+      partition: connectionIdentity,
+      scopes: ['bot_sessions', 'group_sessions', 'runs', 'attention', 'projects', 'bots', 'group_chats'],
+    },
   );
 
+  const cached = createHostQuery<CachedOverview | null>(
+    'remoteClients.sessionDirectory',
+    () => {
+      if (
+        !opts.hostScopeReady() ||
+        opts.page() !== 'sessions' ||
+        !remote()?.effectiveAcl?.isOwner ||
+        statusFilter() !== 'active'
+      )
+        return undefined;
+      return { hostId: host(), includeAutomation: includeAutomation() };
+    },
+    false,
+    { cache: 'none', partition: connectionIdentity },
+  );
+  const [expired, setExpired] = createSignal<number>();
+  createEffect(
+    () => cached.data()?.expiresAt,
+    (expires) => {
+      if (!expires) return;
+      if (expires <= Date.now()) {
+        setExpired(expires);
+        return;
+      }
+      const timer = setTimeout(() => setExpired(expires), expires - Date.now());
+      return () => clearTimeout(timer);
+    },
+  );
+  const snapshot = createMemo(() => {
+    const value = cached.data();
+    if (!value || expired() === value.expiresAt || value.expiresAt <= Date.now()) return;
+    return value;
+  });
+  const transportError = () =>
+    ['RPC_TIMEOUT', 'HOST_OFFLINE', 'TRANSPORT_CLOSED', 'NETWORK_ERROR'].includes(
+      (live.error() as { code?: string })?.code ?? '',
+    );
+  const fallback = () => offline() || transportError() || (!live.data() && live.loading());
+  const readonly = () => offline() || !!live.error() || !!(fallback() && snapshot());
+  const overview = {
+    ...live,
+    data: () => (fallback() ? snapshot() : live.error() ? undefined : live.data()),
+    loading: () => !snapshot() && (offline() ? cached.loading() : live.loading()),
+    refresh: () => {
+      const current = host();
+      if (current === 'local') {
+        live.refresh();
+        return;
+      }
+      void invoke('remoteClients.sessionDirectory', { hostId: current, refresh: true })
+        .catch(() => null)
+        .then(() => {
+          if (current !== host()) return;
+          cached.refresh();
+          live.refresh();
+        });
+    },
+  };
+  const [preview, setPreview] = createSignal<SessionPreview & { title: string }>();
+  let request = 0;
+  let inspected = false;
+  createEffect(
+    () => [opts.page(), identity()] as const,
+    () => {
+      inspected = false;
+    },
+  );
+  function closePreview() {
+    request++;
+    setPreview(undefined);
+  }
+  createEffect(
+    () => [identity(), snapshot(), opts.page(), readonly()] as const,
+    () => {
+      closePreview();
+    },
+  );
+  createEffect(
+    () => preview()?.expiresAt,
+    (expires) => {
+      if (!expires) return;
+      const timer = setTimeout(closePreview, Math.max(0, expires - Date.now()));
+      return () => clearTimeout(timer);
+    },
+  );
+  async function openCached(item: SessionHubItemLike) {
+    if (!snapshot() || !readonly()) return false;
+    inspected = true;
+    const ticket = ++request,
+      id = identity();
+    const result = await invoke<SessionPreview | null>('remoteClients.sessionDirectory', {
+      hostId: host(),
+      includeAutomation: includeAutomation(),
+      target: { kind: item.kind, entityId: item.entityId, sessionId: item.sessionId, projectId: item.projectId },
+    }).catch(() => null);
+    if (id !== identity() || ticket !== request || !readonly() || !snapshot()) return true;
+    if (!result || result.expiresAt <= Date.now()) return false;
+    setPreview({ ...result, title: item.title });
+    return true;
+  }
   // Prune suppressed deleted keys once fresh host data arrives without them.
   createEffect(
     () => overview.data()?.generatedAt,
@@ -70,13 +184,13 @@ export function useDesktopSessionsHub(opts: {
       const items = overview.data()?.items ?? [];
       const first = items.find((item) => !suppressed.has(`${item.kind}:${item.sessionId}`));
       return {
-        isSessions: opts.page() === 'sessions',
+        isSessions: opts.page() === 'sessions' && !readonly(),
         empty: parsedRoute().kind === 'empty',
         first,
       };
     },
     ({ isSessions, empty, first }) => {
-      if (isSessions && empty && first && !first.isLegacyEntityFallback) {
+      if (!inspected && isSessions && empty && first && !first.isLegacyEntityFallback) {
         go(buildSessionsRoute(first));
       }
     },
@@ -84,6 +198,12 @@ export function useDesktopSessionsHub(opts: {
 
   return {
     overview,
+    readonly,
+    offline,
+    identity,
+    openCached,
+    preview,
+    closePreview,
     parsedRoute,
     archiveFilter,
     statusFilter,

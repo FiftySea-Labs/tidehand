@@ -26,6 +26,7 @@ function resolveOriginIcon(item: UnifiedSessionItemDto): ReiconName | undefined 
 export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
   item: UnifiedSessionItemDto;
   selected?: boolean;
+  cached?: boolean;
   density?: SessionHubDensity;
   hideProjectTag?: boolean;
   hideEntityTag?: boolean;
@@ -236,7 +237,7 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
               <Text style={[styles.statusBadgeText, { color: statusBadge.fg }]}>{statusBadge.label}</Text>
             </View>
           ) : null}
-          <Text style={[styles.turns, { color: theme.colors.muted }]}>{turnText}</Text>
+          {!props.cached && <Text style={[styles.turns, { color: theme.colors.muted }]}>{turnText}</Text>}
         </View>
       </View>
     </Pressable>

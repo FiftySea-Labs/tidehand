@@ -1,15 +1,17 @@
+import {
+  secretStorage,
+  cacheStorage,
+  encryptedMetaStorage,
+  encryptedPagesStorage,
+  workspaceCache,
+} from './workspaceStorage';
 import '../transport/polyfills';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { router, usePathname } from 'expo-router';
 import { isTabRouteHref, resolveTabReturnAction } from '../features/navigation/tabletShell';
-import {
-  WorkspaceFrameCache,
-  type MobileNetworkKind,
-  type RemoteRpcClient,
-  type RemoteTopic,
-} from '@tidehand/remote-protocol';
+import type { MobileNetworkKind, RemoteRpcClient, RemoteTopic } from '@tidehand/remote-protocol';
 import type { MobileLanguage } from '../i18n';
 import { setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
 import { wipeHostMediaDir } from '../features/media/hostMediaCache';
@@ -61,13 +63,6 @@ import {
   interceptIncomingDeepLink,
   subscribePendingHostSwitch,
 } from '../transport/pairIntentStore';
-import {
-  createEncryptedKeyValueStorage,
-  createFileKeyValueStorage,
-  createMobileSecretStorage,
-  getSharedMobileEncryptedMetaStorage,
-  getSharedMobilePrefsStorage,
-} from '../transport/persistentStorage';
 import type { PairedHostCredential } from '../transport/secureStore';
 import {
   createHostAccessRevisionTracker,
@@ -132,15 +127,7 @@ export type {
 
 const RemoteActionsContext = createContext<RemoteAppActionsValue | null>(null);
 
-const secretStorage = createMobileSecretStorage();
 const nativePushSealBridge = createNativePushSealBridge();
-const cacheStorage = getSharedMobilePrefsStorage();
-const encryptedMetaStorage = getSharedMobileEncryptedMetaStorage(secretStorage);
-const encryptedPagesStorage = createEncryptedKeyValueStorage({
-  inner: createFileKeyValueStorage(),
-  secrets: secretStorage,
-});
-const workspaceCache = new WorkspaceFrameCache(encryptedMetaStorage, Date.now, encryptedPagesStorage);
 const projectOfflineCache = createMobileProjectOfflineCache(encryptedPagesStorage, encryptedMetaStorage);
 const draftStore = bindSharedMobileDraftStore(() => encryptedMetaStorage);
 const durableOutbox = createDurableOutboxStore({ storage: encryptedMetaStorage });

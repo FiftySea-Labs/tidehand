@@ -140,7 +140,10 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       setProjects?.(hydrated.projects);
       setFlows(hydrated.flows);
       setSchedules(hydrated.schedules);
-      if (hydrated.effectiveAcl) setEffectiveAcl(hydrated.effectiveAcl);
+      if (hydrated.effectiveAcl) {
+        workspaceCache.sessions?.restore(activeHostRef.current, hydrated.effectiveAcl);
+        setEffectiveAcl(hydrated.effectiveAcl);
+      }
       if (hydrated.hostCapabilities.size > 0) setHostCapabilities(hydrated.hostCapabilities);
       if (hydrated.hostSummary) setHostSummary(hydrated.hostSummary);
       if (overlaidInbox) {

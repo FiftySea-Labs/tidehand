@@ -151,5 +151,5 @@ export async function createMobileLoopback(t: TestContext) {
   const { rpc, ready } = connection;
   const fence = resolveProjectCacheFence(hostId, ready.effectiveAcl);
   assert.ok(fence);
-  return { rpc, ready, fence, hostId, botId, folder, project, store, actions, connection, runtime };
+  return { credential, rpc, ready, fence, hostId, botId, folder, project, store, actions, connection, runtime };
 }

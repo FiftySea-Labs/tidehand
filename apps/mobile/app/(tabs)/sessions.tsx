@@ -1,3 +1,4 @@
+import { CachedSessionPreview } from '../../src/features/sessions/CachedSessionPreview';
 import { SessionOverviewNotice } from '../../src/features/sessions/SessionOverviewNotice';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -85,6 +86,12 @@ export default function SessionsTab() {
     groupChats,
     loading,
     overviewNotice,
+    readOnly,
+    cacheLabel,
+    cachePartial,
+    cachePreview,
+    openCached,
+    closeCached,
     lastUpdatedAt,
     serverStatus,
     scope,
@@ -129,10 +136,15 @@ export default function SessionsTab() {
   useEffect(() => {
     setActionItem(null);
     setShowGlobalSearch(false);
-  }, [scope]);
+    setShowNewSessionSheet(false);
+  }, [scope, readOnly]);
 
   const openSession = useCallback(
     (item: UnifiedSessionItemDto) => {
+      if (readOnly) {
+        void openCached(item);
+        return;
+      }
       const isLegacy = Boolean(item.isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL);
       const q = isLegacy ? '' : `?sessionId=${encodeURIComponent(item.sessionId)}`;
       if (item.kind === 'group') {
@@ -145,19 +157,19 @@ export default function SessionsTab() {
       }
       router.push(`/bots/${encodeURIComponent(item.entityId)}${q}` as Href);
     },
-    [router],
+    [router, openCached, readOnly],
   );
 
   const openSessionActions = useCallback(
     (item: UnifiedSessionItemDto) => {
-      if (item.isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL) return;
+      if (readOnly || item.isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL) return;
       if (!canWriteItem(item) && !item.projectId) return;
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       }
       setActionItem(item);
     },
-    [canWriteItem],
+    [canWriteItem, readOnly],
   );
 
   const handleCreateSession = useCallback(
@@ -392,6 +404,7 @@ export default function SessionsTab() {
       }
       return (
         <MobileSessionCard
+          cached={!!cacheLabel}
           item={item.item}
           density={density}
           hideProjectTag={item.hideProjectTag}
@@ -405,7 +418,17 @@ export default function SessionsTab() {
         />
       );
     },
-    [density, language, nowMs, openSession, openSessionActions, setRecentExpanded, theme, toggleGroupCollapsed],
+    [
+      cacheLabel,
+      density,
+      language,
+      nowMs,
+      openSession,
+      openSessionActions,
+      setRecentExpanded,
+      theme,
+      toggleGroupCollapsed,
+    ],
   );
 
   const pills: Array<{ id: MobileSessionsQuickFilter; label: string }> = [
@@ -504,7 +527,10 @@ export default function SessionsTab() {
               <TextInput
                 value={query}
                 onChangeText={setQuery}
-                placeholder={tMobile(language, 'mobile.sessions.searchPlaceholder')}
+                placeholder={tMobile(
+                  language,
+                  cacheLabel ? 'mobile.sessions.cachePlaceholder' : 'mobile.sessions.searchPlaceholder',
+                )}
                 placeholderTextColor={theme.colors.muted}
                 style={[styles.searchInput, { color: theme.colors.text }]}
                 returnKeyType="search"
@@ -542,6 +568,7 @@ export default function SessionsTab() {
                   testID={`sessions.pill.${pill.id}`}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
+                  disabled={readOnly && pill.id === 'attention'}
                   onPress={() => setQuickFilter(pill.id)}
                   style={[
                     styles.pill,
@@ -566,6 +593,21 @@ export default function SessionsTab() {
             })}
           </ScrollView>
 
+          <CachedSessionPreview data={cachePreview} close={closeCached} />
+          {cacheLabel && (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={{ color: theme.colors.muted, fontSize: 12, paddingHorizontal: 14, paddingVertical: 7 }}
+            >
+              {cacheLabel}
+              {cachePartial ? ' · ' + tMobile(language, 'mobile.sessions.cachePartial') : ''}
+            </Text>
+          )}
+          {readOnly && statusFilter !== 'active' && (
+            <Pressable accessibilityRole="button" onPress={() => setStatusFilter('active')} style={{ padding: 12 }}>
+              <Text style={{ color: theme.colors.text }}>{tMobile(language, 'mobile.sessions.cacheActive')}</Text>
+            </Pressable>
+          )}
           {overviewNotice && (
             <SessionOverviewNotice
               lastUpdatedAt={lastUpdatedAt}
@@ -595,9 +637,11 @@ export default function SessionsTab() {
               overviewNotice ? null : (
                 <View style={styles.emptyWrap}>
                   <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-                    {loading
-                      ? tMobile(language, 'mobile.sessions.loading')
-                      : tMobile(language, 'mobile.sessions.emptyList')}
+                    {cacheLabel
+                      ? tMobile(language, query.trim() ? 'mobile.sessions.cacheNoMatch' : 'mobile.sessions.cacheEmpty')
+                      : loading
+                        ? tMobile(language, 'mobile.sessions.loading')
+                        : tMobile(language, 'mobile.sessions.emptyList')}
                   </Text>
                 </View>
               )

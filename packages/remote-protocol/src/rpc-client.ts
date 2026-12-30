@@ -58,6 +58,7 @@ export interface RemoteRpcClientOptions {
  * client shared by Expo Mobile and Node E2E integration tests (M09/M10/M11/M13).
  */
 export class RemoteRpcClient {
+  sessionReads?: import('./session-reads').SessionReads;
   private readonly scheduler = new DualLaneScheduler();
   private readonly pendingRpc = new Map<
     string,
@@ -207,6 +208,7 @@ export class RemoteRpcClient {
     }
 
     if (msg.kind === 'topic.event') {
+      this.sessionReads?.event(msg.type);
       for (const fn of this.topicListeners) fn(msg);
       return;
     }
@@ -279,6 +281,12 @@ export class RemoteRpcClient {
     input: Record<string, unknown> = {},
     timeoutOverrideMs?: number,
   ): Promise<T> {
+    if (this.closed) throw new RemoteProtocolError('TRANSPORT_CLOSED');
+    const send = () => this.invokeOnce<T>(action, input, timeoutOverrideMs);
+    return this.sessionReads ? (this.sessionReads.invoke(action, input, send) as Promise<T>) : send();
+  }
+
+  private async invokeOnce<T>(action: string, input: Record<string, unknown>, timeoutOverrideMs?: number): Promise<T> {
     if (this.closed) throw new RemoteProtocolError('TRANSPORT_CLOSED');
     const id = `rpc-${this.nextId++}`;
     const contractTimeout = Object.hasOwn(REMOTE_ACTION_CONTRACTS, action)
@@ -368,6 +376,7 @@ export class RemoteRpcClient {
   private teardown(code: number, reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.sessionReads?.close();
     this.scheduler.detachLink(false);
     if (this.pendingHello) {
       const p = this.pendingHello;

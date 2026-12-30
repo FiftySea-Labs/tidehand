@@ -54,6 +54,8 @@ Use this Skill when creating/updating BOTs or coordinating work across ephemeral
 
 ## Recovering work and checking decisions
 
+On paired personal devices, BOTs, Sessions and Projects reuse conversation details and recent messages within the same access scope. Sessions can show up to 150 active entries for up to 24 hours after verification. Offline search matches cached titles, BOT, group and project names. Open a verified local message page read-only. Reconnect for missing history, live task state, archive search, approvals, edits or a shared member's session list. An incomplete cached list cannot prove a session was deleted.
+
 Restore a saved local first task for review before sending it. Search Sessions in the intended archive scope. Stop only the active task attached to the requested conversation. Export cancellation leaves the clipboard unchanged. Use an explicit copy action if the user wants clipboard text. If a session list fails to load, retry before inferring that it is empty.
 
 Treat a missing approval target as incomplete. On mobile, decline an incomplete request or review the original conversation. A lock-screen approval rechecks the current request, including permissions and risk, before allowing it. A delegated waiting card cannot authorize or decline an action. After a conflicting project reload, review the preserved local copy before saving over a newer file. For a full mobile offline queue, retain the new input until capacity is available. In Quick Capture, choose the affected project and review unsynced items before retrying, sharing a copy or explicitly removing one.

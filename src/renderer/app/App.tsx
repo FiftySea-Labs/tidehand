@@ -1,9 +1,11 @@
+import { CrashRecoveryBanner } from './CrashRecoveryBanner';
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import {
   resolveInboxNavBadge,
   type UnifiedInboxSnapshot,
   type WorkspaceFrameDocument,
 } from '@tidehand/remote-protocol';
+import { CachedSessionStage } from '../features/sessions/CachedSessionStage';
 import { useDesktopSessionsHub } from '../features/sessions/useDesktopSessionsHub';
 import { WorkspaceContextList } from './WorkspaceContextList';
 import { createEffect, createMemo, createSignal, lazy, Loading as SolidLoading, onCleanup, Show } from 'solid-js';
@@ -36,8 +38,7 @@ import {
 } from '../features/remote/remote-clients-types';
 import { exampleFlows } from '../features/flows/examples';
 import { usePreferences } from '../i18n/preferences';
-import { Action } from '../ui/components';
-import { Icon } from '../ui/icons';
+
 import { ToastHost } from '../ui/toast';
 import {
   createRoute,
@@ -381,7 +382,7 @@ export function App() {
   const schedules = () => (examples() ? exampleSchedules : []);
   const runs = () => (examples() ? exampleRuns : []);
   const page = () => parts()[0] ?? 'home';
-  const sessionsHub = useDesktopSessionsHub({ hostScopeReady, page, parts });
+  const sessionsHub = useDesktopSessionsHub({ hostScopeReady, page, parts, activeRemoteHost, activeHostId });
   const bot = () =>
     page() === 'home' ? bots()[0] : page() === 'bots' ? bots().find((item) => item.id === parts()[1]) : undefined;
   const flow = () => (page() === 'flows' ? flows().find((item) => item.id === parts()[1]) : undefined);
@@ -1064,63 +1065,50 @@ export function App() {
                 }
               />
               <Show when={showCrashBanner()}>
-                <div class="crash-recovery-banner" role="status">
-                  <span>{t('desktop.nav.tidehandExitedUnexpectedlyInThe')}</span>
-                  <div class="crash-recovery-actions">
-                    <Action
-                      onClick={() => {
-                        setCrashBannerDismissed(true);
-                        go('settings/diagnostics');
-                      }}
-                    >
-                      {t('desktop.nav.diagnostics')}
-                    </Action>
-                    <button
-                      type="button"
-                      class="icon-button"
-                      aria-label={t('desktop.base.close')}
-                      onClick={() => setCrashBannerDismissed(true)}
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </div>
-                </div>
+                <CrashRecoveryBanner dismiss={() => setCrashBannerDismissed(true)} />
               </Show>
               <Show
                 when={!desktop}
                 fallback={
                   <div ref={workspaceDockSplitEl} class="workspace-dock-split">
                     <div class="workspace-dock-main">
-                      <DesktopContent
-                        firstVisit={firstVisit()}
-                        firstVisitPending={firstVisitPending()}
-                        onFinishIntro={() => setIntroOpen(false)}
-                        page={page()}
-                        parts={parts()}
-                        bots={liveBots.data() ?? []}
-                        groupChats={liveGroupChats.data() ?? []}
-                        botGroups={liveBotGroups.data() ?? []}
-                        flows={liveFlows.data() ?? []}
-                        projects={activeProjects()}
-                        projectsQuery={liveProjects}
-                        loadingBots={liveBots.loading()}
-                        loadingFlows={liveFlows.loading()}
-                        botsError={liveBots.error()}
-                        flowsError={liveFlows.error()}
-                        refreshBots={liveBots.refresh}
-                        refreshFlows={liveFlows.refresh}
-                        panel={panel}
-                        isGlobalSidebarCollapsed={!sidebarOpen()}
-                        setGlobalSidebarCollapsed={rail.setListCollapsed}
-                        onCollapseGlobalSidebar={rail.collapseList}
-                        onZenModeChange={rail.setZenModeActive}
-                        onNew={setDialog}
-                        onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
-                        onCloseInbox={() => go(lastNonInboxRoute)}
-                        remoteActive={Boolean(activeRemoteHost())}
-                        canManage={canCreateInActiveHost()}
-                        setting={setting()}
-                      />
+                      <Show
+                        when={sessionsHub.preview()}
+                        fallback={
+                          <DesktopContent
+                            firstVisit={firstVisit()}
+                            firstVisitPending={firstVisitPending()}
+                            onFinishIntro={() => setIntroOpen(false)}
+                            page={page()}
+                            parts={parts()}
+                            bots={liveBots.data() ?? []}
+                            groupChats={liveGroupChats.data() ?? []}
+                            botGroups={liveBotGroups.data() ?? []}
+                            flows={liveFlows.data() ?? []}
+                            projects={activeProjects()}
+                            projectsQuery={liveProjects}
+                            loadingBots={liveBots.loading()}
+                            loadingFlows={liveFlows.loading()}
+                            botsError={liveBots.error()}
+                            flowsError={liveFlows.error()}
+                            refreshBots={liveBots.refresh}
+                            refreshFlows={liveFlows.refresh}
+                            panel={panel}
+                            isGlobalSidebarCollapsed={!sidebarOpen()}
+                            setGlobalSidebarCollapsed={rail.setListCollapsed}
+                            onCollapseGlobalSidebar={rail.collapseList}
+                            onZenModeChange={rail.setZenModeActive}
+                            onNew={setDialog}
+                            onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+                            onCloseInbox={() => go(lastNonInboxRoute)}
+                            remoteActive={Boolean(activeRemoteHost())}
+                            canManage={canCreateInActiveHost()}
+                            setting={setting()}
+                          />
+                        }
+                      >
+                        {(data) => <CachedSessionStage data={data()} onClose={sessionsHub.closePreview} />}
+                      </Show>
                     </div>
                     <BrowserDockPane activeHostId={activeHostId()} containerRef={() => workspaceDockSplitEl} />
                   </div>

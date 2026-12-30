@@ -308,6 +308,51 @@ test('createDesktopRemoteClientStorage encrypts workspace cache at rest with AES
     locked = false;
     assert.equal((await lockedReader.workspaceCache.read('host-lock'))?.bots[0]?.name, 'ProtectedBot');
 
+    const binding = { hostId: 'host-session', hostPubKey: 'fake-key', deviceId: 'phone', pairedAt: 123 };
+    const access = {
+      isOwner: true,
+      principalId: 'self',
+      aclVersion: 7,
+    } as import('@tidehand/remote-protocol').EffectiveAclView;
+    const sessions = storage.workspaceCache.sessions.restore(binding, access)!;
+    const item = {
+      kind: 'bot' as const,
+      entityId: 'b',
+      sessionId: 's',
+      title: 'Directory sample title',
+      entityName: 'Test',
+      purpose: 'chat',
+    };
+    await sessions.capture('sessions.overview', {}, { schemaVersion: 1, items: [item] }, sessions.epoch);
+    await sessions.capture(
+      'conversations.page',
+      { botId: 'b', sessionId: 's' },
+      { items: [{ id: 'u', role: 'user', seq: 1, text: 'Cached page message' }] },
+      sessions.epoch,
+    );
+    await sessions.flush();
+    const file = join(storage.cacheDir, 'host-session.sessions.json');
+    const raw = readFileSync(file, 'utf8');
+    assert.ok(raw.includes('"enc":"aes-256-gcm"'));
+    assert.ok(!raw.includes(item.title));
+    assert.ok(!readFileSync(join(storage.cacheDir, 'host-session.pages.json'), 'utf8').includes('Cached page message'));
+    const reopened = createDesktopRemoteClientStorage({ userDataDir: dir, secrets }).workspaceCache.sessions.restore(
+      binding,
+      access,
+    )!;
+    assert.equal((await reopened.overview(false))?.items[0]?.title, item.title);
+    assert.equal((await reopened.preview(item, false))?.messages[0]?.text, 'Cached page message');
+    writeFileSync(
+      file,
+      JSON.stringify({ format: 1, rows: {}, indexes: {}, pages: {}, names: {}, scope: sessions.scope }),
+    );
+    assert.equal(
+      await createDesktopRemoteClientStorage({ userDataDir: dir, secrets })
+        .workspaceCache.sessions.restore(binding, access)
+        ?.overview(false),
+      null,
+    );
+
     // Unavailable keychain fails closed (never writes plaintext cache to disk).
     const brokenVault: RemoteClientSecretVault = {
       async get() {

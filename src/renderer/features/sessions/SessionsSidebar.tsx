@@ -1,3 +1,6 @@
+import { createSessionRenderWindow } from './session-render-window';
+import { SessionCacheNotice } from './SessionCacheNotice';
+import { useSessionSearch } from './useSessionSearch';
 import {
   DEFAULT_RECENT_SESSIONS_LIMIT,
   EXPANDED_RECENT_SESSIONS_LIMIT,
@@ -19,7 +22,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
-import { createHostQuery, invoke } from '../../app/host';
+import { invoke } from '../../app/host';
 import { beginManualMarkUnreadSuppression, clearManualMarkUnreadSuppression } from '../../app/unread-suppression';
 import { go } from '../../app/navigation';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
@@ -34,32 +37,24 @@ import type { ProjectListItem } from '../projects/live-types';
 import type { RemoteHostPublicEntry } from '../remote/remote-clients-types';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { SessionListCard } from './SessionListCard';
-import { readSessionsPrefs, writeSessionsPrefs, type SessionsViewPrefs } from './sessions-prefs';
+import {
+  readCollapsedGroups,
+  writeCollapsedGroups,
+  readSessionsPrefs,
+  writeSessionsPrefs,
+  type SessionsViewPrefs,
+} from './sessions-prefs';
 import { buildSessionsRoute } from './sessions-routing';
 import { SessionsSidebarMenus, type SessionsRowMenuState } from './SessionsSidebarMenus';
 import './sessions-sidebar.css';
 
-function readCollapsedGroups(hostId: string): Set<string> {
-  try {
-    const raw = localStorage.getItem(`tidehand.sessionsCollapsed:${hostId}`);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function writeCollapsedGroups(hostId: string, set: ReadonlySet<string>): void {
-  try {
-    localStorage.setItem(`tidehand.sessionsCollapsed:${hostId}`, JSON.stringify([...set]));
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
 export interface SessionsSidebarProps {
   overview: SessionsOverviewResponseDto | undefined;
+  readOnly?: boolean;
+  offline?: boolean;
+  failed?: boolean;
+  identity?: string;
+  onCached?: (item: SessionHubItemLike) => Promise<boolean>;
   loading: boolean;
   selectedSessionId?: string;
   selectedKind?: 'bot' | 'group';
@@ -90,35 +85,13 @@ export interface SessionsSidebarProps {
 export function SessionsSidebar(props: SessionsSidebarProps) {
   const { t } = usePreferences();
   const shortcutOverrides = useShortcutOverrides();
+  const cached = () =>
+    props.readOnly ? (props.overview as import('@tidehand/remote-protocol').CachedOverview | undefined) : undefined;
 
   const initialPrefs = readSessionsPrefs();
   const [groupBy, setGroupBy] = createSignal<SessionHubGroupBy>(initialPrefs.groupBy);
   const [density, setDensity] = createSignal<SessionHubDensity>(initialPrefs.density);
-  const [filterQuery, setFilterQuery] = createSignal('');
-  const [searchTerm, setSearchTerm] = createSignal('');
-  createEffect(
-    () => filterQuery().trim(),
-    (query) => {
-      setSearchTerm('');
-      if (!query) return;
-      const timer = setTimeout(() => setSearchTerm(query), 160);
-      return () => clearTimeout(timer);
-    },
-  );
-  const search = createHostQuery<SessionsOverviewResponseDto>(
-    'sessions.overview',
-    () => {
-      if (!searchTerm() || searchTerm() !== filterQuery().trim()) return undefined;
-      const status = props.statusFilter;
-      return {
-        query: searchTerm(),
-        includeAutomation: props.includeAutomation,
-        status: status === 'all' || status === 'archived' ? status : 'active',
-      };
-    },
-    true,
-    { scopes: ['bot_sessions', 'group_sessions', 'runs', 'attention', 'projects', 'bots', 'group_chats'] },
-  );
+  const { filterQuery, setFilterQuery, searchTerm, search } = useSessionSearch(props);
   const [recentExpanded, setRecentExpanded] = createSignal(false);
   const [collapsedGroups, setCollapsedGroups] = createSignal<Set<string>>(readCollapsedGroups(props.activeHostId));
   const [optimisticPatches, setOptimisticPatches] = createSignal<
@@ -140,8 +113,8 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   onCleanup(() => window.clearInterval(clock));
 
   createEffect(
-    () => props.activeHostId,
-    (hostId) => {
+    () => [props.activeHostId, props.identity] as const,
+    ([hostId]) => {
       setCollapsedGroups(readCollapsedGroups(hostId));
       setFilterQuery('');
       setOptimisticPatches({});
@@ -156,6 +129,15 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     },
   );
 
+  createEffect(
+    () => [props.readOnly, props.identity],
+    () => {
+      setRowMenu(undefined);
+      setRenameTarget(undefined);
+      setDeleteTarget(undefined);
+      setNewMenuOpen(false);
+    },
+  );
   function updatePrefs(next: Partial<SessionsViewPrefs>) {
     const merged: SessionsViewPrefs = {
       groupBy: next.groupBy ?? groupBy(),
@@ -173,6 +155,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   const activeRemoteHost = () =>
     props.activeHostId === 'local' ? undefined : props.remoteHosts.find((h) => h.hostId === props.activeHostId);
   const canWriteItem = (item: Pick<SessionHubItemLike, 'kind' | 'entityId'>): boolean => {
+    if (props.readOnly) return false;
     const remote = activeRemoteHost();
     if (!remote) return props.canWrite;
     const acl = remote.effectiveAcl;
@@ -214,7 +197,9 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   };
   const allItems = createMemo(() => patched(props.overview?.items ?? []));
   const effectiveItems = createMemo(() =>
-    searchTerm() && searchTerm() === filterQuery().trim() && search.data() ? patched(search.data()!.items) : allItems(),
+    !props.readOnly && searchTerm() && searchTerm() === filterQuery().trim() && search.data()
+      ? patched(search.data()!.items)
+      : allItems(),
   );
 
   const selectedSessionKey = createMemo(() => {
@@ -235,6 +220,12 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
       selectedSessionKey: selectedSessionKey(),
       nowMs: nowMs(),
     }),
+  );
+
+  const windowed = createSessionRenderWindow<UnifiedSessionItemDto, ReturnType<typeof partitioned>['groups'][number]>(
+    partitioned,
+    () => !!cached() && !filterQuery().trim() && !props.selectedSessionId,
+    (id) => collapsedGroups().has(id),
   );
 
   // Auto-re-expand `Needs you` ONLY when a genuinely new attention session arrives after initial hydration
@@ -314,7 +305,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   const needsAttentionDisplay = createMemo(() => {
     const live = partitioned().needsAttention;
     // Bypass grace hold while actively typing a filter query so inline filtering stays 0ms crisp.
-    if (filterQuery().trim().length > 0) return live;
+    if (props.readOnly || filterQuery().trim().length > 0) return live;
     const settled = settledAttentionMap();
     if (settled.size <= live.length) return live;
     const byKey = new Map(effectiveItems().map((item) => [`${item.kind}:${item.sessionId}`, item]));
@@ -384,6 +375,13 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
 
   function handleSelectSession(item: SessionHubItemLike) {
     setRowMenu(undefined);
+    if (props.readOnly) {
+      void props.onCached?.(item).then((opened) => {
+        if (!opened) toast.info(t('desktop.sessions.cacheMiss'));
+        else props.onNavigate();
+      });
+      return;
+    }
     go(buildSessionsRoute(item));
     props.onNavigate();
   }
@@ -693,7 +691,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     );
 
   const openMenuForRow = (target: SessionHubItemLike, anchor: { x: number; y: number } | HTMLElement) => {
-    if (isLegacyFallbackItem(target)) return;
+    if (props.readOnly || isLegacyFallbackItem(target)) return;
     setRowMenu(anchor instanceof HTMLElement ? { item: target, anchor } : { item: target, x: anchor.x, y: anchor.y });
   };
 
@@ -748,7 +746,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
               </Show>
             </button>
 
-            <Show when={props.canWrite && (activeBots().length > 0 || activeGroups().length > 0)}>
+            <Show when={!props.readOnly && props.canWrite && (activeBots().length > 0 || activeGroups().length > 0)}>
               <button
                 ref={newBtnEl}
                 type="button"
@@ -774,8 +772,8 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
             type="search"
             class="sidebar-inline-search-input"
             value={filterQuery()}
-            placeholder={t('desktop.sessions.searchPlaceholder')}
-            aria-label={t('desktop.sessions.searchPlaceholder')}
+            placeholder={t(props.readOnly ? 'desktop.sessions.cachePlaceholder' : 'desktop.sessions.searchPlaceholder')}
+            aria-label={t(props.readOnly ? 'desktop.sessions.cachePlaceholder' : 'desktop.sessions.searchPlaceholder')}
             aria-keyshortcuts="Meta+K Control+K"
             autocomplete="off"
             spellcheck={false}
@@ -789,7 +787,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                 }
                 return;
               }
-              if (event.key === 'Enter') {
+              if (!props.readOnly && event.key === 'Enter') {
                 event.preventDefault();
                 props.onSearch(filterQuery().trim() || undefined);
               }
@@ -798,7 +796,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
           <Show
             when={filterQuery().trim().length > 0}
             fallback={
-              <Show when={searchChordDisplay()}>
+              <Show when={!props.readOnly && searchChordDisplay()}>
                 <button
                   type="button"
                   class="sidebar-inline-search-kbd"
@@ -821,15 +819,18 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
             </button>
           </Show>
         </div>
-        <SessionHistorySearch sidebar={props} query={filterQuery().trim()} />
+        <Show when={!props.readOnly}>
+          <SessionHistorySearch sidebar={props} query={filterQuery().trim()} />
+        </Show>
       </div>
 
-      <Show when={props.overview?.legacyFallback}>
-        <div class="sessions-legacy-hint" role="status">
-          {t('desktop.sessions.legacyHostHint')}
-        </div>
-      </Show>
-
+      <SessionCacheNotice
+        snapshot={cached()}
+        offline={props.offline}
+        legacy={props.overview?.legacyFallback}
+        failed={props.failed}
+        retry={props.onRefresh}
+      />
       <div class="sidebar-scroll sessions-list-scroll">
         <Show
           when={!props.loading || effectiveItems().length > 0}
@@ -840,15 +841,35 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
             fallback={
               <div class="sessions-empty-state">
                 <p>
-                  {!filterQuery().trim()
-                    ? t('desktop.sessions.emptyList')
-                    : !searchTerm() || search.loading()
-                      ? t('desktop.sessions.searching')
-                      : search.error()
+                  {cached()
+                    ? t(filterQuery().trim() ? 'desktop.sessions.cacheNoMatch' : 'desktop.sessions.cacheEmpty')
+                    : props.offline
+                      ? t('desktop.sessions.cacheConnect')
+                      : props.failed
                         ? t('desktop.sessions.actionFailed')
-                        : t('desktop.sessions.noSearchMatch')}
+                        : !filterQuery().trim()
+                          ? t('desktop.sessions.emptyList')
+                          : !searchTerm() || search.loading()
+                            ? t('desktop.sessions.searching')
+                            : search.error()
+                              ? t('desktop.sessions.actionFailed')
+                              : t('desktop.sessions.noSearchMatch')}
                 </p>
-                <Show when={filterQuery().trim()}>
+                <Show when={props.readOnly && props.statusFilter !== 'active'}>
+                  <button
+                    type="button"
+                    class="sessions-empty-action"
+                    onClick={() => props.onStatusFilterChange('active')}
+                  >
+                    {t('desktop.sessions.cacheActive')}
+                  </button>
+                </Show>
+                <Show when={props.failed || props.offline}>
+                  <button type="button" class="sessions-empty-action" onClick={props.onRefresh}>
+                    {t('common.action.retry')}
+                  </button>
+                </Show>
+                <Show when={!props.readOnly && filterQuery().trim()}>
                   <button
                     type="button"
                     class="sessions-empty-action"
@@ -883,6 +904,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                   <For each={needsAttentionDisplay()}>
                     {(item) => (
                       <SessionListCard
+                        readOnly={props.readOnly}
                         item={item}
                         selected={isSelected(item)}
                         density={density()}
@@ -918,9 +940,10 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                   <span class="sessions-zone-count">{partitioned().pinned.length}</span>
                 </button>
                 <Show when={!isZoneCollapsed('sec:pinned')}>
-                  <For each={partitioned().pinned}>
+                  <For each={windowed.pinned()}>
                     {(item) => (
                       <SessionListCard
+                        readOnly={props.readOnly}
                         item={item}
                         selected={isSelected(item)}
                         density={density()}
@@ -958,6 +981,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                   <For each={recentDisplay()}>
                     {(item) => (
                       <SessionListCard
+                        readOnly={props.readOnly}
                         item={item}
                         selected={isSelected(item)}
                         density={density()}
@@ -1032,7 +1056,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                   </div>
                 </div>
 
-                <For each={partitioned().groups}>
+                <For each={windowed.groups()}>
                   {(group) => {
                     const isCollapsed = () => collapsedGroups().has(group.id) && !filterQuery().trim();
                     return (
@@ -1099,9 +1123,10 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                               when={group.items.length > 0}
                               fallback={<div class="sessions-ws-empty">{t('desktop.sessions.emptyWorkspace')}</div>}
                             >
-                              <For each={group.items}>
+                              <For each={windowed.items(group)}>
                                 {(item) => (
                                   <SessionListCard
+                                    readOnly={props.readOnly}
                                     item={item}
                                     selected={isSelected(item)}
                                     density={density()}

@@ -359,6 +359,44 @@ test('AC-M19-2: Cross-network Relay fallback, afterSeq delta reconciliation, and
       return Boolean(h && h.connectionState.kind === 'online' && h.route === 'relay');
     }, 6_000);
 
+    const pairedHostId = host2.identity.hostId;
+    const botId = host2.botA.id;
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const result = await router.invoke('conversations.create', { botId, title: 'Relay conversation ' + i });
+      assert.ok(result.ok);
+      ids.push((result.value as { id: string }).id);
+    }
+    const targetId = ids[0]!;
+    host2.store.put('messages', {
+      id: 'fixture-message',
+      botId,
+      sessionId: targetId,
+      seq: 1,
+      role: 'assistant',
+      text: 'Across the relay',
+      createdAt: Date.now(),
+    });
+    const overview = await router.invoke('sessions.overview', { status: 'active', includeAutomation: false });
+    assert.ok(overview.ok);
+    const opened = await router.invoke('conversations.openBot', { botId, sessionId: targetId, limit: 50 });
+    assert.ok(opened.ok);
+    await clientPool.sessionDirectory(pairedHostId)?.flush();
+    const snapshot = await router.invoke('remoteClients.sessionDirectory', { hostId: pairedHostId });
+    assert.ok(snapshot.ok);
+    const items = (snapshot.value as import('@tidehand/remote-protocol').CachedOverview)?.items;
+    assert.equal(items?.filter((i) => ids.includes(i.sessionId)).length, 3);
+    const request = { hostId: pairedHostId, target: { kind: 'bot', entityId: botId, sessionId: targetId } };
+    const preview = await router.invoke('remoteClients.sessionDirectory', request);
+    assert.ok(preview.ok);
+    assert.equal(
+      (preview.value as import('@tidehand/remote-protocol').SessionPreview)?.messages[0]?.text,
+      'Across the relay',
+    );
+    const unrelated = await router.invoke('remoteClients.sessionDirectory', { ...request, hostId: 'other-host' });
+    assert.ok(unrelated.ok);
+    assert.equal(unrelated.value, null);
+
     // Seed a run with 3 sequential events on Host and verify reconcileReconnectedHost fetches delta afterSeq=1.
     const runId = 'run-m19-delta';
     host2.store.put('runs', {

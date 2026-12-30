@@ -1,3 +1,4 @@
+import { useCachedSessions } from './useCachedSessions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import {
@@ -8,6 +9,7 @@ import {
   type SessionHubItemLike,
 } from '@tidehand/composer-kit';
 import {
+  formatSessionCacheTime,
   buildEffectiveAclSignature,
   isReusableEmptySession,
   type UnifiedSessionItemDto,
@@ -149,13 +151,39 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
   const serverStatus: 'active' | 'archived' | 'all' =
     statusFilter === 'archived' ? 'archived' : statusFilter === 'all' ? 'all' : 'active';
   const isOnline = connectionState.kind === 'online';
-  const scope = JSON.stringify([hostId, buildEffectiveAclSignature(effectiveAcl)]);
+  const scope = JSON.stringify([
+    hostId,
+    activeHost?.deviceId,
+    activeHost?.pairedAt,
+    buildEffectiveAclSignature(effectiveAcl),
+  ]);
   const responseScope = JSON.stringify([scope, serverStatus, includeAutomation]);
   const hasIdentity = Boolean(
     activeHost?.hostId && effectiveAcl?.principalId && Number.isFinite(effectiveAcl.aclVersion),
   );
   const term = query.trim();
-  const { overview, overviewNotice } = scopedSessionsView(response, responseScope, isOnline, term);
+  const live = scopedSessionsView(response, responseScope, isOnline, term);
+  const cached = useCachedSessions(statusFilter === 'active', includeAutomation, isOnline, () => {
+    setResponse(null);
+    bumpRefreshNonce();
+  });
+  const fallback =
+    !live.overview &&
+    (!isOnline || !response || (response.scope === responseScope && response.transportFailure && !term)) &&
+    !cached.locked
+      ? cached.snapshot
+      : undefined;
+  const overview = cached.locked ? null : (live.overview ?? fallback ?? null);
+  const readOnly = !!fallback || cached.locked || !isOnline || !!response?.stale;
+  const overviewNotice = fallback ? undefined : live.overviewNotice;
+  const cacheLabel = fallback
+    ? tMobile(language, isOnline ? 'mobile.sessions.cacheTime' : 'mobile.sessions.cacheOffline', {
+        time: formatSessionCacheTime(fallback.cachedAt),
+      })
+    : undefined;
+  useEffect(() => {
+    if (!isOnline && quickFilter === 'attention') setQuickFilter('all');
+  }, [isOnline, quickFilter]);
   const fetchSeqRef = useRef(0);
   const creatingRef = useRef(false);
   const attentionBaselineReadyRef = useRef(false);
@@ -188,6 +216,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
       try {
         if (!isOnline) return;
         const res = await actions.fetchSessionsOverview({
+          refresh: isPull,
           status: serverStatus,
           includeAutomation,
           ...(term ? { query: term } : {}),
@@ -346,6 +375,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
 
   const canWriteItem = useCallback(
     (item: Pick<UnifiedSessionItemDto, 'kind' | 'entityId'>): boolean => {
+      if (readOnly) return false;
       if (!effectiveAcl || effectiveAcl.isOwner) return true;
       if (item.kind === 'bot') {
         const mode = effectiveAcl.botModes?.[item.entityId];
@@ -354,14 +384,14 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
       const gMode = effectiveAcl.groupModes?.[item.entityId];
       return gMode === 'chat_isolated' || gMode === 'chat_shared';
     },
-    [effectiveAcl],
+    [effectiveAcl, readOnly],
   );
 
   const requireOnline = useCallback((): boolean => {
-    if (isOnline) return true;
+    if (isOnline && !readOnly) return true;
     mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
     return false;
-  }, [isOnline, language]);
+  }, [isOnline, language, readOnly]);
 
   const togglePin = useCallback(
     async (item: UnifiedSessionItemDto) => {
@@ -617,8 +647,9 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     () => groupChats.filter((g) => !g.archived && canWriteItem({ kind: 'group', entityId: g.id })),
     [canWriteItem, groupChats],
   );
-  const canWrite = Boolean(effectiveAcl?.isOwner ?? true) || activeBots.length > 0 || activeGroups.length > 0;
-  const allowGlobalSearch = Boolean(effectiveAcl?.isOwner ?? true);
+  const canWrite =
+    !readOnly && (Boolean(effectiveAcl?.isOwner ?? true) || activeBots.length > 0 || activeGroups.length > 0);
+  const allowGlobalSearch = !readOnly && Boolean(effectiveAcl?.isOwner ?? true);
   const hasNonDefaultFilter =
     statusFilter !== 'active' || groupBy !== 'workspace' || density !== 'comfortable' || includeAutomation;
 
@@ -633,6 +664,12 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     groupChats: activeGroups,
     overview,
     overviewNotice,
+    readOnly,
+    cacheLabel,
+    cachePartial: fallback?.partial,
+    cachePreview: readOnly ? cached.preview : undefined,
+    openCached: cached.open,
+    closeCached: cached.close,
     lastUpdatedAt: overview?.generatedAt,
     serverStatus,
     scope,

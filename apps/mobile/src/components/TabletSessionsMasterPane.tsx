@@ -1,3 +1,4 @@
+import { CachedSessionPreview, type PreviewProps } from '../features/sessions/CachedSessionPreview';
 import { SessionOverviewNotice } from '../features/sessions/SessionOverviewNotice';
 import React, { useCallback, useMemo } from 'react';
 import {
@@ -59,6 +60,7 @@ function resolveGroupTitle(
  */
 export const TabletSessionsMasterPane = React.memo(function TabletSessionsMasterPane(props: {
   activeSessionId?: string | null;
+  onPreview?: (value: PreviewProps | undefined) => void;
   onSelectSession: (item: UnifiedSessionItemDto) => void;
   onOpenHostSwitcher: () => void;
   onOpenSearch: (query: string, scope: 'active' | 'archived' | 'all') => void;
@@ -91,6 +93,14 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     groupChats,
     loading,
     overviewNotice,
+    readOnly,
+    cacheLabel,
+    cachePartial,
+    cachePreview,
+    openCached,
+    closeCached,
+    statusFilter,
+    setStatusFilter,
     lastUpdatedAt,
     serverStatus,
     refreshing,
@@ -107,6 +117,13 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     partitioned,
     refresh,
   } = useMobileSessionsOverview({ activeSessionId });
+
+  const { onPreview } = props;
+  React.useLayoutEffect(() => {
+    if (!onPreview) return;
+    onPreview(cachePreview ? { data: cachePreview, close: closeCached } : undefined);
+    return () => onPreview(undefined);
+  }, [cachePreview, closeCached, onPreview]);
 
   const handleLongPressSession = useCallback(
     (item: UnifiedSessionItemDto) => {
@@ -330,6 +347,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
       }
       return (
         <MobileSessionCard
+          cached={!!cacheLabel}
           item={item.item}
           selected={activeSessionId === item.item.sessionId}
           density={density}
@@ -341,15 +359,22 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
           language={language}
           theme={theme}
           onPress={(target) => {
+            if (readOnly) {
+              void openCached(target);
+              return;
+            }
             onSelectSession(target);
             onCloseDrawer?.();
           }}
-          onLongPress={handleLongPressSession}
+          onLongPress={readOnly ? undefined : handleLongPressSession}
         />
       );
     },
     [
       activeSessionId,
+      readOnly,
+      openCached,
+      cacheLabel,
       density,
       handleLongPressSession,
       language,
@@ -444,12 +469,30 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder={tMobile(language, 'mobile.sessions.searchPlaceholder')}
+          placeholder={tMobile(
+            language,
+            cacheLabel ? 'mobile.sessions.cachePlaceholder' : 'mobile.sessions.searchPlaceholder',
+          )}
           placeholderTextColor={theme.colors.muted}
           style={[styles.searchInput, { color: theme.colors.text }]}
         />
       </View>
 
+      {!onPreview && <CachedSessionPreview data={cachePreview} close={closeCached} />}
+      {cacheLabel && (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={{ color: theme.colors.muted, fontSize: 12, paddingHorizontal: 14, paddingVertical: 7 }}
+        >
+          {cacheLabel}
+          {cachePartial ? ' · ' + tMobile(language, 'mobile.sessions.cachePartial') : ''}
+        </Text>
+      )}
+      {readOnly && statusFilter !== 'active' && (
+        <Pressable accessibilityRole="button" onPress={() => setStatusFilter('active')} style={{ padding: 12 }}>
+          <Text style={{ color: theme.colors.text }}>{tMobile(language, 'mobile.sessions.cacheActive')}</Text>
+        </Pressable>
+      )}
       {overviewNotice && (
         <SessionOverviewNotice lastUpdatedAt={lastUpdatedAt} notice={overviewNotice} retry={() => void refresh(true)} />
       )}
@@ -465,9 +508,11 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
           overviewNotice ? null : (
             <View style={styles.emptyWrap}>
               <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-                {loading
-                  ? tMobile(language, 'mobile.sessions.loading')
-                  : tMobile(language, 'mobile.sessions.emptyList')}
+                {cacheLabel
+                  ? tMobile(language, query.trim() ? 'mobile.sessions.cacheNoMatch' : 'mobile.sessions.cacheEmpty')
+                  : loading
+                    ? tMobile(language, 'mobile.sessions.loading')
+                    : tMobile(language, 'mobile.sessions.emptyList')}
               </Text>
             </View>
           )

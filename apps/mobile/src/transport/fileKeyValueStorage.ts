@@ -62,6 +62,7 @@ const SAFE_PROJECT_OUTBOX_FILE_PREFIX = `kv-${PROJECT_OUTBOX_KEY_PREFIX.replace(
  */
 export const LEGACY_ENCRYPTED_META_PREFIXES: readonly string[] = [
   'tidehand:workspace-meta:',
+  'tidehand:session-directory:',
   'tidehand:workspace-frame:',
   'tidehand:host-ui-prefs:',
   'tidehand:drafts:',

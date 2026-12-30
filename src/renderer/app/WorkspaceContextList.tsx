@@ -122,6 +122,11 @@ export function WorkspaceContextList(props: WorkspaceContextListProps) {
     >
       <SessionsSidebar
         overview={props.sessionsHub.overview.data()}
+        onCached={props.sessionsHub.openCached}
+        readOnly={props.sessionsHub.readonly()}
+        identity={props.sessionsHub.identity()}
+        offline={props.sessionsHub.offline()}
+        failed={!!props.sessionsHub.overview.error()}
         loading={props.sessionsHub.overview.loading()}
         selectedSessionId={
           props.sessionsHub.parsedRoute().kind === 'empty'

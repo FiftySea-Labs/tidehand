@@ -300,6 +300,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         hostAccessRevisions.markActive(profile.hostId);
         modelCatalogCache.invalidateHost(profile.hostId);
         connectionsByHostRef.current.set(profile.hostId, conn);
+        if (cred) workspaceCache.sessions?.connect(cred, conn.ready.effectiveAcl, conn.rpc);
 
         const commitUpdatedCred = (updated: PairedHostCredential | null): void => {
           if (!updated) return;
@@ -524,6 +525,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           }, 300);
         };
         const offPresenceInbox = conn.rpc.onTopicEvent((ev) => {
+          if (ev.type === 'acl.updated' && cred && connectionsByHostRef.current.get(profile.hostId) === conn) {
+            const acl = ev.payload.effectiveAcl as import('@tidehand/remote-protocol').EffectiveAclView | undefined;
+            conn.ready.effectiveAcl = acl;
+            workspaceCache.sessions?.connect(cred, acl, conn.rpc);
+          }
           const hostLabel = activeHostRef.current?.hostId !== profile.hostId ? profile.alias : undefined;
           if (handleHostUpdateTopicEvent(profile.hostId, ev, hostLabel)) {
             return;

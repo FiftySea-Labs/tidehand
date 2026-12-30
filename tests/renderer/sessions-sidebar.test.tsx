@@ -456,3 +456,121 @@ it.each(['bot', 'group'] as const)('loads the older %s page before highlighting 
     view.unmount();
   }
 });
+
+it('offline Sessions filters cached titles locally, suppresses all mutations and never navigates a cached row', async () => {
+  const onCached = vi.fn(async () => true);
+  const search = vi.fn();
+  const before = location.hash;
+  const data = {
+    ...SAMPLE_OVERVIEW,
+    cachedAt: Date.now(),
+    expiresAt: Date.now() + 100000,
+    partial: false,
+    items: SAMPLE_OVERVIEW.items.map((i) => ({
+      ...i,
+      lastMessagePreview: undefined,
+      runtimeSummary: { state: 'idle' as const, pendingAttentionCount: 0, unreadDone: false, queuedCount: 0 },
+    })),
+  };
+  const v = renderWithProviders(
+    () => (
+      <SessionsSidebar
+        overview={data}
+        readOnly
+        offline
+        onCached={onCached}
+        loading={false}
+        bots={[]}
+        groupChats={[]}
+        projects={[]}
+        activeHostId="paired"
+        remoteHosts={[]}
+        canWrite
+        statusFilter="active"
+        includeAutomation={false}
+        onStatusFilterChange={() => {}}
+        onIncludeAutomationChange={() => {}}
+        onRefresh={() => {}}
+        onSearch={search}
+        onNavigate={() => {}}
+      />
+    ),
+    { language: 'en' },
+  );
+  try {
+    await flushUi();
+    expect(v.container.textContent).toContain('Offline');
+    expect(v.container.querySelector('.session-hub-row-actions')).toBeNull();
+    const field = v.container.querySelector<HTMLInputElement>('#workspace-search')!;
+    field.value = 'Release';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushUi();
+    expect(v.container.textContent).not.toContain('Desktop Rail Redesign');
+    v.container.querySelector<HTMLElement>('[data-session-id="sess-recent-1"]')!.click();
+    await flushUi();
+    expect(onCached).toHaveBeenCalledTimes(1);
+    expect(search).not.toHaveBeenCalled();
+    expect(location.hash).toBe(before);
+    expect(v.bridge.calls.filter((c) => c.action === 'sessions.overview')).toHaveLength(0);
+  } finally {
+    v.unmount();
+  }
+});
+
+it('keeps late cached rows searchable immediately and finishes mounting all workspace rows', async () => {
+  const items = Array.from({ length: 150 }, (_, index) => ({
+    ...SAMPLE_OVERVIEW.items[1]!,
+    title: 'Sample ' + index,
+    sessionId: 'cached-' + index,
+  }));
+  const data = { ...SAMPLE_OVERVIEW, cachedAt: Date.now(), expiresAt: Date.now() + 86400000, partial: false, items };
+  const view = renderWithProviders(
+    () => (
+      <SessionsSidebar
+        overview={data}
+        readOnly
+        offline
+        loading={false}
+        bots={[]}
+        groupChats={[]}
+        projects={[]}
+        activeHostId="restore"
+        remoteHosts={[]}
+        canWrite={false}
+        statusFilter="active"
+        includeAutomation={false}
+        onStatusFilterChange={() => {}}
+        onIncludeAutomationChange={() => {}}
+        onRefresh={() => {}}
+        onSearch={() => {}}
+        onNavigate={() => {}}
+      />
+    ),
+    { language: 'en' },
+  );
+  try {
+    await flushUi();
+    const field = view.container.querySelector<HTMLInputElement>('#workspace-search')!;
+    field.value = 'Sample 149';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    expect(view.container.textContent).toContain('Sample 149');
+    expect(view.container.textContent).not.toContain('Sample 148');
+    field.value = '';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(
+      () =>
+        expect(
+          new Set(
+            Array.from(view.container.querySelectorAll('[data-session-id]')).map((e) =>
+              e.getAttribute('data-session-id'),
+            ),
+          ).size,
+        ).toBe(150),
+      { timeout: 6500 },
+    );
+  } finally {
+    view.unmount();
+  }
+});

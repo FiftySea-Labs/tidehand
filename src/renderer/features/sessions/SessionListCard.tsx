@@ -31,6 +31,7 @@ export interface SessionListCardProps {
   onArchive: (item: SessionHubItemLike) => void;
   onRestore: (item: SessionHubItemLike) => void;
   onStop?: (item: SessionHubItemLike) => void;
+  readOnly?: boolean;
   onOpenMenu: (item: SessionHubItemLike, anchor: { x: number; y: number } | HTMLElement) => void;
 }
 
@@ -146,7 +147,7 @@ export function SessionListCard(props: SessionListCardProps) {
         }
       }}
       onContextMenu={(event) => {
-        if (isLegacyFallback()) return;
+        if (props.readOnly || isLegacyFallback()) return;
         event.preventDefault();
         props.onOpenMenu(props.item, { x: event.clientX, y: event.clientY });
       }}
@@ -197,7 +198,7 @@ export function SessionListCard(props: SessionListCardProps) {
             </span>
           </div>
 
-          <Show when={!isLegacyFallback()}>
+          <Show when={!props.readOnly && !isLegacyFallback()}>
             <div class="session-hub-row-actions" onClick={(event) => event.stopPropagation()}>
               <Show when={isRunning() && props.onStop && props.canWrite !== false}>
                 <button
@@ -318,7 +319,9 @@ export function SessionListCard(props: SessionListCardProps) {
           <Show when={statusBadge()}>
             {(badge) => <span class={['session-hub-status-badge', `is-${badge().kind}`]}>{badge().label}</span>}
           </Show>
-          <span class="session-hub-row-turns">{turnLabel()}</span>
+          <Show when={!props.readOnly}>
+            <span class="session-hub-row-turns">{turnLabel()}</span>
+          </Show>
         </div>
       </div>
     </div>

@@ -1,3 +1,13 @@
+import { serializePagesWithBudget, type WorkspacePagesDocument } from './workspace-page-budget';
+import {
+  MAX_CACHED_SESSIONS,
+  MAX_CACHED_GROUP_SESSIONS,
+  MAX_CACHED_CONVERSATIONS_PER_BOT,
+  MAX_CACHED_MESSAGES_PER_SESSION,
+  MAX_META_CACHE_BYTES,
+  utf8ByteLength,
+} from './cache-budgets';
+export * from './cache-budgets';
 /**
  * Offline Workspace Frame Cache (M15 / M19):
  * Persists sanitized workspace metadata (BOTs, Flows, groups, sidebar prefs,
@@ -13,6 +23,7 @@
  * - 30-day TTL auto-expiration, UTF-8 byte-size budgets, and atomic per-host wipe.
  */
 
+import { SessionDirectory, DIRECTORY_PREFIX } from './session-directory';
 import { resolveBotAvatar, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { normalizeScheduleChannelDelivery, type ScheduleChannelDelivery } from './schedule-delivery';
 import type { UnifiedInboxSnapshot } from './inbox';
@@ -23,13 +34,6 @@ import type { RemoteScheduleFrequency } from './schedule-human';
 import type { EffectiveAclView, ProjectGrantMode } from './types';
 
 export const WORKSPACE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const MAX_CACHED_SESSIONS = 8;
-export const MAX_CACHED_GROUP_SESSIONS = 4;
-export const MAX_CACHED_CONVERSATIONS_PER_BOT = 10;
-export const MAX_CACHED_MESSAGES_PER_SESSION = 30;
-export const MAX_META_CACHE_BYTES = 512 * 1024;
-export const MAX_PAGES_CACHE_BYTES = 2 * 1024 * 1024;
-
 export const LEGACY_FRAME_KEY_PREFIX = 'tidehand:workspace-frame:v1:';
 export const WORKSPACE_META_KEY_PREFIX = 'tidehand:workspace-meta:v2:';
 export const WORKSPACE_PAGES_KEY_PREFIX = 'tidehand:workspace-pages:v2:';
@@ -305,28 +309,6 @@ interface WorkspaceMetaDocument {
   projects?: CachedProjectSkeleton[];
   hostMeta?: CachedHostMeta | null;
   inboxSnapshot?: UnifiedInboxSnapshot | null;
-}
-
-interface WorkspacePagesDocument {
-  v: 2;
-  schemaRev?: 3;
-  hostId: string;
-  savedAt: number;
-  writeId: string;
-  conversationsByBot?: Record<string, CachedConversationMeta[]>;
-  recentSessions: CachedSessionSnapshot[];
-  recentGroupSessions?: CachedGroupSessionSnapshot[];
-}
-
-/** Counts exact UTF-8 byte length without relying on global TextEncoder/Blob availability. */
-export function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.codePointAt(i) ?? 0;
-    if (code > 0xffff) i += 1;
-    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-  }
-  return bytes;
 }
 
 function trimString(value: unknown, maxLen: number): string | undefined {
@@ -683,39 +665,8 @@ function serializeMetaWithBudget(doc: WorkspaceMetaDocument): string {
   return JSON.stringify(minimal);
 }
 
-function serializePagesWithBudget(doc: WorkspacePagesDocument): string {
-  let current: WorkspacePagesDocument = doc;
-  let serialized = JSON.stringify(current);
-  if (utf8ByteLength(serialized) <= MAX_PAGES_CACHE_BYTES) return serialized;
-
-  const shrinkLimits: ReadonlyArray<{ sessions: number; groupSessions: number; messages: number }> = [
-    { sessions: MAX_CACHED_SESSIONS, groupSessions: MAX_CACHED_GROUP_SESSIONS, messages: 15 },
-    { sessions: 4, groupSessions: 2, messages: 15 },
-    { sessions: 2, groupSessions: 1, messages: 10 },
-  ];
-  for (const step of shrinkLimits) {
-    current = {
-      ...doc,
-      recentSessions: doc.recentSessions
-        .slice(0, step.sessions)
-        .map((s) => ({ ...s, messages: s.messages.slice(-step.messages) })),
-      recentGroupSessions: (doc.recentGroupSessions ?? [])
-        .slice(0, step.groupSessions)
-        .map((s) => ({ ...s, messages: s.messages.slice(-step.messages) })),
-    };
-    serialized = JSON.stringify(current);
-    if (utf8ByteLength(serialized) <= MAX_PAGES_CACHE_BYTES) return serialized;
-  }
-
-  // Final fallback: keep conversation lists only.
-  return JSON.stringify({
-    ...doc,
-    recentSessions: [],
-    recentGroupSessions: [],
-  });
-}
-
 function extractHostIdFromCacheKey(key: string): string | null {
+  if (key.startsWith(DIRECTORY_PREFIX)) return key.slice(DIRECTORY_PREFIX.length);
   if (key.startsWith(WORKSPACE_META_KEY_PREFIX)) return key.slice(WORKSPACE_META_KEY_PREFIX.length);
   if (key.startsWith(WORKSPACE_PAGES_KEY_PREFIX)) return key.slice(WORKSPACE_PAGES_KEY_PREFIX.length);
   if (key.startsWith(LEGACY_FRAME_KEY_PREFIX)) return key.slice(LEGACY_FRAME_KEY_PREFIX.length);
@@ -723,6 +674,7 @@ function extractHostIdFromCacheKey(key: string): string | null {
 }
 
 export class WorkspaceFrameCache {
+  readonly sessions: SessionDirectory;
   private writeCounter = 0;
   private readonly pagesStorage: KeyValueStorage;
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -734,6 +686,7 @@ export class WorkspaceFrameCache {
     pagesStorage?: KeyValueStorage,
   ) {
     this.pagesStorage = pagesStorage ?? storage;
+    this.sessions = new SessionDirectory(storage, this.pagesStorage, this.now);
   }
 
   private key(hostId: string): string {
@@ -788,7 +741,7 @@ export class WorkspaceFrameCache {
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw) as Partial<WorkspaceFrameDocument> & { tasks?: CachedFlowSkeleton[] };
-      if (!parsed || parsed.v !== 1 || parsed.hostId !== hostId || typeof parsed.savedAt !== 'number') {
+      if (parsed?.v !== 1 || parsed.hostId !== hostId || typeof parsed.savedAt !== 'number') {
         return null;
       }
       if (this.now() - parsed.savedAt > WORKSPACE_CACHE_TTL_MS) {
@@ -847,6 +800,8 @@ export class WorkspaceFrameCache {
   }
 
   private async readPagesUnlocked(hostId: string): Promise<WorkspacePagesSnapshot | null> {
+    const directory = this.sessions.current(hostId);
+    if (directory) return directory.readPages();
     const rawPages = await Promise.resolve(this.pagesStorage.getItem(this.pagesKey(hostId)));
     const parsed = parsePagesDocument(rawPages, hostId, this.now());
     if (parsed.expired) {
@@ -865,8 +820,9 @@ export class WorkspaceFrameCache {
     };
   }
 
-  private async wipeHostUnlocked(hostId: string): Promise<void> {
+  private async wipeHostUnlocked(hostId: string, directoryRemoval = this.sessions.wipe(hostId)): Promise<void> {
     const removals: Array<Promise<void>> = [
+      directoryRemoval,
       Promise.resolve(this.storage.removeItem(this.metaKey(hostId))),
       Promise.resolve(this.pagesStorage.removeItem(this.pagesKey(hostId))),
       Promise.resolve(this.storage.removeItem(this.key(hostId))),
@@ -1027,9 +983,11 @@ export class WorkspaceFrameCache {
    * Saves a BOT session message snapshot into `pagesStorage` without touching `metaStorage`.
    */
   async saveSessionSnapshot(hostId: string, snapshot: CachedSessionSnapshot): Promise<void> {
+    // Authenticated directory connections persist once at the RPC boundary.
+    if (this.sessions.current(hostId)) return;
     const epoch = this.getHostEpoch(hostId);
     await this.inOrder(hostId, async () => {
-      if (epoch !== this.getHostEpoch(hostId)) return;
+      if (epoch !== this.getHostEpoch(hostId) || this.sessions.current(hostId)) return;
       const existing = await this.readPagesUnlocked(hostId);
       if (epoch !== this.getHostEpoch(hostId)) return;
 
@@ -1078,9 +1036,11 @@ export class WorkspaceFrameCache {
    * Saves a Group Chat session message snapshot into `pagesStorage`.
    */
   async saveGroupSessionSnapshot(hostId: string, snapshot: CachedGroupSessionSnapshot): Promise<void> {
+    // Authenticated directory connections persist once at the RPC boundary.
+    if (this.sessions.current(hostId)) return;
     const epoch = this.getHostEpoch(hostId);
     await this.inOrder(hostId, async () => {
-      if (epoch !== this.getHostEpoch(hostId)) return;
+      if (epoch !== this.getHostEpoch(hostId) || this.sessions.current(hostId)) return;
       const existing = await this.readPagesUnlocked(hostId);
       if (epoch !== this.getHostEpoch(hostId)) return;
 
@@ -1132,9 +1092,11 @@ export class WorkspaceFrameCache {
     hostId: string,
     conversationsPatch: Record<string, CachedConversationMeta[]>,
   ): Promise<void> {
+    // Authenticated directory connections persist once at the RPC boundary.
+    if (this.sessions.current(hostId)) return;
     const epoch = this.getHostEpoch(hostId);
     await this.inOrder(hostId, async () => {
-      if (epoch !== this.getHostEpoch(hostId)) return;
+      if (epoch !== this.getHostEpoch(hostId) || this.sessions.current(hostId)) return;
       const existing = await this.readPagesUnlocked(hostId);
       if (epoch !== this.getHostEpoch(hostId)) return;
 
@@ -1166,7 +1128,8 @@ export class WorkspaceFrameCache {
   /** Atomically wipes all cached skeletons and session snapshots for a host. */
   async wipeHost(hostId: string): Promise<void> {
     this.invalidateHost(hostId);
-    await this.inOrder(hostId, () => this.wipeHostUnlocked(hostId));
+    const directoryRemoval = this.sessions.wipe(hostId);
+    await this.inOrder(hostId, () => this.wipeHostUnlocked(hostId, directoryRemoval));
   }
 
   /**

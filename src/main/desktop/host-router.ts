@@ -142,6 +142,36 @@ export function createHostRouter(options: HostRouterOptions) {
           return { ok: true, value: await remoteClients.setViewedTopics(topics) };
         }
 
+        case 'remoteClients.sessionDirectory': {
+          const host = remoteClients.activeHostId;
+          if (!host || host === 'local' || input.hostId !== host) return { ok: true, value: null };
+          if (input.refresh === true) {
+            remoteClients.getSession(host)?.rpc.sessionReads?.refreshOverview();
+            return { ok: true, value: null };
+          }
+          const dir = remoteClients.sessionDirectory(host);
+          if (!dir) return { ok: true, value: null };
+          const auto = input.includeAutomation === true;
+          const target = asData(input.target);
+          const value =
+            typeof target.entityId === 'string' &&
+            typeof target.sessionId === 'string' &&
+            (target.kind === 'bot' || target.kind === 'group')
+              ? await dir.preview(
+                  {
+                    kind: target.kind,
+                    entityId: target.entityId,
+                    sessionId: target.sessionId,
+                    ...(typeof target.projectId === 'string' ? { projectId: target.projectId } : {}),
+                  },
+                  auto,
+                )
+              : await dir.overview(auto);
+          return {
+            ok: true,
+            value: remoteClients.activeHostId === host && remoteClients.sessionDirectory(host) === dir ? value : null,
+          };
+        }
         case 'remoteClients.getOfflineCache': {
           const requestedHostId =
             typeof input.hostId === 'string' && input.hostId.trim() ? input.hostId.trim() : remoteClients.activeHostId;
@@ -164,6 +194,7 @@ export function createHostRouter(options: HostRouterOptions) {
     action: string,
     input: Data,
   ): Promise<HostResponse | undefined> {
+    if (action === 'sessions.overview') return undefined;
     const cache = await remoteClients.readOfflineCache(hostId);
     switch (action) {
       case 'bots.list': {
@@ -368,15 +399,7 @@ export function createHostRouter(options: HostRouterOptions) {
           offlineFallback: true,
           value: cache?.inboxSnapshot ?? buildLegacyInboxSnapshot({ attentions: [] }),
         };
-      case 'sessions.overview':
-        return {
-          ok: true,
-          offlineFallback: true,
-          value: buildLegacySessionsOverviewFallback({
-            bots: (cache?.bots ?? []) as LegacySessionsFallbackInput['bots'],
-            groupChats: (cache?.groupChats ?? []) as LegacySessionsFallbackInput['groupChats'],
-          }),
-        };
+
       case 'schedules.list':
         return { ok: true, offlineFallback: true, value: { rules: [], occurrences: [] } };
       case 'composer.mentionCatalog': {
