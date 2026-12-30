@@ -153,9 +153,9 @@ enum TideHandPalette {
   // Warm stone / warm obsidian translucent Lock Screen platter tint.
   static func lockScreenBackground(colorScheme: ColorScheme, isLuminanceReduced: Bool) -> Color {
     if isLuminanceReduced {
-      return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.48), dark: rgba(0x1A1918, alpha: 0.42))
+      return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.76), dark: rgba(0x1A1918, alpha: 0.76))
     }
-    return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.82), dark: rgba(0x1A1918, alpha: 0.74))
+    return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.82), dark: rgba(0x1A1918, alpha: 0.80))
   }
 
   static func systemActionForeground(colorScheme: ColorScheme) -> Color {
@@ -168,11 +168,11 @@ enum TideHandPalette {
   }
 
   static func inkSecondary(colorScheme: ColorScheme) -> Color {
-    resolve(colorScheme, light: rgba(0x181818, alpha: 0.68), dark: rgba(0xF4F2EF, alpha: 0.72))
+    resolve(colorScheme, light: rgba(0x181818, alpha: 0.80), dark: rgba(0xF4F2EF, alpha: 0.86))
   }
 
   static func inkMuted(colorScheme: ColorScheme) -> Color {
-    resolve(colorScheme, light: rgba(0x181818, alpha: 0.48), dark: rgba(0xF4F2EF, alpha: 0.54))
+    resolve(colorScheme, light: rgba(0x181818, alpha: 0.74), dark: rgba(0xF4F2EF, alpha: 0.80))
   }
 
   static func trackFill(colorScheme: ColorScheme) -> Color {
@@ -431,7 +431,7 @@ private final class WidgetAvatarImageCache: @unchecked Sendable {
 
   private let cache: NSCache<NSString, UIImage> = {
     let store = NSCache<NSString, UIImage>()
-    store.countLimit = 16
+    store.countLimit = 24
     return store
   }()
 
@@ -454,7 +454,7 @@ private func sanitizeWidgetAvatarFileName(_ raw: String?) -> String? {
     return nil
   }
   let base = (trimmed as NSString).lastPathComponent
-  guard base == trimmed, base.hasSuffix(".png") else {
+  guard base == trimmed, !base.hasPrefix("."), base.hasSuffix(".png") else {
     return nil
   }
   let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
@@ -533,6 +533,13 @@ private struct TideHandEntityAvatarGraphic: View {
           .aspectRatio(contentMode: .fill)
           .frame(width: size, height: size)
           .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+              .strokeBorder(
+                onIsland || colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
+                lineWidth: 0.75
+              )
+          )
       } else {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
           .fill(tone.bg)
@@ -590,6 +597,26 @@ private struct TideHandEntityAvatarView: View {
             .offset(x: size * 0.04, y: size * 0.04)
         }
       }
+  }
+}
+
+private struct TideHandIslandProgressRing: View {
+  let completed: Int
+  let total: Int
+  let tint: Color
+
+  var body: some View {
+    let progress = CGFloat(max(0, min(completed, total))) / CGFloat(max(1, total))
+    ZStack {
+      Circle().stroke(Color.white.opacity(0.28), lineWidth: 2)
+      Circle()
+        .trim(from: 0, to: progress)
+        .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+        .rotationEffect(.degrees(-90))
+    }
+    .frame(width: 18, height: 18)
+    .accessibilityElement()
+    .accessibilityValue(Text("\(completed) / \(total)"))
   }
 }
 
@@ -707,6 +734,10 @@ private struct LockScreenLiveActivityView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 13)
+    // Archive the full banner surface with its text, independent of the system consent platter.
+    .background(
+      TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced)
+    )
   }
 }
 
@@ -927,6 +958,7 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
                 .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(TideHandPalette.islandPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .privacySensitive()
               if state.runningCount > 1 && state.status == "running" {
                 Text("+\(state.runningCount - 1)")
@@ -1058,15 +1090,11 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(tint)
         } else if isDeterminateFlow {
-          Gauge(
-            value: Double(min(state.stepCompleted, state.stepTotal)),
-            in: 0...Double(max(1, state.stepTotal))
-          ) {
-            EmptyView()
+          if state.stepCompleted > 0 {
+            TideHandIslandProgressRing(completed: state.stepCompleted, total: state.stepTotal, tint: tint)
+          } else {
+            TideHandMiniWaveView(color: tint, scale: 0.95)
           }
-          .gaugeStyle(.accessoryCircularCapacity)
-          .tint(tint)
-          .frame(width: 18, height: 18)
         } else if state.runningCount > 1 {
           HStack(spacing: 4) {
             TideHandMiniWaveView(color: tint, scale: 0.88)
@@ -1090,15 +1118,10 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
           .font(.system(size: 15, weight: .semibold))
           .foregroundStyle(tint)
       } else if isDeterminateFlow {
-        Gauge(
-          value: Double(min(state.stepCompleted, state.stepTotal)),
-          in: 0...Double(max(1, state.stepTotal))
-        ) {
-          EmptyView()
+        ZStack {
+          TideHandIslandProgressRing(completed: state.stepCompleted, total: state.stepTotal, tint: tint)
+          TideHandEntityAvatarView(state: state, size: 13, onIsland: true)
         }
-        .gaugeStyle(.accessoryCircularCapacity)
-        .tint(tint)
-        .frame(width: 19, height: 19)
       } else {
         TideHandEntityAvatarView(
           state: state,

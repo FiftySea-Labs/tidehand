@@ -7,19 +7,32 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 internal data class LiveActivityState(
   val cycleId: String,
   val status: String,
   val phaseLabel: String = "",
+  val entityKind: String = "bot",
   val entityName: String,
+  val avatarKind: String = "initials",
+  val avatarTone: String = "coral",
+  val avatarGlyph: String = "T",
+  val avatarFileName: String? = null,
   val detail: String,
   val progressMode: String = "indeterminate",
   val runningCount: Int,
@@ -53,6 +66,20 @@ internal object LiveActivityDelivery {
   const val STALE_TIMEOUT_MS = 60L * 1000L
   private const val PREFS_NAME = "tidehand_live_activity_prefs"
   private const val KEY_DISMISSED_CYCLE = "dismissed_cycle_id"
+  private const val AVATARS_DIR = "live-activity-avatars"
+  private const val MAX_AVATAR_FILE_BYTES = 256L * 1024L
+  private const val AVATAR_SIZE_PX = 128
+  private val SAFE_AVATAR_FILENAME_RE = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,43}\\.png$")
+  private val AVATAR_TONE_PALETTES: Map<String, Pair<Int, Int>> = mapOf(
+    "coral" to (Color.parseColor("#fae6e2") to Color.parseColor("#c94630")),
+    "cobalt" to (Color.parseColor("#e5eefb") to Color.parseColor("#2558b8")),
+    "sage" to (Color.parseColor("#e4f2ea") to Color.parseColor("#1f7349")),
+    "amber" to (Color.parseColor("#f9efdc") to Color.parseColor("#b4690e")),
+    "violet" to (Color.parseColor("#eeeafc") to Color.parseColor("#6649c9")),
+    "teal" to (Color.parseColor("#e2f2f3") to Color.parseColor("#117582")),
+    "rose" to (Color.parseColor("#fae7ef") to Color.parseColor("#ba3668")),
+    "ink" to (Color.parseColor("#eceae6") to Color.parseColor("#2c2a28")),
+  )
   private const val EXPIRY_REQUEST_CODE = 7043
   private const val DISMISS_REQUEST_CODE = 7044
   private const val CONTENT_REQUEST_CODE = 7045
@@ -81,6 +108,79 @@ internal object LiveActivityDelivery {
   var onDismissedCallback: ((String) -> Unit)? = null
 
   fun nextSeq(): Long = nextOpSeq.incrementAndGet()
+
+  fun sanitizeAvatarFileName(raw: String?): String? {
+    val trimmed = raw?.trim() ?: return null
+    if (trimmed.isEmpty() || trimmed.length > 48 || trimmed.startsWith(".")) return null
+    if (!SAFE_AVATAR_FILENAME_RE.matches(trimmed)) return null
+    if (File(trimmed).name != trimmed) return null
+    return trimmed
+  }
+
+  private fun loadLiveActivityAvatarBitmap(context: Context, state: LiveActivityState): Bitmap? {
+    if (state.isStale || state.avatarKind == "brand") return null
+    if (state.avatarKind == "image") {
+      val safeName = sanitizeAvatarFileName(state.avatarFileName)
+      if (safeName != null) {
+        try {
+          val avatarsDir = File(context.filesDir, AVATARS_DIR).canonicalFile
+          val file = File(avatarsDir, safeName).canonicalFile
+          val allowedPrefix = avatarsDir.path.trimEnd(File.separatorChar) + File.separator
+          if (file.path.startsWith(allowedPrefix) && file.isFile && file.length() in 1L..MAX_AVATAR_FILE_BYTES) {
+            val decoded = decodeDownsampledAvatar(file.path, AVATAR_SIZE_PX)
+            if (decoded != null) return decoded
+          }
+        } catch (_: Throwable) {
+          // Fall through to lightweight circular badge fallback.
+        }
+      }
+    }
+    return renderFallbackAvatarBadge(state)
+  }
+
+  private fun decodeDownsampledAvatar(path: String, targetPx: Int): Bitmap? {
+    return try {
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(path, bounds)
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+      var sampleSize = 1
+      while (bounds.outWidth / (sampleSize * 2) >= targetPx && bounds.outHeight / (sampleSize * 2) >= targetPx) {
+        sampleSize *= 2
+      }
+      BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun renderFallbackAvatarBadge(state: LiveActivityState): Bitmap? {
+    return try {
+      val (bg, fg) = AVATAR_TONE_PALETTES[state.avatarTone] ?: AVATAR_TONE_PALETTES["coral"]!!
+      val bitmap = Bitmap.createBitmap(AVATAR_SIZE_PX, AVATAR_SIZE_PX, Bitmap.Config.ARGB_8888)
+      val canvas = Canvas(bitmap)
+      val size = AVATAR_SIZE_PX.toFloat()
+      val clip = Path()
+      clip.addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW)
+      canvas.clipPath(clip)
+      canvas.drawColor(bg)
+      val isEmoji = state.avatarKind == "emoji" && state.avatarGlyph.isNotBlank()
+      val label = state.avatarGlyph.takeIf { it.isNotBlank() }
+        ?: state.entityName.firstOrNull()?.uppercase()
+        ?: "T"
+      val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = fg
+        textAlign = Paint.Align.CENTER
+        textSize = size * if (isEmoji) 0.54f else 0.46f
+        typeface = if (isEmoji) Typeface.DEFAULT else Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+      }
+      val fm = paint.fontMetrics
+      val baseline = size / 2f - (fm.ascent + fm.descent) / 2f
+      canvas.drawText(label, size / 2f, baseline, paint)
+      bitmap
+    } catch (_: Throwable) {
+      null
+    }
+  }
 
   fun isPromotedSupported(): Boolean = Build.VERSION.SDK_INT >= 36
 
@@ -324,6 +424,8 @@ internal object LiveActivityDelivery {
 
     val hasDeterminateSteps = state.progressMode == "determinate" && state.stepTotal > 0
     val clampedStep = if (hasDeterminateSteps) state.stepCompleted.coerceIn(0, state.stepTotal) else 0
+    // Attached ONLY to the private notification builder — never to `publicNotification` (`VISIBILITY_PRIVATE`).
+    val avatarBitmap = loadLiveActivityAvatarBitmap(context, state)
 
     if (Build.VERSION.SDK_INT >= 36 && canPostPromoted(context) && isOngoing) {
       return buildPromotedApi36Notification(
@@ -331,6 +433,7 @@ internal object LiveActivityDelivery {
         state = state,
         title = title,
         smallIconRes = smallIconRes,
+        avatarBitmap = avatarBitmap,
         publicNotification = publicNotification,
         contentPendingIntent = contentPendingIntent,
         dismissPendingIntent = dismissPendingIntent,
@@ -363,6 +466,10 @@ internal object LiveActivityDelivery {
       .setTimeoutAfter(timeoutMs)
       .addExtras(metaExtras)
 
+    if (avatarBitmap != null) {
+      builder.setLargeIcon(avatarBitmap)
+    }
+
     if (state.startedAtEpochSec > 0 && state.status == "running" && !state.isStale) {
       builder.setWhen((state.startedAtEpochSec * 1000.0).toLong())
       builder.setShowWhen(true)
@@ -386,6 +493,7 @@ internal object LiveActivityDelivery {
     state: LiveActivityState,
     title: String,
     smallIconRes: Int,
+    avatarBitmap: Bitmap?,
     publicNotification: Notification,
     contentPendingIntent: PendingIntent,
     dismissPendingIntent: PendingIntent,
@@ -424,6 +532,10 @@ internal object LiveActivityDelivery {
       .setShortCriticalText(chip)
       .setTimeoutAfter(timeoutMs)
       .addExtras(extras)
+
+    if (avatarBitmap != null) {
+      builder.setLargeIcon(avatarBitmap)
+    }
 
     if (state.startedAtEpochSec > 0 && state.status == "running" && !state.isStale) {
       builder.setWhen((state.startedAtEpochSec * 1000.0).toLong())

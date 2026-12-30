@@ -17,6 +17,7 @@ Use this Skill when designing a new reusable Flow (`create_flow`) or editing an 
 ## Flow appearance
 
 Desktop and Mobile offer 120 Flow badges across five style packs (88 Default in seven groups including People with 24 professions, plus 8 each in Editorial Ink, Origami, Bauhaus, and Signal). When asked about appearance, direct the user to the avatar in the Flow editor. For the four non-default styles, hover or keyboard-focus a Desktop tile or select a badge on Mobile to preview the moving symbol inside its fixed frame. Reduce Motion under Appearance keeps it still. Reset selects the sequence badge. Changing the avatar leaves the graph, version, and run history intact.
+On supported devices, a Live Activity shows the badge of the tracked Flow. Tap it to open that run. Pending decisions still open the review screen.
 Keep the current badge when editing other fields. Connected clients can receive a badge change without a new Flow version.
 
 ## Authoring Rules

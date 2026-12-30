@@ -274,7 +274,8 @@ test('mobileListPresentation omits static bot bio and maps waiting/error/working
   });
   const flowState = resolveMobileFlowAvatarState({ flow, hostOnline: true });
   assert.equal(flowState, 'working');
-  assert.equal(resolveMobileFlowSubtitle({ flow, avatarState: flowState, language: 'en' }), 'Running · 2/5');
+  assert.equal(resolveMobileFlowSubtitle({ flow, avatarState: flowState, language: 'en' }), 'Running step 2/5');
+  assert.equal(resolveMobileFlowSubtitle({ flow, avatarState: flowState, language: 'zh-CN' }), '正在执行第 2/5 步');
 });
 
 test('activeEntityRuns clears on run settlement / flow overview reconciliation and ignores stale activeRun on settled flows', () => {
@@ -413,5 +414,46 @@ test('listOrderedPinnedRosterItems, listOrderedPinnedFlowItems, and movePinnedIt
       'up',
     ),
     null,
+  );
+});
+
+test('Flow rows show live DAG work and prefer its current step over stale list progress', () => {
+  const flow = makeFlow({ id: 'f1', name: 'Archive', activeRunStatus: 'running', activeStepProgress: '1/3' });
+  for (const status of ['succeeded', 'skipped', 'cached'] as const) {
+    const liveFlowStream = {
+      runId: 'r1',
+      status: 'running',
+      text: '',
+      reasoningText: '',
+      lastSeq: 3,
+      steps: [],
+      stepResults: {
+        read: { status, required: true },
+        archive: { status: 'running' as const, required: true },
+      },
+    };
+    const avatarState = resolveMobileFlowAvatarState({ flow, liveFlowStream });
+    assert.equal(avatarState, 'working');
+    assert.equal(resolveMobileFlowSubtitle({ flow, avatarState, liveFlowStream, language: 'en' }), 'Running step 2/3');
+    const queued = { ...liveFlowStream, status: 'queued' };
+    assert.notEqual(resolveMobileFlowAvatarState({ flow, liveFlowStream: queued }), 'working');
+    const settled = { ...liveFlowStream, status: 'succeeded' };
+    assert.equal(
+      resolveMobileFlowSubtitle({ flow, avatarState, liveFlowStream: settled, language: 'en' }),
+      'Running step 1/3',
+    );
+  }
+});
+
+test('A running Flow is working before the first tool or DAG event arrives', () => {
+  const flow = makeFlow({ id: 'f1', name: 'Archive' });
+  const stream = { runId: 'r1', status: 'running', steps: [], text: '', reasoningText: '', lastSeq: 0 };
+  assert.equal(resolveMobileFlowAvatarState({ flow, liveFlowStream: stream }), 'working');
+  const summary = { entityKind: 'flow' as const, entityId: flow.id, runId: 'r1', status: 'running' as const };
+  assert.equal(resolveMobileFlowAvatarState({ flow, activeRun: { ...summary, hasActiveToolStep: false } }), 'working');
+  assert.equal(resolveMobileFlowAvatarState({ flow, liveFlowStream: { ...stream, status: 'queued' } }), 'thinking');
+  assert.equal(
+    resolveMobileFlowAvatarState({ flow, liveFlowStream: { ...stream, status: 'waiting_input' } }),
+    'waiting',
   );
 });

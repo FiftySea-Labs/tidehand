@@ -55,6 +55,11 @@ class TideHandPushSealModule : Module() {
       if (hostId.isBlank()) return@AsyncFunction
       NotificationAvatarStorage.syncAvatars(ctx, hostId, entries)
     }
+
+    AsyncFunction("cacheLiveActivityAvatar") { fileName: String, entry: Map<String, Any?> ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction null as String?
+      NotificationAvatarStorage.cacheLiveActivityAvatar(ctx, fileName, entry)
+    }
   }
 }
 
@@ -93,7 +98,13 @@ internal data class StoredNotificationPrefs(
 internal object NotificationAvatarStorage {
   private const val PREFS_FILE = "tidehand_notification_prefs.json"
   private const val AVATARS_DIR = "notification-avatars"
+  private const val LIVE_ACTIVITY_AVATARS_DIR = "live-activity-avatars"
+  private const val SOURCE_AVATAR_CACHE_SUBDIR = "tidehand-avatars"
+  private const val MAX_LIVE_ACTIVITY_AVATAR_FILES = 48
+  private const val MAX_SOURCE_AVATAR_BYTES = 512L * 1024L
   private const val AVATAR_SIZE_PX = 128
+  private val SAFE_LIVE_ACTIVITY_FILENAME_RE = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,43}\\.png$")
+  private val liveActivityCacheLock = Any()
 
   private val TONE_PALETTES: Map<String, Pair<Int, Int>> = mapOf(
     "coral" to (Color.parseColor("#fae6e2") to Color.parseColor("#c94630")),
@@ -199,6 +210,74 @@ internal object NotificationAvatarStorage {
     }
   }
 
+  private fun sanitizeLiveActivityFileName(raw: String?): String? {
+    val trimmed = raw?.trim() ?: return null
+    if (trimmed.isEmpty() || trimmed.length > 48 || trimmed.startsWith(".")) return null
+    if (!SAFE_LIVE_ACTIVITY_FILENAME_RE.matches(trimmed)) return null
+    if (File(trimmed).name != trimmed) return null
+    return trimmed
+  }
+
+  private fun resolveAuthorizedSourceImagePath(context: Context, uri: String): String? {
+    val rawPath = if (uri.startsWith("file://")) Uri.parse(uri).path else uri
+    if (rawPath.isNullOrBlank()) return null
+    return try {
+      val sourceFile = File(rawPath).canonicalFile
+      val allowedRoot = File(context.cacheDir, SOURCE_AVATAR_CACHE_SUBDIR).canonicalFile
+      val allowedPrefix = allowedRoot.path.trimEnd(File.separatorChar) + File.separator
+      if (!sourceFile.path.startsWith(allowedPrefix)) return null
+      if (!sourceFile.isFile) return null
+      val size = sourceFile.length()
+      if (size <= 0L || size > MAX_SOURCE_AVATAR_BYTES) return null
+      sourceFile.path
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  fun cacheLiveActivityAvatar(context: Context, fileName: String, entry: Map<String, Any?>): String? {
+    val safeName = sanitizeLiveActivityFileName(fileName) ?: return null
+    return synchronized(liveActivityCacheLock) {
+      try {
+        val sanitizedEntry = if (entry["kind"] == "image") {
+          val rawUri = (entry["imageUri"] as? String)?.trim() ?: return@synchronized null
+          val authorizedPath = resolveAuthorizedSourceImagePath(context, rawUri) ?: return@synchronized null
+          entry.toMutableMap().apply { put("imageUri", authorizedPath) }
+        } else {
+          entry
+        }
+        val dir = File(context.filesDir, LIVE_ACTIVITY_AVATARS_DIR)
+        dir.mkdirs()
+        val bitmap = renderAvatarBitmap(sanitizedEntry, strict = true) ?: return@synchronized null
+        val target = File(dir, safeName)
+        val tmp = File(dir, "$safeName.tmp")
+        try {
+          val encoded = FileOutputStream(tmp).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+          }
+          if (!encoded || !tmp.renameTo(target)) return@synchronized null
+          target.setLastModified(System.currentTimeMillis())
+        } finally {
+          if (tmp.exists()) tmp.delete()
+          bitmap.recycle()
+        }
+        pruneLiveActivityAvatarCache(dir)
+        safeName
+      } catch (_: Exception) {
+        null
+      }
+    }
+  }
+
+  private fun pruneLiveActivityAvatarCache(dir: File) {
+    val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".png") } ?: return
+    if (files.size <= MAX_LIVE_ACTIVITY_AVATAR_FILES) return
+    val sorted = files.sortedByDescending { it.lastModified() }
+    for (stale in sorted.drop(MAX_LIVE_ACTIVITY_AVATAR_FILES)) {
+      stale.delete()
+    }
+  }
+
   fun loadAvatarBitmap(context: Context, hostId: String, sender: OpenedPushSender): Bitmap? {
     val file = File(
       File(File(context.filesDir, AVATARS_DIR), stableKeyHash(hostId)),
@@ -225,7 +304,7 @@ internal object NotificationAvatarStorage {
     return bitmap
   }
 
-  private fun renderAvatarBitmap(entry: Map<String, Any?>): Bitmap? {
+  private fun renderAvatarBitmap(entry: Map<String, Any?>, strict: Boolean = false): Bitmap? {
     val kind = entry["kind"] as? String ?: "initials"
     val bgColor = parseColorSafe(entry["bgHex"] as? String, Color.parseColor("#fae6e2"))
     val fgColor = parseColorSafe(entry["fgHex"] as? String, Color.parseColor("#c94630"))
@@ -252,6 +331,13 @@ internal object NotificationAvatarStorage {
           }
         }
       }
+      if (strict) return null
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    val vectorLayers = entry["layers"] as? List<Map<String, Any?>>
+    if (strict && kind == "vector" && vectorLayers.isNullOrEmpty()) {
+      return null
     }
 
     val bitmap = Bitmap.createBitmap(AVATAR_SIZE_PX, AVATAR_SIZE_PX, Bitmap.Config.ARGB_8888)
@@ -259,13 +345,11 @@ internal object NotificationAvatarStorage {
     clipCircle(canvas, size)
     canvas.drawColor(bgColor)
 
-    if (kind == "vector") {
-      @Suppress("UNCHECKED_CAST")
-      val layers = entry["layers"] as? List<Map<String, Any?>>
-      if (!layers.isNullOrEmpty()) {
-        drawVectorLayers(canvas, layers, size)
-        return bitmap
-      }
+    if (kind == "vector" && !vectorLayers.isNullOrEmpty()) {
+      val entityKey = (entry["entityKey"] as? String) ?: ""
+      val insetScale = if (entityKey.startsWith("flow:")) 1.0f else 0.86f
+      drawVectorLayers(canvas, vectorLayers, size, insetScale)
+      return bitmap
     }
 
     val emoji = (entry["emoji"] as? String)?.takeIf { it.isNotEmpty() }
@@ -307,10 +391,20 @@ internal object NotificationAvatarStorage {
     canvas.drawText(text, size / 2f, baseline, paint)
   }
 
-  private fun drawVectorLayers(canvas: Canvas, layers: List<Map<String, Any?>>, size: Float) {
+  private fun drawVectorLayers(
+    canvas: Canvas,
+    layers: List<Map<String, Any?>>,
+    size: Float,
+    insetScale: Float = 1.0f,
+  ) {
     canvas.save()
     val scale = size / 100f
     canvas.scale(scale, scale)
+    if (insetScale < 0.999f) {
+      canvas.translate(50f, 50f)
+      canvas.scale(insetScale, insetScale)
+      canvas.translate(-50f, -50f)
+    }
 
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

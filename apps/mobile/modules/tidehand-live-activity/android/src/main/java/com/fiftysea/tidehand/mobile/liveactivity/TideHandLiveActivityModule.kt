@@ -1,12 +1,29 @@
 package com.fiftysea.tidehand.mobile.liveactivity
 
 import android.content.Intent
+import android.icu.text.BreakIterator
 import android.os.Build
 import android.provider.Settings
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class TideHandLiveActivityModule : Module() {
+  private fun takeGraphemes(raw: String, maxGraphemes: Int = 2, maxChars: Int = 32): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "T"
+    val iterator = BreakIterator.getCharacterInstance()
+    iterator.setText(trimmed)
+    var end = 0
+    var count = 0
+    while (count < maxGraphemes) {
+      val next = iterator.next()
+      if (next == BreakIterator.DONE || next > maxChars) break
+      end = next
+      count += 1
+    }
+    return if (end > 0) trimmed.substring(0, end) else "T"
+  }
+
   private fun parseState(raw: Map<String, Any?>?): LiveActivityState? {
     if (raw == null) return null
     val cycleId = (raw["cycleId"] as? String)?.trim() ?: ""
@@ -17,6 +34,23 @@ class TideHandLiveActivityModule : Module() {
       else -> "running"
     }
     val entityName = ((raw["entityName"] as? String) ?: "TideHand").take(64)
+    val rawEntityKind = (raw["entityKind"] as? String) ?: "bot"
+    val entityKind = when (rawEntityKind) {
+      "bot", "flow", "group" -> rawEntityKind
+      else -> "bot"
+    }
+    val rawAvatarKind = (raw["avatarKind"] as? String) ?: "initials"
+    val avatarKind = when (rawAvatarKind) {
+      "image", "emoji", "initials", "brand" -> rawAvatarKind
+      else -> "initials"
+    }
+    val rawAvatarTone = (raw["avatarTone"] as? String) ?: "coral"
+    val avatarTone = when (rawAvatarTone) {
+      "coral", "cobalt", "sage", "amber", "violet", "teal", "rose", "ink" -> rawAvatarTone
+      else -> "coral"
+    }
+    val avatarGlyph = takeGraphemes((raw["avatarGlyph"] as? String) ?: "T")
+    val avatarFileName = LiveActivityDelivery.sanitizeAvatarFileName(raw["avatarFileName"] as? String)
     val phaseLabel = ((raw["phaseLabel"] as? String) ?: "").take(24)
     val detail = ((raw["detail"] as? String) ?: "").take(120)
     val rawProgressMode = (raw["progressMode"] as? String) ?: "indeterminate"
@@ -40,7 +74,12 @@ class TideHandLiveActivityModule : Module() {
       cycleId = cycleId,
       status = status,
       phaseLabel = phaseLabel,
+      entityKind = entityKind,
       entityName = entityName,
+      avatarKind = avatarKind,
+      avatarTone = avatarTone,
+      avatarGlyph = avatarGlyph,
+      avatarFileName = avatarFileName,
       detail = detail,
       progressMode = progressMode,
       runningCount = runningCount,

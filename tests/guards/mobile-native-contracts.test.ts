@@ -40,6 +40,15 @@ test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids unava
   );
   assert.ok((widgetCode.match(/TideHandBoundedElapsedTimerView\s*\(/g) ?? []).length >= 2);
   assert.match(widgetSwift, /@Environment\(\\\.colorScheme\)/);
+  // A system consent platter can have a different appearance from the archived banner.
+  const banner = widgetCode.slice(
+    widgetCode.indexOf('private struct LockScreenLiveActivityView'),
+    widgetCode.indexOf('private struct LockScreenTrailingStatus'),
+  );
+  assert.match(banner, /\.background\(\s*TideHandPalette\.lockScreenBackground\(colorScheme: colorScheme,/);
+  // Keep both system permission surfaces backed by the full appearance tint.
+  assert.equal((widgetCode.match(/\.activityBackgroundTint\(/g) ?? []).length, 2);
+  assert.doesNotMatch(widgetCode, /TideHandPalette\.lockScreenBackground\([^)]*\)\.opacity\(/);
   assert.match(widgetSwift, /NSCache<NSString,\s*UIImage>/);
   assert.match(widgetSwift, /public init\(from decoder: Decoder\) throws/);
 
@@ -302,4 +311,75 @@ test('iOS pinned WebSocket module reports send errors via contentProcessed, guar
     swiftSrc,
     /conn\.receiveMessage\s*\{\s*\[weak self\]\s*content,\s*context,\s*_,\s*error in\s*guard !entry\.closed else \{ return \}/,
   );
+});
+
+test('Live Activity & Dynamic Island entity avatar rasterization enforces strict path containment, privacy redaction, and App Group / Android parity', () => {
+  const pushSealSwift = readRepoFile('apps/mobile/modules/tidehand-push-seal/ios/TideHandPushSealModule.swift');
+  assert.match(pushSealSwift, /AsyncFunction\("cacheLiveActivityAvatar"\)/);
+  assert.match(pushSealSwift, /private static func sanitizeLiveActivityAvatarFileName\(/);
+  assert.match(pushSealSwift, /!base\.hasPrefix\("\."\)/);
+  assert.match(pushSealSwift, /private static func resolveAuthorizedLiveActivityImageURL\(/);
+  assert.match(pushSealSwift, /sourceAvatarCacheSubdir = "tidehand-avatars"/);
+  assert.match(pushSealSwift, /liveActivityAvatarsDirName = "live-activity-avatars"/);
+  assert.match(pushSealSwift, /\.completeFileProtectionUntilFirstUserAuthentication/);
+  assert.match(pushSealSwift, /pruneLiveActivityAvatarCache\(/);
+  assert.match(pushSealSwift, /strict:\s*true/);
+  assert.match(pushSealSwift, /liveActivityCacheQueue/);
+
+  const pushSealKt = readRepoFile(
+    'apps/mobile/modules/tidehand-push-seal/android/src/main/java/com/fiftysea/tidehand/mobile/pushseal/TideHandPushSealModule.kt',
+  );
+  assert.match(pushSealKt, /AsyncFunction\("cacheLiveActivityAvatar"\)/);
+  assert.match(pushSealKt, /Regex\("\^\[a-zA-Z0-9\]\[a-zA-Z0-9\._-\]\{0,43\}\\\\\.png\$"\)/);
+  assert.match(pushSealKt, /resolveAuthorizedSourceImagePath\(/);
+  assert.match(pushSealKt, /LIVE_ACTIVITY_AVATARS_DIR = "live-activity-avatars"/);
+  assert.match(pushSealKt, /strict = true/);
+  assert.match(pushSealKt, /synchronized\(liveActivityCacheLock\)/);
+  assert.match(pushSealKt, /pruneLiveActivityAvatarCache\(/);
+
+  const liveActivityKt = readRepoFile(
+    'apps/mobile/modules/tidehand-live-activity/android/src/main/java/com/fiftysea/tidehand/mobile/liveactivity/TideHandLiveActivityModule.kt',
+  );
+  assert.match(liveActivityKt, /BreakIterator\.getCharacterInstance\(\)/);
+  assert.doesNotMatch(liveActivityKt, /trimmed\.take\(1\)/);
+  assert.match(liveActivityKt, /takeGraphemes\(/);
+
+  const deliveryKt = readRepoFile(
+    'apps/mobile/modules/tidehand-live-activity/android/src/main/java/com/fiftysea/tidehand/mobile/liveactivity/LiveActivityDelivery.kt',
+  );
+  assert.match(deliveryKt, /fun sanitizeAvatarFileName\(/);
+  assert.match(deliveryKt, /Regex\("\^\[a-zA-Z0-9\]\[a-zA-Z0-9\._-\]\{0,43\}\\\\\.png\$"\)/);
+  assert.match(deliveryKt, /private fun loadLiveActivityAvatarBitmap\(/);
+  assert.match(deliveryKt, /val file = File\(avatarsDir, safeName\)\.canonicalFile/);
+  assert.equal((deliveryKt.match(/builder\.setLargeIcon\(avatarBitmap\)/g) ?? []).length, 2);
+  // Privacy invariant: `publicNotification` MUST NEVER receive `setLargeIcon`.
+  const publicNotifBlock = deliveryKt.slice(
+    deliveryKt.indexOf('val publicNotification ='),
+    deliveryKt.indexOf('val isOngoing ='),
+  );
+  assert.doesNotMatch(publicNotifBlock, /setLargeIcon/);
+});
+
+test('Flow islands keep a visible zero-step indicator and a minimal entity avatar', () => {
+  const widget = readRepoFile('apps/mobile/plugins/live-activity-widget/TideHandLiveActivityWidget.swift');
+  const compact = widget.split('} compactTrailing: {')[1]?.split('} minimal: {')[0] ?? '';
+  const minimal = widget.split('} minimal: {')[1]?.split('.keylineTint')[0] ?? '';
+  assert.match(compact, /state\.stepCompleted > 0/);
+  assert.match(compact, /TideHandMiniWaveView/);
+  assert.doesNotMatch(minimal, /Gauge\(/);
+  assert.match(minimal, /TideHandEntityAvatarView/);
+});
+
+test('iOS activities and avatar writes stay independent of the Expo notification permission queue', () => {
+  const activity = readRepoFile('apps/mobile/modules/tidehand-live-activity/ios/TideHandLiveActivityModule.swift');
+  const cache = readRepoFile('apps/mobile/modules/tidehand-push-seal/ios/TideHandPushSealModule.swift');
+  for (const [source, method, queue] of [
+    [activity, 'startOrUpdate', 'activityQueue'],
+    [activity, 'end', 'activityQueue'],
+    [activity, 'cacheAvatarImage', 'imageQueue'],
+    [cache, 'cacheLiveActivityAvatar', 'liveActivityCacheQueue'],
+  ] as const) {
+    const binding = source.split(`AsyncFunction("${method}")`)[1]?.split('\n    }')[1];
+    assert.ok(binding?.startsWith(`.runOnQueue(${queue})`), `${method} must dispatch directly on ${queue}`);
+  }
 });

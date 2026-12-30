@@ -575,7 +575,7 @@ export const enCommon = defineMessages('common', {
   'common.list.handled': 'Handled',
   'common.list.thinking': 'Thinking…',
   'common.list.working': 'Working…',
-  'common.list.runningStep': 'Running · {progress}',
+  'common.list.runningStep': 'Running step {progress}',
   'common.list.preparing': 'Preparing…',
   'common.list.pinned': 'Pinned',
   'common.list.filterAll': 'All',

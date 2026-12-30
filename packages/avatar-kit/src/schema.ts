@@ -32,9 +32,19 @@ export function fnv1aHash(seed: string): number {
 }
 
 /**
+ * Fallback single-grapheme validator for JS runtimes without `Intl.Segmenter`
+ * (notably React Native Hermes): accepts one printable character with optional
+ * combining marks, a regional-indicator flag pair, a keycap sequence, or a single
+ * ZWJ / skin-tone / variation-selector / tag emoji sequence, while rejecting
+ * multi-character prose, multiple separate emojis, or control characters.
+ */
+const FALLBACK_LEADING_GRAPHEME_RE =
+  /^(?:[\u{1F1E6}-\u{1F1FF}]{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\p{Emoji_Modifier})?(?:[\u{E0020}-\u{E007E}]+\u{E007F})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\p{Emoji_Modifier})?)*|[^\s\p{M}]\p{M}*)/u;
+
+/**
  * Validates that a string contains exactly one printable grapheme cluster
- * (supporting multi-codepoint emoji sequences while rejecting control characters
- * or multi-character prose).
+ * (supporting multi-codepoint emoji sequences across V8 and React Native Hermes
+ * while rejecting control characters or multi-character prose).
  */
 export function isSingleGrapheme(value: unknown): value is string {
   if (typeof value !== 'string' || !value || value.trim() !== value) return false;
@@ -46,7 +56,7 @@ export function isSingleGrapheme(value: unknown): value is string {
     if (first.done) return false;
     return iter.next().done === true;
   }
-  return [...value].length === 1;
+  return value.length <= 32 && FALLBACK_LEADING_GRAPHEME_RE.exec(value)?.[0] === value;
 }
 
 /** Extracts a clean uppercase initial for `initials` avatars or image loading fallback. */
@@ -60,7 +70,9 @@ export function entityInitial(name?: string, fallback = 'T'): string {
       return first.value.segment.toUpperCase();
     }
   }
-  return trimmed.slice(0, 1).toUpperCase();
+  const matched = FALLBACK_LEADING_GRAPHEME_RE.exec(trimmed)?.[0];
+  if (matched) return matched.toUpperCase();
+  return Array.from(trimmed)[0]?.toUpperCase() ?? fallback;
 }
 
 /**

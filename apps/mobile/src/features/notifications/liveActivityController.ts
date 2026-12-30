@@ -36,6 +36,7 @@ export {
 
 export const LIVE_ACTIVITY_ENABLED_STORAGE_KEY = 'tidehand.mobile.liveActivity.enabled.v1';
 export const LIVE_ACTIVITY_TERMINAL_HOLD_MS = 20_000;
+const FIRST_PRESET_WAIT_MS = 150;
 export const LIVE_ACTIVITY_RUNNING_THROTTLE_MS = 1_500;
 /**
  * Periodic renewal interval for quiet long-running online tasks so Android's
@@ -163,7 +164,8 @@ export interface LiveActivityControllerOptions {
 
 export interface LiveActivityController {
   reconcile: (input: LiveActivityInputSnapshot) => void;
-  sweepOrphanIfIdle: () => void;
+  onForeground: () => void;
+  flushPendingStart: () => void;
   setEnabled: (enabled: boolean) => void;
   handleNativeDismissed: (cycleId: string) => void;
   getState: () => {
@@ -235,6 +237,9 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   let lastActivePayload: LiveActivityPayload | null = null;
   let lastFlowStepTotal = 0;
   let lastSentKey: string | null = null;
+  let pendingStartTimer: ReturnType<typeof setTimeout> | null = null;
+  let deliverySequence = 0;
+  let retryOnForeground = false;
   let lastSentAtMs = -Infinity;
   let lastStatus: LiveActivityStatus | 'idle' = 'idle';
   let orphanSweepDone = false;
@@ -256,6 +261,22 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
       heartbeatTimer = null;
     }
   };
+
+  function clearPendingStart(): void {
+    if (pendingStartTimer !== null) cancelTimer(pendingStartTimer);
+    pendingStartTimer = null;
+  }
+
+  function deliver(payload: LiveActivityPayload): void {
+    const sequence = ++deliverySequence;
+    retryOnForeground = false;
+    const acknowledge = (accepted: boolean) => {
+      if (deliverySequence === sequence && activeCycleId === payload.cycleId) {
+        retryOnForeground = !accepted;
+      }
+    };
+    void adapter.startOrUpdate(payload).then(acknowledge, () => acknowledge(false));
+  }
 
   const scheduleHeartbeatIfNeeded = () => {
     clearHeartbeatTimer();
@@ -286,7 +307,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
       const tickNow = now();
       if (tickNow - lastSentAtMs >= heartbeatIntervalMs) {
         lastSentAtMs = tickNow;
-        void adapter.startOrUpdate(lastActivePayload).catch(() => {});
+        deliver(lastActivePayload);
       }
       scheduleHeartbeatIfNeeded();
     }, delay);
@@ -299,15 +320,15 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   });
 
   function handleNativeDismissed(cycleId: string): void {
-    if (!cycleId) return;
+    if (!cycleId || activeCycleId !== cycleId) return;
     dismissedCycleId = cycleId;
-    if (activeCycleId === cycleId) {
-      clearTerminalTimer();
-      clearHeartbeatTimer();
-    }
+    clearPendingStart();
+    clearTerminalTimer();
+    clearHeartbeatTimer();
   }
 
   function resetToIdle(endNativeImmediate: boolean): void {
+    clearPendingStart();
     clearTerminalTimer();
     clearHeartbeatTimer();
     const shouldEndNative = endNativeImmediate && (activeCycleId !== null || lastStatus !== 'idle');
@@ -331,7 +352,12 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
     void adapter.end({ immediate: true }).catch(() => {});
   }
 
-  function sweepOrphanIfIdle(): void {
+  function onForeground(): void {
+    // Reconcile against fresh stores before retrying, including opt-out and dismissal checks.
+    if (retryOnForeground && (lastStatus === 'running' || lastStatus === 'attention')) {
+      retryOnForeground = false;
+      lastSentKey = null;
+    }
     if (activeCycleId !== null || lastStatus !== 'idle') return;
     orphanSweepDone = true;
     if (typeof adapter.hasActiveNotification === 'function') {
@@ -347,6 +373,28 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
     if (!enabled) {
       resetToIdle(true);
     }
+  }
+
+  function flushPendingStart(): void {
+    if (pendingStartTimer === null) return;
+    clearPendingStart();
+    if (enabled && lastActivePayload && lastStatus === 'running' && dismissedCycleId !== activeCycleId) {
+      publish(lastActivePayload, now());
+    }
+  }
+
+  function publish(payload: LiveActivityPayload, currentNow: number): void {
+    const nextKey = serializePayloadKey(payload);
+    const needsHeartbeatRefresh =
+      payload.status === 'running' && heartbeatIntervalMs > 0 && currentNow - lastSentAtMs >= heartbeatIntervalMs;
+    if (nextKey === lastSentKey && !needsHeartbeatRefresh) {
+      if (payload.status === 'running' && heartbeatTimer === null) scheduleHeartbeatIfNeeded();
+      return;
+    }
+    lastSentKey = nextKey;
+    lastSentAtMs = currentNow;
+    deliver(payload);
+    scheduleHeartbeatIfNeeded();
   }
 
   function reconcile(input: LiveActivityInputSnapshot): void {
@@ -407,8 +455,9 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         }
       }
 
+      const { avatarPending, ...snapshot } = computed;
       const payload: LiveActivityPayload = {
-        ...computed,
+        ...snapshot,
         cycleId: activeCycleId,
       };
       if (payload.entityKind === 'flow' && payload.progressMode === 'determinate' && payload.stepTotal > 0) {
@@ -423,25 +472,23 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         return;
       }
 
-      const nextKey = serializePayloadKey(payload);
-      const needsHeartbeatRefresh =
-        payload.status === 'running' && heartbeatIntervalMs > 0 && currentNow - lastSentAtMs >= heartbeatIntervalMs;
-      if (nextKey === lastSentKey && !needsHeartbeatRefresh) {
-        if (payload.status === 'running') {
-          if (heartbeatTimer === null) scheduleHeartbeatIfNeeded();
-        } else {
-          clearHeartbeatTimer();
+      // A single deadline avoids back-to-back placeholder and image archives at cold start.
+      if (avatarPending && lastSentKey === null && payload.status === 'running') {
+        if (pendingStartTimer === null) {
+          const timer = scheduleTimer(() => {
+            if (pendingStartTimer === timer) flushPendingStart();
+          }, FIRST_PRESET_WAIT_MS);
+          pendingStartTimer = timer;
         }
         return;
       }
-      lastSentKey = nextKey;
-      lastSentAtMs = currentNow;
-      void adapter.startOrUpdate(payload).catch(() => {});
-      if (payload.status === 'running') {
-        scheduleHeartbeatIfNeeded();
-      } else {
-        clearHeartbeatTimer();
-      }
+      clearPendingStart();
+      publish(payload, currentNow);
+      return;
+    }
+
+    if (pendingStartTimer !== null) {
+      resetToIdle(true);
       return;
     }
 
@@ -515,6 +562,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   }
 
   function dispose(): void {
+    clearPendingStart();
     dismissSub.remove();
     clearTerminalTimer();
     clearHeartbeatTimer();
@@ -522,7 +570,8 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
 
   return {
     reconcile,
-    sweepOrphanIfIdle,
+    onForeground,
+    flushPendingStart,
     setEnabled,
     handleNativeDismissed,
     getState: () => ({

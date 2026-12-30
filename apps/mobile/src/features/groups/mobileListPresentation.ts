@@ -139,32 +139,26 @@ export function resolveMobileFlowAvatarState(input: {
   isStarting?: boolean;
   hostOnline?: boolean;
 }): AvatarLiveState {
-  const runs: Array<{ status: string; hasActiveToolStep?: boolean }> = [];
+  let status: string | undefined;
   const activeRunStaleForFlow =
     Boolean(input.activeRun) &&
     !isActiveRunStatus(input.flow.activeRunStatus) &&
     Boolean(input.flow.latestRunStatus && !isActiveRunStatus(input.flow.latestRunStatus)) &&
     (!input.flow.latestRunId || input.flow.latestRunId === input.activeRun?.runId);
   if (input.liveFlowStream && isActiveRunStatus(input.liveFlowStream.status)) {
-    const hasRunningStep = (input.liveFlowStream.steps ?? []).some((s) => s.status === 'running');
-    runs.push({ status: input.liveFlowStream.status, hasActiveToolStep: hasRunningStep });
+    status = input.liveFlowStream.status;
   } else if (input.activeRun && !activeRunStaleForFlow) {
-    runs.push({ status: input.activeRun.status, hasActiveToolStep: input.activeRun.hasActiveToolStep });
+    status = input.activeRun.status;
   } else if (input.isStarting) {
-    runs.push({ status: 'preparing', hasActiveToolStep: false });
-  } else if (input.flow.activeRunStatus && isActiveRunStatus(input.flow.activeRunStatus)) {
-    runs.push({
-      status: input.flow.activeRunStatus,
-      hasActiveToolStep: input.flow.activeRunStatus === 'running',
-    });
-  } else if (input.flow.latestRunStatus && isActiveRunStatus(input.flow.latestRunStatus)) {
-    runs.push({
-      status: input.flow.latestRunStatus,
-      hasActiveToolStep: input.flow.latestRunStatus === 'running',
-    });
+    status = 'preparing';
+  } else if (isActiveRunStatus(input.flow.activeRunStatus)) {
+    status = input.flow.activeRunStatus;
+  } else if (isActiveRunStatus(input.flow.latestRunStatus)) {
+    status = input.flow.latestRunStatus;
   }
   return resolveEntityAvatarState({
-    runs,
+    // A running Flow is already doing work, even before its first nested tool event.
+    runs: status ? [{ status, hasActiveToolStep: status === 'running' }] : [],
     hasWaitingDecision: Boolean(input.attention && input.attention.decideCount > 0),
     hasActionableError: Boolean(input.attention && input.attention.fixCount > 0),
     archived: input.flow.archived,
@@ -196,7 +190,22 @@ export function resolveMobileBotSubtitle(input: {
   return input.lastMessagePreview?.trim() || '';
 }
 
+function currentFlowStep(
+  flow: Pick<MobileFlowSummary, 'steps' | 'cachedStepCount'>,
+  stream?: MobileActiveRunStream,
+): string | undefined {
+  if (stream?.status !== 'running' || !stream.stepResults) return;
+  const results = Object.values(stream.stepResults);
+  if (!results.some((step) => step.status === 'running')) return;
+  const total = flow.steps?.length || flow.cachedStepCount || results.length;
+  const completed = results.filter(
+    (step) => step.status === 'succeeded' || step.status === 'skipped' || step.status === 'cached',
+  ).length;
+  return `${Math.min(total, completed + 1)}/${total}`;
+}
+
 export function resolveMobileFlowSubtitle(input: {
+  liveFlowStream?: MobileActiveRunStream;
   flow: Pick<
     MobileFlowSummary,
     'paused' | 'latestRunStatus' | 'latestRunAt' | 'activeStepProgress' | 'steps' | 'cachedStepCount'
@@ -212,6 +221,7 @@ export function resolveMobileFlowSubtitle(input: {
   }
   if (input.avatarState === 'working') {
     const progress =
+      currentFlowStep(input.flow, input.liveFlowStream) ??
       input.flow.activeStepProgress ??
       (typeof input.activeRun?.stepIndex === 'number' && typeof input.activeRun?.stepCount === 'number'
         ? `${input.activeRun.stepIndex}/${input.activeRun.stepCount}`

@@ -219,6 +219,7 @@ test('Expo native crash guards plugin dry-runs cleanly against real installed Sw
     applyNetworkModulePatch?: (src: string) => string;
     applyDocumentPickerPatch?: (src: string) => string;
     applyClipboardModulePatch?: (src: string) => string;
+    applyNotificationPermissionsPatch?: (src: string) => string;
     patchExpoNativeGuardsInProject?: (
       projectRoot: string,
       options?: { dryRun?: boolean },
@@ -229,7 +230,7 @@ test('Expo native crash guards plugin dry-runs cleanly against real installed Sw
   assert.equal(typeof plugin.patchExpoNativeGuardsInProject, 'function');
 
   const results = plugin.patchExpoNativeGuardsInProject!(MOBILE_ROOT, { dryRun: true });
-  assert.equal(results.length, 4);
+  assert.equal(results.length, 5);
   const byPkg = new Map(results.map((r) => [r.pkgName, r.updated]));
 
   // 1. expo-sharing: single-settle completion handler.
@@ -258,6 +259,20 @@ test('Expo native crash guards plugin dry-runs cleanly against real installed Sw
   assert.match(clipboardPatched, /\[tidehand:clipboard-main-queue-guard\]/);
   assert.equal((clipboardPatched.match(/\}\.runOnQueue\(\.main\)/g) ?? []).length, 9);
   assert.equal(plugin.applyClipboardModulePatch!(clipboardPatched), clipboardPatched);
+
+  // 5. A stalled permission read must not block the file system or ActivityKit.
+  const permissions = byPkg.get('expo-notifications') ?? '';
+  assert.match(permissions, /private let notificationPermissionQueue = DispatchQueue/);
+  assert.equal((permissions.match(/\}\.runOnQueue\(notificationPermissionQueue\)/g) ?? []).length, 2);
+  assert.match(permissions, /\.getPermissionUsingRequesterClass\(/);
+  assert.match(permissions, /\.askForPermission\(/);
+  assert.equal(plugin.applyNotificationPermissionsPatch!(permissions), permissions);
+  assert.throws(
+    () =>
+      plugin.applyNotificationPermissionsPatch!(permissions.replace('.runOnQueue(notificationPermissionQueue)', '')),
+    /Incomplete notification permission queue patch/,
+  );
+  assert.throws(() => plugin.applyNotificationPermissionsPatch!('/* missing anchor */'), /Missing expected anchor/);
 
   // Missing anchors must throw loudly instead of silently writing half-patched files.
   assert.throws(() => plugin.applyDocumentPickerPatch!('/* missing anchor */'), /Missing expected anchor/);

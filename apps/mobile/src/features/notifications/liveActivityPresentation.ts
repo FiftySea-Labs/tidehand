@@ -1,4 +1,5 @@
 import { entityInitial, resolveBotAvatar, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { buildLiveActivityAvatarCacheKey } from './liveActivityAvatar';
 import {
   clipToVisualColumns,
   extractLatestThinkingSnippet,
@@ -55,11 +56,22 @@ export interface LiveActivityInputSnapshot {
   language: MobileLanguage;
   nowMs?: number;
   fallbackStartedAtMs?: number;
+  /** Resolve only the selected portrait. Null signals a pending local preset, undefined an immediate fallback. */
+  resolveAvatarFile?: (
+    config: EntityAvatarConfig,
+    kind: LiveActivityEntityKind,
+    name: string,
+  ) => string | null | undefined;
   /** Optional map of custom avatar `assetId` -> App Group cached filename (`live-activity-avatars/<file>`). */
   avatarFilesByAssetId?: Readonly<Record<string, string>>;
+  /** Optional map of avatar cache key (`preset:<id>:<tone>` or `image:<assetId>`) -> cached filename. */
+  avatarFilesByKey?: Readonly<Record<string, string>>;
 }
 
-export type LiveActivitySnapshot = Omit<LiveActivityPayload, 'cycleId'>;
+export type LiveActivitySnapshot = Omit<LiveActivityPayload, 'cycleId'> & {
+  /** Controller-only hint. Never included in a native payload. */
+  avatarPending?: true;
+};
 
 export function isDisconnectedForLiveActivity(
   connectionState?: ConnectionState,
@@ -112,18 +124,26 @@ interface ResolvedEntityVisual {
   avatarTone: string;
   avatarGlyph: string;
   avatarFileName?: string;
+  avatarPending?: true;
 }
 
 function avatarFromConfig(
   config: EntityAvatarConfig,
   entityKind: LiveActivityEntityKind,
   entityName: string,
-  avatarFilesByAssetId?: Readonly<Record<string, string>>,
+  sources: Pick<LiveActivityInputSnapshot, 'resolveAvatarFile' | 'avatarFilesByAssetId' | 'avatarFilesByKey'>,
 ): Omit<ResolvedEntityVisual, 'entityKind' | 'entityName'> {
   const tone = config.tone || 'coral';
   const fallbackGlyph = entityInitial(entityName, entityKind === 'flow' ? 'F' : entityKind === 'group' ? 'G' : 'B');
-  if (config.kind === 'image') {
-    const cachedFile = avatarFilesByAssetId?.[config.assetId.toLowerCase()];
+  const cacheKey = buildLiveActivityAvatarCacheKey(config);
+  if (cacheKey) {
+    const cachedFile =
+      sources.avatarFilesByKey?.[cacheKey] ??
+      (config.kind === 'image' ? sources.avatarFilesByAssetId?.[config.assetId.toLowerCase()] : undefined) ??
+      sources.resolveAvatarFile?.(config, entityKind, entityName);
+    if (cachedFile === null && config.kind === 'preset') {
+      return { avatarKind: 'initials', avatarTone: tone, avatarGlyph: fallbackGlyph, avatarPending: true };
+    }
     if (cachedFile) {
       return {
         avatarKind: 'image',
@@ -132,11 +152,6 @@ function avatarFromConfig(
         avatarFileName: cachedFile,
       };
     }
-    return {
-      avatarKind: 'initials',
-      avatarTone: tone,
-      avatarGlyph: fallbackGlyph,
-    };
   }
   if (config.kind === 'emoji' && config.emoji) {
     return {
@@ -157,8 +172,8 @@ function resolveEntityVisual(
   bots: readonly LiveActivityBotInput[],
   flows: readonly LiveActivityFlowInput[],
   groupChats: readonly Pick<MobileGroupChat, 'id' | 'name'>[],
-  fallbackName?: string,
-  avatarFilesByAssetId?: Readonly<Record<string, string>>,
+  fallbackName: string | undefined,
+  sources: Pick<LiveActivityInputSnapshot, 'resolveAvatarFile' | 'avatarFilesByAssetId' | 'avatarFilesByKey'>,
 ): ResolvedEntityVisual {
   if (target?.kind === 'bot') {
     const bot = bots.find((b) => b.id === target.botId);
@@ -168,7 +183,7 @@ function resolveEntityVisual(
       return {
         entityKind: 'bot',
         entityName: name,
-        ...avatarFromConfig(config, 'bot', name, avatarFilesByAssetId),
+        ...avatarFromConfig(config, 'bot', name, sources),
       };
     }
     return {
@@ -187,7 +202,7 @@ function resolveEntityVisual(
       return {
         entityKind: 'flow',
         entityName: name,
-        ...avatarFromConfig(config, 'flow', name, avatarFilesByAssetId),
+        ...avatarFromConfig(config, 'flow', name, sources),
       };
     }
     return {
@@ -219,7 +234,7 @@ function resolveEntityVisual(
     return {
       entityKind: 'bot',
       entityName: name,
-      ...avatarFromConfig(config, 'bot', name, avatarFilesByAssetId),
+      ...avatarFromConfig(config, 'bot', name, sources),
     };
   }
   const matchedFlow = fallbackName ? flows.find((f) => f.name === fallbackName) : undefined;
@@ -229,7 +244,7 @@ function resolveEntityVisual(
     return {
       entityKind: 'flow',
       entityName: name,
-      ...avatarFromConfig(config, 'flow', name, avatarFilesByAssetId),
+      ...avatarFromConfig(config, 'flow', name, sources),
     };
   }
   const safeName = sanitizeLiveActivityText(fallbackName || 'TideHand', MAX_ENTITY_NAME_COLUMNS) || 'TideHand';
@@ -242,7 +257,7 @@ function resolveEntityVisual(
   };
 }
 
-function resolveRunDeepLink(target: RemoteRunTarget | undefined, hostId: string | null): string {
+function resolveRunDeepLink(runId: string, target: RemoteRunTarget | undefined, hostId: string | null): string {
   if (!target) return 'tidehand://inbox';
   if (target.kind === 'bot') {
     if (target.sessionId) {
@@ -254,7 +269,7 @@ function resolveRunDeepLink(target: RemoteRunTarget | undefined, hostId: string 
     return buildHostDeepLink(hostId, `bots/${encodeURIComponent(target.botId)}`);
   }
   if (target.kind === 'flow') {
-    return buildHostDeepLink(hostId, `flows/${encodeURIComponent(target.flowId)}`);
+    return buildHostDeepLink(hostId, `flows/${encodeURIComponent(target.flowId)}/runs/${encodeURIComponent(runId)}`);
   }
   if (target.groupSessionId) {
     return buildHostDeepLink(
@@ -607,8 +622,18 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
   // Attention items take visual priority so pending user decisions surface immediately.
   if (attentionCount > 0) {
     const primaryAtt = pendingList[0];
-    const waitingRun = visibleActiveRunEntries.find(isActionableWaitingRun);
-    const primaryTarget = (primaryAtt?.runId ? input.runTargets[primaryAtt.runId] : undefined) ?? waitingRun?.target;
+    const attHostId =
+      primaryAtt && 'hostId' in primaryAtt && typeof primaryAtt.hostId === 'string'
+        ? primaryAtt.hostId
+        : input.activeHostId;
+    // The roster and run IDs belong to the active host only.
+    const isLocalAttention = attHostId === input.activeHostId;
+    const waitingRun = isLocalAttention
+      ? visibleActiveRunEntries.find(
+          (entry) => (!primaryAtt?.runId || entry.runId === primaryAtt.runId) && isActionableWaitingRun(entry),
+        )
+      : undefined;
+    const primaryTarget = primaryAtt?.runId ? input.runTargets[primaryAtt.runId] : waitingRun?.target;
     const details = primaryAtt?.details;
     const fallbackName =
       (typeof details?.entityName === 'string' && details.entityName) ||
@@ -616,23 +641,14 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
       (typeof details?.flowName === 'string' && details.flowName) ||
       undefined;
 
-    const visual = resolveEntityVisual(
-      primaryTarget,
-      input.bots,
-      input.flows,
-      input.groupChats,
-      fallbackName,
-      input.avatarFilesByAssetId,
-    );
+    const visual = isLocalAttention
+      ? resolveEntityVisual(primaryTarget, input.bots, input.flows, input.groupChats, fallbackName, input)
+      : resolveEntityVisual(undefined, [], [], [], fallbackName, {});
     const { phaseLabel, detail } = classifyAttentionCopy(primaryAtt, waitingRun, attentionCount, lang);
-    const attHostId =
-      primaryAtt && 'hostId' in primaryAtt && typeof primaryAtt.hostId === 'string'
-        ? primaryAtt.hostId
-        : input.activeHostId;
     const deepLink = primaryAtt?.id
       ? buildHostDeepLink(attHostId, `attention/${encodeURIComponent(primaryAtt.id)}`)
       : waitingRun
-        ? resolveRunDeepLink(waitingRun.target, input.activeHostId)
+        ? resolveRunDeepLink(waitingRun.runId, waitingRun.target, input.activeHostId)
         : 'tidehand://inbox';
     const rawStartedMs = waitingRun?.stream.startedAt ?? primaryAtt?.createdAt ?? input.fallbackStartedAtMs ?? nowMs;
     const startedMs = Math.min(rawStartedMs, nowMs);
@@ -670,14 +686,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
   const primaryWaitingAdmin =
     delegatedWaitingRunIds.has(primary.runId) ||
     (primary.stream.status === 'waiting_approval' && isNonOwnerRestrictedApprover);
-  const visual = resolveEntityVisual(
-    primary.target,
-    input.bots,
-    input.flows,
-    input.groupChats,
-    undefined,
-    input.avatarFilesByAssetId,
-  );
+  const visual = resolveEntityVisual(primary.target, input.bots, input.flows, input.groupChats, undefined, input);
   const flowTarget = primary.target?.kind === 'flow' ? primary.target : undefined;
   const flow = flowTarget ? input.flows.find((f) => f.id === flowTarget.flowId) : undefined;
   const presentation: RunningPresentation = primaryWaitingAdmin
@@ -704,6 +713,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
     avatarKind: visual.avatarKind,
     avatarTone: visual.avatarTone,
     avatarGlyph: visual.avatarGlyph,
+    ...(visual.avatarPending ? { avatarPending: true } : {}),
     ...(visual.avatarFileName ? { avatarFileName: visual.avatarFileName } : {}),
     detail: presentation.detail,
     progressMode: presentation.progressMode,
@@ -711,7 +721,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
     attentionCount: 0,
     stepCompleted: presentation.stepCompleted,
     stepTotal: presentation.stepTotal,
-    deepLink: resolveRunDeepLink(primary.target, input.activeHostId),
+    deepLink: resolveRunDeepLink(primary.runId, primary.target, input.activeHostId),
     startedAtEpochSec: Math.floor(startedMs / 1000),
     isStale: false,
     publicTitle,
