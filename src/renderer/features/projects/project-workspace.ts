@@ -200,6 +200,10 @@ export function createProjectWorkspace(options: {
         const target = consumeProjectHashParams(id);
         if (!target) return;
         interrupt();
+        if (target.hostId !== undefined && target.hostId !== (remote.activeHost()?.hostId ?? 'local')) {
+          toast.error(t('desktop.projects.wrongFileHost'));
+          return;
+        }
         if (target.file) options.open({ kind: 'file', relPath: target.file });
         if (target.sessionId) options.session(target.sessionId);
       };

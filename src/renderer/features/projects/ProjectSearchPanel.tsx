@@ -1,3 +1,4 @@
+import { ProjectFileFilter } from './ProjectFileFilter';
 import { onCleanup, onSettled, createSignal, For, Show } from 'solid-js';
 import type { ProjectSearchKind } from '../../../shared/projects';
 import { createProjectSearchController, createProjectSearchKeyboard } from './project-search-controller';
@@ -55,26 +56,14 @@ export function ProjectSearchPanel(props: {
         <ProjectSearchModes mode={mode()} onMode={setMode} focus={() => props.focus?.()} />
       </div>
       <div class="project-rail-toolbar">
-        <div class="project-filter-pills">
-          {(
-            [
-              ['all', 'desktop.projects.filterAll'],
-              ['md', 'desktop.projects.filterMd'],
-              ['pdf', 'desktop.projects.filterPdf'],
-              ['media', 'desktop.projects.filterMedia'],
-              ['sheet', 'desktop.projects.filterSheet'],
-              ['code', 'desktop.projects.filterCode'],
-            ] as const
-          ).map(([val, labelKey]) => (
-            <button
-              type="button"
-              class={['project-filter-pill', { 'is-active': kind() === val }]}
-              onClick={() => setKind(val)}
-            >
-              {t(labelKey)}
-            </button>
-          ))}
-        </div>
+        <ProjectFileFilter
+          search
+          value={kind()}
+          onChange={(value) => {
+            setKind(value);
+            props.focus?.();
+          }}
+        />
       </div>
 
       <div class="project-rail-scroll" ref={resultRef}>

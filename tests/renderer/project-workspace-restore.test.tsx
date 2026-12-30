@@ -131,3 +131,11 @@ it('clearing the workspace does not rewrite the old snapshot on exit', async () 
   expect(localStorage.getItem(key)).toBeNull();
   expect(sessionStorage.getItem(key)).toBeNull();
 });
+
+it('does not open a file on a different host while the new window starts', async () => {
+  window.history.replaceState(null, '', '#/projects/p?file=notes.md&host=another');
+  const state = mount();
+  await flushUi();
+  expect(state.selection()).toBeUndefined();
+  expect(window.location.hash).toBe('#/projects/p');
+});

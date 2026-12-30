@@ -3,13 +3,35 @@ import { describe, expect, it } from 'vitest';
 import { createRoot, flush } from 'solid-js';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { EditorState } from '@codemirror/state';
-import { useProjectTabs } from '../../src/renderer/features/projects/useProjectTabs';
+import { tabsToClose, useProjectTabs } from '../../src/renderer/features/projects/useProjectTabs';
 import { createDocumentMemory, tabLabel } from '../../src/renderer/features/projects/projectDocumentState';
 import { createSlashCommandCompletionSource } from '../../src/renderer/features/projects/editor/slashCommandExtension';
 import { projectSnippet } from '@tidehand/composer-kit';
 
 const file = (relPath: string) => ({ kind: 'file' as const, relPath });
 describe('Project editing continuity', () => {
+  it('closes the right side in one change, restores the active item first and ignores retired targets', () => {
+    const { tabs, dispose } = createRoot((dispose) => ({ tabs: useProjectTabs(), dispose }));
+    for (const p of ['one.md', 'two.md', 'three.md', 'four.md', 'three.md']) {
+      tabs.recordSelection(file(p));
+      flush();
+    }
+    tabs.setSecondarySelection(file('four.md'));
+    flush();
+    const right = tabsToClose(tabs.tabs(), 'two.md', 'right');
+    expect(tabs.closeMany(right, 'three.md')).toEqual(file('two.md'));
+    flush();
+    expect(tabs.tabs()).toEqual([file('one.md'), file('two.md')]);
+    expect(tabs.closed()).toEqual([file('three.md'), file('four.md')]);
+    expect(tabs.secondarySelection()).toBeUndefined();
+    expect(tabsToClose(tabs.tabs(), 'four.md', 'others')).toEqual([]);
+    tabs.closeMany(tabsToClose(tabs.tabs(), 'one.md', 'all'), 'two.md');
+    flush();
+    expect(tabs.tabs()).toEqual([]);
+    expect(tabs.closed()[0]).toEqual(file('two.md'));
+    dispose();
+  });
+
   it('moves only path segments, including the secondary pane, closed entries and history', () => {
     const { tabs, dispose } = createRoot((dispose) => ({ tabs: useProjectTabs(), dispose }));
     for (const p of ['a/one.md', 'ab/two.md', 'a/three.md']) {

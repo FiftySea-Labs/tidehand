@@ -1,5 +1,6 @@
 import { createContext, createEffect, createMemo, createSignal, useContext } from 'solid-js';
 import { uniqueProjectDirectories } from '../../../shared/project-search-scope';
+import { isTransientDirectoryError } from './project-tree';
 import { invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -61,7 +62,12 @@ export function createDirectoryShortcuts(projectId: () => string, revision: () =
   const prefs = createMemo(() => (cache()?.key === key() ? cache()!.value : empty()));
   const [active, setActive] = createSignal<string>();
   const [temporary, setTemporary] = createSignal<string[]>();
-  const [verified, setVerified] = createSignal<{ key: string; available: Set<string> }>();
+  const [verified, setVerified] = createSignal<{
+    scope: string;
+    key: string;
+    available: Set<string>;
+    visiblePins: Set<string>;
+  }>();
   const chosen = createMemo(() => prefs().sets.find((set) => set.name === active()));
   const selected = () => chosen()?.paths ?? temporary();
   const validationKey = createMemo(() =>
@@ -100,7 +106,10 @@ export function createDirectoryShortcuts(projectId: () => string, revision: () =
   createEffect(validationKey, (token) => {
     let cancelled = false;
     const pending = [...new Set([...(selected() ?? []), ...prefs().pinned, ...prefs().recent])];
+    const scope = accessKey();
+    const previous = verified();
     const available = new Set<string>();
+    const visiblePins = new Set<string>();
     async function check() {
       for (let i = 0; i < pending.length; i += 3) {
         if (cancelled || validationKey() !== token) return;
@@ -111,14 +120,19 @@ export function createDirectoryShortcuts(projectId: () => string, revision: () =
                 projectId: projectId(),
                 relDir: dir,
               });
-              if (result.relDir === dir) available.add(dir);
-            } catch {
-              /* Never display an inaccessible directory. */
+              if (result.relDir === dir) {
+                available.add(dir);
+                visiblePins.add(dir);
+              }
+            } catch (error) {
+              if (previous?.scope === scope && previous.visiblePins.has(dir) && isTransientDirectoryError(error)) {
+                visiblePins.add(dir);
+              }
             }
           }),
         );
       }
-      if (!cancelled && validationKey() === token) setVerified({ key: token, available });
+      if (!cancelled && validationKey() === token) setVerified({ scope, key: token, available, visiblePins });
     }
     void check();
     return () => {
@@ -176,7 +190,8 @@ export function createDirectoryShortcuts(projectId: () => string, revision: () =
       setActive(undefined);
       setTemporary(dirs);
     },
-    pinned: () => visible(prefs().pinned),
+    pinned: () =>
+      verified()?.scope === accessKey() ? prefs().pinned.filter((dir) => verified()?.visiblePins.has(dir)) : [],
     recent: () => visible(prefs().recent).filter((dir) => !prefs().pinned.includes(dir)),
     toggle(dir: string) {
       const { pinned } = prefs();

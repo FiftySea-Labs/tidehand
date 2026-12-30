@@ -7,6 +7,16 @@ import { createDocumentMemory, movedPath } from './projectDocumentState';
 const MAX_OPEN_TABS = 12;
 const MAX_HISTORY_ENTRIES = 60;
 type Entry = ProjectActiveSelection;
+export type TabCloseMode = 'one' | 'others' | 'right' | 'all';
+
+export function tabsToClose(tabs: readonly Entry[], target: string, mode: TabCloseMode) {
+  const index = tabs.findIndex((entry) => entry.relPath === target);
+  if (index < 0) return [];
+  if (mode === 'one') return tabs.slice(index, index + 1);
+  if (mode === 'right') return tabs.slice(index + 1);
+  if (mode === 'others') return tabs.filter((_, i) => i !== index);
+  return tabs.slice();
+}
 
 export function useProjectTabs(recovery?: { scope: () => [string, string]; failed: () => void }) {
   const memory = createDocumentMemory();
@@ -36,6 +46,7 @@ export function useProjectTabs(recovery?: { scope: () => [string, string]; faile
 
   function recordSelection(sel: Entry | undefined, options?: { fromHistory?: boolean }) {
     if (!sel) return;
+    if (secondarySelection()?.relPath === sel.relPath) setSecondarySelection(undefined);
     const entry = { kind: sel.kind, relPath: sel.relPath };
     recent = [entry.relPath, ...recent.filter((path) => path !== entry.relPath)];
     setClosed((prev) => prev.filter((t) => t.relPath !== entry.relPath));
@@ -58,14 +69,27 @@ export function useProjectTabs(recovery?: { scope: () => [string, string]; faile
     setHistoryIndex(next.length - 1);
   }
 
-  function closeTab(relPath: string, activeRelPath?: string): Entry | undefined {
-    const item = tabs().find((t) => t.relPath === relPath);
-    if (!item) return;
-    const next = tabs().filter((t) => t !== item);
-    retire(item);
+  function closeMany(items: readonly Entry[], activeRelPath?: string): Entry | undefined {
+    if (!items.length) return;
+    const removed = items.filter((item) => tabs().includes(item));
+    if (!removed.length) return;
+    const closing = new Set(removed.map((item) => item.relPath));
+    const next = tabs().filter((item) => !closing.has(item.relPath));
+    recent = recent.filter((path) => !closing.has(path));
+    const active = removed.find((item) => item.relPath === activeRelPath);
+    const ordered = active ? [active, ...removed.filter((item) => item !== active)] : removed;
+    setClosed((prev) => [...ordered, ...prev.filter((item) => !closing.has(item.relPath))].slice(0, MAX_OPEN_TABS));
     setTabs(next);
-    if (secondarySelection()?.relPath === relPath) setSecondarySelection(undefined);
-    if (activeRelPath === relPath) return next.find((t) => t.relPath === recent[0]) ?? next.at(-1);
+    const fallback = active ? (next.find((item) => item.relPath === recent[0]) ?? next.at(-1)) : undefined;
+    const secondary = secondarySelection();
+    if (secondary && (closing.has(secondary.relPath) || secondary.relPath === fallback?.relPath)) {
+      setSecondarySelection(undefined);
+    }
+    return fallback;
+  }
+
+  function closeTab(relPath: string, activeRelPath?: string) {
+    return closeMany(tabsToClose(tabs(), relPath, 'one'), activeRelPath);
   }
 
   function move(oldPath: string, next: string, kind: 'dir' | 'file', active?: Entry) {
@@ -141,6 +165,7 @@ export function useProjectTabs(recovery?: { scope: () => [string, string]; faile
     reset,
     recordSelection,
     closeTab,
+    closeMany,
     stepBack: () => step(-1),
     stepForward: () => step(1),
   };

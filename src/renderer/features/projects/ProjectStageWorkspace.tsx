@@ -1,3 +1,4 @@
+import type { TabCloseMode } from './useProjectTabs';
 import { ProjectSelectionScope } from './editor/ProjectSelectionWorkflows';
 import type { DocumentMemory, DraftActions } from './projectDocumentState';
 import { Show } from 'solid-js';
@@ -34,7 +35,7 @@ export function ProjectStageWorkspace(props: {
   onBack: () => void;
   onForward: () => void;
   onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
-  onCloseTab: (relPath: string) => void;
+  onCloseTab: (relPath: string, mode?: TabCloseMode) => void;
   onOpenSecondary: (sel: ProjectActiveSelection) => void;
   onCloseSecondary: () => void;
   onOutlineOpenChange: (next: boolean) => void;
@@ -49,8 +50,12 @@ export function ProjectStageWorkspace(props: {
   onAskPdfPrompt: (params: { prompt: string; sendImmediately?: boolean }) => void;
 }) {
   return (
-    <div style={{ display: 'flex', 'flex-direction': 'column', flex: 1, 'min-width': 0, 'min-height': 0 }}>
+    <div
+      class="project-document-workspace"
+      style={{ display: 'flex', 'flex-direction': 'column', flex: 1, 'min-width': 0, 'min-height': 0 }}
+    >
       <ProjectTabsBar
+        projectId={props.project.id}
         tabs={props.tabs}
         closed={props.closed}
         active={props.selection}
@@ -65,7 +70,10 @@ export function ProjectStageWorkspace(props: {
         onOpenSecondary={props.onOpenSecondary}
         onCloseSecondary={props.onCloseSecondary}
       />
-      <div style={{ display: 'flex', flex: 1, 'min-width': 0, 'min-height': 0 }}>
+      <div
+        class={props.secondary ? 'project-split-documents' : undefined}
+        style={{ display: 'flex', flex: 1, 'min-width': 0, 'min-height': 0 }}
+      >
         <ProjectSelectionScope value={props}>
           <ProjectFileStage
             memory={props.memory}

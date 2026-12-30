@@ -58,7 +58,7 @@ import { createProjectNavigationGuard } from './project-navigation-guard';
 import { useProjectPaneResize, RAIL_WIDTH_KEY, SPLIT_WIDTH_KEY } from './useProjectPaneResize';
 import { ProjectNavigationScope } from './ProjectNavigationScope';
 import type { ProjectSearchMode } from '../../../shared/projects';
-import { useProjectTabs } from './useProjectTabs';
+import { useProjectTabs, tabsToClose, type TabCloseMode } from './useProjectTabs';
 import './projects.css';
 import './projects-motion.css';
 import './projects-studio.css';
@@ -404,12 +404,17 @@ export function ProjectPage(props: {
     });
   }
 
-  function closeTab(path: string) {
-    if (selection()?.relPath !== path) {
-      projectTabs.closeTab(path);
+  function closeTab(path: string, mode: TabCloseMode = 'one') {
+    const closing = tabsToClose(projectTabs.tabs(), path, mode);
+    const active = selection()?.relPath;
+    if (!closing.some((entry) => entry.relPath === active)) {
+      projectTabs.closeMany(closing);
       return;
     }
-    runWithUnsavedGuard(() => applySelection(projectTabs.closeTab(path, path)));
+    runWithUnsavedGuard(() => {
+      if (selection()?.relPath !== active || !closing.every((entry) => projectTabs.tabs().includes(entry))) return;
+      applySelection(projectTabs.closeMany(closing, active));
+    });
   }
 
   let undoPath: typeof handlePathChange | undefined;

@@ -1,3 +1,4 @@
+import { isSafeRelativeProjectFile } from '../../shared/project-window';
 import { createSignal, flush, onCleanup } from 'solid-js';
 import { isValidExecutorInspectorRoutePath, isValidSettingsRoutePath } from '../../shared/settings-places';
 import type { IconName } from '../ui/icons';
@@ -67,28 +68,6 @@ const SESSIONS_NAV_TARGET_RE =
 const PROJECT_FILE_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?file=(.+)$/;
 const PROJECT_SESSION_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?sessionId=([A-Za-z0-9._:%-]{1,160})$/;
 const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
-const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-
-function isSafeRelativeProjectFile(rawEncoded: string): boolean {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(rawEncoded);
-  } catch {
-    return false;
-  }
-  if (!decoded || decoded.length > 512) return false;
-  if (
-    decoded.startsWith('/') ||
-    decoded.includes('\\') ||
-    WINDOWS_DRIVE_RE.test(decoded) ||
-    CONTROL_CHAR_RE.test(decoded)
-  ) {
-    return false;
-  }
-  return decoded.split('/').every((seg) => Boolean(seg) && seg !== '.' && seg !== '..' && !WINDOWS_DRIVE_RE.test(seg));
-}
-
 /**
  * Validates and normalizes an internal desktop navigation target received from
  * deep links, notifications, or tray actions so valid entity/operations routes

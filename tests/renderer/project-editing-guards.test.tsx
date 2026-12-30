@@ -170,6 +170,54 @@ describe('Project editor safeguards', () => {
     },
   );
 
+  it('targets a background tab and cancels a bulk close without losing edits or the split', async () => {
+    const { root, button, click, label } = await mount();
+    await click('.create');
+    await click('.open');
+    await click('.edit');
+    const menu = async (text: string) => {
+      button('.project-doc-tab[title="New.md"]').dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      );
+      await vi.waitFor(() => expect(document.querySelector('.project-tab-menu button')).toBeTruthy());
+      const item = [...document.querySelectorAll<HTMLButtonElement>('.project-tab-menu button')].find(
+        (el) => el.textContent?.trim() === text,
+      );
+      expect(item).toBeTruthy();
+      item!.click();
+      await flushUi();
+    };
+    await menu('Open in Split View');
+    expect(button('.edit').dataset.path).toBe('Old.md');
+    await menu('Close Other Tabs');
+    await label('Keep editing');
+    expect(root.querySelectorAll('.project-doc-tab')).toHaveLength(2);
+    expect(root.querySelector('.project-secondary-doc-pane')).toBeTruthy();
+    expect(button('.edit').textContent).toBe('unsaved');
+    await menu('Close Other Tabs');
+    await label('Discard');
+    expect(root.querySelectorAll('.project-doc-tab')).toHaveLength(1);
+    expect(root.querySelector('.project-secondary-doc-pane')).toBeNull();
+    expect(button('.edit').dataset.path).toBe('New.md');
+  });
+
+  it('lets a keyboard user close only the target and keep the active draft', async () => {
+    const { root, button, click } = await mount();
+    await click('.create');
+    await click('.open');
+    await click('.edit');
+    button('.project-doc-tab[title="New.md"]').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }),
+    );
+    await flushUi();
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.project-tab-menu button')];
+    buttons.find((el) => el.textContent?.trim() === 'Close Tab')!.click();
+    await flushUi();
+    expect(root.querySelectorAll('.project-doc-tab')).toHaveLength(1);
+    expect(root.querySelector('dialog')).toBeNull();
+    expect(button('.edit').textContent).toBe('unsaved');
+  });
+
   it('does nothing at a history boundary and guards real back and forward requests', async () => {
     const { root, button, click, label } = await mount();
     const navigate = async (key: string) => {

@@ -91,6 +91,8 @@ Apply these defaults to TideHand's frontend. Update this section as additional d
 - Keep secondary actions hidden by default. Reveal them when the user hovers over the area, moves focus into it, scrolls near it, or begins interacting with it.
 - Implement opening and closing delays and a safety triangle for multi-level desktop menus. When the pointer leaves a parent menu item toward its submenu, form the triangle from the pointer's departure position and the top and bottom endpoints of the submenu edge facing the parent. While the pointer stays inside the triangle, keep the submenu open and defer switching to other menu items the pointer passes over.
 
+- In Desktop Projects, keep file types in a single anchored selector in both the Files rail and search results. Keep directory rows and expansion stable through background refreshes, including Relay delays. Right-click and keyboard tab menus act on the targeted tab without activating it. Scope bulk close to this window's project tabs and guard unsaved work before changing the set.
+
 ### 5. Visual Acceptance
 
 - Base acceptance on the browser's actual visual rendering. After implementing a UI change, inspect the rendered interface for alignment, line wrapping, whitespace, and visual obstruction. Computed CSS values alone are insufficient for acceptance.

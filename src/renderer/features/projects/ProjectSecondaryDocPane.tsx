@@ -12,7 +12,7 @@ export function ProjectSecondaryDocPane(props: {
   onFocusInMain: (sel: ProjectActiveSelection) => void;
   onClose: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
 
   const fileQuery = createHostQuery<ProjectFileReadResult>(
     'projects.files.read',
@@ -49,11 +49,35 @@ export function ProjectSecondaryDocPane(props: {
           </button>
         </div>
       </div>
-      <div class="project-file-scroll">
-        <Show when={fileQuery.data()} fallback={<p class="sidebar-empty">{t('common.state.loading')}</p>}>
+      <div class="project-file-body">
+        <Show
+          when={fileQuery.data()}
+          fallback={
+            <p class="sidebar-empty">
+              {fileQuery.error() ? formatError(fileQuery.error()).message : t('common.state.loading')}
+            </p>
+          }
+        >
           {(f) => (
             <div class="project-doc-measure">
-              <Show when={isMd()} fallback={<pre class="project-l2-card">{f().content ?? ''}</pre>}>
+              <Show
+                when={isMd()}
+                fallback={
+                  <Show
+                    when={f().content !== undefined}
+                    fallback={
+                      <Show
+                        when={f().mimeType?.startsWith('image/') && f().dataUrl}
+                        fallback={<p class="sidebar-empty">{t('desktop.projects.splitPreviewUnavailable')}</p>}
+                      >
+                        <img src={f().dataUrl} alt={f().name} style={{ 'max-width': '100%' }} />
+                      </Show>
+                    }
+                  >
+                    <pre class="project-l2-card">{f().content}</pre>
+                  </Show>
+                }
+              >
                 <MarkdownContent
                   text={preprocessProjectReadingMarkdown(f().content ?? '', f().relPath)}
                   scopeKey={`${props.projectId}:secondary:${f().relPath}`}

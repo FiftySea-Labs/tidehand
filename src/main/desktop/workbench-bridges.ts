@@ -12,6 +12,7 @@ import { translateForMain } from '@tidehand/i18n/main';
 import type { AppLockState } from '../../shared/app-lock';
 import type { HostResponse, Store } from '../../shared/host';
 import type { OverlayActionableItem, OverlayActiveRunSummary } from '../../shared/overlay';
+import { parseProjectWindowRoute } from '../../shared/project-window';
 import type { DesktopBehavior, ShortcutOverrides } from '../../shared/settings-places';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createOverlayHostBridge } from '../core/overlay-status';
@@ -40,6 +41,7 @@ const REMOTE_RUNTIME_STEP_EVENTS = new Set(['run.step', 'run.stepNote', 'run.dag
 export function sanitizeWindowRoute(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const cleaned = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
+  if (parseProjectWindowRoute(cleaned)) return cleaned;
   if (!cleaned || cleaned.length > 160 || cleaned.includes('..')) return undefined;
   return /^[a-zA-Z0-9/_.:-]+$/.test(cleaned) ? cleaned : undefined;
 }
@@ -389,7 +391,15 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     ): Promise<HostResponse | undefined> {
       if (action === 'window.openNew') {
         const route = input && typeof input === 'object' ? (input as { route?: unknown }).route : undefined;
-        deps.openNewWindow(deps.sanitizeRoute(route));
+        const safe = deps.sanitizeRoute(route);
+        if (typeof route === 'string' && route.includes('?file=')) {
+          const target = safe && parseProjectWindowRoute(safe);
+          if (!target) return { ok: false, error: { code: 'INVALID_FIELD' } };
+          if (target.hostId !== (deps.getRemoteClients()?.activeHostId ?? 'local')) {
+            return { ok: false, error: { code: 'HOST_CHANGED' } };
+          }
+        }
+        deps.openNewWindow(safe);
         return { ok: true, value: { ok: true, windowCount: deps.getWindows().size } };
       }
       if (action === 'window.control') {
