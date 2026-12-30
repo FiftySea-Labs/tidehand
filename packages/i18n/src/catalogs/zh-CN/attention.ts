@@ -24,6 +24,7 @@ export const zhCNAttention = {
   'attention.intent.browserHandoff': '请在内置浏览器中完成操作',
   'attention.intent.computerUse': '控制桌面应用',
   'attention.intent.sendExternalMessage': '通过 {platform} 发送消息',
+  'attention.intent.sendExternalFile': '通过 {platform} 发送文件',
   'attention.intent.sendExternalGroupMessage': '向 {platform} 群聊发送消息',
   'attention.intent.sshExec': '在远程主机执行 SSH 命令',
   'attention.intent.sshManageHost': '修改 SSH 主机配置',

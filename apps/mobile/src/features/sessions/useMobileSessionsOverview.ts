@@ -7,7 +7,11 @@ import {
   partitionUnifiedSessions,
   type SessionHubItemLike,
 } from '@tidehand/composer-kit';
-import { buildEffectiveAclSignature, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
+import {
+  buildEffectiveAclSignature,
+  isReusableEmptySession,
+  type UnifiedSessionItemDto,
+} from '@tidehand/remote-protocol';
 import { useShallow } from 'zustand/react/shallow';
 import { mobileToast } from '../../components/toast/toastStore';
 import { useRemoteActions } from '../../context/RemoteAppContext';
@@ -190,7 +194,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
         });
         if (seq !== fetchSeqRef.current) return;
         setResponse({ scope: responseScope, result: res, query: term });
-        setLatestOverviewItems(res?.items ?? []);
+        if (!term) setLatestOverviewItems(res?.items ?? []);
         setOptimisticPatches({});
       } catch (error) {
         if (seq !== fetchSeqRef.current) return;
@@ -310,7 +314,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
       attentionBaselineReadyRef.current = false;
       return;
     }
-    if (!overview) return;
+    if (!overview || term || response?.query) return;
     const currentKeys = effectiveItems
       .filter((item) => isSessionNeedsAttention(item))
       .map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`);
@@ -324,7 +328,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     if (hasNew && collapsedGroups['sec:attention']) {
       setKeyCollapsed('sec:attention', false);
     }
-  }, [collapsedGroups, effectiveItems, overview, setKeyCollapsed, statusFilter]);
+  }, [collapsedGroups, effectiveItems, overview, response?.query, setKeyCollapsed, statusFilter, term]);
 
   const patchItem = useCallback(
     (
@@ -538,39 +542,42 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
       sessionId: string;
       projectId?: string;
     } | null> => {
-      if (creatingRef.current) return null;
-      const existingEmpty = effectiveItems.find(
-        (item) =>
-          !item.archived &&
-          item.purpose === 'chat' &&
-          item.kind === target.kind &&
-          item.entityId === target.entityId &&
-          (item.projectId ?? '') === (target.projectId ?? '') &&
-          item.turnCount === 0 &&
-          item.runtimeSummary.state === 'idle',
-      );
-      if (existingEmpty) {
-        mobileToast.info(tMobile(language, 'common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
-        return {
-          kind: existingEmpty.kind,
-          entityId: existingEmpty.entityId,
-          sessionId: existingEmpty.sessionId,
-          ...(existingEmpty.projectId ? { projectId: existingEmpty.projectId } : {}),
-        };
-      }
-      if (!isOnline) {
-        mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
-        return null;
-      }
+      if (creatingRef.current || !canWriteItem(target) || !requireOnline()) return null;
+      const current = () => {
+        const state = useHostSessionStore.getState();
+        return (
+          state.activeHost?.hostId === hostId &&
+          buildEffectiveAclSignature(state.effectiveAcl) === buildEffectiveAclSignature(effectiveAcl)
+        );
+      };
+      if (!current()) return null;
       creatingRef.current = true;
       try {
+        const local =
+          !term && !response?.query && !response?.stale && !overview?.legacyFallback
+            ? effectiveItems.find((item) => isReusableEmptySession(item, target))
+            : undefined;
+        const snapshot = !local
+          ? await actions.fetchSessionsOverview({ status: 'active', emptyFor: target, targetHostId: hostId })
+          : undefined;
+        if (!current()) return null;
+        if (!local && !snapshot) throw new Error('HOST_OFFLINE');
+        const existing =
+          local ??
+          (!snapshot?.legacyFallback
+            ? snapshot?.items.find((item) => isReusableEmptySession(item, target))
+            : undefined);
+        if (existing) {
+          mobileToast.info(tMobile(language, 'common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+          return { ...target, sessionId: existing.sessionId };
+        }
         if (target.kind === 'bot') {
           const created = await actions.createBotConversation(
             target.entityId,
             undefined,
             target.projectId ? { projectId: target.projectId } : undefined,
           );
-          if (!created) return null;
+          if (!created || !current()) return null;
           void refreshRef.current(false);
           return {
             kind: 'bot',
@@ -584,7 +591,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
           undefined,
           target.projectId ? { projectId: target.projectId } : undefined,
         );
-        if (!created) return null;
+        if (!created || !current()) return null;
         void refreshRef.current(false);
         return {
           kind: 'group',
@@ -592,11 +599,14 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
           sessionId: created.id,
           ...(target.projectId ? { projectId: target.projectId } : {}),
         };
+      } catch {
+        if (current()) mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
+        return null;
       } finally {
         creatingRef.current = false;
       }
     },
-    [actions, effectiveItems, isOnline, language],
+    [actions, canWriteItem, requireOnline, hostId, effectiveAcl, term, response, overview, effectiveItems, language],
   );
 
   const activeBots = useMemo(

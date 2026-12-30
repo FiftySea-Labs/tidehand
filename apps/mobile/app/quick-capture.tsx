@@ -380,7 +380,7 @@ export default function QuickCaptureScreen() {
                 </Text>
               </View>
             )}
-            {!appLocked && targetProject && cacheFence ? (
+            {!appLocked && !isHydrating && targetProject && cacheFence ? (
               <OfflineProjectItems
                 key={JSON.stringify([
                   cacheFence.hostId,
@@ -388,8 +388,8 @@ export default function QuickCaptureScreen() {
                   cacheFence.aclVersion,
                   targetProject.id,
                 ])}
+                project={targetProject}
                 fence={cacheFence}
-                projectId={targetProject.id}
                 online={isOnline}
               />
             ) : null}

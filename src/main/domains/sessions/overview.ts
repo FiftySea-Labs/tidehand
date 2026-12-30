@@ -5,6 +5,8 @@ import {
 } from '@tidehand/composer-kit';
 import {
   DEFAULT_SESSIONS_OVERVIEW_LIMIT,
+  isReusableEmptySession,
+  type SessionsOverviewRequestDto,
   MAX_SESSIONS_OVERVIEW_LIMIT,
   resolveUserMessagePlainDisplayText,
   SESSIONS_OVERVIEW_SCHEMA_VERSION,
@@ -609,7 +611,9 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
   }
 
   // Prioritize attention + pinned + most-recently-updated before bounding to `limit` (or query hard cap).
-  const combined = [...builtBotCandidates, ...builtGroupCandidates];
+  const candidates = [...builtBotCandidates, ...builtGroupCandidates];
+  const target = input.emptyFor as SessionsOverviewRequestDto['emptyFor'];
+  const combined = target ? candidates.filter((item) => isReusableEmptySession(item, target)) : candidates;
   combined.sort((a, b) => {
     const aImportant =
       a.pinned ||

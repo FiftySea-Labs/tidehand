@@ -8,6 +8,8 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.outboxConflict': 'File changed on the host. Save a copy before resolving the conflict.',
   'mobile.projects.outboxFailed': 'Sync failed',
   'mobile.projects.outboxRemove': 'Remove from queue',
+  'mobile.projects.outboxClean': 'Remove inaccessible items',
+  'mobile.projects.outboxCleanConfirm': 'Remove the inaccessible items on this host and their local attachments?',
   'mobile.projects.outboxRemoveConfirm': 'Remove this unsynced item and its local attachments?',
   'mobile.projects.outboxShare': 'Save a copy',
   'mobile.projects.outboxSaveError': 'Could not update the offline queue. Try again.',

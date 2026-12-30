@@ -490,8 +490,17 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     return listHost(hostId).some((e) => e.status === 'queued_offline' && e.deliveryAcceptedAt === undefined);
   }
 
+  // Reserve the session synchronously, before even the initial storage read yields.
+  // Readers still see durable rows only. Both direct sends and steering honor this guard.
+  const pendingWrites = new Map<string, number>();
+  const sessionKey = (hostId: string, botId: string, sessionId: string) =>
+    JSON.stringify([hostId, clearEpochByHost.get(hostId) ?? 0, botId, sessionId]);
+
   function hasPendingSessionEntries(hostId: string, botId: string, sessionId: string): boolean {
-    return listSession(hostId, botId, sessionId).some(isPendingUnacceptedOutboxEntry);
+    return (
+      pendingWrites.has(sessionKey(hostId, botId, sessionId)) ||
+      listSession(hostId, botId, sessionId).some(isPendingUnacceptedOutboxEntry)
+    );
   }
 
   function findEntryLocation(id: string): { hostId: string; index: number; state: PersistedHostOutbox } | undefined {
@@ -508,6 +517,18 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
   }
 
   async function enqueue(input: EnqueueOutboxInput): Promise<DurableOutboxEntry> {
+    const key = sessionKey(input.hostId, input.botId, input.sessionId);
+    pendingWrites.set(key, (pendingWrites.get(key) ?? 0) + 1);
+    try {
+      return await persistEnqueue(input);
+    } finally {
+      const remaining = (pendingWrites.get(key) ?? 1) - 1;
+      if (remaining) pendingWrites.set(key, remaining);
+      else pendingWrites.delete(key);
+    }
+  }
+
+  async function persistEnqueue(input: EnqueueOutboxInput): Promise<DurableOutboxEntry> {
     const { hostId } = input;
     const epoch = clearEpochByHost.get(hostId) ?? 0;
     await loadHost(hostId);

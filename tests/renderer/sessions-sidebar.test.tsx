@@ -147,6 +147,62 @@ describe('Desktop SessionsSidebar unified conversation hub', () => {
     expect(onSearch).toHaveBeenCalledWith('Release');
   });
 
+  it('keeps the unfiltered empty conversation and attention collapse while searching', async () => {
+    const overview = {
+      ...SAMPLE_OVERVIEW,
+      items: [SAMPLE_OVERVIEW.items[0]!, { ...SAMPLE_OVERVIEW.items[1]!, turnCount: 0 }],
+    };
+    const navigate = vi.fn();
+    localStorage.setItem('tidehand.sessionsCollapsed:local', JSON.stringify(['sec:attention']));
+    view = renderWithProviders(
+      () => (
+        <SessionsSidebar
+          overview={overview}
+          loading={false}
+          bots={[{ id: 'bot-dev', name: 'Dev' } as never]}
+          groupChats={[]}
+          projects={[]}
+          activeHostId="local"
+          remoteHosts={[]}
+          canWrite
+          statusFilter="active"
+          includeAutomation={false}
+          onStatusFilterChange={() => {}}
+          onIncludeAutomationChange={() => {}}
+          onRefresh={() => {}}
+          onSearch={() => {}}
+          onNavigate={navigate}
+        />
+      ),
+      {
+        handlers: {
+          'sessions.overview': (input) => (input?.query ? { ...overview, items: [] } : overview),
+          'conversations.create': () => ({ id: 'duplicate' }),
+        },
+      },
+    );
+    await flushUi();
+    const input = view.container.querySelector<HTMLInputElement>('#workspace-search')!;
+    input.value = 'no-match';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(view!.bridge.calls.some((c) => c.action === 'sessions.overview' && c.input?.query === 'no-match')).toBe(
+        true,
+      ),
+    );
+    await flushUi();
+    view.container.querySelectorAll<HTMLButtonElement>('.sessions-head-btn')[1]!.click();
+    await flushUi();
+    document.querySelector<HTMLButtonElement>('.sessions-new-picker button')!.click();
+    await flushUi();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(view.bridge.calls.some((c) => c.action === 'conversations.create')).toBe(false);
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    expect(localStorage.getItem('tidehand.sessionsCollapsed:local')).toContain('sec:attention');
+  });
+
   it('collapses Recent with persistence, keeps Show less visible for 6..20 items, and preserves BOT names inside unscoped BOTs group', async () => {
     const now = 1_767_000_000_000;
     const manyRecent: SessionsOverviewResponseDto = {

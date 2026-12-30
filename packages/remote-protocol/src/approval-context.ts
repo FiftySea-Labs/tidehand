@@ -9,13 +9,21 @@ export function hasApprovalContext(presentation: AttentionPresentation): boolean
   const preview = presentation.preview;
   const tool = presentation.technical.toolName;
   const has = (value: unknown): boolean => typeof value === 'string' && !!value.trim();
+  if (tool === 'channel_send_file' && preview.kind !== 'outbound_message') return false;
   switch (preview.kind) {
     case 'file':
       return has(preview.path);
     case 'shell':
       return has(preview.command) && preview.command !== tool;
     case 'outbound_message':
-      return has(preview.recipient) && has(preview.messagePreview);
+      if (!has(preview.recipient)) return false;
+      if (tool !== 'channel_send_file') return !preview.file && has(preview.messagePreview);
+      return (
+        has(preview.file?.name) &&
+        has(preview.file?.path) &&
+        Number.isSafeInteger(preview.file?.bytes) &&
+        (preview.file?.bytes ?? -1) >= 0
+      );
     case 'remote_exec':
       return has(preview.hostLabel) && has(preview.commandOrAction);
     case 'model_handoff':

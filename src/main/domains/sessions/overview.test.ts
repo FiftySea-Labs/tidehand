@@ -359,6 +359,19 @@ test('CR regressions: secondaryLock fencing, query oracle immunity, lastError re
     });
 
     const ownerOverview = buildSessionsOverview({ store, now: () => now }, {});
+    const emptyFor = { kind: 'bot', entityId: 'bot-dev' };
+    const lookup = (projectId?: string) =>
+      buildSessionsOverview(
+        { store, now: () => now },
+        {
+          status: 'active',
+          limit: 1,
+          emptyFor: { ...emptyFor, projectId },
+        },
+      ).items.map((row) => row.sessionId);
+    assert.deepEqual(lookup(), ['sess-empty']);
+    assert.deepEqual(lookup('locked'), []);
+    assert.deepEqual(lookup('other'), []);
     assert.equal(
       ownerOverview.items.some((i) => i.sessionId === 'sess-locked'),
       false,

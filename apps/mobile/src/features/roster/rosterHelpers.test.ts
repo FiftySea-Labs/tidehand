@@ -16,6 +16,7 @@ import {
   indexScheduleCountsByFlow,
   partitionFlowsByArchive,
   resolveGlobalSearchNavigationHref,
+  resolveGlobalSearchTarget,
 } from './rosterHelpers';
 
 const OWNER_ACL: EffectiveAclView = {
@@ -446,4 +447,31 @@ test('buildFlowsRosterFlatRows uses singular English grammar for 1 step and 1 sc
   );
   assert.equal(byId.get('f-one'), '1 step');
   assert.equal(byId.get('f-two'), '1 schedule');
+});
+
+test('group message hits keep the archived session and never route using a message id', () => {
+  const hit = {
+    kind: 'message' as const,
+    id: 'message',
+    title: 'Archived',
+    snippet: 'match',
+    path: 'groups/g/s',
+    groupChatId: 'g/1',
+    sessionId: 's?2',
+    archived: true,
+  };
+  assert.equal(resolveGlobalSearchNavigationHref(hit), '/groups/g%2F1?sessionId=s%3F2');
+  assert.equal(
+    resolveGlobalSearchNavigationHref({ ...hit, archived: false, botId: 'wrong' }),
+    '/groups/g%2F1?sessionId=s%3F2',
+  );
+  assert.equal(resolveGlobalSearchNavigationHref({ ...hit, sessionId: undefined }), null);
+  assert.equal(resolveGlobalSearchNavigationHref({ ...hit, groupChatId: undefined }), null);
+  assert.deepEqual(resolveGlobalSearchTarget(hit), {
+    kind: 'group',
+    id: 'g/1',
+    sessionId: 's?2',
+    href: '/groups/g%2F1?sessionId=s%3F2',
+  });
+  assert.equal(resolveGlobalSearchTarget(hit, { isOwner: false, groupModes: {} } as never), null);
 });

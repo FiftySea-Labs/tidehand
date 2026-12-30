@@ -37,7 +37,7 @@ import {
   RosterModelReadinessStrip,
   RosterSectionChromeRow,
 } from '../../src/features/roster/RosterSharedComponents';
-import { resolveGlobalSearchNavigationHref, type FlowsRosterFlatRow } from '../../src/features/roster/rosterHelpers';
+import type { FlowsRosterFlatRow } from '../../src/features/roster/rosterHelpers';
 import { useFlowsRosterModel } from '../../src/features/roster/useFlowsRosterModel';
 import { canSelectFlowModel, formatRemoteErrorMessage } from '../../src/features/security/aclPermissions';
 import { createModalTransitionController } from '../../src/features/ui/modalTransition';
@@ -515,10 +515,7 @@ export default function FlowsTab() {
         visible={showGlobalSearch}
         language={language}
         onSearch={actions.searchGlobal}
-        onSelectHit={(hit) => {
-          const href = resolveGlobalSearchNavigationHref(hit);
-          if (href) router.push(href as Href);
-        }}
+        onSelectHit={(target) => router.push(target.href as Href)}
         onClose={() => setShowGlobalSearch(false)}
       />
 
