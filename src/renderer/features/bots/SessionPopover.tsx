@@ -52,7 +52,7 @@ export function SessionPopover(props: {
   onOpenSplit?: (id: string) => void;
   onStopSession?: (sessionId: string) => void;
   onCompactSession?: (sessionId: string) => void;
-  onExport?: (sessionId: string) => void;
+  onExport?: (sessionId: string, copyOnly?: boolean) => void;
   onPromoteToFlow?: (sessionId: string) => void;
 }) {
   const { t, language } = usePreferences();
@@ -499,9 +499,9 @@ export function SessionPopover(props: {
                               onCompact={props.onCompactSession ? () => props.onCompactSession?.(item.id) : undefined}
                               onExport={
                                 props.onExport
-                                  ? () => {
+                                  ? (copyOnly) => {
                                       setOpen(false);
-                                      props.onExport?.(item.id);
+                                      props.onExport?.(item.id, copyOnly);
                                     }
                                   : undefined
                               }
@@ -568,9 +568,9 @@ export function SessionPopover(props: {
                                   }
                                   onExport={
                                     props.onExport
-                                      ? () => {
+                                      ? (copyOnly) => {
                                           setOpen(false);
-                                          props.onExport?.(item.id);
+                                          props.onExport?.(item.id, copyOnly);
                                         }
                                       : undefined
                                   }
@@ -719,6 +719,17 @@ export function SessionPopover(props: {
                     <Icon name="upload" />
                     <span>{t('desktop.bots.exportMarkdown')}</span>
                   </button>
+                  <button
+                    type="button"
+                    class="session-footer-btn"
+                    onClick={() => {
+                      setOpen(false);
+                      props.onExport?.(props.selected!, true);
+                    }}
+                  >
+                    <Icon name="copy" />
+                    <span>{t('desktop.bots.copyMarkdownTranscript')}</span>
+                  </button>
                 </Show>
               </div>
             </Show>
@@ -786,7 +797,7 @@ function SessionRow(props: {
   onOpenSplit?: () => void;
   onStop?: () => void;
   onCompact?: () => void;
-  onExport?: () => void;
+  onExport?: (copyOnly?: boolean) => void;
   onPromoteToFlow?: () => void;
   onRename: () => void;
   onRegenerateTitle?: () => void;
@@ -1065,6 +1076,18 @@ function SessionRow(props: {
           >
             <Icon name="upload" size="sm" />
             <span>{t('common.session.actionExport')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="nav-link"
+            onClick={() => {
+              props.onCloseMenu();
+              props.onExport?.(true);
+            }}
+          >
+            <Icon name="copy" size="sm" />
+            <span>{t('desktop.bots.copyMarkdownTranscript')}</span>
           </button>
         </Show>
         <Show when={!isSystem() && !props.session.archived && props.onPromoteToFlow}>

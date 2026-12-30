@@ -367,7 +367,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
     }
   }
 
-  async function handleExportMarkdown(conv: ProjectConversationSummary) {
+  async function handleExportMarkdown(conv: ProjectConversationSummary, copyOnly = false) {
     if (conv.kind !== 'bot') return;
     setMenuSessionId(undefined);
     try {
@@ -375,11 +375,12 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
         botId: conv.entityId,
         sessionId: conv.sessionId,
         invoke: (actionName, input) => invoke(actionName, input),
-        writeClipboard: (text) => navigator.clipboard?.writeText(text) ?? Promise.resolve(),
+        copyOnly,
+        writeClipboard: (text) => navigator.clipboard.writeText(text),
       });
       if (result.destination === 'file') {
         toast.success(t('desktop.projects.convExportedFileToast', { fileName: result.fileName }));
-      } else {
+      } else if (result.destination === 'clipboard') {
         toast.success(t('desktop.projects.convExportedClipboardToast'));
       }
     } catch (err) {
@@ -615,7 +616,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
         onRename={() => startRename(conv)}
         onToggleRead={() => void handleToggleReadState(conv)}
         onCompact={() => void handleCompact(conv)}
-        onExport={() => void handleExportMarkdown(conv)}
+        onExport={(copyOnly) => void handleExportMarkdown(conv, copyOnly)}
         onSaveToNote={() => void handleSaveToProjectNote(conv)}
         onPromoteToFlow={
           conv.kind === 'bot' && props.onPromoteToFlow && !botArchived()

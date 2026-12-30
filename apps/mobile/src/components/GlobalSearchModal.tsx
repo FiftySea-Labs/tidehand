@@ -1,3 +1,4 @@
+import type { SessionSearchScope } from '../features/sessions/sessionQueryState';
 import { AvatarReference } from './avatar/AvatarReference';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -62,7 +63,9 @@ const hitKeyExtractor = (hit: MobileGlobalSearchHit) => `${hit.kind}:${hit.id}`;
 export function GlobalSearchModal(props: {
   visible: boolean;
   language: MobileLanguage;
-  onSearch: (query: string, limit?: number) => Promise<MobileGlobalSearchHit[]>;
+  initialQuery?: string;
+  archiveFilter?: SessionSearchScope;
+  onSearch: (query: string, limit?: number, archiveFilter?: SessionSearchScope) => Promise<MobileGlobalSearchHit[]>;
   onSelectHit: (hit: MobileGlobalSearchHit) => void;
   onClose: () => void;
 }) {
@@ -82,9 +85,10 @@ export function GlobalSearchModal(props: {
       setFilter('all');
       return;
     }
+    setQuery(props.initialQuery ?? '');
     const timer = setTimeout(() => inputRef.current?.focus(), 120);
     return () => clearTimeout(timer);
-  }, [props.visible]);
+  }, [props.visible, props.initialQuery]);
 
   useEffect(() => {
     if (!props.visible) return;
@@ -96,11 +100,12 @@ export function GlobalSearchModal(props: {
       return;
     }
     let active = true;
+    setHits([]);
     setLoading(true);
     setErrorText(null);
     const timer = setTimeout(() => {
       void props
-        .onSearch(trimmed, 36)
+        .onSearch(trimmed, 36, props.archiveFilter)
         .then((res) => {
           if (active) setHits(res);
         })
@@ -115,7 +120,7 @@ export function GlobalSearchModal(props: {
       active = false;
       clearTimeout(timer);
     };
-  }, [props.visible, query, props.onSearch, props.language]);
+  }, [props.visible, query, props.onSearch, props.language, props.archiveFilter]);
 
   const visibleHits = useMemo(() => {
     if (filter === 'all') return hits;
@@ -214,6 +219,14 @@ export function GlobalSearchModal(props: {
         </Pressable>
       </View>
 
+      {props.archiveFilter && props.archiveFilter !== 'active' ? (
+        <Text style={{ paddingHorizontal: 16, color: theme.colors.muted }}>
+          {tMobile(
+            props.language,
+            props.archiveFilter === 'archived' ? 'mobile.sessions.viewingArchived' : 'mobile.sessions.statusAll',
+          )}
+        </Text>
+      ) : null}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}

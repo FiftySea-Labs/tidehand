@@ -27,7 +27,7 @@ export function ProjectConversationRow(props: {
   onRename: () => void;
   onToggleRead: () => void;
   onCompact: () => void;
-  onExport: () => void;
+  onExport: (copyOnly?: boolean) => void;
   onSaveToNote: () => void;
   onPromoteToFlow?: () => void;
   onOpenInFullPage: () => void;
@@ -283,9 +283,13 @@ export function ProjectConversationRow(props: {
         </Show>
 
         <Show when={props.conv.kind === 'bot'}>
-          <button type="button" role="menuitem" class="nav-link" onClick={props.onExport}>
+          <button type="button" role="menuitem" class="nav-link" onClick={() => props.onExport()}>
             <Icon name="upload" size="sm" />
             <span>{t('common.session.actionExport')}</span>
+          </button>
+          <button type="button" role="menuitem" class="nav-link" onClick={() => props.onExport(true)}>
+            <Icon name="copy" size="sm" />
+            <span>{t('desktop.bots.copyMarkdownTranscript')}</span>
           </button>
           <Show when={props.canWrite && props.conv.messageCount > 0}>
             <button type="button" role="menuitem" class="nav-link" onClick={props.onSaveToNote}>

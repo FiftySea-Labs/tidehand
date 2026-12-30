@@ -110,15 +110,27 @@ import type {
   MobileProjectFileUploadParams,
   MobileProjectFileUploadResult,
 } from '../../features/media/transferClient';
+import { flushProjectOfflineQueueOnConnect } from '../../features/projects/projectOfflineQueueRuntime';
+import type { MobileKeyValueStorage } from '../../transport/persistentStorage';
 import { useHostSessionStore } from '../../stores/remoteStores';
 
 export interface ProjectActionDeps {
+  encryptedMetaStorage: MobileKeyValueStorage;
   getActiveRpc: () => RemoteRpcClient | null;
   setProjects?: (next: MobileProjectSummary[]) => void;
 }
 
 export function useProjectActions(deps: ProjectActionDeps) {
-  const { getActiveRpc, setProjects } = deps;
+  const { getActiveRpc, encryptedMetaStorage, setProjects } = deps;
+
+  const flushOfflineProjectWrites = useCallback(
+    async (hostId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc || useHostSessionStore.getState().activeHost?.hostId !== hostId) throw new Error('HOST_NOT_CONNECTED');
+      await flushProjectOfflineQueueOnConnect(encryptedMetaStorage, hostId, rpc);
+    },
+    [getActiveRpc, encryptedMetaStorage],
+  );
 
   const caps = () => useHostSessionStore.getState().hostCapabilities;
 
@@ -834,6 +846,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
 
   return useMemo(
     () => ({
+      flushOfflineProjectWrites,
       listProjects,
       getProject,
       updateProject,
@@ -915,6 +928,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       toggleProjectTask,
     }),
     [
+      flushOfflineProjectWrites,
       listProjects,
       getProject,
       updateProject,

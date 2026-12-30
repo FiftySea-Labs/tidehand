@@ -10,7 +10,7 @@ import {
   type RemoteRpcClient,
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
-import { type MobileLanguage } from '../i18n';
+import type { MobileLanguage } from '../i18n';
 import { setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
 import { wipeHostMediaDir } from '../features/media/hostMediaCache';
 import {
@@ -1145,7 +1145,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     languageRef: storeRefs.languageRef,
   });
 
-  const projectActions = useProjectActions({ getActiveRpc, setProjects: storeSetters.setProjects });
+  const { setProjects } = storeSetters;
+  const projectActions = useProjectActions({ getActiveRpc, encryptedMetaStorage, setProjects });
 
   const actionsValue = useMemo<RemoteAppActionsValue>(
     () => ({

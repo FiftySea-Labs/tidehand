@@ -2,6 +2,16 @@ import { defineTranslation } from '../../../message';
 import { enMobileProjects } from '../../en/mobile/projects';
 
 export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
+  'mobile.projects.outboxFull': '离线空间已满，请先同步或移除待发送内容，再重试。',
+  'mobile.projects.outboxCount': '{count} 条未同步',
+  'mobile.projects.outboxQueued': '等待同步',
+  'mobile.projects.outboxSyncing': '同步中…',
+  'mobile.projects.outboxConflict': '主机文件已变化，建议先另存副本再处理冲突。',
+  'mobile.projects.outboxFailed': '同步失败',
+  'mobile.projects.outboxRemove': '从队列移除',
+  'mobile.projects.outboxRemoveConfirm': '移除这条未同步记录和本地附件？',
+  'mobile.projects.outboxShare': '另存副本',
+  'mobile.projects.outboxSaveError': '无法更新离线队列，请重试。',
   'mobile.projects.title': '项目',
   'mobile.projects.emptyTitle': '还没有项目',
   'mobile.projects.noMatchingProjects': '未找到匹配的项目',

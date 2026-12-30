@@ -1,3 +1,4 @@
+import { SavedTaskActions } from './SavedTaskActions';
 import { commitReviewedBlueprint, reviewBlueprint } from './review-blueprint';
 import { normalizeLocale, type SupportedLocale } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
@@ -382,6 +383,9 @@ export function WorkspaceLaunchpad(props: {
         <Show when={stage() === 'composer' || stage() === 'choice' || stage() === 'planning'}>
           <Show when={stage() === 'choice'}>
             <div class="onboarding-divider-label">{t('desktop.onboarding.orTypeFirst')}</div>
+          </Show>
+          <Show when={props.desktop && !props.remoteActive}>
+            <SavedTaskActions />
           </Show>
           <form class="onboarding-composer" onSubmit={(e) => void handleSubmitPrompt(e)}>
             <textarea

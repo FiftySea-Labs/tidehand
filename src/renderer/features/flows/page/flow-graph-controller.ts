@@ -26,6 +26,7 @@ export interface FlowGraphControllerOptions {
 
 export function createFlowGraphController(options: FlowGraphControllerOptions) {
   let commitChain: Promise<void> = Promise.resolve();
+  let failedFlow: string | undefined;
   let queuedGraphState: QueuedGraphState | undefined;
   let canvasDeleteStep: ((stepId: string) => void) | undefined;
 
@@ -80,8 +81,10 @@ export function createFlowGraphController(options: FlowGraphControllerOptions) {
           if (queuedGraphState && queuedGraphState.flowId === flowId) {
             queuedGraphState = { ...queuedGraphState, version: saved.version };
           }
+          failedFlow = undefined;
           refreshHostViews();
         } catch (err) {
+          failedFlow = flowId;
           if (queuedGraphState && queuedGraphState.flowId === flowId) {
             queuedGraphState = undefined;
           }
@@ -179,7 +182,23 @@ export function createFlowGraphController(options: FlowGraphControllerOptions) {
     canvasDeleteStep = fn;
   }
 
+  async function waitForSave(drafts: () => Record<string, string>) {
+    const flowId = options.getFlow().id;
+    let pending: Promise<void>;
+    do {
+      pending = commitChain;
+      await pending;
+    } while (pending !== commitChain);
+    if (failedFlow === flowId || options.getFlow().id !== flowId || options.getFlow().archived) return false;
+    const edits = drafts();
+    return currentGraph().steps.every((step) => {
+      const draft = edits[step.id];
+      return typeof draft !== 'string' || (!!draft.trim() && draft.trim() === step.instruction.trim());
+    });
+  }
+
   return {
+    waitForSave,
     commitGraph,
     commitLayout,
     updateSelectedStep,

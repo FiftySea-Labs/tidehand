@@ -10,8 +10,10 @@
  *   error classification, and non-destructive `conflict` handling on `FILE_CONFLICT`.
  */
 
+import { createHostWrites, offlineQueueFull } from '../offlineWrites';
 import type { KeyValueStorage } from '@tidehand/remote-protocol';
 import { isTransientOutboxError } from '../bots/durableOutbox';
+import { NON_CACHEABLE_PROJECT_FILE_ERROR_CODES } from './projectOfflineCache';
 
 export const PROJECT_OUTBOX_KEY_PREFIX = 'tidehand:project-outbox:v1:';
 export const PROJECT_OUTBOX_MAX_ENTRIES_PER_HOST = 100;
@@ -69,6 +71,23 @@ export type ProjectOfflineFlushExecutor = (
   entry: ProjectOfflineQueueEntry,
 ) => Promise<{ ok: true } | { ok: false; conflict?: boolean; errorCode?: string; errorMessage?: string }>;
 
+export function isVisibleProjectWrite(
+  entry: ProjectOfflineQueueEntry,
+  fence: Pick<ProjectOfflineQueueEntry, 'hostId' | 'principalId' | 'aclVersion'>,
+  projectId: string,
+): boolean {
+  return (
+    entry.hostId === fence.hostId &&
+    entry.principalId === fence.principalId &&
+    entry.aclVersion === fence.aclVersion &&
+    entry.projectId === projectId &&
+    entry.lastErrorCode !== 'ACCESS_REVOKED' &&
+    (!entry.lastErrorCode ||
+      entry.lastErrorCode === 'FILE_NOT_FOUND' ||
+      !NON_CACHEABLE_PROJECT_FILE_ERROR_CODES.has(entry.lastErrorCode))
+  );
+}
+
 export interface ProjectOfflineQueueOptions {
   storage: KeyValueStorage;
   now?: () => number;
@@ -88,7 +107,7 @@ function parsePersistedOutbox(raw: string | null): PersistedProjectOutbox | null
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<PersistedProjectOutbox>;
-    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) return null;
+    if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) return null;
     const entries: ProjectOfflineQueueEntry[] = [];
     for (const item of parsed.entries) {
       if (!item || typeof item !== 'object') continue;
@@ -116,7 +135,8 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
 
   const byHost = new Map<string, PersistedProjectOutbox>();
   const loadedHosts = new Set<string>();
-  const persistChains = new Map<string, Promise<void>>();
+  const loads = new Map<string, Promise<ProjectOfflineQueueEntry[]>>();
+  const writes = createHostWrites();
   const clearEpochByHost = new Map<string, number>();
   const flushingHosts = new Map<
     string,
@@ -139,36 +159,41 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
     }
   }
 
+  async function persist(hostId: string, snapshot?: PersistedProjectOutbox): Promise<void> {
+    if (!snapshot?.entries.length) await storage.removeItem(keyForHost(hostId));
+    else await storage.setItem(keyForHost(hostId), JSON.stringify(snapshot));
+  }
+
   function schedulePersist(hostId: string): Promise<void> {
-    const snapshot = byHost.get(hostId);
-    const serialized = snapshot && snapshot.entries.length > 0 ? JSON.stringify(snapshot) : null;
-    const prev = persistChains.get(hostId) ?? Promise.resolve();
-    const next = prev
-      .catch(() => {})
-      .then(async () => {
-        if (serialized === null) {
-          await storage.removeItem(keyForHost(hostId));
-        } else {
-          await storage.setItem(keyForHost(hostId), serialized);
-        }
-      });
-    persistChains.set(hostId, next);
-    return next;
+    return writes.run(hostId, () => persist(hostId, byHost.get(hostId)));
   }
 
   async function loadHost(hostId: string): Promise<ProjectOfflineQueueEntry[]> {
-    const cleanHost = hostId.trim();
-    if (!cleanHost) return [];
-    const epochAtStart = clearEpochByHost.get(cleanHost) ?? 0;
-    const raw = await storage.getItem(keyForHost(cleanHost));
-    if ((clearEpochByHost.get(cleanHost) ?? 0) !== epochAtStart) {
-      return byHost.get(cleanHost)?.entries ?? [];
+    const key = hostId.trim();
+    if (!key) return [];
+    if (loadedHosts.has(key)) return listForHost(key);
+    const active = loads.get(key);
+    if (active) return active;
+    const epoch = clearEpochByHost.get(key) ?? 0;
+    const load = writes.run(key, async () => {
+      const raw = await storage.getItem(keyForHost(key));
+      if ((clearEpochByHost.get(key) ?? 0) !== epoch) return [];
+      byHost.set(key, parsePersistedOutbox(raw) ?? { version: 1, nextSeq: 1, entries: [] });
+      loadedHosts.add(key);
+      emit();
+      return listForHost(key);
+    });
+    loads.set(key, load);
+    try {
+      return await load;
+    } finally {
+      if (loads.get(key) === load) loads.delete(key);
     }
-    const parsed = parsePersistedOutbox(raw) ?? { version: 1 as const, nextSeq: 1, entries: [] };
-    byHost.set(cleanHost, parsed);
-    loadedHosts.add(cleanHost);
-    emit();
-    return parsed.entries;
+  }
+
+  async function ensureCapacity(hostId: string): Promise<void> {
+    await loadHost(hostId);
+    if (listForHost(hostId).length >= PROJECT_OUTBOX_MAX_ENTRIES_PER_HOST) throw offlineQueueFull();
   }
 
   async function enqueue(
@@ -178,50 +203,47 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
     > & { clientMutationId?: string },
   ): Promise<ProjectOfflineQueueEntry> {
     const cleanHost = input.hostId.trim();
-    if (!loadedHosts.has(cleanHost)) {
-      await loadHost(cleanHost);
-    }
-    const nowMs = nowFn();
-    const bucket = byHost.get(cleanHost) ?? { version: 1 as const, nextSeq: 1, entries: [] };
-    const seq = bucket.nextSeq++;
-    const entry: ProjectOfflineQueueEntry = {
-      ...input,
-      hostId: cleanHost,
-      id: `pobx-${nowMs.toString(36)}-${seq.toString(36)}`,
-      clientMutationId: input.clientMutationId?.trim() || makeMutationId(nowMs, seq),
-      seq,
-      status: 'queued_offline',
-      createdAt: nowMs,
-      updatedAt: nowMs,
-      attempts: 0,
-    };
-
-    // Coalesce consecutive offline edits targeting the same file to keep only latest local content.
-    if (entry.kind === 'edit_file' && entry.relPath) {
-      const prevIdx = bucket.entries.findIndex(
-        (e) =>
-          e.kind === 'edit_file' &&
-          e.projectId === entry.projectId &&
-          e.relPath === entry.relPath &&
-          (e.status === 'queued_offline' || e.status === 'conflict' || e.status === 'failed'),
-      );
-      if (prevIdx >= 0) {
-        const prev = bucket.entries[prevIdx]!;
-        entry.baseSha256 = prev.baseSha256 ?? entry.baseSha256;
-        bucket.entries.splice(prevIdx, 1);
-      }
-    }
-
-    bucket.entries.push(entry);
-    while (bucket.entries.length > PROJECT_OUTBOX_MAX_ENTRIES_PER_HOST) {
-      const dropped = bucket.entries.shift();
-      if (dropped) void Promise.resolve(onCleanupEntryFiles?.(dropped)).catch(() => {});
-    }
-    byHost.set(cleanHost, bucket);
-    loadedHosts.add(cleanHost);
-    emit();
-    await schedulePersist(cleanHost);
-    return entry;
+    const epoch = clearEpochByHost.get(cleanHost) ?? 0;
+    await loadHost(cleanHost);
+    return writes.run(cleanHost, async () => {
+      const bucket = byHost.get(cleanHost);
+      if (!bucket || (clearEpochByHost.get(cleanHost) ?? 0) !== epoch) throw new Error('ACCESS_REVOKED');
+      const nowMs = nowFn();
+      const seq = bucket.nextSeq;
+      const entry: ProjectOfflineQueueEntry = {
+        ...input,
+        hostId: cleanHost,
+        id: `pobx-${nowMs.toString(36)}-${seq.toString(36)}`,
+        clientMutationId: input.clientMutationId?.trim() || makeMutationId(nowMs, seq),
+        seq,
+        status: 'queued_offline',
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        attempts: 0,
+      };
+      const previous =
+        entry.kind === 'edit_file' && entry.relPath
+          ? bucket.entries.find(
+              (e) =>
+                e.kind === 'edit_file' &&
+                e.projectId === entry.projectId &&
+                e.relPath === entry.relPath &&
+                e.principalId === entry.principalId &&
+                e.aclVersion === entry.aclVersion &&
+                e.status === 'queued_offline',
+            )
+          : undefined;
+      if (!previous && bucket.entries.length >= PROJECT_OUTBOX_MAX_ENTRIES_PER_HOST) throw offlineQueueFull();
+      if (previous) entry.baseSha256 = previous.baseSha256 ?? entry.baseSha256;
+      const entries = [...bucket.entries.filter((e) => e !== previous), entry];
+      await persist(cleanHost, { version: 1, nextSeq: seq + 1, entries });
+      if (byHost.get(cleanHost) !== bucket) throw new Error('ACCESS_REVOKED');
+      bucket.nextSeq = seq + 1;
+      if (previous) bucket.entries = bucket.entries.filter((e) => e !== previous);
+      bucket.entries.push(entry);
+      emit();
+      return entry;
+    });
   }
 
   function listForHost(hostId: string): ProjectOfflineQueueEntry[] {
@@ -229,38 +251,36 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
   }
 
   function countPendingForHost(hostId: string): number {
-    return (byHost.get(hostId.trim())?.entries ?? []).filter(
-      (e) => e.status === 'queued_offline' || e.status === 'syncing' || e.status === 'conflict',
-    ).length;
+    return byHost.get(hostId.trim())?.entries.length ?? 0;
   }
 
-  async function removeEntry(hostId: string, entryId: string): Promise<boolean> {
-    const cleanHost = hostId.trim();
-    const bucket = byHost.get(cleanHost);
-    if (!bucket) return false;
-    const idx = bucket.entries.findIndex((e) => e.id === entryId);
-    if (idx < 0) return false;
-    const [removed] = bucket.entries.splice(idx, 1);
-    emit();
-    await schedulePersist(cleanHost);
-    if (removed) await Promise.resolve(onCleanupEntryFiles?.(removed)).catch(() => {});
-    return true;
+  async function updateIdleEntry(hostId: string, entryId: string, remove: boolean): Promise<boolean> {
+    const key = hostId.trim();
+    return writes.run(key, async () => {
+      const bucket = byHost.get(key);
+      const entry = bucket?.entries.find((e) => e.id === entryId);
+      if (!entry || !bucket || entry.status === 'syncing') return false;
+      const retry: ProjectOfflineQueueEntry = {
+        ...entry,
+        status: 'queued_offline',
+        attempts: 0,
+        updatedAt: nowFn(),
+        lastError: undefined,
+        lastErrorCode: undefined,
+      };
+      const replace = (entries: ProjectOfflineQueueEntry[]) =>
+        remove ? entries.filter((e) => e !== entry) : entries.map((e) => (e === entry ? retry : e));
+      await persist(key, { ...bucket, entries: replace(bucket.entries) });
+      if (byHost.get(key) !== bucket) return false;
+      bucket.entries = replace(bucket.entries);
+      emit();
+      if (remove) await Promise.resolve(onCleanupEntryFiles?.(entry)).catch(() => {});
+      return true;
+    });
   }
 
-  async function retryEntry(hostId: string, entryId: string): Promise<boolean> {
-    const cleanHost = hostId.trim();
-    const bucket = byHost.get(cleanHost);
-    const entry = bucket?.entries.find((e) => e.id === entryId);
-    if (!entry) return false;
-    entry.status = 'queued_offline';
-    entry.attempts = 0;
-    entry.lastError = undefined;
-    entry.lastErrorCode = undefined;
-    entry.updatedAt = nowFn();
-    emit();
-    await schedulePersist(cleanHost);
-    return true;
-  }
+  const removeEntry = (hostId: string, entryId: string) => updateIdleEntry(hostId, entryId, true);
+  const retryEntry = (hostId: string, entryId: string) => updateIdleEntry(hostId, entryId, false);
 
   async function clearHost(hostId: string): Promise<void> {
     const cleanHost = hostId.trim();
@@ -268,7 +288,8 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
     clearEpochByHost.set(cleanHost, (clearEpochByHost.get(cleanHost) ?? 0) + 1);
     const existing = byHost.get(cleanHost);
     byHost.delete(cleanHost);
-    loadedHosts.add(cleanHost);
+    loadedHosts.delete(cleanHost);
+    loads.delete(cleanHost);
     emit();
     await schedulePersist(cleanHost);
     if (existing) {
@@ -326,6 +347,7 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
         state.reFlushRequested = false;
         const loopEpoch = clearEpochByHost.get(cleanHost) ?? 0;
 
+        await writes.settled(cleanHost);
         const bucket = byHost.get(cleanHost);
         if (!bucket || bucket.entries.length === 0) break;
 
@@ -333,6 +355,8 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
         if (queued.length === 0) break;
 
         for (const entry of queued) {
+          await writes.settled(cleanHost);
+          if (!bucket.entries.includes(entry) || entry.status !== 'queued_offline') continue;
           if ((clearEpochByHost.get(cleanHost) ?? 0) !== loopEpoch) return;
           // Verify security fence matches BOTH current principalId and aclVersion before executing.
           if (entry.principalId !== state.fence.principalId || entry.aclVersion !== state.fence.aclVersion) {
@@ -349,9 +373,17 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
           entry.attempts += 1;
           entry.updatedAt = nowFn();
           emit();
-          await schedulePersist(cleanHost);
+          try {
+            await schedulePersist(cleanHost);
+          } catch (error) {
+            entry.status = 'queued_offline';
+            entry.lastErrorCode = 'STORAGE_ERROR';
+            emit();
+            throw error;
+          }
 
           try {
+            if ((clearEpochByHost.get(cleanHost) ?? 0) !== loopEpoch) return;
             const outcome = await state.executor(entry);
             // If host was cleared/unpaired while RPC was in flight, abort immediately without resurrecting wiped state.
             if ((clearEpochByHost.get(cleanHost) ?? 0) !== loopEpoch) return;
@@ -457,6 +489,7 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
   return {
     loadHost,
     enqueue,
+    ensureCapacity,
     listForHost,
     countPendingForHost,
     removeEntry,

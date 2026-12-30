@@ -1102,6 +1102,7 @@ export function App() {
                         botGroups={liveBotGroups.data() ?? []}
                         flows={liveFlows.data() ?? []}
                         projects={activeProjects()}
+                        projectsQuery={liveProjects}
                         loadingBots={liveBots.loading()}
                         loadingFlows={liveFlows.loading()}
                         botsError={liveBots.error()}
@@ -1168,6 +1169,7 @@ export function App() {
               remoteClientsState={remoteClientsState()}
               dialog={dialog()}
               searchInitialQuery={searchInitialQuery()}
+              searchArchiveFilter={page() === 'sessions' ? sessionsHub.archiveFilter() : 'active'}
               fromPicker={fromPicker()}
               onSetDialog={setDialog}
               onCloseDialog={closeDialog}

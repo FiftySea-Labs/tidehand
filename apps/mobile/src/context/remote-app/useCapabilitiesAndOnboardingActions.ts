@@ -185,11 +185,19 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   );
 
   const searchGlobal = useCallback(
-    async (query: string, limit = 30): Promise<MobileGlobalSearchHit[]> => {
+    async (
+      query: string,
+      limit = 30,
+      archiveFilter?: 'active' | 'archived' | 'all',
+    ): Promise<MobileGlobalSearchHit[]> => {
       const rpc = getActiveRpc();
       const q = query.trim();
       if (!rpc || !q) return [];
-      const res = await rpc.invoke<unknown>('search.global', { query: q, limit });
+      const res = await rpc.invoke<unknown>('search.global', {
+        query: q,
+        limit,
+        ...(archiveFilter ? { archiveFilter } : {}),
+      });
       if (Array.isArray(res)) return res as MobileGlobalSearchHit[];
       if (res && typeof res === 'object' && Array.isArray((res as { items?: unknown }).items)) {
         return (res as { items: MobileGlobalSearchHit[] }).items;

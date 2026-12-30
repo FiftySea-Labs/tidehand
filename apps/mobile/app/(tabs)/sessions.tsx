@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
+import { SessionOverviewNotice } from '../../src/features/sessions/SessionOverviewNotice';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -84,6 +85,10 @@ export default function SessionsTab() {
     bots,
     groupChats,
     loading,
+    overviewNotice,
+    lastUpdatedAt,
+    serverStatus,
+    scope,
     refreshing,
     statusFilter,
     setStatusFilter,
@@ -121,6 +126,11 @@ export default function SessionsTab() {
   const [showFilterSheet, setShowFilterSheet] = useState(false);
   const [showNewSessionSheet, setShowNewSessionSheet] = useState(false);
   const [actionItem, setActionItem] = useState<UnifiedSessionItemDto | null>(null);
+
+  useEffect(() => {
+    setActionItem(null);
+    setShowGlobalSearch(false);
+  }, [scope]);
 
   const openSession = useCallback(
     (item: UnifiedSessionItemDto) => {
@@ -557,6 +567,13 @@ export default function SessionsTab() {
             })}
           </ScrollView>
 
+          {overviewNotice && (
+            <SessionOverviewNotice
+              lastUpdatedAt={lastUpdatedAt}
+              notice={overviewNotice}
+              retry={() => void refresh(true)}
+            />
+          )}
           <FlatList
             data={flatRows}
             keyExtractor={rowKeyExtractor}
@@ -576,13 +593,15 @@ export default function SessionsTab() {
               />
             }
             ListEmptyComponent={
-              <View style={styles.emptyWrap}>
-                <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-                  {loading
-                    ? tMobile(language, 'mobile.sessions.loading')
-                    : tMobile(language, 'mobile.sessions.emptyList')}
-                </Text>
-              </View>
+              overviewNotice ? null : (
+                <View style={styles.emptyWrap}>
+                  <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
+                    {loading
+                      ? tMobile(language, 'mobile.sessions.loading')
+                      : tMobile(language, 'mobile.sessions.emptyList')}
+                  </Text>
+                </View>
+              )
             }
           />
         </SafeAreaView>
@@ -637,6 +656,8 @@ export default function SessionsTab() {
 
       <GlobalSearchModal
         visible={showGlobalSearch}
+        initialQuery={query}
+        archiveFilter={serverStatus}
         language={language}
         onSearch={actions.searchGlobal}
         onSelectHit={(hit) => {

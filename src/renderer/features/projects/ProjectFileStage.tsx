@@ -1,6 +1,7 @@
 import { toggleMarkdownTaskCheckboxAt } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, Match, Show, Switch } from 'solid-js';
 import type { ProjectBacklinkEntry, ProjectFrontmatterValue, ProjectPropertiesSummary } from '../../../shared/projects';
+import { useProjectFileConflicts } from './editor/useProjectFileConflicts';
 import { createHostQuery } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -9,8 +10,6 @@ import { toast } from '../../ui/toast';
 import { parseDraftFrontmatter } from './editor/frontmatterDraft';
 import { resolveProjectMarkdownImageUrl } from './editor/projectAssetUrlCache';
 import {
-  buildProjectReloadDiskReset,
-  runProjectSaveConflictCopy,
   runProjectExportWithToast,
   runProjectFrontmatterPatch,
   runProjectSaveCsvEdit,
@@ -38,7 +37,6 @@ import {
 import { useDesktopProjectFolderViewMode } from './editor/projectFolderViewPrefs';
 import {
   attachUnsavedBeforeUnloadGuard,
-  buildExternalConflictPatch,
   handleProjectReadingClick,
   jumpToProjectHeading,
   registerLocalProjectVideoStream,
@@ -62,7 +60,6 @@ import {
   preprocessProjectReadingMarkdown,
   resolveProjectSelectionExt,
   resolveSchemaForRelPath,
-  serializeCsv,
   VIDEO_EXTS,
   type DocStageMode,
   type OutlineHeading,
@@ -72,7 +69,7 @@ import { useProjectHtmlPreview } from './useProjectHtmlPreview';
 import { useProjectSpreadsheetStage } from './useProjectSpreadsheetStage';
 import { ProjectContextRail } from './ProjectContextRail';
 import { ProjectCsvEditor } from './ProjectCsvEditor';
-import { ProjectExternalConflictBanner, ProjectHtmlStageView } from './ProjectFileStagePanels';
+import { ProjectHtmlStageView } from './ProjectFileStagePanels';
 import { ProjectFileToolbar } from './ProjectFileToolbar';
 import { ProjectHoverPreviewCard } from './ProjectHoverPreviewCard';
 import { ProjectNonEditableStage } from './ProjectNonEditableStage';
@@ -114,18 +111,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   let splitPreviewScrollRef: HTMLDivElement | undefined;
   let ignoreNextSplitPreviewScroll = false;
   const hostScope = () => remote.activeHost()?.hostId ?? 'local';
-  const [externalConflict, setExternalConflict] = createSignal<{
-    relPath: string;
-    diskContent: string;
-    diskSha256: string;
-    showDiff: boolean;
-  }>();
-  const [keptDraftBaseSha256, setKeptDraftBaseSha256] = createSignal<string>();
-  const [conflictState, setConflictState] = createSignal<{
-    diskContent: string;
-    diskSha256: string;
-    localContent: string;
-  }>();
 
   const [pendingNav, setPendingNav] = createSignal<ProjectActiveSelection | null | undefined>(undefined);
   const wikiHover = useProjectWikiHoverPreview(() => props.project.id);
@@ -154,6 +139,40 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         props.canWrite &&
         (props.canManage !== false || !f.capability.aiReadOnly),
     );
+  });
+
+  const {
+    externalConflict,
+    setExternalConflict,
+    keptDraftBaseSha256,
+    setKeptDraftBaseSha256,
+    conflictState,
+    setConflictState,
+    exitEditToRead,
+    reloadFromExternalConflict,
+    saveConflictCopy,
+    ConflictBanners,
+  } = useProjectFileConflicts({
+    props,
+    fileQuery,
+    canEditCurrentFile,
+    hostScope,
+    docMode,
+    setDocMode,
+    editDraft,
+    setEditDraft,
+    dirty,
+    setDirty,
+    csvHeaders,
+    csvRows,
+    csvDirty,
+    setCsvHeaders,
+    setCsvRows,
+    setCsvDirty,
+    setRawCsvMode,
+    clearLocalDraft,
+    startEdit,
+    handleDraftChange,
   });
 
   runProjectFileLineJump({
@@ -322,39 +341,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     refreshHtml: () => htmlPreview.refresh(),
     setExternalConflict,
   });
-
-  const externalConflictDiffText = createMemo(() => {
-    const conflict = externalConflict();
-    if (!conflict?.showDiff) return '';
-    return buildExternalConflictPatch(
-      conflict.relPath,
-      conflict.diskContent,
-      csvDirty() ? serializeCsv(csvHeaders(), csvRows()) : editDraft(),
-    );
-  });
-
-  function exitEditToRead(opts?: { clearDraft?: boolean; clearCsv?: boolean }) {
-    if (opts?.clearDraft) clearLocalDraft();
-    setDirty(false);
-    if (opts?.clearCsv) setCsvDirty(false);
-    setConflictState(undefined);
-    setExternalConflict(undefined);
-    setKeptDraftBaseSha256(undefined);
-    setDocMode('read');
-  }
-
-  function reloadFromExternalConflict() {
-    exitEditToRead({ clearDraft: true, clearCsv: true });
-    fileQuery.refresh();
-  }
-
-  function keepDraftOverExternalConflict() {
-    const conflict = externalConflict();
-    if (conflict?.diskSha256) {
-      setKeptDraftBaseSha256(conflict.diskSha256);
-    }
-    setExternalConflict(undefined);
-  }
 
   const { folderMode, setFolderMode } = useDesktopProjectFolderViewMode({
     hostId: hostScope,
@@ -597,20 +583,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     }
   }
 
-  const saveConflictCopy = () =>
-    runProjectSaveConflictCopy({
-      projectId: props.project.id,
-      file: fileQuery.data(),
-      localContent: conflictState()?.localContent,
-      onSuccess: (relPath) => {
-        exitEditToRead({ clearDraft: true });
-        props.onFileMutated();
-        toast.success(t('desktop.projects.saved'));
-        props.onSelectEntry({ kind: 'file', relPath });
-      },
-      onError: (msg) => toast.error(msg),
-    });
-
   const saveCsvEdit = () =>
     runProjectSaveCsvEdit({
       projectId: props.project.id,
@@ -833,18 +805,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         onBackToChat={() => requestNavigation(undefined)}
       />
 
-      <Show when={externalConflict()}>
-        {(conflict) => (
-          <ProjectExternalConflictBanner
-            showDiff={conflict().showDiff}
-            diffText={externalConflictDiffText()}
-            onToggleDiff={() => setExternalConflict((cur) => (cur ? { ...cur, showDiff: !cur.showDiff } : undefined))}
-            onReload={reloadFromExternalConflict}
-            onKeepDraft={keepDraftOverExternalConflict}
-          />
-        )}
-      </Show>
-
+      <ConflictBanners />
       <div class={['project-file-body', { 'is-pdf-stage': isPdfFile() }]}>
         <Show
           when={props.selection.kind === 'file'}
@@ -1143,19 +1104,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         lightboxImage={lightboxImage()}
         onCloseLightbox={() => setLightboxImage(undefined)}
         conflictState={conflictState()}
-        onReloadDisk={(diskContent) =>
-          buildProjectReloadDiskReset({
-            diskContent,
-            diskSha: conflictState()?.diskSha256,
-            clearLocalDraft,
-            setEditDraft,
-            setDirty,
-            setConflictState,
-            setExternalConflict,
-            setKeptDraftBaseSha256,
-            refreshFile: () => fileQuery.refresh(),
-          })
-        }
+        onReloadDisk={() => void reloadFromExternalConflict()}
         onOverwriteDisk={(diskSha256) => void saveTextEdit(diskSha256, false)}
         onSaveConflictCopy={() => void saveConflictCopy()}
         onCloseConflict={() => setConflictState(undefined)}

@@ -5,7 +5,8 @@ import {
   type ScenarioPackCategory,
   type ScenarioPackSummary,
 } from '../../../shared/scenario-packs';
-import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { go } from '../../app/navigation';
+import { createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -83,6 +84,7 @@ export function ProjectCreateModal(props: {
   const [userCustomizedIdentity, setUserCustomizedIdentity] = createSignal(false);
   const [privacyIsolated, setPrivacyIsolated] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const [existingProject, setExistingProject] = createSignal<{ id: string; name: string; folder: string }>();
   const [error, setError] = createSignal<string>();
 
   const templatesQuery = createHostQuery<{ templates: ScenarioPackSummary[] }>(
@@ -222,7 +224,8 @@ export function ProjectCreateModal(props: {
     const folder = rootPath().trim();
     const projectName = name().trim();
     const pack = selectedPack();
-    let botId = leadBotId() || activeBots()[0]?.id || '';
+    if (saving()) return;
+    const botId = leadBotId() || activeBots()[0]?.id || '';
     if (!folder || !projectName || (!botId && !pack.recommendedBot)) {
       setError(t('desktop.projects.createValidationError'));
       return;
@@ -230,26 +233,27 @@ export function ProjectCreateModal(props: {
     setSaving(true);
     setError(undefined);
     try {
-      if (botId === CREATE_RECOMMENDED_BOT_VALUE && pack.recommendedBot) {
+      setExistingProject(undefined);
+      let dedicatedBot: Record<string, unknown> | undefined;
+      if ((!botId || botId === CREATE_RECOMMENDED_BOT_VALUE) && pack.recommendedBot) {
         const rec = pack.recommendedBot;
         const recName = resolveScenarioPackLabel(language(), rec.nameKey, rec.name);
         const baseRole = resolveScenarioPackLabel(language(), rec.roleKey, rec.role);
         const activeMode = pack.focusModes?.find((m) => m.id === selectedFocusMode());
         const recRole = activeMode?.botRoleAddendum ? `${baseRole}\n\n${activeMode.botRoleAddendum}` : baseRole;
-        const createdBot = await invoke<Bot>('bots.save', {
+        dedicatedBot = {
           name: recName,
           role: recRole,
           ...(rec.avatarPresetId ? { avatar: presetAvatar(rec.avatarPresetId) } : {}),
           permissionPolicy: 'workspace_auto',
           allowShell: rec.allowShell !== false,
           ...(rec.allowWebSearch ? { allowWebSearch: true } : {}),
-        });
-        botId = createdBot.id;
+        };
       }
       const res = await invoke<{ project: ProjectRecord }>('projects.create', {
         name: projectName,
         rootPath: folder,
-        leadBotId: botId,
+        ...(dedicatedBot ? { dedicatedBot } : { leadBotId: botId }),
         icon: icon(),
         color: tone(),
         templateId: pack.id !== 'blank' ? pack.id : undefined,
@@ -261,6 +265,18 @@ export function ProjectCreateModal(props: {
       toast.success(projectName);
       props.onCreated(res.project);
     } catch (err) {
+      if (
+        err instanceof HostFailure &&
+        err.code === 'PROJECT_ROOT_ALREADY_BOUND' &&
+        typeof err.details?.existingProjectId === 'string'
+      ) {
+        setExistingProject({
+          id: err.details.existingProjectId,
+          name: String(err.details.existingProjectName ?? projectName),
+          folder,
+        });
+        return;
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
@@ -418,6 +434,22 @@ export function ProjectCreateModal(props: {
         />
       </div>
 
+      <Show when={existingProject()?.folder === rootPath().trim() && existingProject()} keyed>
+        {(project) => (
+          <div class="project-modal-actions">
+            <span>{t('desktop.projects.duplicateRoot', { name: project.name })}</span>
+            <Action
+              onClick={() => {
+                props.onCancel();
+                go(`projects/${encodeURIComponent(project.id)}`);
+              }}
+            >
+              {t('desktop.projects.openBoundProject')}
+            </Action>
+            <Action onClick={() => void pickFolder()}>{t('desktop.projects.changeRoot')}</Action>
+          </div>
+        )}
+      </Show>
       <Show when={error()}>
         <p class="form-error">{error()}</p>
       </Show>

@@ -49,3 +49,4 @@ export * from './crypto/types';
 export * from './crypto/pairing';
 export * from './crypto/short-pair';
 export * from './crypto/session';
+export { formatScheduleWallTime, parseScheduleWallTime } from './schedule-wall-time';

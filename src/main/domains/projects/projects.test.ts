@@ -73,6 +73,26 @@ afterEach(() => {
 });
 
 describe('Projects Core Domain (PR 1)', () => {
+  it('refuses duplicate or invalid roots before creating a dedicated BOT', () => {
+    const store = createMemoryStore();
+    let calls = 0;
+    const projects = createProjectsDomain(store, {
+      createDedicatedBot: () => {
+        const id = 'dedicated-' + ++calls;
+        store.put(STORE_TABLES.bots, { id });
+        return id;
+      },
+    });
+    const input = { name: 'Drafts', rootPath: makeTempDir('th-dedicated-'), dedicatedBot: { name: 'Writer' } };
+    assert.throws(() => projects.createProject({ ...input, rootPath: '/' }));
+    assert.equal(projects.createProject(input).leadBotId, 'dedicated-1');
+    assert.throws(
+      () => projects.createProject(input),
+      (err: unknown) => err instanceof HostError && err.code === 'PROJECT_ROOT_ALREADY_BOUND',
+    );
+    assert.equal(calls, 1);
+  });
+
   it('binds a local folder with zero intrusion, collapses Git worktrees, and rejects sensitive paths', async () => {
     const dataRoot = makeTempDir('th-proj-data-');
     const tempProjectDir = makeTempDir('th-proj-repo-');

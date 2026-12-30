@@ -605,3 +605,33 @@ test('hasQueuedHostEntries tracks only unaccepted queued_offline entries while r
   await outbox.markAccepted(entry.id, { messageId: 'srv-1' });
   assert.equal(outbox.hasQueuedHostEntries('host-1'), false);
 });
+
+test('chat admission refuses row 201 and protects queued messages across restart and failed writes', async () => {
+  const storage = createMemoryStorage();
+  const outbox = createDurableOutboxStore({ storage });
+  const row = (i: number) => ({
+    hostId: 'host',
+    botId: 'bot',
+    sessionId: 's' + (i % 3),
+    text: String(i),
+    clientRequestId: 'req-' + i,
+  });
+  const pending = Array.from({ length: 199 }, (_, i) => row(i + 1));
+  await Promise.all(pending.map((input) => outbox.enqueue(input)));
+  assert.equal(outbox.listHost('host').length, 199);
+  const write = storage.setItem;
+  storage.setItem = async () => {
+    throw new Error('write failed');
+  };
+  await assert.rejects(outbox.enqueue(row(200)), /write failed/);
+  assert.equal(outbox.listHost('host').length, 199);
+  storage.setItem = write;
+  const last = await outbox.enqueue(row(200));
+  assert.equal((await outbox.enqueue(row(200))).id, last.id);
+  await assert.rejects(outbox.enqueue(row(201)), { code: 'OUTBOX_FULL' });
+  const reloaded = await createDurableOutboxStore({ storage }).loadHost('host');
+  assert.deepEqual(
+    reloaded.map((e) => e.text),
+    [...pending, row(200)].map((e) => e.text),
+  );
+});

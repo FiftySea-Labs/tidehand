@@ -2,6 +2,14 @@ import type { ExactTranslation } from '../../../message';
 import type { enDesktopProjects } from '../../en/desktop/projects';
 
 export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
+  'desktop.projects.recoveryAvailable': '本地冲突副本',
+  'desktop.projects.restoreRecovery': '恢复我的草稿',
+  'desktop.projects.deleteRecovery': '删除副本',
+  'desktop.projects.confirmDeleteRecovery': '确认删除副本',
+  'desktop.projects.recoveryFailed': '无法读取文件或保存冲突副本，已保留原稿。',
+  'desktop.projects.duplicateRoot': '此文件夹已绑定到「{name}」。',
+  'desktop.projects.openBoundProject': '打开已有项目',
+  'desktop.projects.changeRoot': '换个文件夹',
   'desktop.projects.tabHome': '主页',
   'desktop.projects.tabFlows': '流程',
   'desktop.projects.tabSchedules': '定时任务',

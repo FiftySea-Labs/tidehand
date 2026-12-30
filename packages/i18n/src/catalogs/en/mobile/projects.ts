@@ -1,6 +1,16 @@
 import { defineMessages } from '../../../message';
 
 export const enMobileProjects = defineMessages('mobile', {
+  'mobile.projects.outboxFull': 'Offline storage is full. Sync or remove pending items, then try again.',
+  'mobile.projects.outboxCount': '{count} unsynced',
+  'mobile.projects.outboxQueued': 'Waiting to sync',
+  'mobile.projects.outboxSyncing': 'Syncing…',
+  'mobile.projects.outboxConflict': 'File changed on the host. Save a copy before resolving the conflict.',
+  'mobile.projects.outboxFailed': 'Sync failed',
+  'mobile.projects.outboxRemove': 'Remove from queue',
+  'mobile.projects.outboxRemoveConfirm': 'Remove this unsynced item and its local attachments?',
+  'mobile.projects.outboxShare': 'Save a copy',
+  'mobile.projects.outboxSaveError': 'Could not update the offline queue. Try again.',
   'mobile.projects.title': 'Projects',
   'mobile.projects.emptyTitle': 'No projects yet',
   'mobile.projects.noMatchingProjects': 'No matching projects',

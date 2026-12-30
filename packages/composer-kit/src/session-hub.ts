@@ -11,6 +11,7 @@ export type SessionHubGroupBy = 'workspace' | 'entity' | 'timeline';
 export type SessionHubDensity = 'comfortable' | 'compact';
 
 export interface SessionHubItemLike {
+  activeRunId?: string;
   sessionId: string;
   kind: 'bot' | 'group';
   entityId: string;

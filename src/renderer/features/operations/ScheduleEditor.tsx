@@ -1,5 +1,7 @@
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import {
+  formatScheduleWallTime,
+  parseScheduleWallTime,
   AUTO_CREATE_SCHEDULE_SESSION,
   isAutoCreateScheduleSession,
   normalizeScheduleChannelDelivery,
@@ -91,15 +93,15 @@ export function ScheduleEditor(props: {
   const [enabled, setEnabled] = createSignal(
     props.existing?.archived || props.existing?.terminalIssue ? true : (props.existing?.enabled ?? true),
   );
-  const formatLocalDateTimeInput = (ms?: number): string => {
-    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
-    const d = new Date(ms);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const originalEnd = props.existing?.endAt;
+  const originalEndText = originalEnd ? formatScheduleWallTime(originalEnd, timeZone()) : '';
+  const [endAtLocal, setEndAtLocal] = createSignal(originalEndText);
+  const parsedCutoff = () => {
+    if (frequency() === 'once' || !endAtLocal().trim()) return undefined;
+    if (originalEndText === endAtLocal() && props.existing?.timeZone === timeZone().trim()) return originalEnd;
+    return parseScheduleWallTime(endAtLocal().trim(), timeZone().trim());
   };
-  const [endAtLocal, setEndAtLocal] = createSignal(
-    props.duplicateFrom ? '' : formatLocalDateTimeInput(props.existing?.endAt),
-  );
+  const validCutoff = () => frequency() === 'once' || !endAtLocal().trim() || parsedCutoff() !== undefined;
   const [maxRunsText, setMaxRunsText] = createSignal(seed?.maxRuns !== undefined ? String(seed.maxRuns) : '');
   const [catchUp, setCatchUp] = createSignal(seed?.catchUp ?? false);
   const [silentByDefault, setSilentByDefault] = createSignal(seed?.silentByDefault === true);
@@ -334,6 +336,7 @@ export function ScheduleEditor(props: {
     (frequency() !== 'once' || !!date()) &&
     (frequency() !== 'cron' || cronExpr().trim().split(/\s+/).length === 5) &&
     parsedMaxRunsInput().valid &&
+    validCutoff() &&
     (mode() !== 'bot' || (!!instruction().trim() && hasValidConversationSelection()));
 
   function changeOwner(key: string) {
@@ -421,11 +424,7 @@ export function ScheduleEditor(props: {
           ...timeData(),
           ...(frequency() !== 'once'
             ? {
-                endAt: endAtLocal().trim()
-                  ? Date.parse(endAtLocal().trim())
-                  : props.existing?.endAt !== undefined
-                    ? null
-                    : undefined,
+                endAt: endAtLocal().trim() ? parsedCutoff() : props.existing?.endAt !== undefined ? null : undefined,
                 maxRuns: parsedMaxRunsInput().value,
               }
             : {}),
@@ -682,7 +681,7 @@ export function ScheduleEditor(props: {
       <Show when={frequency() !== 'once'}>
         <div class="field-grid">
           <Field
-            label={t('desktop.operations.scheduleEndAt')}
+            label={`${t('desktop.operations.scheduleEndAt')} · ${timeZone()}`}
             type="datetime-local"
             value={endAtLocal()}
             onInput={(value) => {
@@ -692,7 +691,6 @@ export function ScheduleEditor(props: {
           />
           <Field
             label={t('desktop.operations.scheduleMaxRuns')}
-            type="number"
             placeholder={t('desktop.operations.scheduleMaxRunsPlaceholder')}
             value={maxRunsText()}
             onInput={(value) => {
@@ -701,16 +699,20 @@ export function ScheduleEditor(props: {
             }}
           />
         </div>
+        <Show when={!validCutoff()}>
+          <p role="alert">{t('desktop.operations.invalidScheduleEnd')}</p>
+        </Show>
+        <Show when={!parsedMaxRunsInput().valid}>
+          <p role="alert">{t('desktop.operations.invalidRunLimit')}</p>
+        </Show>
       </Show>
       <Action
-        disabled={previewAction.pending() || !timeZone().trim()}
+        disabled={previewAction.pending() || !timeZone().trim() || !validCutoff() || !parsedMaxRunsInput().valid}
         onClick={() =>
           void previewAction.execute(
             () => {
-              const parsedEndAt =
-                frequency() !== 'once' && endAtLocal().trim() ? Date.parse(endAtLocal().trim()) : undefined;
-              const parsedMaxRuns =
-                frequency() !== 'once' && maxRunsText().trim() ? Number.parseInt(maxRunsText().trim(), 10) : undefined;
+              const parsedEndAt = parsedCutoff();
+              const parsedMaxRuns = parsedMaxRunsInput().value;
               return invoke<{ nextAt?: number; next: number[] }>('schedules.preview', {
                 ...timeData(),
                 ...(typeof parsedEndAt === 'number' && Number.isFinite(parsedEndAt) ? { endAt: parsedEndAt } : {}),

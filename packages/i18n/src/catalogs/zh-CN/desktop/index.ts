@@ -17,6 +17,8 @@ import { zhCNDesktopSettingsRemote } from './settingsRemote';
 import { zhCNDesktopUsage } from './usage';
 
 export const zhCNDesktopCore: ExactTranslation<typeof enDesktopCore> = {
+  'desktop.sessions.noRunningTask': '未找到该会话正在执行的任务。',
+  'desktop.sessions.searching': '正在查找会话…',
   'desktop.nav.navigation': '工作区导航',
   'desktop.bots.rewindSummary': {
     other: '将回退此后的 {count} 条消息（共 {turns} 轮对话），并把该条提问回填到输入框以便修改重发。',

@@ -459,7 +459,9 @@ export function buildFallbackAttentionPresentation(item: {
             .join(' · ')
         : typeof details.path === 'string'
           ? details.path
-          : undefined;
+          : typeof parsedArgs?.path === 'string'
+            ? parsedArgs.path
+            : undefined;
 
   const note =
     ['handoffNote', 'question', 'prompt', 'message', 'summary']

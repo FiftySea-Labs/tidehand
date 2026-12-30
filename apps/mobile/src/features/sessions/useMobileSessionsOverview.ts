@@ -7,12 +7,14 @@ import {
   partitionUnifiedSessions,
   type SessionHubItemLike,
 } from '@tidehand/composer-kit';
-import type { SessionsOverviewResponseDto, UnifiedSessionItemDto } from '@tidehand/remote-protocol';
+import { buildEffectiveAclSignature, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { useShallow } from 'zustand/react/shallow';
 import { mobileToast } from '../../components/toast/toastStore';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { tMobile } from '../../i18n';
 import { useAttentionStore, useHostSessionStore, useMobileLanguage, useRosterStore } from '../../stores/remoteStores';
+import { scopedSessionsView, failedSessionResponse, type ScopedSessionsResponse } from './sessionQueryState';
+import { cancelSessionTask } from './cancelSessionTask';
 import { useSessionsPrefsStore } from './sessionsPrefsStore';
 
 export type MobileSessionsQuickFilter = 'all' | 'attention' | 'pinned' | 'workspaces';
@@ -50,8 +52,6 @@ export type MobileSessionsFlatRow =
       hideEntityTag: boolean;
       inAttentionZone?: boolean;
     };
-
-const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
 
 export function useMobileSessionsOverview(options?: { isFocused?: boolean; activeSessionId?: string | null }) {
   const actions = useRemoteActions();
@@ -130,7 +130,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     return `${bots.length}:${groupChats.length}:${attentionCount}:${latestTs}:${totalUnread}:${previewHash}`;
   }, [attentionCount, bots, groupChats]);
 
-  const [overview, setOverview] = useState<SessionsOverviewResponseDto | null>(null);
+  const [response, setResponse] = useState<ScopedSessionsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [quickFilter, setQuickFilter] = useState<MobileSessionsQuickFilter>('all');
@@ -145,6 +145,13 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
   const serverStatus: 'active' | 'archived' | 'all' =
     statusFilter === 'archived' ? 'archived' : statusFilter === 'all' ? 'all' : 'active';
   const isOnline = connectionState.kind === 'online';
+  const scope = JSON.stringify([hostId, buildEffectiveAclSignature(effectiveAcl)]);
+  const responseScope = JSON.stringify([scope, serverStatus, includeAutomation]);
+  const hasIdentity = Boolean(
+    activeHost?.hostId && effectiveAcl?.principalId && Number.isFinite(effectiveAcl.aclVersion),
+  );
+  const term = query.trim();
+  const { overview, overviewNotice } = scopedSessionsView(response, responseScope, isOnline, term);
   const fetchSeqRef = useRef(0);
   const creatingRef = useRef(false);
   const attentionBaselineReadyRef = useRef(false);
@@ -175,16 +182,20 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
       const seq = ++fetchSeqRef.current;
       if (isPull) setRefreshing(true);
       try {
+        if (!isOnline) return;
         const res = await actions.fetchSessionsOverview({
           status: serverStatus,
           includeAutomation,
+          ...(term ? { query: term } : {}),
         });
         if (seq !== fetchSeqRef.current) return;
-        if (res) {
-          setOverview(res);
-          setLatestOverviewItems(res.items);
-          setOptimisticPatches({});
-        }
+        setResponse({ scope: responseScope, result: res, query: term });
+        setLatestOverviewItems(res?.items ?? []);
+        setOptimisticPatches({});
+      } catch (error) {
+        if (seq !== fetchSeqRef.current) return;
+        setResponse((prev) => failedSessionResponse(prev, responseScope, term, hasIdentity, error));
+        setLatestOverviewItems([]);
       } finally {
         if (seq === fetchSeqRef.current) {
           setLoading(false);
@@ -192,42 +203,44 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
         }
       }
     },
-    [actions, includeAutomation, serverStatus],
+    [actions, includeAutomation, serverStatus, isOnline, term, responseScope, hasIdentity, setLatestOverviewItems],
   );
 
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
-  // Hydrate persisted per-host preferences and reset transient view state ONLY on real host switch.
+  // Host and ACL changes invalidate session rows, private search terms and action targets.
   useEffect(() => {
     const targetHostId = activeHost?.hostId ?? null;
     if (!hydrateHostSync(targetHostId)) {
       void hydrateHost(targetHostId);
     }
-    setOverview(null);
+    setResponse(null);
+    setLatestOverviewItems([]);
     setOptimisticPatches({});
     setQuery('');
     setRecentExpanded(false);
     attentionBaselineReadyRef.current = false;
     seenAttentionKeysRef.current = new Set();
     setLoading(true);
-  }, [activeHost?.hostId, hydrateHost, hydrateHostSync]);
+  }, [activeHost?.hostId, hydrateHost, hydrateHostSync, scope, setLatestOverviewItems]);
 
-  // Quietly fetch overview whenever host, server-side status scope, automation toggle, or external modal nonce changes.
-  // Never clears `overview` or `query` when toggling filters on the same host.
+  // Keep filtering the visible rows while waiting for the host to search the full authorized scope.
   useEffect(() => {
-    void refreshRef.current(false);
-  }, [hostId, serverStatus, includeAutomation, refreshNonce]);
-
-  // Re-fetch real `sessions.overview` when the host transport transitions to online.
-  const prevOnlineRef = useRef(isOnline);
-  useEffect(() => {
-    const becameOnline = isOnline && !prevOnlineRef.current;
-    prevOnlineRef.current = isOnline;
-    if (becameOnline) {
-      void refreshRef.current(false);
+    ++fetchSeqRef.current;
+    if (!isOnline) {
+      setResponse(null);
+      setLatestOverviewItems([]);
+      setLoading(false);
+      setRefreshing(false);
+      return;
     }
-  }, [isOnline]);
+    const timer = setTimeout(() => void refreshRef.current(false), term ? 180 : 0);
+    return () => {
+      ++fetchSeqRef.current;
+      clearTimeout(timer);
+    };
+  }, [scope, serverStatus, includeAutomation, refreshNonce, isOnline, term, setLatestOverviewItems]);
 
   // Throttled live sync whenever workspace activity or screen focus changes (skip initial mount duplicate).
   const liveSignatureReadyRef = useRef(false);
@@ -387,19 +400,17 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     async (item: UnifiedSessionItemDto) => {
       if (!requireOnline()) return;
       try {
-        const runs = await actions.listRuns(item.kind === 'bot' ? { botId: item.entityId, limit: 20 } : { limit: 30 });
-        const activeRun = runs.find((run) => {
-          if (TERMINAL_RUN_STATUSES.has(run.status)) return false;
-          const target = run.request?.target;
-          return item.kind === 'bot'
-            ? target?.sessionId === item.sessionId
-            : (target?.groupSessionId ?? target?.sessionId) === item.sessionId;
-        });
-        if (!activeRun) return;
-        await actions.cancelRun(activeRun.id);
-        void refreshRef.current(false);
+        const outcome = await cancelSessionTask(
+          item,
+          actions.listRuns,
+          actions.cancelRun,
+          () => useHostSessionStore.getState().activeHost?.hostId,
+        );
+        if (outcome === 'missing') mobileToast.info(tMobile(language, 'mobile.sessions.stopUnavailable'));
       } catch {
         mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
+      } finally {
+        void refreshRef.current(false);
       }
     },
     [actions, language, requireOnline],
@@ -611,6 +622,10 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     bots: activeBots,
     groupChats: activeGroups,
     overview,
+    overviewNotice,
+    lastUpdatedAt: overview?.generatedAt,
+    serverStatus,
+    scope,
     loading,
     refreshing,
     statusFilter,

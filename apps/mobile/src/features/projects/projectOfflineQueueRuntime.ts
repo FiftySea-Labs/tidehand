@@ -7,6 +7,7 @@
 
 import * as FileSystem from 'expo-file-system';
 import type { EffectiveAclView, KeyValueStorage } from '@tidehand/remote-protocol';
+import { offlineQueueFull } from '../offlineWrites';
 import { useHostSessionStore } from '../../stores/remoteStores';
 import { readLocalFileBytes } from '../media/nativeFileIo';
 import { saveMobileProjectDraft } from './editor/mobileDraftStore';
@@ -77,6 +78,7 @@ export async function stageOfflineShareFilesToDocumentDir(params: {
   files: ReadonlyArray<{ id: string; name: string; mimeType: string; uri: string; size?: number }>;
 }): Promise<ProjectOfflineStagedFile[]> {
   if (params.files.length === 0) return [];
+  await sharedProjectOfflineQueue?.ensureCapacity(params.hostId);
   const hostRoot = hostOutboxDir(params.hostId);
   const dir = entryOutboxDir(params.hostId, params.entryKey);
   if (!hostRoot || !dir) {
@@ -97,7 +99,7 @@ export async function stageOfflineShareFilesToDocumentDir(params: {
   }
   const existingHostBytes = await computeDirSizeBytes(hostRoot);
   if (existingHostBytes + entryBytes > MAX_STAGED_BYTES_PER_HOST) {
-    throw new Error('Offline queue storage is full (200 MB limit). Connect to sync pending items first.');
+    throw offlineQueueFull();
   }
 
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
@@ -177,7 +179,7 @@ export async function flushProjectOfflineQueueOnConnect(
   hostContext?: { effectiveAcl?: EffectiveAclView | null; capabilities?: MobileCapabilitiesCollection },
 ): Promise<void> {
   const queue = sharedProjectOfflineQueue ?? createMobileProjectOfflineQueue(storage);
-  await queue.loadHost(hostId).catch(() => []);
+  await queue.loadHost(hostId);
   const session = useHostSessionStore.getState();
   // Only fall back to global session store when the reconnecting host IS the active host.
   const isActiveHost = session.activeHost?.hostId === hostId;

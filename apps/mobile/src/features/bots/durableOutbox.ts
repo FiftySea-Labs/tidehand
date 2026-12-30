@@ -1,3 +1,4 @@
+import { createHostWrites, offlineQueueFull } from '../offlineWrites';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import {
   normalizeMessageCardActionMeta,
@@ -360,9 +361,8 @@ function parsePersistedHostOutbox(raw: string | null, nowMs: number, acceptedTtl
       entries.push(recoveredEntry);
     }
     entries.sort((a, b) => a.seq - b.seq);
-    const trimmed = entries.slice(-MAX_ENTRIES_PER_HOST);
     const persistedNext = typeof parsed.nextSeq === 'number' && parsed.nextSeq > maxSeq ? parsed.nextSeq : maxSeq + 1;
-    return { version: 1, nextSeq: persistedNext, entries: trimmed };
+    return { version: 1, nextSeq: persistedNext, entries };
   } catch {
     // Corrupted outbox payload falls back to an empty queue without crashing startup.
     return { version: 1, nextSeq: 1, entries: [] };
@@ -393,7 +393,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
   const hostStates = new Map<string, PersistedHostOutbox>();
   const loadedHosts = new Set<string>();
   const loadingHosts = new Map<string, Promise<DurableOutboxEntry[]>>();
-  const persistChains = new Map<string, Promise<void>>();
+  const writes = createHostWrites();
   const clearEpochByHost = new Map<string, number>();
   const flushingHosts = new Map<string, ActiveHostFlush>();
   const listeners = new Set<(hostId: string) => void>();
@@ -418,27 +418,12 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
    * concurrent enqueues and `clearHost` calls never reorder or resurrect cleared state.
    */
   function persistHost(hostId: string): Promise<void> {
-    const prev = persistChains.get(hostId) ?? Promise.resolve();
-    const run = prev
-      .catch(() => {
-        // Previous write error must not wedge subsequent serialized outbox writes.
-      })
-      .then(async () => {
-        const key = outboxStorageKey(hostId);
-        const latest = hostStates.get(hostId);
-        if (!latest || latest.entries.length === 0) {
-          await storage.removeItem(key);
-          return;
-        }
-        await storage.setItem(key, JSON.stringify(latest));
-      });
-    const tracked = run.finally(() => {
-      if (persistChains.get(hostId) === tracked) {
-        persistChains.delete(hostId);
-      }
+    return writes.run(hostId, async () => {
+      const key = outboxStorageKey(hostId);
+      const latest = hostStates.get(hostId);
+      if (!latest?.entries.length) return storage.removeItem(key);
+      await storage.setItem(key, JSON.stringify(latest));
     });
-    persistChains.set(hostId, tracked);
-    return tracked;
   }
 
   function loadHost(hostId: string): Promise<DurableOutboxEntry[]> {
@@ -474,7 +459,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
         hostStates.set(hostId, {
           version: 1,
           nextSeq: Math.max(nextSeq, existing.nextSeq),
-          entries: merged.slice(-MAX_ENTRIES_PER_HOST),
+          entries: merged,
         });
       } else {
         hostStates.set(hostId, parsed);
@@ -523,38 +508,57 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
   }
 
   async function enqueue(input: EnqueueOutboxInput): Promise<DurableOutboxEntry> {
-    await loadHost(input.hostId);
-    const state = ensureHostState(input.hostId);
-    const normalizedLocation = input.location !== undefined ? normalizeMobileLocationSnapshot(input.location) : null;
-    const normalizedCardAction =
-      input.cardAction !== undefined ? normalizeMessageCardActionMeta(input.cardAction) : null;
-    const entry: DurableOutboxEntry = {
-      id: makeEntryId(),
-      hostId: input.hostId,
-      botId: input.botId,
-      sessionId: input.sessionId,
-      clientRequestId: input.clientRequestId ?? makeRequestId(),
-      text: input.text,
-      ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
-      ...(input.attachmentIds?.length ? { attachmentIds: [...input.attachmentIds] } : {}),
-      ...(input.attachmentPreviews?.length ? { attachmentPreviews: [...input.attachmentPreviews] } : {}),
-      ...(normalizedLocation ? { location: normalizedLocation } : {}),
-      ...(input.contextRefs?.length ? { contextRefs: [...input.contextRefs] } : {}),
-      ...(normalizedCardAction ? { cardAction: normalizedCardAction } : {}),
-      ...(input.voiceDictation === true ? { voiceDictation: true as const } : {}),
-      createdAt: input.createdAt ?? now(),
-      seq: state.nextSeq,
-      status: 'queued_offline',
-      attempts: 0,
-    };
-    state.nextSeq += 1;
-    state.entries.push(entry);
-    if (state.entries.length > MAX_ENTRIES_PER_HOST) {
-      state.entries.splice(0, state.entries.length - MAX_ENTRIES_PER_HOST);
-    }
-    await persistHost(input.hostId);
-    emit(input.hostId);
-    return { ...entry };
+    const { hostId } = input;
+    const epoch = clearEpochByHost.get(hostId) ?? 0;
+    await loadHost(hostId);
+    return writes.run(hostId, async () => {
+      if ((clearEpochByHost.get(hostId) ?? 0) !== epoch) throw new Error('ACCESS_REVOKED');
+      const state = ensureHostState(hostId);
+      const duplicate =
+        input.clientRequestId &&
+        state.entries.find(
+          (e) =>
+            e.clientRequestId === input.clientRequestId && e.sessionId === input.sessionId && e.botId === input.botId,
+        );
+      if (duplicate) return { ...duplicate };
+      if (state.entries.length >= MAX_ENTRIES_PER_HOST) throw offlineQueueFull();
+      const normalizedLocation = input.location !== undefined ? normalizeMobileLocationSnapshot(input.location) : null;
+      const normalizedCardAction =
+        input.cardAction !== undefined ? normalizeMessageCardActionMeta(input.cardAction) : null;
+      const entry: DurableOutboxEntry = {
+        id: makeEntryId(),
+        hostId: input.hostId,
+        botId: input.botId,
+        sessionId: input.sessionId,
+        clientRequestId: input.clientRequestId ?? makeRequestId(),
+        text: input.text,
+        ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+        ...(input.attachmentIds?.length ? { attachmentIds: [...input.attachmentIds] } : {}),
+        ...(input.attachmentPreviews?.length ? { attachmentPreviews: [...input.attachmentPreviews] } : {}),
+        ...(normalizedLocation ? { location: normalizedLocation } : {}),
+        ...(input.contextRefs?.length ? { contextRefs: [...input.contextRefs] } : {}),
+        ...(normalizedCardAction ? { cardAction: normalizedCardAction } : {}),
+        ...(input.voiceDictation === true ? { voiceDictation: true as const } : {}),
+        createdAt: input.createdAt ?? now(),
+        seq: state.nextSeq,
+        status: 'queued_offline',
+        attempts: 0,
+      };
+      await storage.setItem(
+        outboxStorageKey(hostId),
+        JSON.stringify({
+          ...state,
+          nextSeq: state.nextSeq + 1,
+          entries: [...state.entries, entry],
+        }),
+      );
+      if (hostStates.get(hostId) === state) {
+        state.nextSeq += 1;
+        state.entries.push(entry);
+        emit(hostId);
+      }
+      return { ...entry };
+    });
   }
 
   async function updateEntry(

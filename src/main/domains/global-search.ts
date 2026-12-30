@@ -269,6 +269,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             path: `bots/${botId}`,
             botId,
             sessionId: row.id,
+            ...(sessionProjectId ? { projectId: sessionProjectId } : {}),
             ...(sessionArchived ? { archived: true } : {}),
             updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
           });
@@ -308,6 +309,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             path: `bots/${botId}`,
             botId,
             sessionId,
+            ...(session.projectId ? { projectId: session.projectId } : {}),
             messageId: row.id,
             ...(msgArchived ? { archived: true } : {}),
             updatedAt: typeof body.createdAt === 'number' ? body.createdAt : undefined,
@@ -450,6 +452,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             path: `groups/${groupChatId}/${groupSessionId}`,
             groupChatId,
             sessionId: groupSessionId,
+            ...(session.projectId ? { projectId: session.projectId } : {}),
             messageId: row.id,
             ...(gmArchived ? { archived: true } : {}),
             updatedAt: typeof body.createdAt === 'number' ? body.createdAt : undefined,

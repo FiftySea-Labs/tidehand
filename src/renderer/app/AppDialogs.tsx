@@ -55,6 +55,7 @@ export interface AppDialogsProps {
   remoteClientsState: RemoteClientsPublicState | undefined;
   dialog: AppDialogKind | undefined;
   searchInitialQuery?: string;
+  searchArchiveFilter?: 'active' | 'archived' | 'all';
   fromPicker: boolean;
   onSetDialog: (dialog: AppDialogKind | undefined) => void;
   onCloseDialog: () => void;
@@ -104,6 +105,7 @@ export function AppDialogs(props: AppDialogsProps) {
             groupChats={props.activeGroupChats}
             currentPage={props.page}
             initialQuery={props.searchInitialQuery}
+            initialArchiveFilter={props.searchArchiveFilter}
             canManage={props.canManage}
             onNew={(kind) => props.onSetDialog(kind)}
             onOpenGuidedCreate={() => props.onSetDialog('newGuided')}

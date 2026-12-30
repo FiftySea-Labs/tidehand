@@ -1,6 +1,14 @@
 import { defineMessages } from '../../../message';
 
 export const enDesktopProjects = defineMessages('desktop', {
+  'desktop.projects.recoveryAvailable': 'Local conflict copy',
+  'desktop.projects.restoreRecovery': 'Restore my draft',
+  'desktop.projects.deleteRecovery': 'Delete copy',
+  'desktop.projects.confirmDeleteRecovery': 'Confirm deletion',
+  'desktop.projects.recoveryFailed': 'Could not read the file or save the recovery copy. Your draft is unchanged.',
+  'desktop.projects.duplicateRoot': 'This folder belongs to “{name}”.',
+  'desktop.projects.openBoundProject': 'Open project',
+  'desktop.projects.changeRoot': 'Choose another folder',
   'desktop.projects.tabHome': 'Home',
   'desktop.projects.tabFlows': 'Flows',
   'desktop.projects.tabSchedules': 'Schedules',

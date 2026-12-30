@@ -246,3 +246,56 @@ export function writeProjectAutoSavePref(enabled: boolean): void {
     // Ignore storage errors.
   }
 }
+
+// Recovery copies live outside the autosave record. Reuse its scoped fallback
+// prefix so host revocation also removes these local copies.
+export interface ConflictCopy {
+  draft: string;
+  baseSha256: string;
+  savedAt: number;
+}
+
+function recoveryKey(hostId: string, projectId: string, relPath: string) {
+  return `${FALLBACK_PREFIX}${hostId || 'local'}::recovery:${JSON.stringify([projectId, relPath])}`;
+}
+
+export function readConflictCopies(hostId: string, projectId: string, relPath: string): ConflictCopy[] {
+  const raw = localStorage.getItem(recoveryKey(hostId, projectId, relPath));
+  if (!raw) return [];
+  const records = JSON.parse(raw) as ConflictCopy[];
+  if (
+    !Array.isArray(records) ||
+    !records.every(
+      (item) => typeof item.draft === 'string' && typeof item.baseSha256 === 'string' && Number.isFinite(item.savedAt),
+    )
+  ) {
+    throw new Error('INVALID_RECOVERY_COPY');
+  }
+  return records;
+}
+
+/** Storage errors propagate to the caller. A failed write must block reload. */
+export function updateConflictCopies(
+  hostId: string,
+  projectId: string,
+  relPath: string,
+  change: { add: ConflictCopy } | { remove: ConflictCopy },
+) {
+  const records = readConflictCopies(hostId, projectId, relPath);
+  const next =
+    'add' in change
+      ? [
+          change.add,
+          ...records.filter((item) => item.draft !== change.add.draft || item.baseSha256 !== change.add.baseSha256),
+        ]
+      : records.filter(
+          (item) =>
+            item.savedAt !== change.remove.savedAt ||
+            item.baseSha256 !== change.remove.baseSha256 ||
+            item.draft !== change.remove.draft,
+        );
+  const key = recoveryKey(hostId, projectId, relPath);
+  if (next.length) localStorage.setItem(key, JSON.stringify(next));
+  else localStorage.removeItem(key);
+  return next;
+}

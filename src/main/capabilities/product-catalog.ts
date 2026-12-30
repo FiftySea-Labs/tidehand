@@ -254,6 +254,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       'Continue to choose a detected service, a subscription, an API key, or OpenCode Zen. Check the provider and data notice before agreeing to send. A local sign-in can use cloud quota. Returning from sign-in leaves the request ready for review. Enter credentials only in the connection form.',
       'Save a draft on this Mac to resume later. Sending a one-time request creates a regular BOT with a private conversation. Its first answer uses only the submitted text, with tools disabled. After a successful weekly update, review and save a weekly schedule if desired.',
       'Creating a BOT or a Flow opens an editable plan. Without a model you can prepare it locally and save without running or scheduling it. When connected, first execution and schedules require an explicit choice.',
+      'A locally saved first request can be restored for review or cleared from the workspace. Restoring a draft does not send it. If a project already owns the folder, open that project instead of creating another assistant.',
     ].join('\n'),
   },
   {
@@ -288,6 +289,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '8. Paired Owners (and scoped members explicitly granted Remote Host Updates under Advanced & High-Risk Permissions) can check, download, and trigger graceful desktop host app updates directly from Mobile Settings -> Host (or tap the host version row under Mobile Settings -> Updates & About) over LAN, Overlay, or Relay (`host-update-v1`). Updates pause new scheduled runs while draining active workloads before restarting (with a two-step force-restart confirmation fallback), keep a calm restarting transition state while the host reboots, and automatically verify the new host version upon reconnect.',
       '9. Mobile supports native partial text selection and extended selection actions across iOS and Android: long-press directly on settled chat prose or code blocks to drag selection handles and invoke Copy, Quote excerpt, Ask side question (with Explain / Summarize / Translate quick actions), or Share from the native menu, or open Select text (first item in 1:1 More ⋯, Group Chat action bar, and Project/Artifact/Diff preview headers) for seamless cross-paragraph, cross-list, and cross-code-block selection with a bottom action dock.',
       '10. For household and close-collaborator sharing, open Settings -> Remote Access -> Paired devices -> Permissions on the host desktop to assign presets (Family, Collaborator, Read-Only, or Custom), copy base permissions from an existing member (automatically stripping high-risk flags), configure personal dedicated BOT creation slots, 3-state workspace access (Off / Browse & Diff / Browse & Undo own changes), member-isolated personal + Owner-shared memories, safe bound Skills, personal scoped schedules, and automatic 80% monthly soft quota warnings. High-risk opt-ins (Sandboxed Shell via macOS Seatbelt, Own high-risk L1 approvals, Virtual LAN / Tailscale direct endpoints, Delegated Flow/Schedule/Project/Group management, Remote host updates, and Tier 2 isolation-breaking Unsandboxed Shell or Trusted auto-approval) are default-off, require explicit Tier 1 / Tier 2 confirmation dialogs, and are recorded in the remote audit log while keeping Tier D host-local settings, API keys, Secrets Vault, and Owner personal profile permanently locked to the host Owner.',
+      'When offline storage fills, earlier unsent work is retained. Keep the new input and retry after syncing. In Quick Capture, open the affected project to inspect unsynced items, retry, share a copy, or confirm removal. On desktop, if a project file changes externally, recover the local edits from the recovery copy after reloading.',
     ].join('\n'),
   },
   {
@@ -319,6 +321,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '5. Outer navigation badges show a numeric count when urgent items (Your call / Needs a fix) need attention, and a quiet indicator dot when only unread replies are waiting.',
       '6. Interactive ask_user prompts support per-question isSecret masking (zero plaintext storage, excluded from chat-box direct reply) and optional nonBlocking mode paired with withdraw_ask_user to cancel obsolete pending questions.',
       '7. In a one-to-one BOT chat, closing a failure card or dismissing it in Inbox clears the alert. If the last prompt is unanswered, Desktop and Mobile keep a short Reply failed or Reply interrupted line. Choose Retry there to try the original prompt and attachments again when permitted. To reopen the full card, select Restore under Handled.',
+      '8. Missing approval details disable positive approval. Inspect the original request or decline. From Sessions, check the archive filter when searching, retry failed loads, and stop the specific active task on its conversation. Manual unread persists until reopening. Export saves to the selected destination. To copy text, choose the copy action explicitly.',
     ].join('\n'),
   },
   {
@@ -331,6 +334,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '1. Open any Flow in Canvas view on Desktop and click the collapsed AI Edit trigger to open the collapsible Flow Builder drawer.',
       '2. Selecting a step on the canvas automatically passes that step as context so instructions target it directly.',
       '3. Edits run through update_flow without creating a hidden BOT, highlight modified steps on the canvas, and show a step-level diff with one-click Undo backed by flows.rollbackVersion.',
+      '4. Provide a non-empty instruction before running a prompt step. Resolve save errors and retry the save before running. Schedule limits and previews use the selected schedule timezone. Use whole-number run limits from 1 to 1000 or leave the field blank.',
     ].join('\n'),
   },
   {

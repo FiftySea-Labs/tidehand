@@ -1,3 +1,4 @@
+import { SessionOverviewNotice } from '../features/sessions/SessionOverviewNotice';
 import React, { useCallback, useMemo } from 'react';
 import {
   FlatList,
@@ -60,7 +61,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
   activeSessionId?: string | null;
   onSelectSession: (item: UnifiedSessionItemDto) => void;
   onOpenHostSwitcher: () => void;
-  onOpenSearch: () => void;
+  onOpenSearch: (query: string, scope: 'active' | 'archived' | 'all') => void;
   onOpenFilterSheet: () => void;
   onOpenNewSession: () => void;
   onOpenSessionActions: (item: UnifiedSessionItemDto) => void;
@@ -89,6 +90,9 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     bots,
     groupChats,
     loading,
+    overviewNotice,
+    lastUpdatedAt,
+    serverStatus,
     refreshing,
     groupBy,
     density,
@@ -421,7 +425,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
           ) : null}
           {allowGlobalSearch ? (
             <Pressable
-              onPress={onOpenSearch}
+              onPress={() => onOpenSearch(query, serverStatus)}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'mobile.sessions.search')}
               style={({ pressed }) => [
@@ -446,6 +450,9 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         />
       </View>
 
+      {overviewNotice && (
+        <SessionOverviewNotice lastUpdatedAt={lastUpdatedAt} notice={overviewNotice} retry={() => void refresh(true)} />
+      )}
       <FlatList
         data={flatRows}
         keyExtractor={sessionsRowKeyExtractor}
@@ -455,11 +462,15 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
           <RefreshControl refreshing={refreshing} onRefresh={() => void refresh(true)} tintColor={theme.colors.muted} />
         }
         ListEmptyComponent={
-          <View style={styles.emptyWrap}>
-            <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-              {loading ? tMobile(language, 'mobile.sessions.loading') : tMobile(language, 'mobile.sessions.emptyList')}
-            </Text>
-          </View>
+          overviewNotice ? null : (
+            <View style={styles.emptyWrap}>
+              <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
+                {loading
+                  ? tMobile(language, 'mobile.sessions.loading')
+                  : tMobile(language, 'mobile.sessions.emptyList')}
+              </Text>
+            </View>
+          )
         }
       />
     </View>

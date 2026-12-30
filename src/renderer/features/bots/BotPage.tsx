@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import { isFailedDisplayRun, type Run } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
+import { SavedTaskActions } from '../onboarding/SavedTaskActions';
 import { useRemoteContext } from '../../app/remote-context';
 import { canCreateBotSessionForHost, canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { createBotQuickNewSessionController, stageDroppedBotFiles } from './page/useBotQuickNewSession';
@@ -247,10 +248,11 @@ export function BotPage(props: BotPageProps) {
     return [...new Map(all.map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq);
   });
 
+  const unresolvedTarget = () => !!props.sessionId && props.sessionId !== 'new' && !session();
   const optimisticSend = createBotOptimisticSend({
     botId: () => props.bot.id,
     sessionId: selected,
-    isArchived: () => Boolean(props.bot.archived || session()?.archived),
+    isArchived: () => Boolean(props.bot.archived || session()?.archived || unresolvedTarget()),
     isBurningAnnotations: commands.burningAnnotations,
     isRemote: () => remote.isRemote(),
     language,
@@ -385,7 +387,6 @@ export function BotPage(props: BotPageProps) {
     hostScope: () => remote.activeHost()?.hostId ?? 'local',
     isRemote: () => remote.isRemote(),
     canCreateSession,
-    sessions: () => sessions.data(),
     transcript,
     language,
     draft,
@@ -624,6 +625,9 @@ export function BotPage(props: BotPageProps) {
           })
         }
       />
+      <Show when={unresolvedTarget() && !sessions.loading()}>
+        <p role="alert">{t('errors.host.CONVERSATION_NOT_FOUND')}</p>
+      </Show>
       <BotComposer
         bot={props.bot}
         botsById={botsById()}
@@ -670,7 +674,7 @@ export function BotPage(props: BotPageProps) {
         composerHandleRef={(handle) => {
           composerHandle = handle;
         }}
-        pending={action.pending() || commands.burningAnnotations()}
+        pending={action.pending() || commands.burningAnnotations() || unresolvedTarget()}
         error={optimisticSend.sendError() ?? action.error() ?? commands.compactAction.error()}
       />
       <BotTerminalHost
@@ -688,6 +692,7 @@ export function BotPage(props: BotPageProps) {
     const hasVisibleFailedRun = isFailedDisplayRun(failedRun) && failedRun!.id !== commands.dismissedFailedRunId();
     return (
       !split.splitActive() &&
+      !unresolvedTarget() &&
       !props.bot.archived &&
       !session()?.archived &&
       !messages.loading() &&
@@ -902,7 +907,7 @@ export function BotPage(props: BotPageProps) {
                 }
               }}
               onCompactSession={(sid) => commands.compactSession(undefined, sid)}
-              onExport={(sid) => commands.exportSession(sid)}
+              onExport={(sid, copyOnly) => commands.exportSession(sid, copyOnly)}
               onPromoteToFlow={() => {
                 setDraft(t('desktop.bots.pleaseDistillTheWorkflowWe'));
                 queueMicrotask(() => input?.focus());
@@ -1000,24 +1005,29 @@ export function BotPage(props: BotPageProps) {
           centeredEmptyStage={isCenteredEmptyStage()}
           emptyStageScopeKey={`${props.bot.id}:${selected() ?? 'new'}`}
           emptyTail={
-            <Show when={!split.splitActive() && (props.bot.starterPrompts?.length ?? 0) > 0}>
-              {/* Intentionally cap the centered empty launchpad grid to a balanced 2×2 (4 cards max). */}
-              <div class="empty-stage-starters" role="group" aria-label={t('desktop.bots.starterPrompts')}>
-                <For each={(props.bot.starterPrompts ?? []).slice(0, 4)}>
-                  {(prompt) => (
-                    <button
-                      type="button"
-                      class="empty-stage-starter-card"
-                      disabled={commands.starterSending() || action.pending()}
-                      onClick={() => commands.sendStarterPrompt(prompt)}
-                    >
-                      <Icon name="sparkles" size="sm" />
-                      <span>{prompt}</span>
-                    </button>
-                  )}
-                </For>
-              </div>
-            </Show>
+            <>
+              <Show when={!remote.isRemote() && !split.splitActive()}>
+                <SavedTaskActions />
+              </Show>
+              <Show when={!split.splitActive() && (props.bot.starterPrompts?.length ?? 0) > 0}>
+                {/* Intentionally cap the centered empty launchpad grid to a balanced 2×2 (4 cards max). */}
+                <div class="empty-stage-starters" role="group" aria-label={t('desktop.bots.starterPrompts')}>
+                  <For each={(props.bot.starterPrompts ?? []).slice(0, 4)}>
+                    {(prompt) => (
+                      <button
+                        type="button"
+                        class="empty-stage-starter-card"
+                        disabled={commands.starterSending() || action.pending()}
+                        onClick={() => commands.sendStarterPrompt(prompt)}
+                      >
+                        <Icon name="sparkles" size="sm" />
+                        <span>{prompt}</span>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </>
           }
         >
           <Show when={split.splitActive()} fallback={renderPrimaryTranscript()}>

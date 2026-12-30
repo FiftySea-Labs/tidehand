@@ -1,3 +1,4 @@
+import { Status } from '../../../ui/live';
 import { formatCompactTokens } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import {
@@ -39,6 +40,9 @@ export function FlowNodeInspector(props: {
   isLoopTarget: boolean;
   stepState?: FlowStepExecutionState;
   readOnly?: boolean;
+  instructionDraft?: string;
+  onDraftInstruction?: (id: string, value: string) => void;
+  registerFlush?: (flush: (() => void) | undefined) => void;
   onChange: (patch: Partial<FlowStep>, targetStepId?: string) => void;
   onSetConnection?: (fromStepId: string, targetStepId: string | undefined, branch?: FlowBranch) => void;
   onRunFromHere: () => void;
@@ -90,7 +94,8 @@ export function FlowNodeInspector(props: {
       pendingPatch = null;
       pendingStepId = undefined;
       setHasPending(false);
-      props.onChange(next, targetId);
+      if (next.instruction !== undefined && !next.instruction.trim()) delete next.instruction;
+      if (Object.keys(next).length) props.onChange(next, targetId);
     }
   }
 
@@ -142,7 +147,9 @@ export function FlowNodeInspector(props: {
     },
   );
 
+  props.registerFlush?.(flushPendingPatch);
   onCleanup(() => {
+    props.registerFlush?.(undefined);
     flushPendingPatch();
   });
 
@@ -282,7 +289,7 @@ export function FlowNodeInspector(props: {
       <div class="flow-node-inspector-actions">
         <Action
           icon="play"
-          disabled={props.flow.archived}
+          disabled={props.flow.archived || !(props.instructionDraft ?? instruction()).trim()}
           onClick={() => {
             flushPendingPatch();
             props.onRunFromHere();
@@ -292,7 +299,7 @@ export function FlowNodeInspector(props: {
         </Action>
         <Action
           icon="sparkles"
-          disabled={props.flow.archived}
+          disabled={props.flow.archived || !(props.instructionDraft ?? instruction()).trim()}
           onClick={() => {
             flushPendingPatch();
             props.onRunSolo();
@@ -343,15 +350,33 @@ export function FlowNodeInspector(props: {
         label={t('desktop.flows.instructionSupportsTemplate', { token: '{{field}}' })}
         multiline
         disabled={props.readOnly}
-        value={instruction()}
+        value={props.instructionDraft ?? instruction()}
         onInput={(val) => {
           if (props.readOnly) return;
           setInstruction(val);
-          if (val.trim()) queueTextPatch({ instruction: val });
+          props.onDraftInstruction?.(props.step.id, val);
+          queueTextPatch({ instruction: val });
         }}
         onBlur={flushPendingPatch}
       />
 
+      <Show when={!props.readOnly && !(props.instructionDraft ?? instruction()).trim()}>
+        <p class="flow-node-validation-err" role="alert">
+          {t('desktop.flows.instructionRequired')}
+        </p>
+        <button
+          type="button"
+          class="text-link"
+          onClick={() => {
+            setInstruction(props.step.instruction);
+            props.onDraftInstruction?.(props.step.id, props.step.instruction);
+            queueTextPatch({ instruction: props.step.instruction });
+            flushPendingPatch();
+          }}
+        >
+          {t('desktop.flows.restoreInstruction')}
+        </button>
+      </Show>
       <Show when={kind() === 'object_call'}>
         <SelectField
           label={t('desktop.flows.targetBot')}
@@ -810,7 +835,7 @@ export function FlowNodeInspector(props: {
           <section class="detail-section">
             <h3>{t('desktop.flows.latestRunOutput')}</h3>
             <p class="muted">
-              {st().status === 'cancelled' ? t('domain.status.cancelled') : st().status}
+              <Status value={st().status} />
               {st().cached ? ` · ${t('desktop.flows.cached2')}` : ''}
               {st().durationMs !== undefined ? ` · ${st().durationMs}ms` : ''}
               {st().usage?.totalTokens && st().usage!.totalTokens! > 0

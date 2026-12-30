@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
+import { formatRemoteScheduleHuman, formatScheduleWallTime } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileBotSummary, MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
 import { formatResolvedModelSummary, resolveEffectiveModelSelection } from '../features/bots/modelSelection';
@@ -292,12 +292,37 @@ export function ScheduleEditorModal(props: {
     setPreviewTimes([]);
   }
 
+  const stopCheck = parseValidatedStopConditions({
+    frequency,
+    timeZone,
+    endAtText,
+    maxRunsText,
+    existingEndAt: props.rule?.endAt,
+    existingMaxRuns: props.rule?.maxRuns,
+    language: props.language,
+  });
+
+  const previewSeq = useRef(0);
+  const [previewEmpty, setPreviewEmpty] = useState(false);
+  useEffect(() => {
+    ++previewSeq.current;
+    setPreviewTimes([]);
+    setPreviewEmpty(false);
+  }, [timingPayload, props.visible]);
+
   async function handlePreview() {
+    if (!stopCheck.ok) return;
+    const seq = ++previewSeq.current;
+    setPreviewTimes([]);
+    setPreviewEmpty(false);
     setErrorText(null);
     try {
       const res = await props.onPreview(timingPayload);
+      if (seq !== previewSeq.current) return;
       setPreviewTimes(res.next);
+      setPreviewEmpty(!res.next.length);
     } catch (err) {
+      if (seq !== previewSeq.current) return;
       setErrorText(formatRemoteErrorMessage(err, props.language));
     }
   }
@@ -447,6 +472,7 @@ export function ScheduleEditorModal(props: {
   });
 
   const canSubmit =
+    stopCheck.ok &&
     name.trim().length > 0 &&
     targetId.trim().length > 0 &&
     (mode === 'flow' || instruction.trim().length > 0 || isEdit) &&
@@ -515,18 +541,6 @@ export function ScheduleEditorModal(props: {
 
   async function handleSave() {
     if (!canSubmit) return;
-    const stopCheck = parseValidatedStopConditions({
-      frequency,
-      endAtText,
-      maxRunsText,
-      existingEndAt: props.rule?.endAt,
-      existingMaxRuns: props.rule?.maxRuns,
-      language: props.language,
-    });
-    if (!stopCheck.ok) {
-      setErrorText(stopCheck.error);
-      return;
-    }
     let preparedFlowInput: Record<string, unknown> = sanitizeFallbackScheduleInput(props.rule?.input);
     if (mode === 'flow' && selectedFlow?.inputFields?.length) {
       const prepared = prepareScheduleFlowInputPayload(selectedFlow.inputFields, flowInputs);
@@ -1042,6 +1056,8 @@ export function ScheduleEditorModal(props: {
             />
 
             <ScheduleStopConditionsSection
+              timeZone={timeZone}
+              error={stopCheck.ok ? undefined : stopCheck.error}
               language={props.language}
               visible={frequency !== 'once'}
               endAtText={endAtText}
@@ -1094,17 +1110,27 @@ export function ScheduleEditorModal(props: {
                 <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500', flex: 1 }}>
                   {humanSummary} ({timeZone})
                 </Text>
-                <Pressable onPress={() => void handlePreview()} hitSlop={8}>
+                <Pressable
+                  disabled={!stopCheck.ok}
+                  style={{ opacity: stopCheck.ok ? 1 : 0.45 }}
+                  onPress={() => void handlePreview()}
+                  hitSlop={8}
+                >
                   <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
                     {tMobile(props.language, 'mobile.flows.preview4')}
                   </Text>
                 </Pressable>
               </View>
+              {previewEmpty ? (
+                <Text style={{ color: theme.colors.muted }}>
+                  {tMobile(props.language, 'mobile.flows.noFutureRuns')}
+                </Text>
+              ) : null}
               {previewTimes.length > 0 ? (
                 <View style={{ gap: 3, marginTop: 6 }}>
                   {previewTimes.map((ts, idx) => (
                     <Text key={ts} style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {idx + 1}. {new Date(ts).toLocaleString()}
+                      {idx + 1}. {formatScheduleWallTime(ts, timeZone).replace('T', ' ')}
                     </Text>
                   ))}
                 </View>

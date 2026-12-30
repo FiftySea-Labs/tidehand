@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { KeyValueStorage } from '@tidehand/remote-protocol';
 import { createProjectOfflineCache } from './projectOfflineCache';
-import { createProjectOfflineQueueStore } from './projectOfflineQueue';
+import { createProjectOfflineQueueStore, isVisibleProjectWrite } from './projectOfflineQueue';
 
 function createMemoryStorage(): KeyValueStorage {
   const map = new Map<string, string>();
@@ -158,4 +158,117 @@ test('projectOfflineCache stores fenced PDF metadata and wipes it immediately on
   const afterBump = await cache.readPdfMeta(fenceV2, 'prj-1', '01-Papers/attention.pdf');
   assert.equal(afterBump, null);
   assert.equal(wipedHosts.includes('host-1'), true);
+});
+
+test('100 committed project rows survive overflow, failed storage, retry and restart', async () => {
+  const storage = createMemoryStorage();
+  const cleaned: string[] = [];
+  const queue = createProjectOfflineQueueStore({
+    storage,
+    onCleanupEntryFiles: (e) => {
+      cleaned.push(e.id);
+    },
+  });
+  const scope = { hostId: 'host', aclVersion: 2, principalId: 'user' };
+  const row = (n: number) => ({
+    ...scope,
+    projectId: 'p' + (n % 2),
+    kind: 'append_note' as const,
+    relPath: 'log.md',
+    content: String(n),
+  });
+  await Promise.all(Array.from({ length: 99 }, (_, i) => queue.enqueue(row(i + 1))));
+  assert.equal(queue.countPendingForHost('host'), 99);
+  await queue.enqueue({ ...row(100), kind: 'edit_file' });
+  await assert.rejects(queue.enqueue(row(101)), { code: 'OUTBOX_FULL' });
+  assert.deepEqual(cleaned, []);
+  const write = storage.setItem;
+  storage.setItem = async () => {
+    throw new Error('write failed');
+  };
+  await assert.rejects(queue.enqueue({ ...row(102), kind: 'edit_file' }), /write failed/);
+  assert.equal(queue.listForHost('host').at(-1)?.content, '100');
+  storage.setItem = write;
+  await queue.enqueue({ ...row(104), kind: 'edit_file' });
+  const reloaded = createProjectOfflineQueueStore({ storage });
+  const rows = await reloaded.loadHost('host');
+  assert.deepEqual(
+    rows.map((e) => e.content),
+    [...Array.from({ length: 99 }, (_, i) => String(i + 1)), '104'],
+  );
+  const sent: string[] = [];
+  await reloaded.flushHost(
+    'host',
+    async (entry) => {
+      if (entry.seq === 1) return { ok: false, errorCode: 'INVALID_INPUT' };
+      sent.push(entry.id);
+      return { ok: true };
+    },
+    scope,
+  );
+  assert.equal(reloaded.countPendingForHost('host'), 1);
+  assert.equal(reloaded.listForHost('host')[0]?.status, 'failed');
+  assert.equal(await reloaded.retryEntry('host', rows[0]!.id), true);
+  await reloaded.flushHost(
+    'host',
+    async (entry) => {
+      sent.push(entry.id);
+      return { ok: true };
+    },
+    scope,
+  );
+  assert.equal(sent.length, 100);
+  assert.equal(new Set(sent).size, 100);
+  assert.equal(reloaded.countPendingForHost('host'), 0);
+});
+
+test('project recovery is identity-scoped and cannot remove an in-flight row', async () => {
+  const storage = createMemoryStorage();
+  const queue = createProjectOfflineQueueStore({ storage });
+  const scope = { hostId: 'host', principalId: 'user', aclVersion: 3 };
+  const row = await queue.enqueue({
+    ...scope,
+    projectId: 'p1',
+    kind: 'create_note',
+    fileName: 'note.md',
+    content: 'draft',
+  });
+  assert.equal(isVisibleProjectWrite(row, scope, 'p1'), true);
+  assert.equal(isVisibleProjectWrite(row, scope, 'p2'), false);
+  for (const patch of [{ hostId: 'other' }, { principalId: 'other' }, { aclVersion: 4 }]) {
+    assert.equal(isVisibleProjectWrite(row, { ...scope, ...patch }, 'p1'), false);
+  }
+  await queue.flushHost(
+    'host',
+    async (entry) => {
+      assert.equal(await queue.removeEntry('host', entry.id), false);
+      return { ok: false, errorCode: 'PROJECT_ACCESS_DENIED' };
+    },
+    scope,
+  );
+  assert.equal(isVisibleProjectWrite(queue.listForHost('host')[0]!, scope, 'p1'), false);
+  await queue.clearHost('host');
+  await queue.enqueue({ ...scope, aclVersion: 4, kind: 'append_note', projectId: 'p2', content: 'new' });
+  assert.deepEqual(
+    queue.listForHost('host').map((e) => e.content),
+    ['new'],
+  );
+});
+
+test('project flush never sends a queued row deleted while the previous RPC was pending', async () => {
+  const queue = createProjectOfflineQueueStore({ storage: createMemoryStorage() });
+  const base = { hostId: 'host', principalId: 'user', aclVersion: 1, projectId: 'p1', kind: 'append_note' as const };
+  const first = await queue.enqueue({ ...base, content: 'keep' });
+  const second = await queue.enqueue({ ...base, content: 'remove' });
+  const seen: string[] = [];
+  await queue.flushHost(
+    'host',
+    async (entry) => {
+      seen.push(entry.id);
+      await queue.removeEntry('host', second.id);
+      return { ok: true };
+    },
+    base,
+  );
+  assert.deepEqual(seen, [first.id]);
 });

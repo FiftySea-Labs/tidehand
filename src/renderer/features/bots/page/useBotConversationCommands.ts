@@ -248,7 +248,7 @@ export function useBotConversationCommands(params: UseBotConversationCommandsPar
       });
   }
 
-  function exportSession(targetSessionId?: string) {
+  function exportSession(targetSessionId?: string, copyOnly = false) {
     const sid = targetSessionId ?? params.selectedSessionId();
     if (!sid) return;
     void params.action.execute(
@@ -257,11 +257,12 @@ export function useBotConversationCommands(params: UseBotConversationCommandsPar
           botId: params.bot().id,
           sessionId: sid,
           invoke,
-          writeClipboard: (text) => navigator.clipboard?.writeText(text) ?? Promise.resolve(),
+          copyOnly,
+          writeClipboard: (text) => navigator.clipboard.writeText(text),
         });
         if (outcome.destination === 'file') {
           params.showNotice(params.t('desktop.bots.exported', { fileName: outcome.fileName }), undefined, 'success');
-        } else {
+        } else if (outcome.destination === 'clipboard') {
           params.showNotice(params.t('desktop.bots.copiedMarkdownTranscriptToClipboard'), undefined, 'success');
         }
       },

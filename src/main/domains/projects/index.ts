@@ -116,6 +116,7 @@ const MAX_PROJECTS = 100;
 const MAX_PROJECT_NAME_CHARS = 60;
 
 export interface CreateProjectsDomainOptions {
+  createDedicatedBot?: (spec: Data) => string;
   dataRoot?: string;
   aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
   turnChanges?: Pick<TurnChanges, 'getDetail' | 'applyAction' | 'revertHunk'>;
@@ -366,19 +367,19 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       });
     }
 
-    const leadBotId = text(input.leadBotId, 'leadBotId', 200);
-    if (!store.get(STORE_TABLES.bots, leadBotId)) {
-      throw new HostError('BOT_NOT_FOUND', { botId: leadBotId });
+    const dedicated = input.dedicatedBot;
+    const existingLead = dedicated === undefined ? text(input.leadBotId, 'leadBotId', 200) : undefined;
+    if (
+      !existingLead &&
+      (!options.createDedicatedBot || !dedicated || typeof dedicated !== 'object' || Array.isArray(dedicated))
+    ) {
+      throw new HostError('INVALID_FIELD', { field: 'dedicatedBot' });
+    }
+    if (existingLead && !store.get(STORE_TABLES.bots, existingLead)) {
+      throw new HostError('BOT_NOT_FOUND', { botId: existingLead });
     }
 
     const extraReadPaths = sanitizeExtraReadPaths(input.extraReadPaths, rootPath);
-    const memberBotIds = [
-      ...new Set(
-        [leadBotId, ...(Array.isArray(input.memberBotIds) ? input.memberBotIds : [])].filter(
-          (id): id is string => typeof id === 'string' && id.trim().length > 0,
-        ),
-      ),
-    ];
     const groupChatIds = [
       ...new Set(
         (Array.isArray(input.groupChatIds) ? input.groupChatIds : []).filter(
@@ -447,6 +448,25 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       });
     }
 
+    // Wait for validation and folder scaffolding before provisioning the optional BOT.
+    const spec = dedicated as Data;
+    const leadBotId =
+      existingLead ??
+      options.createDedicatedBot!({
+        name: spec.name,
+        role: spec.role,
+        avatar: spec.avatar,
+        permissionPolicy: 'workspace_auto',
+        allowShell: spec.allowShell !== false,
+        allowWebSearch: spec.allowWebSearch === true,
+      });
+    const memberBotIds = [
+      ...new Set(
+        [leadBotId, ...(Array.isArray(input.memberBotIds) ? input.memberBotIds : [])].filter(
+          (id): id is string => typeof id === 'string' && id.trim().length > 0,
+        ),
+      ),
+    ];
     const record: ProjectRecord = {
       id: projectId,
       version: 1,
@@ -797,7 +817,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         ...(automations.corruptError ? { automationsError: automations.corruptError } : {}),
       };
     },
-    'projects.create': (input) => ({ project: createProject(input) }),
+    'projects.create': (input) => ({
+      project: input.dedicatedBot === undefined ? createProject(input) : store.transaction(() => createProject(input)),
+    }),
     'projects.update': (input) => ({ project: updateProject(input) }),
     'projects.archive': (input) => {
       const projectId = text(input.projectId ?? input.id, 'projectId', 200);

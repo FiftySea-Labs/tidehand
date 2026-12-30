@@ -1,3 +1,4 @@
+import { formatScheduleWallTime, parseScheduleWallTime } from '@tidehand/remote-protocol';
 import { buildInitialFlowInputValues, type MobileFlowSummary, type MobileScheduleSummary } from '../flows/flowStore';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -7,11 +8,11 @@ const INT_ONLY_RE = /^\d+$/;
 const LOCAL_DATE_TIME_RE = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
 
 /**
- * Parses a user-entered stop date or date-time in the local timezone without UTC drift
+ * Parses a user-entered stop date or date-time in the schedule timezone without UTC drift
  * (`YYYY-MM-DD`, `YYYY-MM-DD HH:mm`, `YYYY/MM/DD HH:mm`, or ISO-8601 with explicit offset).
- * Date-only inputs resolve to local `23:59` so the selected day remains inclusive.
+ * Date-only inputs resolve to `23:59` so the selected day remains inclusive.
  */
-export function parseLocalEndAtInput(raw: string): number | null {
+export function parseLocalEndAtInput(raw: string, timeZone?: string): number | null {
   const clean = raw.trim();
   if (!clean) return null;
   const localMatch = LOCAL_DATE_TIME_RE.exec(clean);
@@ -25,6 +26,12 @@ export function parseLocalEndAtInput(raw: string): number | null {
     const second = localMatch[6] !== undefined ? Number.parseInt(localMatch[6], 10) : 0;
     if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
       return null;
+    }
+    if (timeZone) {
+      const two = (value: number) => String(value).padStart(2, '0');
+      const wall = `${year}-${two(month)}-${two(day)}T${two(hour)}:${two(minute)}`;
+      const start = parseScheduleWallTime(wall, timeZone);
+      return start !== undefined && start > 0 ? start + second * 1000 : null;
     }
     const dt = new Date(year, month - 1, day, hour, minute, second, 0);
     if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) {
@@ -42,6 +49,7 @@ export function parseLocalEndAtInput(raw: string): number | null {
 
 export function parseValidatedStopConditions(params: {
   frequency: string;
+  timeZone?: string;
   endAtText: string;
   maxRunsText: string;
   existingEndAt?: number;
@@ -65,11 +73,15 @@ export function parseValidatedStopConditions(params: {
   let endAt: number | null | undefined;
   const cleanEnd = endAtText.trim();
   if (cleanEnd) {
-    const parsed = parseLocalEndAtInput(cleanEnd);
+    // An existing instant may be inside the second occurrence of a DST fold, or contain sub-minute precision.
+    const parsed =
+      existingEndAt !== undefined && cleanEnd === formatEndAtForMobileInput(existingEndAt, params.timeZone)
+        ? existingEndAt
+        : parseLocalEndAtInput(cleanEnd, params.timeZone);
     if (parsed === null) {
       return {
         ok: false,
-        error: `${tMobile(language, 'mobile.flows.scheduleEndAt')}: ${tMobile(language, 'mobile.flows.scheduleEndAtPlaceholder')}`,
+        error: tMobile(language, 'mobile.flows.endAtInvalid'),
       };
     }
     endAt = parsed;
@@ -83,14 +95,14 @@ export function parseValidatedStopConditions(params: {
     if (!INT_ONLY_RE.test(cleanMax)) {
       return {
         ok: false,
-        error: `${tMobile(language, 'mobile.flows.scheduleMaxRuns')}: 1–1000`,
+        error: tMobile(language, 'mobile.flows.limitHint'),
       };
     }
     const parsedMax = Number.parseInt(cleanMax, 10);
     if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 1_000) {
       return {
         ok: false,
-        error: `${tMobile(language, 'mobile.flows.scheduleMaxRuns')}: 1–1000`,
+        error: tMobile(language, 'mobile.flows.limitHint'),
       };
     }
     maxRuns = parsedMax;
@@ -101,8 +113,9 @@ export function parseValidatedStopConditions(params: {
   return { ok: true, endAt, maxRuns };
 }
 
-export function formatEndAtForMobileInput(ms?: number): string {
+export function formatEndAtForMobileInput(ms?: number, timeZone?: string): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+  if (timeZone) return formatScheduleWallTime(ms, timeZone).replace('T', ' ') || new Date(ms).toISOString();
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -197,7 +210,7 @@ export function buildInitialScheduleEditorDraft(params: {
       date: rule.date ?? '',
       cronExpr: rule.cronExpr ?? '0 9 * * 1-5',
       timeZone: rule.timeZone ?? fallbackTimeZone,
-      endAtText: formatEndAtForMobileInput(rule.endAt),
+      endAtText: formatEndAtForMobileInput(rule.endAt, rule.timeZone ?? fallbackTimeZone),
       maxRunsText: typeof rule.maxRuns === 'number' ? String(rule.maxRuns) : '',
       catchUp: rule.catchUp === true,
       silentByDefault: rule.silentByDefault === true,
@@ -293,6 +306,7 @@ export function buildScheduleTimingPayload(params: {
   if (frequency === 'cron') out.cronExpr = cronExpr.trim();
   const stopCond = parseValidatedStopConditions({
     frequency,
+    timeZone,
     endAtText: params.endAtText,
     maxRunsText: params.maxRunsText,
     existingEndAt: params.existingEndAt,

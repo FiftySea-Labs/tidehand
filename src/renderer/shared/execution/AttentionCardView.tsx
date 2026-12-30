@@ -14,6 +14,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
+import { hasApprovalContext } from './approval-context';
 import { invoke } from '../../app/host';
 import { openBrowserDock } from '../../features/browser/browser-dock-store';
 import { href } from '../../app/navigation';
@@ -147,6 +148,7 @@ export function AttentionCardView(props: {
   const isReadonlyWaiting = () => isReadonlyDelegatedApproval(props.item);
   const isBrowserHandoff = () => presentation().category === 'browser_handoff';
   const isHighRisk = () => !isReadonlyWaiting() && presentation().capabilities.requireStrongConfirm;
+  const missingContext = () => isApproval() && !isReadonlyWaiting() && !hasApprovalContext(presentation());
   const isTruncatedLocked = () =>
     isApproval() && !isReadonlyWaiting() && presentation().technical.truncated && !fullPayloadUnlocked();
 
@@ -217,6 +219,28 @@ export function AttentionCardView(props: {
 
   const rawJsonText = () => loadedFullJson() ?? presentation().technical.rawArguments;
 
+  const expired = () => props.item.expiresAt !== undefined && props.item.expiresAt <= Date.now();
+  const [deadlineReached, setDeadlineReached] = createSignal(expired());
+  createEffect(
+    () => props.item.expiresAt,
+    (deadline) => {
+      setDeadlineReached(expired());
+      if (!deadline || expired()) return;
+      const timer = setTimeout(() => setDeadlineReached(expired()), Math.min(deadline - Date.now(), 2_147_483_647));
+      return () => clearTimeout(timer);
+    },
+  );
+  const grantBlocked = () =>
+    Boolean(
+      props.actionPending ||
+        isTruncatedLocked() ||
+        missingContext() ||
+        isReadonlyWaiting() ||
+        !props.pending ||
+        deadlineReached() ||
+        expired(),
+    );
+
   const expiryLabel = () => {
     const exp = props.item.expiresAt;
     if (!exp) return '';
@@ -258,7 +282,7 @@ export function AttentionCardView(props: {
   }
 
   function handlePrimaryAllow() {
-    if (props.actionPending || isTruncatedLocked()) return;
+    if (grantBlocked()) return;
     if (!isApproval() && !canSubmitInput()) return;
     if (isApproval() && isHighRisk() && !armedHighRisk()) {
       setArmedHighRisk(true);
@@ -783,50 +807,58 @@ export function AttentionCardView(props: {
               </Show>
             </div>
           </Show>
-          <div class="inline-attention-secondary-links">
-            <Show when={presentation().capabilities.permanentRule}>
-              {(rule) => {
-                const scopeText = () => trLoc(rule().label);
-                return (
-                  <button
-                    type="button"
-                    class="text-link inline-attention-upgrade"
-                    title={trLoc(rule().detail)}
-                    disabled={props.actionPending || isTruncatedLocked()}
-                    onClick={() =>
-                      props.onRespond(props.item, 'allow', { rememberForSession: true, rememberRule: true })
-                    }
-                  >
-                    {rule().executorKind === 'flow'
-                      ? translateAny('attention.ui.rememberRuleForFlow', { scope: scopeText() })
-                      : translateAny('attention.ui.rememberRuleForBot', { scope: scopeText() })}
-                  </button>
-                );
-              }}
-            </Show>
-            <Show when={canUpgradeWorkspaceAuto()}>
-              <button
-                type="button"
-                class="text-link inline-attention-upgrade"
-                disabled={props.actionPending || isTruncatedLocked()}
-                onClick={() => props.onUpgradeWorkspaceAuto?.(props.item)}
-              >
-                {translateAny('attention.ui.switchWorkspaceAuto')}
-              </button>
-            </Show>
-            <Show when={canUpgradeTrusted()}>
-              <button
-                type="button"
-                class="text-link inline-attention-upgrade"
-                disabled={props.actionPending || isTruncatedLocked()}
-                onClick={() => setConfirmTrustedOpen(true)}
-              >
-                {isFlowTrustedTarget()
-                  ? translateAny('attention.ui.switchFlowTrusted')
-                  : translateAny('attention.ui.switchTrusted')}
-              </button>
-            </Show>
-          </div>
+          <Show when={missingContext()}>
+            <p role="alert">
+              {presentation().technical.toolName} · {t('desktop.base.insufficientApprovalInfo')}
+            </p>
+          </Show>
+          <Show when={!missingContext()}>
+            <div class="inline-attention-secondary-links">
+              <Show when={presentation().capabilities.permanentRule}>
+                {(rule) => {
+                  const scopeText = () => trLoc(rule().label);
+                  return (
+                    <button
+                      type="button"
+                      class="text-link inline-attention-upgrade"
+                      title={trLoc(rule().detail)}
+                      disabled={grantBlocked()}
+                      onClick={() =>
+                        !grantBlocked() &&
+                        props.onRespond(props.item, 'allow', { rememberForSession: true, rememberRule: true })
+                      }
+                    >
+                      {rule().executorKind === 'flow'
+                        ? translateAny('attention.ui.rememberRuleForFlow', { scope: scopeText() })
+                        : translateAny('attention.ui.rememberRuleForBot', { scope: scopeText() })}
+                    </button>
+                  );
+                }}
+              </Show>
+              <Show when={canUpgradeWorkspaceAuto()}>
+                <button
+                  type="button"
+                  class="text-link inline-attention-upgrade"
+                  disabled={grantBlocked()}
+                  onClick={() => !grantBlocked() && props.onUpgradeWorkspaceAuto?.(props.item)}
+                >
+                  {translateAny('attention.ui.switchWorkspaceAuto')}
+                </button>
+              </Show>
+              <Show when={canUpgradeTrusted()}>
+                <button
+                  type="button"
+                  class="text-link inline-attention-upgrade"
+                  disabled={grantBlocked()}
+                  onClick={() => setConfirmTrustedOpen(true)}
+                >
+                  {isFlowTrustedTarget()
+                    ? translateAny('attention.ui.switchFlowTrusted')
+                    : translateAny('attention.ui.switchTrusted')}
+                </button>
+              </Show>
+            </div>
+          </Show>
           <div class="inline-attention-actions">
             <Show when={isBrowserHandoff()}>
               <Action
@@ -842,58 +874,62 @@ export function AttentionCardView(props: {
                 <kbd>Esc</kbd>
               </Show>
             </Action>
-            <Show
-              when={
-                isApproval() &&
-                !isHighRisk() &&
-                props.item.details?.runApprovalEligible === true &&
-                props.item.details?.destructive !== true
-              }
-            >
-              <button
-                type="button"
-                class="action"
-                disabled={props.actionPending || isTruncatedLocked()}
-                onClick={() => props.onRespond(props.item, 'allow', { rememberForRun: true })}
+            <Show when={!missingContext()}>
+              <Show
+                when={
+                  isApproval() &&
+                  !isHighRisk() &&
+                  props.item.details?.runApprovalEligible === true &&
+                  props.item.details?.destructive !== true
+                }
               >
-                {translateAny('attention.ui.allowForRun')}
-              </button>
-            </Show>
-            <Show when={presentation().capabilities.sessionScope}>
-              {(scope) => (
                 <button
                   type="button"
                   class="action"
-                  disabled={props.actionPending || isTruncatedLocked()}
-                  title={trLoc(scope().detail)}
-                  onClick={() => props.onRespond(props.item, 'allow', { rememberForSession: true })}
+                  disabled={grantBlocked()}
+                  onClick={() => !grantBlocked() && props.onRespond(props.item, 'allow', { rememberForRun: true })}
                 >
-                  {translateAny('attention.ui.allowSessionScoped', { scope: trLoc(scope().label) })}
+                  {translateAny('attention.ui.allowForRun')}
                 </button>
-              )}
-            </Show>
-            <button
-              type="button"
-              class={[
-                'action',
-                isApproval() && isHighRisk()
-                  ? armedHighRisk()
-                    ? 'sem-btn-danger-armed'
-                    : 'sem-btn-danger-arm'
-                  : 'primary',
-              ]}
-              disabled={props.actionPending || isTruncatedLocked() || (!isApproval() && !canSubmitInput())}
-              onClick={handlePrimaryAllow}
-            >
-              {primaryLabel()}
-              <Show when={props.shortcutsActive && isApproval() && !isHighRisk() && !isTruncatedLocked()}>
-                <kbd>{approveShortcutLabel}</kbd>
               </Show>
-            </button>
+              <Show when={presentation().capabilities.sessionScope}>
+                {(scope) => (
+                  <button
+                    type="button"
+                    class="action"
+                    disabled={grantBlocked()}
+                    title={trLoc(scope().detail)}
+                    onClick={() =>
+                      !grantBlocked() && props.onRespond(props.item, 'allow', { rememberForSession: true })
+                    }
+                  >
+                    {translateAny('attention.ui.allowSessionScoped', { scope: trLoc(scope().label) })}
+                  </button>
+                )}
+              </Show>
+              <button
+                type="button"
+                class={[
+                  'action',
+                  isApproval() && isHighRisk()
+                    ? armedHighRisk()
+                      ? 'sem-btn-danger-armed'
+                      : 'sem-btn-danger-arm'
+                    : 'primary',
+                ]}
+                disabled={grantBlocked() || (!isApproval() && !canSubmitInput())}
+                onClick={handlePrimaryAllow}
+              >
+                {primaryLabel()}
+                <Show when={props.shortcutsActive && isApproval() && !isHighRisk() && !isTruncatedLocked()}>
+                  <kbd>{approveShortcutLabel}</kbd>
+                </Show>
+              </button>
+            </Show>
           </div>
         </div>
       </Show>
-      <Show when={confirmTrustedOpen()}>
+      <Show when={confirmTrustedOpen() && !grantBlocked()}>
         <Modal
           title={
             isFlowTrustedTarget()
@@ -917,7 +953,7 @@ export function AttentionCardView(props: {
                 disabled={props.actionPending}
                 onClick={() => {
                   setConfirmTrustedOpen(false);
-                  props.onUpgradeTrusted?.(props.item);
+                  if (!grantBlocked()) props.onUpgradeTrusted?.(props.item);
                 }}
               >
                 {isFlowTrustedTarget()

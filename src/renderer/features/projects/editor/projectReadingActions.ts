@@ -465,9 +465,11 @@ export async function patchProjectFrontmatterOrDraft(params: {
 }
 
 export function buildExternalConflictPatch(relPath: string, diskContent: string, myDraft: string): string {
-  return createTwoFilesPatch(`${relPath} (disk)`, `${relPath} (my draft)`, diskContent, myDraft, '', '', {
-    context: 3,
-  });
+  // This patch is display-only. Keep Unicode filenames readable without accepting multiline headers.
+  const path = relPath.replace(/[\r\n\t]/g, ' ');
+  return createTwoFilesPatch('disk', 'draft', diskContent, myDraft, '', '', { context: 3 })
+    .replace(/^--- disk$/m, () => `--- ${path} (disk)`)
+    .replace(/^\+\+\+ draft$/m, () => `+++ ${path} (my draft)`);
 }
 
 export function attachUnsavedBeforeUnloadGuard(): () => void {

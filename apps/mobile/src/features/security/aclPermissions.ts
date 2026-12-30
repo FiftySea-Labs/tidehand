@@ -335,6 +335,8 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
         : undefined;
 
   switch (code) {
+    case 'OUTBOX_FULL':
+      return tMobile(lang, 'mobile.projects.outboxFull');
     case 'QUOTA_EXCEEDED':
       return tMobile(lang, 'mobile.settings.youHaveReachedTheUsage');
     case 'ACL_FORBIDDEN':

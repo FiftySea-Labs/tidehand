@@ -326,7 +326,9 @@ export function GroupChatPage(props: {
     windowFocused,
   });
 
-  const sendMessage = optimisticSend.sendMessage;
+  const unresolvedTarget = () => !!props.sessionId && !activeGroupSession();
+  const sendMessage: typeof optimisticSend.sendMessage = (...args) =>
+    unresolvedTarget() ? Promise.resolve(false) : optimisticSend.sendMessage(...args);
 
   async function handleA2uiAction(
     messageId: string,
@@ -337,7 +339,7 @@ export function GroupChatPage(props: {
     cardAction?: MessageCardActionMeta,
     displayText?: string,
   ) {
-    if (readOnly()) {
+    if (readOnly() || unresolvedTarget()) {
       const currentSess = sessions.data()?.find((s) => s.id === selectedSessionId());
       throw new HostFailure(
         props.groupChat.archived || currentSess?.archived ? 'CONVERSATION_ARCHIVED' : 'ACL_FORBIDDEN',
@@ -628,6 +630,9 @@ export function GroupChatPage(props: {
       }
       footer={
         <Show when={!groupShare.selectMode()} fallback={<DesktopShareSelectionBar controller={groupShare} />}>
+          <Show when={unresolvedTarget() && !sessions.loading()}>
+            <p role="alert">{t('errors.host.CONVERSATION_NOT_FOUND')}</p>
+          </Show>
           <GroupComposer
             groupChat={props.groupChat}
             sessionId={selectedSessionId()}
@@ -635,7 +640,7 @@ export function GroupChatPage(props: {
             activeRuns={activeRuns()}
             replyTo={replyTo()}
             surfaceBlocks={sessionA2uiBlocks()}
-            readOnly={readOnly()}
+            readOnly={readOnly() || unresolvedTarget()}
             sending={action.pending()}
             onClearReply={() => setReplyTo(undefined)}
             onSend={sendMessage}

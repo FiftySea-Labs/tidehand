@@ -381,19 +381,15 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
           bots: roster.bots as unknown as LegacySessionsFallbackInput['bots'],
           groupChats: roster.groupChats as unknown as LegacySessionsFallbackInput['groupChats'],
         });
-      if (!resolved) return buildFallback();
+      if (!resolved) return null;
       const { rpc } = resolved;
       if (rpc.hasNegotiatedCapability(SESSIONS_HUB_CAPABILITY)) {
-        try {
-          return await rpc.invoke<SessionsOverviewResponseDto>('sessions.overview', {
-            ...(options?.status ? { status: options.status } : {}),
-            ...(options?.includeAutomation !== undefined ? { includeAutomation: options.includeAutomation } : {}),
-            ...(options?.query ? { query: options.query } : {}),
-            ...(options?.limit !== undefined ? { limit: options.limit } : {}),
-          });
-        } catch {
-          return buildFallback();
-        }
+        return rpc.invoke<SessionsOverviewResponseDto>('sessions.overview', {
+          ...(options?.status ? { status: options.status } : {}),
+          ...(options?.includeAutomation !== undefined ? { includeAutomation: options.includeAutomation } : {}),
+          ...(options?.query ? { query: options.query } : {}),
+          ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        });
       }
       return buildFallback();
     },

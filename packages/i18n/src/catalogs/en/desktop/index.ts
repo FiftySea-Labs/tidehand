@@ -16,6 +16,8 @@ import { enDesktopSettingsRemote } from './settingsRemote';
 import { enDesktopUsage } from './usage';
 
 export const enDesktopCore = defineMessages('desktop', {
+  'desktop.sessions.noRunningTask': 'No running task found in this session.',
+  'desktop.sessions.searching': 'Searching conversations…',
   'desktop.nav.navigation': 'Workspace navigation',
   'desktop.bots.rewindSummary': {
     one: 'This will roll back {count} message ({turns} turns) and restore your prompt into the input box.',

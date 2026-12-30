@@ -20,6 +20,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { SwapNumber } from '../../ui/motion/SwapNumber';
 import { toast } from '../../ui/toast';
+import { hasApprovalContext } from './approval-context';
 import { AttentionCardView, resolveDesktopPresentation } from './AttentionCardView';
 import { ReadonlyApprovalWaitingBar } from './ReadonlyApprovalWaitingBar';
 import { UnsentFormDraftPanel } from './UnsentFormDraftPanel';
@@ -472,7 +473,10 @@ export function InlineAttentionCard(props: {
     if (!current) return;
     const pres = resolveDesktopPresentation(current);
     const allowShortcutSafe =
-      current.kind === 'approval' && !pres.capabilities.requireStrongConfirm && !pres.technical.truncated;
+      current.kind === 'approval' &&
+      hasApprovalContext(pres) &&
+      !pres.capabilities.requireStrongConfirm &&
+      !pres.technical.truncated;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented || action.pending()) return;
       if (document.body.dataset.shortcutRecording === 'true') return;
@@ -494,7 +498,12 @@ export function InlineAttentionCard(props: {
         if (otherOwnsFocus) return;
       }
 
-      if (allowShortcutSafe && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      if (
+        allowShortcutSafe &&
+        (current.expiresAt === undefined || current.expiresAt > Date.now()) &&
+        event.key === 'Enter' &&
+        (event.metaKey || event.ctrlKey)
+      ) {
         event.preventDefault();
         respond(current, 'allow');
         return;

@@ -616,7 +616,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                 {tMobile(language, 'mobile.flows.scheduleEndAt')}
               </Text>
               <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] }}>
-                {formatEndAtForMobileInput(rule.endAt)}
+                {formatEndAtForMobileInput(rule.endAt, rule.timeZone)} {rule.timeZone}
               </Text>
             </View>
           ) : null}

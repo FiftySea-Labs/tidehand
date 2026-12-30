@@ -39,6 +39,7 @@ export interface SessionsOverviewRequestDto {
 }
 
 export interface UnifiedSessionItemDto {
+  activeRunId?: string;
   sessionId: string;
   kind: UnifiedSessionKind;
   entityId: string;
