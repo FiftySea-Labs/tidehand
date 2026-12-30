@@ -22,6 +22,7 @@ import { executablePath, processEnv, ProtocolClient, ProtocolError, workspace, t
 import {
   isContentFilteredErrorMessage,
   isContextOverflowErrorMessage,
+  isProtocolTimeoutErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -245,6 +246,9 @@ export function classifyAntigravityError(message: string, code?: number): string
     )
   ) {
     return 'MODEL_UPSTREAM_TEMPORARY';
+  }
+  if (isProtocolTimeoutErrorMessage(message)) {
+    return 'MODEL_PROTOCOL_TIMEOUT';
   }
   return 'MODEL_PROVIDER_FAILED';
 }
@@ -797,7 +801,7 @@ export function createAntigravity(
           return models.length > 0 ? models : DEFAULT_ANTIGRAVITY_MODELS;
         } catch (error) {
           if (error instanceof ProtocolError) {
-            throw new HostError(classifyAntigravityError(error.message, error.protocolCode));
+            throw new HostError(classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode));
           }
           throw error;
         } finally {
@@ -940,20 +944,28 @@ export function createAntigravity(
                 if (error instanceof ProtocolError) {
                   const detail = error.protocolMessage ?? error.message;
                   const code = classifyAntigravityError(detail, error.protocolCode);
+                  const preservedDetails: Data | undefined =
+                    error.method || error.protocolCode !== undefined || detail
+                      ? {
+                          ...(error.method ? { method: error.method } : {}),
+                          ...(error.protocolCode !== undefined ? { protocolCode: error.protocolCode } : {}),
+                          ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                        }
+                      : undefined;
                   if (code === 'MODEL_CONTEXT_OVERFLOW') {
                     return new RunError(code, 'unexecuted', true, {
+                      ...(preservedDetails ?? {}),
                       reason: 'CONTEXT_LENGTH_EXCEEDED',
-                      ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
                     });
                   }
                   if (code === 'MODEL_CONTENT_FILTERED') {
                     return new RunError(code, 'failed', false, {
+                      ...(preservedDetails ?? {}),
                       reason: 'CONTENT_FILTERED',
-                      ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
                     });
                   }
                   if (code === 'MODEL_SESSION_REFUSED') {
-                    return new RunError(code, 'unexecuted', true);
+                    return new RunError(code, 'unexecuted', true, preservedDetails);
                   }
                   if (code === 'MODEL_UPSTREAM_TEMPORARY') {
                     if (detail && isAntigravityEvictAndRetryError(detail)) {
@@ -964,18 +976,31 @@ export function createAntigravity(
                       code,
                       hadSideEffect ? 'failed' : 'unexecuted',
                       !hadSideEffect,
-                      detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : undefined,
+                      preservedDetails,
                     );
                   }
                   const validationUrl = detail ? extractAntigravityValidationUrl(detail) : undefined;
                   if (validationUrl || /VALIDATION_REQUIRED|verify_account/iu.test(detail ?? '')) {
-                    return new RunError('MODEL_AUTH_REQUIRED', 'failed', false, {
-                      reason: 'VALIDATION_REQUIRED',
-                      ...(validationUrl ? { validationUrl } : {}),
-                      ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
-                    });
+                    return new RunError(
+                      'MODEL_AUTH_REQUIRED',
+                      hadSideEffect ? 'failed' : 'unexecuted',
+                      !hadSideEffect,
+                      {
+                        ...(preservedDetails ?? {}),
+                        reason: 'VALIDATION_REQUIRED',
+                        ...(validationUrl ? { validationUrl } : {}),
+                      },
+                    );
                   }
-                  return new RunError(code, 'failed', code === 'MODEL_RATE_LIMITED');
+                  const isPreEffectCode =
+                    code === 'MODEL_AUTH_REQUIRED' ||
+                    code === 'MODEL_QUOTA_EXHAUSTED' ||
+                    code === 'MODEL_RATE_LIMITED' ||
+                    code === 'MODEL_PROTOCOL_TIMEOUT' ||
+                    code === 'MODEL_NOT_FOUND';
+                  const outcome = isPreEffectCode && !hadSideEffect ? 'unexecuted' : 'failed';
+                  const retryable = isPreEffectCode && !hadSideEffect;
+                  return new RunError(code, outcome, retryable, preservedDetails);
                 }
                 if (error instanceof HostError) {
                   if (error.code === 'MODEL_UPSTREAM_TEMPORARY') {

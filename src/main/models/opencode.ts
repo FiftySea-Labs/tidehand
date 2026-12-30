@@ -21,6 +21,7 @@ import { probeRuntime } from './runtimes/probe';
 import {
   isContentFilteredErrorMessage,
   isContextOverflowErrorMessage,
+  isProtocolTimeoutErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -141,6 +142,9 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
     /\bmodel unavailable\b|\bservice unavailable\b|\b503\b/iu.test(combined)
   ) {
     return new RunError('MODEL_UPSTREAM_TEMPORARY', 'unexecuted', true, preservedDetails);
+  }
+  if (isProtocolTimeoutErrorMessage(combined)) {
+    return new RunError('MODEL_PROTOCOL_TIMEOUT', 'unexecuted', true, preservedDetails);
   }
   if (error instanceof HostError) {
     return new RunError(error.code, 'failed', false, preservedDetails);

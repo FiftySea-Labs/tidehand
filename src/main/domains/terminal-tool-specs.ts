@@ -3,9 +3,10 @@ import { defineBuiltinTool, type BuiltinToolSpec } from './tool-registry';
 
 export const MAX_WRITE_CHARS = 65_536;
 export const MAX_WAIT_MS = 10_000;
+const MAX_TERMINAL_COMMAND_CHARS = 32_000;
 
 export const terminalStartSchema = z.strictObject({
-  command: z.string().trim().min(1).max(4000).describe('Shell command.'),
+  command: z.string().trim().min(1).max(MAX_TERMINAL_COMMAND_CHARS).describe('Shell command (<=32000 chars).'),
   cwd: z.string().trim().min(1).max(4096).optional().describe('Workspace subdir.'),
   allowNetwork: z.boolean().optional().describe('Allow network.'),
   vaultEnv: z
@@ -51,6 +52,7 @@ export const TERMINAL_START_SPEC: BuiltinToolSpec = defineBuiltinTool({
   },
   approvalTier: 'L2_confirm',
   exposure: 'deferred',
+  maxInputChars: MAX_WRITE_CHARS,
 });
 
 export const TERMINAL_READ_SPEC: BuiltinToolSpec = defineBuiltinTool({

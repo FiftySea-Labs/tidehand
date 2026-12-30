@@ -57,6 +57,7 @@ import {
 import { buildModelProxyEnv } from './proxy-env';
 import {
   failureCode,
+  isProtocolTimeoutErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -233,8 +234,18 @@ export function createCodex(
     try {
       result = record((await client.call('account/read', { refreshToken: false }, timeout)).account);
     } catch (error) {
-      if (error instanceof ProtocolError && error.method === 'account/read' && error.protocolCode === -32600) {
-        throw new HostError('MODEL_AUTH_REQUIRED');
+      if (error instanceof ProtocolError && error.method === 'account/read') {
+        if (error.protocolCode === -32600) {
+          throw new HostError('MODEL_AUTH_REQUIRED');
+        }
+        const detail = error.protocolMessage ?? error.message;
+        if (isProtocolTimeoutErrorMessage(detail)) {
+          throw new RunError('MODEL_PROTOCOL_TIMEOUT', 'unexecuted', true, {
+            method: error.method,
+            ...(error.protocolCode !== undefined ? { protocolCode: error.protocolCode } : {}),
+            ...(error.protocolMessage ? { protocolMessage: error.protocolMessage } : {}),
+          });
+        }
       }
       throw error;
     }

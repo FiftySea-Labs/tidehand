@@ -316,6 +316,9 @@ const CONTENT_FILTERED_RE =
 const QUOTA_EXHAUSTED_RE =
   /\b(?:insufficient[ _-]?(?:account\s+)?(?:quota|credits?|balance|funds)|out\s+of\s+(?:credits?|quota)|exceeded\s+(?:your\s+)?(?:current\s+)?quota|quota\s+(?:exceeded|exhausted|reached|depleted)|usage\s+limit\s+reached|used\s+up\s+(?!to\b)(?:all\s+(?:of\s+)?)?(?:your|the|my|our)?\s*(?:free\s+|monthly\s+|daily\s+|weekly\s+|api\s+|plan\s+|account\s+)?(?:quota|credits?|balance|allowance|usage\s+limit))\b|\u4f59\u989d\u4e0d\u8db3|\u989d\u5ea6\u5df2\u7528\u5b8c|\u914d\u989d\u5df2\u7528\u5b8c/iu;
 
+const PROTOCOL_TIMEOUT_RE =
+  /\b(?:timed?[\s-]+out|etimedout|esockettimedout|deadline[\s_-]+exceeded|und_err_(?:connect|headers|body)_timeout|(?:request|connect(?:ion)?|headers?|body|read|write|socket|gateway|proxy|discovery|network|upstream|rpc|idle)[\s_-]+timeout|timeout\s+(?:exceeded|expired|after|of\s+\d+[a-z]*|waiting))\b/iu;
+
 /**
  * Identifies Claude Code CLI repeated auto-compaction stops (`Autocompact is thrashing`)
  * that should be classified as `context_too_long` and trigger native CLI session reset.
@@ -363,6 +366,15 @@ export function isContentFilteredErrorMessage(raw?: string): boolean {
  */
 export function isQuotaExhaustedErrorMessage(raw?: string): boolean {
   return typeof raw === 'string' && raw.length > 0 && QUOTA_EXHAUSTED_RE.test(raw);
+}
+
+/**
+ * Identifies upstream/child-process RPC timeout messages (for example Codex
+ * `account/read` returning `-32603 workspace routing discovery timed out`)
+ * that should surface as `MODEL_PROTOCOL_TIMEOUT` rather than a generic protocol error.
+ */
+export function isProtocolTimeoutErrorMessage(raw?: string): boolean {
+  return typeof raw === 'string' && raw.length > 0 && PROTOCOL_TIMEOUT_RE.test(raw);
 }
 
 const INVALID_MODEL_ID_CHARS_RE = /[^\S ]|[\r\n\t\u0000-\u001f\u007f]/u;

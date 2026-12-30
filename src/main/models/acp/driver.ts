@@ -23,6 +23,7 @@ import {
 } from '../process';
 import {
   isContextOverflowErrorMessage,
+  isProtocolTimeoutErrorMessage,
   isQuotaExhaustedErrorMessage,
   isRefusedSessionMessage,
   record,
@@ -222,6 +223,11 @@ export async function discoverAcpCatalog(options: AcpCatalogOptions): Promise<Li
       }
     }
     return options.filterModel ? parsed.models.filter(options.filterModel) : parsed.models;
+  } catch (error) {
+    if (error instanceof ProtocolError) {
+      throw classifySetupProtocolError(error);
+    }
+    throw error;
   } finally {
     client.close();
     await rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -256,10 +262,38 @@ function buildToolDenialDetail(rejected: readonly RejectedAcpPermission[]): RunT
   };
 }
 
+function classifySetupProtocolError(
+  error: ProtocolError,
+  profileClassifier?: (err: unknown) => RunError,
+): RunError | ProtocolError {
+  if (profileClassifier) return profileClassifier(error);
+  const detail = error.protocolMessage ?? error.message;
+  const preservedDetails: Data = {
+    method: error.method,
+    ...(error.protocolCode !== undefined ? { protocolCode: error.protocolCode } : {}),
+    ...(error.protocolMessage ? { protocolMessage: error.protocolMessage } : {}),
+  };
+  if (isProtocolTimeoutErrorMessage(detail)) {
+    return new RunError('MODEL_PROTOCOL_TIMEOUT', 'unexecuted', true, preservedDetails);
+  }
+  if (
+    error.protocolCode === -32000 ||
+    /\bauth(?:entication)? required\b|\bnot signed in\b|\bUNAUTHENTICATED\b/iu.test(detail)
+  ) {
+    return new RunError('MODEL_AUTH_REQUIRED', 'unexecuted', false, preservedDetails);
+  }
+  return error;
+}
+
 function defaultClassifyPromptError(error: unknown): RunError {
   if (error instanceof RunError) return error;
   if (error instanceof ProtocolError) {
     const detail = error.protocolMessage ?? error.message;
+    const preservedDetails: Data = {
+      method: error.method,
+      ...(error.protocolCode !== undefined ? { protocolCode: error.protocolCode } : {}),
+      ...(error.protocolMessage ? { protocolMessage: error.protocolMessage } : {}),
+    };
     if (isContextOverflowErrorMessage(detail)) {
       return new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
         reason: 'CONTEXT_LENGTH_EXCEEDED',
@@ -274,6 +308,9 @@ function defaultClassifyPromptError(error: unknown): RunError {
     }
     if (isRefusedSessionMessage(detail)) {
       return new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true);
+    }
+    if (isProtocolTimeoutErrorMessage(detail)) {
+      return new RunError('MODEL_PROTOCOL_TIMEOUT', 'unexecuted', true, preservedDetails);
     }
   }
   if (error instanceof HostError) {
@@ -483,15 +520,23 @@ export async function executeAcpTurn(
       );
       client.setActiveLogContext(turnLogContext);
 
-      const hello = await client.call(
-        'initialize',
-        {
-          protocolVersion: ACP_PROTOCOL_VERSION,
-          clientInfo: ACP_CLIENT_INFO,
-          clientCapabilities: ACP_CLIENT_CAPABILITIES,
-        },
-        20_000,
-      );
+      let hello: Data;
+      try {
+        hello = await client.call(
+          'initialize',
+          {
+            protocolVersion: ACP_PROTOCOL_VERSION,
+            clientInfo: ACP_CLIENT_INFO,
+            clientCapabilities: ACP_CLIENT_CAPABILITIES,
+          },
+          20_000,
+        );
+      } catch (error) {
+        if (error instanceof ProtocolError) {
+          throw classifySetupProtocolError(error, profile.classifyError);
+        }
+        throw error;
+      }
       if (hello.protocolVersion !== ACP_PROTOCOL_VERSION) {
         throw new HostError('MODEL_PROTOCOL_ERROR');
       }
@@ -557,15 +602,22 @@ export async function executeAcpTurn(
       }
 
       if (!sessionId) {
-        sessionResult = await client.call(
-          'session/new',
-          {
-            ...sessionMetaParams,
-            cwd: sessionCwd,
-            mcpServers,
-          },
-          25_000,
-        );
+        try {
+          sessionResult = await client.call(
+            'session/new',
+            {
+              ...sessionMetaParams,
+              cwd: sessionCwd,
+              mcpServers,
+            },
+            25_000,
+          );
+        } catch (error) {
+          if (error instanceof ProtocolError) {
+            throw classifySetupProtocolError(error, profile.classifyError);
+          }
+          throw error;
+        }
         sessionId = str(sessionResult.sessionId);
       }
       if (!sessionId) throw new HostError('MODEL_PROTOCOL_ERROR');
@@ -624,8 +676,8 @@ export async function executeAcpTurn(
         if (profile.allowLegacySetModel !== false && error instanceof ProtocolError && error.protocolCode === -32601) {
           await client.call('session/set_model', { sessionId, modelId: effectiveModel }, 15_000).catch(() => {});
           currentModel = effectiveModel;
-        } else if (error instanceof ProtocolError && profile.classifyError) {
-          throw profile.classifyError(error);
+        } else if (error instanceof ProtocolError) {
+          throw classifySetupProtocolError(error, profile.classifyError);
         } else if (error instanceof HostError) {
           throw error;
         } else if (profile.classifyError) {

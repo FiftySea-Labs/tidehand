@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -53,8 +53,10 @@ import type { Vault } from './vault';
 import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
 import { resolveExecutorWorkspace } from './workspace-tools';
 
-const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
-const MAX_SHELL_TIMEOUT_MS = 120_000;
+export const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
+export const MAX_SHELL_TIMEOUT_MS = 600_000;
+export const MAX_SHELL_COMMAND_CHARS = 32_000;
+export const MAX_SHELL_INPUT_CHARS = 65_536;
 const MAX_STREAM_BYTES = 32 * 1024;
 const SAFE_ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{1,95}$/;
 const RESERVED_SHELL_ENV_NAMES = new Set([
@@ -88,10 +90,34 @@ export function isReservedShellEnvName(name: string): boolean {
   return RESERVED_SHELL_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }
 
+export function normalizeRunShellInput(rawInput: Data): Data {
+  if (!rawInput || typeof rawInput !== 'object') return rawInput;
+  const rawTimeout = rawInput.timeoutMs;
+  if (typeof rawTimeout === 'number' && Number.isSafeInteger(rawTimeout) && rawTimeout > MAX_SHELL_TIMEOUT_MS) {
+    return { ...rawInput, timeoutMs: MAX_SHELL_TIMEOUT_MS };
+  }
+  if (typeof rawTimeout === 'string') {
+    const trimmed = rawTimeout.trim();
+    if (/^\d+$/u.test(trimmed)) {
+      const numeric = Number(trimmed);
+      if (Number.isSafeInteger(numeric) && numeric > MAX_SHELL_TIMEOUT_MS) {
+        return { ...rawInput, timeoutMs: MAX_SHELL_TIMEOUT_MS };
+      }
+    }
+  }
+  return rawInput;
+}
+
 export const runShellSchema = z.strictObject({
-  command: z.string().trim().min(1).max(4000).describe('Shell command.'),
+  command: z.string().trim().min(1).max(MAX_SHELL_COMMAND_CHARS).describe('Shell command (<=32000 chars).'),
   cwd: z.string().trim().min(1).max(4096).optional().describe('Subdir.'),
-  timeoutMs: z.number().int().min(1000).max(MAX_SHELL_TIMEOUT_MS).optional().describe('Timeout ms.'),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(1000, 'timeoutMs must be in milliseconds (>= 1000, max 600000).')
+    .max(MAX_SHELL_TIMEOUT_MS)
+    .optional()
+    .describe('Timeout ms (1000-600000, def 30000).'),
   allowNetwork: z.boolean().optional().describe('Allow network.'),
   vaultEnv: z.array(z.string()).optional().describe('Vault env keys.'),
 });
@@ -110,6 +136,7 @@ export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   },
   approvalTier: 'L2_confirm',
   exposure: 'direct',
+  maxInputChars: MAX_SHELL_INPUT_CHARS,
 });
 
 export interface ShellApprovalRequest {
@@ -532,8 +559,14 @@ export async function prepareShellExecution(params: {
             }
           : hostStateGuardOptions;
       if (shellReferencesHostStateDir(command, dataRoot, realCwd, realWorkspace, effectiveShellGuardOptions)) {
+        const referencesLegacyBotDir =
+          Boolean(dataRoot) &&
+          !within(dataRoot!, realWorkspace) &&
+          shellTargetsDirectory(command, realCwd, join(dataRoot!, 'bots'));
         throw new HostError('SENSITIVE_PATH_BLOCKED', {
-          reason: 'Shell commands cannot access TideHand internal data storage or database files.',
+          reason: referencesLegacyBotDir
+            ? 'Shell commands cannot access TideHand internal data storage or database files. BOT workspaces were migrated out of TideHand internal storage; use your current working directory or workspace path instead.'
+            : 'Shell commands cannot access TideHand internal data storage or database files.',
         });
       }
     }
@@ -767,7 +800,12 @@ export async function executeRunShell(
   options?: { computerUseEnabled?: boolean; beforeExecute?: () => Promise<void> },
 ): Promise<Data> {
   const access = assertShellAccessAndWorkspace(store, execution, RUN_SHELL_SPEC.name, principalPolicy, dataRoot);
-  const parsed = parseToolArguments(RUN_SHELL_SPEC.name, runShellSchema, rawInput, RUN_SHELL_SPEC.inputSchema);
+  const parsed = parseToolArguments(
+    RUN_SHELL_SPEC.name,
+    runShellSchema,
+    normalizeRunShellInput(rawInput),
+    RUN_SHELL_SPEC.inputSchema,
+  );
   const timeoutMs = parsed.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
 
   const preparation = await prepareShellExecution({
