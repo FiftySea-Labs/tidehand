@@ -132,7 +132,7 @@ export function renderProjectDocumentTemplate(params: {
   resolveSafeScanDir?: (relDir: string) => string | undefined;
 }): { relPath: string; content: string } {
   const now = params.now ?? new Date();
-  const baseDir = normalizeProjectRelPath(params.parentRelDir || params.template.defaultDir || '');
+  const baseDir = normalizeProjectRelPath(params.parentRelDir ?? params.template.defaultDir ?? '');
   const dateVars = buildTemplateDateVars(now);
   const safeExtra = sanitizeExtraTemplateVars(params.extraVars);
 
@@ -270,7 +270,8 @@ export function createProjectFileFromTemplate(params: {
   }
   const onExistsMode = params.onExists ?? template.onExists ?? 'error';
   if (existsSync(absPath)) {
-    if (onExistsMode === 'open_or_append') {
+    // An existing file is an open-only result. A pending body must never be acknowledged as written.
+    if (onExistsMode === 'open_or_append' && !params.templateBody?.trim() && params.initialContent === undefined) {
       const existingBuf = readFileSync(absPath);
       return {
         relPath: canonicalRelPath,
@@ -294,6 +295,6 @@ export function createProjectFileFromTemplate(params: {
     throw new HostError('FILE_TOO_LARGE', { relPath: canonicalRelPath, bytes: byteLen, maxBytes });
   }
   mkdirSync(dirname(absPath), { recursive: true });
-  const written = writeFileAtomicChecked(absPath, content);
+  const written = writeFileAtomicChecked(absPath, content, undefined, canonicalRelPath);
   return { relPath: canonicalRelPath, kind: 'file', sha256: written.sha256 };
 }

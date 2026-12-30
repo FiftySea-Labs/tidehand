@@ -591,6 +591,15 @@ export function AttentionCardView(props: {
                     </span>
                     <strong>{pv.recipient}</strong>
                   </div>
+                  <Show when={pv.file}>
+                    {(file) => (
+                      <div class="sem-target-line">
+                        <strong>{file().name}</strong>
+                        <code>{file().path}</code>
+                        <Show when={file().bytes !== undefined}>{file().bytes} B</Show>
+                      </div>
+                    )}
+                  </Show>
                   <Show when={pv.messagePreview}>
                     {(msg) => <blockquote class="sem-quote-preview">{msg()}</blockquote>}
                   </Show>

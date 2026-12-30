@@ -387,6 +387,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
         return rpc.invoke<SessionsOverviewResponseDto>('sessions.overview', {
           ...(options?.status ? { status: options.status } : {}),
           ...(options?.includeAutomation !== undefined ? { includeAutomation: options.includeAutomation } : {}),
+          ...(options?.emptyFor ? { emptyFor: options.emptyFor } : {}),
           ...(options?.query ? { query: options.query } : {}),
           ...(options?.limit !== undefined ? { limit: options.limit } : {}),
         });

@@ -24,6 +24,7 @@ export const enAttention = {
   'attention.intent.browserHandoff': 'Complete action in built-in browser',
   'attention.intent.computerUse': 'Control desktop application',
   'attention.intent.sendExternalMessage': 'Send message via {platform}',
+  'attention.intent.sendExternalFile': 'Send file via {platform}',
   'attention.intent.sendExternalGroupMessage': 'Send group message via {platform}',
   'attention.intent.sshExec': 'Run command on remote SSH host',
   'attention.intent.sshManageHost': 'Update SSH host configuration',

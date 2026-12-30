@@ -9,6 +9,8 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.outboxConflict': '主机文件已变化，建议先另存副本再处理冲突。',
   'mobile.projects.outboxFailed': '同步失败',
   'mobile.projects.outboxRemove': '从队列移除',
+  'mobile.projects.outboxClean': '清理无法访问的记录',
+  'mobile.projects.outboxCleanConfirm': '清理此主机下无法访问的记录及其本地附件？',
   'mobile.projects.outboxRemoveConfirm': '移除这条未同步记录和本地附件？',
   'mobile.projects.outboxShare': '另存副本',
   'mobile.projects.outboxSaveError': '无法更新离线队列，请重试。',

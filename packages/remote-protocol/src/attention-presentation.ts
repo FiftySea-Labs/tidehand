@@ -153,6 +153,7 @@ export type AttentionPreview =
       channelName?: string;
       recipient: string;
       chatType: 'dm' | 'group';
+      file?: { name: string; path: string; bytes?: number };
       messagePreview: string;
       charCount?: number;
     }

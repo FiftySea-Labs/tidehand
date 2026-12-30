@@ -2,7 +2,7 @@ import { createMemo, createSignal, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
-import type { ProjectFileEntry } from './live-types';
+import type { ProjectActiveSelection, ProjectFileEntry } from './live-types';
 import { collapseSources, selectProjectRows } from './project-entry-navigation';
 
 export function createTreeSelection(
@@ -42,7 +42,7 @@ export function createTreeSelection(
     anchor = entry.relPath;
     return false;
   };
-  return { paths, items, onClick, clear, setSelected };
+  return { selected, paths, items, onClick, clear, setSelected };
 }
 
 export function ProjectTreeSelection(props: {
@@ -51,7 +51,7 @@ export function ProjectTreeSelection(props: {
   onClear: () => void;
   onMove: () => void;
   onScope: (paths: string[]) => void;
-  onQuote?: (paths: string[]) => void;
+  onQuote?: (entries: ProjectActiveSelection[]) => void;
 }) {
   const { t, formatError } = usePreferences();
   const dirs = () => props.entries.filter((item) => item.kind === 'dir');
@@ -93,7 +93,7 @@ export function ProjectTreeSelection(props: {
           title={t('desktop.projects.mentionInChat')}
           aria-label={t('desktop.projects.mentionInChat')}
           onClick={() => {
-            props.onQuote?.(props.entries.map((entry) => entry.relPath));
+            props.onQuote?.(props.entries.map(({ kind, relPath }) => ({ kind, relPath })));
             props.onClear();
           }}
         >

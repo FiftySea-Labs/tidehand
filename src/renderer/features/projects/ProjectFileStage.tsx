@@ -493,7 +493,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         ? 'split'
         : 'source';
     setDocMode(resolvedMode);
-    if (isMarkdownFile()) writeDefaultMarkdownDocMode(resolvedMode);
   }
 
   function handleDraftChange(next: string, decision?: { baseSha256: string; pending: boolean }) {
@@ -773,7 +772,10 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           if (dirty()) void saveTextEdit(undefined, true);
           else exitEditToRead();
         }}
-        onStartEdit={startEdit}
+        onStartEdit={(mode) => {
+          startEdit(mode);
+          if (isMarkdownFile()) writeDefaultMarkdownDocMode(mode);
+        }}
         onCancelTextEdit={() => exitEditToRead({ clearDraft: true })}
         onSaveTextEdit={(exitToRead) => void saveTextEdit(undefined, exitToRead)}
         isMarkdownFile={isMarkdownFile()}

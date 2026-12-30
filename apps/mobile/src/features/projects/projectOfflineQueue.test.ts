@@ -272,3 +272,59 @@ test('project flush never sends a queued row deleted while the previous RPC was 
   );
   assert.deepEqual(seen, [first.id]);
 });
+
+test('anonymous cleanup releases only confirmed, permanently inaccessible writes under the current fence', async () => {
+  const storage = createMemoryStorage();
+  const cleaned: string[] = [];
+  const scope = { hostId: 'h', principalId: 'p', aclVersion: 2 };
+  const open = () =>
+    createProjectOfflineQueueStore({
+      storage,
+      onCleanupEntryFiles: (entry) => {
+        cleaned.push(entry.id);
+      },
+    });
+  let queue = open();
+  for (let i = 0; i < 100; i++)
+    await queue.enqueue({
+      ...scope,
+      projectId: 'old',
+      kind: 'share_drop',
+      files: [
+        {
+          id: 'a',
+          name: 'secret',
+          mimeType: 'text/plain',
+          persistedUri: 'file:///secret',
+        },
+      ],
+    });
+  await queue.flushHost(
+    'h',
+    async (e) => ({ ok: false, errorCode: e.seq % 2 ? 'PROJECT_ACCESS_DENIED' : 'SENSITIVE_PATH_BLOCKED' }),
+    scope,
+  );
+  queue = open();
+  await queue.loadHost('h');
+  await assert.rejects(queue.ensureCapacity('h'), { code: 'OUTBOX_FULL' });
+  assert.equal(queue.listForHost('h').filter((e) => isVisibleProjectWrite(e, scope, 'old')).length, 0);
+  const ids = queue.inaccessibleIds(scope);
+  assert.equal(ids.length, 100);
+  assert.deepEqual(queue.inaccessibleIds({ ...scope, principalId: 'stranger' }), []);
+  assert.deepEqual(queue.inaccessibleIds({ ...scope, aclVersion: 3 }), []);
+  assert.equal(await queue.removeInaccessible(scope, ids, () => false), 0);
+  assert.equal(await queue.removeInaccessible({ ...scope, aclVersion: 3 }, ids, () => true), 0);
+  assert.equal(await queue.removeInaccessible(scope, ids.slice(1), () => true), 99);
+  assert.equal(cleaned.length, 99);
+  await queue.enqueue({ ...scope, projectId: 'new', kind: 'create_note', content: 'other' });
+  await queue.flushHost('h', async () => ({ ok: false, errorCode: 'PROJECT_LOCKED' }), scope);
+  assert.equal(await queue.removeInaccessible(scope, ids, () => true), 1);
+  assert.equal(cleaned.length, 100);
+  queue = open();
+  await queue.loadHost('h');
+  assert.deepEqual(queue.inaccessibleIds(scope), []);
+  assert.deepEqual(
+    queue.listForHost('h').map((e) => e.content),
+    ['other'],
+  );
+});

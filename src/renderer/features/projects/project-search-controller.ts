@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal } from 'solid-js';
 import type { ProjectSearchKind, ProjectSearchResult } from '../../../shared/projects';
+import { intersectProjectDirectories, splitProjectSearchScope } from '../../../shared/project-search-scope';
 import { invoke } from '../../app/host';
 import type { ProjectListDirResponse } from './live-types';
 import { isInside, parentDir, searchChoiceIndex, validDirectory } from './project-entry-navigation';
@@ -46,9 +47,21 @@ export function createProjectSearchController(options: {
     const pathQuery = raw.replaceAll('\\', '/');
     const query = validDirectory(pathQuery) ? pathQuery : raw;
     const kind = options.kind?.();
-    const scopes = options.scopes?.() ?? [];
+    const selected = options.scopes?.() ?? [];
     setData(undefined);
     if (!query) return;
+    const { directory } = splitProjectSearchScope(query);
+    const scopes = [
+      ...new Set(
+        selected
+          .map((path) => intersectProjectDirectories(directory, path))
+          .filter((path): path is string => path !== null),
+      ),
+    ];
+    if (directory === null || (selected.length && !scopes.length)) {
+      setData({ key: requestKey, directories: [] });
+      return;
+    }
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {

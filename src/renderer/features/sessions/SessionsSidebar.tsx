@@ -9,6 +9,8 @@ import {
   type SessionHubStatusFilter,
 } from '@tidehand/composer-kit';
 import {
+  buildEffectiveAclSignature,
+  isReusableEmptySession,
   type EntityAttentionEntry,
   LEGACY_DEFAULT_SESSION_SENTINEL,
   resolveClientConnectionIndicator,
@@ -194,11 +196,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     density() !== 'comfortable' ||
     props.includeAutomation;
 
-  const effectiveItems = createMemo(() => {
-    const raw =
-      searchTerm() && searchTerm() === filterQuery().trim() && search.data()
-        ? search.data()!.items
-        : (props.overview?.items ?? []);
+  const patched = (raw: UnifiedSessionItemDto[]) => {
     const patches = optimisticPatches();
     if (Object.keys(patches).length === 0) return raw;
     const out: UnifiedSessionItemDto[] = [];
@@ -212,7 +210,11 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
       out.push({ ...item, ...patch });
     }
     return out;
-  });
+  };
+  const allItems = createMemo(() => patched(props.overview?.items ?? []));
+  const effectiveItems = createMemo(() =>
+    searchTerm() && searchTerm() === filterQuery().trim() && search.data() ? patched(search.data()!.items) : allItems(),
+  );
 
   const selectedSessionKey = createMemo(() => {
     if (!props.selectedSessionId) return undefined;
@@ -244,7 +246,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
       hostId: props.activeHostId,
       statusFilter: props.statusFilter,
       loaded: Boolean(props.overview),
-      keys: effectiveItems()
+      keys: allItems()
         .filter((item) => isSessionNeedsAttention(item))
         .map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`),
     }),
@@ -623,57 +625,37 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   }
 
   async function handleCreateSession(target: { kind: 'bot' | 'group'; entityId: string; projectId?: string }) {
-    if (creating()) return;
+    if (creating() || !canWriteItem(target)) return;
     setNewMenuOpen(false);
-    const existingEmpty = effectiveItems().find(
-      (item) =>
-        !item.archived &&
-        item.purpose === 'chat' &&
-        item.kind === target.kind &&
-        item.entityId === target.entityId &&
-        (item.projectId ?? '') === (target.projectId ?? '') &&
-        item.turnCount === 0 &&
-        item.runtimeSummary.state === 'idle',
-    );
-    if (existingEmpty) {
-      handleSelectSession(existingEmpty);
-      toast.info(t('common.session.alreadyEmptyHint'));
-      return;
-    }
-
+    const scope = () =>
+      JSON.stringify([props.activeHostId, buildEffectiveAclSignature(activeRemoteHost()?.effectiveAcl)]);
+    const initial = scope();
+    const current = () => initial === scope() && canWriteItem(target);
     setCreating(true);
     try {
-      if (target.kind === 'bot') {
-        const created = await invoke<{ id: string }>('conversations.create', {
-          botId: target.entityId,
-          ...(target.projectId ? { projectId: target.projectId } : {}),
-        });
-        props.onRefresh();
-        if (searchTerm()) search.refresh();
-        go(
-          buildSessionsRoute({
-            kind: 'bot',
-            entityId: target.entityId,
-            sessionId: created.id,
-            ...(target.projectId ? { projectId: target.projectId } : {}),
-          }),
-        );
-      } else {
-        const created = await invoke<{ id: string }>('groupChats.sessions.create', {
-          groupChatId: target.entityId,
-          ...(target.projectId ? { projectId: target.projectId } : {}),
-        });
-        props.onRefresh();
-        if (searchTerm()) search.refresh();
-        go(
-          buildSessionsRoute({
-            kind: 'group',
-            entityId: target.entityId,
-            sessionId: created.id,
-            ...(target.projectId ? { projectId: target.projectId } : {}),
-          }),
-        );
+      const local = !props.overview?.legacyFallback && allItems().find((item) => isReusableEmptySession(item, target));
+      const checked =
+        !local && !props.overview?.legacyFallback
+          ? await invoke<SessionsOverviewResponseDto>('sessions.overview', { status: 'active', emptyFor: target })
+          : undefined;
+      if (!current()) return;
+      const existing = local || checked?.items.find((item) => isReusableEmptySession(item, target));
+      if (existing) {
+        handleSelectSession(existing);
+        toast.info(t('common.session.alreadyEmptyHint'));
+        return;
       }
+      const created = await invoke<{ id: string }>(
+        target.kind === 'bot' ? 'conversations.create' : 'groupChats.sessions.create',
+        {
+          ...(target.kind === 'bot' ? { botId: target.entityId } : { groupChatId: target.entityId }),
+          ...(target.projectId ? { projectId: target.projectId } : {}),
+        },
+      );
+      if (!current()) return;
+      props.onRefresh();
+      if (searchTerm()) search.refresh();
+      go(buildSessionsRoute({ ...target, sessionId: created.id }));
       props.onNavigate();
     } catch {
       toast.error(t('desktop.sessions.actionFailed'));

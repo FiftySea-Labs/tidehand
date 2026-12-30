@@ -26,7 +26,6 @@ import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { MobileProjectCreateSheet } from '../../src/features/projects/MobileProjectCreateSheet';
-import { resolveGlobalSearchProjectHref } from '../../src/features/projects/projectGovernanceClient';
 import { MobileProjectIdentityBadge } from '../../src/features/projects/MobileProjectPrimitives';
 import { hostSupportsProjects, type MobileProjectSummary } from '../../src/features/projects/projectClient';
 import { hostSupportsProjectsV3 } from '../../src/features/projects/projectV3Client';
@@ -409,24 +408,7 @@ export default function ProjectsTab() {
         visible={showGlobalSearch}
         language={language}
         onSearch={searchGlobal}
-        onSelectHit={(hit) => {
-          const projectHref = resolveGlobalSearchProjectHref(hit);
-          if (projectHref) {
-            router.push(projectHref as Href);
-          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-            router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}` as Href);
-          } else if (hit.kind === 'flow') {
-            router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);
-          } else if (hit.kind === 'schedule') {
-            router.push((hit.id ? `/schedules/${encodeURIComponent(hit.id)}` : '/schedules') as Href);
-          } else if (hit.botId) {
-            router.push(
-              (hit.sessionId
-                ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
-                : `/bots/${encodeURIComponent(hit.botId)}`) as Href,
-            );
-          }
-        }}
+        onSelectHit={(target) => router.push(target.href as Href)}
         onClose={() => setShowGlobalSearch(false)}
       />
 

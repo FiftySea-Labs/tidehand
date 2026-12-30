@@ -106,8 +106,7 @@ export function ProjectLeftRail(props: {
   onConversationRemoved: (removedSessionId: string, fallbackSessionId: string | undefined) => void;
   onPromoteToFlow?: (conv: ProjectConversationSummary) => void;
   onOpenSearch: (initialQuery?: string) => void;
-  onQuoteFileToChat?: (relPath: string) => void;
-  onQuoteFilesToChat?: (paths: string[]) => void;
+  onQuoteFilesToChat?: (entries: ProjectActiveSelection[]) => void;
   dailyJournalEnabled?: boolean;
   onOpenTodayJournal?: () => void;
   canWrite: boolean;
@@ -628,7 +627,7 @@ export function ProjectLeftRail(props: {
 
         <Show when={multi.items().length}>
           <ProjectTreeSelection
-            entries={multi.items()}
+            entries={multi.selected()}
             onMove={() => guarded(() => openMove(multi.items()))}
             onQuote={props.onQuoteFilesToChat}
             onClear={multi.clear}
@@ -963,14 +962,14 @@ export function ProjectLeftRail(props: {
             const entry = () => menu().entry;
             return (
               <>
-                <Show when={props.onQuoteFileToChat}>
+                <Show when={props.onQuoteFilesToChat}>
                   <button
                     type="button"
                     class="project-popover-item"
                     onClick={() => {
-                      const relPath = entry().relPath;
+                      const { kind, relPath } = entry();
                       setEntryMenu(undefined);
-                      props.onQuoteFileToChat?.(relPath);
+                      props.onQuoteFilesToChat?.([{ kind, relPath }]);
                     }}
                   >
                     <Icon name="chat" size="sm" />

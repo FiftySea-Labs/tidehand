@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   buildFallbackAttentionPresentation,
+  hasApprovalContext,
+  canQuickApproveDetails,
   extractAttentionPresentation,
   isRemoteActionAllowed,
   shortenHomePath,
@@ -619,4 +621,49 @@ test('CR round-2 regression: 600KB write_file unlocks cleanly via 128KB preview 
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('outbound file approvals use the recipient and file identity independently of captions', () => {
+  const raw = {
+    destination: 'Team',
+    channelName: 'Workspace',
+    platform: 'slack',
+    chatType: 'group',
+    fileName: 'design.pdf',
+    path: 'Docs/design.pdf',
+    bytes: 1032,
+  };
+  const present = (overrides: Data, toolName = 'channel_send_file') =>
+    buildAttentionPresentation({ type: 'external_channel', toolName, riskLevel: 'high' }, 'approval', {
+      rawInput: { ...raw, ...overrides },
+    }).presentation;
+  for (const captionPreview of ['', 'Please review']) {
+    const full = present({ captionPreview });
+    assert.equal(hasApprovalContext(full), true);
+    assert.equal(full.preview.kind, 'outbound_message');
+    assert.deepEqual(full.preview.file, { name: raw.fileName, path: raw.path, bytes: raw.bytes });
+    assert.equal(full.preview.messagePreview, captionPreview);
+    assert.equal(full.capabilities.requireStrongConfirm, true);
+    assert.equal(canQuickApproveDetails({ presentation: full }), false);
+    assert.ok(!full.notification?.body.fallback.includes(raw.fileName));
+    for (const missing of [{ destination: '' }, { fileName: '' }, { path: ' ' }, { bytes: -1 }, { bytes: undefined }]) {
+      assert.equal(hasApprovalContext(present({ ...missing, captionPreview })), false);
+    }
+  }
+  assert.equal(hasApprovalContext(present({ bytes: 0 })), true);
+  assert.equal(hasApprovalContext(present({ messagePreview: 'Hello' }, 'channel_send_message')), true);
+  assert.equal(hasApprovalContext(present({ messagePreview: '' }, 'channel_send_message')), false);
+  assert.equal(
+    hasApprovalContext(
+      buildFallbackAttentionPresentation({
+        kind: 'approval',
+        details: {
+          toolName: 'channel_send_file',
+          type: 'external_channel',
+          argumentSummary: JSON.stringify({ channelName: 'Workspace' }),
+        },
+      }),
+    ),
+    false,
+  );
 });

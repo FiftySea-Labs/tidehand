@@ -30,7 +30,6 @@ import {
   type MobileFlowImportResultState,
 } from './flow-detail/FlowImportResultModal';
 import { FlowRunInputSheet } from './FlowRunInputSheet';
-import { resolveGlobalSearchProjectHref } from '../features/projects/projectGovernanceClient';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { GroupCreateModal } from './GroupChatModals';
 import { HostSwitcherModal } from './HostSwitcherModal';
@@ -499,22 +498,12 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         archiveFilter={state.archiveFilter}
         language={language}
         onSearch={searchGlobal}
-        onSelectHit={(hit) => {
-          setState((prev) => ({ ...prev, showGlobalSearch: false, initialQuery: undefined, archiveFilter: undefined }));
-          const projectHref = resolveGlobalSearchProjectHref(hit);
-          if (projectHref) {
-            router.push(projectHref as Href);
-          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-            onSelectGroup(hit.groupChatId ?? hit.id);
-          } else if (hit.kind === 'flow') {
-            onSelectFlow(hit.id);
-          } else if (hit.kind === 'schedule') {
-            onSelectSchedules(hit.id || undefined);
-          } else if (hit.botId) {
-            onSelectBot(hit.botId, hit.sessionId);
-          } else if (hit.id) {
-            router.push(`/bots/${encodeURIComponent(hit.id)}` as Href);
-          }
+        onSelectHit={(target) => {
+          if (target.kind === 'project') router.push(target.href as Href);
+          else if (target.kind === 'group') onSelectGroup(target.id, target.sessionId);
+          else if (target.kind === 'bot') onSelectBot(target.id, target.sessionId);
+          else if (target.kind === 'flow') onSelectFlow(target.id);
+          else onSelectSchedules(target.id || undefined);
         }}
         onClose={() =>
           setState((prev) => ({ ...prev, showGlobalSearch: false, initialQuery: undefined, archiveFilter: undefined }))

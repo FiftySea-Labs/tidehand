@@ -520,7 +520,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const onExists = input.onExists === 'open_or_append' ? 'open_or_append' : undefined;
       const res = receipts.perform(project, access, input, 'create', (prepareWrite) =>
         createProjectEntry(project, {
-          parentRelDir: optionalText(input.parentRelDir, 'parentRelDir', 600),
+          parentRelDir: input.parentRelDir === '' ? '' : optionalText(input.parentRelDir, 'parentRelDir', 600),
           name: templateId ? (optionalText(input.name, 'name', 160) ?? '') : text(input.name, 'name', 160),
           kind: kindRaw,
           templateBody: typeof input.templateBody === 'string' ? input.templateBody : undefined,

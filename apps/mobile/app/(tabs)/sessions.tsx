@@ -28,7 +28,6 @@ import { Reicon, type ReiconName } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
-import { resolveGlobalSearchNavigationHref } from '../../src/features/roster/rosterHelpers';
 import { MobileSessionCard } from '../../src/features/sessions/MobileSessionCard';
 import {
   MobileNewSessionSheet,
@@ -660,11 +659,7 @@ export default function SessionsTab() {
         archiveFilter={serverStatus}
         language={language}
         onSearch={actions.searchGlobal}
-        onSelectHit={(hit) => {
-          setShowGlobalSearch(false);
-          const href = resolveGlobalSearchNavigationHref(hit);
-          if (href) router.push(href as Href);
-        }}
+        onSelectHit={(target) => router.push(target.href as Href)}
         onClose={() => setShowGlobalSearch(false)}
       />
 

@@ -4,6 +4,8 @@ export interface SafeShareOptions {
   mimeType?: string;
   UTI?: string;
   dialogTitle?: string;
+  /** Called after the async availability check, immediately before opening the OS sheet. */
+  canShare?: () => boolean;
 }
 
 export type SafeShareResult =
@@ -40,7 +42,7 @@ export async function shareFileSafely(uri: string, options?: SafeShareOptions): 
   shareSheetInFlight = true;
   try {
     const available = await isFileSharingAvailable();
-    if (!available) {
+    if (!available || (options?.canShare && !options.canShare())) {
       return { ok: false, reason: 'unavailable' };
     }
     await Sharing.shareAsync(trimmedUri, {

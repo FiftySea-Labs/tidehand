@@ -82,6 +82,45 @@ describe('AttentionCardView', () => {
     view = undefined;
   });
 
+  it.each(['', 'Review this draft'])(
+    'shows the outbound file before two-step approval with caption %s',
+    async (caption) => {
+      const item = makeShellApproval({ highRisk: true });
+      const presentation = item.details.presentation as AttentionPresentation;
+      Object.assign(presentation, {
+        category: 'outbound_message',
+        intentTitle: { key: '', fallback: 'Send file' },
+        technical: { toolName: 'channel_send_file', truncated: false },
+        preview: {
+          kind: 'outbound_message',
+          recipient: 'R&D Team',
+          chatType: 'group',
+          platform: 'Slack',
+          messagePreview: caption,
+          file: { name: 'Review.pdf', path: 'Drafts/Original.pdf', bytes: 2048 },
+        },
+      });
+      item.details.toolName = 'channel_send_file';
+      const onRespond = vi.fn();
+      view = renderWithProviders(() => (
+        <AttentionCardView item={item} surface="inline" pending={true} onRespond={onRespond} />
+      ));
+      await flushUi();
+      const text = view.container.querySelector('.sem-preview-im')?.textContent;
+      for (const field of ['Review.pdf', 'Drafts/Original.pdf', '2048', 'R&D Team', caption])
+        expect(text).toContain(field);
+      const allow = Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>('.inline-attention-actions button'),
+      ).at(-1)!;
+      allow.click();
+      await flushUi();
+      expect(onRespond).not.toHaveBeenCalled();
+      allow.click();
+      await flushUi();
+      expect(onRespond).toHaveBeenCalledWith(item, 'allow', { answer: undefined });
+    },
+  );
+
   it('allows denying a legacy approval without a target but never grants it by keyboard or button', async () => {
     const item = makeShellApproval();
     item.details = { toolName: 'write_file' };

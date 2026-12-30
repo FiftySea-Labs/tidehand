@@ -211,7 +211,9 @@ function canAnimateDialogExit(el: HTMLDialogElement | undefined): boolean {
   return Boolean(duration && duration !== '0s' && duration !== '0ms');
 }
 
-export function Modal(props: ParentProps<{ title: string; onClose: () => void; class?: string }>) {
+export function Modal(
+  props: ParentProps<{ title: string; onClose: () => void; class?: string; preventDismiss?: boolean }>,
+) {
   const { t } = usePreferences();
   let dialog!: HTMLDialogElement;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -237,7 +239,7 @@ export function Modal(props: ParentProps<{ title: string; onClose: () => void; c
   }
 
   function requestClose() {
-    if (closing()) return;
+    if (props.preventDismiss || closing()) return;
     if (!dialog.open) {
       restoreFocus();
       return;
@@ -265,6 +267,10 @@ export function Modal(props: ParentProps<{ title: string; onClose: () => void; c
       data-closing={closing() ? 'true' : undefined}
       aria-labelledby={title}
       onCancel={(event) => {
+        if (props.preventDismiss) {
+          event.preventDefault();
+          return;
+        }
         if (!canAnimateDialogExit(dialog)) return;
         event.preventDefault();
         requestClose();
@@ -282,7 +288,12 @@ export function Modal(props: ParentProps<{ title: string; onClose: () => void; c
       <div class="dialog-body">
         <header>
           <h2 id={title}>{props.title}</h2>
-          <IconButton icon="close" label={t('desktop.base.close')} onClick={requestClose} />
+          <IconButton
+            icon="close"
+            label={t('desktop.base.close')}
+            disabled={props.preventDismiss}
+            onClick={requestClose}
+          />
         </header>
         <div class="dialog-content">{props.children}</div>
       </div>

@@ -299,6 +299,15 @@ export const AttentionScenarioPreview = React.memo(function AttentionScenarioPre
           </View>
           <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{pv.recipient}</Text>
         </View>
+        {pv.file ? (
+          <View>
+            <Text style={{ color: theme.colors.text, fontWeight: '600' }}>
+              {pv.file.name}
+              {pv.file.bytes !== undefined ? ' · ' + pv.file.bytes + ' B' : ''}
+            </Text>
+            <Text style={{ color: theme.colors.textSecondary }}>{pv.file.path}</Text>
+          </View>
+        ) : null}
         {pv.messagePreview ? (
           <ExpandablePreviewQuote resetKey={itemId} text={pv.messagePreview} language={language} tone="primary" />
         ) : null}
