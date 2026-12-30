@@ -1,3 +1,9 @@
+import {
+  deleteProjectDraft,
+  loadProjectDraft,
+  saveProjectDraft,
+  projectDraftScope,
+} from '../../src/renderer/features/projects/editor/projectDraftStore';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmbeddedBotChatPane } from '../../src/renderer/features/bots/EmbeddedBotChatPane';
 import type { ProjectEditableDocView } from '../../src/renderer/features/projects/ProjectEditableDocView';
@@ -91,6 +97,8 @@ let view: RenderedView | undefined;
 afterEach(() => {
   view?.unmount();
   view = undefined;
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '#/');
   localStorage.removeItem('tidehand.project.defaultMdDocMode');
   vi.restoreAllMocks();
 });
@@ -169,6 +177,24 @@ describe('Project editor safeguards', () => {
       expect(readDefaultMarkdownDocMode()).toBe('source');
     },
   );
+
+  it('opens saved content in a separate draft scope and discards only that window draft', async () => {
+    const source = { hostId: 'local', projectId: 'docs', relPath: 'Old.md', draft: 'first window', baseSha256: 'abc' };
+    await saveProjectDraft(source);
+    window.history.replaceState(null, '', '#/projects/docs?file=Old.md&host=local');
+    const { button, click, label } = await mount();
+    await vi.waitFor(() => expect(button('.edit')?.dataset.path).toBe('Old.md'));
+    expect(button('.edit').textContent).toBe('saved');
+    await click('.edit');
+    const original = () => loadProjectDraft('local', 'docs', 'Old.md');
+    expect((await original())?.draft).toBe('first window');
+    expect((await loadProjectDraft(projectDraftScope(), 'docs', 'Old.md'))?.draft).toBe('unsaved');
+    await click('.project-doc-tab-close');
+    await label('Discard');
+    expect((await original())?.draft).toBe('first window');
+    expect(await loadProjectDraft(projectDraftScope(), 'docs', 'Old.md')).toBeNull();
+    await deleteProjectDraft('local', 'docs', 'Old.md');
+  });
 
   it('targets a background tab and cancels a bulk close without losing edits or the split', async () => {
     const { root, button, click, label } = await mount();

@@ -12,7 +12,7 @@ import { translateForMain } from '@tidehand/i18n/main';
 import type { AppLockState } from '../../shared/app-lock';
 import type { HostResponse, Store } from '../../shared/host';
 import type { OverlayActionableItem, OverlayActiveRunSummary } from '../../shared/overlay';
-import { parseProjectWindowRoute } from '../../shared/project-window';
+import { parseProjectWindowRoute, projectWindowRequestError } from '../../shared/project-window';
 import type { DesktopBehavior, ShortcutOverrides } from '../../shared/settings-places';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createOverlayHostBridge } from '../core/overlay-status';
@@ -391,15 +391,9 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     ): Promise<HostResponse | undefined> {
       if (action === 'window.openNew') {
         const route = input && typeof input === 'object' ? (input as { route?: unknown }).route : undefined;
-        const safe = deps.sanitizeRoute(route);
-        if (typeof route === 'string' && route.includes('?file=')) {
-          const target = safe && parseProjectWindowRoute(safe);
-          if (!target) return { ok: false, error: { code: 'INVALID_FIELD' } };
-          if (target.hostId !== (deps.getRemoteClients()?.activeHostId ?? 'local')) {
-            return { ok: false, error: { code: 'HOST_CHANGED' } };
-          }
-        }
-        deps.openNewWindow(safe);
+        const code = projectWindowRequestError(route, deps.getRemoteClients()?.activeHostId ?? 'local');
+        if (code) return { ok: false, error: { code } };
+        deps.openNewWindow(deps.sanitizeRoute(route));
         return { ok: true, value: { ok: true, windowCount: deps.getWindows().size } };
       }
       if (action === 'window.control') {

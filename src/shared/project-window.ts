@@ -40,3 +40,13 @@ export function parseProjectWindowRoute(route: string) {
     return;
   }
 }
+
+/** Distinguish a rejected file request from an ordinary blank window. */
+export function projectWindowRequestError(raw: unknown, activeHost: string) {
+  if (typeof raw !== 'string') return;
+  const route = raw.trim().replace(/^#?\/*/, '');
+  if (!route.startsWith('projects/') || !route.includes('?')) return;
+  const target = parseProjectWindowRoute(route);
+  if (!target) return 'INVALID_FIELD';
+  if (target.hostId !== activeHost) return 'HOST_CHANGED';
+}

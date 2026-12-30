@@ -4,6 +4,7 @@ import type { ProjectBacklinkEntry, ProjectFrontmatterValue, ProjectPropertiesSu
 import { useProjectFileConflicts } from './editor/useProjectFileConflicts';
 import { createHostQuery } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
+import { createProjectFileQuery } from './project-file-query';
 import { usePreferences } from '../../i18n/preferences';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
@@ -45,7 +46,7 @@ import {
 import { useProjectFileStageFsSync } from './editor/useProjectFileStageSync';
 import type { ProjectEditorMode, ProjectEditorSelectionAction } from './editor/ProjectMarkdownEditor';
 import { ProjectEditableDocView } from './ProjectEditableDocView';
-import type { ProjectFileReadResult, ProjectListDirResponse, ProjectConversationSummary } from './live-types';
+import type { ProjectListDirResponse, ProjectConversationSummary } from './live-types';
 import {
   extractOutlineHeadings,
   IMAGE_EXTS,
@@ -118,11 +119,8 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     true,
   );
 
-  const fileQuery = createHostQuery<ProjectFileReadResult>(
-    'projects.files.read',
-    () =>
-      props.selection.kind === 'file' ? { projectId: props.project.id, relPath: props.selection.relPath } : undefined,
-    true,
+  const fileQuery = createProjectFileQuery(() =>
+    props.selection.kind === 'file' ? { projectId: props.project.id, relPath: props.selection.relPath } : undefined,
   );
 
   const canEditCurrentFile = createMemo(() => {

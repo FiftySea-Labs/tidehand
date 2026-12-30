@@ -1,9 +1,9 @@
 import { Show } from 'solid-js';
-import { createHostQuery } from '../../app/host';
+import { createProjectFileQuery } from './project-file-query';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { Icon } from '../../ui/icons';
-import type { ProjectActiveSelection, ProjectFileReadResult } from './live-types';
+import type { ProjectActiveSelection } from './live-types';
 import { preprocessProjectReadingMarkdown } from './project-file-utils';
 
 export function ProjectSecondaryDocPane(props: {
@@ -14,11 +14,7 @@ export function ProjectSecondaryDocPane(props: {
 }) {
   const { t, formatError } = usePreferences();
 
-  const fileQuery = createHostQuery<ProjectFileReadResult>(
-    'projects.files.read',
-    () => ({ projectId: props.projectId, relPath: props.selection.relPath }),
-    true,
-  );
+  const fileQuery = createProjectFileQuery(() => ({ projectId: props.projectId, relPath: props.selection.relPath }));
 
   const isMd = () => {
     const ext = fileQuery.data()?.ext?.toLowerCase() ?? '';

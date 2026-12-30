@@ -3,9 +3,35 @@
  * `localStorage` fallback), strictly scoped by `hostId` to keep local & remote drafts isolated.
  */
 
+const DRAFT_WINDOW_KEY = 'tidehand.project.draftWindow';
+let fallbackWindowId: string | undefined;
+
+// Electron windows share IndexedDB and localStorage. Session storage survives
+// a renderer reload but belongs to the new window, never the source editor.
+function draftWindowId() {
+  try {
+    return sessionStorage.getItem(DRAFT_WINDOW_KEY) ?? fallbackWindowId;
+  } catch {
+    return fallbackWindowId;
+  }
+}
+
+export function startIndependentDraftWindow() {
+  if (draftWindowId()) return;
+  const id = crypto.randomUUID();
+  try {
+    sessionStorage.setItem(DRAFT_WINDOW_KEY, id);
+  } catch {
+    fallbackWindowId = id;
+  }
+}
+
 export function projectDraftScope(host?: { hostId: string; effectiveAcl?: { principalId?: string } | null }) {
-  if (!host) return 'local';
-  return host.hostId + '::account:' + encodeURIComponent(host.effectiveAcl?.principalId ?? 'unresolved');
+  const base = host
+    ? host.hostId + '::account:' + encodeURIComponent(host.effectiveAcl?.principalId ?? 'unresolved')
+    : 'local';
+  const id = draftWindowId();
+  return id ? base + '::window:' + id : base;
 }
 
 export interface StoredProjectDraft {
@@ -87,7 +113,7 @@ function removeFallback(key: string): void {
   }
 }
 
-async function pruneOldDrafts(db: IDBDatabase): Promise<void> {
+async function pruneOldDrafts(db: IDBDatabase, scope: string): Promise<void> {
   try {
     const all = await new Promise<StoredProjectDraft[]>((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
@@ -96,10 +122,12 @@ async function pruneOldDrafts(db: IDBDatabase): Promise<void> {
       req.onerror = () => resolve([]);
     });
     const now = Date.now();
-    const managed = all.filter((d) => d.hostId === 'local' || d.hostId.includes('::account:'));
+    const managed = all.filter(
+      (d) => d.hostId === 'local' || d.hostId.startsWith('local::window:') || d.hostId.includes('::account:'),
+    );
     const expired = managed.filter((d) => !d.pendingDecision && now - d.updatedAt > DRAFT_TTL_MS);
     const alive = managed
-      .filter((d) => !d.pendingDecision && now - d.updatedAt <= DRAFT_TTL_MS)
+      .filter((d) => d.hostId === scope && !d.pendingDecision && now - d.updatedAt <= DRAFT_TTL_MS)
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const overflow = alive.slice(MAX_DRAFTS);
     const toDelete = [...expired, ...overflow];
@@ -184,7 +212,7 @@ export async function saveProjectDraft(params: {
       resolve();
     }
   });
-  void pruneOldDrafts(db);
+  void pruneOldDrafts(db, entry.hostId);
 }
 
 export async function deleteProjectDraft(hostId: string, projectId: string, relPath: string): Promise<void> {
@@ -227,7 +255,9 @@ export async function clearProjectDraftsForHost(hostId: string): Promise<void> {
       resolve([]);
     }
   });
-  const matching = all.filter((d) => d.hostId === scope || d.hostId.startsWith(scope + '::account:'));
+  const matching = all.filter(
+    (d) => d.hostId === scope || d.hostId.startsWith(scope + '::account:') || d.hostId.startsWith(scope + '::window:'),
+  );
   if (matching.length === 0) return;
   await new Promise<void>((resolve) => {
     try {

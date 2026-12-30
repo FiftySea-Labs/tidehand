@@ -63,11 +63,10 @@ export function createDirectoryShortcuts(projectId: () => string, revision: () =
   const [active, setActive] = createSignal<string>();
   const [temporary, setTemporary] = createSignal<string[]>();
   const [verified, setVerified] = createSignal<{
-    scope: string;
     key: string;
     available: Set<string>;
-    visiblePins: Set<string>;
   }>();
+  const [visiblePins, setVisiblePins] = createSignal<{ scope: string; paths: Set<string> }>();
   const chosen = createMemo(() => prefs().sets.find((set) => set.name === active()));
   const selected = () => chosen()?.paths ?? temporary();
   const validationKey = createMemo(() =>
@@ -107,9 +106,22 @@ export function createDirectoryShortcuts(projectId: () => string, revision: () =
     let cancelled = false;
     const pending = [...new Set([...(selected() ?? []), ...prefs().pinned, ...prefs().recent])];
     const scope = accessKey();
-    const previous = verified();
     const available = new Set<string>();
-    const visiblePins = new Set<string>();
+    const pins = new Set(prefs().pinned);
+    setVisiblePins((prev) => {
+      if (prev?.scope !== scope) return;
+      return { scope, paths: new Set([...prev.paths].filter((dir) => pins.has(dir))) };
+    });
+    const isCurrent = () => !cancelled && validationKey() === token;
+    function recordPin(dir: string, allowed: boolean) {
+      if (!pins.has(dir) || !isCurrent()) return;
+      setVisiblePins((previous) => {
+        const paths = new Set(previous?.scope === scope ? previous.paths : []);
+        if (allowed) paths.add(dir);
+        else paths.delete(dir);
+        return { scope, paths };
+      });
+    }
     async function check() {
       for (let i = 0; i < pending.length; i += 3) {
         if (cancelled || validationKey() !== token) return;
@@ -120,19 +132,15 @@ export function createDirectoryShortcuts(projectId: () => string, revision: () =
                 projectId: projectId(),
                 relDir: dir,
               });
-              if (result.relDir === dir) {
-                available.add(dir);
-                visiblePins.add(dir);
-              }
+              if (result.relDir === dir) available.add(dir);
+              recordPin(dir, result.relDir === dir);
             } catch (error) {
-              if (previous?.scope === scope && previous.visiblePins.has(dir) && isTransientDirectoryError(error)) {
-                visiblePins.add(dir);
-              }
+              if (!isTransientDirectoryError(error)) recordPin(dir, false);
             }
           }),
         );
       }
-      if (!cancelled && validationKey() === token) setVerified({ scope, key: token, available, visiblePins });
+      if (isCurrent()) setVerified({ key: token, available });
     }
     void check();
     return () => {
@@ -191,7 +199,7 @@ export function createDirectoryShortcuts(projectId: () => string, revision: () =
       setTemporary(dirs);
     },
     pinned: () =>
-      verified()?.scope === accessKey() ? prefs().pinned.filter((dir) => verified()?.visiblePins.has(dir)) : [],
+      visiblePins()?.scope === accessKey() ? prefs().pinned.filter((dir) => visiblePins()?.paths.has(dir)) : [],
     recent: () => visible(prefs().recent).filter((dir) => !prefs().pinned.includes(dir)),
     toggle(dir: string) {
       const { pinned } = prefs();

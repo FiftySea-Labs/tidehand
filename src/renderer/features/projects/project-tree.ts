@@ -24,6 +24,7 @@ const TRANSIENT_READ_ERRORS = new Set([
   'NETWORK_ERROR',
   'DISCONNECTED',
   'CONNECTION_CLOSED',
+  'TRANSPORT_CLOSED',
   'TIMEOUT',
 ]);
 export function isTransientDirectoryError(error: unknown) {

@@ -4,6 +4,7 @@ import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
+import { startIndependentDraftWindow } from './editor/projectDraftStore';
 import { consumeProjectHashParams } from './editor/projectHashParams';
 import type { ProjectActiveSelection as Entry } from './live-types';
 import { validDirectory } from './project-entry-navigation';
@@ -199,11 +200,13 @@ export function createProjectWorkspace(options: {
       const applyHash = () => {
         const target = consumeProjectHashParams(id);
         if (!target) return;
-        interrupt();
         if (target.hostId !== undefined && target.hostId !== (remote.activeHost()?.hostId ?? 'local')) {
+          cleared = true;
           toast.error(t('desktop.projects.wrongFileHost'));
           return;
         }
+        interrupt();
+        if (target.hostId !== undefined && target.file) startIndependentDraftWindow();
         if (target.file) options.open({ kind: 'file', relPath: target.file });
         if (target.sessionId) options.session(target.sessionId);
       };

@@ -139,3 +139,14 @@ it('does not open a file on a different host while the new window starts', async
   expect(state.selection()).toBeUndefined();
   expect(window.location.hash).toBe('#/projects/p');
 });
+
+it('preserves the current host workspace when the new window target is rejected', async () => {
+  localStorage.setItem(key, JSON.stringify(saved));
+  window.history.replaceState(null, '', '#/projects/p?file=notes.md&host=another');
+  const probe = mount();
+  await flushUi();
+  window.dispatchEvent(new Event('focus'));
+  window.dispatchEvent(new Event('blur'));
+  expect(probe.selection()?.relPath).not.toBe('notes.md');
+  expect(JSON.parse(localStorage.getItem(key)!).tabs).toEqual(saved.tabs);
+});

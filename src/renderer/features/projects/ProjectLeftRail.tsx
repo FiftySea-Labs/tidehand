@@ -120,21 +120,36 @@ export function ProjectLeftRail(props: {
   const root = () => tree.listing('')?.data;
   const [reveal, setReveal] = createSignal<string>();
   createEffect(
-    () => {
-      const path = reveal();
-      if (!path || !root()) return;
-      const entries = tree.listing(parentDir(path))?.data?.entries;
-      if (entries?.some((entry) => entry.relPath === path)) return path;
-    },
+    () => (props.railTab === 'files' && !fileSearch().trim() ? reveal() : undefined),
     (path) => {
-      if (!path) return;
-      const frame = requestAnimationFrame(() => {
-        const row = rail?.querySelector<HTMLElement>(`[data-project-entry="${CSS.escape(path)}"]`);
-        row?.scrollIntoView({ block: 'nearest' });
-        row?.focus({ preventScroll: true });
-        setReveal(undefined);
-      });
-      return () => cancelAnimationFrame(frame);
+      if (!path || !rail) return;
+      // Descendant reads can settle before their ancestors. Wait for the
+      // actual row, including the deferred mount of disclosure content.
+      const selector = `[data-project-entry="${CSS.escape(path)}"]`;
+      let frame: number | undefined;
+      const focusRow = () => {
+        if (frame !== undefined || !rail?.querySelector(selector)) return;
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          const row = rail?.querySelector<HTMLElement>(selector);
+          if (reveal() !== path || !row?.isConnected) return;
+          row.scrollIntoView({ block: 'nearest' });
+          row.focus({ preventScroll: true });
+          setReveal(undefined);
+        });
+      };
+      const observer = new MutationObserver(focusRow);
+      observer.observe(rail, { childList: true, subtree: true });
+      const cancel = () => setReveal(undefined);
+      window.addEventListener('pointerdown', cancel, true);
+      window.addEventListener('keydown', cancel, true);
+      focusRow();
+      return () => {
+        observer.disconnect();
+        window.removeEventListener('pointerdown', cancel, true);
+        window.removeEventListener('keydown', cancel, true);
+        if (frame !== undefined) cancelAnimationFrame(frame);
+      };
     },
   );
 

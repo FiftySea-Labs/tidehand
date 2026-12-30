@@ -1,3 +1,4 @@
+import { requestTree } from '../../src/renderer/features/projects/project-directory-shortcuts';
 import { createSignal } from 'solid-js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ProjectLeftRail } from '../../src/renderer/features/projects/ProjectLeftRail';
@@ -220,4 +221,48 @@ it('does not render a transport error as an empty folder and supports retry', as
   await flushUi();
   expect(row('draft.md')).toBeTruthy();
   expect(view!.container.querySelector('.project-tree-retry')).toBeNull();
+});
+
+it('keeps root and child rows when the relay transport closes in flight', async () => {
+  let cut = false;
+  const { row, toggle, refresh } = await mount((dir) => {
+    if (cut) throw new Error('TRANSPORT_CLOSED');
+    return listing(dir);
+  });
+  await toggle();
+  const root = row('draft.md');
+  const child = row('Docs/note.md');
+  cut = true;
+  await refresh();
+  expect(row('draft.md')).toBe(root);
+  expect(row('Docs/note.md')).toBe(child);
+  cut = false;
+  await refresh();
+  expect(row('Docs/note.md')).toBe(child);
+});
+
+it('focuses a revealed file even when a deeper reply arrives before its parent', async () => {
+  const parent = Promise.withResolvers<ReturnType<typeof listing>>();
+  const { row } = await mount((dir) => (dir === 'Docs' ? parent.promise : listing(dir)));
+  const path = 'Docs/Sub/note.md';
+  requestTree({ projectId: 'first', action: 'reveal', path });
+  await flushUi();
+  await new Promise(requestAnimationFrame);
+  parent.resolve({ ...listing('Docs'), entries: [{ kind: 'dir', relPath: 'Docs/Sub', name: 'Sub', ext: '' }] });
+  await vi.waitFor(() => expect(row(path)).toBeTruthy());
+  await vi.waitFor(() => expect(document.activeElement === row(path)).toBe(true));
+});
+
+it('cancels a pending reveal if the user starts another interaction', async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof listing>>();
+  const { row } = await mount((dir) => (dir ? pending.promise : listing()));
+  requestTree({ projectId: 'first', action: 'reveal', path: 'Docs/note.md' });
+  await flushUi();
+  row('draft.md')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  row('draft.md')!.focus();
+  pending.resolve(listing('Docs'));
+  await flushUi();
+  await new Promise(requestAnimationFrame);
+  expect(row('Docs/note.md')).toBeTruthy();
+  expect(document.activeElement).toBe(row('draft.md'));
 });
