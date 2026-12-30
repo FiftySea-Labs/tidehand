@@ -1,23 +1,31 @@
+import type { ProjectFsDeltaEvent } from '../../../shared/projects';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { Show } from 'solid-js';
-import { createHostQuery } from '../../app/host';
+import { createProjectFileQuery } from './project-file-query';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { Icon } from '../../ui/icons';
-import type { ProjectActiveSelection, ProjectFileReadResult } from './live-types';
+import type { ProjectActiveSelection } from './live-types';
 import { preprocessProjectReadingMarkdown } from './project-file-utils';
 
 export function ProjectSecondaryDocPane(props: {
   projectId: string;
   selection: ProjectActiveSelection;
+  lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
   onFocusInMain: (sel: ProjectActiveSelection) => void;
   onClose: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
 
-  const fileQuery = createHostQuery<ProjectFileReadResult>(
-    'projects.files.read',
-    () => ({ projectId: props.projectId, relPath: props.selection.relPath }),
-    true,
+  const fileQuery = createProjectFileQuery(() => ({ projectId: props.projectId, relPath: props.selection.relPath }));
+
+  createKeyedEffect(
+    () => props.lastFsDelta,
+    (delta) => {
+      const event = delta?.event;
+      if (event?.projectId !== props.projectId) return;
+      if (event.fullRefresh || event.relPaths.includes(props.selection.relPath)) fileQuery.refresh();
+    },
   );
 
   const isMd = () => {
@@ -49,11 +57,35 @@ export function ProjectSecondaryDocPane(props: {
           </button>
         </div>
       </div>
-      <div class="project-file-scroll">
-        <Show when={fileQuery.data()} fallback={<p class="sidebar-empty">{t('common.state.loading')}</p>}>
+      <div class="project-file-body">
+        <Show
+          when={fileQuery.data()}
+          fallback={
+            <p class="sidebar-empty">
+              {fileQuery.error() ? formatError(fileQuery.error()).message : t('common.state.loading')}
+            </p>
+          }
+        >
           {(f) => (
             <div class="project-doc-measure">
-              <Show when={isMd()} fallback={<pre class="project-l2-card">{f().content ?? ''}</pre>}>
+              <Show
+                when={isMd()}
+                fallback={
+                  <Show
+                    when={f().content !== undefined}
+                    fallback={
+                      <Show
+                        when={f().mimeType?.startsWith('image/') && f().dataUrl}
+                        fallback={<p class="sidebar-empty">{t('desktop.projects.splitPreviewUnavailable')}</p>}
+                      >
+                        <img src={f().dataUrl} alt={f().name} style={{ 'max-width': '100%' }} />
+                      </Show>
+                    }
+                  >
+                    <pre class="project-l2-card">{f().content}</pre>
+                  </Show>
+                }
+              >
                 <MarkdownContent
                   text={preprocessProjectReadingMarkdown(f().content ?? '', f().relPath)}
                   scopeKey={`${props.projectId}:secondary:${f().relPath}`}

@@ -1,3 +1,14 @@
+import { createSignal } from 'solid-js';
+import {
+  createPreviewRemoteClientsState,
+  type RemoteHostPublicEntry,
+} from '../../src/renderer/features/remote/remote-clients-types';
+import {
+  deleteProjectDraft,
+  loadProjectDraft,
+  saveProjectDraft,
+  projectDraftScope,
+} from '../../src/renderer/features/projects/editor/projectDraftStore';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmbeddedBotChatPane } from '../../src/renderer/features/bots/EmbeddedBotChatPane';
 import type { ProjectEditableDocView } from '../../src/renderer/features/projects/ProjectEditableDocView';
@@ -91,11 +102,13 @@ let view: RenderedView | undefined;
 afterEach(() => {
   view?.unmount();
   view = undefined;
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '#/');
   localStorage.removeItem('tidehand.project.defaultMdDocMode');
   vi.restoreAllMocks();
 });
 
-async function mount(create = vi.fn()) {
+async function mount(create = vi.fn(), disk = () => 'saved', host?: () => RemoteHostPublicEntry) {
   const template = {
     id: 'note',
     label: 'Note',
@@ -107,6 +120,9 @@ async function mount(create = vi.fn()) {
   view = renderWithProviders(
     () => <ProjectPage project={project} bots={[bot]} groupChats={[]} flows={[]} canManage />,
     {
+      get remoteHost() {
+        return host?.();
+      },
       handlers: {
         'projects.get': () => ({
           project,
@@ -122,8 +138,8 @@ async function mount(create = vi.fn()) {
           ext: '.md',
           size: 5,
           mtimeMs: 1,
-          sha256: 'abc',
-          content: 'saved',
+          sha256: disk() === 'saved' ? 'abc' : disk(),
+          content: disk(),
           capability: { tier: 'editable', editable: true },
         }),
         'projects.conversations.list': () => ({ conversations: [] }),
@@ -169,6 +185,152 @@ describe('Project editor safeguards', () => {
       expect(readDefaultMarkdownDocMode()).toBe('source');
     },
   );
+
+  it('opens saved content in a separate draft scope and discards only that window draft', async () => {
+    const source = { hostId: 'local', projectId: 'docs', relPath: 'Old.md', draft: 'first window', baseSha256: 'abc' };
+    await saveProjectDraft(source);
+    window.history.replaceState(null, '', '#/projects/docs?file=Old.md&host=local');
+    const { button, click, label } = await mount();
+    await vi.waitFor(() => expect(button('.edit')?.dataset.path).toBe('Old.md'));
+    expect(button('.edit').textContent).toBe('saved');
+    await click('.edit');
+    const original = () => loadProjectDraft('local', 'docs', 'Old.md');
+    expect((await original())?.draft).toBe('first window');
+    expect((await loadProjectDraft(projectDraftScope(), 'docs', 'Old.md'))?.draft).toBe('unsaved');
+    await click('.project-doc-tab-close');
+    await label('Discard');
+    expect((await original())?.draft).toBe('first window');
+    expect(await loadProjectDraft(projectDraftScope(), 'docs', 'Old.md')).toBeNull();
+    await deleteProjectDraft('local', 'docs', 'Old.md');
+  });
+
+  it('isolates a manually reopened file after rejecting a different host at startup', async () => {
+    const original = { hostId: 'local', projectId: 'docs', relPath: 'Old.md', draft: 'source only', baseSha256: 'abc' };
+    await saveProjectDraft(original);
+    try {
+      window.history.replaceState(null, '', '#/projects/docs?file=Old.md&host=another');
+      const { root, button, click, label } = await mount();
+      expect(root.querySelector('.project-doc-tab')).toBeNull();
+      await click('.open');
+      await vi.waitFor(() => expect(button('.edit')?.dataset.path).toBe('Old.md'));
+      expect(button('.edit').textContent).toBe('saved');
+      await click('.edit');
+      await click('.project-doc-tab-close');
+      await label('Discard');
+      expect((await loadProjectDraft('local', 'docs', 'Old.md'))?.draft).toBe('source only');
+    } finally {
+      await deleteProjectDraft('local', 'docs', 'Old.md');
+    }
+  });
+
+  it('resubscribes once per relay connection even while the same project stays open', async () => {
+    const remote = createPreviewRemoteClientsState('multi').hosts[0]!;
+    const [epoch, setEpoch] = createSignal(1);
+    await mount(
+      vi.fn(),
+      () => 'saved',
+      () => ({
+        ...remote,
+        connectionState: epoch()
+          ? { kind: 'online', route: 'relay', connectedAt: epoch() }
+          : { kind: 'reconnecting', attempt: 1, nextRetryAt: 20 },
+      }),
+    );
+    const starts = () => view!.bridge.calls.filter((call) => call.action === 'projects.watchStart').length;
+    expect(starts()).toBe(1);
+    setEpoch(0);
+    await flushUi();
+    expect(starts()).toBe(1);
+    setEpoch(2);
+    await flushUi();
+    expect(starts()).toBe(2);
+    setEpoch(3);
+    await flushUi();
+    expect(starts()).toBe(3);
+  });
+
+  it('refreshes clean main and split files on remote changes without replacing a later edit', async () => {
+    let disk = 'saved';
+    const { root, button, click } = await mount(vi.fn(), () => disk);
+    await click('.create');
+    await click('.open');
+    await vi.waitFor(() => expect(button('.edit')?.textContent).toBe('saved'));
+    button('.project-doc-tab[title="New.md"]').dispatchEvent(new MouseEvent('click', { altKey: true, bubbles: true }));
+    await vi.waitFor(() => expect(root.querySelector('.project-secondary-doc-pane')?.textContent).toContain('saved'));
+    const notify = () =>
+      view!.bridge.emit({
+        runtime: {
+          kind: 'project_fs_changed',
+          projectId: 'docs',
+          relPaths: ['Old.md', 'New.md'],
+          fullRefresh: false,
+          manifestChanged: false,
+          automationsChanged: false,
+          memoryChanged: false,
+        },
+      });
+    disk = 'changed from phone';
+    notify();
+    await flushUi();
+    expect(button('.edit').textContent).toBe(disk);
+    expect(root.querySelector('.project-secondary-doc-pane')?.textContent).toContain(disk);
+    await click('.edit');
+    disk = 'changed from tablet';
+    notify();
+    await flushUi();
+    expect(button('.edit').textContent).toBe('unsaved');
+    expect(root.querySelector('.project-secondary-doc-pane')?.textContent).toContain(disk);
+    expect(root.querySelector('.project-external-conflict-banner')).toBeTruthy();
+    await deleteProjectDraft('local', 'docs', 'Old.md');
+  });
+
+  it('targets a background tab and cancels a bulk close without losing edits or the split', async () => {
+    const { root, button, click, label } = await mount();
+    await click('.create');
+    await click('.open');
+    await click('.edit');
+    const menu = async (text: string) => {
+      button('.project-doc-tab[title="New.md"]').dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      );
+      await vi.waitFor(() => expect(document.querySelector('.project-tab-menu button')).toBeTruthy());
+      const item = [...document.querySelectorAll<HTMLButtonElement>('.project-tab-menu button')].find(
+        (el) => el.textContent?.trim() === text,
+      );
+      expect(item).toBeTruthy();
+      item!.click();
+      await flushUi();
+    };
+    await menu('Open in Split View');
+    expect(button('.edit').dataset.path).toBe('Old.md');
+    await menu('Close Other Tabs');
+    await label('Keep editing');
+    expect(root.querySelectorAll('.project-doc-tab')).toHaveLength(2);
+    expect(root.querySelector('.project-secondary-doc-pane')).toBeTruthy();
+    expect(button('.edit').textContent).toBe('unsaved');
+    await menu('Close Other Tabs');
+    await label('Discard');
+    expect(root.querySelectorAll('.project-doc-tab')).toHaveLength(1);
+    expect(root.querySelector('.project-secondary-doc-pane')).toBeNull();
+    expect(button('.edit').dataset.path).toBe('New.md');
+  });
+
+  it('lets a keyboard user close only the target and keep the active draft', async () => {
+    const { root, button, click } = await mount();
+    await click('.create');
+    await click('.open');
+    await click('.edit');
+    button('.project-doc-tab[title="New.md"]').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }),
+    );
+    await flushUi();
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.project-tab-menu button')];
+    buttons.find((el) => el.textContent?.trim() === 'Close Tab')!.click();
+    await flushUi();
+    expect(root.querySelectorAll('.project-doc-tab')).toHaveLength(1);
+    expect(root.querySelector('dialog')).toBeNull();
+    expect(button('.edit').textContent).toBe('unsaved');
+  });
 
   it('does nothing at a history boundary and guards real back and forward requests', async () => {
     const { root, button, click, label } = await mount();

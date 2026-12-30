@@ -134,6 +134,8 @@ export interface HostQueryOptions {
   debounceMs?: number;
   /** Controls host-scoped SWR caching (`'swr'` default for cacheable reads, `'none'` to disable). */
   cache?: 'swr' | 'none';
+  /** Local-only partition for both cached results and in-flight reads. Never sent over RPC. */
+  partition?: () => string;
   /** Optional reactive gate that defers individual RPCs while a composite hydration is in flight. */
   deferFetch?: () => boolean;
   /**
@@ -263,10 +265,14 @@ export function createHostQuery<T>(
     return input !== undefined && isSwrCacheableAction(action, input);
   };
 
+  const keyFor = (input: Data, partition?: string) => {
+    const key = stableQueryKey(input);
+    return partition === undefined ? key : JSON.stringify([partition, key]);
+  };
   const currentScopedKey = () => {
     const input = params();
     if (input === undefined) return undefined;
-    return `${hostScope()}\u0000${stableQueryKey(input)}`;
+    return `${hostScope()}\u0000${keyFor(input, options?.partition?.())}`;
   };
 
   const watchedScopes = options?.scopes ?? inferWatchedScopes(action);
@@ -306,11 +312,12 @@ export function createHostQuery<T>(
   createEffect(
     () => ({
       input: params(),
+      partition: options?.partition?.(),
       scope: hostScope(),
       generation: generation(),
       deferred: Boolean(options?.deferFetch?.()),
     }),
-    ({ input, scope, generation: gen, deferred }) => {
+    ({ input, partition, scope, generation: gen, deferred }) => {
       const version = ++lastVersion;
       const isExplicitRefresh = gen !== lastGeneration;
       lastGeneration = gen;
@@ -323,7 +330,7 @@ export function createHostQuery<T>(
         return;
       }
 
-      const paramsKey = stableQueryKey(input);
+      const paramsKey = keyFor(input, partition);
       const scopedKey = `${scope}\u0000${paramsKey}`;
       const isNewKey = lastScopedKey !== scopedKey;
       lastScopedKey = scopedKey;
@@ -458,7 +465,7 @@ export function createHostQuery<T>(
       if (s.key === sk && s.data !== undefined) return s.data;
       const input = params();
       if (isSwrForInput(input)) {
-        return getQueryCacheEntry<T>(action, stableQueryKey(input!), hostScope())?.data;
+        return getQueryCacheEntry<T>(action, keyFor(input!, options?.partition?.()), hostScope())?.data;
       }
       return undefined;
     },
@@ -473,7 +480,10 @@ export function createHostQuery<T>(
       const s = state();
       if (s.key === sk) return s.loading;
       const input = params();
-      if (isSwrForInput(input) && getQueryCacheEntry<T>(action, stableQueryKey(input!), hostScope()) !== undefined) {
+      if (
+        isSwrForInput(input) &&
+        getQueryCacheEntry<T>(action, keyFor(input!, options?.partition?.()), hostScope()) !== undefined
+      ) {
         return false;
       }
       return true;
@@ -485,7 +495,9 @@ export function createHostQuery<T>(
       if (s.key === sk && s.data !== undefined) return s.offlineFallback === true;
       const input = params();
       if (isSwrForInput(input)) {
-        return getQueryCacheEntry<T>(action, stableQueryKey(input!), hostScope())?.fromOfflineDisk === true;
+        return (
+          getQueryCacheEntry<T>(action, keyFor(input!, options?.partition?.()), hostScope())?.fromOfflineDisk === true
+        );
       }
       return false;
     },

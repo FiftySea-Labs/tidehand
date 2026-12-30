@@ -281,7 +281,8 @@ export default function ProjectDetailScreen() {
     setLoading,
   });
 
-  const { searchHits, searchConvs, topTags } = useProjectSearchAndTags({
+  const searchResults = useProjectSearchAndTags({
+    accessKey: JSON.stringify([activeHostId, effectiveAcl?.principalId, effectiveAcl?.aclVersion]),
     projectId,
     supportsV2,
     isOnline,
@@ -802,9 +803,7 @@ export default function ProjectDetailScreen() {
       filter={fileFilter}
       sort={fileSort}
       searchQuery={searchQuery}
-      searchHits={searchHits}
-      searchConversations={searchConvs}
-      topTags={topTags}
+      {...searchResults}
       supportsSearch={supportsV2}
       supportsV6={supportsV6 && isOnline}
       wordCountSummary={wordCountSummary}
@@ -870,7 +869,7 @@ export default function ProjectDetailScreen() {
         padShowSplitChat={padShowSplitChat}
         onToggleSplit={() => setPadShowSplitChat((v) => !v)}
         onBack={() => setOpenedFile(null)}
-        onSaveContent={(content) => fileEditing.handleSaveFile(content)}
+        onSaveContent={fileEditing.handleSaveFile}
         onPatchFrontmatter={handleViewerPatchFrontmatter}
         onPickInsertImage={fileEditing.handlePickInsertMarkdownImage}
         onResolveLocalImage={fileEditing.handleResolveLocalImage}

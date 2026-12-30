@@ -43,7 +43,7 @@ export function ModelRuntimes() {
   const [lastFailedAction, setLastFailedAction] = createSignal<FailedRuntimeAction | undefined>();
 
   const unsubscribe = desktopBridge()?.subscribe((event) => {
-    if (event.runtime) {
+    if (event.runtime && 'phase' in event.runtime) {
       const next = event.runtime;
       setLiveRuntimes((prev) => ({ ...prev, [next.kind]: next }));
       if (next.phase === 'ready' || next.phase === 'failed') {

@@ -24,7 +24,6 @@ import type {
   MobileProjectFileReadResult,
   MobileProjectFrontmatterValue,
   MobileProjectSchedulesSummary,
-  MobileProjectSearchFileHit,
   MobileProjectSearchResult,
 } from './projectClient';
 import type { MobileProjectPropertiesSummary } from './projectGovernanceClient';
@@ -40,59 +39,62 @@ export function useProjectSearchAndTags(params: {
   supportsV2: boolean;
   isOnline: boolean;
   searchQuery: string;
+  accessKey: string;
   searchProject: (input: { projectId: string; query: string; limit?: number }) => Promise<MobileProjectSearchResult>;
   getProjectPropertiesSummary: (projectId: string) => Promise<MobileProjectPropertiesSummary>;
 }) {
   const { projectId, supportsV2, isOnline, searchQuery, searchProject, getProjectPropertiesSummary } = params;
-  const [searchHits, setSearchHits] = useState<MobileProjectSearchFileHit[]>([]);
-  const [searchConvs, setSearchConvs] = useState<MobileProjectConversationSummary[]>([]);
-  const [topTags, setTopTags] = useState<Array<{ tag: string; count: number }>>([]);
+  const query = searchQuery.trim();
+  const scope = JSON.stringify([params.accessKey, projectId, supportsV2, isOnline]);
+  const key = JSON.stringify([scope, query]);
+  const [results, setResults] = useState<{ key: string; data?: MobileProjectSearchResult }>();
+  const [tags, setTags] = useState<{ scope: string; items: Array<{ tag: string; count: number }> }>();
 
   useEffect(() => {
-    if (!projectId || !supportsV2 || !isOnline || !searchQuery.trim()) {
-      setSearchHits([]);
-      setSearchConvs([]);
-      return;
-    }
+    setResults(undefined);
+    if (!projectId || !supportsV2 || !isOnline || !query) return;
     let cancelled = false;
     const timer = setTimeout(() => {
-      void searchProject({ projectId, query: searchQuery.trim(), limit: 25 })
-        .then((res) => {
-          if (cancelled) return;
-          setSearchHits(res.files ?? []);
-          setSearchConvs(res.conversations ?? []);
+      void searchProject({ projectId, query, limit: 25 })
+        .then((data) => {
+          if (!cancelled) setResults({ key, data });
         })
         .catch(() => {
-          if (cancelled) return;
-          setSearchHits([]);
-          setSearchConvs([]);
+          if (!cancelled) setResults({ key });
         });
     }, 150);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOnline, projectId, searchProject, searchQuery, supportsV2]);
+  }, [isOnline, projectId, searchProject, key, query, supportsV2]);
 
   useEffect(() => {
     if (!projectId || !supportsV2 || !isOnline) {
-      setTopTags([]);
+      setTags(undefined);
       return;
     }
     let cancelled = false;
     void getProjectPropertiesSummary(projectId)
       .then((res) => {
-        if (!cancelled) setTopTags(res.tags ?? []);
+        if (!cancelled) setTags({ scope, items: res.tags ?? [] });
       })
       .catch(() => {
-        if (!cancelled) setTopTags([]);
+        if (!cancelled) setTags(undefined);
       });
     return () => {
       cancelled = true;
     };
-  }, [getProjectPropertiesSummary, isOnline, projectId, supportsV2]);
+  }, [getProjectPropertiesSummary, isOnline, projectId, supportsV2, scope]);
 
-  return { searchHits, searchConvs, topTags };
+  const result = results?.key === key ? results : undefined;
+  const searchState = !isOnline ? 'offline' : !result ? 'pending' : result.data ? 'ready' : 'failed';
+  return {
+    searchHits: result?.data?.files ?? [],
+    searchConversations: result?.data?.conversations ?? [],
+    topTags: tags?.scope === scope ? tags.items : [],
+    searchState,
+  } as const;
 }
 
 export function useProjectStudioLoaders(params: {

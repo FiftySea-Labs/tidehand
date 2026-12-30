@@ -607,3 +607,125 @@
   background: transparent;
   cursor: pointer;
 }
+
+.project-type-filter {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--muted);
+  position: relative;
+}
+
+.project-type-filter > .icon {
+  position: absolute;
+  left: 8px;
+  pointer-events: none;
+}
+
+.project-type-filter .select-menu-trigger.is-ghost {
+  min-width: 0;
+  padding: 4px 8px 4px 28px;
+  gap: 4px;
+  min-height: 28px;
+  font-weight: 500;
+}
+
+.project-type-filter.is-filtered .select-menu-trigger,
+.project-rail-actions .icon-button.is-sorted {
+  color: var(--text);
+  background: var(--selected);
+}
+
+.project-type-filter.is-filtered > .icon {
+  color: var(--accent);
+}
+
+.project-rail-toolbar .project-rail-actions .icon-button {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.project-tree-scroll {
+  scrollbar-gutter: stable;
+}
+
+.project-tree-scroll .project-tree-row {
+  padding: 4px;
+  gap: 4px;
+  min-height: 32px;
+}
+
+.project-tree-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.project-tree-scroll .project-tree-row.is-selected {
+  color: var(--text);
+  background: var(--selected);
+}
+
+.project-tree-scroll .project-tree-row > .icon {
+  color: var(--muted);
+}
+
+.project-tree-scroll .project-tree-row.is-selected > .icon {
+  color: var(--accent);
+}
+
+.project-tree-scroll .project-tree-tag {
+  min-width: 0;
+  max-width: 28%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-tree-toggle,
+.project-tree-spacer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  color: var(--muted);
+  background: transparent;
+}
+
+.project-tree-toggle:hover {
+  color: var(--text);
+  background: var(--hover);
+  cursor: pointer;
+}
+
+.project-tree-children {
+  margin-left: min(14px, max(0px, 100% - 152px));
+  box-shadow: inset 1px 0 var(--line);
+}
+
+.project-tree-retry,
+.project-tree-empty {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.project-tree-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.project-tree-retry:hover {
+  color: var(--text);
+  background: var(--hover);
+}

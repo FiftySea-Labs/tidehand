@@ -17,11 +17,9 @@ interface Source {
 export async function loadProjectFolder(source: Source) {
   const { online, relDir, current, publish } = source;
   if (!current()) return;
-  if (!online && source.lastSeen?.relDir === relDir) {
-    publish(source.lastSeen, 'cached');
-    return;
-  }
-  publish(null, 'loading');
+  // The caller verifies host, principal, grant version, project, filter and order.
+  const previous = source.lastSeen?.relDir === relDir ? source.lastSeen : undefined;
+  if (!previous) publish(null, 'loading');
   if (online) {
     try {
       const result = await source.network();
@@ -40,6 +38,10 @@ export async function loadProjectFolder(source: Source) {
         return;
       }
     }
+  }
+  if (previous) {
+    publish(previous, 'cached');
+    return;
   }
   const cached = source.cache ? await readLocalPage(source.cache()) : null;
   if (!current()) return;

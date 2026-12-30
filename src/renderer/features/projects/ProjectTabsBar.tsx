@@ -1,5 +1,7 @@
+import { createProjectTabMenu } from './ProjectTabMenu';
+import type { TabCloseMode } from './useProjectTabs';
 import { SelectMenu } from '../../ui/SelectMenu';
-import { createEffect, For, Show } from 'solid-js';
+import { createEffect, For, Show, onCleanup } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import type { ProjectActiveSelection } from './live-types';
@@ -7,6 +9,7 @@ import type { ProjectActiveSelection } from './live-types';
 import { tabLabel } from './projectDocumentState';
 
 export function ProjectTabsBar(props: {
+  projectId: string;
   closed?: readonly ProjectActiveSelection[];
   tabs: readonly ProjectActiveSelection[];
   active?: ProjectActiveSelection;
@@ -17,18 +20,29 @@ export function ProjectTabsBar(props: {
   onBack: () => void;
   onForward: () => void;
   onSelectTab: (sel: ProjectActiveSelection) => void;
-  onCloseTab: (relPath: string) => void;
+  onCloseTab: (relPath: string, mode?: TabCloseMode) => void;
   onOpenSecondary: (sel: ProjectActiveSelection) => void;
   onCloseSecondary: () => void;
 }) {
+  const menu = createProjectTabMenu(props);
   let strip!: HTMLDivElement;
+  let openFrame: number | undefined;
+  onCleanup(() => cancelAnimationFrame(openFrame ?? 0));
   createEffect(
     () => props.active?.relPath,
     () => {
-      const frame = requestAnimationFrame(() =>
-        strip?.querySelector('[aria-selected=true]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }),
-      );
-      return () => cancelAnimationFrame(frame);
+      const reveal = () => {
+        if (strip && !menu.current()) {
+          strip.querySelector('[aria-selected=true]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+        }
+      };
+      const frame = requestAnimationFrame(reveal);
+      const resize = new ResizeObserver(reveal);
+      if (strip) resize.observe(strip);
+      return () => {
+        cancelAnimationFrame(frame);
+        resize.disconnect();
+      };
     },
   );
   const { t } = usePreferences();
@@ -57,7 +71,16 @@ export function ProjectTabsBar(props: {
           </button>
         </div>
 
-        <div class="project-tabs-strip" ref={strip}>
+        <div
+          class="project-tabs-strip"
+          ref={strip}
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey || e.shiftKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+            const before = strip.scrollLeft;
+            strip.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+            if (before !== strip.scrollLeft) e.preventDefault();
+          }}
+        >
           <For each={props.tabs}>
             {(tab) => {
               const isActive = () => props.active?.relPath === tab.relPath && props.active?.kind === tab.kind;
@@ -66,8 +89,26 @@ export function ProjectTabsBar(props: {
                 <div
                   role="tab"
                   tabindex={isActive() ? 0 : -1}
+                  aria-haspopup="menu"
+                  aria-expanded={menu.current()?.tab === tab ? 'true' : 'false'}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const anchor = e.currentTarget;
+                    const point = { x: e.clientX, y: e.clientY };
+                    // Settle the strip's pending scroll before the portal subscribes to scroll dismissal.
+                    cancelAnimationFrame(openFrame ?? 0);
+                    openFrame = requestAnimationFrame(() => {
+                      if (anchor.isConnected && props.tabs.includes(tab)) menu.open(tab, anchor, point);
+                    });
+                  }}
                   onKeyDown={(e) => {
                     if (e.target !== e.currentTarget || e.isComposing) return;
+                    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                      e.preventDefault();
+                      menu.open(tab, e.currentTarget);
+                      return;
+                    }
                     const offset = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
                     if (!offset) return;
                     e.preventDefault();
@@ -100,7 +141,7 @@ export function ProjectTabsBar(props: {
                   <button
                     type="button"
                     class="project-doc-tab-close"
-                    aria-label={t('desktop.base.close')}
+                    aria-label={t('desktop.projects.closeTab')}
                     onClick={(e) => {
                       e.stopPropagation();
                       props.onCloseTab(tab.relPath);
@@ -178,6 +219,7 @@ export function ProjectTabsBar(props: {
           </Show>
         </div>
       </div>
+      <menu.Menu />
     </Show>
   );
 }

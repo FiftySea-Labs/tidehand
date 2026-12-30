@@ -48,6 +48,18 @@
     color 120ms ease;
 }
 
+.project-tab-menu .project-popover-item:disabled {
+  color: var(--muted);
+  opacity: 0.6;
+  cursor: default;
+  background: transparent;
+}
+
+.project-tab-menu .project-popover-item:focus-visible {
+  background: var(--hover);
+}
+
+.project-doc-tab[aria-expanded="true"],
 .project-doc-tab:hover {
   background: var(--quiet);
   color: var(--text);
@@ -60,7 +72,7 @@
 }
 
 .project-doc-tab.is-secondary {
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow: inset 0 0 0 1px var(--field-line);
 }
 
 .project-doc-tab-label {
@@ -530,4 +542,47 @@
 }
 .project-tab-picker .select-menu-value {
   display: none;
+}
+
+.project-document-workspace {
+  container: project-documents / inline-size;
+}
+
+.project-secondary-doc-pane .project-file-toolbar .project-file-crumb {
+  flex: 1 1 80px;
+}
+
+.project-secondary-doc-pane .project-file-toolbar .project-file-actions {
+  flex: 0 0 auto;
+  justify-content: flex-end;
+}
+
+.project-secondary-doc-pane .project-file-body {
+  overflow-wrap: anywhere;
+}
+
+.project-secondary-doc-pane pre {
+  white-space: pre-wrap;
+}
+
+@container (max-width: 540px) {
+  .project-split-documents .project-file-stage .project-file-actions {
+    gap: 2px;
+  }
+  .project-split-documents .project-file-stage .project-file-actions > button.icon-button {
+    width: 24px;
+    min-width: 24px;
+    flex-basis: 24px;
+  }
+}
+
+@container project-documents (max-width: 680px) {
+  .project-split-documents {
+    flex-direction: column;
+  }
+  .project-split-documents .project-secondary-doc-pane {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    min-width: 0;
+  }
 }

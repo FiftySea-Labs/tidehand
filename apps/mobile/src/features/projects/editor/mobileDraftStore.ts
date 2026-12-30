@@ -11,6 +11,27 @@ export interface MobileStoredProjectDraft {
   updatedAt: number;
 }
 
+type EditingBase = { content: string; sha256: string };
+
+// Keep the revision associated with the edited text, even if a watcher
+// delivers another version of the file while the user is typing.
+export function refreshedDraftBase(previous: EditingBase, disk: EditingBase, draft: string, reset: boolean) {
+  if (reset || draft === previous.content || draft === disk.content) return disk;
+  return previous;
+}
+
+export function persistMobileProjectEdit(
+  hostId: string,
+  projectId: string,
+  relPath: string,
+  draft: string,
+  disk: string,
+  baseSha256: string,
+) {
+  if (draft === disk) return deleteMobileProjectDraft(hostId, projectId, relPath);
+  return saveMobileProjectDraft({ hostId, projectId, relPath, draft, baseSha256 });
+}
+
 export interface SimpleLineDiffHunk {
   kind: 'context' | 'added' | 'removed';
   line: string;

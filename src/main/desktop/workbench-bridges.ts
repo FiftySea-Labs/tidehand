@@ -12,6 +12,7 @@ import { translateForMain } from '@tidehand/i18n/main';
 import type { AppLockState } from '../../shared/app-lock';
 import type { HostResponse, Store } from '../../shared/host';
 import type { OverlayActionableItem, OverlayActiveRunSummary } from '../../shared/overlay';
+import { parseProjectWindowRoute, projectWindowRequestError } from '../../shared/project-window';
 import type { DesktopBehavior, ShortcutOverrides } from '../../shared/settings-places';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createOverlayHostBridge } from '../core/overlay-status';
@@ -40,6 +41,7 @@ const REMOTE_RUNTIME_STEP_EVENTS = new Set(['run.step', 'run.stepNote', 'run.dag
 export function sanitizeWindowRoute(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const cleaned = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
+  if (parseProjectWindowRoute(cleaned)) return cleaned;
   if (!cleaned || cleaned.length > 160 || cleaned.includes('..')) return undefined;
   return /^[a-zA-Z0-9/_.:-]+$/.test(cleaned) ? cleaned : undefined;
 }
@@ -389,6 +391,8 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     ): Promise<HostResponse | undefined> {
       if (action === 'window.openNew') {
         const route = input && typeof input === 'object' ? (input as { route?: unknown }).route : undefined;
+        const code = projectWindowRequestError(route, deps.getRemoteClients()?.activeHostId ?? 'local');
+        if (code) return { ok: false, error: { code } };
         deps.openNewWindow(deps.sanitizeRoute(route));
         return { ok: true, value: { ok: true, windowCount: deps.getWindows().size } };
       }

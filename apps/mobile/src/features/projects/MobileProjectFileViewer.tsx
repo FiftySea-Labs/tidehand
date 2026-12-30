@@ -30,7 +30,8 @@ import {
   loadMobileProjectDraft,
   parseMobileDraftFrontmatter,
   patchMobileDraftFrontmatter,
-  saveMobileProjectDraft,
+  persistMobileProjectEdit,
+  refreshedDraftBase,
   showMobileUnsavedAlert,
 } from './editor/mobileDraftStore';
 import { MobileDocOutlineSheet } from './editor/MobileDocOutlineSheet';
@@ -111,7 +112,7 @@ export function MobileProjectFileViewer(props: {
   splitToggleLabel?: string;
   onToggleSplit?: () => void;
   onBack: () => void;
-  onSaveContent: (content: string) => Promise<boolean>;
+  onSaveContent: (content: string, baseSha256: string) => Promise<boolean>;
   onPatchFrontmatter?: (
     patch: Record<string, MobileProjectFrontmatterValue | null>,
     targetRelPath?: string,
@@ -199,7 +200,7 @@ export function MobileProjectFileViewer(props: {
   const [pdfNotesDirty, setPdfNotesDirty] = useState(false);
   const prevRelPathRef = useRef(file.relPath);
   const prevResetSeqRef = useRef(props.resetEditSeq ?? 0);
-  const prevFileContentRef = useRef(file.content ?? '');
+  const base = useRef({ content: file.content ?? '', sha256: file.sha256 ?? '' });
   const userTypedSinceBeginEditRef = useRef(false);
   const mountedRef = useRef(true);
   const draftRef = useRef(draft);
@@ -239,10 +240,10 @@ export function MobileProjectFileViewer(props: {
   useEffect(() => {
     const fileChanged = prevRelPathRef.current !== file.relPath;
     const resetTriggered = prevResetSeqRef.current !== (props.resetEditSeq ?? 0);
-    const prevContent = prevFileContentRef.current;
+    const disk = { content: file.content ?? '', sha256: file.sha256 ?? '' };
+    base.current = refreshedDraftBase(base.current, disk, draft, !editing || fileChanged || resetTriggered);
     prevRelPathRef.current = file.relPath;
     prevResetSeqRef.current = props.resetEditSeq ?? 0;
-    prevFileContentRef.current = file.content ?? '';
     if (fileChanged || resetTriggered) {
       setEditing(false);
       setPreviewDraft(false);
@@ -254,7 +255,7 @@ export function MobileProjectFileViewer(props: {
       setMoreSheetOpen(false);
       setOutlineOpen(false);
       setSelectionSheetRequest(null);
-    } else if (!editing || draft === prevContent) {
+    } else if (base.current === disk) {
       setDraft(file.content ?? '');
     }
   }, [file.relPath, file.sha256, file.content, props.resetEditSeq, editing]);
@@ -390,17 +391,9 @@ export function MobileProjectFileViewer(props: {
     draftRef.current = next;
     setDraft(next);
     if (props.projectId) {
-      if (next !== (file.content ?? '')) {
-        void saveMobileProjectDraft({
-          hostId: hostScope,
-          projectId: props.projectId,
-          relPath: file.relPath,
-          draft: next,
-          baseSha256: file.sha256 ?? '',
-        });
-      } else {
-        void deleteMobileProjectDraft(hostScope, props.projectId, file.relPath);
-      }
+      const current = file.content ?? '';
+      if (next === current) base.current = { content: current, sha256: file.sha256 ?? '' };
+      void persistMobileProjectEdit(hostScope, props.projectId, file.relPath, next, current, base.current.sha256);
     }
   };
   const handleDraftChangeRef = useRef(handleDraftChange);
@@ -430,6 +423,7 @@ export function MobileProjectFileViewer(props: {
     const initial = file.content ?? '';
     const openRelPath = file.relPath;
     const openSha = file.sha256 ?? '';
+    base.current = { content: initial, sha256: openSha };
     userTypedSinceBeginEditRef.current = false;
     setDraft(initial);
     setEditing(true);
@@ -438,6 +432,8 @@ export function MobileProjectFileViewer(props: {
     void loadMobileProjectDraft(hostScope, props.projectId, openRelPath).then((stored) => {
       if (!mountedRef.current || prevRelPathRef.current !== openRelPath || userTypedSinceBeginEditRef.current) return;
       if (!stored || stored.draft === initial) return;
+      if (base.current.sha256 !== openSha) return;
+      base.current = { content: initial, sha256: stored.baseSha256 };
       setDraft(stored.draft);
       if (stored.baseSha256 !== openSha) props.onOpenDraftConflict?.(stored.draft);
     });
@@ -465,7 +461,7 @@ export function MobileProjectFileViewer(props: {
       },
       onSaveAndLeave: onSaveAndProceed
         ? () =>
-            void props.onSaveContent(draft).then((ok) => {
+            void props.onSaveContent(draft, base.current.sha256).then((ok) => {
               if (ok && draftRef.current === draft && mountedRef.current) {
                 onSaveAndProceed();
               }
@@ -553,7 +549,7 @@ export function MobileProjectFileViewer(props: {
                   disabled={props.saving}
                   label={t(props.saving ? 'mobile.projects.saving' : 'mobile.projects.save')}
                   onPress={() =>
-                    void props.onSaveContent(draft).then((ok) => {
+                    void props.onSaveContent(draft, base.current.sha256).then((ok) => {
                       if (ok && draftRef.current === draft && mountedRef.current) {
                         setEditing(false);
                         setPreviewDraft(false);

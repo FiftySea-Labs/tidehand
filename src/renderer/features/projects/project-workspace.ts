@@ -4,6 +4,7 @@ import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
+import { isIndependentDraftWindow, startIndependentDraftWindow } from './editor/projectDraftStore';
 import { consumeProjectHashParams } from './editor/projectHashParams';
 import type { ProjectActiveSelection as Entry } from './live-types';
 import { validDirectory } from './project-entry-navigation';
@@ -117,7 +118,7 @@ export function createProjectWorkspace(options: {
   tabs: TabState;
   open: (entry: Entry) => void;
   session: (id: string) => void;
-  restore: (entry: Entry) => void;
+  restore: (entry: Entry, secondary?: Entry) => void;
   blocked: () => boolean;
 }) {
   const remote = useRemoteContext();
@@ -175,15 +176,7 @@ export function createProjectWorkspace(options: {
         interacted = false,
         ready = false;
       let canPublish = document.hasFocus();
-      let disabled = false;
-      let saved: Snapshot | undefined;
-      try {
-        disabled = localStorage.getItem(scope + ':off') === '1';
-        if (!disabled) saved = parseWorkspace(sessionStorage.getItem(scope) ?? localStorage.getItem(scope));
-      } catch {
-        warn(scope);
-      }
-      setEnabled(!disabled);
+      let rejectedTarget = false;
       const interrupt = () => {
         interacted = true;
       };
@@ -199,21 +192,42 @@ export function createProjectWorkspace(options: {
       const applyHash = () => {
         const target = consumeProjectHashParams(id);
         if (!target) return;
+        // A rejected file target must stop even an already pending restore.
+        // A click can resume normal history after Clear, but never after a host mismatch.
         interrupt();
+        if (target.hostId !== undefined && target.file) startIndependentDraftWindow();
+        rejectedTarget = target.hostId !== undefined && target.hostId !== (remote.activeHost()?.hostId ?? 'local');
+        if (rejectedTarget) {
+          toast.error(t('desktop.projects.wrongFileHost'));
+          return;
+        }
         if (target.file) options.open({ kind: 'file', relPath: target.file });
         if (target.sessionId) options.session(target.sessionId);
       };
       applyHash();
+      let disabled = false;
+      let saved: Snapshot | undefined;
+      try {
+        disabled = localStorage.getItem(scope + ':off') === '1';
+        if (!disabled && !interacted) {
+          const prior =
+            sessionStorage.getItem(scope) ?? (isIndependentDraftWindow() ? null : localStorage.getItem(scope));
+          saved = parseWorkspace(prior);
+        }
+      } catch {
+        warn(scope);
+      }
+      setEnabled(!disabled);
       const current = () => alive && scope === key() && !interacted && !options.selection() && !options.blocked();
       const save = () => {
-        if (!alive || scope !== key() || !ready || !enabled() || cleared) return;
+        if (!alive || scope !== key() || !ready || !enabled() || cleared || rejectedTarget) return;
         try {
           if (localStorage.getItem(scope + ':off')) return;
           const snapshot = captureWorkspace(options.tabs, options.selection());
           if (!snapshot.tabs.length && !interacted && saved?.tabs.length) return;
           const raw = JSON.stringify(snapshot);
           sessionStorage.setItem(scope, raw);
-          if (canPublish) localStorage.setItem(scope, raw);
+          if (canPublish && !isIndependentDraftWindow()) localStorage.setItem(scope, raw);
         } catch {
           warn(scope);
         }
@@ -247,7 +261,7 @@ export function createProjectWorkspace(options: {
         if (!verified || !current() || !verified.active) return;
         for (const row of verified.tabs) if (row.location) options.tabs.memory.restore(row.relPath, row.location);
         options.tabs.restore(verified.entries, verified.order, verified.active, verified.secondary);
-        options.restore(verified.active);
+        options.restore(verified.active, verified.secondary);
       };
       void load().finally(() => {
         if (alive) ready = true;

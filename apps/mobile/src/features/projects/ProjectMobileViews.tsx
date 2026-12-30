@@ -2,12 +2,13 @@ import type { ReactNode } from 'react';
 import type { DirectoryState } from './projectFolderLoad';
 import { normalizeProjectFolderRelDir } from '@tidehand/composer-kit';
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon, type ReiconName } from '../../components/Reicon';
 import { SafeModal } from '../../components/SafeModal';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import { ProjectFileTypePicker } from './ProjectFileTypePicker';
 import { MobileProjectCalendarView } from './MobileProjectCalendarView';
 import { MobileProjectFolderTable } from './MobileProjectFolderTable';
 import { MobileProjectGalleryView } from './MobileProjectGalleryView';
@@ -45,14 +46,6 @@ function iconForFile(entry: { kind?: 'file' | 'dir'; ext: string }): ReiconName 
   if (entry.ext === '.ts' || entry.ext === '.js' || entry.ext === '.py' || entry.ext === '.json') return 'fileCode';
   return 'fileText';
 }
-
-const FILE_FILTERS = [
-  ['all', 'mobile.projects.filterAll'],
-  ['md', 'mobile.projects.filterMd'],
-  ['pdf', 'mobile.projects.filterPdf'],
-  ['media', 'mobile.projects.filterMedia'],
-  ['sheet', 'mobile.projects.filterSheet'],
-] as const;
 
 function GhostBtn(p: {
   theme: MobileTheme;
@@ -113,6 +106,7 @@ export function MobileProjectFileBrowser(props: {
   filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
   sort?: 'name' | 'recent';
   searchQuery?: string;
+  searchState?: 'pending' | 'ready' | 'failed' | 'offline';
   searchHits?: MobileProjectSearchFileHit[];
   searchConversations?: MobileProjectConversationSummary[];
   topTags?: Array<{ tag: string; count: number }>;
@@ -191,6 +185,7 @@ export function MobileProjectFileBrowser(props: {
           : (props.defaultFolderView ?? 'list');
   const [filterBarWidth, setFilterBarWidth] = useState(0);
   const compactControls = filterBarWidth > 0 && filterBarWidth < 380;
+  const compactSort = filterBarWidth > 0 && filterBarWidth < 284 && Boolean(props.onFilterChange && props.onSortToggle);
   const parentDir = props.relDir.includes('/') ? props.relDir.slice(0, props.relDir.lastIndexOf('/')) : '';
   const searchQuery = props.searchQuery ?? '';
   const isSearching = searchQuery.trim().length > 0;
@@ -260,12 +255,12 @@ export function MobileProjectFileBrowser(props: {
       : undefined;
   const showPinnedSection = !props.relDir && (dirData?.pinnedEntries?.length ?? 0) > 0;
   const rowStyle = (relPath: string) => [
-    styles.fileRow,
-    { backgroundColor: props.selectedRelPath === relPath ? c.selected : c.surfaceL2, borderColor: c.border },
+    styles.browserRow,
+    { backgroundColor: props.selectedRelPath === relPath ? c.selected : 'transparent' },
   ];
 
   return (
-    <ScrollView contentContainerStyle={styles.listPad} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={[styles.listPad, { gap: 4 }]} keyboardShouldPersistTaps="handled">
       {props.supportsSearch !== false && props.onSearchChange ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <View style={[styles.searchRow, { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder }]}>
@@ -280,7 +275,15 @@ export function MobileProjectFileBrowser(props: {
               style={[styles.searchInput, { color: c.text }]}
             />
             {isSearching ? (
-              <Pressable onPress={() => props.onSearchChange?.('')} hitSlop={8}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.projects.clearSearch')}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  props.onSearchChange?.('');
+                }}
+                hitSlop={8}
+              >
                 <Reicon name="closeCircle" color={c.muted} size={13} boxSize={16} />
               </Pressable>
             ) : null}
@@ -322,8 +325,18 @@ export function MobileProjectFileBrowser(props: {
       ) : null}
 
       {isSearching ? (
-        (props.searchHits?.length ?? 0) === 0 && (props.searchConversations?.length ?? 0) === 0 ? (
-          <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.emptyFolder')}</Text>
+        props.searchState === 'pending' ? (
+          <ActivityIndicator style={{ marginTop: 24 }} color={c.muted} />
+        ) : (props.searchHits?.length ?? 0) === 0 && (props.searchConversations?.length ?? 0) === 0 ? (
+          <Text style={[styles.emptyText, { color: c.muted }]}>
+            {t(
+              props.searchState === 'failed'
+                ? 'mobile.projects.searchFailed'
+                : props.searchState === 'offline'
+                  ? 'mobile.projects.searchOffline'
+                  : 'mobile.projects.noSearchResults',
+            )}
+          </Text>
         ) : (
           <>
             {(props.searchHits?.length ?? 0) > 0 ? (
@@ -421,35 +434,21 @@ export function MobileProjectFileBrowser(props: {
               }}
             >
               {props.onFilterChange ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  keyboardShouldPersistTaps="handled"
-                  style={styles.filterScroll}
-                  contentContainerStyle={[styles.filterPills, compactControls && { gap: 4, paddingRight: 8 }]}
-                >
-                  {FILE_FILTERS.map(([val, labelKey]) => {
-                    const active = filter === val;
-                    return (
-                      <Pressable
-                        key={val}
-                        onPress={() => props.onFilterChange?.(val)}
-                        style={[
-                          styles.filterChip,
-                          compactControls && { paddingHorizontal: 7, paddingVertical: 4 },
-                          { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
-                        ]}
-                      >
-                        <Text style={[styles.pillText, { color: active ? c.text : c.muted }]}>{t(labelKey)}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
+                <ProjectFileTypePicker
+                  key={props.fenceKey}
+                  value={filter}
+                  onSelect={props.onFilterChange}
+                  sort={sort}
+                  onSortToggle={compactSort ? props.onSortToggle : undefined}
+                  theme={theme}
+                  language={language}
+                />
               ) : (
                 <View style={{ flex: 1 }} />
               )}
               {availableModes.length > 1 ? (
                 <Pressable
+                  accessibilityRole="button"
                   onPress={cycleViewMode}
                   accessibilityLabel={t(
                     activeMode === 'calendar'
@@ -460,26 +459,21 @@ export function MobileProjectFileBrowser(props: {
                           ? 'mobile.projects.viewGallery'
                           : 'mobile.projects.viewList',
                   )}
-                  style={[
-                    styles.compactIconBtn,
-                    { borderColor: c.border, backgroundColor: activeMode !== 'list' ? c.selected : undefined },
-                  ]}
+                  style={[styles.compactIconBtn, { backgroundColor: activeMode !== 'list' ? c.selected : undefined }]}
                 >
-                  <Reicon name={activeModeIcon} color={c.textSecondary} size={14} boxSize={18} />
+                  <Reicon name={activeModeIcon} color={c.textSecondary} size={16} boxSize={20} />
                 </Pressable>
               ) : null}
-              {props.onSortToggle ? (
+              {props.onSortToggle && !compactSort ? (
                 compactControls ? (
                   <Pressable
+                    accessibilityRole="button"
                     onPress={props.onSortToggle}
-                    accessibilityLabel={t(sort === 'name' ? 'mobile.projects.sortName' : 'mobile.projects.sortRecent')}
-                    style={[
-                      styles.compactIconBtn,
-                      { borderColor: c.border, backgroundColor: sort === 'recent' ? c.selected : undefined },
-                    ]}
+                    accessibilityLabel={t(sort === 'name' ? 'mobile.projects.sortRecent' : 'mobile.projects.sortName')}
+                    style={[styles.compactIconBtn, { backgroundColor: sort === 'recent' ? c.selected : undefined }]}
                   >
                     <Reicon
-                      name={sort === 'recent' ? 'clock' : 'sliders'}
+                      name={sort === 'recent' ? 'clock' : 'arrowDown'}
                       color={c.textSecondary}
                       size={13}
                       boxSize={16}
@@ -498,10 +492,7 @@ export function MobileProjectFileBrowser(props: {
                   disabled={compiling}
                   onPress={promptCompileShare}
                   accessibilityLabel={t('mobile.projects.compileAndShare')}
-                  style={[
-                    styles.compactIconBtn,
-                    { borderColor: c.border, backgroundColor: c.surfaceL2, opacity: compiling ? 0.5 : 1 },
-                  ]}
+                  style={[styles.compactIconBtn, { opacity: compiling ? 0.5 : 1 }]}
                 >
                   <Reicon name="share" color={c.textSecondary} size={13} boxSize={18} />
                 </Pressable>
@@ -511,7 +502,7 @@ export function MobileProjectFileBrowser(props: {
                   <Pressable
                     onPress={props.onOpenCreate}
                     accessibilityLabel={t('mobile.projects.addFiles')}
-                    style={[styles.compactIconBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+                    style={styles.compactIconBtn}
                   >
                     <Reicon name="plus" color={c.text} size={14} boxSize={18} />
                   </Pressable>
@@ -567,7 +558,10 @@ export function MobileProjectFileBrowser(props: {
 
           {props.relDir ? (
             <Pressable
-              onPress={() => props.onNavigateDir(parentDir)}
+              onPress={() => {
+                Keyboard.dismiss();
+                props.onNavigateDir(parentDir);
+              }}
               style={[styles.crumbRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
             >
               <Reicon name="back" color={c.text} size={14} boxSize={18} />
@@ -592,7 +586,9 @@ export function MobileProjectFileBrowser(props: {
                   </Text>
                   {canEdit && props.onEntryMenu && (props.isOwner || !entry.aiReadOnly) ? (
                     <Pressable
-                      hitSlop={8}
+                      style={styles.compactIconBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('mobile.projects.entryActions', { name: entry.name })}
                       onPress={(e) => {
                         e.stopPropagation?.();
                         props.onEntryMenu?.(entry);
@@ -643,7 +639,9 @@ export function MobileProjectFileBrowser(props: {
               </View>
             )
           ) : (dirData?.entries?.length ?? 0) === 0 ? (
-            <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.emptyFolder')}</Text>
+            <Text style={[styles.emptyText, { color: c.muted }]}>
+              {t(filter === 'all' ? 'mobile.projects.emptyFolder' : 'mobile.projects.noFilteredFiles')}
+            </Text>
           ) : activeMode === 'table' ? (
             <MobileProjectFolderTable
               theme={theme}
@@ -678,9 +676,11 @@ export function MobileProjectFileBrowser(props: {
               return (
                 <Pressable
                   key={entry.relPath}
-                  onPress={() =>
-                    entry.kind === 'dir' ? props.onNavigateDir(entry.relPath) : props.onSelectFile(entry)
-                  }
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    if (entry.kind === 'dir') props.onNavigateDir(entry.relPath);
+                    else props.onSelectFile(entry);
+                  }}
                   style={rowStyle(entry.relPath)}
                 >
                   <Reicon name={iconForFile(entry)} color={c.textSecondary} size={15} boxSize={20} />
@@ -708,7 +708,9 @@ export function MobileProjectFileBrowser(props: {
                   </View>
                   {canEdit && props.onEntryMenu && (props.isOwner || !entry.aiReadOnly) ? (
                     <Pressable
-                      hitSlop={8}
+                      style={styles.compactIconBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('mobile.projects.entryActions', { name: entry.name })}
                       onPress={(e) => {
                         e.stopPropagation?.();
                         props.onEntryMenu?.(entry);
