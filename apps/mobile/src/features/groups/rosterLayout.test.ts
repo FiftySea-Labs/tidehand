@@ -274,7 +274,8 @@ test('mobileListPresentation omits static bot bio and maps waiting/error/working
   });
   const flowState = resolveMobileFlowAvatarState({ flow, hostOnline: true });
   assert.equal(flowState, 'working');
-  assert.equal(resolveMobileFlowSubtitle({ flow, avatarState: flowState, language: 'en' }), 'Running · 2/5');
+  assert.equal(resolveMobileFlowSubtitle({ flow, avatarState: flowState, language: 'en' }), 'Running step 2/5');
+  assert.equal(resolveMobileFlowSubtitle({ flow, avatarState: flowState, language: 'zh-CN' }), '正在执行第 2/5 步');
 });
 
 test('activeEntityRuns clears on run settlement / flow overview reconciliation and ignores stale activeRun on settled flows', () => {

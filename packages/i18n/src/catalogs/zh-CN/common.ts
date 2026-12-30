@@ -575,7 +575,7 @@ export const zhCNCommon: ExactTranslation<typeof enCommon> = {
   'common.list.handled': '已处理',
   'common.list.thinking': '正在思考…',
   'common.list.working': '执行中…',
-  'common.list.runningStep': '运行中 · {progress}',
+  'common.list.runningStep': '正在执行第 {progress} 步',
   'common.list.preparing': '准备运行…',
   'common.list.pinned': '已置顶',
   'common.list.filterAll': '全部',
