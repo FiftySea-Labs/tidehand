@@ -444,3 +444,16 @@ test('Flow rows show live DAG work and prefer its current step over stale list p
     );
   }
 });
+
+test('A running Flow is working before the first tool or DAG event arrives', () => {
+  const flow = makeFlow({ id: 'f1', name: 'Archive' });
+  const stream = { runId: 'r1', status: 'running', steps: [], text: '', reasoningText: '', lastSeq: 0 };
+  assert.equal(resolveMobileFlowAvatarState({ flow, liveFlowStream: stream }), 'working');
+  const summary = { entityKind: 'flow' as const, entityId: flow.id, runId: 'r1', status: 'running' as const };
+  assert.equal(resolveMobileFlowAvatarState({ flow, activeRun: { ...summary, hasActiveToolStep: false } }), 'working');
+  assert.equal(resolveMobileFlowAvatarState({ flow, liveFlowStream: { ...stream, status: 'queued' } }), 'thinking');
+  assert.equal(
+    resolveMobileFlowAvatarState({ flow, liveFlowStream: { ...stream, status: 'waiting_input' } }),
+    'waiting',
+  );
+});

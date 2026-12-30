@@ -139,35 +139,26 @@ export function resolveMobileFlowAvatarState(input: {
   isStarting?: boolean;
   hostOnline?: boolean;
 }): AvatarLiveState {
-  const runs: Array<{ status: string; hasActiveToolStep?: boolean }> = [];
+  let status: string | undefined;
   const activeRunStaleForFlow =
     Boolean(input.activeRun) &&
     !isActiveRunStatus(input.flow.activeRunStatus) &&
     Boolean(input.flow.latestRunStatus && !isActiveRunStatus(input.flow.latestRunStatus)) &&
     (!input.flow.latestRunId || input.flow.latestRunId === input.activeRun?.runId);
   if (input.liveFlowStream && isActiveRunStatus(input.liveFlowStream.status)) {
-    // A Flow can be executing an instruction without an active nested tool call.
-    const hasRunningStep =
-      Object.values(input.liveFlowStream.stepResults ?? {}).some((step) => step.status === 'running') ||
-      (input.liveFlowStream.steps ?? []).some((step) => step.status === 'running');
-    runs.push({ status: input.liveFlowStream.status, hasActiveToolStep: hasRunningStep });
+    status = input.liveFlowStream.status;
   } else if (input.activeRun && !activeRunStaleForFlow) {
-    runs.push({ status: input.activeRun.status, hasActiveToolStep: input.activeRun.hasActiveToolStep });
+    status = input.activeRun.status;
   } else if (input.isStarting) {
-    runs.push({ status: 'preparing', hasActiveToolStep: false });
-  } else if (input.flow.activeRunStatus && isActiveRunStatus(input.flow.activeRunStatus)) {
-    runs.push({
-      status: input.flow.activeRunStatus,
-      hasActiveToolStep: input.flow.activeRunStatus === 'running',
-    });
-  } else if (input.flow.latestRunStatus && isActiveRunStatus(input.flow.latestRunStatus)) {
-    runs.push({
-      status: input.flow.latestRunStatus,
-      hasActiveToolStep: input.flow.latestRunStatus === 'running',
-    });
+    status = 'preparing';
+  } else if (isActiveRunStatus(input.flow.activeRunStatus)) {
+    status = input.flow.activeRunStatus;
+  } else if (isActiveRunStatus(input.flow.latestRunStatus)) {
+    status = input.flow.latestRunStatus;
   }
   return resolveEntityAvatarState({
-    runs,
+    // A running Flow is already doing work, even before its first nested tool event.
+    runs: status ? [{ status, hasActiveToolStep: status === 'running' }] : [],
     hasWaitingDecision: Boolean(input.attention && input.attention.decideCount > 0),
     hasActionableError: Boolean(input.attention && input.attention.fixCount > 0),
     archived: input.flow.archived,
