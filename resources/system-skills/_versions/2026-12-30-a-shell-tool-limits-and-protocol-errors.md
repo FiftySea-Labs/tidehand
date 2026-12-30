@@ -1,0 +1,5 @@
+# 2026-12-30 · Controlled Shell Limits Expansion & Protocol Error Classification Hardening
+
+- Expanded `run_shell` synchronous timeout cap from `120s` to `600s` (default `30s`, clamping oversized finite integer `timeoutMs > 600000` to `600000`) and expanded `run_shell` / `terminal_start` command length cap from `4,000` to `32,000` characters (`maxInputChars: 65536`), with explicit bounds in tool field descriptions.
+- Enriched fail-closed `SENSITIVE_PATH_BLOCKED` diagnostic copy when a shell command references a legacy pre-migration `<dataRoot>/bots/...` path so BOTs switch directly to their current workspace directory without relaxing internal-storage protection.
+- Hardened model `ProtocolError` classification so Codex `account/read` timeouts surface as `MODEL_PROTOCOL_TIMEOUT` and ACP setup-phase (`initialize` / `session/new` / `session/set_config_option`) auth/timeout errors classify cleanly (including Antigravity `-32000` -> `MODEL_AUTH_REQUIRED` with warm-pool route failover parity).

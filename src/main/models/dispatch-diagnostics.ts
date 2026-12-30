@@ -16,6 +16,7 @@ import type { WrapUpNudgeDecision } from './wrap-up-nudge';
 import {
   isClaudeCompactionThrashingMessage,
   isContextOverflowErrorMessage,
+  isProtocolTimeoutErrorMessage,
   isRefusedSessionMessage,
   type Kind,
 } from './types';
@@ -91,6 +92,9 @@ export function pickDispatchDiagnosticDetails(err: unknown): Data | undefined {
   if (typeof err.details.phase === 'string' && err.details.phase) {
     out.phase = err.details.phase;
   }
+  if (typeof err.details.method === 'string' && err.details.method) {
+    out.method = err.details.method;
+  }
   if (typeof err.details.protocolCode === 'number') out.protocolCode = err.details.protocolCode;
   if (typeof err.details.protocolMessage === 'string' && err.details.protocolMessage) {
     out.protocolMessage = err.details.protocolMessage;
@@ -153,11 +157,17 @@ export function classifyDispatchFailure(params: {
   const isContextOverflow =
     isClaudeCompactionThrashing || code === 'MODEL_CONTEXT_OVERFLOW' || isContextOverflowErrorMessage(rawErrorText);
   const isSessionRefused = code === 'MODEL_SESSION_REFUSED' || isRefusedSessionMessage(rawErrorText);
+  const isProtocolTimeout =
+    code === 'MODEL_PROTOCOL_ERROR' &&
+    typeof diagDetails?.protocolMessage === 'string' &&
+    isProtocolTimeoutErrorMessage(diagDetails.protocolMessage);
   const effectiveCode = isContextOverflow
     ? 'MODEL_CONTEXT_OVERFLOW'
     : isSessionRefused
       ? 'MODEL_SESSION_REFUSED'
-      : code;
+      : isProtocolTimeout
+        ? 'MODEL_PROTOCOL_TIMEOUT'
+        : code;
   const effectiveDiagDetails = isContextOverflow
     ? {
         ...(diagDetails ?? {}),
