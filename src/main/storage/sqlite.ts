@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { WorkspaceDbStats } from '../../shared/diagnostics';
 import { snapshotBeforeMigration } from './backup';
 import { collectWorkspaceDbStats } from './db-stats';
+import { searchMessageHistory } from './message-history';
 import { extractFtsFieldsFromRecord, FTS_INDEXED_SCOPES, startAsyncFtsIndexer } from './fts-indexer';
 import { buildFts5MatchExpr, matchesAllTerms, parseFtsQuery } from './fts-query';
 import { classifyPendingMigrations } from './migration-backup-policy';
@@ -871,6 +872,7 @@ export function openWorkspace(
       }
       return out;
     },
+    searchMessageHistory: (query) => searchMessageHistory(db, query),
     searchGlobal(query: string, limit = 40) {
       const parsed = parseFtsQuery(query);
       if (parsed.allTerms.length === 0) return [];
@@ -977,6 +979,7 @@ export function openWorkspace(
     deleteAllProjectFilesFts(projectId) {
       projectFileFts.deleteAll(projectId);
     },
+    searchProjectBodyChunks: projectFileFts.bodyChunks,
     searchProjectFilesFts(params) {
       return projectFileFts.search(params);
     },

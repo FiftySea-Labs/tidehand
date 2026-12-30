@@ -372,3 +372,61 @@ test('conversations.list isolates caller-scoped readCursorAt and strips owner/si
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Message history applies entity, archive and project visibility before pagination', () => {
+  const root = mkdtempSync(join(tmpdir(), 'th-message-history-'));
+  const store = openWorkspace(root);
+  try {
+    const search = createGlobalSearch(store);
+    store.put(STORE_TABLES.projects, { id: 'hidden', privacyIsolated: true });
+    for (const botId of ['a', 'b']) {
+      store.put(STORE_TABLES.bots, { id: botId, name: 'Bot ' + botId, archived: false });
+      for (const category of ['active', 'archived', 'hidden']) {
+        const sessionId = botId + category;
+        store.put(STORE_TABLES.bot_sessions, {
+          id: sessionId,
+          botId,
+          title: 'Drafts',
+          archived: category !== 'active',
+          ...(category === 'hidden' ? { projectId: 'hidden' } : {}),
+        });
+        const count = category === 'active' ? 120 : 3;
+        for (let i = 0; i < count; i++)
+          store.put(STORE_TABLES.messages, {
+            id: sessionId + i,
+            sessionId,
+            botId,
+            role: 'user',
+            text: 'retired phrase',
+            seq: i + 1,
+          });
+      }
+    }
+    const query = (cursor?: string, entityId = 'a') =>
+      search.handlers['search.global']({
+        scope: 'message_history',
+        query: 'retired phrase',
+        entityKind: 'bot',
+        entityId,
+        archiveFilter: 'archived',
+        limit: 2,
+        cursor,
+      }) as {
+        items: Array<{ messageId: string; sessionId: string; archived: boolean }>;
+        nextCursor?: string;
+        indexState: string;
+      };
+    const first = query();
+    assert.equal(first.items.length, 2);
+    assert.ok(first.nextCursor);
+    const last = query(first.nextCursor);
+    assert.equal(last.nextCursor, undefined);
+    const items = [...first.items, ...last.items];
+    assert.equal(new Set(items.map((item) => item.messageId)).size, 3);
+    assert.ok(items.every((item) => item.sessionId === 'aarchived' && item.archived));
+    assert.equal(query(first.nextCursor, 'b').indexState, 'stale');
+  } finally {
+    store.close();
+    rmSync(root, { force: true, recursive: true });
+  }
+});

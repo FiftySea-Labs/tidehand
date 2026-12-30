@@ -817,3 +817,50 @@
   background: var(--status-danger);
   color: var(--on-status);
 }
+
+.sessions-history-trigger,
+.sessions-history-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 8px;
+}
+.sessions-history-trigger,
+.sessions-history-hit {
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.sessions-history-trigger:hover,
+.sessions-history-hit:hover {
+  background: var(--quiet);
+  color: var(--text);
+}
+.sessions-history-dialog input {
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--field-line);
+  background: var(--quiet);
+  color: var(--text);
+}
+.sessions-history-results {
+  max-height: 48vh;
+  overflow-y: auto;
+}
+.sessions-history-hit {
+  width: 100%;
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  color: var(--text);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.sessions-history-hit span {
+  font-size: 12px;
+  color: var(--muted);
+}

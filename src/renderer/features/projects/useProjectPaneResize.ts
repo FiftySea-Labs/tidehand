@@ -1,6 +1,6 @@
 import { createSignal, onCleanup } from 'solid-js';
-const RAIL_WIDTH_KEY = 'tidehand.project.railWidth';
-const SPLIT_WIDTH_KEY = 'tidehand.project.splitChatWidth';
+export const RAIL_WIDTH_KEY = 'tidehand.project.railWidth';
+export const SPLIT_WIDTH_KEY = 'tidehand.project.splitChatWidth';
 
 function readStoredPx(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -12,14 +12,12 @@ function readStoredPx(key: string, fallback: number, min: number, max: number): 
   return fallback;
 }
 
-export function useProjectPaneSizing() {
+export function useProjectPaneResize() {
   const [railWidth, setRailWidth] = createSignal(readStoredPx(RAIL_WIDTH_KEY, 272, 236, 360));
   const [splitChatWidth, setSplitChatWidth] = createSignal(readStoredPx(SPLIT_WIDTH_KEY, 440, 340, 640));
   const [resizingTarget, setResizingTarget] = createSignal<'rail' | 'split' | undefined>();
   let stopResizeListeners: (() => void) | undefined;
-
   onCleanup(() => stopResizeListeners?.());
-
   function startPaneResize(kind: 'rail' | 'split', e: PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -54,14 +52,5 @@ export function useProjectPaneSizing() {
     window.addEventListener('pointercancel', cleanup);
   }
 
-  return {
-    startPaneResize,
-    railWidth,
-    setRailWidth,
-    splitChatWidth,
-    setSplitChatWidth,
-    resizingTarget,
-    RAIL_WIDTH_KEY,
-    SPLIT_WIDTH_KEY,
-  };
+  return { railWidth, setRailWidth, splitChatWidth, setSplitChatWidth, resizingTarget, startPaneResize };
 }

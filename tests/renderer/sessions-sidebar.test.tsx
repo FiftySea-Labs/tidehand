@@ -2,6 +2,8 @@ import type { SessionHubStatusFilter } from '@tidehand/composer-kit';
 import type { SessionsOverviewResponseDto } from '@tidehand/remote-protocol';
 import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { registerActiveChatJumpHandler } from '../../src/renderer/shared/execution/chat-virtual-jump';
+import { historyAccess, scheduleHistoryJump, useHistoryJump } from '../../src/renderer/features/sessions/history-jump';
 import { SessionsSidebar } from '../../src/renderer/features/sessions/SessionsSidebar';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
@@ -346,4 +348,111 @@ describe('Desktop SessionsSidebar unified conversation hub', () => {
     expect(attentionSection.querySelectorAll('.session-hub-row').length).toBe(2);
     expect(attentionSection.textContent).toContain('Urgent Approval Needed');
   });
+});
+
+it('hands archived message searches to the scoped host and clears obsolete results after a host change', async () => {
+  const [host, setHost] = createSignal('local');
+  const search = vi.fn(() => ({
+    indexState: 'ready',
+    items: [
+      {
+        botId: 'bot-dev',
+        sessionId: 'sess-proj-1',
+        projectId: 'proj-th',
+        messageId: 'old',
+        title: 'Archived thread',
+        snippet: 'Older text',
+      },
+    ],
+  }));
+  const view = renderWithProviders(
+    () => (
+      <SessionsSidebar
+        overview={SAMPLE_OVERVIEW}
+        loading={false}
+        selectedSessionId="sess-proj-1"
+        selectedKind="bot"
+        bots={[]}
+        groupChats={[]}
+        projects={[]}
+        activeHostId={host()}
+        remoteHosts={[]}
+        canWrite
+        statusFilter="archived"
+        includeAutomation={false}
+        onStatusFilterChange={vi.fn()}
+        onIncludeAutomationChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onSearch={vi.fn()}
+        onNavigate={vi.fn()}
+      />
+    ),
+    { handlers: { 'search.global': search, 'sessions.overview': () => SAMPLE_OVERVIEW } },
+  );
+  try {
+    await flushUi();
+    const input = view.container.querySelector<HTMLInputElement>('#workspace-search')!;
+    input.value = 'Older';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    view.container.querySelector<HTMLButtonElement>('.sessions-history-trigger')!.click();
+    await vi.waitFor(() =>
+      expect(view.container.querySelector('.sessions-history-hit')?.textContent).toContain('Older text'),
+    );
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'message_history',
+        archiveFilter: 'archived',
+        query: 'Older',
+        projectId: 'proj-th',
+        entityKind: 'bot',
+        entityId: 'bot-dev',
+      }),
+    );
+    setHost('earlier-host');
+    await vi.waitFor(() => expect(view.container.querySelector('.sessions-history-hit')).toBeNull());
+    view.container.querySelector<HTMLButtonElement>('.sessions-history-trigger')!.click();
+    await vi.waitFor(() => expect(view.container.textContent).toContain('recent summaries only'));
+    expect(search).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+  }
+});
+
+it.each(['bot', 'group'] as const)('loads the older %s page before highlighting a history match', async (kind) => {
+  const jump = vi.fn(() => true);
+  const stop = registerActiveChatJumpHandler(jump);
+  const prepend = vi.fn();
+  const page = vi.fn(() => ({ items: [{ id: 'earlier', seq: 2 }] }));
+  const view = renderWithProviders(
+    () => {
+      useHistoryJump({
+        kind,
+        sessionId: () => 's1',
+        entityId: () => 'entity',
+        loading: () => false,
+        items: () => [{ id: 'newer', seq: 5 }],
+        cursor: () => 5,
+        prepend,
+      });
+      return <div />;
+    },
+    { handlers: { 'conversations.page': page, 'groupChats.messages.page': page } },
+  );
+  try {
+    await flushUi();
+    scheduleHistoryJump({
+      access: historyAccess('local', undefined),
+      kind,
+      sessionId: 's1',
+      entityId: 'entity',
+      messageId: 'earlier',
+    });
+    await vi.waitFor(() => expect(jump).toHaveBeenCalledWith('earlier', { highlight: true }));
+    expect(prepend).toHaveBeenCalledWith([{ id: 'earlier', seq: 2 }], undefined);
+    expect(page).toHaveBeenCalledWith(expect.objectContaining({ beforeSeq: 5 }));
+  } finally {
+    stop();
+    view.unmount();
+  }
 });

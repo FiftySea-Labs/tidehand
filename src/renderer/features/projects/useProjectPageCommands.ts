@@ -7,6 +7,8 @@
  */
 
 import { resolveProjectFileLinkCandidate } from '@tidehand/composer-kit';
+import { matchesAppShortcut, PROJECT_SHORTCUTS, type ProjectShortcutId } from '../../app/shortcuts';
+import { requestTree } from './project-directory-shortcuts';
 import { noteTarget } from './project-entry-navigation';
 import { invoke } from '../../app/host';
 import { createKeyedEffect } from '../../ui/reactivity';
@@ -118,6 +120,7 @@ export type ProjectCommandEventDetail =
   | { action: 'open_today_journal'; projectId?: string }
   | { action: 'toggle_zen'; projectId?: string }
   | { action: 'open_tasks_tags'; projectId?: string }
+  | { action: ProjectShortcutId; projectId?: string }
   | { action: 'open_search'; projectId?: string };
 
 export function dispatchProjectCommand(detail: ProjectCommandEventDetail): void {
@@ -202,7 +205,12 @@ export function attachProjectPageShortcutsAndCommands(params: {
   hasBlockingZenOverlay: () => boolean;
   exitZenMode: () => void;
   toggleZenMode: () => void;
-  openSearch: () => void;
+  openSearch: (mode?: 'quick' | 'body' | 'all') => void;
+  recent: () => ProjectActiveSelection[];
+  closed: () => ProjectActiveSelection[];
+  select: (entry: ProjectActiveSelection) => void;
+  locked: () => boolean;
+  home: () => void;
   toggleRail: () => void;
   cycleChatMode: () => void;
   openTodayJournal: () => void;
@@ -213,11 +221,50 @@ export function attachProjectPageShortcutsAndCommands(params: {
   createKeyedEffect(
     params.projectId,
     (pid) => {
+      const run = (id: ProjectShortcutId) => {
+        if (params.locked()) return;
+        if (id === 'projectQuickOpen' || id === 'projectSearchBody') {
+          params.openSearch(id === 'projectQuickOpen' ? 'quick' : 'body');
+          return;
+        }
+        params.home();
+        if (id === 'projectPrevious' || id === 'projectReopen') {
+          const items = id === 'projectPrevious' ? params.recent() : params.closed();
+          const entry = items.find((item) => item.kind === 'file' && item.relPath !== params.selection()?.relPath);
+          if (entry) params.select(entry);
+          return;
+        }
+        requestAnimationFrame(() => {
+          if (params.projectId() !== pid || params.locked()) return;
+          requestTree({
+            projectId: pid,
+            path: '',
+            action: id === 'projectChoose' ? 'choose' : id === 'projectWorksets' ? 'worksets' : 'markdown',
+          });
+        });
+      };
       const onKey = (e: KeyboardEvent) => {
+        if (
+          e.isComposing ||
+          e.keyCode === 229 ||
+          e.defaultPrevented ||
+          e.repeat ||
+          params.locked() ||
+          document.body.dataset.shortcutRecording ||
+          (e.target instanceof Element && e.target.closest('.xterm, [role=dialog],dialog'))
+        )
+          return;
         if (e.key === 'Escape' && params.zenMode()) {
           if (e.defaultPrevented || params.hasBlockingZenOverlay()) return;
           e.preventDefault();
           params.exitZenMode();
+          return;
+        }
+        if (params.hasBlockingZenOverlay()) return;
+        const command = PROJECT_SHORTCUTS.find((item) => matchesAppShortcut(e, item.id));
+        if (command) {
+          e.preventDefault();
+          run(command.id);
           return;
         }
         if (!(e.metaKey || e.ctrlKey)) return;
@@ -246,11 +293,6 @@ export function attachProjectPageShortcutsAndCommands(params: {
           params.toggleZenMode();
           return;
         }
-        if (key === 'p' || (e.shiftKey && key === 'f')) {
-          e.preventDefault();
-          params.openSearch();
-          return;
-        }
         if (key === 'b' && !e.shiftKey && !e.altKey && params.topTab() === 'home') {
           const target = e.target as HTMLElement | null;
           if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.isContentEditable) return;
@@ -266,12 +308,13 @@ export function attachProjectPageShortcutsAndCommands(params: {
 
       const onCmd = (ev: Event) => {
         const detail = (ev as CustomEvent<ProjectCommandEventDetail>).detail;
-        if (!detail || (detail.projectId && detail.projectId !== pid)) return;
+        if (!detail || params.locked() || (detail.projectId && detail.projectId !== pid)) return;
         if (detail.action === 'open_today_journal') {
           if (params.dailyJournalEnabled()) params.openTodayJournal();
         } else if (detail.action === 'toggle_zen') params.toggleZenMode();
         else if (detail.action === 'open_tasks_tags') params.openTasksTags();
         else if (detail.action === 'open_search') params.openSearch();
+        else run(detail.action);
       };
 
       window.addEventListener('keydown', onKey);

@@ -64,6 +64,13 @@ export const ALLOWED_SHORTCUT_IDS = new Set([
   'summonQuickDock',
   'toggleStatusIsland',
   'screenAsk',
+  'projectQuickOpen',
+  'projectSearchBody',
+  'projectMarkdown',
+  'projectChoose',
+  'projectPrevious',
+  'projectReopen',
+  'projectWorksets',
 ]);
 
 export type SettingsPlaceId =

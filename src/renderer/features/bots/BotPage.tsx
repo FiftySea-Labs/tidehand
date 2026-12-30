@@ -29,6 +29,7 @@ import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
+import { useHistoryJump } from '../sessions/history-jump';
 import { consumeJumpMessageIf } from '../library/library-helpers';
 import type { BotInspectorSubpage, BotInspectorTab } from './BotInspector';
 import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
@@ -542,6 +543,19 @@ export function BotPage(props: BotPageProps) {
       scrollController.update(snapshot);
     },
   );
+
+  useHistoryJump({
+    kind: 'bot',
+    entityId: () => props.bot.id,
+    sessionId: selected,
+    items: persistedTranscript,
+    cursor: commands.cursor,
+    loading: () => messages.loading() || sessions.loading(),
+    prepend: (items, cursor) => {
+      commands.setOlder((current) => [...items, ...current]);
+      commands.setOlderCursor(cursor ?? null);
+    },
+  });
 
   // Honor Library or Read Aloud message jump only once the target session has loaded
   // (placed after scrollController.update so cross-session cached jumps unpin after sessionKey resets).

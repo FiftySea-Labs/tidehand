@@ -17,6 +17,7 @@ export type ProjectEntryDialogState =
       value: string;
       directory: string;
       template?: ProjectDocumentTemplate;
+      choose?: boolean;
     }
   | { mode: 'rename'; entry: ProjectFileEntry; value: string }
   | { mode: 'move'; sources: ProjectFileEntry[]; directory: string; value: string };
@@ -48,7 +49,9 @@ export function ProjectEntryDialog(props: {
   const projectId = untrack(() => props.projectId);
   const [value, setValue] = createSignal(request.value);
   const [directory, setDirectory] = createSignal(request.mode === 'rename' ? '' : request.directory);
-  const [browsing, setBrowsing] = createSignal(request.mode === 'move');
+  const [browsing, setBrowsing] = createSignal(
+    request.mode === 'move' || (request.mode === 'create' && !!request.choose),
+  );
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal('');
   const [exists, setExists] = createSignal(false);

@@ -12,6 +12,7 @@ import { Icon, type IconName } from '../../ui/icons';
 import { GlidingHighlight } from '../../ui/motion/GlidingHighlight';
 import { SectionErrorBoundary } from '../../ui/SectionErrorBoundary';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { PROJECT_SHORTCUTS } from '../../app/shortcuts';
 import { dispatchProjectCommand } from '../projects/useProjectPageCommands';
 import { BatchModelSwitchModal } from '../settings/BatchModelSwitchModal';
 import '../settings/settings-overview.css';
@@ -393,6 +394,18 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
 
     if (props.currentPage?.startsWith('projects/')) {
       const activeProjectId = props.currentPage.slice('projects/'.length).split('?')[0];
+      for (const command of PROJECT_SHORTCUTS) {
+        list.push({
+          id: 'cmd:' + command.id,
+          title: t(command.labelKey),
+          keywords: 'project ' + command.id,
+          icon: 'folder',
+          execute: () => {
+            props.onClose();
+            dispatchProjectCommand({ action: command.id, projectId: activeProjectId });
+          },
+        });
+      }
       list.push(
         {
           id: 'cmd:project-today-journal',

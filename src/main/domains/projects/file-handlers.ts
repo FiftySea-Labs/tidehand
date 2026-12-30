@@ -1043,7 +1043,27 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
                 .map(([k, v]) => [k, String(v).trim()]),
             )
           : undefined;
+      if (input.mode !== undefined && !['quick', 'body', 'all'].includes(String(input.mode))) {
+        throw new HostError('INVALID_FIELD', { field: 'mode' });
+      }
+      const paths = (field: string, max: number) => {
+        const raw = input[field];
+        if (raw === undefined) return;
+        if (!Array.isArray(raw) || raw.length > max) throw new HostError('INVALID_FIELD', { field });
+        return raw.map((item) => {
+          const value = text(item, field, 1024).replaceAll('\\', '/').replace(/\/+$/, '');
+          if (value.split('/').some((s) => !s || s === '.' || s === '..'))
+            throw new HostError('INVALID_FIELD', { field });
+          return value;
+        });
+      };
       const searchArgs = {
+        mode: input.mode as import('../../../shared/projects').ProjectSearchMode | undefined,
+        cursor: optionalText(input.cursor, 'cursor', 120),
+        dirPrefixes: paths('dirPrefixes', 12),
+        recentPaths: paths('recentPaths', 64),
+        principalId: access.principalId,
+        aclVersion: access.aclVersion,
         project,
         query,
         dirPrefix,
@@ -1055,7 +1075,13 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         properties,
         excludedSubdirs: access.excludedSubdirs,
       };
-      if (query.trim() && projectIndexer.isSemanticSearchEnabled()) {
+      if (
+        !searchArgs.mode &&
+        !searchArgs.dirPrefixes &&
+        !searchArgs.cursor &&
+        query.trim() &&
+        projectIndexer.isSemanticSearchEnabled()
+      ) {
         return projectIndexer.searchHybrid(searchArgs);
       }
       return projectIndexer.search(searchArgs);

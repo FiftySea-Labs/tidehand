@@ -1,7 +1,19 @@
 import type { DesktopStaticKey, DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createSignal } from 'solid-js';
 
+export const PROJECT_SHORTCUTS = [
+  { id: 'projectQuickOpen', labelKey: 'desktop.projects.quickOpen', defaultChord: 'Mod+P', scope: 'project' },
+  { id: 'projectSearchBody', labelKey: 'desktop.projects.searchBody', defaultChord: 'Mod+Shift+F', scope: 'project' },
+  { id: 'projectMarkdown', labelKey: 'desktop.projects.projectMarkdown', defaultChord: null, scope: 'project' },
+  { id: 'projectChoose', labelKey: 'desktop.projects.projectChoose', defaultChord: null, scope: 'project' },
+  { id: 'projectPrevious', labelKey: 'desktop.projects.projectPrevious', defaultChord: null, scope: 'project' },
+  { id: 'projectReopen', labelKey: 'desktop.projects.projectReopen', defaultChord: null, scope: 'project' },
+  { id: 'projectWorksets', labelKey: 'desktop.projects.projectWorksets', defaultChord: null, scope: 'project' },
+] as const;
+export type ProjectShortcutId = (typeof PROJECT_SHORTCUTS)[number]['id'];
+
 export type AppShortcutId =
+  | ProjectShortcutId
   | 'search'
   | 'openInbox'
   | 'openSettings'
@@ -21,7 +33,7 @@ export interface AppShortcutDefinition {
   id: AppShortcutId;
   labelKey: DesktopStaticKey;
   defaultChord: string | null;
-  scope?: 'app' | 'global';
+  scope?: 'app' | 'global' | 'project';
 }
 
 export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
@@ -53,6 +65,7 @@ export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
     defaultChord: 'Alt+Shift+S',
     scope: 'global',
   },
+  ...PROJECT_SHORTCUTS,
 ];
 
 const STORAGE_KEY = 'tidehand:shortcuts';

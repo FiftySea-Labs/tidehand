@@ -13,9 +13,18 @@ import type {
   ProjectSearchFileHit,
   ProjectSearchHit,
   ProjectSearchKind,
+  ProjectSearchOptions,
   ProjectSearchResult,
 } from '../../../shared/projects';
-import { intersectProjectDirectories, splitProjectSearchScope } from '../../../shared/project-search-scope';
+import { searchCursor } from '../search-cursor';
+import { projectBodyPage } from './search-body';
+import {
+  intersectProjectDirectories,
+  splitProjectSearchScope,
+  projectPathRank,
+  projectSearchDirectories,
+  quickOpenTarget,
+} from '../../../shared/project-search-scope';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/project-scope';
 import {
@@ -229,7 +238,9 @@ function matchesPinyin(source: string, query: string): boolean {
   }
 }
 
-export interface SearchProjectParams {
+export interface SearchProjectParams extends ProjectSearchOptions {
+  principalId?: string;
+  aclVersion?: number;
   query?: string;
   limit?: number;
   dirPrefix?: string;
@@ -255,8 +266,12 @@ export function searchProject(
 ): ProjectSearchResult {
   syncProjectIndex(store, project, { dataRoot: params.dataRoot });
   const rawQuery = (params.query ?? '').trim();
-  const parsed = parseProjectSearchQuery(rawQuery);
+  const quick = params.mode === 'quick';
+  const target = quickOpenTarget(rawQuery);
+  const parsed = parseProjectSearchQuery(quick ? target.query : rawQuery);
   const effectiveDir = intersectProjectDirectories(parsed.dirPrefix, normalizeProjectRelPath(params.dirPrefix ?? ''));
+  const directories = projectSearchDirectories(effectiveDir, params.dirPrefixes);
+  const withinScope = (path: string) => directories.some((dir) => !dir || path === dir || path.startsWith(dir + '/'));
   const effectiveExt = params.ext
     ? params.ext.startsWith('.')
       ? params.ext.toLowerCase()
@@ -283,7 +298,7 @@ export function searchProject(
       : allRecords;
 
   if (
-    effectiveDir === null ||
+    !directories.length ||
     (!rawQuery &&
       !effectiveDir &&
       !effectiveExt &&
@@ -303,10 +318,61 @@ export function searchProject(
   }
 
   const parsedTerms = parseFtsQuery(parsed.text).allTerms;
+  const eligible = visibleRecords.filter((rec) => {
+    if (!withinScope(rec.relPath)) return false;
+    const ext = (rec.ext || extname(rec.relPath)).toLowerCase();
+    return (
+      (!effectiveExt || ext === effectiveExt) &&
+      matchesSearchKinds(ext, params.kinds) &&
+      matchesPropertyFilters(rec, effectivePropClauses, params.dateFrom, params.dateTo)
+    );
+  });
+  const versioned = !!(params.mode || params.dirPrefixes || params.cursor);
+  const cursor = searchCursor(
+    versioned
+      ? [
+          project.id,
+          project.version,
+          params.principalId,
+          params.aclVersion,
+          excludedSubdirs,
+          params.mode,
+          rawQuery,
+          directories,
+          params.kinds,
+          effectiveExt,
+          effectiveProps,
+          params.dateFrom,
+          params.dateTo,
+          params.recentPaths,
+          eligible.map((r) => [r.relPath, r.mtimeMs, r.updatedAt, r.sha256]),
+        ]
+      : null,
+    params.cursor,
+  );
+  if (cursor.stale || params.mode === 'body') {
+    const page =
+      cursor.stale || !parsedTerms.length
+        ? { files: [], hits: [] }
+        : projectBodyPage(store, project, eligible, parsed.text, parsedTerms, cursor, limit);
+    return {
+      ...page,
+      query: rawQuery,
+      conversations: [],
+      totalIndexedFiles: visibleRecords.length,
+      indexedCount: eligible.length,
+      indexState: cursor.stale ? 'stale' : 'ready',
+      parsedFilters: {
+        text: parsed.text,
+        properties: effectiveProps,
+        ...(effectiveDir ? { dirPrefix: effectiveDir } : {}),
+      },
+    };
+  }
 
   // Consult host-local `project_file_chunks_fts` (multi-term AND, 1-2 char CJK, chunked large files, PDF/Office sidecars).
   const ftsByRel = new Map<string, ProjectFileFtsHit>();
-  if (parsed.text) {
+  if (parsed.text && !quick) {
     const fetchLimit = Math.min(200, limit * 4);
     try {
       const ftsRows = params.searchFtsOverride
@@ -325,19 +391,40 @@ export function searchProject(
   const lowerText = parsed.text.toLowerCase();
   const scored: Array<{ score: number; fileHit: ProjectSearchFileHit; searchHit: ProjectSearchHit }> = [];
 
-  for (const rec of visibleRecords) {
-    if (effectiveDir && rec.relPath !== effectiveDir && !rec.relPath.startsWith(`${effectiveDir}/`)) continue;
+  const folders = new Set<string>();
+  for (const rec of eligible) {
     const ext = (rec.ext || extname(rec.relPath)).toLowerCase();
-    if (effectiveExt && ext !== effectiveExt) continue;
-    if (!matchesSearchKinds(ext, params.kinds)) continue;
-    if (!matchesPropertyFilters(rec, effectivePropClauses, params.dateFrom, params.dateTo)) continue;
-
     const name = rec.name ?? basename(rec.relPath);
     const title = rec.title ?? name;
     const ftsHit = ftsByRel.get(rec.relPath);
     const matchedBy: ProjectSearchFileHit['matchedBy'] = [];
     let score = 0;
 
+    if (quick) {
+      if (parsed.text && !params.kinds?.length && !effectiveExt) {
+        for (let dir = posix.dirname(rec.relPath); dir !== '.' && dir !== '/'; dir = posix.dirname(dir)) {
+          if (withinScope(dir) && (projectPathRank(dir, parsed.text) || matchesPinyin(dir, parsed.text)))
+            folders.add(dir);
+        }
+      }
+      const rank = projectPathRank(rec.relPath, parsed.text);
+      if (!rank && !matchesPinyin(rec.relPath, parsed.text)) continue;
+      const score = rank || 2;
+      const common = {
+        relPath: rec.relPath,
+        title: name,
+        ext,
+        snippet: '',
+        mtimeMs: rec.mtimeMs,
+        lineNumber: target.lineNumber,
+      };
+      scored.push({
+        score,
+        fileHit: { ...common, name, size: rec.size, matchedBy: [rank ? 'name' : 'pinyin'] },
+        searchHit: { ...common, projectId: project.id, projectName: project.name, score },
+      });
+      continue;
+    }
     if (parsedTerms.length === 0) {
       score = 10;
       if (Object.keys(effectiveProps).length > 0 || params.dateFrom || params.dateTo) matchedBy.push('frontmatter');
@@ -484,18 +571,39 @@ export function searchProject(
     scored.push({ score, fileHit, searchHit });
   }
 
+  const recent = new Map(params.recentPaths?.map((path, i) => [path, i]));
+  const recency = (path: string) => recent.get(path) ?? Infinity;
   scored.sort(
     (a, b) =>
-      b.score - a.score || b.fileHit.mtimeMs - a.fileHit.mtimeMs || a.fileHit.relPath.localeCompare(b.fileHit.relPath),
+      b.score - a.score ||
+      (quick && recency(a.fileHit.relPath) - recency(b.fileHit.relPath)) ||
+      b.fileHit.mtimeMs - a.fileHit.mtimeMs ||
+      a.fileHit.relPath.localeCompare(b.fileHit.relPath),
   );
 
-  const top = scored.slice(0, limit);
-  const conversations = parsed.text
-    ? listProjectConversations(store, project, { query: parsed.text, limit: 12, excludedSubdirs })
-    : [];
+  const top = scored.slice(cursor.offset, cursor.offset + limit);
+  const conversations =
+    parsed.text && !quick && !cursor.offset && (!versioned || (!effectiveDir && !params.dirPrefixes))
+      ? listProjectConversations(store, project, {
+          query: parsed.text,
+          limit: 12,
+          excludedSubdirs,
+          callerPrincipalId: params.principalId,
+          includeArchived: params.mode === 'all',
+        })
+      : [];
 
   return {
     query: rawQuery,
+    ...(versioned
+      ? {
+          indexState: 'ready' as const,
+          nextCursor: scored.length > cursor.offset + limit ? cursor.at(cursor.offset + limit) : undefined,
+          directories: [...folders]
+            .sort((a, b) => projectPathRank(b, parsed.text) - projectPathRank(a, parsed.text))
+            .slice(0, 10),
+        }
+      : {}),
     files: top.map((s) => s.fileHit),
     hits: top.map((s) => s.searchHit),
     conversations,

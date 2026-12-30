@@ -246,6 +246,20 @@ export function createProjectFileFtsIndex(db: DatabaseSync) {
   }
 
   return {
+    // Keep line provenance from the chunk index even beyond the small preview in each file record.
+    *bodyChunks(projectId: string, query: string) {
+      const parsed = parseFtsQuery(query);
+      if (!parsed.allTerms.length) return;
+      const where = parsed.trigramTerms.length ? 'project_file_chunks_fts MATCH ?' : 'instr(lower(body),lower(?))>0';
+      const match = parsed.trigramTerms.length
+        ? 'body : (' + buildFts5MatchExpr(parsed.trigramTerms) + ')'
+        : parsed.shortTerms[0]!;
+      const sql = db.prepare(`SELECT rel_path, start_line, body FROM project_file_chunks_fts
+        WHERE project_id=? AND ${where} ORDER BY rel_path, chunk_index`);
+      for (const row of sql.iterate(projectId, match)) {
+        yield { relPath: String(row.rel_path), startLine: Number(row.start_line), body: String(row.body) };
+      }
+    },
     upsert(entry: ProjectFileFtsEntry): void {
       deleteOne.run(entry.projectId, entry.relPath);
       const chunks = splitBodyIntoFtsChunks(entry.body, entry.bodyStartLine ?? 1);

@@ -39,6 +39,8 @@ export const BASE_REMOTE_GATEWAY_CAPABILITIES = [
   'projects-v8',
   'projects-v9',
   'projects-v10',
+  'project-search-scope-v2',
+  'sessions-history-search-v1',
   'project-snippets-v1',
   'project-selection-v1',
   'project-write-receipts-v1',

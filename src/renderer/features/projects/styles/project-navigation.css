@@ -187,3 +187,52 @@ button.project-file-path b {
 .project-move-preview .project-target-name:is(:hover, :focus-visible) {
   background: var(--quiet);
 }
+.project-workset-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.project-workset-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-path-menu,
+.project-worksets {
+  max-height: min(40vh, 320px);
+  overflow-y: auto;
+}
+
+.project-workset-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.project-workset-row .project-popover-item {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.project-workset-row .icon-button {
+  flex: none;
+}
+
+.project-worksets form {
+  padding: 4px;
+}
+
+.project-worksets input {
+  background: var(--quiet);
+  color: var(--text);
+  padding: 8px;
+  border: 1px solid var(--field-line);
+  border-radius: 8px;
+  width: 100%;
+}

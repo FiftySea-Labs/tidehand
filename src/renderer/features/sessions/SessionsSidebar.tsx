@@ -32,6 +32,7 @@ import type { Bot } from '../bots/live-types';
 import type { GroupChat } from '../groups/live-types';
 import type { ProjectListItem } from '../projects/live-types';
 import type { RemoteHostPublicEntry } from '../remote/remote-clients-types';
+import { SessionHistorySearch } from './SessionHistorySearch';
 import { SessionListCard } from './SessionListCard';
 import { readSessionsPrefs, writeSessionsPrefs, type SessionsViewPrefs } from './sessions-prefs';
 import { buildSessionsRoute } from './sessions-routing';
@@ -820,6 +821,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
             </button>
           </Show>
         </div>
+        <SessionHistorySearch sidebar={props} query={filterQuery().trim()} />
       </div>
 
       <Show when={props.overview?.legacyFallback}>

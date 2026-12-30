@@ -115,3 +115,64 @@ test('Search returns source lines once and intersects path filters with selected
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('Scoped quick open ranks paths by recency, body results page at physical lines, and cursors expire', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'tidehand-worksets-'));
+  const rootPath = join(base, 'project');
+  const dataRoot = join(base, 'data');
+  const store = openWorkspace(dataRoot);
+  const domain = createProjectsDomain(store, { dataRoot });
+  try {
+    store.put(STORE_TABLES.bots, { id: 'author', name: 'Author', archived: false });
+    for (const path of ['Area/Keep', 'Area/Keep2', 'Other', 'Other2']) {
+      mkdirSync(join(rootPath, path), { recursive: true });
+      writeFileSync(
+        join(rootPath, path, '周报.md'),
+        '\uFEFF---\r\nx: value\r\n---\r\n# Title\r\n\r\nneedle beta\r\n' +
+          'p'.repeat(40000) +
+          '\r\nneedle beta\r\nneedle beta',
+      );
+    }
+    writeFileSync(join(rootPath, 'Area/Keep', 'needle beta.md'), 'empty');
+    const { project } = (await domain.handlers['projects.create']({
+      name: 'Writing',
+      rootPath,
+      leadBotId: 'author',
+    })) as { project: { id: string } };
+    const search = async (query: string, options: Record<string, unknown> = {}) =>
+      (await domain.handlers['projects.search']({
+        projectId: project.id,
+        query,
+        mode: 'body',
+        dirPrefixes: ['Area', 'Other', 'Area/Keep'],
+        ...options,
+      })) as ProjectSearchResult;
+    const scoped = await search('in:Area/Keep needle beta', { limit: 2 });
+    assert.deepEqual(
+      scoped.hits.map((h) => h.lineNumber),
+      [6, 8],
+    );
+    assert.ok(scoped.hits.every((h) => h.relPath === 'Area/Keep/周报.md'));
+    assert.ok(scoped.nextCursor);
+    const second = await search('in:Area/Keep needle beta', { limit: 2, cursor: scoped.nextCursor });
+    assert.deepEqual(
+      second.files.map((h) => h.lineNumber),
+      [9],
+    );
+    assert.equal(second.nextCursor, undefined);
+    assert.equal((await search('needle beta', { cursor: scoped.nextCursor })).indexState, 'stale');
+    assert.equal((await search('in:Other2 needle beta')).hits.length, 0);
+    assert.equal((await search('needle beta', { dirPrefixes: [] })).hits.length, 0);
+    const quick = await search('zhoubao:82', { mode: 'quick', recentPaths: ['Other/周报.md'] });
+    assert.equal(quick.files.length, 3);
+    assert.equal(quick.files[0]?.relPath, 'Other/周报.md');
+    assert.equal(quick.files[0]?.lineNumber, 82);
+    assert.equal(quick.files[0]?.snippet, '');
+    assert.equal((await search('needle beta', { mode: 'quick' })).hits.length, 1);
+    assert.equal((await search('in:Area/Keep empty')).files[0]?.lineNumber, 1);
+  } finally {
+    domain.closeWatchers();
+    store.close();
+    rmSync(base, { recursive: true, force: true });
+  }
+});

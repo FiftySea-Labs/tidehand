@@ -20,6 +20,7 @@ import {
   isProjectReadable,
   type RemoteAclStore,
 } from '../remote/acl';
+import { searchCursor } from './search-cursor';
 import { integer, optionalText, text } from './common';
 import {
   effectiveStatus,
@@ -98,19 +99,31 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       const query = text(input.query, 'query', 200).trim();
       const limit = input.limit === undefined ? 24 : integer(input.limit, 'limit', 1, 60);
       const archiveFilter = resolveArchiveFilter(input);
-      const includePrivacyIsolated = input.includePrivacyIsolated === true;
-      const activeProjectId = optionalText(input.activeProjectId, 'activeProjectId', 200);
+      const history = input.scope === 'message_history';
+      const entity = history ? optionalText(input.entityId, 'entityId', 200) : undefined;
+      const historyProject = history ? optionalText(input.projectId, 'projectId', 200) : undefined;
+      const includePrivacyIsolated = !history && input.includePrivacyIsolated === true;
+      const activeProjectId = history ? undefined : optionalText(input.activeProjectId, 'activeProjectId', 200);
       const principalId = optionalText(input.principalId, 'principalId', 128);
       const policy = principalId && aclStore ? aclStore.resolvePolicy(principalId) : undefined;
       const nonOwner = Boolean(policy && !isOwnerPolicy(policy));
 
+      const cursor = searchCursor(
+        [principalId, policy, archiveFilter, query, entity, input.entityKind, historyProject],
+        history ? optionalText(input.cursor, 'cursor', 120) : undefined,
+      );
+      if (history && (!store.searchMessageHistory || cursor.stale))
+        return { query, items: [], indexState: cursor.stale ? 'stale' : 'building' };
+      const pageLimit = history ? cursor.offset + limit + 1 : limit;
       const projectCache = new Map<string, ProjectRecord | undefined>();
       const getProjectById = (pid: string) => {
         if (!projectCache.has(pid)) projectCache.set(pid, store.get<ProjectRecord>(STORE_TABLES.projects, pid));
         return projectCache.get(pid);
       };
       const isProjectContentExcluded = (projectId?: string): boolean => {
+        if (history && historyProject && historyProject !== projectId) return true;
         if (includePrivacyIsolated || !projectId) return false;
+        if (history && nonOwner && policy && !isProjectReadable(getProjectGrantMode(policy, projectId))) return true;
         if (activeProjectId && activeProjectId === projectId) return false;
         return getProjectById(projectId)?.privacyIsolated === true;
       };
@@ -126,9 +139,11 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       }
 
       const shouldOverfetch = nonOwner || archiveFilter !== 'active' || hasPrivacyIsolatedProjects;
-      const rawHits = store.searchGlobal
-        ? store.searchGlobal(query, shouldOverfetch ? Math.min(400, limit * 10) : Math.min(100, limit * 3))
-        : [];
+      const rawHits = history
+        ? store.searchMessageHistory!(query)
+        : store.searchGlobal
+          ? store.searchGlobal(query, shouldOverfetch ? Math.min(400, limit * 10) : Math.min(100, limit * 3))
+          : [];
 
       const botCache = new Map<string, Item | undefined>();
       const getBot = (botId: string) => {
@@ -163,7 +178,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       for (const gc of store.list<
         Item & { name?: string; instructions?: string; memberBotIds?: string[]; archived?: boolean; updatedAt?: number }
       >(STORE_TABLES.group_chats)) {
-        if (hits.length >= limit) break;
+        if (history || hits.length >= limit) break;
         if (excludedGroupChatIds.has(gc.id)) continue;
         const gcArchived = gc.archived === true;
         if (!matchesArchiveFilter(gcArchived, archiveFilter)) continue;
@@ -195,8 +210,19 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       }
 
       for (const row of rawHits) {
-        if (hits.length >= limit) break;
+        if (hits.length >= pageLimit) break;
         const body = row.body;
+        if (history) {
+          if (row.scope !== 'messages' && row.scope !== 'group_messages') continue;
+          if (body.hiddenNoReply === true) continue;
+          if (
+            entity &&
+            (row.scope === 'messages'
+              ? input.entityKind !== 'bot' || body.botId !== entity
+              : input.entityKind !== 'group' || body.groupChatId !== entity)
+          )
+            continue;
+        }
         if (row.scope === 'bots') {
           if (!canSeeBot(row.id)) continue;
           const botArchived = body.archived === true;
@@ -509,6 +535,13 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       }
 
       // Include authorized project files from host-local FTS5 index (strictly enforcing ACL + excludedSubdirs).
+      if (history)
+        return {
+          query,
+          items: hits.slice(cursor.offset, cursor.offset + limit),
+          indexState: 'ready',
+          nextCursor: hits.length >= pageLimit ? cursor.at(cursor.offset + limit) : undefined,
+        };
       if (hits.length < limit) {
         const remaining = limit - hits.length;
         const projectHits = store.searchProjectFilesFts

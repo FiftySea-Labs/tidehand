@@ -293,6 +293,7 @@ describe('Project quick search and new note', () => {
         />
       ),
       {
+        remoteHost: createPreviewRemoteClientsState('multi').hosts[0],
         handlers: {
           'projects.files.listDir': () => ({ entries: [] }),
           'projects.search': ({ dirPrefix } = {}) => {
@@ -329,7 +330,7 @@ describe('Project quick search and new note', () => {
           onSelectFile={vi.fn()}
         />
       ),
-      { handlers: { 'projects.search': search } },
+      { remoteHost: createPreviewRemoteClientsState('multi').hosts[0], handlers: { 'projects.search': search } },
     );
     await vi.waitFor(() => expect(view?.container.querySelectorAll('.project-search-hit')).toHaveLength(1));
     expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ dirPrefix: 'Area/Keep' }));

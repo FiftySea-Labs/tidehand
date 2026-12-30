@@ -313,6 +313,15 @@ export interface ProjectFileFtsHit {
   rank?: number;
 }
 
+export type ProjectSearchMode = 'quick' | 'body' | 'all';
+
+export interface ProjectSearchOptions {
+  mode?: ProjectSearchMode;
+  dirPrefixes?: readonly string[];
+  cursor?: string;
+  recentPaths?: readonly string[];
+}
+
 export type ProjectSearchKind = 'all' | 'md' | 'pdf' | 'media' | 'sheet' | 'code';
 
 export interface ProjectSearchHit {
@@ -388,6 +397,10 @@ export interface ProjectSearchFileHit {
 }
 
 export interface ProjectSearchResult {
+  nextCursor?: string;
+  partial?: boolean;
+  indexState?: 'ready' | 'building' | 'stale';
+  directories?: string[];
   query: string;
   files: ProjectSearchFileHit[];
   hits: ProjectSearchHit[];
