@@ -15,7 +15,7 @@ function currentFence() {
   return scope(useHostSessionStore.getState());
 }
 
-export function clearMobileSecondaryProjectUnlocks() {
+function clearMobileSecondaryProjectUnlocks() {
   unlocks.clear();
 }
 
@@ -38,11 +38,11 @@ function ensureListeners() {
   bound = true;
   AppState.addEventListener('change', (next) => {
     // Transient inactive states also occur while the native biometric prompt or picker is open.
-    if (next === 'background') unlocks.clear();
+    if (next === 'background') clearMobileSecondaryProjectUnlocks();
   });
   useHostSessionStore.subscribe((next, prev) => {
     if (next.activeHost === prev.activeHost && next.effectiveAcl === prev.effectiveAcl) return;
-    if (JSON.stringify(scope(next)) !== JSON.stringify(scope(prev))) unlocks.clear();
+    if (JSON.stringify(scope(next)) !== JSON.stringify(scope(prev))) clearMobileSecondaryProjectUnlocks();
   });
 }
 
