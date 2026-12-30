@@ -64,7 +64,7 @@ const MAX_FILES_PER_PROJECT_SCAN = 4_000;
 const INDEX_FRESHNESS_MS = 10_000;
 const OFFICE_INDEX_EXTS = new Set(['.docx', '.pptx']);
 const COUNTABLE_TEXT_EXTS = new Set(['.md', '.markdown', '.txt']);
-const CURRENT_MD_INDEX_SCHEMA_REV = 2;
+const CURRENT_MD_INDEX_SCHEMA_REV = 3;
 
 export function isCountableTextExt(ext: string): boolean {
   return COUNTABLE_TEXT_EXTS.has(ext.toLowerCase());
@@ -555,7 +555,7 @@ export function prepareIndexPayload(
         return { action: 'delete' };
       }
       const sha256 = sha256Buffer(rawBuf);
-      const rawText = rawBuf.toString('utf8');
+      const rawText = rawBuf.toString('utf8').replace(/^\uFEFF/, '');
       const fm = isMd ? (parseMarkdownFrontmatterYaml(rawText) ?? parseMarkdownFrontmatter(rawText)) : undefined;
       const title = isMd ? extractTitle(rawText, fm, name) : name;
       const inlineTags = isMd ? extractInlineMarkdownTags(rawText) : [];
@@ -613,7 +613,7 @@ export function prepareIndexPayload(
         ...(inlineTags.length > 0 ? { inlineTags } : {}),
         ...(aliases.length > 0 ? { aliases } : {}),
         ...(tasks.length > 0 ? { tasks } : {}),
-        ...(isMd ? { indexSchemaRev: CURRENT_MD_INDEX_SCHEMA_REV } : {}),
+        ...(isMd ? { indexSchemaRev: CURRENT_MD_INDEX_SCHEMA_REV, bodyStartLine } : {}),
         ...(outboundLinks.length > 0 ? { outboundLinks } : {}),
         ...(recordBody ? { bodyText: recordBody } : {}),
         ...(docStats ? { wordCount: docStats.words, charCount: docStats.chars } : {}),

@@ -15,6 +15,7 @@ import type {
   ProjectSearchKind,
   ProjectSearchResult,
 } from '../../../shared/projects';
+import { intersectProjectDirectories, splitProjectSearchScope } from '../../../shared/project-search-scope';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/project-scope';
 import {
@@ -59,17 +60,16 @@ function parseProjectSearchQuery(rawQuery: string): {
   text: string;
   properties: Record<string, string>;
   propertyClauses: Array<{ key: string; value: string }>;
-  dirPrefix?: string;
+  dirPrefix: string | null;
   ext?: string;
 } {
   const properties: Record<string, string> = {};
   const propertyClauses: Array<{ key: string; value: string }> = [];
-  let dirPrefix: string | undefined;
+  const { directory: dirPrefix, terms } = splitProjectSearchScope(rawQuery);
   let ext: string | undefined;
   const freeTerms: string[] = [];
 
-  const tokens = rawQuery.trim().match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
-  for (const rawTok of tokens) {
+  for (const rawTok of terms) {
     // Preserve explicit `"quoted phrases"` intact for free-text FTS phrase matching.
     if (rawTok.startsWith('"') && rawTok.endsWith('"') && rawTok.length >= 2) {
       freeTerms.push(rawTok);
@@ -90,9 +90,7 @@ function parseProjectSearchQuery(rawQuery: string): {
         .replace(/^"|"$/g, '')
         .trim();
       if (!v) continue;
-      if (k === 'in' || k === 'dir' || k === 'path') {
-        dirPrefix = normalizeProjectRelPath(v);
-      } else if (k === 'ext' || k === 'type') {
+      if (k === 'ext' || k === 'type') {
         ext = v.startsWith('.') ? v.toLowerCase() : `.${v.toLowerCase()}`;
       } else {
         properties[k] = v;
@@ -258,7 +256,7 @@ export function searchProject(
   syncProjectIndex(store, project, { dataRoot: params.dataRoot });
   const rawQuery = (params.query ?? '').trim();
   const parsed = parseProjectSearchQuery(rawQuery);
-  const effectiveDir = params.dirPrefix ? normalizeProjectRelPath(params.dirPrefix) : parsed.dirPrefix;
+  const effectiveDir = intersectProjectDirectories(parsed.dirPrefix, normalizeProjectRelPath(params.dirPrefix ?? ''));
   const effectiveExt = params.ext
     ? params.ext.startsWith('.')
       ? params.ext.toLowerCase()
@@ -285,15 +283,16 @@ export function searchProject(
       : allRecords;
 
   if (
-    !rawQuery &&
-    !effectiveDir &&
-    !effectiveExt &&
-    !params.dateFrom &&
-    !params.dateTo &&
-    Object.keys(effectiveProps).length === 0
+    effectiveDir === null ||
+    (!rawQuery &&
+      !effectiveDir &&
+      !effectiveExt &&
+      !params.dateFrom &&
+      !params.dateTo &&
+      Object.keys(effectiveProps).length === 0)
   ) {
     return {
-      query: '',
+      query: rawQuery,
       files: [],
       hits: [],
       conversations: [],
@@ -429,8 +428,12 @@ export function searchProject(
       lineNumber: fallbackLineNumber,
       complete,
     } = buildBodySnippetAndLine(rec.bodyText, parsedTerms);
-    const useWindow = complete && !page && !rec.sidecarRelPath;
-    const resolvedLineNumber = useWindow ? fallbackLineNumber : (ftsHit?.lineNumber ?? fallbackLineNumber);
+    // Older Markdown records lack the offset. Preserve the physical FTS match until reindexing.
+    const offsetKnown = rec.bodyStartLine !== undefined || (ext !== '.md' && ext !== '.markdown');
+    const sourceLine =
+      fallbackLineNumber && offsetKnown ? fallbackLineNumber + (rec.bodyStartLine ?? 1) - 1 : undefined;
+    const useWindow = complete && sourceLine !== undefined && !page && !rec.sidecarRelPath;
+    const resolvedLineNumber = useWindow ? sourceLine : (ftsHit?.lineNumber ?? sourceLine);
     const ftsSnippetMatchesAny =
       Boolean(ftsHit?.snippet) &&
       (parsedTerms.length === 0 || findFirstTermIndex(ftsHit!.snippet, parsedTerms).index >= 0);
@@ -555,7 +558,7 @@ export async function searchProjectHybrid(
   }
 
   const parsed = parseProjectSearchQuery((params.query ?? '').trim());
-  const effectiveDir = params.dirPrefix ? normalizeProjectRelPath(params.dirPrefix) : parsed.dirPrefix;
+  const effectiveDir = intersectProjectDirectories(parsed.dirPrefix, normalizeProjectRelPath(params.dirPrefix ?? ''));
   const effectiveExt = params.ext
     ? params.ext.startsWith('.')
       ? params.ext.toLowerCase()

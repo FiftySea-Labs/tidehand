@@ -275,6 +275,8 @@ export interface ProjectFileIndexRecord extends Item {
   indexSchemaRev?: number;
   outboundLinks?: string[];
   bodyText?: string;
+  /** Physical source line of the first character of bodyText, starting at one. */
+  bodyStartLine?: number;
   wordCount?: number;
   charCount?: number;
   sidecarRelPath?: string;
