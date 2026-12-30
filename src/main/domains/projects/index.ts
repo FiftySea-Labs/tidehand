@@ -236,6 +236,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
   ): {
     isRemote: boolean;
     principalId: string;
+    aclVersion?: number;
     isOwner: boolean;
     canWrite: boolean;
     excludedSubdirs: string[];
@@ -266,7 +267,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     } else {
       canWrite = input.canWrite !== false;
     }
-    return { isRemote, principalId, isOwner, canWrite, excludedSubdirs };
+    return { isRemote, principalId, isOwner, canWrite, excludedSubdirs, aclVersion: policy?.version };
   }
 
   const automationDeps = {

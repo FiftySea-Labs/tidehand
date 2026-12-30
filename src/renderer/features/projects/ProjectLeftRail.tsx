@@ -25,6 +25,8 @@ import {
 } from './project-entry-navigation';
 import { TREE_REQUEST, type TreeRequest, useDirectoryShortcuts } from './project-directory-shortcuts';
 import './styles/project-navigation.css';
+import { ProjectWorksets } from './ProjectWorksets';
+import { formatShortcutDisplay, resolveShortcutChord } from '../../app/shortcuts';
 import { ProjectSearchPanel } from './ProjectSearchPanel';
 import { ProjectTagTaskRail } from './ProjectTagTaskRail';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
@@ -105,7 +107,7 @@ export function ProjectLeftRail(props: {
   onNewConversation: (targetEntity?: ProjectActiveEntity) => void;
   onConversationRemoved: (removedSessionId: string, fallbackSessionId: string | undefined) => void;
   onPromoteToFlow?: (conv: ProjectConversationSummary) => void;
-  onOpenSearch: (initialQuery?: string) => void;
+  onOpenSearch: (initialQuery?: string, mode?: 'quick') => void;
   onQuoteFilesToChat?: (entries: ProjectActiveSelection[]) => void;
   dailyJournalEnabled?: boolean;
   onOpenTodayJournal?: () => void;
@@ -127,7 +129,8 @@ export function ProjectLeftRail(props: {
   const [createMenuOpen, setCreateMenuOpen] = createSignal(false);
   let createBtnRef: HTMLButtonElement | undefined;
   const [nameDialog, setNameDialog] = createSignal<ProjectEntryDialogState>();
-  const [scopes, setScopes] = createSignal<string[]>([]);
+  const [composing, setComposing] = createSignal(false);
+  let openWorksets: (() => void) | undefined;
   const shortcuts = useDirectoryShortcuts(
     () => props.project.id,
     () => remote.activeHost()?.hostId ?? 'local',
@@ -136,7 +139,7 @@ export function ProjectLeftRail(props: {
   let searchInput: HTMLInputElement | undefined;
   let rail: HTMLElement | undefined;
   let disposed = false;
-  const scopeKey = () => JSON.stringify([remote.activeHost()?.hostId, props.project.id]);
+  const scopeKey = shortcuts.accessKey;
   const [trashTarget, setTrashTarget] = createSignal<ProjectFileEntry>();
   const [changesOpen, setChangesOpen] = createSignal(false);
   const [inspectChangeSet, setInspectChangeSet] = createSignal<TurnChangeSetSummary>();
@@ -166,13 +169,12 @@ export function ProjectLeftRail(props: {
     expandedDirs,
     () => props.selection?.relPath,
   );
+  createEffect(shortcuts.identity, () => setNameDialog(undefined));
   createEffect(scopeKey, () => {
-    setNameDialog(undefined);
     setTrashTarget(undefined);
     setEntryMenu(undefined);
     setExpandedDirs({});
     multi.clear();
-    setScopes([]);
     setFileSearch('');
   });
 
@@ -217,6 +219,7 @@ export function ProjectLeftRail(props: {
 
   async function toggleExpandDir(relDir: string, e: MouseEvent) {
     e.stopPropagation();
+    const requestKey = scopeKey();
     const current = expandedDirs();
     if (Object.hasOwn(current, relDir)) {
       const { [relDir]: _omit, ...rest } = current;
@@ -230,7 +233,7 @@ export function ProjectLeftRail(props: {
         filter: filter(),
         sort: sort(),
       });
-      setExpandedDirs((prev) => ({ ...prev, [relDir]: res.entries }));
+      if (!disposed && requestKey === scopeKey()) setExpandedDirs((prev) => ({ ...prev, [relDir]: res.entries }));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -246,6 +249,7 @@ export function ProjectLeftRail(props: {
     kind: 'md' | 'thesis' | 'csv' | 'folder',
     template?: ProjectDocumentTemplate,
     explicit?: string,
+    choose?: boolean,
   ) {
     setCreateMenuOpen(false);
     if (!props.canWrite) return;
@@ -272,7 +276,7 @@ export function ProjectLeftRail(props: {
           : kind === 'thesis'
             ? 'ticker-thesis.md'
             : 'note.md';
-    setNameDialog({ mode: 'create', kind, template, value, directory });
+    setNameDialog({ mode: 'create', kind, template, value, directory, choose });
   }
 
   async function createEntry(input: Extract<ProjectEntryDialogState, { mode: 'create' }>) {
@@ -307,7 +311,6 @@ export function ProjectLeftRail(props: {
     rootDir.refresh();
     if (kind === 'dir') {
       shortcuts.change(from, to);
-      setScopes((prev) => remapDirectoryList(prev, from, to));
       setExpandedDirs((prev) =>
         Object.fromEntries(remapDirectoryList(Object.keys(prev), from, to).map((dir) => [dir, prev[dir] ?? []])),
       );
@@ -341,18 +344,27 @@ export function ProjectLeftRail(props: {
   async function handleTreeRequest(e: Event) {
     const detail = (e as CustomEvent<TreeRequest>).detail;
     if (detail?.projectId !== props.project.id) return;
-    if (detail.action === 'new') {
-      openCreateDialog('md', undefined, detail.path);
+    if (detail.action === 'worksets') {
+      props.onRevealTree?.();
+      setFileSearch('');
+      requestAnimationFrame(() => openWorksets?.());
+      return;
+    }
+    if (detail.action !== 'reveal') {
+      openCreateDialog('md', undefined, detail.action === 'new' ? detail.path : undefined, detail.action === 'choose');
       return;
     }
     const key = scopeKey();
-    setScopes([]);
     multi.clear();
     props.onRevealTree?.();
     props.onRailTabChange('files');
     setFileSearch('');
     setFilter('all');
     const ancestors: string[] = [];
+    if (!detail.path) {
+      rail?.querySelector('.project-rail-scroll')?.scrollTo({ top: 0 });
+      return;
+    }
     for (let dir = parentDir(detail.path); dir; dir = parentDir(dir)) ancestors.push(dir);
     try {
       const entries = await Promise.all(
@@ -442,7 +454,6 @@ export function ProjectLeftRail(props: {
       multi.clear();
       if (entry.kind === 'dir') {
         shortcuts.change(entry.relPath);
-        setScopes((prev) => remapDirectoryList(prev, entry.relPath));
       }
       props.onFilesMutated();
       rootDir.refresh();
@@ -633,23 +644,23 @@ export function ProjectLeftRail(props: {
             onClear={multi.clear}
             canMove={props.canWrite && multi.items().every((entry) => props.canManage !== false || !entry.aiReadOnly)}
             onScope={(paths) => {
-              setScopes(paths);
-              multi.clear();
+              shortcuts.select(paths);
               searchInput?.focus();
             }}
           />
         </Show>
-        <Show when={scopes().length}>
+        <Show when={!fileSearch().trim()}>
           <div class="project-tree-batch">
-            <span title={scopes().join(' • ')}>{t('desktop.projects.navScopeCount', { count: scopes().length })}</span>
-            <button
-              type="button"
-              class="icon-button"
-              title={t('desktop.projects.navClear')}
-              onClick={() => setScopes([])}
-            >
-              <Icon name="close" size="xs" />
-            </button>
+            <ProjectWorksets
+              selected={multi
+                .selected()
+                .filter((entry) => entry.kind === 'dir')
+                .map((entry) => entry.relPath)}
+              register={(open) => {
+                openWorksets = open;
+              }}
+              onSelect={() => searchInput?.focus()}
+            />
           </div>
         </Show>
         <div class="project-file-search-bar">
@@ -658,14 +669,18 @@ export function ProjectLeftRail(props: {
             type="search"
             ref={searchInput}
             value={fileSearch()}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(e) => {
+              setComposing(false);
+              setFileSearch(e.currentTarget.value);
+            }}
             placeholder={t('desktop.projects.searchFilesPlaceholder')}
             onInput={(e) => setFileSearch(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.isComposing || e.keyCode === 229) return;
+              if (composing() || e.isComposing || e.keyCode === 229) return;
               if (e.key === 'Escape') {
                 e.preventDefault();
                 setFileSearch('');
-                setScopes([]);
               } else if (fileSearch().trim() && fileSearch().trim() === e.currentTarget.value.trim()) keyboard?.(e);
             }}
           />
@@ -676,9 +691,11 @@ export function ProjectLeftRail(props: {
                 type="button"
                 class="project-search-clear-btn"
                 title={t('desktop.projects.searchProjectTitle')}
-                onClick={() => props.onOpenSearch()}
+                onClick={() => props.onOpenSearch(undefined, 'quick')}
               >
-                <span class="project-rail-kbd">⌘P</span>
+                <span class="project-rail-kbd">
+                  {formatShortcutDisplay(resolveShortcutChord('projectQuickOpen'), t)}
+                </span>
               </button>
             }
           >
@@ -687,7 +704,6 @@ export function ProjectLeftRail(props: {
               class="project-search-clear-btn"
               onClick={() => {
                 setFileSearch('');
-                setScopes([]);
               }}
             >
               <Icon name="close" size="xs" />
@@ -862,7 +878,8 @@ export function ProjectLeftRail(props: {
             projectId={props.project.id}
             query={fileSearch()}
             selectedRelPath={props.selection?.relPath}
-            scopes={scopes()}
+            composing={composing()}
+            focus={() => searchInput?.focus()}
             onKeyboard={(handler) => {
               keyboard = handler;
             }}

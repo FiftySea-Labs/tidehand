@@ -64,6 +64,7 @@ import {
   type GroupSession,
 } from './live-types';
 import { createGroupChatTranscriptModel } from './use-group-chat-transcript';
+import { useHistoryJump } from '../sessions/history-jump';
 import { resolveContextAwareSessionRoute } from '../sessions/sessions-routing';
 import type { ProjectListItem } from '../projects/live-types';
 import '../../shared/execution/execution.css';
@@ -170,7 +171,25 @@ export function GroupChatPage(props: {
   const memberBots = createMemo(() =>
     props.groupChat.memberBotIds.map((id) => botsById().get(id)).filter((b): b is Bot => Boolean(b)),
   );
-  const persistedTranscript = createMemo(() => messages.data()?.items ?? []);
+  const [earlier, setEarlier] = createSignal<{ key: string; items: GroupMessage[]; cursor?: number }>();
+  const accessKey = () =>
+    JSON.stringify([
+      remote.activeHost()?.hostId,
+      remote.activeHost()?.effectiveAcl,
+      props.groupChat.id,
+      selectedSessionId(),
+    ]);
+  const prior = () => (earlier()?.key === accessKey() ? earlier() : undefined);
+  const persistedTranscript = createMemo(() => [...(prior()?.items ?? []), ...(messages.data()?.items ?? [])]);
+  useHistoryJump({
+    kind: 'group',
+    entityId: () => props.groupChat.id,
+    sessionId: selectedSessionId,
+    items: persistedTranscript,
+    cursor: () => (prior() ? prior()?.cursor : messages.data()?.nextBeforeSeq),
+    loading: () => messages.loading() || sessions.loading(),
+    prepend: (items, cursor) => setEarlier({ key: accessKey(), items: [...items, ...(prior()?.items ?? [])], cursor }),
+  });
   const optimisticSend = createGroupOptimisticSend({
     groupChatId: () => props.groupChat.id,
     sessionId: selectedSessionId,

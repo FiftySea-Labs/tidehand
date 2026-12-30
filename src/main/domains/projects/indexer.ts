@@ -431,19 +431,29 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     });
   }
 
-  function search(params: {
-    project: ProjectRecord;
-    query: string;
-    kinds?: readonly ProjectSearchKind[];
-    limit?: number;
-    dirPrefix?: string;
-    ext?: string;
-    dateFrom?: string;
-    dateTo?: string;
-    properties?: Record<string, string>;
-    excludedSubdirs?: readonly string[];
-  }): ProjectSearchResult {
+  function search(
+    params: import('../../../shared/projects').ProjectSearchOptions & {
+      principalId?: string;
+      aclVersion?: number;
+      project: ProjectRecord;
+      query: string;
+      kinds?: readonly ProjectSearchKind[];
+      limit?: number;
+      dirPrefix?: string;
+      ext?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      properties?: Record<string, string>;
+      excludedSubdirs?: readonly string[];
+    },
+  ): ProjectSearchResult {
     return searchProject(store, params.project, {
+      mode: params.mode,
+      cursor: params.cursor,
+      principalId: params.principalId,
+      aclVersion: params.aclVersion,
+      dirPrefixes: params.dirPrefixes,
+      recentPaths: params.recentPaths,
       query: params.query,
       kinds: params.kinds,
       limit: params.limit,
@@ -459,6 +469,7 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
   }
 
   async function searchHybrid(params: {
+    principalId?: string;
     project: ProjectRecord;
     query: string;
     kinds?: readonly ProjectSearchKind[];
@@ -471,6 +482,7 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     excludedSubdirs?: readonly string[];
   }): Promise<ProjectSearchResult> {
     return await searchProjectHybrid(store, params.project, {
+      principalId: params.principalId,
       query: params.query,
       kinds: params.kinds,
       limit: params.limit,

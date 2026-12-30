@@ -203,7 +203,7 @@ export const zhCNDesktopCore: ExactTranslation<typeof enDesktopCore> = {
   'desktop.sessions.collapseAll': '折叠全部分组',
   'desktop.sessions.searchPlaceholder': '搜索会话和工作区',
   'desktop.sessions.legacyHostHint': '当前远端电脑版本较旧，升级后可查看完整会话摘要与工作区分组。',
-  'desktop.sessions.noSearchMatch': '没有匹配的会话',
+  'desktop.sessions.noSearchMatch': '标题和近期摘要中没有匹配项',
   'desktop.sessions.emptyList': '暂无会话',
   'desktop.sessions.searchGlobally': '在全局搜索中查找（⌘K）',
   'desktop.sessions.needsYou': '等你处理',

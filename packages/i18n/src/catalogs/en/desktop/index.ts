@@ -210,7 +210,7 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.sessions.collapseAll': 'Collapse all groups',
   'desktop.sessions.searchPlaceholder': 'Search sessions and workspaces',
   'desktop.sessions.legacyHostHint': 'Showing simplified list — update the remote Mac for full session previews.',
-  'desktop.sessions.noSearchMatch': 'No matching sessions',
+  'desktop.sessions.noSearchMatch': 'No matches in titles or recent summaries',
   'desktop.sessions.emptyList': 'No sessions yet',
   'desktop.sessions.searchGlobally': 'Search all content (⌘K)',
   'desktop.sessions.needsYou': 'Needs you',

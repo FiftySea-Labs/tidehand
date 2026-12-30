@@ -53,25 +53,15 @@ import {
   openProjectLocalPathDesktop,
 } from './useProjectPageCommands';
 import { createProjectNavigationGuard } from './project-navigation-guard';
+import { useProjectPaneResize, RAIL_WIDTH_KEY, SPLIT_WIDTH_KEY } from './useProjectPaneResize';
+import { ProjectNavigationScope } from './ProjectNavigationScope';
+import type { ProjectSearchMode } from '../../../shared/projects';
 import { useProjectTabs } from './useProjectTabs';
 import './projects.css';
 import './projects-motion.css';
 import './projects-studio.css';
 import './projects-writing-calendar.css';
 import './projects-workbench.css';
-
-const RAIL_WIDTH_KEY = 'tidehand.project.railWidth';
-const SPLIT_WIDTH_KEY = 'tidehand.project.splitChatWidth';
-
-function readStoredPx(key: string, fallback: number, min: number, max: number): number {
-  try {
-    const raw = Number(window.localStorage.getItem(key));
-    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
-  } catch {
-    // Ignore storage access failures.
-  }
-  return fallback;
-}
 
 export function ProjectPage(props: {
   project: ProjectListItem;
@@ -88,9 +78,8 @@ export function ProjectPage(props: {
   const { t } = usePreferences();
   const [topTab, setTopTab] = createSignal<ProjectTopTab>('home');
   const [railOpen, setRailOpen] = createSignal(true);
-  const [railWidth, setRailWidth] = createSignal(readStoredPx(RAIL_WIDTH_KEY, 272, 236, 360));
-  const [splitChatWidth, setSplitChatWidth] = createSignal(readStoredPx(SPLIT_WIDTH_KEY, 440, 340, 640));
-  const [resizingTarget, setResizingTarget] = createSignal<'rail' | 'split' | undefined>();
+  const { railWidth, setRailWidth, splitChatWidth, setSplitChatWidth, resizingTarget, startPaneResize } =
+    useProjectPaneResize();
   const [railTab, setRailTab] = createSignal<ProjectLeftRailTab>('files');
   const [selection, setSelection] = createSignal<ProjectActiveSelection>();
   const remote = useRemoteContext();
@@ -106,7 +95,12 @@ export function ProjectPage(props: {
   const [activeSessionId, setActiveSessionId] = createSignal<string>();
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
-  const [searchState, setSearchState] = createSignal<{ open: boolean; initialQuery?: string }>({ open: false });
+  const [searchState, setSearchState] = createSignal<{
+    open: boolean;
+    initialQuery?: string;
+    mode?: ProjectSearchMode;
+  }>({ open: false });
+  let bodyQuery = '';
   const [zenMode, setZenMode] = createSignal(false);
   const [outlineOpen, setOutlineOpen] = createSignal(false);
   let zenSnapshot:
@@ -152,9 +146,6 @@ export function ProjectPage(props: {
   let pdfPromptSeq = 0;
   let creatingConversation = false;
   let switcherBtnRef: HTMLButtonElement | undefined;
-  let stopResizeListeners: (() => void) | undefined;
-
-  onCleanup(() => stopResizeListeners?.());
 
   const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
   const pendingProposals = createHostQuery<{ proposals: ProjectMemoryProposalRecord[] }>(
@@ -323,6 +314,7 @@ export function ProjectPage(props: {
       setActiveEntity({ kind: 'bot', id: props.project.leadBotId });
       setActiveSessionId(undefined);
       setSettingsOpen(false);
+      bodyQuery = '';
       setSearchState({ open: false });
     },
   );
@@ -389,7 +381,12 @@ export function ProjectPage(props: {
     hasBlockingZenOverlay,
     exitZenMode,
     toggleZenMode,
-    openSearch: () => setSearchState({ open: true }),
+    openSearch: (mode) => setSearchState({ open: true, mode, initialQuery: mode === 'body' ? bodyQuery : undefined }),
+    recent: projectTabs.recentEntries,
+    closed: projectTabs.closed,
+    select: handleSelectEntry,
+    locked: () => isSecondaryLocked(),
+    home: () => setTopTab('home'),
     toggleRail: () => setRailOpen((v) => !v),
     cycleChatMode: () =>
       setChatMode((cur) => (cur === 'split' ? 'floating' : cur === 'floating' ? 'minimized' : 'split')),
@@ -402,40 +399,6 @@ export function ProjectPage(props: {
     goBack: () => navigateHistory(-1),
     goForward: () => navigateHistory(1),
   });
-
-  function startPaneResize(kind: 'rail' | 'split', e: PointerEvent) {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    stopResizeListeners?.();
-    setResizingTarget(kind);
-    const startX = e.clientX;
-    const base = kind === 'rail' ? railWidth() : splitChatWidth();
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      if (kind === 'rail') {
-        setRailWidth(Math.min(360, Math.max(236, Math.round(base + dx))));
-      } else {
-        setSplitChatWidth(Math.min(640, Math.max(340, Math.round(base - dx))));
-      }
-    };
-    const cleanup = () => {
-      setResizingTarget(undefined);
-      try {
-        if (kind === 'rail') window.localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth()));
-        else window.localStorage.setItem(SPLIT_WIDTH_KEY, String(splitChatWidth()));
-      } catch {
-        // Ignore storage errors.
-      }
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      stopResizeListeners = undefined;
-    };
-    stopResizeListeners = cleanup;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', cleanup);
-    window.addEventListener('pointercancel', cleanup);
-  }
 
   const canWrite = () =>
     props.canManage || props.project.remoteGrantMode === 'collaborate' || props.project.remoteGrantMode === 'manage';
@@ -753,7 +716,9 @@ export function ProjectPage(props: {
   ]);
 
   return (
-    <Show
+    <ProjectNavigationScope
+      projectId={props.project.id}
+      revision={fileRefreshTick()}
       when={!isSecondaryLocked()}
       fallback={<ProjectSecondaryLockGate projectId={currentProject().id} projectName={currentProject().name} />}
     >
@@ -950,7 +915,7 @@ export function ProjectPage(props: {
                   onNewConversation={(targetEntity) => void handleNewConversation(targetEntity)}
                   onConversationRemoved={handleConversationRemoved}
                   onPromoteToFlow={handlePromoteConversationToFlow}
-                  onOpenSearch={(q) => setSearchState({ open: true, initialQuery: q })}
+                  onOpenSearch={(q, mode) => setSearchState({ open: true, initialQuery: q, mode })}
                   onQuoteFilesToChat={quoteEntries}
                   dailyJournalEnabled={dailyJournalEnabled() && canWrite()}
                   onOpenTodayJournal={triggerOpenTodayJournal}
@@ -1120,6 +1085,10 @@ export function ProjectPage(props: {
           <ProjectSearchModal
             projectId={props.project.id}
             initialQuery={searchState().initialQuery}
+            initialMode={searchState().mode}
+            onBodyQuery={(value) => {
+              bodyQuery = value;
+            }}
             canWrite={canWrite()}
             recentEntries={projectTabs.recentEntries()}
             selection={selection()}
@@ -1187,6 +1156,6 @@ export function ProjectPage(props: {
         </Show>
         <ChatLocalFilePreviewHost controller={outsideProjectPreview} />
       </main>
-    </Show>
+    </ProjectNavigationScope>
   );
 }

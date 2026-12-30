@@ -6,6 +6,7 @@ import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import { requestTree } from './project-directory-shortcuts';
+import { ProjectPathMenu } from './ProjectPathMenu';
 import { newEntryDirectory, parentDir } from './project-entry-navigation';
 import type { ProjectEditorMode } from './editor/ProjectMarkdownEditor';
 import type {
@@ -79,11 +80,6 @@ export function ProjectFileToolbar(props: {
   const [locationOpen, setLocationOpen] = createSignal(false);
   let pathButton: HTMLButtonElement | undefined;
   const path = () => props.selection.relPath;
-  const ancestors = () => {
-    const directories = [''];
-    for (let dir = parentDir(path()); dir; dir = parentDir(dir)) directories.push(dir);
-    return directories;
-  };
   const copyPath = async () => {
     setLocationOpen(false);
     try {
@@ -121,23 +117,13 @@ export function ProjectFileToolbar(props: {
           class="project-portal-menu project-location-menu"
           onClose={() => setLocationOpen(false)}
         >
-          <Show when={props.onOpenDirectory && path()}>
-            <For each={ancestors()}>
-              {(dir) => (
-                <button
-                  type="button"
-                  class="project-popover-item"
-                  title={dir}
-                  onClick={() => {
-                    setLocationOpen(false);
-                    props.onOpenDirectory?.(dir);
-                  }}
-                >
-                  <Icon name="folder" size="xs" />
-                  {dir || t('desktop.projects.settingsInboxDirRoot')}
-                </button>
-              )}
-            </For>
+          <Show when={locationOpen()}>
+            <ProjectPathMenu
+              projectId={props.projectId}
+              selection={props.selection}
+              canCreate={props.canCreateEntry}
+              onClose={() => setLocationOpen(false)}
+            />
           </Show>
           <Show when={path()}>
             <button
