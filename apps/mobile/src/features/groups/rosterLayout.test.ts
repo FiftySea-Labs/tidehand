@@ -416,3 +416,31 @@ test('listOrderedPinnedRosterItems, listOrderedPinnedFlowItems, and movePinnedIt
     null,
   );
 });
+
+test('Flow rows show live DAG work and prefer its current step over stale list progress', () => {
+  const flow = makeFlow({ id: 'f1', name: 'Archive', activeRunStatus: 'running', activeStepProgress: '1/3' });
+  for (const status of ['succeeded', 'skipped', 'cached'] as const) {
+    const liveFlowStream = {
+      runId: 'r1',
+      status: 'running',
+      text: '',
+      reasoningText: '',
+      lastSeq: 3,
+      steps: [],
+      stepResults: {
+        read: { status, required: true },
+        archive: { status: 'running' as const, required: true },
+      },
+    };
+    const avatarState = resolveMobileFlowAvatarState({ flow, liveFlowStream });
+    assert.equal(avatarState, 'working');
+    assert.equal(resolveMobileFlowSubtitle({ flow, avatarState, liveFlowStream, language: 'en' }), 'Running step 2/3');
+    const queued = { ...liveFlowStream, status: 'queued' };
+    assert.notEqual(resolveMobileFlowAvatarState({ flow, liveFlowStream: queued }), 'working');
+    const settled = { ...liveFlowStream, status: 'succeeded' };
+    assert.equal(
+      resolveMobileFlowSubtitle({ flow, avatarState, liveFlowStream: settled, language: 'en' }),
+      'Running step 1/3',
+    );
+  }
+});

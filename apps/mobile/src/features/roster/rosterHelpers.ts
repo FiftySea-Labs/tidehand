@@ -233,6 +233,7 @@ export function buildFlowsRosterFlatRows(params: {
     });
     const subtitle = resolveMobileFlowSubtitle({
       flow,
+      liveFlowStream: activeRunByFlow[flow.id],
       attention,
       avatarState,
       activeRun,

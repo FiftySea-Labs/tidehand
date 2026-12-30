@@ -146,7 +146,10 @@ export function resolveMobileFlowAvatarState(input: {
     Boolean(input.flow.latestRunStatus && !isActiveRunStatus(input.flow.latestRunStatus)) &&
     (!input.flow.latestRunId || input.flow.latestRunId === input.activeRun?.runId);
   if (input.liveFlowStream && isActiveRunStatus(input.liveFlowStream.status)) {
-    const hasRunningStep = (input.liveFlowStream.steps ?? []).some((s) => s.status === 'running');
+    // A Flow can be executing an instruction without an active nested tool call.
+    const hasRunningStep =
+      Object.values(input.liveFlowStream.stepResults ?? {}).some((step) => step.status === 'running') ||
+      (input.liveFlowStream.steps ?? []).some((step) => step.status === 'running');
     runs.push({ status: input.liveFlowStream.status, hasActiveToolStep: hasRunningStep });
   } else if (input.activeRun && !activeRunStaleForFlow) {
     runs.push({ status: input.activeRun.status, hasActiveToolStep: input.activeRun.hasActiveToolStep });
@@ -196,7 +199,22 @@ export function resolveMobileBotSubtitle(input: {
   return input.lastMessagePreview?.trim() || '';
 }
 
+function currentFlowStep(
+  flow: Pick<MobileFlowSummary, 'steps' | 'cachedStepCount'>,
+  stream?: MobileActiveRunStream,
+): string | undefined {
+  if (stream?.status !== 'running' || !stream.stepResults) return;
+  const results = Object.values(stream.stepResults);
+  if (!results.some((step) => step.status === 'running')) return;
+  const total = flow.steps?.length || flow.cachedStepCount || results.length;
+  const completed = results.filter(
+    (step) => step.status === 'succeeded' || step.status === 'skipped' || step.status === 'cached',
+  ).length;
+  return `${Math.min(total, completed + 1)}/${total}`;
+}
+
 export function resolveMobileFlowSubtitle(input: {
+  liveFlowStream?: MobileActiveRunStream;
   flow: Pick<
     MobileFlowSummary,
     'paused' | 'latestRunStatus' | 'latestRunAt' | 'activeStepProgress' | 'steps' | 'cachedStepCount'
@@ -212,6 +230,7 @@ export function resolveMobileFlowSubtitle(input: {
   }
   if (input.avatarState === 'working') {
     const progress =
+      currentFlowStep(input.flow, input.liveFlowStream) ??
       input.flow.activeStepProgress ??
       (typeof input.activeRun?.stepIndex === 'number' && typeof input.activeRun?.stepCount === 'number'
         ? `${input.activeRun.stepIndex}/${input.activeRun.stepCount}`
