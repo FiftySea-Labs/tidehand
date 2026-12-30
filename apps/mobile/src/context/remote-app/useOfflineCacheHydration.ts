@@ -23,6 +23,7 @@ import type {
 } from '../../features/groups/groupChatStore';
 import type { MobileProjectSummary } from '../../features/projects/projectClient';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
+import { useSessionsPrefsStore } from '../../features/sessions/sessionsPrefsStore';
 import { applyPendingReadQueueToSnapshot, type DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import {
   applyInboxUnreadToRosterSetters,
@@ -331,6 +332,10 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       // Hydrate per-host collapsed groups & drafts (sync via MMKV when available).
       const prefsSyncHit = useRosterPrefsStore.getState().hydrateHostSync(hostId);
       const prefsPromise = prefsSyncHit ? Promise.resolve() : useRosterPrefsStore.getState().hydrateHost(hostId);
+      const sessionsSyncHit = useSessionsPrefsStore.getState().hydrateHostSync(hostId);
+      const sessionsPrefsPromise = sessionsSyncHit
+        ? Promise.resolve()
+        : useSessionsPrefsStore.getState().hydrateHost(hostId);
       const draftsPromise = draftStore.hydrateHost(hostId).catch(() => {
         // Best-effort draft hydration on cold start.
       });
@@ -363,7 +368,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       if (syncMeta) {
         applyCachedMetaSnapshot(hostId, epoch, syncMeta);
         await Promise.race([
-          Promise.all([prefsPromise, draftsPromise, readQueuePromise]),
+          Promise.all([prefsPromise, sessionsPrefsPromise, draftsPromise, readQueuePromise]),
           new Promise<void>((r) => setTimeout(r, 200)),
         ]);
         return;
@@ -383,7 +388,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
         });
       }
       await Promise.race([
-        Promise.all([prefsPromise, draftsPromise, readQueuePromise]),
+        Promise.all([prefsPromise, sessionsPrefsPromise, draftsPromise, readQueuePromise]),
         new Promise<void>((r) => setTimeout(r, 250)),
       ]);
     },

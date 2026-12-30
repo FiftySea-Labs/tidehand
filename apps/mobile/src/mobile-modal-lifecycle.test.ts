@@ -150,12 +150,13 @@ test('All mobile screens and components route native Modal through SafeModal to 
     'src/components/BotInspectorModal.tsx',
     'src/components/TurnChangesAndDiff.tsx',
     'src/components/GlobalSearchModal.tsx',
+    'src/features/sessions/MobileSessionsSheets.tsx',
   ];
   for (const rel of keepMountedFiles) {
     const src = readFileSync(join(mobileRoot, rel), 'utf8');
     assert.doesNotMatch(
       src,
-      /if\s*\(!props\.visible(?:\s*\|\|\s*!bot)?\)\s*return\s+null;/,
+      /if\s*\((?:!props\.visible(?:\s*\|\|\s*!bot)?|!item)\)\s*return\s+null;/,
       `${rel} must keep SafeModal/KeyboardAwareBottomSheet mounted while closed so visible transitions true -> false`,
     );
   }
@@ -201,12 +202,20 @@ test('Tablet shell keeps all SafeModal instances persistently mounted outside co
     'flows.tsx must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage',
   );
 
+  const sessionsTab = readFileSync(join(mobileRoot, 'app/(tabs)/sessions.tsx'), 'utf8');
+  assert.doesNotMatch(
+    sessionsTab,
+    /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
+    'sessions.tsx must keep GlobalSearchModal and Sessions sheets mounted when rendering TabletEmptyDetailStage',
+  );
+
   const forbiddenModalPattern =
-    /<(?:SafeModal|GlobalSearchModal|HostSwitcherModal|BotEditorModal|FlowEditorModal|FlowRunInputSheet|ScheduleEditorModal|GroupCreateModal|RosterCreateActionSheet|RosterRowActionSheet|ManageGroupsAndSortModal)\b/;
+    /<(?:SafeModal|KeyboardAwareBottomSheet|GlobalSearchModal|HostSwitcherModal|BotEditorModal|FlowEditorModal|FlowRunInputSheet|ScheduleEditorModal|GroupCreateModal|RosterCreateActionSheet|RosterRowActionSheet|ManageGroupsAndSortModal|MobileSessionsFilterSheet|MobileSessionActionSheet|MobileNewSessionSheet)\b/;
   for (const rel of [
     'src/components/TabletBotsMasterPane.tsx',
     'src/components/TabletFlowsMasterPane.tsx',
     'src/components/TabletSchedulesMasterPane.tsx',
+    'src/components/TabletSessionsMasterPane.tsx',
   ]) {
     const paneSrc = readFileSync(join(mobileRoot, rel), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')

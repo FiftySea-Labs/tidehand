@@ -6,6 +6,7 @@ import type { UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { MobileBotAvatar } from '../../components/EntityAvatar';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon, type ReiconName } from '../../components/Reicon';
+import { useRetainedModalValue } from '../../components/SafeModal';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import type { MobileBotSummary } from '../bots/botChatStore';
@@ -172,7 +173,8 @@ export function MobileSessionActionSheet(props: {
   onDelete: (item: UnifiedSessionItemDto) => Promise<void>;
 }) {
   const { theme } = useMobileTheme();
-  const { item, language } = props;
+  const { language } = props;
+  const [item, clearRetainedItem] = useRetainedModalValue(props.item);
   const [renaming, setRenaming] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
@@ -180,17 +182,18 @@ export function MobileSessionActionSheet(props: {
   useEffect(() => {
     setRenaming(false);
     setSaving(false);
-    setDraftTitle(item?.title ?? '');
-  }, [item]);
+    setDraftTitle(props.item?.title ?? '');
+  }, [props.item]);
 
-  if (!item) return null;
-
-  const state = item.runtimeSummary?.state ?? 'idle';
+  const state = item?.runtimeSummary?.state ?? 'idle';
   const isRunning = state === 'running';
-  const isUnread =
-    item.runtimeSummary.unreadDone || item.runtimeSummary.hasUnreadMessage || item.runtimeSummary.state === 'error';
+  const isUnread = Boolean(
+    item &&
+      (item.runtimeSummary.unreadDone || item.runtimeSummary.hasUnreadMessage || item.runtimeSummary.state === 'error'),
+  );
 
   const commitRename = async () => {
+    if (!item) return;
     const trimmed = draftTitle.trim();
     if (!trimmed || saving) return;
     setSaving(true);
@@ -205,19 +208,25 @@ export function MobileSessionActionSheet(props: {
   };
 
   const confirmDelete = () => {
-    props.onClose();
+    if (!item) return;
+    const target = item;
     Alert.alert(
       tMobile(language, 'mobile.sessions.deleteTitle'),
-      tMobile(language, 'mobile.sessions.deleteConfirm', { title: item.title }),
+      tMobile(language, 'mobile.sessions.deleteConfirm', { title: target.title }),
       [
         { text: tMobile(language, 'mobile.sessions.cancel'), style: 'cancel' },
         {
           text: tMobile(language, 'mobile.sessions.delete'),
           style: 'destructive',
           onPress: () => {
-            void props.onDelete(item).catch(() => {
-              Alert.alert(tMobile(language, 'mobile.sessions.actionFailed'));
-            });
+            void props
+              .onDelete(target)
+              .then(() => {
+                props.onClose();
+              })
+              .catch(() => {
+                Alert.alert(tMobile(language, 'mobile.sessions.actionFailed'));
+              });
           },
         },
       ],
@@ -252,156 +261,165 @@ export function MobileSessionActionSheet(props: {
   );
 
   return (
-    <KeyboardAwareBottomSheet visible={Boolean(item)} onClose={props.onClose} testID="sessions.actionSheet">
-      <View style={styles.sheetHeader}>
-        <Text numberOfLines={1} style={[styles.sheetTitle, { color: theme.colors.text }]}>
-          {renaming ? tMobile(language, 'mobile.sessions.rename') : item.title}
-        </Text>
-        <Pressable
-          onPress={props.onClose}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={tMobile(language, 'mobile.sessions.cancel')}
-          style={[styles.closeBtn, { backgroundColor: theme.colors.quiet }]}
-        >
-          <Reicon name="x" color={theme.colors.muted} size={15} boxSize={18} />
-        </Pressable>
-      </View>
-
-      {renaming ? (
-        <View style={styles.renameBody}>
-          <TextInput
-            value={draftTitle}
-            onChangeText={setDraftTitle}
-            autoFocus
-            maxLength={120}
-            returnKeyType="done"
-            onSubmitEditing={() => void commitRename()}
-            style={[
-              styles.renameInput,
-              {
-                color: theme.colors.text,
-                backgroundColor: theme.colors.surface,
-                borderColor: theme.colors.border,
-              },
-            ]}
-          />
-          <View style={styles.renameActions}>
+    <KeyboardAwareBottomSheet
+      visible={Boolean(props.item)}
+      onClose={props.onClose}
+      onDismiss={clearRetainedItem}
+      testID="sessions.actionSheet"
+    >
+      {item ? (
+        <>
+          <View style={styles.sheetHeader}>
+            <Text numberOfLines={1} style={[styles.sheetTitle, { color: theme.colors.text }]}>
+              {renaming ? tMobile(language, 'mobile.sessions.rename') : item.title}
+            </Text>
             <Pressable
-              onPress={() => setRenaming(false)}
-              style={[styles.renameBtn, { backgroundColor: theme.colors.quiet }]}
+              onPress={props.onClose}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'mobile.sessions.cancel')}
+              style={[styles.closeBtn, { backgroundColor: theme.colors.quiet }]}
             >
-              <Text style={[styles.renameBtnText, { color: theme.colors.text }]}>
-                {tMobile(language, 'mobile.sessions.cancel')}
-              </Text>
-            </Pressable>
-            <Pressable
-              disabled={saving || !draftTitle.trim()}
-              onPress={() => void commitRename()}
-              style={[
-                styles.renameBtn,
-                { backgroundColor: theme.colors.ctaNeutral, opacity: saving || !draftTitle.trim() ? 0.5 : 1 },
-              ]}
-            >
-              <Text style={[styles.renameBtnText, { color: theme.colors.onCtaNeutral }]}>
-                {tMobile(language, 'mobile.sessions.save')}
-              </Text>
+              <Reicon name="x" color={theme.colors.muted} size={15} boxSize={18} />
             </Pressable>
           </View>
-        </View>
-      ) : (
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sheetScroll}>
-          {props.canWrite && isRunning
-            ? renderActionRow({
-                key: 'stop',
-                icon: 'stop',
-                label: tMobile(language, 'mobile.sessions.stopRun'),
-                onPress: () => {
-                  props.onClose();
-                  props.onStop(item);
-                },
-              })
-            : null}
 
-          {props.canWrite && !item.archived ? (
-            <>
-              {renderActionRow({
-                key: 'pin',
-                icon: 'star',
-                label: tMobile(language, item.pinned ? 'mobile.sessions.unpin' : 'mobile.sessions.pin'),
-                onPress: () => {
-                  props.onClose();
-                  props.onTogglePin(item);
-                },
-              })}
-              {renderActionRow({
-                key: 'rename',
-                icon: 'edit',
-                label: tMobile(language, 'mobile.sessions.rename'),
-                onPress: () => {
-                  setDraftTitle(item.title);
-                  setRenaming(true);
-                },
-              })}
-              {renderActionRow({
-                key: 'regen',
-                icon: 'sparkles',
-                label: tMobile(language, 'mobile.sessions.regenerateTitle'),
-                onPress: () => {
-                  props.onClose();
-                  props.onRegenerateTitle(item);
-                },
-              })}
-              {isUnread
+          {renaming ? (
+            <View style={styles.renameBody}>
+              <TextInput
+                value={draftTitle}
+                onChangeText={setDraftTitle}
+                autoFocus
+                maxLength={120}
+                returnKeyType="done"
+                onSubmitEditing={() => void commitRename()}
+                style={[
+                  styles.renameInput,
+                  {
+                    color: theme.colors.text,
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              />
+              <View style={styles.renameActions}>
+                <Pressable
+                  onPress={() => setRenaming(false)}
+                  style={[styles.renameBtn, { backgroundColor: theme.colors.quiet }]}
+                >
+                  <Text style={[styles.renameBtnText, { color: theme.colors.text }]}>
+                    {tMobile(language, 'mobile.sessions.cancel')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={saving || !draftTitle.trim()}
+                  onPress={() => void commitRename()}
+                  style={[
+                    styles.renameBtn,
+                    { backgroundColor: theme.colors.ctaNeutral, opacity: saving || !draftTitle.trim() ? 0.5 : 1 },
+                  ]}
+                >
+                  <Text style={[styles.renameBtnText, { color: theme.colors.onCtaNeutral }]}>
+                    {tMobile(language, 'mobile.sessions.save')}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sheetScroll}>
+              {props.canWrite && isRunning
                 ? renderActionRow({
-                    key: 'read',
-                    icon: 'check',
-                    label: tMobile(language, 'mobile.sessions.markRead'),
+                    key: 'stop',
+                    icon: 'stop',
+                    label: tMobile(language, 'mobile.sessions.stopRun'),
                     onPress: () => {
                       props.onClose();
-                      props.onMarkRead(item);
+                      props.onStop(item);
                     },
                   })
                 : null}
-            </>
-          ) : null}
 
-          {item.projectId
-            ? renderActionRow({
-                key: 'project',
-                icon: 'folder',
-                label: tMobile(language, 'mobile.sessions.openInProject'),
-                onPress: () => {
-                  props.onClose();
-                  props.onOpenInProject(item);
-                },
-              })
-            : null}
+              {props.canWrite && !item.archived ? (
+                <>
+                  {renderActionRow({
+                    key: 'pin',
+                    icon: 'star',
+                    label: tMobile(language, item.pinned ? 'mobile.sessions.unpin' : 'mobile.sessions.pin'),
+                    onPress: () => {
+                      props.onClose();
+                      props.onTogglePin(item);
+                    },
+                  })}
+                  {renderActionRow({
+                    key: 'rename',
+                    icon: 'edit',
+                    label: tMobile(language, 'mobile.sessions.rename'),
+                    onPress: () => {
+                      setDraftTitle(item.title);
+                      setRenaming(true);
+                    },
+                  })}
+                  {renderActionRow({
+                    key: 'regen',
+                    icon: 'sparkles',
+                    label: tMobile(language, 'mobile.sessions.regenerateTitle'),
+                    onPress: () => {
+                      props.onClose();
+                      props.onRegenerateTitle(item);
+                    },
+                  })}
+                  {isUnread
+                    ? renderActionRow({
+                        key: 'read',
+                        icon: 'check',
+                        label: tMobile(language, 'mobile.sessions.markRead'),
+                        onPress: () => {
+                          props.onClose();
+                          props.onMarkRead(item);
+                        },
+                      })
+                    : null}
+                </>
+              ) : null}
 
-          {props.canWrite ? (
-            <>
-              <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
-              {renderActionRow({
-                key: 'archive',
-                icon: item.archived ? 'undo' : 'archive',
-                label: tMobile(language, item.archived ? 'mobile.sessions.restore' : 'mobile.sessions.archive'),
-                onPress: () => {
-                  props.onClose();
-                  if (item.archived) props.onRestore(item);
-                  else props.onArchive(item);
-                },
-              })}
-              {renderActionRow({
-                key: 'delete',
-                icon: 'trash',
-                label: tMobile(language, 'mobile.sessions.delete'),
-                danger: true,
-                onPress: confirmDelete,
-              })}
-            </>
-          ) : null}
-        </ScrollView>
-      )}
+              {item.projectId
+                ? renderActionRow({
+                    key: 'project',
+                    icon: 'folder',
+                    label: tMobile(language, 'mobile.sessions.openInProject'),
+                    onPress: () => {
+                      props.onClose();
+                      props.onOpenInProject(item);
+                    },
+                  })
+                : null}
+
+              {props.canWrite ? (
+                <>
+                  <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
+                  {renderActionRow({
+                    key: 'archive',
+                    icon: item.archived ? 'undo' : 'archive',
+                    label: tMobile(language, item.archived ? 'mobile.sessions.restore' : 'mobile.sessions.archive'),
+                    onPress: () => {
+                      props.onClose();
+                      if (item.archived) props.onRestore(item);
+                      else props.onArchive(item);
+                    },
+                  })}
+                  {renderActionRow({
+                    key: 'delete',
+                    icon: 'trash',
+                    label: tMobile(language, 'mobile.sessions.delete'),
+                    danger: true,
+                    onPress: confirmDelete,
+                  })}
+                </>
+              ) : null}
+            </ScrollView>
+          )}
+        </>
+      ) : null}
     </KeyboardAwareBottomSheet>
   );
 }

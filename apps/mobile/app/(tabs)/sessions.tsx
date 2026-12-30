@@ -16,7 +16,7 @@ import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { EXPANDED_RECENT_SESSIONS_LIMIT } from '@tidehand/composer-kit';
+import { DEFAULT_RECENT_SESSIONS_LIMIT, EXPANDED_RECENT_SESSIONS_LIMIT } from '@tidehand/composer-kit';
 import { LEGACY_DEFAULT_SESSION_SENTINEL, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
@@ -141,6 +141,7 @@ export default function SessionsTab() {
 
   const openSessionActions = useCallback(
     (item: UnifiedSessionItemDto) => {
+      if (item.isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL) return;
       if (!canWriteItem(item) && !item.projectId) return;
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -242,7 +243,7 @@ export default function SessionsTab() {
             hideEntityTag: false,
           });
         }
-        if (partitioned.hasMoreRecent || recentExpanded) {
+        if (partitioned.hasMoreRecent || (recentExpanded && partitioned.recentTotal > DEFAULT_RECENT_SESSIONS_LIMIT)) {
           const remainingCount = Math.max(
             1,
             Math.min(EXPANDED_RECENT_SESSIONS_LIMIT, partitioned.recentTotal) - partitioned.recent.length,
@@ -396,21 +397,6 @@ export default function SessionsTab() {
     [density, language, nowMs, openSession, openSessionActions, setRecentExpanded, theme, toggleGroupCollapsed],
   );
 
-  // On iPad Expanded split-view, `TabletSessionsMasterPane` renders the live list beside this Detail pane.
-  if (shell.showSplitEmptyStage) {
-    return (
-      <TabletEmptyDetailStage
-        domain="sessions"
-        language={language}
-        hostLabel={formatMobileHostDisplayName(activeHost?.hostName)}
-        isOnline={connectionState.kind === 'online'}
-        connectionState={connectionState}
-        showSidebarToggle={!shell.geometry.showDockedMaster}
-        onToggleSidebar={shell.toggleSidebar}
-      />
-    );
-  }
-
   const pills: Array<{ id: MobileSessionsQuickFilter; label: string }> = [
     { id: 'all', label: tMobile(language, 'mobile.sessions.filterAll') },
     {
@@ -433,139 +419,172 @@ export default function SessionsTab() {
   const canCreateSession = canWrite && (bots.length > 0 || groupChats.length > 0);
 
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
-      <MobileRootTabHeader
-        title={tMobile(language, 'mobile.base.tabSessions')}
-        language={language}
-        horizontalPadding={adaptive.horizontalPadding}
-        maxContentWidth={adaptive.maxContentWidth}
-        showRail={shell.geometry.showRail}
-        testIDPrefix="sessions"
-        onOpenWorkspaceTools={() => setShowWorkspaceTools(true)}
-        showSearch={allowGlobalSearch}
-        onOpenSearch={() => setShowGlobalSearch(true)}
-        secondaryAction={{
-          icon: 'sliders',
-          accessibilityLabel: tMobile(language, 'mobile.sessions.filterAndDisplay'),
-          onPress: () => setShowFilterSheet(true),
-          testID: 'sessions.toggleArchived',
-          badgeDot: hasNonDefaultFilter,
-        }}
-        primaryAction={
-          canCreateSession
-            ? {
-                icon: 'squarePen',
-                accessibilityLabel: tMobile(language, 'mobile.sessions.newSession'),
-                onPress: () => setShowNewSessionSheet(true),
-                testID: 'sessions.newSession',
-                iconSize: 16,
-              }
-            : undefined
-        }
-      />
-
-      {statusFilter !== 'active' ? (
-        <View style={[styles.filterBannerWrap, { paddingHorizontal: adaptive.horizontalPadding }]}>
-          <Pressable
-            testID="sessions.filterBanner"
-            accessibilityRole="button"
-            onPress={() => {
-              setStatusFilter('active');
-              setQuickFilter('all');
+    <>
+      {shell.showSplitEmptyStage ? (
+        <TabletEmptyDetailStage
+          domain="sessions"
+          language={language}
+          hostLabel={formatMobileHostDisplayName(activeHost?.hostName)}
+          isOnline={connectionState.kind === 'online'}
+          connectionState={connectionState}
+          showSidebarToggle={!shell.geometry.showDockedMaster}
+          onToggleSidebar={shell.toggleSidebar}
+        />
+      ) : (
+        <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
+          <MobileRootTabHeader
+            title={tMobile(language, 'mobile.base.tabSessions')}
+            language={language}
+            horizontalPadding={adaptive.horizontalPadding}
+            maxContentWidth={adaptive.maxContentWidth}
+            showRail={shell.geometry.showRail}
+            testIDPrefix="sessions"
+            onOpenWorkspaceTools={() => setShowWorkspaceTools(true)}
+            secondaryAction={{
+              icon: 'sliders',
+              accessibilityLabel: tMobile(language, 'mobile.sessions.filterAndDisplay'),
+              onPress: () => setShowFilterSheet(true),
+              testID: 'sessions.toggleArchived',
+              badgeDot: hasNonDefaultFilter,
             }}
-            style={[styles.filterBanner, { backgroundColor: theme.colors.accentWash }]}
-          >
-            <Text style={[styles.filterBannerText, { color: theme.colors.accent }]}>
-              {statusFilter === 'archived'
-                ? tMobile(language, 'mobile.sessions.viewingArchived')
-                : statusFilter === 'running'
-                  ? tMobile(language, 'mobile.sessions.statusRunning')
-                  : statusFilter === 'attention'
-                    ? tMobile(language, 'mobile.sessions.needsYou')
-                    : tMobile(language, 'mobile.sessions.statusAll')}
-            </Text>
-            <Text style={[styles.filterBannerAction, { color: theme.colors.accent }]}>
-              {tMobile(language, 'mobile.sessions.backToActive')}
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      <View style={[styles.searchWrap, { paddingHorizontal: adaptive.horizontalPadding }]}>
-        <View style={[styles.searchBox, { backgroundColor: theme.colors.quiet }]}>
-          <Reicon name="search" color={theme.colors.muted} size={15} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder={tMobile(language, 'mobile.sessions.searchPlaceholder')}
-            placeholderTextColor={theme.colors.muted}
-            style={[styles.searchInput, { color: theme.colors.text }]}
-            returnKeyType="search"
-            clearButtonMode="while-editing"
+            primaryAction={
+              canCreateSession
+                ? {
+                    icon: 'squarePen',
+                    accessibilityLabel: tMobile(language, 'mobile.sessions.newSession'),
+                    onPress: () => setShowNewSessionSheet(true),
+                    testID: 'sessions.newSession',
+                    iconSize: 16,
+                  }
+                : undefined
+            }
           />
-        </View>
-      </View>
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.pillsScroller}
-        contentContainerStyle={[styles.pillsContent, { paddingHorizontal: adaptive.horizontalPadding }]}
-      >
-        {pills.map((pill) => {
-          const active = quickFilter === pill.id;
-          return (
-            <Pressable
-              key={pill.id}
-              testID={`sessions.pill.${pill.id}`}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              onPress={() => setQuickFilter(pill.id)}
-              style={[
-                styles.pill,
-                {
-                  backgroundColor: active ? theme.colors.accentWash : theme.colors.quiet,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.pillText,
-                  {
-                    color: active ? theme.colors.accent : theme.colors.muted,
-                    fontWeight: active ? '600' : '500',
-                  },
-                ]}
+          {statusFilter !== 'active' ? (
+            <View style={[styles.filterBannerWrap, { paddingHorizontal: adaptive.horizontalPadding }]}>
+              <Pressable
+                testID="sessions.filterBanner"
+                accessibilityRole="button"
+                onPress={() => {
+                  setStatusFilter('active');
+                  setQuickFilter('all');
+                }}
+                style={[styles.filterBanner, { backgroundColor: theme.colors.accentWash }]}
               >
-                {pill.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+                <Text style={[styles.filterBannerText, { color: theme.colors.accent }]}>
+                  {statusFilter === 'archived'
+                    ? tMobile(language, 'mobile.sessions.viewingArchived')
+                    : statusFilter === 'running'
+                      ? tMobile(language, 'mobile.sessions.statusRunning')
+                      : statusFilter === 'attention'
+                        ? tMobile(language, 'mobile.sessions.needsYou')
+                        : tMobile(language, 'mobile.sessions.statusAll')}
+                </Text>
+                <Text style={[styles.filterBannerAction, { color: theme.colors.accent }]}>
+                  {tMobile(language, 'mobile.sessions.backToActive')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
 
-      <FlatList
-        data={flatRows}
-        keyExtractor={rowKeyExtractor}
-        renderItem={renderRow}
-        contentContainerStyle={[
-          styles.listContent,
-          {
-            paddingHorizontal: Math.max(8, adaptive.horizontalPadding - 4),
-            paddingBottom: shell.geometry.showRail ? 24 : FLOATING_TAB_BAR_CLEARANCE,
-          },
-        ]}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => void refresh(true)} tintColor={theme.colors.muted} />
-        }
-        ListEmptyComponent={
-          <View style={styles.emptyWrap}>
-            <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-              {loading ? tMobile(language, 'mobile.sessions.loading') : tMobile(language, 'mobile.sessions.emptyList')}
-            </Text>
+          <View style={[styles.searchWrap, { paddingHorizontal: adaptive.horizontalPadding }]}>
+            <View style={[styles.searchBox, { backgroundColor: theme.colors.quiet }]}>
+              <Reicon name="search" color={theme.colors.muted} size={15} />
+              <TextInput
+                value={query}
+                onChangeText={setQuery}
+                placeholder={tMobile(language, 'mobile.sessions.searchPlaceholder')}
+                placeholderTextColor={theme.colors.muted}
+                style={[styles.searchInput, { color: theme.colors.text }]}
+                returnKeyType="search"
+                clearButtonMode="while-editing"
+              />
+              {allowGlobalSearch ? (
+                <Pressable
+                  testID="sessions.headerSearchButton"
+                  accessibilityRole="button"
+                  accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
+                  hitSlop={6}
+                  onPress={() => setShowGlobalSearch(true)}
+                  style={({ pressed }) => [
+                    styles.globalSearchInlineBtn,
+                    { backgroundColor: pressed ? theme.colors.selected : theme.colors.surface },
+                  ]}
+                >
+                  <Reicon name="arrowUpRight" color={theme.colors.muted} size={13} boxSize={16} />
+                </Pressable>
+              ) : null}
+            </View>
           </View>
-        }
-      />
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.pillsScroller}
+            contentContainerStyle={[styles.pillsContent, { paddingHorizontal: adaptive.horizontalPadding }]}
+          >
+            {pills.map((pill) => {
+              const active = quickFilter === pill.id;
+              return (
+                <Pressable
+                  key={pill.id}
+                  testID={`sessions.pill.${pill.id}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setQuickFilter(pill.id)}
+                  style={[
+                    styles.pill,
+                    {
+                      backgroundColor: active ? theme.colors.accentWash : theme.colors.quiet,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.pillText,
+                      {
+                        color: active ? theme.colors.accent : theme.colors.muted,
+                        fontWeight: active ? '600' : '500',
+                      },
+                    ]}
+                  >
+                    {pill.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          <FlatList
+            data={flatRows}
+            keyExtractor={rowKeyExtractor}
+            renderItem={renderRow}
+            contentContainerStyle={[
+              styles.listContent,
+              {
+                paddingHorizontal: Math.max(8, adaptive.horizontalPadding - 4),
+                paddingBottom: shell.geometry.showRail ? 24 : FLOATING_TAB_BAR_CLEARANCE,
+              },
+            ]}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void refresh(true)}
+                tintColor={theme.colors.muted}
+              />
+            }
+            ListEmptyComponent={
+              <View style={styles.emptyWrap}>
+                <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
+                  {loading
+                    ? tMobile(language, 'mobile.sessions.loading')
+                    : tMobile(language, 'mobile.sessions.emptyList')}
+                </Text>
+              </View>
+            }
+          />
+        </SafeAreaView>
+      )}
 
       <MobileSessionsFilterSheet
         visible={showFilterSheet}
@@ -636,7 +655,7 @@ export default function SessionsTab() {
           onClose={() => setShowWorkspaceTools(false)}
         />
       ) : null}
-    </SafeAreaView>
+    </>
   );
 }
 
@@ -678,6 +697,13 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 14,
     paddingVertical: 0,
+  },
+  globalSearchInlineBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pillsScroller: {
     flexGrow: 0,

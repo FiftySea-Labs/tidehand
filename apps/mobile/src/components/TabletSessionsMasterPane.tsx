@@ -1,6 +1,5 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import {
-  Alert,
   FlatList,
   Platform,
   Pressable,
@@ -12,17 +11,15 @@ import {
   type ListRenderItemInfo,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { type Href, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { EXPANDED_RECENT_SESSIONS_LIMIT } from '@tidehand/composer-kit';
-import { resolveClientConnectionIndicator, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
+import { DEFAULT_RECENT_SESSIONS_LIMIT, EXPANDED_RECENT_SESSIONS_LIMIT } from '@tidehand/composer-kit';
+import {
+  LEGACY_DEFAULT_SESSION_SENTINEL,
+  resolveClientConnectionIndicator,
+  type UnifiedSessionItemDto,
+} from '@tidehand/remote-protocol';
 import { formatMobileHostDisplayName } from '../features/hosts/hostDisplayName';
 import { MobileSessionCard } from '../features/sessions/MobileSessionCard';
-import {
-  MobileNewSessionSheet,
-  MobileSessionActionSheet,
-  MobileSessionsFilterSheet,
-} from '../features/sessions/MobileSessionsSheets';
 import { useMobileSessionsOverview, type MobileSessionsFlatRow } from '../features/sessions/useMobileSessionsOverview';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -56,17 +53,29 @@ function resolveGroupTitle(
  * Permanently mounted unified Sessions Master list for iPad / Android Tablet
  * (`expanded` docked Master column and `medium` slide-over drawer).
  * Rendered outside `<Stack />` inside `AdaptiveTabletShell` so switching sessions
- * preserves scroll position and avoids list remounts.
+ * preserves scroll position and avoids list remounts; all sheets are delegated to
+ * permanently mounted `TabletShellModals` so drawer dismissals never unmount modals.
  */
 export const TabletSessionsMasterPane = React.memo(function TabletSessionsMasterPane(props: {
   activeSessionId?: string | null;
   onSelectSession: (item: UnifiedSessionItemDto) => void;
   onOpenHostSwitcher: () => void;
   onOpenSearch: () => void;
+  onOpenFilterSheet: () => void;
+  onOpenNewSession: () => void;
+  onOpenSessionActions: (item: UnifiedSessionItemDto) => void;
   onCloseDrawer?: () => void;
 }) {
-  const { activeSessionId, onSelectSession, onOpenHostSwitcher, onOpenSearch, onCloseDrawer } = props;
-  const router = useRouter();
+  const {
+    activeSessionId,
+    onSelectSession,
+    onOpenHostSwitcher,
+    onOpenSearch,
+    onOpenFilterSheet,
+    onOpenNewSession,
+    onOpenSessionActions,
+    onCloseDrawer,
+  } = props;
   const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
 
@@ -81,14 +90,8 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     groupChats,
     loading,
     refreshing,
-    statusFilter,
-    setStatusFilter,
     groupBy,
-    setGroupBy,
     density,
-    setDensity,
-    includeAutomation,
-    setIncludeAutomation,
     hasNonDefaultFilter,
     query,
     setQuery,
@@ -99,49 +102,18 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     toggleGroupCollapsed,
     partitioned,
     refresh,
-    togglePin,
-    markSessionRead,
-    stopSession,
-    renameSession,
-    regenerateTitle,
-    archiveSession,
-    restoreSession,
-    deleteSession,
-    createSession,
   } = useMobileSessionsOverview({ activeSessionId });
-
-  const [showFilterSheet, setShowFilterSheet] = useState(false);
-  const [showNewSessionSheet, setShowNewSessionSheet] = useState(false);
-  const [actionItem, setActionItem] = useState<UnifiedSessionItemDto | null>(null);
 
   const handleLongPressSession = useCallback(
     (item: UnifiedSessionItemDto) => {
+      if (item.isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL) return;
       if (!canWriteItem(item) && !item.projectId) return;
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       }
-      setActionItem(item);
+      onOpenSessionActions(item);
     },
-    [canWriteItem],
-  );
-
-  const handleCreateSession = useCallback(
-    async (target: { kind: 'bot' | 'group'; entityId: string }) => {
-      try {
-        const created = await createSession(target);
-        if (!created) return;
-        const q = `?sessionId=${encodeURIComponent(created.sessionId)}`;
-        if (created.kind === 'group') {
-          router.push(`/groups/${encodeURIComponent(created.entityId)}${q}` as Href);
-        } else {
-          router.push(`/bots/${encodeURIComponent(created.entityId)}${q}` as Href);
-        }
-        onCloseDrawer?.();
-      } catch {
-        Alert.alert(tMobile(language, 'mobile.sessions.actionFailed'));
-      }
-    },
-    [createSession, language, onCloseDrawer, router],
+    [canWriteItem, onOpenSessionActions],
   );
 
   const flatRows = useMemo<MobileSessionsFlatRow[]>(() => {
@@ -217,7 +189,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
             hideEntityTag: false,
           });
         }
-        if (partitioned.hasMoreRecent || recentExpanded) {
+        if (partitioned.hasMoreRecent || (recentExpanded && partitioned.recentTotal > DEFAULT_RECENT_SESSIONS_LIMIT)) {
           const remainingCount = Math.max(
             1,
             Math.min(EXPANDED_RECENT_SESSIONS_LIMIT, partitioned.recentTotal) - partitioned.recent.length,
@@ -358,6 +330,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
           density={density}
           hideProjectTag={item.hideProjectTag}
           hideEntityTag={item.hideEntityTag}
+          compactModelLabel
           nowMs={nowMs}
           language={language}
           theme={theme}
@@ -414,7 +387,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
 
         <View style={styles.headerActions}>
           <Pressable
-            onPress={() => setShowFilterSheet(true)}
+            onPress={onOpenFilterSheet}
             accessibilityRole="button"
             accessibilityLabel={tMobile(language, 'mobile.sessions.filterAndDisplay')}
             style={({ pressed }) => [
@@ -433,7 +406,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
           </Pressable>
           {canCreateSession ? (
             <Pressable
-              onPress={() => setShowNewSessionSheet(true)}
+              onPress={onOpenNewSession}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'mobile.sessions.newSession')}
               style={({ pressed }) => [
@@ -486,51 +459,6 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
             </Text>
           </View>
         }
-      />
-
-      <MobileSessionsFilterSheet
-        visible={showFilterSheet}
-        language={language}
-        statusFilter={statusFilter}
-        groupBy={groupBy}
-        density={density}
-        includeAutomation={includeAutomation}
-        onSelectStatusFilter={setStatusFilter}
-        onSelectGroupBy={setGroupBy}
-        onToggleDensity={() => setDensity(density === 'compact' ? 'comfortable' : 'compact')}
-        onToggleAutomation={() => setIncludeAutomation(!includeAutomation)}
-        onClose={() => setShowFilterSheet(false)}
-      />
-
-      <MobileSessionActionSheet
-        item={actionItem}
-        language={language}
-        canWrite={actionItem ? canWriteItem(actionItem) : false}
-        onClose={() => setActionItem(null)}
-        onStop={(item) => void stopSession(item)}
-        onTogglePin={(item) => void togglePin(item)}
-        onRename={renameSession}
-        onRegenerateTitle={(item) => void regenerateTitle(item)}
-        onMarkRead={(item) => void markSessionRead(item)}
-        onOpenInProject={(item) => {
-          if (!item.projectId) return;
-          router.push(
-            `/projects/${encodeURIComponent(item.projectId)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href,
-          );
-          onCloseDrawer?.();
-        }}
-        onArchive={(item) => void archiveSession(item)}
-        onRestore={(item) => void restoreSession(item)}
-        onDelete={deleteSession}
-      />
-
-      <MobileNewSessionSheet
-        visible={showNewSessionSheet}
-        language={language}
-        bots={bots}
-        groupChats={groupChats}
-        onCreate={(target) => void handleCreateSession(target)}
-        onClose={() => setShowNewSessionSheet(false)}
       />
     </View>
   );

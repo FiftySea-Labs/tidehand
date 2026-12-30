@@ -1,4 +1,5 @@
-import type { SessionHubDensity, SessionHubGroupBy } from '@tidehand/composer-kit';
+import type { SessionHubDensity, SessionHubGroupBy, SessionHubStatusFilter } from '@tidehand/composer-kit';
+import type { UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { create } from 'zustand';
 import type { MobileKeyValueStorage } from '../../transport/mmkvStorage';
 
@@ -57,12 +58,25 @@ function parsePrefs(raw: string | null): HostSessionsUiPrefs {
 
 export interface SessionsPrefsStoreState extends HostSessionsUiPrefs {
   hostId: string | null;
+  /** Transient per-session status filter shared between `TabletSessionsMasterPane` and `TabletShellModals`. */
+  statusFilter: SessionHubStatusFilter;
+  /** Monotonic counter bumped by external modal actions so mounted Sessions panes refresh cleanly. */
+  refreshNonce: number;
+  /** Transient latest overview items for empty-session reuse in tablet modals (never persisted). */
+  latestOverviewItems: readonly UnifiedSessionItemDto[];
+  hydrateHostSync: (hostId: string | null, storage?: MobileKeyValueStorage) => boolean;
   hydrateHost: (hostId: string | null, storage?: MobileKeyValueStorage) => Promise<void>;
   toggleCollapsed: (key: string, storage?: MobileKeyValueStorage) => void;
   setKeyCollapsed: (key: string, collapsed: boolean, storage?: MobileKeyValueStorage) => void;
   setGroupBy: (groupBy: SessionHubGroupBy, storage?: MobileKeyValueStorage) => void;
   setDensity: (density: SessionHubDensity, storage?: MobileKeyValueStorage) => void;
   setIncludeAutomation: (includeAutomation: boolean, storage?: MobileKeyValueStorage) => void;
+  setStatusFilter: (statusFilter: SessionHubStatusFilter) => void;
+  setLatestOverviewItems: (items: readonly UnifiedSessionItemDto[]) => void;
+  bumpRefreshNonce: () => void;
+  wipeHost: (hostId: string, storage?: MobileKeyValueStorage) => Promise<void>;
+  retainHosts: (validHostIds: Iterable<string>, storage?: MobileKeyValueStorage) => Promise<void>;
+  clearAll: (storage?: MobileKeyValueStorage) => Promise<void>;
 }
 
 let boundSessionsStorageResolver: (() => MobileKeyValueStorage) | null = null;
@@ -87,30 +101,64 @@ function persistForHost(hostId: string | null, prefs: HostSessionsUiPrefs, stora
  * Per-host persisted UI preferences for the unified Sessions Hub across iPhone (`sessions.tsx`)
  * and iPad/Android Tablet (`TabletSessionsMasterPane.tsx`), covering collapsible zone/group keys
  * (`sec:attention`, `sec:pinned`, `sec:recent`, workspace/entity/timeline group IDs), grouping mode,
- * density, and automation visibility.
+ * density, and automation visibility, with full host-revocation and orphan-cleanup hooks.
  */
 export const useSessionsPrefsStore = create<SessionsPrefsStoreState>((set, get) => ({
   hostId: null,
+  statusFilter: 'active',
+  refreshNonce: 0,
+  latestOverviewItems: [],
   ...emptyPrefs(),
+
+  hydrateHostSync(hostId, storage) {
+    if (!hostId) {
+      set({ hostId: null, statusFilter: 'active', latestOverviewItems: [], ...emptyPrefs() });
+      return true;
+    }
+    const kv = resolveStorage(storage);
+    const raw = kv ? kv.getItemSync(prefsKey(hostId)) : null;
+    if (raw === null) {
+      if (get().hostId !== hostId) {
+        set({ hostId, statusFilter: 'active', latestOverviewItems: [], ...emptyPrefs() });
+      }
+      return false;
+    }
+    const switched = get().hostId !== hostId;
+    set({
+      hostId,
+      ...(switched ? { statusFilter: 'active' as const, latestOverviewItems: [] } : {}),
+      ...parsePrefs(raw),
+    });
+    return true;
+  },
 
   async hydrateHost(hostId, storage) {
     if (!hostId) {
-      set({ hostId: null, ...emptyPrefs() });
+      set({ hostId: null, statusFilter: 'active', latestOverviewItems: [], ...emptyPrefs() });
       return;
     }
+    const switched = get().hostId !== hostId;
     const kv = resolveStorage(storage);
     if (!kv) {
-      if (get().hostId !== hostId) {
-        set({ hostId, ...emptyPrefs() });
+      if (switched) {
+        set({ hostId, statusFilter: 'active', latestOverviewItems: [], ...emptyPrefs() });
       }
       return;
     }
     const syncRaw = kv.getItemSync(prefsKey(hostId));
     if (syncRaw !== null) {
-      set({ hostId, ...parsePrefs(syncRaw) });
+      set({
+        hostId,
+        ...(switched ? { statusFilter: 'active' as const, latestOverviewItems: [] } : {}),
+        ...parsePrefs(syncRaw),
+      });
       return;
     }
-    set({ hostId, ...emptyPrefs() });
+    set({
+      hostId,
+      ...(switched ? { statusFilter: 'active' as const, latestOverviewItems: [] } : {}),
+      ...emptyPrefs(),
+    });
     const raw = await Promise.resolve(kv.getItem(prefsKey(hostId))).catch(() => null);
     if (get().hostId !== hostId) return;
     set({ hostId, ...parsePrefs(raw) });
@@ -199,5 +247,50 @@ export const useSessionsPrefsStore = create<SessionsPrefsStoreState>((set, get) 
       },
       storage,
     );
+  },
+
+  setStatusFilter(statusFilter) {
+    set({ statusFilter });
+  },
+
+  setLatestOverviewItems(latestOverviewItems) {
+    set({ latestOverviewItems });
+  },
+
+  bumpRefreshNonce() {
+    set((prev) => ({ refreshNonce: prev.refreshNonce + 1 }));
+  },
+
+  async wipeHost(hostId, storage) {
+    const kv = resolveStorage(storage);
+    if (get().hostId === hostId) {
+      set({ statusFilter: 'active', latestOverviewItems: [], ...emptyPrefs() });
+    }
+    if (kv) {
+      await Promise.resolve(kv.removeItem(prefsKey(hostId))).catch(() => {});
+    }
+  },
+
+  async retainHosts(validHostIds, storage) {
+    const kv = resolveStorage(storage);
+    const valid = new Set(validHostIds);
+    const activeId = get().hostId;
+    if (activeId && !valid.has(activeId)) {
+      set({ hostId: null, statusFilter: 'active', latestOverviewItems: [], ...emptyPrefs() });
+    }
+    if (!kv?.listKeys) return;
+    const keys = await Promise.resolve(kv.listKeys()).catch(() => []);
+    const orphanKeys = keys.filter(
+      (k) => k.startsWith(SESSIONS_PREFS_KEY_PREFIX) && !valid.has(k.slice(SESSIONS_PREFS_KEY_PREFIX.length)),
+    );
+    await Promise.all(orphanKeys.map((k) => Promise.resolve(kv.removeItem(k)).catch(() => {})));
+  },
+
+  async clearAll(storage) {
+    const kv = resolveStorage(storage);
+    set({ statusFilter: 'active', latestOverviewItems: [], ...emptyPrefs() });
+    if (kv) {
+      await kv.removeByPrefix(SESSIONS_PREFS_KEY_PREFIX).catch(() => {});
+    }
   },
 }));

@@ -208,12 +208,17 @@ test('partitionUnifiedSessions reports recentTotal, defaults to 5 rows, and pres
 });
 
 test('formatSessionCardTime renders unified relative and calendar timestamps across boundaries', () => {
-  const now = new Date(2026, 11, 30, 14, 0, 0).getTime(); // 2026-12-30 14:00 local
+  const now = new Date(2026, 11, 30, 8, 0, 0).getTime(); // 2026-12-30 08:00 local
   const labels = { justNow: 'Just now', yesterday: 'Yesterday' };
+  assert.equal(formatSessionCardTime(Number.NaN, now, labels), '');
+  assert.equal(formatSessionCardTime(0, now, labels), '');
+  assert.equal(formatSessionCardTime(-100, now, labels), '');
   assert.equal(formatSessionCardTime(now - 2 * 60_000, now, labels), 'Just now');
   assert.equal(formatSessionCardTime(now - 18 * 60_000, now, labels), '18m');
   assert.equal(formatSessionCardTime(now - 5 * 3_600_000, now, labels), '5h');
-  assert.equal(formatSessionCardTime(new Date(2026, 11, 29, 10, 0, 0).getTime(), now, labels), 'Yesterday');
+  assert.equal(formatSessionCardTime(new Date(2026, 11, 29, 1, 0, 0).getTime(), now, labels), 'Yesterday');
+  // 23:00 two calendar days ago (33 hours prior) must report '2d', never '1d'
+  assert.equal(formatSessionCardTime(new Date(2026, 11, 28, 23, 0, 0).getTime(), now, labels), '2d');
   assert.equal(formatSessionCardTime(now - 6 * 86_400_000, now, labels), '6d');
   assert.equal(formatSessionCardTime(new Date(2026, 9, 5, 10, 0, 0).getTime(), now, labels), '10/5');
   assert.equal(formatSessionCardTime(new Date(2025, 10, 12, 10, 0, 0).getTime(), now, labels), '2025/11/12');
@@ -263,6 +268,33 @@ test('resolveSessionCardSnippet deduplicates user title echoes, prefixes non-ech
     labels,
   );
   assert.deepEqual(distinctUser, { text: 'You: Please export STL with 0.2mm tolerance', tone: 'normal' });
+
+  // Short topic title followed by a real user follow-up starting with the topic word must NOT be swallowed as an echo
+  const shortTitleFollowup = resolveSessionCardSnippet(
+    makeItem({
+      sessionId: 'e3b',
+      title: 'TideHand',
+      lastMessagePreview: 'TideHand release checklist looks good, please deploy to production now',
+      lastMessageRole: 'user',
+    }),
+    labels,
+  );
+  assert.deepEqual(shortTitleFollowup, {
+    text: 'You: TideHand release checklist looks good, please deploy to production now',
+    tone: 'normal',
+  });
+
+  // Ellipsis-truncated title prefix of first user message still deduplicates cleanly
+  const truncatedTitleEcho = resolveSessionCardSnippet(
+    makeItem({
+      sessionId: 'e3c',
+      title: 'The turret clip snapped…',
+      lastMessagePreview: 'The turret clip snapped off while assembling the top housing',
+      lastMessageRole: 'user',
+    }),
+    labels,
+  );
+  assert.deepEqual(truncatedTitleEcho, { text: 'Sent · No reply yet', tone: 'muted' });
 
   // Error state takes precedence
   const errorCase = resolveSessionCardSnippet(

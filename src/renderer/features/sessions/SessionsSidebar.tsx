@@ -10,6 +10,7 @@ import {
 } from '@tidehand/composer-kit';
 import {
   type EntityAttentionEntry,
+  LEGACY_DEFAULT_SESSION_SENTINEL,
   resolveClientConnectionIndicator,
   type SessionsOverviewResponseDto,
   type UnifiedSessionItemDto,
@@ -78,7 +79,7 @@ export interface SessionsSidebarProps {
 
 /**
  * Permanently mounted Desktop Sessions Context List pane:
- * - Header: `Sessions` heading + optional multi-host subtitle + Filter/Density, `+` New, Collapse-All
+ * - Header: `Sessions` heading + optional multi-host subtitle + Filter/Density, New session
  * - Embedded 0ms inline filter input (`Enter`/`⌘K` handoff to UnifiedSearchModal)
  * - Four-zone layout: Needs you -> Pinned -> Recent -> Workspaces (Unscoped BOTs + Projects)
  */
@@ -206,24 +207,29 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   );
 
   // Auto-re-expand `Needs you` ONLY when a genuinely new attention session arrives after initial hydration
-  // (using unfiltered `effectiveItems` so cold-start hydration or clearing a search query never overrides a saved collapse).
+  // (skipping `archived` views and unfiltered by search query so leaving archive or clearing search never overrides a saved collapse).
+  let lastAttentionHostId: string | undefined;
   let attentionBaselineReady = false;
   let seenAttentionKeys = new Set<string>();
   createEffect(
-    () => props.activeHostId,
-    () => {
-      attentionBaselineReady = false;
-      seenAttentionKeys = new Set();
-    },
-  );
-  createEffect(
     () => ({
+      hostId: props.activeHostId,
+      statusFilter: props.statusFilter,
       loaded: Boolean(props.overview),
       keys: effectiveItems()
         .filter((item) => isSessionNeedsAttention(item))
         .map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`),
     }),
-    ({ loaded, keys }) => {
+    ({ hostId, statusFilter, loaded, keys }) => {
+      if (hostId !== lastAttentionHostId) {
+        lastAttentionHostId = hostId;
+        attentionBaselineReady = false;
+        seenAttentionKeys = new Set();
+      }
+      if (statusFilter === 'archived') {
+        attentionBaselineReady = false;
+        return;
+      }
       if (!loaded) return;
       if (!attentionBaselineReady) {
         attentionBaselineReady = true;
@@ -237,7 +243,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
           if (!prev.has('sec:attention')) return prev;
           const next = new Set(prev);
           next.delete('sec:attention');
-          writeCollapsedGroups(props.activeHostId, next);
+          writeCollapsedGroups(hostId, next);
           return next;
         });
       }
@@ -628,8 +634,15 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   const isSelected = (item: SessionHubItemLike) =>
     props.selectedSessionId === item.sessionId && (!props.selectedKind || props.selectedKind === item.kind);
 
-  const openMenuForRow = (target: SessionHubItemLike, anchor: { x: number; y: number } | HTMLElement) =>
+  const isLegacyFallbackItem = (item: SessionHubItemLike) =>
+    Boolean(
+      (item as UnifiedSessionItemDto).isLegacyEntityFallback || item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL,
+    );
+
+  const openMenuForRow = (target: SessionHubItemLike, anchor: { x: number; y: number } | HTMLElement) => {
+    if (isLegacyFallbackItem(target)) return;
     setRowMenu(anchor instanceof HTMLElement ? { item: target, anchor } : { item: target, x: anchor.x, y: anchor.y });
+  };
 
   return (
     <aside
@@ -897,7 +910,12 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                       />
                     )}
                   </For>
-                  <Show when={partitioned().hasMoreRecent || recentExpanded()}>
+                  <Show
+                    when={
+                      partitioned().hasMoreRecent ||
+                      (recentExpanded() && partitioned().recentTotal > DEFAULT_RECENT_SESSIONS_LIMIT)
+                    }
+                  >
                     <button type="button" class="sessions-show-more-btn" onClick={() => setRecentExpanded((v) => !v)}>
                       {recentExpanded()
                         ? t('desktop.sessions.showLess')
@@ -985,10 +1003,13 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
 
                           <Show
                             when={
-                              props.canWrite &&
                               ((group.kind === 'project' && group.defaultEntityKind && group.defaultEntityId) ||
                                 (group.kind === 'bot' && group.defaultEntityId) ||
-                                (group.kind === 'group' && group.defaultEntityId))
+                                (group.kind === 'group' && group.defaultEntityId)) &&
+                              canWriteItem({
+                                kind: group.defaultEntityKind ?? (group.kind === 'group' ? 'group' : 'bot'),
+                                entityId: group.defaultEntityId!,
+                              })
                             }
                           >
                             <button

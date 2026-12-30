@@ -6,6 +6,7 @@ import {
   type SessionHubDensity,
   type SessionHubItemLike,
 } from '@tidehand/composer-kit';
+import { LEGACY_DEFAULT_SESSION_SENTINEL, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon, type IconName } from '../../ui/icons';
@@ -41,6 +42,11 @@ export function SessionListCard(props: SessionListCardProps) {
   const state = () => props.item.runtimeSummary?.state ?? 'idle';
   const isRunning = () => state() === 'running';
   const hasStateIndicator = () => state() !== 'idle';
+  const isLegacyFallback = () =>
+    Boolean(
+      (props.item as UnifiedSessionItemDto).isLegacyEntityFallback ||
+        props.item.sessionId === LEGACY_DEFAULT_SESSION_SENTINEL,
+    );
 
   const originMeta = (): { icon: IconName; label: string } | undefined => {
     if (props.item.purpose === 'schedule') {
@@ -137,6 +143,7 @@ export function SessionListCard(props: SessionListCardProps) {
         }
       }}
       onContextMenu={(event) => {
+        if (isLegacyFallback()) return;
         event.preventDefault();
         props.onOpenMenu(props.item, { x: event.clientX, y: event.clientY });
       }}
@@ -187,50 +194,52 @@ export function SessionListCard(props: SessionListCardProps) {
             </span>
           </div>
 
-          <div class="session-hub-row-actions" onClick={(event) => event.stopPropagation()}>
-            <Show when={isRunning() && props.onStop && props.canWrite !== false}>
+          <Show when={!isLegacyFallback()}>
+            <div class="session-hub-row-actions" onClick={(event) => event.stopPropagation()}>
+              <Show when={isRunning() && props.onStop && props.canWrite !== false}>
+                <button
+                  type="button"
+                  class="session-hub-mini-btn"
+                  title={t('desktop.sessions.stopRun')}
+                  aria-label={t('desktop.sessions.stopRun')}
+                  onClick={() => props.onStop?.(props.item)}
+                >
+                  <Icon name="stop" size="xs" />
+                </button>
+              </Show>
+              <Show when={!props.item.archived && props.canWrite !== false}>
+                <button
+                  type="button"
+                  class={['session-hub-mini-btn', { 'is-pinned': props.item.pinned }]}
+                  title={t(props.item.pinned ? 'desktop.sessions.unpin' : 'desktop.sessions.pin')}
+                  aria-label={t(props.item.pinned ? 'desktop.sessions.unpin' : 'desktop.sessions.pin')}
+                  onClick={() => props.onTogglePin(props.item)}
+                >
+                  <Icon name="star" size="xs" />
+                </button>
+              </Show>
+              <Show when={props.canWrite !== false}>
+                <button
+                  type="button"
+                  class="session-hub-mini-btn"
+                  title={t(props.item.archived ? 'desktop.sessions.restore' : 'desktop.sessions.archive')}
+                  aria-label={t(props.item.archived ? 'desktop.sessions.restore' : 'desktop.sessions.archive')}
+                  onClick={() => (props.item.archived ? props.onRestore(props.item) : props.onArchive(props.item))}
+                >
+                  <Icon name={props.item.archived ? 'undo' : 'archive'} size="xs" />
+                </button>
+              </Show>
               <button
                 type="button"
                 class="session-hub-mini-btn"
-                title={t('desktop.sessions.stopRun')}
-                aria-label={t('desktop.sessions.stopRun')}
-                onClick={() => props.onStop?.(props.item)}
+                title={t('desktop.sessions.more')}
+                aria-label={t('desktop.sessions.more')}
+                onClick={(event) => props.onOpenMenu(props.item, event.currentTarget)}
               >
-                <Icon name="stop" size="xs" />
+                <Icon name="more" size="xs" />
               </button>
-            </Show>
-            <Show when={!props.item.archived && props.canWrite !== false}>
-              <button
-                type="button"
-                class={['session-hub-mini-btn', { 'is-pinned': props.item.pinned }]}
-                title={t(props.item.pinned ? 'desktop.sessions.unpin' : 'desktop.sessions.pin')}
-                aria-label={t(props.item.pinned ? 'desktop.sessions.unpin' : 'desktop.sessions.pin')}
-                onClick={() => props.onTogglePin(props.item)}
-              >
-                <Icon name="star" size="xs" />
-              </button>
-            </Show>
-            <Show when={props.canWrite !== false}>
-              <button
-                type="button"
-                class="session-hub-mini-btn"
-                title={t(props.item.archived ? 'desktop.sessions.restore' : 'desktop.sessions.archive')}
-                aria-label={t(props.item.archived ? 'desktop.sessions.restore' : 'desktop.sessions.archive')}
-                onClick={() => (props.item.archived ? props.onRestore(props.item) : props.onArchive(props.item))}
-              >
-                <Icon name={props.item.archived ? 'undo' : 'archive'} size="xs" />
-              </button>
-            </Show>
-            <button
-              type="button"
-              class="session-hub-mini-btn"
-              title={t('desktop.sessions.more')}
-              aria-label={t('desktop.sessions.more')}
-              onClick={(event) => props.onOpenMenu(props.item, event.currentTarget)}
-            >
-              <Icon name="more" size="xs" />
-            </button>
-          </div>
+            </div>
+          </Show>
         </div>
       </div>
 

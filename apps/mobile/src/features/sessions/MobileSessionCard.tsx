@@ -28,6 +28,8 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
   density?: SessionHubDensity;
   hideProjectTag?: boolean;
   hideEntityTag?: boolean;
+  /** Omit reasoning effort suffix in narrow tablet sidebars to preserve model name legibility. */
+  compactModelLabel?: boolean;
   nowMs?: number;
   language: MobileLanguage;
   theme: MobileTheme;
@@ -40,6 +42,7 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
     density = 'comfortable',
     hideProjectTag = false,
     hideEntityTag = false,
+    compactModelLabel = false,
     nowMs = Date.now(),
     language,
     theme,
@@ -71,7 +74,9 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
 
   const showEntity = !hideEntityTag && Boolean(item.entityName);
   const showProject = !hideProjectTag && Boolean(item.projectName);
-  const modelText = formatSessionModelBadge(item.modelLabel, item.reasoningEffort);
+  const modelText = compactModelLabel
+    ? item.modelLabel?.trim() || undefined
+    : formatSessionModelBadge(item.modelLabel, item.reasoningEffort);
 
   const queuedCount = item.runtimeSummary?.queuedCount ?? 0;
   const statusBadge: { label: string; bg: string; fg: string } | undefined =

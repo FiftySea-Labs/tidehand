@@ -109,6 +109,8 @@ export const zhCNMobileCore = defineTranslation(enMobileCore, {
   'mobile.sessions.deleteTitle': '删除会话',
   'mobile.sessions.deleteConfirm': '确定永久删除「{title}」及其全部聊天记录？此操作不可撤销。',
   'mobile.sessions.groupChats': '群聊',
+  'mobile.sessions.archivedToast': '已归档该会话',
+  'mobile.sessions.undo': '撤销',
   'mobile.sessions.actionFailed': '操作失败，请重试。',
 });
 

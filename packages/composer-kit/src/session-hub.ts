@@ -179,15 +179,17 @@ export function formatSessionModelBadge(
 
 /**
  * Formats a compact, unified cross-platform timestamp for session cards:
- * - < 5 min: `Just now` / `刚刚`
+ * - Invalid / non-positive timestamp: empty string
+ * - < 5 min: localized `justNow` label
  * - < 60 min: `Xm`
  * - < 24 hours: `Xh`
- * - Yesterday: `Yesterday` / `昨天`
- * - < 30 days: `Xd`
+ * - Yesterday (local calendar day): localized `yesterday` label
+ * - < 30 local calendar days: `Xd` (at least `2d`)
  * - Same calendar year: `M/D`
  * - Earlier years: `YYYY/M/D`
  */
 export function formatSessionCardTime(updatedAt: number, nowMs: number, labels: SessionCardTimeLabels): string {
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0 || !Number.isFinite(nowMs)) return '';
   const diffMs = Math.max(0, nowMs - updatedAt);
   if (diffMs < JUST_NOW_MS) return labels.justNow;
   const mins = Math.floor(diffMs / 60_000);
@@ -197,16 +199,17 @@ export function formatSessionCardTime(updatedAt: number, nowMs: number, labels: 
 
   const now = new Date(nowMs);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const startOfYesterday = startOfToday - DAY_MS;
+  const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
   if (updatedAt >= startOfYesterday) return labels.yesterday;
 
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d`;
+  const target = new Date(updatedAt);
+  const startOfTarget = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  const calendarDays = Math.max(2, Math.round((startOfToday - startOfTarget) / DAY_MS));
+  if (calendarDays < 30) return `${calendarDays}d`;
 
-  const date = new Date(updatedAt);
-  const monthDay = `${date.getMonth() + 1}/${date.getDate()}`;
-  if (date.getFullYear() === now.getFullYear()) return monthDay;
-  return `${date.getFullYear()}/${monthDay}`;
+  const monthDay = `${target.getMonth() + 1}/${target.getDate()}`;
+  if (target.getFullYear() === now.getFullYear()) return monthDay;
+  return `${target.getFullYear()}/${monthDay}`;
 }
 
 function normalizeEchoComparableText(raw: string): string {
@@ -217,6 +220,11 @@ function normalizeEchoComparableText(raw: string): string {
     .toLowerCase();
 }
 
+function hasTrailingEllipsis(raw: string): boolean {
+  const trimmed = raw.trimEnd();
+  return trimmed.endsWith('…') || trimmed.endsWith('...');
+}
+
 function isEchoOfTitle(title: string, preview: string): boolean {
   const normTitle = normalizeEchoComparableText(title);
   const normPreview = normalizeEchoComparableText(preview);
@@ -224,14 +232,18 @@ function isEchoOfTitle(title: string, preview: string): boolean {
   if (normTitle === normPreview) return true;
   const shorter = normTitle.length <= normPreview.length ? normTitle : normPreview;
   const longer = normTitle.length <= normPreview.length ? normPreview : normTitle;
-  return shorter.length >= 6 && longer.startsWith(shorter);
+  if (!longer.startsWith(shorter)) return false;
+  if (shorter.length >= 6 && (hasTrailingEllipsis(title) || hasTrailingEllipsis(preview))) {
+    return true;
+  }
+  return shorter.length >= 16 && shorter.length / longer.length >= 0.7;
 }
 
 /**
  * Resolves a role-aware, de-duplicated preview line for a session card:
  * - Surfaces formatted errors first when the session is in `error` state.
  * - Replaces verbatim title echoes on user-authored trailing turns with a clear status hint.
- * - Prefixes non-echo trailing user turns with `You:` / `我：` so users can tell who spoke last.
+ * - Prefixes non-echo trailing user turns with the localized `youPrefix` so users can tell who spoke last.
  */
 export function resolveSessionCardSnippet(
   item: Pick<SessionHubItemLike, 'title' | 'lastMessagePreview' | 'lastMessageRole' | 'runtimeSummary'>,
@@ -300,8 +312,9 @@ function shouldIncludeByAutomationPolicy(
 function resolveRecencyBucket(updatedAt: number, nowMs: number): 'today' | 'week' | 'earlier' {
   const now = new Date(nowMs);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
   if (updatedAt >= startOfToday) return 'today';
-  if (updatedAt >= startOfToday - 6 * DAY_MS) return 'week';
+  if (updatedAt >= startOfWeek) return 'week';
   return 'earlier';
 }
 

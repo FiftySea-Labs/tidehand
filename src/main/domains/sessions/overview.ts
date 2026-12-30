@@ -82,8 +82,10 @@ interface StoredPreviewGroupMessage extends Item {
 
 interface StoredModelRecord extends Item {
   modelId?: string;
+  modelKey?: string;
   name?: string;
   displayName?: string;
+  overrides?: { name?: string };
 }
 
 export interface SessionsOverviewDeps {
@@ -132,18 +134,23 @@ function resolveFriendlyModelLabel(
     if (rawModel) {
       modelLabel = modelNamesById.get(rawModel) ?? stripProviderPrefix(rawModel);
     }
-  } else if (
-    (selection.kind === 'modelRoute' || selection.kind === 'providerRoute') &&
-    typeof selection.routeId === 'string'
-  ) {
+  } else if (selection.kind === 'providerRoute') {
+    const rawKey = typeof selection.modelKey === 'string' ? selection.modelKey.trim() : '';
+    const rawRoute = typeof selection.routeId === 'string' ? selection.routeId.trim() : '';
+    const route = rawRoute ? routesById.get(rawRoute) : undefined;
+    if (rawKey) {
+      modelLabel = modelNamesById.get(rawKey) ?? stripProviderPrefix(rawKey);
+    } else if (route) {
+      modelLabel = route.name;
+    }
+    fallbackEffort = route?.effort;
+  } else if (selection.kind === 'modelRoute' && typeof selection.routeId === 'string') {
     const rawRoute = selection.routeId.trim();
     if (rawRoute) {
       const route = routesById.get(rawRoute);
       if (route) {
         modelLabel = route.name;
         fallbackEffort = route.effort;
-      } else {
-        modelLabel = modelNamesById.get(rawRoute) ?? stripProviderPrefix(rawRoute);
       }
     }
   }
@@ -209,7 +216,10 @@ function cleanPreviewFromBotMessage(msg: StoredPreviewBotMessage | undefined): {
   return preview ? { preview, role } : {};
 }
 
-function cleanPreviewFromGroupMessage(msg: StoredPreviewGroupMessage | undefined): {
+function cleanPreviewFromGroupMessage(
+  msg: StoredPreviewGroupMessage | undefined,
+  botsById: ReadonlyMap<string, Bot>,
+): {
   preview?: string;
   role?: 'user' | 'assistant';
 } {
@@ -225,9 +235,12 @@ function cleanPreviewFromGroupMessage(msg: StoredPreviewGroupMessage | undefined
   let preview = sanitizeSessionPreviewText(redactInlineSecrets(plain));
   if (!preview) return {};
   if (!isUser) {
-    const senderName = msg.sender?.displayName?.trim();
+    const rawSenderName =
+      msg.sender?.displayName?.trim() || (msg.sender?.botId ? botsById.get(msg.sender.botId)?.name?.trim() : '');
+    const senderName = rawSenderName ? rawSenderName.replace(/\s+/g, ' ').trim() : '';
     if (senderName && !preview.startsWith(`${senderName}:`) && !preview.startsWith(`${senderName}：`)) {
-      preview = sanitizeSessionPreviewText(`${senderName}: ${preview}`);
+      const combined = `${senderName}: ${preview}`;
+      preview = combined.length <= 160 ? combined : `${combined.slice(0, 159).trimEnd()}…`;
     }
   }
   return { preview, role };
@@ -236,11 +249,14 @@ function cleanPreviewFromGroupMessage(msg: StoredPreviewGroupMessage | undefined
 function buildModelNameMap(store: Store): Map<string, string> {
   const map = new Map<string, string>();
   for (const rec of store.list<StoredModelRecord>(STORE_TABLES.models)) {
-    const label = (rec.displayName ?? rec.name ?? '').trim();
+    const label = (rec.overrides?.name ?? rec.displayName ?? rec.name ?? '').trim();
     if (!label) continue;
     if (rec.id) map.set(rec.id, label);
     if (typeof rec.modelId === 'string' && rec.modelId.trim()) {
       map.set(rec.modelId.trim(), label);
+    }
+    if (typeof rec.modelKey === 'string' && rec.modelKey.trim()) {
+      map.set(rec.modelKey.trim(), label);
     }
   }
   return map;
@@ -550,9 +566,12 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       ...(hasRecentError && recentFailedRunAt > 0 ? { lastErrorAt: recentFailedRunAt } : {}),
     };
 
-    const leadBot =
-      (gc.leadBotId ? botsById.get(gc.leadBotId) : undefined) ??
-      (gc.memberBotIds?.[0] ? botsById.get(gc.memberBotIds[0]) : undefined);
+    const allowedMembers = nonOwnerPolicy ? allowedGroupMembersById.get(gc.id) : undefined;
+    const leadBotCandidateId =
+      gc.leadBotId && (!allowedMembers || allowedMembers.has(gc.leadBotId))
+        ? gc.leadBotId
+        : gc.memberBotIds?.find((id) => !allowedMembers || allowedMembers.has(id));
+    const leadBot = leadBotCandidateId ? botsById.get(leadBotCandidateId) : undefined;
     const { modelLabel, reasoningEffort } = resolveFriendlyModelLabel(
       leadBot?.selection ?? workspaceDefaultSelection,
       modelNamesById,
@@ -637,7 +656,7 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     const cleaned =
       item.kind === 'bot'
         ? cleanPreviewFromBotMessage(botPreviews.get(item.sessionId))
-        : cleanPreviewFromGroupMessage(groupPreviews.get(item.sessionId));
+        : cleanPreviewFromGroupMessage(groupPreviews.get(item.sessionId), botsById);
     const nextItem: UnifiedSessionItemDto = {
       ...item,
       ...(cleaned.preview ? { lastMessagePreview: cleaned.preview } : {}),

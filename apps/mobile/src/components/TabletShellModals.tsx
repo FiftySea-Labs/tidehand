@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
+import type { UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import {
@@ -17,6 +18,7 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../features/security/aclPermissions';
+import { TabletSessionsModalsHost } from '../features/sessions/TabletSessionsModalsHost';
 import { createModalTransitionController } from '../features/ui/modalTransition';
 import { tMobile } from '../i18n';
 import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
@@ -56,6 +58,9 @@ export interface TabletShellModalState {
   showScheduleEditor: boolean;
   editingSchedule: MobileScheduleSummary | null;
   scheduleDefaultMode?: 'bot' | 'flow';
+  showSessionsFilter: boolean;
+  showNewSession: boolean;
+  actionSession: UnifiedSessionItemDto | null;
 }
 
 export const INITIAL_TABLET_SHELL_MODAL_STATE: TabletShellModalState = {
@@ -73,6 +78,9 @@ export const INITIAL_TABLET_SHELL_MODAL_STATE: TabletShellModalState = {
   showScheduleEditor: false,
   editingSchedule: null,
   scheduleDefaultMode: undefined,
+  showSessionsFilter: false,
+  showNewSession: false,
+  actionSession: null,
 };
 
 /**
@@ -84,16 +92,30 @@ export const INITIAL_TABLET_SHELL_MODAL_STATE: TabletShellModalState = {
 export const TabletShellModals = React.memo(function TabletShellModals(props: {
   state: TabletShellModalState;
   setState: React.Dispatch<React.SetStateAction<TabletShellModalState>>;
+  activeSessionId?: string | null;
   onSelectBot: (botId: string, sessionId?: string) => void;
-  onSelectGroup: (groupId: string) => void;
+  onSelectGroup: (groupId: string, sessionId?: string) => void;
+  onSelectSession: (item: UnifiedSessionItemDto) => void;
+  onClearDeletedSession: () => void;
   onSelectFlow: (flowId: string) => void;
   onSelectSchedules: (scheduleId?: string) => void;
   onOpenFlowRun: (flowId: string, runId: string) => void;
   onCloseDrawer: () => void;
 }) {
   const router = useRouter();
-  const { state, setState, onSelectBot, onSelectGroup, onSelectFlow, onSelectSchedules, onOpenFlowRun, onCloseDrawer } =
-    props;
+  const {
+    state,
+    setState,
+    activeSessionId,
+    onSelectBot,
+    onSelectGroup,
+    onSelectSession,
+    onClearDeletedSession,
+    onSelectFlow,
+    onSelectSchedules,
+    onOpenFlowRun,
+    onCloseDrawer,
+  } = props;
   const { language, activeHost, hostPoolEntries, effectiveAcl, hostCapabilities } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
@@ -441,6 +463,19 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
             scheduleDefaultMode: undefined,
           }))
         }
+      />
+
+      <TabletSessionsModalsHost
+        showFilter={state.showSessionsFilter}
+        showNewSession={state.showNewSession}
+        actionSession={state.actionSession}
+        activeSessionId={activeSessionId}
+        onCloseFilter={() => setState((prev) => ({ ...prev, showSessionsFilter: false }))}
+        onCloseNewSession={() => setState((prev) => ({ ...prev, showNewSession: false }))}
+        onCloseActionSession={() => setState((prev) => ({ ...prev, actionSession: null }))}
+        onSelectSession={onSelectSession}
+        onClearDeletedSession={onClearDeletedSession}
+        onCloseDrawer={onCloseDrawer}
       />
 
       <GlobalSearchModal

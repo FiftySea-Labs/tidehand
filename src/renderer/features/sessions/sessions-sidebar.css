@@ -267,9 +267,9 @@
   gap: 2px;
 }
 
-.session-hub-row:hover .session-hub-row-resting,
-.session-hub-row:focus-within .session-hub-row-resting,
-.session-hub-row.is-menu-open .session-hub-row-resting {
+.session-hub-row:hover .session-hub-row-resting:has(+ .session-hub-row-actions),
+.session-hub-row:focus-within .session-hub-row-resting:has(+ .session-hub-row-actions),
+.session-hub-row.is-menu-open .session-hub-row-resting:has(+ .session-hub-row-actions) {
   display: none;
 }
 

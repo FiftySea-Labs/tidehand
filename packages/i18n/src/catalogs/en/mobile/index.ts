@@ -108,6 +108,8 @@ export const enMobileCore = defineMessages('mobile', {
   'mobile.sessions.deleteTitle': 'Delete session',
   'mobile.sessions.deleteConfirm': 'Permanently delete "{title}" and its messages? This cannot be undone.',
   'mobile.sessions.groupChats': 'Group chats',
+  'mobile.sessions.archivedToast': 'Session archived',
+  'mobile.sessions.undo': 'Undo',
   'mobile.sessions.actionFailed': 'Action failed. Please try again.',
 });
 

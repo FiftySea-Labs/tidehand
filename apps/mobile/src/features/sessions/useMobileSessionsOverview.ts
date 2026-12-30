@@ -6,11 +6,12 @@ import {
   isSessionNeedsAttention,
   partitionUnifiedSessions,
   type SessionHubItemLike,
-  type SessionHubStatusFilter,
 } from '@tidehand/composer-kit';
 import type { SessionsOverviewResponseDto, UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { useShallow } from 'zustand/react/shallow';
+import { mobileToast } from '../../components/toast/toastStore';
 import { useRemoteActions } from '../../context/RemoteAppContext';
+import { tMobile } from '../../i18n';
 import { useAttentionStore, useHostSessionStore, useMobileLanguage, useRosterStore } from '../../stores/remoteStores';
 import { useSessionsPrefsStore } from './sessionsPrefsStore';
 
@@ -74,24 +75,36 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     groupBy,
     density,
     includeAutomation,
+    statusFilter,
+    refreshNonce,
+    hydrateHostSync,
     hydrateHost,
     toggleCollapsed: toggleGroupCollapsed,
     setKeyCollapsed,
     setGroupBy,
     setDensity,
     setIncludeAutomation,
+    setStatusFilter,
+    setLatestOverviewItems,
+    bumpRefreshNonce,
   } = useSessionsPrefsStore(
     useShallow((s) => ({
       collapsedKeys: s.collapsedKeys,
       groupBy: s.groupBy,
       density: s.density,
       includeAutomation: s.includeAutomation,
+      statusFilter: s.statusFilter,
+      refreshNonce: s.refreshNonce,
+      hydrateHostSync: s.hydrateHostSync,
       hydrateHost: s.hydrateHost,
       toggleCollapsed: s.toggleCollapsed,
       setKeyCollapsed: s.setKeyCollapsed,
       setGroupBy: s.setGroupBy,
       setDensity: s.setDensity,
       setIncludeAutomation: s.setIncludeAutomation,
+      setStatusFilter: s.setStatusFilter,
+      setLatestOverviewItems: s.setLatestOverviewItems,
+      bumpRefreshNonce: s.bumpRefreshNonce,
     })),
   );
 
@@ -119,7 +132,6 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
   const [overview, setOverview] = useState<SessionsOverviewResponseDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<SessionHubStatusFilter>('active');
   const [quickFilter, setQuickFilter] = useState<MobileSessionsQuickFilter>('all');
   const [query, setQuery] = useState('');
   const [recentExpanded, setRecentExpanded] = useState(false);
@@ -129,7 +141,11 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
   >({});
 
   const hostId = activeHost?.hostId ?? 'none';
+  const serverStatus: 'active' | 'archived' | 'all' =
+    statusFilter === 'archived' ? 'archived' : statusFilter === 'all' ? 'all' : 'active';
+  const isOnline = connectionState.kind === 'online';
   const fetchSeqRef = useRef(0);
+  const creatingRef = useRef(false);
   const attentionBaselineReadyRef = useRef(false);
   const seenAttentionKeysRef = useRef<Set<string>>(new Set());
 
@@ -159,12 +175,13 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
       if (isPull) setRefreshing(true);
       try {
         const res = await actions.fetchSessionsOverview({
-          status: statusFilter === 'archived' ? 'archived' : statusFilter === 'all' ? 'all' : 'active',
+          status: serverStatus,
           includeAutomation,
         });
         if (seq !== fetchSeqRef.current) return;
         if (res) {
           setOverview(res);
+          setLatestOverviewItems(res.items);
           setOptimisticPatches({});
         }
       } finally {
@@ -174,12 +191,18 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
         }
       }
     },
-    [actions, includeAutomation, statusFilter],
+    [actions, includeAutomation, serverStatus],
   );
 
-  // Hydrate persisted per-host preferences and reset transient view state on host switch.
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
+  // Hydrate persisted per-host preferences and reset transient view state ONLY on real host switch.
   useEffect(() => {
-    void hydrateHost(activeHost?.hostId ?? null);
+    const targetHostId = activeHost?.hostId ?? null;
+    if (!hydrateHostSync(targetHostId)) {
+      void hydrateHost(targetHostId);
+    }
     setOverview(null);
     setOptimisticPatches({});
     setQuery('');
@@ -187,24 +210,37 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     attentionBaselineReadyRef.current = false;
     seenAttentionKeysRef.current = new Set();
     setLoading(true);
-    void refresh(false);
-  }, [activeHost?.hostId, hostId, hydrateHost, refresh]);
+  }, [activeHost?.hostId, hydrateHost, hydrateHostSync]);
 
-  // Re-fetch real `sessions.overview` as soon as the host transport comes online so cold-start
-  // screens (especially iPad's docked `TabletSessionsMasterPane`) never stay stuck on a legacy fallback.
+  // Quietly fetch overview whenever host, server-side status scope, automation toggle, or external modal nonce changes.
+  // Never clears `overview` or `query` when toggling filters on the same host.
   useEffect(() => {
-    if (connectionState.kind !== 'online') return;
-    void refresh(false);
-  }, [connectionState.kind, hostId, refresh]);
+    void refreshRef.current(false);
+  }, [hostId, serverStatus, includeAutomation, refreshNonce]);
 
-  // Throttled live sync whenever workspace activity or screen focus changes.
+  // Re-fetch real `sessions.overview` when the host transport transitions to online.
+  const prevOnlineRef = useRef(isOnline);
+  useEffect(() => {
+    const becameOnline = isOnline && !prevOnlineRef.current;
+    prevOnlineRef.current = isOnline;
+    if (becameOnline) {
+      void refreshRef.current(false);
+    }
+  }, [isOnline]);
+
+  // Throttled live sync whenever workspace activity or screen focus changes (skip initial mount duplicate).
+  const liveSignatureReadyRef = useRef(false);
   useEffect(() => {
     if (options?.isFocused === false) return;
+    if (!liveSignatureReadyRef.current) {
+      liveSignatureReadyRef.current = true;
+      return;
+    }
     const timer = setTimeout(() => {
-      void refresh(false);
+      void refreshRef.current(false);
     }, 200);
     return () => clearTimeout(timer);
-  }, [liveActivitySignature, options?.isFocused, refresh]);
+  }, [liveActivitySignature, options?.isFocused]);
 
   const effectiveItems = useMemo(() => {
     const raw = overview?.items ?? [];
@@ -254,8 +290,12 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
   );
 
   // Auto-re-expand `Needs you` ONLY when a genuinely new attention session arrives after initial hydration
-  // (using unfiltered `effectiveItems` so cold-start hydration or clearing a search query never overrides a saved collapse).
+  // (skipping `archived` views and unfiltered by search query so leaving archive or clearing search never overrides a saved collapse).
   useEffect(() => {
+    if (statusFilter === 'archived') {
+      attentionBaselineReadyRef.current = false;
+      return;
+    }
     if (!overview) return;
     const currentKeys = effectiveItems
       .filter((item) => isSessionNeedsAttention(item))
@@ -270,7 +310,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     if (hasNew && collapsedGroups['sec:attention']) {
       setKeyCollapsed('sec:attention', false);
     }
-  }, [collapsedGroups, effectiveItems, overview, setKeyCollapsed]);
+  }, [collapsedGroups, effectiveItems, overview, setKeyCollapsed, statusFilter]);
 
   const patchItem = useCallback(
     (
@@ -299,8 +339,15 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     [effectiveAcl],
   );
 
+  const requireOnline = useCallback((): boolean => {
+    if (isOnline) return true;
+    mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
+    return false;
+  }, [isOnline, language]);
+
   const togglePin = useCallback(
     async (item: UnifiedSessionItemDto) => {
+      if (!requireOnline()) return;
       const nextPinned = !item.pinned;
       patchItem(item, { pinned: nextPinned });
       try {
@@ -309,32 +356,35 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
         } else {
           await actions.setGroupSessionPinned(item.entityId, item.sessionId, nextPinned);
         }
-        void refresh(false);
+        void refreshRef.current(false);
       } catch {
         patchItem(item, { pinned: item.pinned });
+        mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
       }
     },
-    [actions, patchItem, refresh],
+    [actions, language, patchItem, requireOnline],
   );
 
   const markSessionRead = useCallback(
     async (item: UnifiedSessionItemDto) => {
+      if (!requireOnline()) return;
       try {
         if (item.kind === 'bot') {
           await actions.markConversationRead(item.entityId, item.sessionId);
         } else {
           await actions.markGroupSessionRead(item.entityId, item.sessionId);
         }
-        void refresh(false);
+        void refreshRef.current(false);
       } catch {
-        // Ignore transient network errors; pull-to-refresh reconciles.
+        mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
       }
     },
-    [actions, refresh],
+    [actions, language, requireOnline],
   );
 
   const stopSession = useCallback(
     async (item: UnifiedSessionItemDto) => {
+      if (!requireOnline()) return;
       try {
         const runs = await actions.listRuns(item.kind === 'bot' ? { botId: item.entityId, limit: 20 } : { limit: 30 });
         const activeRun = runs.find((run) => {
@@ -346,16 +396,17 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
         });
         if (!activeRun) return;
         await actions.cancelRun(activeRun.id);
-        void refresh(false);
+        void refreshRef.current(false);
       } catch {
-        // Ignore transient errors.
+        mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
       }
     },
-    [actions, refresh],
+    [actions, language, requireOnline],
   );
 
   const renameSession = useCallback(
     async (item: UnifiedSessionItemDto, nextTitle: string) => {
+      if (!isOnline) throw new Error('offline');
       const trimmed = nextTitle.trim();
       if (!trimmed) return;
       patchItem(item, { title: trimmed });
@@ -365,17 +416,18 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
         } else {
           await actions.renameGroupSession(item.entityId, item.sessionId, trimmed);
         }
-        void refresh(false);
+        void refreshRef.current(false);
       } catch {
         patchItem(item, { title: item.title });
         throw new Error('rename_failed');
       }
     },
-    [actions, patchItem, refresh],
+    [actions, isOnline, patchItem],
   );
 
   const regenerateTitle = useCallback(
     async (item: UnifiedSessionItemDto) => {
+      if (!requireOnline()) return;
       patchItem(item, { titleNaming: true });
       try {
         if (item.kind === 'bot') {
@@ -383,50 +435,70 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
         } else {
           await actions.regenerateGroupSessionTitle(item.entityId, item.sessionId);
         }
-        void refresh(false);
+        void refreshRef.current(false);
       } catch {
         patchItem(item, { titleNaming: false });
+        mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
       }
     },
-    [actions, patchItem, refresh],
-  );
-
-  const archiveSession = useCallback(
-    async (item: UnifiedSessionItemDto) => {
-      patchItem(item, { archived: true, pinned: false });
-      try {
-        if (item.kind === 'bot') {
-          await actions.archiveBotConversation(item.entityId, item.sessionId);
-        } else {
-          await actions.archiveGroupSession(item.entityId, item.sessionId);
-        }
-        void refresh(false);
-      } catch {
-        patchItem(item, { archived: false, pinned: item.pinned });
-      }
-    },
-    [actions, patchItem, refresh],
+    [actions, language, patchItem, requireOnline],
   );
 
   const restoreSession = useCallback(
     async (item: UnifiedSessionItemDto) => {
+      if (!requireOnline()) return;
       patchItem(item, { archived: false });
       try {
         if (item.kind === 'bot') {
-          await actions.restoreConversation(item.entityId, item.sessionId);
+          await actions.restoreConversation(item.entityId, item.sessionId, item.version);
         } else {
           await actions.restoreGroupSession(item.entityId, item.sessionId);
         }
-        void refresh(false);
+        void refreshRef.current(false);
       } catch {
         patchItem(item, { archived: true });
+        mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
       }
     },
-    [actions, patchItem, refresh],
+    [actions, language, patchItem, requireOnline],
+  );
+
+  const archiveSession = useCallback(
+    async (item: UnifiedSessionItemDto) => {
+      if (!requireOnline()) return;
+      patchItem(item, { archived: true, pinned: false });
+      try {
+        if (item.kind === 'bot') {
+          await actions.archiveBotConversation(item.entityId, item.sessionId, item.version);
+        } else {
+          await actions.archiveGroupSession(item.entityId, item.sessionId);
+        }
+        void refreshRef.current(false);
+        const undoTarget: UnifiedSessionItemDto = {
+          ...item,
+          ...(typeof item.version === 'number' ? { version: item.version + 1 } : {}),
+        };
+        mobileToast.info(tMobile(language, 'mobile.sessions.archivedToast'), {
+          id: `sessions-archive:${item.sessionId}`,
+          action: {
+            label: tMobile(language, 'mobile.sessions.undo'),
+            accent: true,
+            onPress: () => {
+              void restoreSession(undoTarget);
+            },
+          },
+        });
+      } catch {
+        patchItem(item, { archived: false, pinned: item.pinned });
+        mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
+      }
+    },
+    [actions, language, patchItem, requireOnline, restoreSession],
   );
 
   const deleteSession = useCallback(
     async (item: UnifiedSessionItemDto) => {
+      if (!isOnline) throw new Error('offline');
       patchItem(item, { _deleted: true });
       try {
         if (item.kind === 'bot') {
@@ -434,13 +506,13 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
         } else {
           await actions.deleteGroupSession(item.entityId, item.sessionId);
         }
-        void refresh(false);
+        void refreshRef.current(false);
       } catch {
         patchItem(item, { _deleted: false });
         throw new Error('delete_failed');
       }
     },
-    [actions, patchItem, refresh],
+    [actions, isOnline, patchItem],
   );
 
   const createSession = useCallback(
@@ -454,6 +526,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
       sessionId: string;
       projectId?: string;
     } | null> => {
+      if (creatingRef.current) return null;
       const existingEmpty = effectiveItems.find(
         (item) =>
           !item.archived &&
@@ -465,6 +538,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
           item.runtimeSummary.state === 'idle',
       );
       if (existingEmpty) {
+        mobileToast.info(tMobile(language, 'common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
         return {
           kind: existingEmpty.kind,
           entityId: existingEmpty.entityId,
@@ -472,36 +546,45 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
           ...(existingEmpty.projectId ? { projectId: existingEmpty.projectId } : {}),
         };
       }
-      if (target.kind === 'bot') {
-        const created = await actions.createBotConversation(
+      if (!isOnline) {
+        mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
+        return null;
+      }
+      creatingRef.current = true;
+      try {
+        if (target.kind === 'bot') {
+          const created = await actions.createBotConversation(
+            target.entityId,
+            undefined,
+            target.projectId ? { projectId: target.projectId } : undefined,
+          );
+          if (!created) return null;
+          void refreshRef.current(false);
+          return {
+            kind: 'bot',
+            entityId: target.entityId,
+            sessionId: created.id,
+            ...(target.projectId ? { projectId: target.projectId } : {}),
+          };
+        }
+        const created = await actions.createGroupSession(
           target.entityId,
           undefined,
           target.projectId ? { projectId: target.projectId } : undefined,
         );
         if (!created) return null;
-        void refresh(false);
+        void refreshRef.current(false);
         return {
-          kind: 'bot',
+          kind: 'group',
           entityId: target.entityId,
           sessionId: created.id,
           ...(target.projectId ? { projectId: target.projectId } : {}),
         };
+      } finally {
+        creatingRef.current = false;
       }
-      const created = await actions.createGroupSession(
-        target.entityId,
-        undefined,
-        target.projectId ? { projectId: target.projectId } : undefined,
-      );
-      if (!created) return null;
-      void refresh(false);
-      return {
-        kind: 'group',
-        entityId: target.entityId,
-        sessionId: created.id,
-        ...(target.projectId ? { projectId: target.projectId } : {}),
-      };
     },
-    [actions, effectiveItems, refresh],
+    [actions, effectiveItems, isOnline, language],
   );
 
   const activeBots = useMemo(
@@ -549,6 +632,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     toggleGroupCollapsed,
     partitioned,
     refresh,
+    bumpRefreshNonce,
     togglePin,
     markSessionRead,
     stopSession,
