@@ -1,3 +1,8 @@
+import { createSignal } from 'solid-js';
+import {
+  createPreviewRemoteClientsState,
+  type RemoteHostPublicEntry,
+} from '../../src/renderer/features/remote/remote-clients-types';
 import {
   deleteProjectDraft,
   loadProjectDraft,
@@ -103,7 +108,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mount(create = vi.fn(), disk = () => 'saved') {
+async function mount(create = vi.fn(), disk = () => 'saved', host?: () => RemoteHostPublicEntry) {
   const template = {
     id: 'note',
     label: 'Note',
@@ -115,6 +120,9 @@ async function mount(create = vi.fn(), disk = () => 'saved') {
   view = renderWithProviders(
     () => <ProjectPage project={project} bots={[bot]} groupChats={[]} flows={[]} canManage />,
     {
+      get remoteHost() {
+        return host?.();
+      },
       handlers: {
         'projects.get': () => ({
           project,
@@ -213,6 +221,32 @@ describe('Project editor safeguards', () => {
     } finally {
       await deleteProjectDraft('local', 'docs', 'Old.md');
     }
+  });
+
+  it('resubscribes once per relay connection even while the same project stays open', async () => {
+    const remote = createPreviewRemoteClientsState('multi').hosts[0]!;
+    const [epoch, setEpoch] = createSignal(1);
+    await mount(
+      vi.fn(),
+      () => 'saved',
+      () => ({
+        ...remote,
+        connectionState: epoch()
+          ? { kind: 'online', route: 'relay', connectedAt: epoch() }
+          : { kind: 'reconnecting', attempt: 1, nextRetryAt: 20 },
+      }),
+    );
+    const starts = () => view!.bridge.calls.filter((call) => call.action === 'projects.watchStart').length;
+    expect(starts()).toBe(1);
+    setEpoch(0);
+    await flushUi();
+    expect(starts()).toBe(1);
+    setEpoch(2);
+    await flushUi();
+    expect(starts()).toBe(2);
+    setEpoch(3);
+    await flushUi();
+    expect(starts()).toBe(3);
   });
 
   it('refreshes clean main and split files on remote changes without replacing a later edit', async () => {

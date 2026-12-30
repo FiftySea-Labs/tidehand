@@ -55,6 +55,7 @@ import {
   openProjectLocalPathDesktop,
 } from './useProjectPageCommands';
 import { createProjectNavigationGuard } from './project-navigation-guard';
+import { useProjectFileWatch } from './useProjectFileWatch';
 import { useProjectPaneResize, RAIL_WIDTH_KEY, SPLIT_WIDTH_KEY } from './useProjectPaneResize';
 import { ProjectNavigationScope } from './ProjectNavigationScope';
 import type { ProjectSearchMode } from '../../../shared/projects';
@@ -156,27 +157,28 @@ export function ProjectPage(props: {
     true,
   );
 
-  // Start ref-counted project filesystem watcher when opening a project and stop cleanly on switch/unmount.
+  useProjectFileWatch(
+    () => props.project.id,
+    (projectId) => {
+      setFileRefreshTick((v) => v + 1);
+      setLastFsDelta({
+        seq: ++fsDeltaSeq,
+        event: {
+          projectId,
+          relPaths: [],
+          fullRefresh: true,
+          manifestChanged: false,
+          automationsChanged: false,
+          memoryChanged: false,
+        },
+      });
+    },
+  );
+
   createKeyedEffect(
     () => props.project.id,
     (projectId) => {
       if (!projectId) return;
-      let disposed = false;
-      let activeWatchId: string | undefined;
-      void invoke<{ watchId?: string; active?: boolean }>('projects.watchStart', { projectId })
-        .then((res) => {
-          if (disposed) {
-            if (res?.watchId) {
-              void invoke('projects.watchStop', { projectId, watchId: res.watchId }).catch(() => {});
-            }
-            return;
-          }
-          activeWatchId = res?.watchId || undefined;
-        })
-        .catch(() => {
-          // Best-effort live watcher start (gracefully degrades on older remote hosts).
-        });
-
       const unsub = desktopBridge()?.subscribe((payload) => {
         const rt = payload?.runtime as
           | {
@@ -241,13 +243,7 @@ export function ProjectPage(props: {
         }
       });
 
-      return () => {
-        disposed = true;
-        unsub?.();
-        if (activeWatchId) {
-          void invoke('projects.watchStop', { projectId, watchId: activeWatchId }).catch(() => {});
-        }
-      };
+      return () => unsub?.();
     },
     { skipInitial: false },
   );
