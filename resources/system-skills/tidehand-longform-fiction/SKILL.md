@@ -28,3 +28,5 @@ Desktop project search requires an explicit create selection. Confirm the destin
 For tab-separated notes, select multiple lines and choose Convert to table. The first line becomes the header. The editor preserves pinned files when making room for new tabs and removes discarded paths from navigation after successful trash operations.
 
 Desktop writers can extract a selection into a new Markdown file. Keep the original by default. Only replace it with a wiki link after successful creation and a matching selection. In a project with daily journaling enabled, preview the date and path before appending a quote to the Highlights section. The source stays open. Creating a note, appending a quote and saving a snippet require no model call.
+
+When transferring selected text across directories, verify project-relative links in the destination preview. Leave the source intact for incomplete links and review any unresolved references. For templates, honor an explicit project root and retain unsaved body text when a name is taken. Use intersecting directory scopes for search, keep folder references typed as directories, and wait for move results before changing paths.
