@@ -3,6 +3,8 @@ import {
   ARTIFACT_EGRESS_GUARD_BODY,
   ARTIFACT_SANDBOX_CSP,
   buildA2uiSurface,
+  buildFallbackAttentionPresentation,
+  hasApprovalContext,
   buildSandboxedArtifactDocument,
   extractBindingPath,
   formatA2uiActionMessage,
@@ -735,9 +737,17 @@ export function createAttentionController(
       if (record.expiresAt !== undefined && now() >= record.expiresAt) {
         throw new RemoteProtocolError('ATTENTION_EXPIRED');
       }
-      const highRisk = isHighRiskAttention(record);
+      if (isReadonlyDelegatedApproval(record)) throw new RemoteProtocolError('ACL_FORBIDDEN');
+      const presentation =
+        record.kind === 'approval'
+          ? buildFallbackAttentionPresentation({ kind: 'approval', details: record.details ?? {} })
+          : undefined;
+      const highRisk = isHighRiskAttention(record) || presentation?.capabilities?.requireStrongConfirm === true;
       if (params.decision === 'allow' && highRisk && params.confirmedHighRisk !== true) {
         throw new RemoteProtocolError('HIGH_RISK_CONFIRMATION_REQUIRED');
+      }
+      if (params.decision === 'allow' && presentation && !hasApprovalContext(presentation)) {
+        throw new RemoteProtocolError('APPROVAL_DETAILS_REQUIRED');
       }
       const allowRememberRun =
         params.decision === 'allow' &&

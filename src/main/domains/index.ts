@@ -373,13 +373,10 @@ export function createDomains(
       ...(options.now ? { now: options.now } : {}),
     },
   );
-  const botGroups = createBotGroups(store, {
-    onChanged: options.onBotGroupsChanged,
-  });
-  const flowGroups = createFlowGroups(store, {
-    onChanged: options.onBotGroupsChanged,
-  });
+  const botGroups = createBotGroups(store, { onChanged: options.onBotGroupsChanged });
+  const flowGroups = createFlowGroups(store, { onChanged: options.onBotGroupsChanged });
   const projects = createProjectsDomain(store, {
+    createDedicatedBot: (spec) => bots.handlers['bots.save'](spec).id,
     dataRoot: root,
     aclStore,
     turnChanges,

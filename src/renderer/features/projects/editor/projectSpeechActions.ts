@@ -1,3 +1,4 @@
+import type { DocumentMemory, DraftActions } from '../projectDocumentState';
 import { createEffect } from 'solid-js';
 import type { ProjectFsDeltaEvent, ProjectManifestV1 } from '../../../../shared/projects';
 import type { ProjectActiveSelection, ProjectConversationSummary, ProjectRecord } from '../live-types';
@@ -5,6 +6,8 @@ import { isSpeechTtsSupported, isSpeakingProjectFile, speakProjectFile } from '.
 import type { ProjectFileReadResult } from '../live-types';
 
 export interface ProjectFileStageProps {
+  memory?: DocumentMemory;
+  registerDraftActions?: (actions: DraftActions | undefined) => void;
   project: ProjectRecord;
   manifest?: ProjectManifestV1;
   selection: ProjectActiveSelection;

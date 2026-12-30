@@ -1,46 +1,48 @@
 import * as LocalAuthentication from 'expo-local-authentication';
-import { useCallback, useEffect, useState } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AppState } from 'react-native';
 import { useAppLockLocked } from '../../components/AppLockGate';
+import { useHostSessionStore, type HostSessionStoreState } from '../../stores/remoteStores';
+import { resolveProjectCacheFence } from './projectOfflineCache';
+import { createProjectUnlocks } from './projectUnlocks';
 
-// Process-scoped in-memory set of unlocked secondary-locked project IDs.
-// Automatically wiped whenever the app moves to the background or whole-app lock triggers.
-const unlockedProjectIds = new Set<string>();
-const listeners = new Set<() => void>();
-
-function notifyListeners(): void {
-  for (const fn of listeners) fn();
+const unlocks = createProjectUnlocks();
+function scope(state: HostSessionStoreState) {
+  return resolveProjectCacheFence(state.activeHost?.hostId, state.effectiveAcl);
 }
 
-export function clearMobileSecondaryProjectUnlocks(): void {
-  if (unlockedProjectIds.size === 0) return;
-  unlockedProjectIds.clear();
-  notifyListeners();
+function currentFence() {
+  return scope(useHostSessionStore.getState());
 }
 
-export function markMobileProjectUnlocked(projectId: string): void {
-  if (!projectId || unlockedProjectIds.has(projectId)) return;
-  unlockedProjectIds.add(projectId);
-  notifyListeners();
+function clearMobileSecondaryProjectUnlocks() {
+  unlocks.clear();
 }
 
-export function lockMobileProjectNow(projectId: string): void {
-  if (!projectId || !unlockedProjectIds.has(projectId)) return;
-  unlockedProjectIds.delete(projectId);
-  notifyListeners();
+export function isMobileProjectUnlocked(projectId: string) {
+  return unlocks.has(currentFence(), projectId);
 }
 
-let appStateBound = false;
-function ensureAppStateListener(): void {
-  if (appStateBound) return;
-  appStateBound = true;
-  AppState.addEventListener('change', (nextState: AppStateStatus) => {
-    // Only clear per-project secondary unlocks on true background transitions (or whole-app lock).
-    // Transient 'inactive' transitions (iPad Split View / Stage Manager focus shifts, iOS system
-    // sheets, document scanner, photo picker, share sheet) must not re-lock and unmount active work.
-    if (nextState === 'background') {
-      clearMobileSecondaryProjectUnlocks();
-    }
+export function captureMobileProjectUnlock(projectId: string) {
+  const ticket = unlocks.capture(currentFence(), projectId);
+  return () => AppState.currentState !== 'background' && ticket.unlock(currentFence());
+}
+
+export function lockMobileProjectNow(projectId: string) {
+  unlocks.lock(currentFence(), projectId);
+}
+
+let bound = false;
+function ensureListeners() {
+  if (bound) return;
+  bound = true;
+  AppState.addEventListener('change', (next) => {
+    // Transient inactive states also occur while the native biometric prompt or picker is open.
+    if (next === 'background') clearMobileSecondaryProjectUnlocks();
+  });
+  useHostSessionStore.subscribe((next, prev) => {
+    if (next.activeHost === prev.activeHost && next.effectiveAcl === prev.effectiveAcl) return;
+    if (JSON.stringify(scope(next)) !== JSON.stringify(scope(prev))) clearMobileSecondaryProjectUnlocks();
   });
 }
 
@@ -52,31 +54,30 @@ export function useProjectSecondaryLock(params: {
 }) {
   const { projectId, enabled, promptMessage, cancelLabel } = params;
   const appLocked = useAppLockLocked();
-  const [, setTick] = useState(0);
+  const revision = useSyncExternalStore(unlocks.subscribe, unlocks.revision);
+  const hostId = useHostSessionStore((s) => s.activeHost?.hostId);
+  const acl = useHostSessionStore((s) => s.effectiveAcl);
+  const fence = useMemo(() => resolveProjectCacheFence(hostId, acl), [hostId, acl]);
   const [authenticating, setAuthenticating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const generation = useRef(0);
 
+  useLayoutEffect(() => {
+    ensureListeners();
+    if (appLocked) unlocks.clear();
+    return () => {
+      generation.current++;
+    };
+  }, [appLocked, projectId, enabled]);
   useEffect(() => {
     setErrorMessage(null);
-  }, [projectId]);
+  }, [projectId, hostId]);
 
-  useEffect(() => {
-    if (appLocked) clearMobileSecondaryProjectUnlocks();
-  }, [appLocked]);
-
-  useEffect(() => {
-    ensureAppStateListener();
-    const bump = () => setTick((v) => v + 1);
-    listeners.add(bump);
-    return () => {
-      listeners.delete(bump);
-    };
-  }, []);
-
-  const locked = Boolean(enabled && projectId && !unlockedProjectIds.has(projectId));
-
+  const locked = Boolean(enabled && projectId && (appLocked || !unlocks.has(fence, projectId)));
   const unlock = useCallback(async () => {
-    if (!projectId || authenticating) return false;
+    if (!projectId || !locked || appLocked || authenticating || revision !== unlocks.revision()) return false;
+    const start = generation.current;
+    const ticket = unlocks.capture(fence, projectId);
     setAuthenticating(true);
     setErrorMessage(null);
     try {
@@ -85,25 +86,26 @@ export function useProjectSecondaryLock(params: {
         cancelLabel,
         disableDeviceFallback: false,
       });
-      if (result.success) {
-        markMobileProjectUnlocked(projectId);
-        return true;
-      }
+      if (start !== generation.current || AppState.currentState === 'background' || !ticket.current(currentFence()))
+        return false;
+      if (result.success) return ticket.unlock(currentFence());
       if (result.error !== 'user_cancel' && result.error !== 'system_cancel') {
         setErrorMessage(result.error || 'Authentication failed');
       }
       return false;
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      if (start === generation.current && ticket.current(currentFence()))
+        setErrorMessage(err instanceof Error ? err.message : String(err));
       return false;
     } finally {
       setAuthenticating(false);
     }
-  }, [authenticating, cancelLabel, projectId, promptMessage]);
+  }, [appLocked, authenticating, cancelLabel, fence, locked, projectId, promptMessage, revision]);
 
   const lockNow = useCallback(() => {
     if (projectId) lockMobileProjectNow(projectId);
   }, [projectId]);
 
-  return { locked, authenticating, errorMessage, unlock, lockNow };
+  const isCurrent = () => !appLocked && revision === unlocks.revision();
+  return { locked, authenticating, errorMessage, unlock, lockNow, revision, isCurrent };
 }

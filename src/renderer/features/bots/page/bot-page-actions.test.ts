@@ -128,7 +128,7 @@ test('resolveAttachmentsWithBurnIn burns and injects crop coordinates for crop-o
   assert.equal(getDraftCropRegion('att-removed'), undefined);
 });
 
-test('exportBotSessionMarkdown falls back to clipboard when file save is cancelled', async () => {
+test('exportBotSessionMarkdown preserves the clipboard on save cancellation', async () => {
   let copied = '';
   const result = await exportBotSessionMarkdown({
     botId: 'bot-1',
@@ -143,8 +143,41 @@ test('exportBotSessionMarkdown falls back to clipboard when file save is cancell
       copied = txt;
     },
   });
-  assert.deepEqual(result, { destination: 'clipboard', fileName: 'chat.md' });
-  assert.equal(copied, '# Transcript\n');
+  assert.deepEqual(result, { destination: 'cancelled', fileName: 'chat.md' });
+  assert.equal(copied, '');
+});
+
+test('export only copies on explicit request and propagates file and clipboard errors', async () => {
+  const calls: string[] = [];
+  const input = {
+    botId: 'a',
+    sessionId: 's',
+    invoke: async <T = unknown>(action: string): Promise<T> => {
+      if (action === 'files.saveText') throw new Error('write failed');
+      return { fileName: 'd.md', markdown: 'draft' } as T;
+    },
+    writeClipboard: async (text: string) => {
+      calls.push(text);
+    },
+  };
+  await assert.rejects(exportBotSessionMarkdown(input), /write failed/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(
+    exportBotSessionMarkdown({ ...input, copyOnly: true, writeClipboard: undefined }),
+    /UNAVAILABLE/,
+  );
+  await assert.rejects(
+    exportBotSessionMarkdown({
+      ...input,
+      copyOnly: true,
+      writeClipboard: async () => {
+        throw new Error('denied');
+      },
+    }),
+    /denied/,
+  );
+  await exportBotSessionMarkdown({ ...input, copyOnly: true });
+  assert.deepEqual(calls, ['draft']);
 });
 
 test('dispatchBotA2uiAction records host-tracked blocks and skips md-a2ui ephemeral blocks', async () => {

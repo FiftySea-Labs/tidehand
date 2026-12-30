@@ -1041,7 +1041,11 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     force?: boolean;
   }) => Promise<{ worktree: MobileSubagentWorktreeMeta }>;
   sendSessionTypingSignal: (botId: string, sessionId: string, active: boolean) => Promise<void>;
-  searchGlobal: (query: string, limit?: number) => Promise<MobileGlobalSearchHit[]>;
+  searchGlobal: (
+    query: string,
+    limit?: number,
+    archiveFilter?: 'active' | 'archived' | 'all',
+  ) => Promise<MobileGlobalSearchHit[]>;
   listLibrary: (params?: MobileLibraryListParams) => Promise<MobileLibraryListResponse>;
   getLibraryItem: (itemId: string) => Promise<MobileLibraryItem>;
   previewLibraryItem: (itemId: string, sheet?: string) => Promise<MobileLibraryPreviewPayload>;
@@ -1134,6 +1138,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     bytes: number;
     maxBytes: number;
   } | null>;
+  flushOfflineProjectWrites: (hostId: string) => Promise<void>;
   clearLocalOfflineCache: () => Promise<void>;
   disconnectAndReset: () => Promise<void>;
 }

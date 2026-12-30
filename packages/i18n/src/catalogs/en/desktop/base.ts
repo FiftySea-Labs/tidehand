@@ -1,6 +1,8 @@
 import { defineMessages } from '../../../message';
 
 export const enDesktopBase = defineMessages('desktop.base', {
+  'desktop.base.insufficientApprovalInfo': 'Action details are missing. Review the conversation or deny this request.',
+  'desktop.base.chooseProject': 'Choose a project',
   'desktop.base.active': 'Active',
   'desktop.base.activity': 'Activity',
   'desktop.base.addChannel': 'Connect channel',

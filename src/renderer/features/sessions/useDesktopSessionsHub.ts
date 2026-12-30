@@ -20,13 +20,16 @@ export function useDesktopSessionsHub(opts: {
   const [includeAutomation, setIncludeAutomation] = createSignal(readSessionsPrefs().includeAutomation);
   const [deletedKeys, setDeletedKeys] = createSignal<ReadonlySet<string>>(new Set());
 
+  const archiveFilter = (): 'active' | 'archived' | 'all' => {
+    const status = statusFilter();
+    return status === 'archived' || status === 'all' ? status : 'active';
+  };
   const overview = createHostQuery<SessionsOverviewResponseDto>(
     'sessions.overview',
     () => {
       if (!opts.hostScopeReady() || opts.page() !== 'sessions') return undefined;
-      const status = statusFilter();
       return {
-        status: status === 'archived' ? 'archived' : status === 'all' ? 'all' : 'active',
+        status: archiveFilter(),
         includeAutomation: includeAutomation(),
       };
     },
@@ -82,6 +85,7 @@ export function useDesktopSessionsHub(opts: {
   return {
     overview,
     parsedRoute,
+    archiveFilter,
     statusFilter,
     setStatusFilter,
     includeAutomation,

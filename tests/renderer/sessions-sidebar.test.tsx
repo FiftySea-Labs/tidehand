@@ -2,6 +2,8 @@ import type { SessionHubStatusFilter } from '@tidehand/composer-kit';
 import type { SessionsOverviewResponseDto } from '@tidehand/remote-protocol';
 import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { registerActiveChatJumpHandler } from '../../src/renderer/shared/execution/chat-virtual-jump';
+import { historyAccess, scheduleHistoryJump, useHistoryJump } from '../../src/renderer/features/sessions/history-jump';
 import { SessionsSidebar } from '../../src/renderer/features/sessions/SessionsSidebar';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
@@ -147,6 +149,62 @@ describe('Desktop SessionsSidebar unified conversation hub', () => {
     expect(onSearch).toHaveBeenCalledWith('Release');
   });
 
+  it('keeps the unfiltered empty conversation and attention collapse while searching', async () => {
+    const overview = {
+      ...SAMPLE_OVERVIEW,
+      items: [SAMPLE_OVERVIEW.items[0]!, { ...SAMPLE_OVERVIEW.items[1]!, turnCount: 0 }],
+    };
+    const navigate = vi.fn();
+    localStorage.setItem('tidehand.sessionsCollapsed:local', JSON.stringify(['sec:attention']));
+    view = renderWithProviders(
+      () => (
+        <SessionsSidebar
+          overview={overview}
+          loading={false}
+          bots={[{ id: 'bot-dev', name: 'Dev' } as never]}
+          groupChats={[]}
+          projects={[]}
+          activeHostId="local"
+          remoteHosts={[]}
+          canWrite
+          statusFilter="active"
+          includeAutomation={false}
+          onStatusFilterChange={() => {}}
+          onIncludeAutomationChange={() => {}}
+          onRefresh={() => {}}
+          onSearch={() => {}}
+          onNavigate={navigate}
+        />
+      ),
+      {
+        handlers: {
+          'sessions.overview': (input) => (input?.query ? { ...overview, items: [] } : overview),
+          'conversations.create': () => ({ id: 'duplicate' }),
+        },
+      },
+    );
+    await flushUi();
+    const input = view.container.querySelector<HTMLInputElement>('#workspace-search')!;
+    input.value = 'no-match';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(view!.bridge.calls.some((c) => c.action === 'sessions.overview' && c.input?.query === 'no-match')).toBe(
+        true,
+      ),
+    );
+    await flushUi();
+    view.container.querySelectorAll<HTMLButtonElement>('.sessions-head-btn')[1]!.click();
+    await flushUi();
+    document.querySelector<HTMLButtonElement>('.sessions-new-picker button')!.click();
+    await flushUi();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(view.bridge.calls.some((c) => c.action === 'conversations.create')).toBe(false);
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    expect(localStorage.getItem('tidehand.sessionsCollapsed:local')).toContain('sec:attention');
+  });
+
   it('collapses Recent with persistence, keeps Show less visible for 6..20 items, and preserves BOT names inside unscoped BOTs group', async () => {
     const now = 1_767_000_000_000;
     const manyRecent: SessionsOverviewResponseDto = {
@@ -290,4 +348,111 @@ describe('Desktop SessionsSidebar unified conversation hub', () => {
     expect(attentionSection.querySelectorAll('.session-hub-row').length).toBe(2);
     expect(attentionSection.textContent).toContain('Urgent Approval Needed');
   });
+});
+
+it('hands archived message searches to the scoped host and clears obsolete results after a host change', async () => {
+  const [host, setHost] = createSignal('local');
+  const search = vi.fn(() => ({
+    indexState: 'ready',
+    items: [
+      {
+        botId: 'bot-dev',
+        sessionId: 'sess-proj-1',
+        projectId: 'proj-th',
+        messageId: 'old',
+        title: 'Archived thread',
+        snippet: 'Older text',
+      },
+    ],
+  }));
+  const view = renderWithProviders(
+    () => (
+      <SessionsSidebar
+        overview={SAMPLE_OVERVIEW}
+        loading={false}
+        selectedSessionId="sess-proj-1"
+        selectedKind="bot"
+        bots={[]}
+        groupChats={[]}
+        projects={[]}
+        activeHostId={host()}
+        remoteHosts={[]}
+        canWrite
+        statusFilter="archived"
+        includeAutomation={false}
+        onStatusFilterChange={vi.fn()}
+        onIncludeAutomationChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onSearch={vi.fn()}
+        onNavigate={vi.fn()}
+      />
+    ),
+    { handlers: { 'search.global': search, 'sessions.overview': () => SAMPLE_OVERVIEW } },
+  );
+  try {
+    await flushUi();
+    const input = view.container.querySelector<HTMLInputElement>('#workspace-search')!;
+    input.value = 'Older';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    view.container.querySelector<HTMLButtonElement>('.sessions-history-trigger')!.click();
+    await vi.waitFor(() =>
+      expect(view.container.querySelector('.sessions-history-hit')?.textContent).toContain('Older text'),
+    );
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'message_history',
+        archiveFilter: 'archived',
+        query: 'Older',
+        projectId: 'proj-th',
+        entityKind: 'bot',
+        entityId: 'bot-dev',
+      }),
+    );
+    setHost('earlier-host');
+    await vi.waitFor(() => expect(view.container.querySelector('.sessions-history-hit')).toBeNull());
+    view.container.querySelector<HTMLButtonElement>('.sessions-history-trigger')!.click();
+    await vi.waitFor(() => expect(view.container.textContent).toContain('recent summaries only'));
+    expect(search).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+  }
+});
+
+it.each(['bot', 'group'] as const)('loads the older %s page before highlighting a history match', async (kind) => {
+  const jump = vi.fn(() => true);
+  const stop = registerActiveChatJumpHandler(jump);
+  const prepend = vi.fn();
+  const page = vi.fn(() => ({ items: [{ id: 'earlier', seq: 2 }] }));
+  const view = renderWithProviders(
+    () => {
+      useHistoryJump({
+        kind,
+        sessionId: () => 's1',
+        entityId: () => 'entity',
+        loading: () => false,
+        items: () => [{ id: 'newer', seq: 5 }],
+        cursor: () => 5,
+        prepend,
+      });
+      return <div />;
+    },
+    { handlers: { 'conversations.page': page, 'groupChats.messages.page': page } },
+  );
+  try {
+    await flushUi();
+    scheduleHistoryJump({
+      access: historyAccess('local', undefined),
+      kind,
+      sessionId: 's1',
+      entityId: 'entity',
+      messageId: 'earlier',
+    });
+    await vi.waitFor(() => expect(jump).toHaveBeenCalledWith('earlier', { highlight: true }));
+    expect(prepend).toHaveBeenCalledWith([{ id: 'earlier', seq: 2 }], undefined);
+    expect(page).toHaveBeenCalledWith(expect.objectContaining({ beforeSeq: 5 }));
+  } finally {
+    stop();
+    view.unmount();
+  }
 });

@@ -72,6 +72,7 @@ export function DesktopContent(props: {
   botGroups: BotGroup[];
   flows: Flow[];
   projects: ProjectListItem[];
+  projectsQuery?: { loading: () => boolean; error: () => unknown; refresh: () => void };
   loadingBots: boolean;
   loadingFlows: boolean;
   botsError?: unknown;
@@ -204,13 +205,20 @@ export function DesktopContent(props: {
                 </Match>
                 <Match when={props.page === 'projects'}>
                   <section class="empty-home">
-                    <Empty icon="folder" label={t('desktop.base.noProjects')}>
-                      <Show when={props.canManage !== false}>
-                        <Action primary onClick={() => props.onNew('newProject')}>
-                          {t('desktop.base.newProject')}
-                        </Action>
-                      </Show>
-                    </Empty>
+                    <Loading active={!!props.projectsQuery?.loading()} variant="rows" rows={3} />
+                    <ErrorNotice error={props.projectsQuery?.error()} onRetry={props.projectsQuery?.refresh} />
+                    <Show when={!props.projectsQuery?.loading() && !props.projectsQuery?.error()}>
+                      <Empty
+                        icon="folder"
+                        label={props.projects.length ? t('desktop.base.chooseProject') : t('desktop.base.noProjects')}
+                      >
+                        <Show when={props.canManage !== false}>
+                          <Action primary onClick={() => props.onNew('newProject')}>
+                            {t('desktop.base.newProject')}
+                          </Action>
+                        </Show>
+                      </Empty>
+                    </Show>
                   </section>
                 </Match>
                 <Match when={props.page === 'schedules'}>
@@ -290,6 +298,18 @@ export function DesktopContent(props: {
               />
             </SolidLoading>
           )}
+        </Match>
+        <Match when={props.page === 'home' && props.parts[1] === 'saved-task' && !remote.isRemote()}>
+          <main id="main-content" class="page-scroll" tabindex={-1}>
+            <SolidLoading fallback={<Loading active />}>
+              <FirstVisit
+                resumeSaved
+                onNew={props.onNew}
+                onConnectHost={props.onConnectRemoteHost}
+                onFinish={props.onFinishIntro}
+              />
+            </SolidLoading>
+          </main>
         </Match>
         <Match when={bot()}>
           {(activeBot) => (

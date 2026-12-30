@@ -8,7 +8,7 @@ import { useHostSessionStore, useRosterStore } from '../../stores/remoteStores';
 import { MobileNewSessionSheet, MobileSessionActionSheet, MobileSessionsFilterSheet } from './MobileSessionsSheets';
 import { useSessionsPrefsStore } from './sessionsPrefsStore';
 
-const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
+import { cancelSessionTask } from './cancelSessionTask';
 
 /**
  * Permanently mounted Sessions Hub modal host rendered inside `TabletShellModals`
@@ -244,19 +244,17 @@ export const TabletSessionsModalsHost = React.memo(function TabletSessionsModals
           }
           void (async () => {
             try {
-              const runs = await listRuns(item.kind === 'bot' ? { botId: item.entityId, limit: 20 } : { limit: 30 });
-              const active = runs.find((run) => {
-                if (TERMINAL_RUN_STATUSES.has(run.status)) return false;
-                const target = run.request?.target;
-                return item.kind === 'bot'
-                  ? target?.sessionId === item.sessionId
-                  : (target?.groupSessionId ?? target?.sessionId) === item.sessionId;
-              });
-              if (!active) return;
-              await cancelRun(active.id);
-              bumpRefreshNonce();
+              const outcome = await cancelSessionTask(
+                item,
+                listRuns,
+                cancelRun,
+                () => useHostSessionStore.getState().activeHost?.hostId,
+              );
+              if (outcome === 'missing') mobileToast.info(tMobile(language, 'mobile.sessions.stopUnavailable'));
             } catch {
               mobileToast.error(tMobile(language, 'mobile.sessions.actionFailed'));
+            } finally {
+              bumpRefreshNonce();
             }
           })();
         }}

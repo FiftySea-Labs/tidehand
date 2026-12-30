@@ -1,3 +1,4 @@
+import type { PrepareWrite } from './project-receipts';
 /**
  * Atomic, idempotent Markdown append helper for TideHand Projects (`projects.files.append`).
  *
@@ -24,6 +25,8 @@ import {
 } from '../../policy/project-scope';
 import { resolveSafeProjectPath } from './files';
 import { applyFrontmatterPatch } from './frontmatter';
+import { prepareJournalAppend } from './journal-handlers';
+import { appendToJournalSection } from './journal-section';
 import { sha256Utf8, writeFileAtomicChecked } from './manifest';
 
 const MAX_LOCAL_APPEND_BYTES = 2 * 1024 * 1024;
@@ -122,6 +125,11 @@ export function appendProjectFile(
     relPath: string;
     content: string;
     sectionHeading?: string;
+    journalDate?: string;
+    expectedSha256?: string;
+    insertAt?: number;
+    exactMarkdown?: boolean;
+    prepareWrite?: PrepareWrite;
     createIfMissing?: boolean;
     initialTitle?: string;
     initialFrontmatter?: Record<string, ProjectFrontmatterValue>;
@@ -195,6 +203,10 @@ export function appendProjectFile(
     throw new HostError('FILE_NOT_FOUND', { relPath });
   }
 
+  const dailySeed = params.journalDate
+    ? prepareJournalAppend(project, relPath, params.journalDate, params.excludedSubdirs ?? [])
+    : undefined;
+  let undoBase = '';
   let nextContent: string;
   let expectedSha: string;
   if (existed) {
@@ -206,9 +218,14 @@ export function appendProjectFile(
       throw new HostError('FILE_TOO_LARGE', { relPath, bytes: existingStat.size, maxBytes });
     }
     const prevText = readFileSync(absPath, 'utf8');
+    undoBase = prevText;
     expectedSha = sha256Utf8(prevText);
     const sep = prevText.length === 0 ? '' : prevText.endsWith('\n\n') ? '' : prevText.endsWith('\n') ? '\n' : '\n\n';
-    nextContent = `${prevText}${sep}${block}`;
+    nextContent = dailySeed ? prevText : `${prevText}${sep}${block}`;
+  } else if (dailySeed) {
+    expectedSha = '';
+    nextContent = dailySeed();
+    undoBase = nextContent;
   } else {
     expectedSha = '';
     const title =
@@ -224,6 +241,28 @@ export function appendProjectFile(
     }
   }
 
+  if (params.expectedSha256 !== undefined && expectedSha !== params.expectedSha256)
+    throw new HostError('FILE_CONFLICT');
+  if (params.exactMarkdown) {
+    if (!existed || !params.expectedSha256 || dailySeed || !/\.(?:md|markdown)$/i.test(relPath))
+      throw new HostError('FILE_CONFLICT');
+    const at = params.insertAt ?? undoBase.length;
+    if (
+      !Number.isSafeInteger(at) ||
+      at < 0 ||
+      at > undoBase.length ||
+      (at < undoBase.length && at > 0 && undoBase[at - 1] !== '\n')
+    )
+      throw new HostError('INVALID_FIELD', { field: 'insertAt' });
+    const eol = undoBase.includes('\r\n') ? '\r\n' : '\n';
+    const head = undoBase.slice(0, at);
+    const sep = !head || head.endsWith(eol + eol) ? '' : head.endsWith(eol) ? eol : eol + eol;
+    const body = params.content.replace(/\r?\n/g, eol);
+    nextContent =
+      head + sep + body + (body.endsWith(eol) ? '' : eol) + (at === undoBase.length ? '' : eol) + undoBase.slice(at);
+  } else if (dailySeed) {
+    nextContent = appendToJournalSection(nextContent, params.sectionHeading, trimmedAppend);
+  }
   const totalBytes = Buffer.byteLength(nextContent, 'utf8');
   if (totalBytes > maxBytes) {
     throw new HostError('FILE_TOO_LARGE', { relPath, bytes: totalBytes, maxBytes });
@@ -232,7 +271,8 @@ export function appendProjectFile(
   if (!existed) {
     mkdirSync(dirname(absPath), { recursive: true });
   }
-  const written = writeFileAtomicChecked(absPath, nextContent, expectedSha);
+  params.prepareWrite?.(relPath, undoBase, nextContent);
+  const written = writeFileAtomicChecked(absPath, nextContent, expectedSha, existed ? undefined : relPath);
   const st = statSync(absPath);
   const result: ProjectFileAppendResult = {
     relPath,

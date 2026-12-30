@@ -73,6 +73,26 @@ afterEach(() => {
 });
 
 describe('Projects Core Domain (PR 1)', () => {
+  it('refuses duplicate or invalid roots before creating a dedicated BOT', () => {
+    const store = createMemoryStore();
+    let calls = 0;
+    const projects = createProjectsDomain(store, {
+      createDedicatedBot: () => {
+        const id = 'dedicated-' + ++calls;
+        store.put(STORE_TABLES.bots, { id });
+        return id;
+      },
+    });
+    const input = { name: 'Drafts', rootPath: makeTempDir('th-dedicated-'), dedicatedBot: { name: 'Writer' } };
+    assert.throws(() => projects.createProject({ ...input, rootPath: '/' }));
+    assert.equal(projects.createProject(input).leadBotId, 'dedicated-1');
+    assert.throws(
+      () => projects.createProject(input),
+      (err: unknown) => err instanceof HostError && err.code === 'PROJECT_ROOT_ALREADY_BOUND',
+    );
+    assert.equal(calls, 1);
+  });
+
   it('binds a local folder with zero intrusion, collapses Git worktrees, and rejects sensitive paths', async () => {
     const dataRoot = makeTempDir('th-proj-data-');
     const tempProjectDir = makeTempDir('th-proj-repo-');
@@ -1033,4 +1053,85 @@ describe('Projects Core Domain (PR 1)', () => {
     assert.equal(visibleProbe.length, 1);
     assert.deepEqual(visibleProbe[0]?.referencedRelPaths, ['public/memo.md']);
   });
+});
+
+it('preserves a changed seed and existing files, cleans untouched seeds, and deduplicates project creation', () => {
+  const store = createMemoryStore();
+  const rootPath = makeTempDir('th-retained-');
+  writeFileSync(join(rootPath, 'mine.md'), 'existing');
+  let fail = true;
+  let created = 0;
+  const projects = createProjectsDomain(store, {
+    createDedicatedBot: () => {
+      if (fail) {
+        writeFileSync(join(rootPath, 'PROJECT.md'), 'manual change');
+        throw new Error('fixture');
+      }
+      created++;
+      return 'bot-lead';
+    },
+  });
+  const input = {
+    rootPath,
+    name: 'Drafts',
+    templateId: 'personal-ops-v1',
+    dedicatedBot: { name: 'Lead' },
+    creationId: 'attempt-1',
+  };
+  assert.throws(
+    () => projects.createProject(input),
+    (err: unknown) =>
+      err instanceof HostError &&
+      err.code === 'PROJECT_INITIALIZATION_INCOMPLETE' &&
+      JSON.stringify(err.details?.retained).includes('PROJECT.md'),
+  );
+  assert.equal(readFileSync(join(rootPath, 'PROJECT.md'), 'utf8'), 'manual change');
+  assert.equal(readFileSync(join(rootPath, 'mine.md'), 'utf8'), 'existing');
+  assert.equal(existsSync(join(rootPath, '.tidehand/project.json')), false);
+  fail = false;
+  const project = projects.createProject(input);
+  assert.equal(projects.createProject(input).id, project.id);
+  assert.equal(created, 1);
+  assert.equal(readFileSync(join(rootPath, 'PROJECT.md'), 'utf8'), 'manual change');
+});
+
+it('reading handoff requires explicit consent and a saved version, and clears on expiry or lock', () => {
+  const store = createMemoryStore();
+  let clock = 100;
+  const domain = createProjectsDomain(store, { now: () => clock });
+  const rootPath = makeTempDir('th-reading-');
+  store.put(STORE_TABLES.bots, { id: 'lead' });
+  const projectId = domain.createProject({ name: 'Reading', rootPath, leadBotId: 'lead' }).id;
+  writeFileSync(join(rootPath, 'read.md'), '# Read\nprivate line');
+  const { sha256 } = domain.handlers['projects.files.read']!({ projectId, relPath: 'read.md' }) as { sha256: string };
+  const list = () => domain.handlers['projects.reading.list']!({ projectId });
+  const update = (change: Data) => domain.handlers['projects.reading.update']!({ projectId, ...change });
+  const share = {
+    action: 'share',
+    relPath: 'read.md',
+    sha256,
+    line: 2,
+    content: 'secret',
+    principalId: 'unauthorized',
+  };
+  assert.deepEqual(list(), { enabled: false, positions: [] });
+  assert.throws(() => update(share));
+  update({ action: 'enable' });
+  assert.throws(() => update({ ...share, relPath: join(rootPath, 'read.md') }));
+  assert.throws(() => update({ ...share, sha256: 'old' }));
+  update(share);
+  assert.deepEqual(list(), { enabled: true, positions: [{ relPath: 'read.md', sha256, line: 2, updatedAt: 100 }] });
+  assert.throws(() =>
+    domain.handlers['projects.reading.list']!({ projectId, origin: { principalId: 'unauthorized' } }),
+  );
+  clock += 7 * 86400000;
+  assert.deepEqual(list(), { enabled: true, positions: [] });
+  update(share);
+  update({ action: 'disable' });
+  assert.deepEqual(list(), { enabled: false, positions: [] });
+  update({ action: 'enable' });
+  update(share);
+  domain.handlers['projects.update']!({ projectId, patch: { secondaryLock: true } });
+  assert.deepEqual(list(), { enabled: false, positions: [] });
+  assert.throws(() => update({ action: 'enable' }));
 });

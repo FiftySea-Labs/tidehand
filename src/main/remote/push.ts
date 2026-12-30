@@ -1,6 +1,7 @@
 import { resolveLocale, type SupportedLocale } from '@tidehand/i18n';
 import { translateForMain } from '@tidehand/i18n/main';
 import {
+  canQuickApproveDetails,
   decodeBase64Url,
   DEVICE_LOCATION_REQUEST_TYPE,
   extractAttentionPresentation,
@@ -251,11 +252,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
 
     const presentation = extractAttentionPresentation(record.details);
     const isTruncated = presentation?.technical.truncated === true;
-    const canQuickApprove =
-      record.kind === 'approval' &&
-      !highRisk &&
-      !isTruncated &&
-      (presentation ? presentation.notification.canQuickApprove : true);
+    const canQuickApprove = record.kind === 'approval' && canQuickApproveDetails(record.details);
     const isLocationRequest = record.kind === 'input' && record.details?.type === DEVICE_LOCATION_REQUEST_TYPE;
     const toolLabel =
       typeof record.details?.toolName === 'string'

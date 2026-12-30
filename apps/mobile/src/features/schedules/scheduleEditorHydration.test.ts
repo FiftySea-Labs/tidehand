@@ -114,3 +114,27 @@ test('buildInitialScheduleEditorDraft preserves modelOverride and uses local tom
   assert.deepEqual(draft.modelOverride, { kind: 'direct', connectionId: 'conn-1', modelId: 'm-1' });
   assert.equal(draft.endAtText, '');
 });
+
+test('schedule deadlines use the rule zone, preserve old instants and reject skipped local times', () => {
+  const base = { frequency: 'weekdays', timeZone: 'America/Los_Angeles', language: 'zh-CN' as const, maxRunsText: '' };
+  const deadline = (endAtText: string, existingEndAt?: number) =>
+    parseValidatedStopConditions({ ...base, endAtText, existingEndAt });
+  const parsed = deadline('2026-12-31 10:00');
+  assert.ok(parsed.ok);
+  assert.equal(parsed.endAt, Date.parse('2026-12-31T18:00Z'));
+  const inclusive = deadline('2026/12/31');
+  assert.ok(inclusive.ok);
+  assert.equal(inclusive.endAt, Date.parse('2027-01-01T07:59Z'));
+  assert.equal(deadline('2026-03-08 02:30').ok, false);
+  const original = Date.parse('2026-11-01T09:30:37.001Z');
+  const unchanged = deadline('2026-11-01 01:30', original);
+  assert.ok(unchanged.ok);
+  assert.equal(unchanged.endAt, original);
+  const repeated = deadline('2026-11-01 01:30');
+  assert.ok(repeated.ok);
+  assert.equal(repeated.endAt, Date.parse('2026-11-01T08:30Z'));
+  for (const maxRunsText of ['', '0', '1', '1.5', '1000', '1001', 'abc']) {
+    const check = parseValidatedStopConditions({ ...base, endAtText: '', maxRunsText });
+    assert.equal(check.ok, ['', '1', '1000'].includes(maxRunsText));
+  }
+});

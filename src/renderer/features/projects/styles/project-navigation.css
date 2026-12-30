@@ -1,0 +1,312 @@
+.project-file-toolbar .project-file-crumb {
+  min-width: min(144px, 46%);
+}
+
+.project-file-toolbar .project-file-actions {
+  min-width: 0;
+  max-width: calc(100% - min(144px, 46%) - 6px);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+button.project-file-path {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+button.project-file-path:hover {
+  background: var(--hover);
+}
+
+button.project-file-path span,
+button.project-file-path b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: inherit;
+}
+
+button.project-file-path span {
+  flex-shrink: 3;
+  color: var(--muted);
+}
+
+button.project-file-path b {
+  min-width: min(88px, 100%);
+}
+
+.project-dir-picker,
+.project-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.project-dir-target,
+.project-dir-trail,
+.project-tree-batch,
+.project-move-preview,
+.project-dir-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-dir-target {
+  width: 100%;
+  text-align: left;
+  color: var(--text);
+  padding: 7px;
+  background: var(--quiet);
+  border: 1px solid var(--field-line);
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.project-dir-target span,
+.project-dir-trail span,
+.project-move-preview span:first-child {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.project-dir-list {
+  overflow-y: auto;
+  max-height: min(28vh, 224px);
+}
+
+.project-dir-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 78px;
+  overflow-y: auto;
+}
+
+.project-dir-shortcuts button,
+.project-location-menu button,
+.project-dir-list button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.project-entry-preview,
+.project-dir-trail,
+.project-dir-confirm,
+.project-move-preview {
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.project-tree-batch {
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.project-tree-batch span:first-child {
+  margin-right: auto;
+}
+
+.project-tree-batch button.icon-button {
+  width: 24px;
+  height: 24px;
+}
+
+.project-search-hit.is-current .project-search-hit-title {
+  color: var(--accent);
+}
+
+.project-quick-dialog .project-search-hit-top {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.project-file-search-bar input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.project-snippet-list {
+  display: grid;
+  gap: 4px;
+  overflow-y: auto;
+  max-height: min(45vh, 400px);
+}
+.project-snippet-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project-snippet-preview {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 8px;
+  text-align: start;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.project-snippet-preview:hover {
+  background: var(--quiet);
+}
+.project-snippet-preview > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.project-snippet-preview strong {
+  overflow-wrap: anywhere;
+}
+
+.project-move-preview .project-target-name {
+  width: 42%;
+  min-width: 96px;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+.project-move-preview .project-target-name:is(:hover, :focus-visible) {
+  background: var(--quiet);
+}
+.project-workset-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.project-workset-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-path-menu,
+.project-worksets {
+  max-height: min(40vh, 320px);
+  overflow-y: auto;
+}
+
+.project-workset-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.project-workset-row .project-popover-item {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.project-workset-row .icon-button {
+  flex: none;
+}
+
+.project-worksets form {
+  padding: 4px;
+}
+
+.project-worksets input {
+  background: var(--quiet);
+  color: var(--text);
+  padding: 8px;
+  border: 1px solid var(--field-line);
+  border-radius: 8px;
+  width: 100%;
+}
+.project-reading-list {
+  max-height: min(46vh, 320px);
+  overflow-y: auto;
+}
+.project-reading-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  gap: 4px;
+  align-items: center;
+}
+.project-reading-row > button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.project-reading-row > button:first-child > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.project-reading-forget {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.project-reading-forget:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.project-file-toolbar {
+  flex-wrap: wrap;
+}
+.project-file-crumb button.project-file-path {
+  min-width: 0;
+  max-width: 100%;
+}
+.project-file-crumb button.project-file-path b {
+  flex: 0 1 auto;
+}
+@container (max-width: 680px) {
+  .project-file-toolbar .project-file-crumb {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .project-file-toolbar .project-file-actions {
+    flex: 1 1 100%;
+    max-width: 100%;
+    justify-content: flex-start;
+    gap: 3px;
+  }
+  .project-file-toolbar .project-file-actions > button.icon-button {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    flex: 0 0 28px;
+    padding: 0;
+  }
+  .project-file-toolbar .project-file-actions > .project-ghost-btn {
+    min-width: 0;
+    padding: 4px;
+  }
+  .project-file-toolbar .project-file-actions .project-tab-btn {
+    padding: 4px 6px;
+  }
+}

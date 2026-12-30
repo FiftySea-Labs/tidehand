@@ -1,3 +1,7 @@
+import { clearProjectReading, createProjectReadingHandlers } from './reading';
+import { ProjectInitialization } from './initialization';
+import { clearProjectReceipts } from './project-receipts';
+import { createProjectSnippetHandlers, clearProjectSnippets } from './snippets';
 import { randomUUID } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -15,7 +19,6 @@ import {
 import type { Secrets } from '../../models/types';
 import {
   isProjectDailyNoteEnabled,
-  MAX_PROJECT_EXTRA_READ_PATHS,
   type ProjectAutomationConsentRecord,
   type ProjectAutomationStatusItem,
   type ProjectConfigBundle,
@@ -28,11 +31,7 @@ import {
   findNonOwnerPrincipalsSharingProject,
   reconcileSharesOnEnablePrivacyIsolated,
 } from '../../policy/project-privacy';
-import {
-  collapseGitWorktreeRoot,
-  detectProjectSyncEnvironment,
-  isPathInExcludedSubdir,
-} from '../../policy/project-scope';
+import { detectProjectSyncEnvironment, isPathInExcludedSubdir } from '../../policy/project-scope';
 import {
   createRemoteAclStore,
   getBotGrantMode,
@@ -51,7 +50,7 @@ import {
 import { deleteOwnerFileHistory } from '../session-file-history';
 import { optionalText, text, version } from '../common';
 import { resolveCallerPrincipalId } from '../entity-list-enrichment';
-import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
+import { projectBindingPaths } from './binding-paths';
 import { decorateProjectRun, resolveProjectPromptContext } from './decorate';
 import { createProjectFileHandlers } from './file-handlers';
 import { deleteProjectFileHistory } from './file-history';
@@ -116,6 +115,7 @@ const MAX_PROJECTS = 100;
 const MAX_PROJECT_NAME_CHARS = 60;
 
 export interface CreateProjectsDomainOptions {
+  createDedicatedBot?: (spec: Data) => string;
   dataRoot?: string;
   aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
   turnChanges?: Pick<TurnChanges, 'getDetail' | 'applyAction' | 'revertHunk'>;
@@ -233,6 +233,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
   ): {
     isRemote: boolean;
     principalId: string;
+    aclVersion?: number;
     isOwner: boolean;
     canWrite: boolean;
     excludedSubdirs: string[];
@@ -263,7 +264,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     } else {
       canWrite = input.canWrite !== false;
     }
-    return { isRemote, principalId, isOwner, canWrite, excludedSubdirs };
+    return { isRemote, principalId, aclVersion: policy?.version, isOwner, canWrite, excludedSubdirs };
   }
 
   const automationDeps = {
@@ -301,42 +302,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     return found;
   }
 
-  function validateProjectDir(rawPath: string, field: string): string {
-    const safeReal = assertSafeDirectoryRootSync(rawPath, {
-      dataRoot: options.dataRoot,
-      rejectRootAndHomeDirs: true,
-      field,
-    });
-    const collapsed = collapseGitWorktreeRoot(safeReal);
-    if (collapsed !== safeReal) {
-      return assertSafeDirectoryRootSync(collapsed, {
-        dataRoot: options.dataRoot,
-        rejectRootAndHomeDirs: true,
-        field,
-      });
-    }
-    return collapsed;
-  }
-
-  function sanitizeExtraReadPaths(raw: unknown, rootPath: string): string[] {
-    if (!Array.isArray(raw)) return [];
-    const seen = new Set<string>([rootPath]);
-    const out: string[] = [];
-    for (const item of raw) {
-      if (typeof item !== 'string' || !item.trim()) continue;
-      const safe = assertSafeDirectoryRootSync(item, {
-        dataRoot: options.dataRoot,
-        rejectRootAndHomeDirs: true,
-        field: 'extraReadPaths',
-      });
-      if (seen.has(safe)) continue;
-      seen.add(safe);
-      out.push(safe);
-      if (out.length >= MAX_PROJECT_EXTRA_READ_PATHS) break;
-    }
-    return out;
-  }
-
+  const { validateProjectDir, sanitizeExtraReadPaths } = projectBindingPaths(options.dataRoot);
   function resolveEffectiveLocale(input: Data): string {
     const explicit = optionalText(input.locale, 'locale', 16);
     if (explicit) return explicit;
@@ -351,12 +317,21 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
 
   function createProject(input: Data): ProjectRecord {
     assertOwnerDirectOrigin(input);
-    if (list(false).length >= MAX_PROJECTS) {
-      throw new HostError('LIMIT_EXCEEDED', { resource: 'projects', limit: MAX_PROJECTS });
-    }
+
     const name = text(input.name, 'name', MAX_PROJECT_NAME_CHARS).replace(/\s+/g, ' ').trim();
     const rootPath = validateProjectDir(text(input.rootPath, 'rootPath', 4096), 'rootPath');
 
+    const creationId = optionalText(input.creationId, 'creationId', 128);
+    if (creationId) {
+      const existing = list(true).find((p) => p.creationId === creationId);
+      if (existing) {
+        if (existing.rootPath !== rootPath || existing.name !== name)
+          throw new HostError('INVALID_FIELD', { field: 'creationId' });
+        return existing;
+      }
+    }
+    if (list(false).length >= MAX_PROJECTS)
+      throw new HostError('LIMIT_EXCEEDED', { resource: 'projects', limit: MAX_PROJECTS });
     const duplicate = list(false).find((row) => row.rootPath === rootPath);
     if (duplicate) {
       throw new HostError('PROJECT_ROOT_ALREADY_BOUND', {
@@ -366,19 +341,19 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       });
     }
 
-    const leadBotId = text(input.leadBotId, 'leadBotId', 200);
-    if (!store.get(STORE_TABLES.bots, leadBotId)) {
-      throw new HostError('BOT_NOT_FOUND', { botId: leadBotId });
+    const dedicated = input.dedicatedBot;
+    const existingLead = dedicated === undefined ? text(input.leadBotId, 'leadBotId', 200) : undefined;
+    if (
+      !existingLead &&
+      (!options.createDedicatedBot || !dedicated || typeof dedicated !== 'object' || Array.isArray(dedicated))
+    ) {
+      throw new HostError('INVALID_FIELD', { field: 'dedicatedBot' });
+    }
+    if (existingLead && !store.get(STORE_TABLES.bots, existingLead)) {
+      throw new HostError('BOT_NOT_FOUND', { botId: existingLead });
     }
 
     const extraReadPaths = sanitizeExtraReadPaths(input.extraReadPaths, rootPath);
-    const memberBotIds = [
-      ...new Set(
-        [leadBotId, ...(Array.isArray(input.memberBotIds) ? input.memberBotIds : [])].filter(
-          (id): id is string => typeof id === 'string' && id.trim().length > 0,
-        ),
-      ),
-    ];
     const groupChatIds = [
       ...new Set(
         (Array.isArray(input.groupChatIds) ? input.groupChatIds : []).filter(
@@ -408,70 +383,102 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       ? input.immutableDirs.filter((d): d is string => typeof d === 'string')
       : undefined;
     const explicitPrivacyIsolated = typeof input.privacyIsolated === 'boolean' ? input.privacyIsolated : undefined;
-    const scaffolded = scaffoldProjectTemplate({
-      rootPath,
-      templateId,
-      focusMode,
-      projectName: name,
-      icon,
-      color,
-      immutableDirs,
-      ...(explicitPrivacyIsolated !== undefined ? { privacyIsolated: explicitPrivacyIsolated } : {}),
-    });
-    const privacyIsolated =
-      explicitPrivacyIsolated !== undefined ? explicitPrivacyIsolated : scaffolded.privacyIsolated === true;
+    const initialization = new ProjectInitialization(rootPath);
+    let created: ProjectRecord;
+    try {
+      created = store.transaction(() => {
+        const scaffolded = scaffoldProjectTemplate({
+          initialization,
+          rootPath,
+          templateId,
+          focusMode,
+          projectName: name,
+          icon,
+          color,
+          immutableDirs,
+          ...(explicitPrivacyIsolated !== undefined ? { privacyIsolated: explicitPrivacyIsolated } : {}),
+        });
+        const privacyIsolated =
+          explicitPrivacyIsolated !== undefined ? explicitPrivacyIsolated : scaffolded.privacyIsolated === true;
 
-    const projectId = `prj_${randomUUID()}`;
-    const selectedPack = templateId ? DEFAULT_SCENARIO_PACK_REGISTRY.get(templateId) : undefined;
-    const locale = resolveEffectiveLocale(input);
-    const materializedFlows = materializeScenarioPackFlows({
-      store,
-      project: { id: projectId, rootPath, flowIds },
-      pack: selectedPack,
-      focusMode: scaffolded.focusMode ?? focusMode,
-      locale,
-      nowMs: now,
-    });
-    const secondaryLock = input.secondaryLock === true;
-    if (secondaryLock) {
-      patchProjectManifestForUpdate({
-        rootPath,
-        patch: { secondaryLock: true },
-        nextName: name,
-        nextIcon: icon,
-        nextColor: color,
-        hasPrivacyPatch: false,
-        hasSecondaryLockPatch: true,
-        nextSecondaryLock: true,
-        hasInboxDirPatch: false,
+        const projectId = `prj_${randomUUID()}`;
+        const selectedPack = templateId ? DEFAULT_SCENARIO_PACK_REGISTRY.get(templateId) : undefined;
+        const locale = resolveEffectiveLocale(input);
+        const materializedFlows = materializeScenarioPackFlows({
+          store,
+          project: { id: projectId, rootPath, flowIds },
+          pack: selectedPack,
+          focusMode: scaffolded.focusMode ?? focusMode,
+          locale,
+          nowMs: now,
+        });
+        const secondaryLock = input.secondaryLock === true;
+        if (secondaryLock) {
+          patchProjectManifestForUpdate({
+            rootPath,
+            patch: { secondaryLock: true },
+            nextName: name,
+            nextIcon: icon,
+            nextColor: color,
+            hasPrivacyPatch: false,
+            hasSecondaryLockPatch: true,
+            nextSecondaryLock: true,
+            hasInboxDirPatch: false,
+          });
+        }
+
+        // Wait for validation and folder scaffolding before provisioning the optional BOT.
+        const spec = dedicated as Data;
+        const leadBotId =
+          existingLead ??
+          options.createDedicatedBot!({
+            name: spec.name,
+            role: spec.role,
+            avatar: spec.avatar,
+            permissionPolicy: 'workspace_auto',
+            allowShell: spec.allowShell !== false,
+            allowWebSearch: spec.allowWebSearch === true,
+          });
+        const memberBotIds = [
+          ...new Set(
+            [leadBotId, ...(Array.isArray(input.memberBotIds) ? input.memberBotIds : [])].filter(
+              (id): id is string => typeof id === 'string' && id.trim().length > 0,
+            ),
+          ),
+        ];
+        const record: ProjectRecord = {
+          id: projectId,
+          ...(creationId ? { creationId } : {}),
+          version: 1,
+          name,
+          ...(icon ? { icon } : {}),
+          ...(color ? { color } : {}),
+          rootPath,
+          extraReadPaths,
+          syncEnvFlags,
+          ...(templateId ? { templateId, templateVersion: scaffolded.templateVersion ?? 1 } : {}),
+          leadBotId,
+          memberBotIds,
+          groupChatIds,
+          flowIds: materializedFlows.boundFlowIds,
+          ...(privacyIsolated ? { privacyIsolated: true } : {}),
+          ...(secondaryLock ? { secondaryLock: true } : {}),
+          archived: false,
+          lastActivityAt: now,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        store.put<ProjectRecord>(STORE_TABLES.projects, record);
+        return record;
       });
+    } catch (error) {
+      const retained = initialization.rollback();
+      if (retained.length) throw new HostError('PROJECT_INITIALIZATION_INCOMPLETE', { retained });
+      throw error;
     }
-
-    const record: ProjectRecord = {
-      id: projectId,
-      version: 1,
-      name,
-      ...(icon ? { icon } : {}),
-      ...(color ? { color } : {}),
-      rootPath,
-      extraReadPaths,
-      syncEnvFlags,
-      ...(templateId ? { templateId, templateVersion: scaffolded.templateVersion ?? 1 } : {}),
-      leadBotId,
-      memberBotIds,
-      groupChatIds,
-      flowIds: materializedFlows.boundFlowIds,
-      ...(privacyIsolated ? { privacyIsolated: true } : {}),
-      ...(secondaryLock ? { secondaryLock: true } : {}),
-      archived: false,
-      lastActivityAt: now,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    store.put<ProjectRecord>(STORE_TABLES.projects, record);
     notify();
-    return record;
+    return created;
   }
 
   function updateProject(input: Data): ProjectRecord {
@@ -594,6 +601,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
           confirmKeepExistingShares,
         });
       }
+      if (updated.secondaryLock || updated.privacyIsolated) clearProjectReading(store, projectId);
       store.put<ProjectRecord>(STORE_TABLES.projects, updated);
     });
     for (const revokedId of revokedPrincipalIds) options.onAclChanged?.(revokedId);
@@ -699,6 +707,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     deleteProjectFileHistory(options.dataRoot, projectId);
     deleteOwnerFileHistory(store, 'project', projectId);
     removeProjectMemoryProposalsForProject(store, projectId);
+    clearProjectReading(store, projectId);
+    clearProjectReceipts(store, projectId);
+    clearProjectSnippets(store, projectId);
     store.remove(STORE_TABLES.projects, projectId);
     notify();
     return { deleted: true, projectId, metadataRemoved };
@@ -797,7 +808,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         ...(automations.corruptError ? { automationsError: automations.corruptError } : {}),
       };
     },
-    'projects.create': (input) => ({ project: createProject(input) }),
+    'projects.create': (input) => ({
+      project: createProject(input),
+    }),
     'projects.update': (input) => ({ project: updateProject(input) }),
     'projects.archive': (input) => {
       const projectId = text(input.projectId ?? input.id, 'projectId', 200);
@@ -952,6 +965,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       pauseUnapprovedMaterializedAutomations(project, consent.items);
       return listProjectSchedules(store, project, { nowMs: nowFn() });
     },
+    ...createProjectReadingHandlers(store, aclStore, get, nowFn),
+    ...createProjectSnippetHandlers(store, aclStore, get, nowFn),
     ...createProjectV10Handlers({
       store,
       aclStore,

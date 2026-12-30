@@ -1,14 +1,13 @@
-import { For, Show } from 'solid-js';
+import { SelectMenu } from '../../ui/SelectMenu';
+import { createEffect, For, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import type { ProjectActiveSelection } from './live-types';
 
-function tabDisplayName(sel: ProjectActiveSelection): string {
-  const seg = sel.relPath.split('/').filter(Boolean).pop() ?? sel.relPath;
-  return sel.kind === 'file' ? seg.replace(/\.(md|markdown)$/i, '') : seg || '/';
-}
+import { tabLabel } from './projectDocumentState';
 
 export function ProjectTabsBar(props: {
+  closed?: readonly ProjectActiveSelection[];
   tabs: readonly ProjectActiveSelection[];
   active?: ProjectActiveSelection;
   secondary?: ProjectActiveSelection;
@@ -22,6 +21,16 @@ export function ProjectTabsBar(props: {
   onOpenSecondary: (sel: ProjectActiveSelection) => void;
   onCloseSecondary: () => void;
 }) {
+  let strip!: HTMLDivElement;
+  createEffect(
+    () => props.active?.relPath,
+    () => {
+      const frame = requestAnimationFrame(() =>
+        strip?.querySelector('[aria-selected=true]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }),
+      );
+      return () => cancelAnimationFrame(frame);
+    },
+  );
   const { t } = usePreferences();
 
   return (
@@ -48,7 +57,7 @@ export function ProjectTabsBar(props: {
           </button>
         </div>
 
-        <div class="project-tabs-strip">
+        <div class="project-tabs-strip" ref={strip}>
           <For each={props.tabs}>
             {(tab) => {
               const isActive = () => props.active?.relPath === tab.relPath && props.active?.kind === tab.kind;
@@ -56,6 +65,16 @@ export function ProjectTabsBar(props: {
               return (
                 <div
                   role="tab"
+                  tabindex={isActive() ? 0 : -1}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget || e.isComposing) return;
+                    const offset = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+                    if (!offset) return;
+                    e.preventDefault();
+                    const index = props.tabs.indexOf(tab);
+                    props.onSelectTab(props.tabs[(index + offset + props.tabs.length) % props.tabs.length]);
+                    requestAnimationFrame(() => strip.querySelector<HTMLElement>('[aria-selected=true]')?.focus());
+                  }}
                   aria-selected={isActive() ? 'true' : 'false'}
                   class={['project-doc-tab', { 'is-active': isActive(), 'is-secondary': isSecondary() }]}
                   title={tab.relPath}
@@ -74,7 +93,7 @@ export function ProjectTabsBar(props: {
                   }}
                 >
                   <Icon name={tab.kind === 'dir' ? 'folder' : 'file'} size="xs" />
-                  <span class="project-doc-tab-label">{tabDisplayName(tab)}</span>
+                  <span class="project-doc-tab-label">{tabLabel(tab, props.tabs)}</span>
                   <Show when={isActive() && props.activeDirty}>
                     <span class="project-dirty-dot" />
                   </Show>
@@ -96,10 +115,41 @@ export function ProjectTabsBar(props: {
         </div>
 
         <div class="project-tabs-right">
+          <Show when={props.tabs.length > 1 || props.closed?.length}>
+            <SelectMenu
+              variant="ghost"
+              align="end"
+              class="project-tab-picker"
+              title={t('desktop.projects.openTabs')}
+              ariaLabel={t('desktop.projects.openTabs')}
+              value=""
+              options={[
+                ...props.tabs.map((tab, i) => ({
+                  value: String(i),
+                  label: tab.relPath || '/',
+                  description: t('desktop.projects.openTabs'),
+                })),
+                ...(props.closed ?? []).map((tab, i) => ({
+                  value: String(props.tabs.length + i),
+                  label: tab.relPath || '/',
+                  description: t('desktop.projects.closedTabs'),
+                })),
+              ]}
+              onChange={(value) => {
+                const entry = [...props.tabs, ...(props.closed ?? [])][Number(value)];
+                if (entry) props.onSelectTab(entry);
+              }}
+            />
+          </Show>
           <Show
             when={props.secondary}
             fallback={
-              <Show when={props.active?.kind === 'file' && props.tabs.length > 1}>
+              <Show
+                when={
+                  props.active?.kind === 'file' &&
+                  props.tabs.some((t) => t.kind === 'file' && t.relPath !== props.active?.relPath)
+                }
+              >
                 <button
                   type="button"
                   class="icon-button"

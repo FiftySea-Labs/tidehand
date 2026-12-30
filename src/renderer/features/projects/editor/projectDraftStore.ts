@@ -3,6 +3,11 @@
  * `localStorage` fallback), strictly scoped by `hostId` to keep local & remote drafts isolated.
  */
 
+export function projectDraftScope(host?: { hostId: string; effectiveAcl?: { principalId?: string } | null }) {
+  if (!host) return 'local';
+  return host.hostId + '::account:' + encodeURIComponent(host.effectiveAcl?.principalId ?? 'unresolved');
+}
+
 export interface StoredProjectDraft {
   key: string;
   hostId: string;
@@ -10,6 +15,7 @@ export interface StoredProjectDraft {
   relPath: string;
   draft: string;
   baseSha256: string;
+  pendingDecision?: boolean;
   updatedAt: number;
 }
 
@@ -55,7 +61,7 @@ function readFallback(key: string): StoredProjectDraft | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredProjectDraft;
     if (!parsed || typeof parsed.draft !== 'string') return null;
-    if (Date.now() - parsed.updatedAt > DRAFT_TTL_MS) {
+    if (!parsed.pendingDecision && Date.now() - parsed.updatedAt > DRAFT_TTL_MS) {
       localStorage.removeItem(`${FALLBACK_PREFIX}${key}`);
       return null;
     }
@@ -90,8 +96,11 @@ async function pruneOldDrafts(db: IDBDatabase): Promise<void> {
       req.onerror = () => resolve([]);
     });
     const now = Date.now();
-    const expired = all.filter((d) => now - d.updatedAt > DRAFT_TTL_MS);
-    const alive = all.filter((d) => now - d.updatedAt <= DRAFT_TTL_MS).sort((a, b) => b.updatedAt - a.updatedAt);
+    const managed = all.filter((d) => d.hostId === 'local' || d.hostId.includes('::account:'));
+    const expired = managed.filter((d) => !d.pendingDecision && now - d.updatedAt > DRAFT_TTL_MS);
+    const alive = managed
+      .filter((d) => !d.pendingDecision && now - d.updatedAt <= DRAFT_TTL_MS)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
     const overflow = alive.slice(MAX_DRAFTS);
     const toDelete = [...expired, ...overflow];
     if (toDelete.length === 0) return;
@@ -127,7 +136,7 @@ export async function loadProjectDraft(
     }
   });
   if (!entry) return readFallback(key);
-  if (Date.now() - entry.updatedAt > DRAFT_TTL_MS) {
+  if (!entry.pendingDecision && Date.now() - entry.updatedAt > DRAFT_TTL_MS) {
     void deleteProjectDraft(hostId, projectId, relPath);
     return null;
   }
@@ -140,6 +149,7 @@ export async function saveProjectDraft(params: {
   relPath: string;
   draft: string;
   baseSha256: string;
+  pendingDecision?: boolean;
 }): Promise<void> {
   if (new TextEncoder().encode(params.draft).byteLength > MAX_DRAFT_BYTES) return;
   const key = makeDraftKey(params.hostId, params.projectId, params.relPath);
@@ -150,6 +160,7 @@ export async function saveProjectDraft(params: {
     relPath: params.relPath,
     draft: params.draft,
     baseSha256: params.baseSha256,
+    ...(params.pendingDecision ? { pendingDecision: true } : {}),
     updatedAt: Date.now(),
   };
 
@@ -216,7 +227,7 @@ export async function clearProjectDraftsForHost(hostId: string): Promise<void> {
       resolve([]);
     }
   });
-  const matching = all.filter((d) => d.hostId === scope);
+  const matching = all.filter((d) => d.hostId === scope || d.hostId.startsWith(scope + '::account:'));
   if (matching.length === 0) return;
   await new Promise<void>((resolve) => {
     try {
@@ -244,5 +255,83 @@ export function writeProjectAutoSavePref(enabled: boolean): void {
     localStorage.setItem(AUTO_SAVE_PREF_KEY, enabled ? '1' : '0');
   } catch {
     // Ignore storage errors.
+  }
+}
+
+// Recovery copies live outside the autosave record. Reuse its scoped fallback
+// prefix so host revocation also removes these local copies.
+export interface ConflictCopy {
+  draft: string;
+  baseSha256: string;
+  savedAt: number;
+}
+
+function recoveryKey(hostId: string, projectId: string, relPath: string) {
+  return `${FALLBACK_PREFIX}${hostId || 'local'}::recovery:${JSON.stringify([projectId, relPath])}`;
+}
+
+export function readConflictCopies(hostId: string, projectId: string, relPath: string): ConflictCopy[] {
+  const raw = localStorage.getItem(recoveryKey(hostId, projectId, relPath));
+  if (!raw) return [];
+  const records = JSON.parse(raw) as ConflictCopy[];
+  if (
+    !Array.isArray(records) ||
+    !records.every(
+      (item) => typeof item.draft === 'string' && typeof item.baseSha256 === 'string' && Number.isFinite(item.savedAt),
+    )
+  ) {
+    throw new Error('INVALID_RECOVERY_COPY');
+  }
+  return records;
+}
+
+/** Storage errors propagate to the caller. A failed write must block reload. */
+export function updateConflictCopies(
+  hostId: string,
+  projectId: string,
+  relPath: string,
+  change: { add: ConflictCopy } | { remove: ConflictCopy },
+) {
+  const records = readConflictCopies(hostId, projectId, relPath);
+  const next =
+    'add' in change
+      ? [
+          change.add,
+          ...records.filter((item) => item.draft !== change.add.draft || item.baseSha256 !== change.add.baseSha256),
+        ]
+      : records.filter(
+          (item) =>
+            item.savedAt !== change.remove.savedAt ||
+            item.baseSha256 !== change.remove.baseSha256 ||
+            item.draft !== change.remove.draft,
+        );
+  const key = recoveryKey(hostId, projectId, relPath);
+  if (next.length) localStorage.setItem(key, JSON.stringify(next));
+  else localStorage.removeItem(key);
+  return next;
+}
+
+/** Move recovery copies only after the host confirms the new path. Each target is durable before its source is removed. */
+export function moveConflictCopies(host: string, project: string, from: string, to: string, kind: 'dir' | 'file') {
+  if (!from || !to || from === to) return;
+  const prefix = FALLBACK_PREFIX + (host || 'local') + '::recovery:';
+  const sources: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(prefix)) continue;
+    const scope: unknown = JSON.parse(key.slice(prefix.length));
+    if (!Array.isArray(scope) || scope[0] !== project || typeof scope[1] !== 'string') continue;
+    const path: string = scope[1];
+    if (path === from || (kind === 'dir' && path.startsWith(from + '/'))) sources.push(path);
+  }
+  for (const path of sources) {
+    const dest = to + path.slice(from.length);
+    const merged = readConflictCopies(host, project, dest);
+    for (const copy of readConflictCopies(host, project, path)) {
+      if (!merged.some((row) => row.draft === copy.draft && row.baseSha256 === copy.baseSha256)) merged.push(copy);
+    }
+    merged.sort((a, b) => b.savedAt - a.savedAt);
+    localStorage.setItem(recoveryKey(host, project, dest), JSON.stringify(merged));
+    localStorage.removeItem(recoveryKey(host, project, path));
   }
 }

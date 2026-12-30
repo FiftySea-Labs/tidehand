@@ -1,3 +1,7 @@
+import { buildEffectiveAclSignature } from '@tidehand/remote-protocol';
+import { useHostSessionStore, type HostSessionStoreState } from '../stores/remoteStores';
+import { resolveGlobalSearchTarget, type MobileSearchTarget } from '../features/roster/rosterHelpers';
+import type { SessionSearchScope } from '../features/sessions/sessionQueryState';
 import { AvatarReference } from './avatar/AvatarReference';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -59,13 +63,37 @@ const hitKeyExtractor = (hit: MobileGlobalSearchHit) => `${hit.kind}:${hit.id}`;
  * Cross-entity global search modal powered by `search-v1` (`search.global`).
  * Results are strictly M18 ACL-filtered by the Mac host before leaving the device.
  */
-export function GlobalSearchModal(props: {
+interface GlobalSearchModalProps {
   visible: boolean;
   language: MobileLanguage;
-  onSearch: (query: string, limit?: number) => Promise<MobileGlobalSearchHit[]>;
-  onSelectHit: (hit: MobileGlobalSearchHit) => void;
+  initialQuery?: string;
+  archiveFilter?: SessionSearchScope;
+  onSearch: (query: string, limit?: number, archiveFilter?: SessionSearchScope) => Promise<MobileGlobalSearchHit[]>;
+  onSelectHit: (target: MobileSearchTarget) => void;
   onClose: () => void;
-}) {
+}
+
+function searchScope(state: HostSessionStoreState) {
+  return JSON.stringify([state.activeHost?.hostId, buildEffectiveAclSignature(state.effectiveAcl)]);
+}
+
+export function GlobalSearchModal(props: GlobalSearchModalProps) {
+  const scope = useHostSessionStore(searchScope);
+  const [openedScope, setOpenedScope] = useState(scope);
+  useEffect(() => {
+    if (!props.visible) setOpenedScope(scope);
+  }, [props.visible, scope]);
+  return (
+    <ScopedSearch
+      key={scope}
+      {...props}
+      initialQuery={openedScope === scope ? props.initialQuery : undefined}
+      scope={scope}
+    />
+  );
+}
+
+function ScopedSearch(props: GlobalSearchModalProps & { scope: string }) {
   const { theme } = useMobileTheme();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | MobileGlobalSearchKind>('all');
@@ -82,9 +110,10 @@ export function GlobalSearchModal(props: {
       setFilter('all');
       return;
     }
+    setQuery(props.initialQuery ?? '');
     const timer = setTimeout(() => inputRef.current?.focus(), 120);
     return () => clearTimeout(timer);
-  }, [props.visible]);
+  }, [props.visible, props.initialQuery]);
 
   useEffect(() => {
     if (!props.visible) return;
@@ -96,11 +125,13 @@ export function GlobalSearchModal(props: {
       return;
     }
     let active = true;
+    setHits([]);
     setLoading(true);
     setErrorText(null);
     const timer = setTimeout(() => {
+      if (props.scope !== searchScope(useHostSessionStore.getState())) return;
       void props
-        .onSearch(trimmed, 36)
+        .onSearch(trimmed, 36, props.archiveFilter)
         .then((res) => {
           if (active) setHits(res);
         })
@@ -115,7 +146,7 @@ export function GlobalSearchModal(props: {
       active = false;
       clearTimeout(timer);
     };
-  }, [props.visible, query, props.onSearch, props.language]);
+  }, [props.visible, query, props.onSearch, props.language, props.archiveFilter]);
 
   const visibleHits = useMemo(() => {
     if (filter === 'all') return hits;
@@ -130,8 +161,15 @@ export function GlobalSearchModal(props: {
       return (
         <Pressable
           onPress={() => {
+            const state = useHostSessionStore.getState();
+            if (props.scope !== searchScope(state)) return;
+            const target = resolveGlobalSearchTarget(hit, state.effectiveAcl);
+            if (!target) {
+              setErrorText(tMobile(props.language, 'mobile.sessions.actionFailed'));
+              return;
+            }
+            props.onSelectHit(target);
             props.onClose();
-            props.onSelectHit(hit);
           }}
           style={[
             styles.hitRow,
@@ -214,6 +252,14 @@ export function GlobalSearchModal(props: {
         </Pressable>
       </View>
 
+      {props.archiveFilter && props.archiveFilter !== 'active' ? (
+        <Text style={{ paddingHorizontal: 16, color: theme.colors.muted }}>
+          {tMobile(
+            props.language,
+            props.archiveFilter === 'archived' ? 'mobile.sessions.viewingArchived' : 'mobile.sessions.statusAll',
+          )}
+        </Text>
+      ) : null}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}

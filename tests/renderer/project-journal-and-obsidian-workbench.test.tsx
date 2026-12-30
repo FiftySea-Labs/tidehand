@@ -9,6 +9,7 @@ import {
   readDefaultMarkdownDocMode,
   writeDefaultMarkdownDocMode,
 } from '../../src/renderer/features/projects/editor/projectDocModePref';
+import { buildExternalConflictPatch } from '../../src/renderer/features/projects/editor/projectReadingActions';
 import { ProjectContextRail } from '../../src/renderer/features/projects/ProjectContextRail';
 import { ProjectDailyNavBar } from '../../src/renderer/features/projects/ProjectDailyNavBar';
 import { ProjectTagTaskRail } from '../../src/renderer/features/projects/ProjectTagTaskRail';
@@ -22,6 +23,12 @@ describe('Desktop Projects v10: Daily Journal & Obsidian Workbench', () => {
     view = undefined;
     window.localStorage.clear();
     vi.restoreAllMocks();
+  });
+
+  it('displays a readable Unicode path in both conflict diff headers', () => {
+    const patch = buildExternalConflictPatch('周报.md', 'Disk text', 'Local text');
+    expect(patch).toContain('--- 周报.md (disk)');
+    expect(patch).toContain('+++ 周报.md (my draft)');
   });
 
   it('defaults editable Markdown open mode to live_preview and persists user changes', () => {

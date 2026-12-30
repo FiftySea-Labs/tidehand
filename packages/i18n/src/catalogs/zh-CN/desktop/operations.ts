@@ -2,6 +2,8 @@ import type { ExactTranslation } from '../../../message';
 import type { enDesktopOperations } from '../../en/desktop/operations';
 
 export const zhCNDesktopOperations: ExactTranslation<typeof enDesktopOperations> = {
+  'desktop.operations.invalidRunLimit': '请输入 1–1000 的整数，留空不限。',
+  'desktop.operations.invalidScheduleEnd': '请填写任务时区内有效的截止时间。',
   'desktop.operations.allLogs': '全部',
   'desktop.operations.attentionFilter': '需关注',
   'desktop.operations.autoFallbackIsOffNext': '自动接替已关闭，「{routeName}」中的下一个可用来源：',

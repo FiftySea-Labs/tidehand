@@ -33,6 +33,73 @@ describe('ScheduleEditor target BOT switching & auto-create conversation', () =>
     match!.click();
   }
 
+  it('uses the same run limits and zoned cutoff for preview and save', async () => {
+    const calls: Record<string, unknown>[] = [];
+    view = renderWithProviders(
+      () => (
+        <ScheduleEditor
+          bots={[makeBot('bot-a', 'Alpha')]}
+          flows={[]}
+          existing={
+            {
+              id: 'sched-1',
+              version: 1,
+              name: 'Daily',
+              owner: { kind: 'bot', id: 'bot-a' },
+              mode: 'bot',
+              targetId: 'bot-a',
+              instruction: 'Review progress',
+              frequency: 'daily',
+              time: '08:00',
+              timeZone: 'America/New_York',
+              enabled: true,
+            } as never
+          }
+          onSave={() => {}}
+        />
+      ),
+      {
+        handlers: {
+          'models.list': () => ({ connections: [], modelRoutes: [], providerRoutes: [], defaultSelection: null }),
+          'conversations.list': () => [],
+          'schedules.preview': (input) => {
+            calls.push(input ?? {});
+            return { next: [] };
+          },
+          'schedules.save': (input) => {
+            calls.push(input ?? {});
+            return { id: 'sched-1' };
+          },
+        },
+      },
+    );
+    await flushUi(5);
+    const field = view.container.querySelector<HTMLInputElement>('input[placeholder="Unlimited"]')!;
+    const end = view.container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+    const preview = Array.from(view.container.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Preview upcoming times'),
+    )!;
+    const submit = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    for (const value of ['0', '1001', '1.5', '2e1', 'no']) {
+      field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushUi();
+      expect(preview.disabled).toBe(true);
+      expect(submit.disabled).toBe(true);
+    }
+    field.value = '1000';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    end.value = '2030-07-01T18:00';
+    end.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    preview.click();
+    await flushUi();
+    submit.click();
+    await flushUi();
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call).toMatchObject({ maxRuns: 1000, endAt: Date.parse('2030-07-01T22:00:00Z') });
+  });
+
   it('switches cleanly between a BOT with sessions and a BOT with 0 sessions without sticking on stale sessionId', async () => {
     const savedPayloads: Array<Record<string, unknown>> = [];
     const bots = [makeBot('bot-a', 'Alpha Bot'), makeBot('bot-b', 'Beta Bot')];

@@ -45,24 +45,6 @@ export function formatBotCompactNotice(
   return plainNotice;
 }
 
-/** Consumes a pending Cmd+K session jump ID from sessionStorage if it exists in `sessions`. */
-export function consumeJumpSessionIf(sessions: ReadonlyArray<{ id: string }> | undefined): string | undefined {
-  if (!sessions?.length) return undefined;
-  let jumpId: string | null = null;
-  try {
-    jumpId = sessionStorage.getItem('tidehand:jump-session');
-  } catch {
-    // Ignore storage restrictions.
-  }
-  if (!jumpId || !sessions.some((s) => s.id === jumpId)) return undefined;
-  try {
-    sessionStorage.removeItem('tidehand:jump-session');
-  } catch {
-    // Ignore storage restrictions.
-  }
-  return jumpId;
-}
-
 export interface BotPageProps {
   bot: Bot;
   sessionId?: string;
@@ -72,34 +54,28 @@ export interface BotPageProps {
   panel: WorkspacePanel;
 }
 
-/**
- * Exports a BOT conversation transcript as Markdown to disk, falling back to clipboard copy
- * when the save dialog is cancelled or unavailable.
- */
 export async function exportBotSessionMarkdown(params: {
   botId: string;
   sessionId: string;
   invoke: HostInvoker;
+  copyOnly?: boolean;
   writeClipboard?: (text: string) => Promise<void>;
-}): Promise<{ destination: 'file' | 'clipboard'; fileName: string }> {
+}): Promise<{ destination: 'file' | 'clipboard' | 'cancelled'; fileName: string }> {
   const data = await params.invoke<{ fileName: string; markdown: string }>('conversations.exportMarkdown', {
     botId: params.botId,
     sessionId: params.sessionId,
     includeSteps: true,
   });
-  const saved = await params
-    .invoke<{ saved: boolean; path?: string }>('files.saveText', {
-      defaultName: data.fileName,
-      content: data.markdown,
-    })
-    .catch(() => ({ saved: false }));
-  if (saved.saved) {
-    return { destination: 'file', fileName: data.fileName };
+  if (params.copyOnly) {
+    if (!params.writeClipboard) throw new Error('CLIPBOARD_UNAVAILABLE');
+    await params.writeClipboard(data.markdown);
+    return { destination: 'clipboard', fileName: data.fileName };
   }
-  if (params.writeClipboard) {
-    await params.writeClipboard(data.markdown).catch(() => {});
-  }
-  return { destination: 'clipboard', fileName: data.fileName };
+  const saved = await params.invoke<{ saved: boolean }>('files.saveText', {
+    defaultName: data.fileName,
+    content: data.markdown,
+  });
+  return { destination: saved.saved ? 'file' : 'cancelled', fileName: data.fileName };
 }
 
 /**

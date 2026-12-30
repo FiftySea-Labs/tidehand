@@ -1,6 +1,9 @@
+import { TabletEditorViewport } from './TabletEditorViewport';
+import { fillProjectSnippet, snippetContext, type FilledSnippet, type SnippetCursor } from '@tidehand/remote-protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Alert,
   Pressable,
   ScrollView,
@@ -12,6 +15,7 @@ import {
   type TextInputSelectionChangeEventData,
 } from 'react-native';
 import {
+  builtinWritingModule,
   computeMarkdownDocumentStats,
   insertCodeBlock,
   insertMarkdownLink,
@@ -21,6 +25,10 @@ import {
   toggleLineListPrefix,
   type MarkdownTextEdit,
 } from '@tidehand/composer-kit';
+import { mobileToast } from '../../../components/toast';
+import { ProjectSnippetTool } from './ProjectSnippetTool';
+import { captureSnippetSelection, insertSavedSnippet } from './snippetSelection';
+import type { ProjectSnippetTarget } from '../projectSnippetClient';
 import { Reicon } from '../../../components/Reicon';
 import { translateForMobile, type MobileLanguage } from '../../../i18n';
 import type { MobileTheme } from '../../../theme/tokens';
@@ -37,10 +45,13 @@ export function MobileMarkdownEditor(props: {
   language: MobileLanguage;
   value: string;
   isMarkdown: boolean;
+  snippetTarget?: ProjectSnippetTarget;
   canInsertImage?: boolean;
   canAiInlineEdit?: boolean;
   uploadingImage?: boolean;
   fillHeight?: boolean;
+  focusAtEnd?: boolean;
+  onInitialFocus?: () => void;
   frameless?: boolean;
   jumpToOffset?: { offset: number; length?: number; seq: number } | null;
   insertSnippet?: { seq: number; text: string } | null;
@@ -55,6 +66,7 @@ export function MobileMarkdownEditor(props: {
   const c = theme.colors;
   const t = translateForMobile(language);
 
+  const inputRef = useRef<TextInput>(null);
   const valueRef = useRef(props.value);
   valueRef.current = props.value;
   const mountedRef = useRef(true);
@@ -65,8 +77,27 @@ export function MobileMarkdownEditor(props: {
   });
   const lastHandledSnippetSeqRef = useRef<number>(props.insertSnippet?.seq ?? 0);
   const [pendingSelection, setPendingSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  const initialFocus = useRef(props.focusAtEnd);
+  useEffect(() => {
+    if (!initialFocus.current) return;
+    initialFocus.current = false;
+    const id = requestAnimationFrame(() => {
+      const end = valueRef.current.length;
+      selectionRef.current = { start: end, end };
+      setPendingSelection({ start: end, end });
+      inputRef.current?.focus();
+      props.onInitialFocus?.();
+      selectionTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setPendingSelection(undefined);
+      }, 80);
+    });
+    return () => cancelAnimationFrame(id);
+  }, []);
+  const padScroll = Platform.OS === 'ios' && Platform.isPad && props.fillHeight && !props.frameless;
+  const [cursorEnd, setCursorEnd] = useState(props.value.length);
   const [hasSelection, setHasSelection] = useState(false);
   const [wikiQuery, setWikiQuery] = useState<{ start: number; query: string } | null>(null);
+  const [session, setSession] = useState<{ text: string; cursors: SnippetCursor[]; index: number }>();
   const [wikiHits, setWikiHits] = useState<Array<{ relPath: string; title: string }>>([]);
 
   useEffect(() => {
@@ -142,20 +173,25 @@ export function MobileMarkdownEditor(props: {
     [props.isMarkdown, props.value],
   );
 
-  const applyEdit = (edit: MarkdownTextEdit) => {
-    if (!mountedRef.current) return;
-    selectionRef.current = { start: edit.selectionStart, end: edit.selectionEnd };
-    valueRef.current = edit.text;
-    props.onChange(edit.text);
+  const moveSelection = (start: number, end: number) => {
+    selectionRef.current = { start, end };
+    setHasSelection(start !== end);
     // Apply controlled selection for one tick so cursor moves accurately without fighting CJK IME.
     if (selectionTimerRef.current !== null) {
       clearTimeout(selectionTimerRef.current);
     }
-    setPendingSelection({ start: edit.selectionStart, end: edit.selectionEnd });
+    setPendingSelection({ start, end });
     selectionTimerRef.current = setTimeout(() => {
       selectionTimerRef.current = null;
       if (mountedRef.current) setPendingSelection(undefined);
     }, 32);
+  };
+
+  const applyEdit = (edit: MarkdownTextEdit) => {
+    if (!mountedRef.current) return;
+    valueRef.current = edit.text;
+    props.onChange(edit.text);
+    moveSelection(edit.selectionStart, edit.selectionEnd);
   };
 
   const insertAtCursor = (snippet: string) => {
@@ -202,6 +238,7 @@ export function MobileMarkdownEditor(props: {
   const handleSelectionChange = (e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
     const sel = e.nativeEvent.selection;
     selectionRef.current = sel;
+    if (padScroll) setCursorEnd(sel.end);
     setHasSelection(Math.abs(sel.end - sel.start) > 0);
     if (props.isMarkdown && props.onSearchWikiTargets) {
       setWikiQuery(detectOpenWikiQuery(valueRef.current, sel.end));
@@ -209,6 +246,28 @@ export function MobileMarkdownEditor(props: {
   };
 
   const handleTextChange = (nextText: string) => {
+    if (session) {
+      const { text, cursors, index } = session;
+      const field = cursors[index]!;
+      const delta = nextText.length - text.length;
+      if (
+        text !== valueRef.current ||
+        field.to + delta < field.from ||
+        !nextText.startsWith(text.slice(0, field.from)) ||
+        !nextText.endsWith(text.slice(field.to))
+      )
+        setSession(undefined);
+      else
+        setSession({
+          index,
+          text: nextText,
+          cursors: cursors.map((f, i) => ({
+            ...f,
+            from: f.from + (i > index ? delta : 0),
+            to: f.to + (i >= index ? delta : 0),
+          })),
+        });
+    }
     props.onChange(nextText);
     if (props.isMarkdown && props.onSearchWikiTargets) {
       const approxCursor = Math.min(
@@ -247,7 +306,50 @@ export function MobileMarkdownEditor(props: {
     return { start: from, end: to, text: live.slice(from, to) };
   };
 
+  const applyModule = (part: FilledSnippet, snapshot: ReturnType<typeof captureSnippetSelection>, prefix = '') => {
+    const edit = insertSavedSnippet(valueRef.current, snapshot, prefix + part.text);
+    if (!edit) return;
+    const offset = snapshot.from + prefix.length;
+    const cursors = part.cursors.map((c) => ({ ...c, from: c.from + offset, to: c.to + offset }));
+    const first = cursors[0];
+    setSession(first ? { cursors, text: edit.text, index: 0 } : undefined);
+    applyEdit(first ? { ...edit, selectionStart: first.from, selectionEnd: first.to } : edit);
+  };
+  const step = (delta: number) => {
+    if (!session || session.text !== valueRef.current) {
+      setSession(undefined);
+      return;
+    }
+    const index = session.index + delta,
+      next = session.cursors[index];
+    if (!next) {
+      setSession(undefined);
+      return;
+    }
+    setSession({ ...session, index });
+    moveSelection(next.from, next.to);
+    inputRef.current?.focus();
+  };
+  const addBlock = (kind: 'meeting' | 'excerpt') => {
+    const live = valueRef.current;
+    const snapshot = captureSnippetSelection(live, selectionRef.current);
+    const before = live.slice(0, snapshot.from);
+    const module = builtinWritingModule(
+      kind === 'meeting' ? t('mobile.projects.meetingSnippet') : t('mobile.projects.excerptSnippet'),
+      before,
+    );
+    applyModule(
+      fillProjectSnippet(module, snippetContext(''))!,
+      snapshot,
+      before && !before.endsWith('\n') ? '\n\n' : '',
+    );
+  };
   const buttons: Array<{ label: string; onPress: () => void }> = [
+    {
+      label: t('mobile.projects.meetingNotes'),
+      onPress: () => addBlock('meeting'),
+    },
+    { label: t('mobile.projects.researchExcerpt'), onPress: () => addBlock('excerpt') },
     {
       label: 'H1',
       onPress: () =>
@@ -330,6 +432,27 @@ export function MobileMarkdownEditor(props: {
     },
   ];
 
+  const input = (
+    <TextInput
+      ref={inputRef}
+      testID="projectEditor.text"
+      multiline
+      scrollEnabled={!padScroll}
+      value={props.value}
+      selection={pendingSelection}
+      onChangeText={handleTextChange}
+      onSelectionChange={handleSelectionChange}
+      textAlignVertical="top"
+      style={[
+        styles.input,
+        props.fillHeight && styles.inputFill,
+        padScroll && { flex: undefined, flexGrow: 1, minHeight: 76, paddingBottom: 28 },
+        props.frameless
+          ? [styles.inputFrameless, { borderTopColor: c.border, color: c.text }]
+          : { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
+      ]}
+    />
+  );
   return (
     <View style={[styles.root, props.fillHeight && styles.rootFill]}>
       {props.isMarkdown && hasSelection && (props.canAiInlineEdit || props.onAskAiSelection) ? (
@@ -391,6 +514,29 @@ export function MobileMarkdownEditor(props: {
           style={props.fillHeight ? styles.toolbarScroll : undefined}
           contentContainerStyle={styles.toolbar}
         >
+          {session && session.text === props.value ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={{ color: c.text }}>{session.cursors[session.index]?.name}</Text>
+              {[-1, 1, Infinity].map((delta) => (
+                <Pressable
+                  key={delta}
+                  onPress={() => step(delta)}
+                  disabled={delta === -1 && !session.index}
+                  style={styles.toolBtn}
+                >
+                  <Text style={{ color: c.accent }}>
+                    {t(
+                      delta === -1
+                        ? 'mobile.projects.modulePrev'
+                        : delta === 1
+                          ? 'mobile.projects.moduleNext'
+                          : 'mobile.projects.moduleDone',
+                    )}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
           {props.canInsertImage && props.onPickInsertImage ? (
             <Pressable
               disabled={props.uploadingImage}
@@ -407,6 +553,37 @@ export function MobileMarkdownEditor(props: {
               )}
             </Pressable>
           ) : null}
+          {props.snippetTarget ? (
+            <ProjectSnippetTool
+              key={JSON.stringify([
+                props.snippetTarget.hostId,
+                props.snippetTarget.projectId,
+                props.snippetTarget.relPath,
+              ])}
+              target={props.snippetTarget}
+              language={language}
+              theme={theme}
+              buttonStyle={[styles.toolBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+              labelStyle={[styles.toolText, { color: c.text }]}
+              capture={() => ({
+                ...captureSnippetSelection(valueRef.current, selectionRef.current),
+                focused: inputRef.current?.isFocused() ?? false,
+              })}
+              restore={(snapshot, insert) => {
+                if (!mountedRef.current) return;
+                const live = captureSnippetSelection(valueRef.current, selectionRef.current);
+                if (snapshot.document !== live.document || snapshot.from !== live.from || snapshot.to !== live.to) {
+                  if (insert !== undefined) mobileToast.info(t('mobile.projects.snippetDocumentChanged'));
+                  return;
+                }
+                if (snapshot.focused) inputRef.current?.focus();
+                if (insert === undefined) moveSelection(snapshot.from, snapshot.to);
+                else {
+                  applyModule(insert, snapshot);
+                }
+              }}
+            />
+          ) : null}
           {buttons.map((btn) => (
             <Pressable
               key={btn.label}
@@ -419,23 +596,13 @@ export function MobileMarkdownEditor(props: {
         </ScrollView>
       ) : null}
 
-      <TextInput
-        multiline
-        scrollEnabled
-        value={props.value}
-        selection={pendingSelection}
-        onChangeText={handleTextChange}
-        onSelectionChange={handleSelectionChange}
-        textAlignVertical="top"
-        style={[
-          styles.input,
-          props.fillHeight && styles.inputFill,
-          props.frameless
-            ? [styles.inputFrameless, { borderTopColor: c.border, color: c.text }]
-            : { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
-        ]}
-      />
-
+      {padScroll ? (
+        <TabletEditorViewport value={props.value} end={pendingSelection?.end ?? cursorEnd}>
+          {input}
+        </TabletEditorViewport>
+      ) : (
+        input
+      )}
       {stats ? (
         <View style={styles.statsBar}>
           <Text style={[styles.statsText, { color: c.muted }]}>

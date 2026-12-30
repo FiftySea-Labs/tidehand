@@ -28,6 +28,7 @@ export interface ProjectSyncEnvFlags {
 }
 
 export interface ProjectRecord extends Item {
+  creationId?: string;
   id: string;
   version: number;
   name: string;
@@ -275,6 +276,8 @@ export interface ProjectFileIndexRecord extends Item {
   indexSchemaRev?: number;
   outboundLinks?: string[];
   bodyText?: string;
+  /** Physical source line of the first character of bodyText, starting at one. */
+  bodyStartLine?: number;
   wordCount?: number;
   charCount?: number;
   sidecarRelPath?: string;
@@ -309,6 +312,15 @@ export interface ProjectFileFtsHit {
   endLine?: number;
   matches?: ProjectFileSearchMatch[];
   rank?: number;
+}
+
+export type ProjectSearchMode = 'quick' | 'body' | 'all';
+
+export interface ProjectSearchOptions {
+  mode?: ProjectSearchMode;
+  dirPrefixes?: readonly string[];
+  cursor?: string;
+  recentPaths?: readonly string[];
 }
 
 export type ProjectSearchKind = 'all' | 'md' | 'pdf' | 'media' | 'sheet' | 'code';
@@ -386,6 +398,10 @@ export interface ProjectSearchFileHit {
 }
 
 export interface ProjectSearchResult {
+  nextCursor?: string;
+  partial?: boolean;
+  indexState?: 'ready' | 'building' | 'stale';
+  directories?: string[];
   query: string;
   files: ProjectSearchFileHit[];
   hits: ProjectSearchHit[];

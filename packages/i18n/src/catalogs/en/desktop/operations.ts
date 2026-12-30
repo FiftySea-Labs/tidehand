@@ -1,6 +1,8 @@
 import { defineMessages } from '../../../message';
 
 export const enDesktopOperations = defineMessages('desktop.operations', {
+  'desktop.operations.invalidRunLimit': 'Enter a whole number from 1 to 1000, or leave blank for no limit.',
+  'desktop.operations.invalidScheduleEnd': 'Choose a valid time in the schedule time zone.',
   'desktop.operations.allLogs': 'All',
   'desktop.operations.attentionFilter': 'Attention',
   'desktop.operations.autoFallbackIsOffNext': 'Auto-fallback is off. Next available source in “{routeName}”: ',

@@ -90,6 +90,57 @@ describe('Scenario Packs, Sandboxed Plugin Viewer, and Trusted LAN renderer UI',
     expect(previewRail?.textContent).toContain('2');
   });
 
+  it.each([
+    { atomic: false, existing: false },
+    { atomic: false, existing: true },
+    { atomic: true, existing: false },
+  ])('project creation negotiates a dedicated BOT on remote hosts %o', async ({ atomic, existing }) => {
+    const capabilities = atomic ? ['projects-v1', 'project-dedicated-bot-v1'] : ['projects-v1'];
+    view = renderWithProviders(
+      () => (
+        <ProjectCreateModal
+          bots={existing ? [{ id: 'existing', name: 'Existing' } as never] : []}
+          onCreated={() => {}}
+          onCancel={() => {}}
+        />
+      ),
+      {
+        remoteHost: { hostId: 'remote', capabilities } as never,
+        handlers: {
+          'projects.templates.list': () => ({
+            templates: [
+              {
+                id: 'pack',
+                name: 'Lab',
+                description: 'Lab',
+                category: 'general',
+                source: 'builtin',
+                directories: [],
+                defaultImmutableDirs: [],
+                actions: [],
+                automationsCount: 0,
+                recommendedPlugins: [],
+                recommendedBot: { name: 'LabBOT', role: 'Lab' },
+              },
+            ],
+          }),
+          'files.select': () => '/test/Lab',
+          'projects.create': () => ({ project: { id: 'p' } }),
+        },
+      },
+    );
+    await flushUi();
+    view.container.querySelector<HTMLButtonElement>('.project-create-folder-row button')!.click();
+    await flushUi();
+    view.container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi();
+    const sent = view.bridge.calls.filter((call) => call.action === 'projects.create');
+    expect(sent).toHaveLength(atomic || existing ? 1 : 0);
+    if (atomic) expect(sent[0]?.input?.dedicatedBot).toMatchObject({ name: 'LabBOT' });
+    if (existing) expect(sent[0]?.input?.leadBotId).toBe('existing');
+    expect(view.bridge.calls.some((call) => call.action === 'bots.create')).toBe(false);
+  });
+
   it('ProjectPluginViewerStage renders JIT install CTA, then sandboxed iframe and calls projects.files.openExternal', async () => {
     let installed = false;
     const [viewerPluginId, setViewerPluginId] = createSignal<string | undefined>(undefined);

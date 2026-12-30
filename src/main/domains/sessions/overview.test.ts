@@ -359,6 +359,19 @@ test('CR regressions: secondaryLock fencing, query oracle immunity, lastError re
     });
 
     const ownerOverview = buildSessionsOverview({ store, now: () => now }, {});
+    const emptyFor = { kind: 'bot', entityId: 'bot-dev' };
+    const lookup = (projectId?: string) =>
+      buildSessionsOverview(
+        { store, now: () => now },
+        {
+          status: 'active',
+          limit: 1,
+          emptyFor: { ...emptyFor, projectId },
+        },
+      ).items.map((row) => row.sessionId);
+    assert.deepEqual(lookup(), ['sess-empty']);
+    assert.deepEqual(lookup('locked'), []);
+    assert.deepEqual(lookup('other'), []);
     assert.equal(
       ownerOverview.items.some((i) => i.sessionId === 'sess-locked'),
       false,
@@ -699,6 +712,46 @@ test('buildSessionsOverview falls back to workspace default model, resolves mode
 
     const goneRouteItem = poolOverview.items.find((i) => i.sessionId === 'sess-route-gone')!;
     assert.equal(goneRouteItem.modelLabel, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test('searches older archived titles and exposes only the live run, even after newer queued or terminal runs', () => {
+  const { store, now, cleanup } = setupFixture();
+  try {
+    store.transaction(() => {
+      for (let i = 0; i < 405; i++) {
+        store.put(STORE_TABLES.bot_sessions, {
+          id: 'arch-' + i,
+          version: 1,
+          botId: 'bot-dev',
+          title: i === 0 ? 'needle' : 'other',
+          purpose: 'chat',
+          archived: true,
+          pinned: false,
+          createdAt: now + i,
+          updatedAt: now + i,
+        });
+      }
+      for (let i = 0; i < 35; i++) {
+        store.put(STORE_TABLES.runs, {
+          id: 'job-' + i,
+          status: i === 0 ? 'running' : i === 1 ? 'queued' : 'succeeded',
+          request: { executor: { kind: 'bot', id: 'bot-dev' }, target: { sessionId: 'sess-proj' } },
+          createdAt: now + i,
+        });
+      }
+    });
+    const overview = { store, now: () => now };
+    assert.deepEqual(
+      buildSessionsOverview(overview, { status: 'archived', query: 'needle' }).items.map((i) => i.sessionId),
+      ['arch-0'],
+    );
+    assert.equal(
+      buildSessionsOverview(overview, {}).items.find((i) => i.sessionId === 'sess-proj')?.activeRunId,
+      'job-0',
+    );
   } finally {
     cleanup();
   }

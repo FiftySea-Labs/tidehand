@@ -2,6 +2,8 @@ import type { ExactTranslation } from '../../../message';
 import type { enDesktopBase } from '../../en/desktop/base';
 
 export const zhCNDesktopBase: ExactTranslation<typeof enDesktopBase> = {
+  'desktop.base.insufficientApprovalInfo': '操作信息不完整，请返回对话核对或拒绝本次请求。',
+  'desktop.base.chooseProject': '选择项目',
   'desktop.base.active': '使用中',
   'desktop.base.activity': '活动',
   'desktop.base.addChannel': '接入渠道',

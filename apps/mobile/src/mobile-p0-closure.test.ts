@@ -34,7 +34,15 @@ test('P0-2: runBackgroundQuickApproval dials ephemeral session when disconnected
   const mockRpc = {
     invoke: async (action: string, input: Record<string, unknown>) => {
       if (action === 'attention.list') {
-        return [{ id: 'att-99', version: 2, status: 'pending', details: { summary: 'Read file' } }];
+        return [
+          {
+            id: 'att-99',
+            kind: 'approval',
+            version: 2,
+            status: 'pending',
+            details: { toolName: 'read_file', path: 'notes.md', summary: 'Read file' },
+          },
+        ];
       }
       if (action === 'attention.respond') {
         responded.push(input);
@@ -286,4 +294,45 @@ test('AC-M02-9: iOS ATS configures ts.net exception and mobile filters raw 100.6
   assert.ok(ctxSrc.includes('isIosAtsSafeDirectEndpoint'));
   assert.ok(ctxSrc.includes('tryUpgradeRelayToOverlay'));
   assert.ok(ctxSrc.includes('updateHostOverlayHints'));
+});
+
+test('a stale lock-screen allow action cannot grant a changed, hidden or incomplete operation', async () => {
+  for (const patch of [
+    { details: { toolName: 'write_file' } },
+    { delegatedToOwner: true },
+    { approvalViewMode: 'readonly_waiting' },
+    { status: 'denied' },
+    { expiresAt: 1 },
+    { kind: 'input' },
+    { details: { toolName: 'write_file', path: 'report.md', riskLevel: 'high' } },
+  ]) {
+    const calls: string[] = [];
+    const rpc = {
+      invoke: async (action: string) => {
+        calls.push(action);
+        return [
+          {
+            id: 'approval',
+            kind: 'approval',
+            version: 2,
+            status: 'pending',
+            details: { toolName: 'write_file', path: 'report.md' },
+            ...patch,
+          },
+        ];
+      },
+    } as unknown as RemoteRpcClient;
+    const result = await runBackgroundQuickApproval({
+      hostId: 'host',
+      attentionId: 'approval',
+      decision: 'allow',
+      requiresUnlock: false,
+      requestId: 'check',
+      language: 'en',
+      getExistingRpc: () => rpc,
+      connectEphemeralHost: async () => null,
+    });
+    assert.equal(result.ok, false);
+    assert.deepEqual(calls, ['attention.list']);
+  }
 });

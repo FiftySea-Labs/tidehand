@@ -146,47 +146,6 @@ export async function runProjectFrontmatterPatch(params: {
   }
 }
 
-export async function runProjectSaveAndLeave(params: {
-  target: { kind: 'file' | 'dir'; relPath: string; lineNumber?: number } | null | undefined;
-  clearPending: () => void;
-  isCompanionDirty: boolean;
-  saveCompanion: () => Promise<boolean>;
-  isCsvEditableDirty: boolean;
-  saveCsv: () => Promise<boolean>;
-  saveText: () => Promise<boolean>;
-  onDirtyChange?: (v: boolean) => void;
-  onSelectEntry: (sel: { kind: 'file' | 'dir'; relPath: string; lineNumber?: number } | undefined) => void;
-}): Promise<void> {
-  params.clearPending();
-  const ok = params.isCompanionDirty
-    ? await params.saveCompanion()
-    : params.isCsvEditableDirty
-      ? await params.saveCsv()
-      : await params.saveText();
-  if (!ok) return;
-  params.onDirtyChange?.(false);
-  params.onSelectEntry(params.target ?? undefined);
-}
-
-export function runProjectDiscardUnsaved(params: {
-  target: { kind: 'file' | 'dir'; relPath: string; lineNumber?: number } | null | undefined;
-  clearPending: () => void;
-  clearLocalDraft: () => void;
-  setDirty: (v: boolean) => void;
-  setCsvDirty: (v: boolean) => void;
-  setCompanionDirty: (v: boolean) => void;
-  onDirtyChange?: (v: boolean) => void;
-  onSelectEntry: (sel: { kind: 'file' | 'dir'; relPath: string; lineNumber?: number } | undefined) => void;
-}): void {
-  params.clearPending();
-  params.clearLocalDraft();
-  params.setDirty(false);
-  params.setCsvDirty(false);
-  params.setCompanionDirty(false);
-  params.onDirtyChange?.(false);
-  params.onSelectEntry(params.target ?? undefined);
-}
-
 export function buildProjectReloadDiskReset(params: {
   diskContent: string;
   diskSha?: string;
@@ -302,13 +261,19 @@ export function useProjectWikiHoverPreview(projectId: () => string) {
   }
 
   function scheduleHide() {
+    reqSeq += 1;
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
       setPreview(undefined);
     }, 220);
   }
 
+  function onEscape(event: KeyboardEvent) {
+    if (event.key === 'Escape') dismiss();
+  }
+  window.addEventListener('keydown', onEscape);
   onCleanup(() => {
+    window.removeEventListener('keydown', onEscape);
     reqSeq += 1;
     cancelTimers();
   });
@@ -419,16 +384,19 @@ export async function resolveProjectEmbedNote(
   }
 }
 
-export function renderInlineTemplateBody(tpl: ProjectDocumentTemplate, now = new Date()): string {
+export function renderInlineTemplateBody(tpl: ProjectDocumentTemplate, now = new Date(), title = ''): string {
   const yyyy = String(now.getFullYear());
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
   const dateStr = `${yyyy}-${mm}-${dd}`;
-  return tpl.bodyTemplate
+  if (/\{\{\s*seq\s*\}\}/.test(tpl.fileNameTemplate)) return '';
+  const body = tpl.bodyTemplate
+    .replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '')
     .replaceAll('{{date}}', dateStr)
     .replaceAll('{{YYYY-MM-DD}}', dateStr)
     .replaceAll('{{YYYY}}', yyyy)
     .replaceAll('{{MM}}', mm)
     .replaceAll('{{DD}}', dd)
-    .replaceAll('{{title}}', '');
+    .replaceAll('{{title}}', () => title);
+  return /\{\{[^}]+\}\}/.test(body) ? '' : body;
 }

@@ -1,6 +1,9 @@
 import { defineMessages } from '../../../message';
 
 export const enDesktopFlows = defineMessages('desktop.flows', {
+  'desktop.flows.instructionNotSaved': 'Review and save your changes before running.',
+  'desktop.flows.instructionRequired': 'Enter a step instruction before running.',
+  'desktop.flows.restoreInstruction': 'Restore saved instruction',
   'desktop.flows.0TokenCheck': '0-token check',
   'desktop.flows.0TokenSkip': '0-token skip',
   'desktop.flows.addInput': 'Add input',

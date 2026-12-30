@@ -1,3 +1,5 @@
+import { ProjectWritingOutline } from './editor/ProjectWritingOutline';
+import type { EditorView } from '@codemirror/view';
 import { createSignal, For, Show } from 'solid-js';
 import type { ProjectFileContextResult } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
@@ -11,6 +13,7 @@ export function ProjectContextRail(props: {
   projectId: string;
   relPath: string;
   headings: readonly OutlineHeading[];
+  editor?: () => EditorView | undefined;
   canWrite: boolean;
   onJumpHeading: (heading: OutlineHeading) => void;
   onOpenFile: (relPath: string, lineNumber?: number) => void;
@@ -63,18 +66,7 @@ export function ProjectContextRail(props: {
       <Show when={props.headings.length > 0}>
         <section class="project-ctx-section">
           <div class="project-rail-section-label">{t('desktop.projects.outlineToc')}</div>
-          <For each={props.headings}>
-            {(h) => (
-              <button
-                type="button"
-                class="project-outline-item"
-                style={{ 'padding-left': `${Math.min(h.level - 1, 5) * 10 + 8}px` }}
-                onClick={() => props.onJumpHeading(h)}
-              >
-                {h.text}
-              </button>
-            )}
-          </For>
+          <ProjectWritingOutline headings={props.headings} onJumpHeading={props.onJumpHeading} editor={props.editor} />
         </section>
       </Show>
 

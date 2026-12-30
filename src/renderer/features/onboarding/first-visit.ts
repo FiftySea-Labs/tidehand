@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import type { FirstTaskReceipt } from '../../../shared/onboarding';
+import type { FirstIntent, FirstTaskReceipt } from '../../../shared/onboarding';
 
 const savedKey = 'tidehand.local.firstVisit.saved.v1';
 const seenKey = 'tidehand.local.firstVisit.seen.v1';
@@ -18,10 +18,32 @@ export function savedDraft() {
 export function initialDraft() {
   return windowDraft ?? savedDraft();
 }
-export function saveDraft(value: string) {
+const intentKey = savedKey + '.intent';
+export function savedDraftIntent(): FirstIntent {
   try {
-    if (value) localStorage.setItem(savedKey, value);
-    else localStorage.removeItem(savedKey);
+    const kind = localStorage.getItem(intentKey);
+    if (kind === 'bot' || kind === 'flow') return kind;
+  } catch {
+    // Older drafts stored only the one-off request.
+  }
+  return 'once';
+}
+export function saveDraft(value: string, intent: FirstIntent = 'once') {
+  try {
+    if (value) {
+      const previous = localStorage.getItem(intentKey);
+      localStorage.setItem(intentKey, intent);
+      try {
+        localStorage.setItem(savedKey, value);
+      } catch {
+        if (previous) localStorage.setItem(intentKey, previous);
+        else localStorage.removeItem(intentKey);
+        return false;
+      }
+    } else {
+      localStorage.removeItem(savedKey);
+      localStorage.removeItem(intentKey);
+    }
     return true;
   } catch {
     return false;

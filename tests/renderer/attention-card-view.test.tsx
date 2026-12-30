@@ -82,6 +82,79 @@ describe('AttentionCardView', () => {
     view = undefined;
   });
 
+  it.each(['', 'Review this draft'])(
+    'shows the outbound file before two-step approval with caption %s',
+    async (caption) => {
+      const item = makeShellApproval({ highRisk: true });
+      const presentation = item.details.presentation as AttentionPresentation;
+      Object.assign(presentation, {
+        category: 'outbound_message',
+        intentTitle: { key: '', fallback: 'Send file' },
+        technical: { toolName: 'channel_send_file', truncated: false },
+        preview: {
+          kind: 'outbound_message',
+          recipient: 'R&D Team',
+          chatType: 'group',
+          platform: 'Slack',
+          messagePreview: caption,
+          file: { name: 'Review.pdf', path: 'Drafts/Original.pdf', bytes: 2048 },
+        },
+      });
+      item.details.toolName = 'channel_send_file';
+      const onRespond = vi.fn();
+      view = renderWithProviders(() => (
+        <AttentionCardView item={item} surface="inline" pending={true} onRespond={onRespond} />
+      ));
+      await flushUi();
+      const text = view.container.querySelector('.sem-preview-im')?.textContent;
+      for (const field of ['Review.pdf', 'Drafts/Original.pdf', '2048', 'R&D Team', caption])
+        expect(text).toContain(field);
+      const allow = Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>('.inline-attention-actions button'),
+      ).at(-1)!;
+      allow.click();
+      await flushUi();
+      expect(onRespond).not.toHaveBeenCalled();
+      allow.click();
+      await flushUi();
+      expect(onRespond).toHaveBeenCalledWith(item, 'allow', { answer: undefined });
+    },
+  );
+
+  it('allows denying a legacy approval without a target but never grants it by keyboard or button', async () => {
+    const item = makeShellApproval();
+    item.details = { toolName: 'write_file' };
+    const onRespond = vi.fn();
+    view = renderWithProviders(() => (
+      <AttentionCardView item={item} surface="inline" pending={true} onRespond={onRespond} />
+    ));
+    await flushUi();
+    const card = view.container.querySelector('section.sem-attention-card')!;
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushUi();
+    expect(onRespond).not.toHaveBeenCalled();
+    const actions = view.container.querySelectorAll<HTMLButtonElement>('.inline-attention-actions button');
+    expect(actions).toHaveLength(1);
+    actions[0]!.click();
+    expect(onRespond).toHaveBeenCalledWith(item, 'deny');
+  });
+
+  it('blocks expired one-off and remembered approvals', async () => {
+    const item = makeShellApproval({ withRememberScopes: true });
+    item.expiresAt = Date.now() - 1;
+    const onRespond = vi.fn();
+    view = renderWithProviders(() => (
+      <AttentionCardView item={item} surface="inline" pending={true} onRespond={onRespond} />
+    ));
+    await flushUi();
+    const actions = view.container.querySelectorAll<HTMLButtonElement>(
+      '.inline-attention-actions button, .inline-attention-secondary-links button',
+    );
+    expect(actions.length).toBeGreaterThan(1);
+    for (const action of actions) if (!action.textContent?.includes('Deny')) action.click();
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+
   it('enforces two-step arming for high-risk approvals and blocks Enter instant-approve', async () => {
     const onRespond = vi.fn();
     const item = makeShellApproval({ highRisk: true });
@@ -249,6 +322,7 @@ describe('AttentionCardView', () => {
       details: {
         type: 'object_action',
         toolName: 'invoke_bot',
+        destination: { name: 'Reader BOT' },
         flowId: 'flow-daily-sync',
         flowName: 'Daily Reading Sync',
         executor: { kind: 'flow', id: 'flow-daily-sync' },
@@ -394,6 +468,7 @@ describe('AttentionCardView', () => {
       details: {
         type: 'object_action',
         toolName: 'invoke_bot',
+        destination: { name: 'Reader BOT' },
         flowId: 'flow-2',
         flowName: 'Group Sub Flow',
         executor: { kind: 'flow', id: 'flow-2' },
@@ -428,6 +503,7 @@ describe('AttentionCardView', () => {
       details: {
         type: 'object_action',
         toolName: 'invoke_bot',
+        destination: { name: 'Reader BOT' },
         flowId: 'flow-daily-sync',
         flowName: 'Daily Reading Sync',
         executor: { kind: 'flow', id: 'flow-daily-sync' },
@@ -525,6 +601,7 @@ describe('AttentionCardView', () => {
       details: {
         type: 'controlled_shell',
         toolName: 'run_shell',
+        command: 'curl https://example.org',
         botId: 'bot-ops',
         executor: { kind: 'bot', id: 'bot-ops' },
         riskLevel: 'high',

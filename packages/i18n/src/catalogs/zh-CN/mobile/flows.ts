@@ -2,6 +2,9 @@ import { defineTranslation } from '../../../message';
 import { enMobileFlows } from '../../en/mobile/flows';
 
 export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
+  'mobile.flows.limitHint': '填写 1–1000 的整数，留空不限次数。',
+  'mobile.flows.endAtInvalid': '请输入该时区内有效的日期和时间。',
+  'mobile.flows.noFutureRuns': '此截止时间前没有可执行的任务。',
   'mobile.flows.1stOfMonth': '每月 1 日',
   'mobile.flows.5FieldCronExpression': '5 段 Cron 表达式',
   'mobile.flows.addField': '添加参数',

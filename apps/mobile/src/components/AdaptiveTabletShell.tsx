@@ -596,8 +596,13 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const handleOpenHostSwitcher = useCallback(() => {
     setModalState((prev) => ({ ...prev, showHostSwitcher: true }));
   }, []);
-  const handleOpenSearch = useCallback(() => {
-    setModalState((prev) => ({ ...prev, showGlobalSearch: true }));
+  const handleOpenSearch = useCallback((initialQuery?: string, archiveFilter?: 'active' | 'archived' | 'all') => {
+    setModalState((prev) => ({
+      ...prev,
+      showGlobalSearch: true,
+      initialQuery: typeof initialQuery === 'string' ? initialQuery : '',
+      archiveFilter,
+    }));
   }, []);
   const handleOpenCreateRoster = useCallback(() => {
     setModalState((prev) => ({ ...prev, showCreateSheet: true }));

@@ -24,6 +24,7 @@ import { MobileSlidingSegmentedControl } from '../src/features/projects/MobilePr
 import type { MobileProjectSummary } from '../src/features/projects/projectClient';
 import { hasProjectsV7Capability } from '../src/features/projects/projectMediaClient';
 import { resolveProjectCacheFence } from '../src/features/projects/projectOfflineCache';
+import { OfflineProjectItems } from '../src/features/projects/quick-capture/OfflineProjectItems';
 import { scanAndImportProjectDocument } from '../src/features/projects/quick-capture/projectScannerService';
 import {
   listQuickCaptureWritableProjects,
@@ -379,6 +380,19 @@ export default function QuickCaptureScreen() {
                 </Text>
               </View>
             )}
+            {!appLocked && !isHydrating && targetProject && cacheFence ? (
+              <OfflineProjectItems
+                key={JSON.stringify([
+                  cacheFence.hostId,
+                  cacheFence.principalId,
+                  cacheFence.aclVersion,
+                  targetProject.id,
+                ])}
+                project={targetProject}
+                fence={cacheFence}
+                online={isOnline}
+              />
+            ) : null}
             {targetProject?.privacyIsolated ? (
               <Text style={[styles.helperCaption, { color: c.muted }]}>
                 {tMobile(language, 'mobile.quickCapture.privacyIsolatedHiddenHint')}

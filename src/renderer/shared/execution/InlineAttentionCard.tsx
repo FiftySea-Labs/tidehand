@@ -2,6 +2,7 @@ import {
   attentionMatchesScopedRuns,
   formatDelegationChainLabel,
   isDelegatedAttention,
+  hasApprovalContext,
   isReadonlyDelegatedApproval,
   normalizeReadonlyApprovalOutcome,
   resolveAttentionExecutor,
@@ -472,7 +473,10 @@ export function InlineAttentionCard(props: {
     if (!current) return;
     const pres = resolveDesktopPresentation(current);
     const allowShortcutSafe =
-      current.kind === 'approval' && !pres.capabilities.requireStrongConfirm && !pres.technical.truncated;
+      current.kind === 'approval' &&
+      hasApprovalContext(pres) &&
+      !pres.capabilities.requireStrongConfirm &&
+      !pres.technical.truncated;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented || action.pending()) return;
       if (document.body.dataset.shortcutRecording === 'true') return;
@@ -494,7 +498,12 @@ export function InlineAttentionCard(props: {
         if (otherOwnsFocus) return;
       }
 
-      if (allowShortcutSafe && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      if (
+        allowShortcutSafe &&
+        (current.expiresAt === undefined || current.expiresAt > Date.now()) &&
+        event.key === 'Enter' &&
+        (event.metaKey || event.ctrlKey)
+      ) {
         event.preventDefault();
         respond(current, 'allow');
         return;

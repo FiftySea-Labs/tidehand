@@ -107,6 +107,11 @@ export interface ImportScannedDocumentOutcome {
 export async function scanAndImportProjectDocument(
   params: ImportScannedDocumentParams,
 ): Promise<ImportScannedDocumentOutcome> {
+  if (!params.isOnline && params.cacheFence?.hostId) {
+    const queue =
+      params.deps?.queue !== undefined ? params.deps.queue : loadRuntimeQueueHelpers().getSharedProjectOfflineQueue();
+    await queue?.ensureCapacity(params.cacheFence.hostId);
+  }
   const outputFormat: DocScannerOutputFormat = params.outputFormat === 'pdf' ? 'pdf' : 'images';
   const scanResult = await scanDocument({ maxPages: params.maxPages ?? 24, outputFormat }, params.deps?.scannerDeps);
   if (scanResult.cancelled) {
@@ -134,6 +139,7 @@ export async function scanAndImportProjectDocument(
 
   const cleanup = params.deps?.cleanup ?? (() => cleanupScanCache(params.deps?.scannerDeps?.nativeModule));
 
+  let keepSource = false;
   try {
     if (params.isOnline && params.uploadProjectFile) {
       const readBytes = params.deps?.readFileBytes ?? loadNativeReadFileBytes();
@@ -164,6 +170,7 @@ export async function scanAndImportProjectDocument(
       };
     }
 
+    keepSource = true;
     // Offline path: durably copy scanned files to OS-persistent documentDirectory and enqueue share_drop.
     const queue =
       params.deps?.queue !== undefined ? params.deps.queue : loadRuntimeQueueHelpers().getSharedProjectOfflineQueue();
@@ -197,6 +204,7 @@ export async function scanAndImportProjectDocument(
       throw err;
     }
 
+    keepSource = false;
     return {
       cancelled: false,
       queuedOffline: true,
@@ -205,6 +213,6 @@ export async function scanAndImportProjectDocument(
       fileCount: staged.length,
     };
   } finally {
-    await cleanup().catch(() => {});
+    if (!keepSource) await cleanup().catch(() => {});
   }
 }

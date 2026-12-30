@@ -672,16 +672,30 @@ export function buildAttentionPresentation(
     }
     preview = { kind: 'key_value', rows };
     notificationBodyFallback = `${appLabel} · ${toolName}`;
-  } else if (rawType === 'external_channel' || toolName === 'channel_send_message') {
+  } else if (
+    rawType === 'external_channel' ||
+    toolName === 'channel_send_message' ||
+    toolName === 'channel_send_file'
+  ) {
     category = 'outbound_message';
     icon = 'send';
     const platform = formatPlatformLabel(asString(args?.platform));
     const chatType: 'dm' | 'group' = chatTypeRaw === 'group' ? 'group' : 'dm';
-    const recipient =
-      asString(args?.destination) ?? asString(args?.channelName) ?? asString(details.destination) ?? platform;
-    const msgPreview = asString(args?.messagePreview) ?? asString(args?.text) ?? '';
-    intentTitle =
-      chatType === 'group'
+    const file =
+      toolName === 'channel_send_file'
+        ? {
+            name: asString(args?.fileName) ?? '',
+            path: asString(args?.path) ?? '',
+            bytes: typeof args?.bytes === 'number' ? args.bytes : undefined,
+          }
+        : undefined;
+    const recipient = asString(args?.destination) ?? (file ? '' : (asString(details.destination) ?? ''));
+    const msgPreview = file
+      ? (asString(args?.captionPreview) ?? '')
+      : (asString(args?.messagePreview) ?? asString(args?.text) ?? '');
+    intentTitle = file
+      ? loc('attention.intent.sendExternalFile', 'Send file via {platform}', { platform })
+      : chatType === 'group'
         ? loc('attention.intent.sendExternalGroupMessage', 'Send group message via {platform}', { platform })
         : loc('attention.intent.sendExternalMessage', 'Send message via {platform}', { platform });
     targetLabel = `${platform} · ${recipient}`;
@@ -691,11 +705,12 @@ export function buildAttentionPresentation(
       channelName: asString(args?.channelName),
       recipient,
       chatType,
+      ...(file ? { file } : {}),
       messagePreview:
         msgPreview.length > MAX_MESSAGE_PREVIEW_LEN ? `${msgPreview.slice(0, MAX_MESSAGE_PREVIEW_LEN)}…` : msgPreview,
       charCount: msgPreview.length || undefined,
     };
-    notificationBodyFallback = msgPreview ? `${recipient}: ${msgPreview.slice(0, 90)}` : targetLabel;
+    notificationBodyFallback = !file && msgPreview ? `${recipient}: ${msgPreview.slice(0, 90)}` : targetLabel;
   } else if (rawType === 'engineering_ssh' || toolName === 'ssh_exec' || toolName === 'ssh_manage_host') {
     category = 'remote_exec';
     icon = 'server';
@@ -1093,7 +1108,7 @@ export function buildAttentionPresentation(
     notification: {
       title: notificationTitle,
       body: literalText(notificationBodyFallback || intentTitle.fallback),
-      canQuickApprove: kind === 'approval' && !isHighRisk && !technical.truncated,
+      canQuickApprove: kind === 'approval' && toolName !== 'channel_send_file' && !isHighRisk && !technical.truncated,
     },
   };
 

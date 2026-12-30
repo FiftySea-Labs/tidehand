@@ -26,10 +26,15 @@ export interface Store {
   list<K extends KnownStoreTable>(table: K): StoreTableRecordMap[K][];
   list<T extends Item = Item>(table: string): T[];
   search?<T extends Item = Item>(table: string, ownerId: string, query: string): T[];
+  searchMessageHistory?(query: string): Iterable<{ scope: string; id: string; body: Item }>;
   searchGlobal?(query: string, limit?: number): Array<{ scope: string; id: string; ownerId?: string; body: Item }>;
   upsertProjectFileFts?(entry: import('./projects').ProjectFileFtsEntry): void;
   deleteProjectFileFts?(projectId: string, relPath: string): void;
   deleteAllProjectFilesFts?(projectId: string): void;
+  searchProjectBodyChunks?(
+    projectId: string,
+    query: string,
+  ): Iterable<{ relPath: string; startLine: number; body: string }>;
   searchProjectFilesFts?(params: {
     projectId?: string;
     query: string;

@@ -605,3 +605,75 @@ test('hasQueuedHostEntries tracks only unaccepted queued_offline entries while r
   await outbox.markAccepted(entry.id, { messageId: 'srv-1' });
   assert.equal(outbox.hasQueuedHostEntries('host-1'), false);
 });
+
+test('chat admission refuses row 201 and protects queued messages across restart and failed writes', async () => {
+  const storage = createMemoryStorage();
+  const outbox = createDurableOutboxStore({ storage });
+  const row = (i: number) => ({
+    hostId: 'host',
+    botId: 'bot',
+    sessionId: 's' + (i % 3),
+    text: String(i),
+    clientRequestId: 'req-' + i,
+  });
+  const pending = Array.from({ length: 199 }, (_, i) => row(i + 1));
+  await Promise.all(pending.map((input) => outbox.enqueue(input)));
+  assert.equal(outbox.listHost('host').length, 199);
+  const write = storage.setItem;
+  storage.setItem = async () => {
+    throw new Error('write failed');
+  };
+  await assert.rejects(outbox.enqueue(row(200)), /write failed/);
+  assert.equal(outbox.listHost('host').length, 199);
+  storage.setItem = write;
+  const last = await outbox.enqueue(row(200));
+  assert.equal((await outbox.enqueue(row(200))).id, last.id);
+  await assert.rejects(outbox.enqueue(row(201)), { code: 'OUTBOX_FULL' });
+  const reloaded = await createDurableOutboxStore({ storage }).loadHost('host');
+  assert.deepEqual(
+    reloaded.map((e) => e.text),
+    [...pending, row(200)].map((e) => e.text),
+  );
+});
+
+test('sending and steering see a pending enqueue before storage accepts it, scoped by session', async () => {
+  for (const rejectFirst of [false, true]) {
+    const storage = createMemoryStorage();
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const save = storage.setItem;
+    let first = true;
+    storage.setItem = async (key, value) => {
+      if (first) {
+        first = false;
+        await paused;
+        if (rejectFirst) throw new Error('storage full');
+      }
+      return save(key, value);
+    };
+    const outbox = createDurableOutboxStore({ storage });
+    const target = { hostId: 'h', botId: 'b', sessionId: 's' };
+    const earlier = outbox.enqueue({ ...target, text: 'first' });
+    assert.ok(outbox.hasPendingSessionEntries('h', 'b', 's'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.ok(outbox.hasPendingSessionEntries('h', 'b', 's'));
+    assert.equal(outbox.hasPendingSessionEntries('h', 'b', 'other'), false);
+    assert.equal(outbox.hasPendingSessionEntries('h', 'other', 's'), false);
+    assert.equal(outbox.hasPendingSessionEntries('other', 'b', 's'), false);
+    assert.equal(outbox.listHost('h').length, 0);
+    const later = outbox.enqueue({ ...target, text: 'second' });
+    resume();
+    if (rejectFirst) await assert.rejects(earlier, /storage full/);
+    else await earlier;
+    await later;
+    const sent: string[] = [];
+    await outbox.flushHost('h', async (entry) => {
+      sent.push(entry.text);
+      return { messageId: entry.id, runId: 'run', requestId: entry.clientRequestId };
+    });
+    assert.deepEqual(sent, rejectFirst ? ['second'] : ['first', 'second']);
+    assert.equal(outbox.hasPendingSessionEntries('h', 'b', 's'), false);
+  }
+});

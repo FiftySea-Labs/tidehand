@@ -11,6 +11,8 @@ export {
 export function ScheduleStopConditionsSection(props: {
   language: MobileLanguage;
   visible: boolean;
+  timeZone: string;
+  error?: string;
   endAtText: string;
   maxRunsText: string;
   onChangeEndAtText: (value: string) => void;
@@ -23,7 +25,7 @@ export function ScheduleStopConditionsSection(props: {
     <View style={styles.wrap}>
       <View style={styles.field}>
         <Text style={[styles.label, { color: theme.colors.muted }]}>
-          {tMobile(props.language, 'mobile.flows.scheduleEndAt')}
+          {tMobile(props.language, 'mobile.flows.scheduleEndAt')} · {props.timeZone}
         </Text>
         <TextInput
           value={props.endAtText}
@@ -62,6 +64,11 @@ export function ScheduleStopConditionsSection(props: {
           ]}
         />
       </View>
+      {props.error ? (
+        <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.dangerFg }}>
+          {props.error}
+        </Text>
+      ) : null}
     </View>
   );
 }

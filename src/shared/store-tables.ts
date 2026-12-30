@@ -1,3 +1,4 @@
+import type { ProjectReadingPosition, ProjectSnippet } from '@tidehand/remote-protocol';
 import type { EmbeddingSettingsRecord } from './embeddings';
 import type { ApprovalRuleRecord, ControlActionRecord, Data, Item, TurnChangeSetSummary } from './host-primitives';
 import type { Run } from './host-run';
@@ -119,6 +120,26 @@ export type ChannelOutboundDeliveryRecord = Item & {
  * Complete canonical SQLite store scope -> record type map covering every production
  * `records.scope` table across `src/main/` (enforced by parity test).
  */
+export interface ProjectWriteReceipt {
+  aclVersion?: number;
+  id: string;
+  at: number;
+  kind: 'append' | 'create' | 'write' | 'rename' | 'move' | 'trash';
+  previousPath?: string;
+  entryKind?: 'file' | 'dir';
+  batchId?: string;
+  links?: Array<{ path: string; id: string; after: string }>;
+  hash: string;
+  state: 'pending' | 'committed' | 'undone' | 'conflict';
+  relPath: string;
+  sha256: string;
+  beforeSha256: string;
+  treeContent?: string;
+  restoredVersion?: string;
+  range?: { start: number; size: number };
+  undoUntil?: number;
+  result?: { kind?: string; bytes?: number; mtimeMs?: number; created?: boolean };
+}
 export interface StoreTableRecordMap {
   app_settings: Item;
   approval_rules: ApprovalRuleRecord;
@@ -223,6 +244,9 @@ export interface StoreTableRecordMap {
   project_automation_consents: ProjectAutomationConsentRecord;
   project_file_index: ProjectFileIndexRecord;
   project_memory_proposals: ProjectMemoryProposalRecord;
+  project_reading: Item & { projectId: string; version: number; positions: ProjectReadingPosition[] };
+  project_write_receipts: Item & { projectId: string; receipts: ProjectWriteReceipt[] };
+  project_snippets: Item & { projectId: string; snippets: (ProjectSnippet & { mutation?: string })[] };
   projects: ProjectRecord;
   remote_devices: Item & { deviceId?: string; principalId?: string; status?: string };
   remote_settings: Item;
@@ -342,6 +366,9 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'project_automation_consents',
   'project_file_index',
   'project_memory_proposals',
+  'project_reading',
+  'project_write_receipts',
+  'project_snippets',
   'projects',
   'remote_devices',
   'remote_settings',

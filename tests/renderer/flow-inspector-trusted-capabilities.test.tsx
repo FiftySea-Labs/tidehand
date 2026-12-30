@@ -9,6 +9,8 @@ vi.mock('../../src/renderer/app/remote-context', async (importOriginal) => {
   };
 });
 
+import { FlowNodeInspector } from '../../src/renderer/features/flows/canvas/FlowNodeInspector';
+import { createFlowGraphController } from '../../src/renderer/features/flows/page/flow-graph-controller';
 import { FlowInspector } from '../../src/renderer/features/flows/FlowInspector';
 import type { Flow } from '../../src/renderer/features/flows/live-types';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
@@ -80,6 +82,73 @@ describe('FlowInspector Trusted Flow capabilities opt-out semantics (R9-P1-10)',
   afterEach(() => {
     view?.unmount();
     view = undefined;
+  });
+
+  it('blocks whitespace-only instruction runs and flushes pending text before running a node', async () => {
+    const flow = makeFlow();
+    const step = flow.steps[0]!;
+    const change = vi.fn();
+    const run = vi.fn();
+    view = renderWithProviders(
+      () => (
+        <FlowNodeInspector
+          flow={flow}
+          step={step}
+          isLoopTarget={false}
+          onChange={change}
+          onRunSolo={run}
+          onRunFromHere={run}
+        />
+      ),
+      { handlers: makeBaseHandlers() },
+    );
+    await flushUi();
+    const field = Array.from(view.container.querySelectorAll('textarea')).find(
+      (item) => item.value === step.instruction,
+    )!;
+    const buttons = view.container.querySelectorAll<HTMLButtonElement>('.flow-node-inspector-actions button');
+    expect(buttons).toHaveLength(2);
+    field.value = '    ';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    for (const button of buttons) {
+      expect(button.disabled).toBe(true);
+      button.click();
+    }
+    expect(run).not.toHaveBeenCalled();
+    field.value = 'Summarize today';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    buttons[0]!.click();
+    expect(change).toHaveBeenCalledWith({ instruction: 'Summarize today' }, 's1');
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it('requires the latest instruction to be saved before a flow can run', async () => {
+    const flow = makeFlow();
+    const error = vi.fn();
+    let rejected = true;
+    view = renderWithProviders(() => <div />, {
+      handlers: makeBaseHandlers({
+        'flows.save': () => {
+          if (rejected) throw new Error('SAVE_FAILED');
+          return { ...flow, version: 3 };
+        },
+      }),
+    });
+    const controller = createFlowGraphController({
+      getFlow: () => flow,
+      getSurface: () => 'canvas',
+      onError: error,
+      onClearSelectedStep: vi.fn(),
+    });
+    const drafts = () => ({ s1: 'Summarize today' });
+    controller.updateSelectedStep('s1', { instruction: drafts().s1 });
+    expect(await controller.waitForSave(drafts)).toBe(false);
+    rejected = false;
+    controller.updateSelectedStep('s1', { instruction: drafts().s1 });
+    expect(await controller.waitForSave(drafts)).toBe(true);
+    expect(await controller.waitForSave(() => ({ s1: 'Edited again' }))).toBe(false);
   });
 
   it('shows MCP Apps and Computer Use ON by default for a Trusted Flow, keeps Shell OFF, and toggles once to opt-out', async () => {

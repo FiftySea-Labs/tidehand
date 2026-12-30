@@ -86,7 +86,7 @@ export function MobileProjectStudioOverlays(props: {
   onStartMove: (target: MobileProjectFileEntry) => void;
   onClearOpenedFile: () => void;
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
-  onSubmitEntryDialog: () => void;
+  onSubmitEntryDialog: (afterDismiss: (action: () => void) => void) => void;
   onCloseSettings: () => void;
   onCloseRunInputFlow: () => void;
   onCloseScheduleEditor: () => void;
@@ -171,6 +171,7 @@ export function MobileProjectStudioOverlays(props: {
   return (
     <>
       <MobileProjectModals
+        relDir={props.relDir}
         theme={theme}
         language={language}
         isOwner={props.isOwner && props.isOnline}
@@ -202,7 +203,7 @@ export function MobileProjectStudioOverlays(props: {
         }}
         onStartRename={props.onStartRename}
         onStartMove={props.onStartMove}
-        onListDir={projectId ? (d) => listProjectDir({ projectId, relDir: d }) : undefined}
+        onListDir={projectId && props.isOnline ? (d) => listProjectDir({ projectId, relDir: d }) : undefined}
         onDeleteEntry={(target) => {
           if (!projectId) return;
           Alert.alert(

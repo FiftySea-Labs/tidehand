@@ -5,6 +5,8 @@ import {
 } from '@tidehand/composer-kit';
 import {
   DEFAULT_SESSIONS_OVERVIEW_LIMIT,
+  isReusableEmptySession,
+  type SessionsOverviewRequestDto,
   MAX_SESSIONS_OVERVIEW_LIMIT,
   resolveUserMessagePlainDisplayText,
   SESSIONS_OVERVIEW_SCHEMA_VERSION,
@@ -401,7 +403,9 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     const isArchived = sess.archived === true;
     const project = sess.projectId ? visibleProjects.get(sess.projectId) : undefined;
 
-    const sRuns = botRunsBySession.get(sess.id) ?? [];
+    const sRuns = (botRunsBySession.get(sess.id) ?? []).filter(
+      (run) => run.request.executor.id === sess.botId && !run.request.target.groupChatId,
+    );
     if (sRuns.length > 1) sRuns.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
     const activeRuns = sRuns.filter((r) => !terminal.has(r.status));
     const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
@@ -498,6 +502,7 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       ...(modelLabel ? { modelLabel } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(typeof sess.version === 'number' ? { version: sess.version } : {}),
+      activeRunId: activeRuns.find((run) => run.status !== 'queued' && run.status !== 'cancelling')?.id,
       runtimeSummary,
     });
   }
@@ -508,7 +513,10 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     const isArchived = gSess.archived === true;
     const project = gSess.projectId ? visibleProjects.get(gSess.projectId) : undefined;
 
-    const sRuns = groupRunsBySession.get(gSess.id) ?? [];
+    const sRuns = (groupRunsBySession.get(gSess.id) ?? []).filter(
+      (run) => run.request.target.groupChatId === gSess.groupChatId,
+    );
+    if (sRuns.length > 1) sRuns.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
     const activeRuns = sRuns.filter((r) => !terminal.has(r.status));
     const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
     const isRunning = activeRuns.length > 0;
@@ -597,12 +605,15 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       ...(modelLabel ? { modelLabel } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(typeof gSess.version === 'number' ? { version: gSess.version } : {}),
+      activeRunId: activeRuns.find((run) => run.status !== 'queued' && run.status !== 'cancelling')?.id,
       runtimeSummary,
     });
   }
 
   // Prioritize attention + pinned + most-recently-updated before bounding to `limit` (or query hard cap).
-  const combined = [...builtBotCandidates, ...builtGroupCandidates];
+  const candidates = [...builtBotCandidates, ...builtGroupCandidates];
+  const target = input.emptyFor as SessionsOverviewRequestDto['emptyFor'];
+  const combined = target ? candidates.filter((item) => isReusableEmptySession(item, target)) : candidates;
   combined.sort((a, b) => {
     const aImportant =
       a.pinned ||
@@ -624,7 +635,20 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     return b.updatedAt - a.updatedAt;
   });
 
-  const bounded = query ? combined.slice(0, Math.max(limit, MAX_QUERY_PREVIEW_CANDIDATES)) : combined.slice(0, limit);
+  // Search all authorized titles/metadata, bounding the cost of loading message previews.
+  const previewLimit = query ? Math.max(limit, MAX_QUERY_PREVIEW_CANDIDATES) : limit;
+  const bounded = combined.slice(0, previewLimit);
+  if (query) {
+    for (let i = previewLimit; i < combined.length && bounded.length < previewLimit + limit; i++) {
+      const item = combined[i]!;
+      if (
+        [item.title, item.entityName, item.projectName, item.modelLabel].some((field) =>
+          field?.toLowerCase().includes(query),
+        )
+      )
+        bounded.push(item);
+    }
+  }
 
   // Batch-resolve indexed latest previews ONLY for the bounded visible window (O(log N) per row).
   const botPreviewRefs = bounded

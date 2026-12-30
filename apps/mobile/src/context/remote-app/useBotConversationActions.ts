@@ -834,12 +834,20 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       } catch (err) {
         if (optimisticQueueId) setQueuedBySession((prev) => removeQueuedSessionRun(prev, sessionId, optimisticQueueId));
         if (hostId && isTransientOutboxError(err)) {
-          await durableOutbox.enqueue({
-            hostId,
-            ...outboxBase,
-            clientRequestId,
-            createdAt: optimistic.createdAt,
-          });
+          try {
+            await durableOutbox.enqueue({
+              hostId,
+              ...outboxBase,
+              clientRequestId,
+              createdAt: optimistic.createdAt,
+            });
+          } catch (queueError) {
+            setMessagesBySession((prev) => ({
+              ...prev,
+              [sessionId]: (prev[sessionId] ?? []).filter((m) => m.id !== optimistic.id),
+            }));
+            throw queueError;
+          }
           setMessagesBySession((prev) => ({
             ...prev,
             [sessionId]: mergeOutboxWithProjectedMessages(

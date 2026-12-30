@@ -1,7 +1,14 @@
+import { ProjectFormattingBar } from './ProjectFormattingBar';
+import { writingFieldExtension } from './snippet-fields';
+import { createWritingSlash } from './writing-slash';
+import '../styles/project-writing.css';
+import { ProjectSelectionActions } from './ProjectSelectionActions';
+import { ProjectSnippetPicker } from './ProjectSnippetPicker';
+import { mountDocumentMemory } from './document-view-memory';
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { LanguageDescription } from '@codemirror/language';
+import { LanguageDescription, codeFolding } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState } from '@codemirror/state';
@@ -23,7 +30,7 @@ import {
   type LinePrefixKind,
   type MarkdownTextEdit,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { ProjectDocumentTemplate, ProjectPropertiesSummary } from '../../../../shared/projects';
 import { invoke } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
@@ -38,7 +45,7 @@ import {
   createWikiLinkCompletionSource,
 } from './livePreviewExtension';
 import { resolveProjectMarkdownImageUrl } from './projectAssetUrlCache';
-import { renderInlineTemplateBody, resolveProjectEmbedNote } from './editorHelpers';
+import { resolveProjectEmbedNote } from './editorHelpers';
 import { createSlashCommandCompletionSource } from './slashCommandExtension';
 import { createInlineTagCompletionSource, createInlineTagHighlightExtension } from './tagCompletionExtension';
 
@@ -52,6 +59,7 @@ export interface ProjectEditorSelectionAction {
 const MAX_INLINE_AI_SELECTION = 12_000;
 
 export function ProjectMarkdownEditor(props: {
+  memory?: import('../projectDocumentState').DocumentMemory;
   projectId: string;
   relPath: string;
   value: string;
@@ -83,6 +91,7 @@ export function ProjectMarkdownEditor(props: {
 }) {
   const { t, language, remoteChatContentEnabled } = usePreferences();
   const remote = useRemoteContext();
+  const writing = createWritingSlash(props);
   let hostEl: HTMLDivElement | undefined;
   let imageInputEl: HTMLInputElement | undefined;
   let view: EditorView | undefined;
@@ -144,16 +153,6 @@ export function ProjectMarkdownEditor(props: {
 
   const resolveEmbedNote = (target: string, heading?: string) =>
     resolveProjectEmbedNote(props.projectId, target, heading);
-
-  function insertTemplateAtCursor(tpl: ProjectDocumentTemplate) {
-    const pos = templatePickerPos();
-    setTemplatePickerPos(undefined);
-    if (!view || props.readOnly) return;
-    const body = renderInlineTemplateBody(tpl);
-    const anchor = pos !== undefined ? Math.min(pos, view.state.doc.length) : view.state.selection.main.head;
-    view.dispatch({ changes: { from: anchor, to: anchor, insert: body }, selection: { anchor: anchor + body.length } });
-    view.focus();
-  }
 
   const queryFileHeadings = async (fileTarget: string) => {
     try {
@@ -473,6 +472,8 @@ export function ProjectMarkdownEditor(props: {
       selection: initialAnchor > 0 ? { anchor: initialAnchor } : undefined,
       extensions: [
         history(),
+        codeFolding(),
+        writingFieldExtension,
         EditorView.lineWrapping,
         search({ top: true }),
         closeBrackets(),
@@ -487,44 +488,19 @@ export function ProjectMarkdownEditor(props: {
                   createWikiLinkCompletionSource(queryProjectFiles, queryFileHeadings),
                   createInlineTagCompletionSource(queryProjectTags),
                   createSlashCommandCompletionSource({
+                    snippetText: (kind) =>
+                      kind === 'meeting' ? t('desktop.projects.meetingSnippet') : t('desktop.projects.excerptSnippet'),
                     onPickImage: () => imageInputEl?.click(),
                     onInsertTemplate: (pos) => {
-                      const tpls = props.documentTemplates ?? [];
-                      if (tpls.length === 0) {
-                        toast.info(t('desktop.projects.slashNoTemplates'));
-                        return;
-                      }
                       setTemplatePickerPos(pos);
                     },
                     onInlineAi: (pos) => {
                       setInsertAiPos(pos);
                       setCustomRewriteOpen(true);
                     },
-                    getDetail: (id, fallback) => {
-                      const map: Record<string, string> = {
-                        h1: t('desktop.projects.slashH1'),
-                        h2: t('desktop.projects.slashH2'),
-                        h3: t('desktop.projects.slashH3'),
-                        todo: t('desktop.projects.slashTodo'),
-                        list: t('desktop.projects.slashList'),
-                        num: t('desktop.projects.slashNum'),
-                        quote: t('desktop.projects.slashQuote'),
-                        callout: t('desktop.projects.slashCallout'),
-                        code: t('desktop.projects.slashCode'),
-                        mermaid: t('desktop.projects.slashMermaid'),
-                        table: t('desktop.projects.slashTable'),
-                        math: t('desktop.projects.slashMath'),
-                        hr: t('desktop.projects.slashHr'),
-                        date: t('desktop.projects.slashDate'),
-                        time: t('desktop.projects.slashTime'),
-                        link: t('desktop.projects.slashLink'),
-                        template: t('desktop.projects.slashTemplate'),
-                        ai: t('desktop.projects.slashAi'),
-                        image: t('desktop.projects.slashImage'),
-                      };
-                      return map[id] ?? fallback;
-                    },
+                    getDetail: writing.detail,
                   }),
+                  writing.source,
                 ],
                 activateOnTyping: true,
                 maxRenderedOptions: 16,
@@ -618,6 +594,7 @@ export function ProjectMarkdownEditor(props: {
             if (activeAiRequestId()) {
               discardInlineAiDiff();
             }
+            setTemplatePickerPos(undefined);
             const nextDoc = update.state.doc.toString();
             lastEmittedValue = nextDoc;
             props.onChange(nextDoc);
@@ -628,7 +605,7 @@ export function ProjectMarkdownEditor(props: {
             setCursorPos({ line: lineInfo.number, col: main.head - lineInfo.from + 1 });
             const text = main.to > main.from ? update.state.doc.sliceString(main.from, main.to).trim() : '';
             setSelectionState(
-              text.length >= 2 && text.length <= MAX_INLINE_AI_SELECTION
+              text.length >= 1 && text.length <= MAX_INLINE_AI_SELECTION
                 ? { from: main.from, to: main.to, text }
                 : { from: main.from, to: main.to, text: '' },
             );
@@ -720,6 +697,7 @@ export function ProjectMarkdownEditor(props: {
     });
   }
 
+  let stopRemembering: (() => void) | undefined;
   createEffect(
     () => true,
     () => {
@@ -728,6 +706,7 @@ export function ProjectMarkdownEditor(props: {
       lastEmittedValue = props.value;
       const state = createEditorStateForDoc(props.value, props.mode, props.isMarkdown, Boolean(props.readOnly));
       view = new EditorView({ state, parent: hostEl });
+      stopRemembering = mountDocumentMemory(props.relPath, view, props);
       loadCodeLanguageAsync(mountedDocKey, props.relPath, props.isMarkdown);
 
       if (props.scrollToLine && props.scrollToLine > 1) {
@@ -752,6 +731,7 @@ export function ProjectMarkdownEditor(props: {
             requestId: reqId,
           }).catch(() => {});
         }
+        stopRemembering?.();
         view?.destroy();
         view = undefined;
       };
@@ -763,6 +743,7 @@ export function ProjectMarkdownEditor(props: {
     () => ({ docKey: currentDocKey(), relPath: props.relPath, isMd: props.isMarkdown }),
     ({ docKey, relPath, isMd }) => {
       if (!view || mountedDocKey === docKey) return;
+      stopRemembering?.();
       mountedDocKey = docKey;
       lastEmittedValue = props.value;
       setSelectionState({ from: 0, to: 0, text: '' });
@@ -772,6 +753,7 @@ export function ProjectMarkdownEditor(props: {
       props.onComposingChange?.(false);
       discardInlineAiDiff();
       view.setState(createEditorStateForDoc(props.value, props.mode, isMd, Boolean(props.readOnly)));
+      stopRemembering = mountDocumentMemory(relPath, view, props);
       loadCodeLanguageAsync(docKey, relPath, isMd);
     },
   );
@@ -890,7 +872,7 @@ export function ProjectMarkdownEditor(props: {
       />
 
       <Show when={props.isMarkdown && !props.readOnly}>
-        <div class="project-md-toolbar" role="toolbar" aria-label={t('desktop.projects.editorToolbar')}>
+        <ProjectFormattingBar>
           <button type="button" class="project-md-tool-btn" title="H1" onClick={() => runToggleHeading(1)}>
             H1
           </button>
@@ -968,6 +950,16 @@ export function ProjectMarkdownEditor(props: {
             >
               <Icon name="image" size="xs" />
             </button>
+            <button
+              type="button"
+              class="project-md-tool-btn"
+              title={t('desktop.projects.insertSnippet')}
+              onClick={() =>
+                setTemplatePickerPos((current) => (current === undefined ? view?.state.selection.main.head : undefined))
+              }
+            >
+              <Icon name="plus" size="xs" />
+            </button>
             <button type="button" class="project-md-tool-btn" title="Wiki-link" onClick={() => insertSnippet('[[')}>
               {'[[]]'}
             </button>
@@ -997,26 +989,21 @@ export function ProjectMarkdownEditor(props: {
               <Icon name="list" size="xs" />
             </button>
           </Show>
-        </div>
+        </ProjectFormattingBar>
       </Show>
 
-      <Show when={templatePickerPos() !== undefined && !props.readOnly}>
-        <div class="project-ai-selection-bar">
-          <span class="project-conv-meta">{t('desktop.projects.slashTemplate')}</span>
-          <For each={props.documentTemplates ?? []}>
-            {(tpl) => (
-              <button type="button" class="project-ghost-btn" onClick={() => insertTemplateAtCursor(tpl)}>
-                <Icon name="sparkles" size="xs" />
-                <span>{tpl.label}</span>
-              </button>
-            )}
-          </For>
-          <button type="button" class="icon-button" onClick={() => setTemplatePickerPos(undefined)}>
-            <Icon name="close" size="xs" />
-          </button>
-        </div>
-      </Show>
-
+      <writing.Prompt />
+      <ProjectSnippetPicker
+        writing={writing}
+        projectId={props.projectId}
+        memory={props.memory}
+        editor={() => view}
+        relPath={props.relPath}
+        readOnly={props.readOnly}
+        documentTemplates={props.documentTemplates}
+        position={templatePickerPos()}
+        close={() => setTemplatePickerPos(undefined)}
+      />
       <Show when={insertAiPos() !== undefined && !selectionState().text && !props.readOnly}>
         <div class="project-ai-selection-bar">
           <form
@@ -1059,6 +1046,17 @@ export function ProjectMarkdownEditor(props: {
 
       <Show when={selectionState().text && !props.compact}>
         <div class="project-ai-selection-bar">
+          <Show when={!props.readOnly && props.isMarkdown && props.memory}>
+            {(memory) => (
+              <ProjectSelectionActions
+                projectId={props.projectId}
+                relPath={props.relPath}
+                memory={memory()}
+                editor={() => view}
+                text={selectionState().text}
+              />
+            )}
+          </Show>
           <span class="project-conv-meta">{t('desktop.projects.aiSelectionHint')}</span>
           <Show when={!props.readOnly}>
             <button

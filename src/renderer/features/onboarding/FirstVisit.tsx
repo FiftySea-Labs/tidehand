@@ -28,6 +28,7 @@ import {
   initialDraft,
   saveDraft,
   savedDraft,
+  savedDraftIntent,
   rememberWindowDraft,
   finishIntro,
   beginFirstConversation,
@@ -39,6 +40,7 @@ import './first-visit.css';
 export function FirstVisit(props: {
   onNew: (kind: 'newGuided' | 'newBot' | 'newFlow') => void;
   onConnectHost?: () => void;
+  resumeSaved?: boolean;
   onFinish?: () => void;
 }) {
   const { language, setLanguage, t } = usePreferences();
@@ -93,10 +95,12 @@ export function FirstVisit(props: {
     }
     return list?.find((m) => m.isDefault);
   });
-  const draftText = initialDraft();
+  const draftText = props.resumeSaved ? savedDraft() : initialDraft();
   const [prompt, setPrompt] = createSignal(draftText);
   const [stored, setStored] = createSignal(savedDraft());
-  const [manual, setManual] = createSignal<FirstIntent>();
+  const [manual, setManual] = createSignal<FirstIntent | undefined>(
+    draftText && draftText === savedDraft() ? savedDraftIntent() : undefined,
+  );
   const intent = createMemo(() => manual() ?? firstIntent(prompt()));
   const [screen, changeScreen] = createSignal<'entry' | 'sample' | 'connect' | 'submit' | 'preview'>('entry');
   const [busy, setBusy] = createSignal<'sending' | 'planning' | 'saving'>();
@@ -177,10 +181,11 @@ export function FirstVisit(props: {
     });
   }
   function store(value: string) {
-    if (!saveDraft(value)) {
+    if (!saveDraft(value, intent())) {
       toast.error(t('desktop.onboarding.firstSaveError'));
       return;
     }
+    if (!value) rememberWindowDraft(undefined);
     setStored(value);
     if (value) toast.info(t('desktop.onboarding.firstSaved'));
     back();
@@ -205,9 +210,9 @@ export function FirstVisit(props: {
       refreshHostViews();
       return;
     }
-    if (stored() && committedPrompt && stored().trim() === committedPrompt.trim()) {
-      saveDraft('');
-      setStored('');
+    if (stored() && committedPrompt && stored().trim() === committedPrompt.trim() && savedDraft() === stored()) {
+      if (saveDraft('')) setStored('');
+      else toast.error(t('desktop.onboarding.firstSaveError'));
     }
     clearParkedOnboardingDraft();
     rememberWindowDraft(undefined);
@@ -553,7 +558,15 @@ export function FirstVisit(props: {
                   </button>
                 </Show>
                 <Show when={stored() && prompt().trim() !== stored().trim()}>
-                  <button type="button" class="first-link" disabled={Boolean(busy())} onClick={() => update(stored())}>
+                  <button
+                    type="button"
+                    class="first-link"
+                    disabled={Boolean(busy())}
+                    onClick={() => {
+                      setManual(savedDraftIntent());
+                      update(stored());
+                    }}
+                  >
                     {t('desktop.onboarding.firstRestore')}
                   </button>
                 </Show>

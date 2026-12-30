@@ -153,6 +153,7 @@ export type AttentionPreview =
       channelName?: string;
       recipient: string;
       chatType: 'dm' | 'group';
+      file?: { name: string; path: string; bytes?: number };
       messagePreview: string;
       charCount?: number;
     }
@@ -459,7 +460,9 @@ export function buildFallbackAttentionPresentation(item: {
             .join(' · ')
         : typeof details.path === 'string'
           ? details.path
-          : undefined;
+          : typeof parsedArgs?.path === 'string'
+            ? parsedArgs.path
+            : undefined;
 
   const note =
     ['handoffNote', 'question', 'prompt', 'message', 'summary']

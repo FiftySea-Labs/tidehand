@@ -32,6 +32,8 @@ export interface UnifiedSessionRuntimeSummaryDto {
 
 export interface SessionsOverviewRequestDto {
   status?: SessionsOverviewStatusFilter;
+  /** Narrow the authorized candidate list before pagination for new-conversation reuse. */
+  emptyFor?: Pick<UnifiedSessionItemDto, 'kind' | 'entityId' | 'projectId'>;
   includeAutomation?: boolean;
   query?: string;
   limit?: number;
@@ -39,6 +41,7 @@ export interface SessionsOverviewRequestDto {
 }
 
 export interface UnifiedSessionItemDto {
+  activeRunId?: string;
   sessionId: string;
   kind: UnifiedSessionKind;
   entityId: string;
@@ -67,6 +70,22 @@ export interface UnifiedSessionItemDto {
   isLegacyEntityFallback?: boolean;
   /** Reserved for future P2 multi-host blended feed. */
   hostId?: string;
+}
+
+export function isReusableEmptySession(
+  item: UnifiedSessionItemDto,
+  target: NonNullable<SessionsOverviewRequestDto['emptyFor']>,
+): boolean {
+  return (
+    !item.archived &&
+    !item.isLegacyEntityFallback &&
+    item.purpose === 'chat' &&
+    item.kind === target.kind &&
+    item.entityId === target.entityId &&
+    (item.projectId ?? '') === (target.projectId ?? '') &&
+    item.turnCount === 0 &&
+    item.runtimeSummary.state === 'idle'
+  );
 }
 
 export interface UnifiedWorkspaceGroupDto {

@@ -1,6 +1,7 @@
 import { toggleMarkdownTaskCheckboxAt } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, Match, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Match, Show, Switch } from 'solid-js';
 import type { ProjectBacklinkEntry, ProjectFrontmatterValue, ProjectPropertiesSummary } from '../../../shared/projects';
+import { useProjectFileConflicts } from './editor/useProjectFileConflicts';
 import { createHostQuery } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -9,12 +10,8 @@ import { toast } from '../../ui/toast';
 import { parseDraftFrontmatter } from './editor/frontmatterDraft';
 import { resolveProjectMarkdownImageUrl } from './editor/projectAssetUrlCache';
 import {
-  buildProjectReloadDiskReset,
-  runProjectDiscardUnsaved,
   runProjectExportWithToast,
   runProjectFrontmatterPatch,
-  runProjectSaveAndLeave,
-  runProjectSaveConflictCopy,
   runProjectSaveCsvEdit,
   saveProjectTextFileWithConflict,
   useProjectStageAutosaveAndPreviewEffects,
@@ -24,6 +21,7 @@ import { readDefaultMarkdownDocMode, writeDefaultMarkdownDocMode } from './edito
 import {
   deleteProjectDraft,
   loadProjectDraft,
+  projectDraftScope,
   readProjectAutoSavePref,
   saveProjectDraft,
   writeProjectAutoSavePref,
@@ -38,7 +36,6 @@ import {
 import { useDesktopProjectFolderViewMode } from './editor/projectFolderViewPrefs';
 import {
   attachUnsavedBeforeUnloadGuard,
-  buildExternalConflictPatch,
   handleProjectReadingClick,
   jumpToProjectHeading,
   registerLocalProjectVideoStream,
@@ -48,12 +45,7 @@ import {
 import { useProjectFileStageFsSync } from './editor/useProjectFileStageSync';
 import type { ProjectEditorMode, ProjectEditorSelectionAction } from './editor/ProjectMarkdownEditor';
 import { ProjectEditableDocView } from './ProjectEditableDocView';
-import type {
-  ProjectActiveSelection,
-  ProjectFileReadResult,
-  ProjectListDirResponse,
-  ProjectConversationSummary,
-} from './live-types';
+import type { ProjectFileReadResult, ProjectListDirResponse, ProjectConversationSummary } from './live-types';
 import {
   extractOutlineHeadings,
   IMAGE_EXTS,
@@ -62,7 +54,6 @@ import {
   preprocessProjectReadingMarkdown,
   resolveProjectSelectionExt,
   resolveSchemaForRelPath,
-  serializeCsv,
   VIDEO_EXTS,
   type DocStageMode,
   type OutlineHeading,
@@ -72,7 +63,7 @@ import { useProjectHtmlPreview } from './useProjectHtmlPreview';
 import { useProjectSpreadsheetStage } from './useProjectSpreadsheetStage';
 import { ProjectContextRail } from './ProjectContextRail';
 import { ProjectCsvEditor } from './ProjectCsvEditor';
-import { ProjectExternalConflictBanner, ProjectHtmlStageView } from './ProjectFileStagePanels';
+import { ProjectHtmlStageView } from './ProjectFileStagePanels';
 import { ProjectFileToolbar } from './ProjectFileToolbar';
 import { ProjectHoverPreviewCard } from './ProjectHoverPreviewCard';
 import { ProjectNonEditableStage } from './ProjectNonEditableStage';
@@ -113,20 +104,9 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   let readingContainerRef: HTMLDivElement | undefined;
   let splitPreviewScrollRef: HTMLDivElement | undefined;
   let ignoreNextSplitPreviewScroll = false;
+  const draftScope = () => projectDraftScope(remote.activeHost());
   const hostScope = () => remote.activeHost()?.hostId ?? 'local';
-  const [externalConflict, setExternalConflict] = createSignal<{
-    relPath: string;
-    diskContent: string;
-    diskSha256: string;
-    showDiff: boolean;
-  }>();
-  const [keptDraftBaseSha256, setKeptDraftBaseSha256] = createSignal<string>();
-  const [conflictState, setConflictState] = createSignal<{
-    diskContent: string;
-    diskSha256: string;
-    localContent: string;
-  }>();
-  const [pendingNav, setPendingNav] = createSignal<ProjectActiveSelection | null | undefined>(undefined);
+
   const wikiHover = useProjectWikiHoverPreview(() => props.project.id);
 
   const dirQuery = createHostQuery<ProjectListDirResponse>(
@@ -153,6 +133,40 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         props.canWrite &&
         (props.canManage !== false || !f.capability.aiReadOnly),
     );
+  });
+
+  const {
+    externalConflict,
+    setExternalConflict,
+    keptDraftBaseSha256,
+    setKeptDraftBaseSha256,
+    conflictState,
+    setConflictState,
+    exitEditToRead,
+    reloadFromExternalConflict,
+    saveConflictCopy,
+    ConflictBanners,
+  } = useProjectFileConflicts({
+    props,
+    fileQuery,
+    canEditCurrentFile,
+    hostScope: draftScope,
+    docMode,
+    setDocMode,
+    editDraft,
+    setEditDraft,
+    dirty,
+    setDirty,
+    csvHeaders,
+    csvRows,
+    csvDirty,
+    setCsvHeaders,
+    setCsvRows,
+    setCsvDirty,
+    setRawCsvMode,
+    clearLocalDraft,
+    startEdit,
+    handleDraftChange,
   });
 
   runProjectFileLineJump({
@@ -263,6 +277,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   createKeyedEffect(
     () => `${props.project.id}:${props.selection.kind}:${props.selection.relPath}`,
     () => {
+      wikiHover.dismiss();
       setDocMode('read');
       setDirty(false);
       setCsvDirty(false);
@@ -322,39 +337,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     setExternalConflict,
   });
 
-  const externalConflictDiffText = createMemo(() => {
-    const conflict = externalConflict();
-    if (!conflict?.showDiff) return '';
-    return buildExternalConflictPatch(
-      conflict.relPath,
-      conflict.diskContent,
-      csvDirty() ? serializeCsv(csvHeaders(), csvRows()) : editDraft(),
-    );
-  });
-
-  function exitEditToRead(opts?: { clearDraft?: boolean; clearCsv?: boolean }) {
-    if (opts?.clearDraft) clearLocalDraft();
-    setDirty(false);
-    if (opts?.clearCsv) setCsvDirty(false);
-    setConflictState(undefined);
-    setExternalConflict(undefined);
-    setKeptDraftBaseSha256(undefined);
-    setDocMode('read');
-  }
-
-  function reloadFromExternalConflict() {
-    exitEditToRead({ clearDraft: true, clearCsv: true });
-    fileQuery.refresh();
-  }
-
-  function keepDraftOverExternalConflict() {
-    const conflict = externalConflict();
-    if (conflict?.diskSha256) {
-      setKeptDraftBaseSha256(conflict.diskSha256);
-    }
-    setExternalConflict(undefined);
-  }
-
   const { folderMode, setFolderMode } = useDesktopProjectFolderViewMode({
     hostId: hostScope,
     projectId: () => props.project.id,
@@ -393,7 +375,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       const key = `${props.project.id}:${f.relPath}`;
       if (autoOpenedKey === key) return;
       autoOpenedKey = key;
-      const pref = readDefaultMarkdownDocMode();
+      const pref = props.memory?.creating(f.relPath) ? 'live_preview' : readDefaultMarkdownDocMode();
       if (pref !== 'read' && docMode() === 'read') {
         startEdit(pref === 'split' ? (props.isFullWidth ? 'split' : 'live_preview') : pref);
       }
@@ -451,16 +433,10 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   function clearLocalDraft(relPath?: string) {
     const target = relPath ?? fileQuery.data()?.relPath ?? props.selection.relPath;
     if (!target) return;
-    void deleteProjectDraft(hostScope(), props.project.id, target);
+    void deleteProjectDraft(draftScope(), props.project.id, target);
   }
 
-  function requestNavigation(next: ProjectActiveSelection | undefined) {
-    if (dirty() || csvDirty() || companionNotes.dirty()) {
-      setPendingNav(next ?? null);
-      return;
-    }
-    props.onSelectEntry(next);
-  }
+  const requestNavigation = props.onSelectEntry;
 
   function startEdit(targetMode: ProjectEditorMode | 'split' = 'live_preview') {
     const f = fileQuery.data();
@@ -478,22 +454,23 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       }
       const openRel = f.relPath;
       const openSha = f.sha256 ?? '';
-      void loadProjectDraft(hostScope(), props.project.id, openRel).then((stored) => {
-        if (!stored || fileQuery.data()?.relPath !== openRel) return;
+      const openedHost = draftScope();
+      const openedProject = props.project.id;
+      void loadProjectDraft(openedHost, openedProject, openRel).then((stored) => {
+        if (openedHost !== draftScope() || openedProject !== props.project.id || f.sha256 !== fileQuery.data()?.sha256)
+          return;
+        if (!stored || dirty() || fileQuery.data()?.relPath !== openRel || editDraft() !== initial) return;
         if (stored.draft === initial) return;
-        if (stored.baseSha256 === openSha) {
+        if (stored.pendingDecision || stored.baseSha256 !== openSha) {
+          if (f.csvPreview) setRawCsvMode(true);
+          setKeptDraftBaseSha256(stored.baseSha256);
+          setExternalConflict({ relPath: openRel, diskContent: initial, diskSha256: openSha, showDiff: true });
+          setEditDraft(stored.draft);
+          setDirty(true);
+        } else {
           setEditDraft(stored.draft);
           setDirty(true);
           toast.info(t('desktop.projects.draftRestored'));
-        } else {
-          // Disk changed since local draft was saved -> offer non-destructive conflict resolution.
-          setEditDraft(stored.draft);
-          setDirty(true);
-          setConflictState({
-            diskContent: initial,
-            diskSha256: openSha,
-            localContent: stored.draft,
-          });
         }
       });
     } else if (targetMode === 'split') {
@@ -509,10 +486,9 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         ? 'split'
         : 'source';
     setDocMode(resolvedMode);
-    if (isMarkdownFile()) writeDefaultMarkdownDocMode(resolvedMode);
   }
 
-  function handleDraftChange(next: string) {
+  function handleDraftChange(next: string, decision?: { baseSha256: string; pending: boolean }) {
     setEditDraft(next);
     const f = fileQuery.data();
     const isChanged = next !== (f?.content ?? '');
@@ -520,22 +496,25 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     if (f) {
       if (isChanged) {
         void saveProjectDraft({
-          hostId: hostScope(),
+          hostId: draftScope(),
           projectId: props.project.id,
           relPath: f.relPath,
           draft: next,
-          baseSha256: keptDraftBaseSha256() ?? f.sha256 ?? '',
+          pendingDecision: decision?.pending ?? Boolean(externalConflict() || conflictState()),
+          baseSha256: decision?.baseSha256 ?? keptDraftBaseSha256() ?? f.sha256 ?? '',
         });
       } else {
-        void deleteProjectDraft(hostScope(), props.project.id, f.relPath);
+        void deleteProjectDraft(draftScope(), props.project.id, f.relPath);
       }
     }
   }
 
   async function saveTextEdit(overrideSha256?: string, exitToRead = false, silent = false): Promise<boolean> {
     const f = fileQuery.data();
-    if (!f) return false;
+    if (!f || saving() || !canEditCurrentFile() || externalConflict() || (conflictState() && !overrideSha256))
+      return false;
     const targetProjectId = props.project.id;
+    const targetIdentity = draftScope();
     const targetRelPath = f.relPath;
     const submittedDraft = editDraft();
     setSaving(true);
@@ -547,13 +526,13 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         expectedSha256: overrideSha256 ?? keptDraftBaseSha256() ?? f.sha256,
         autoTouchFrontmatter: isMarkdownFile(),
       });
-      if (props.project.id !== targetProjectId || fileQuery.data()?.relPath !== targetRelPath) {
-        if (result.ok) {
-          clearLocalDraft(targetRelPath);
-          props.onFileMutated();
-        }
-        return result.ok;
-      }
+      // A previous host or tab may have a newer draft. Never clear it from a late save.
+      if (
+        targetIdentity !== draftScope() ||
+        props.project.id !== targetProjectId ||
+        fileQuery.data()?.relPath !== targetRelPath
+      )
+        return false;
       if (!result.ok) {
         if (result.conflict) {
           setConflictState({ ...result.conflict, localContent: editDraft() });
@@ -577,7 +556,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         }
       } else {
         void saveProjectDraft({
-          hostId: hostScope(),
+          hostId: draftScope(),
           projectId: targetProjectId,
           relPath: targetRelPath,
           draft: editDraft(),
@@ -595,20 +574,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       setSaving(false);
     }
   }
-
-  const saveConflictCopy = () =>
-    runProjectSaveConflictCopy({
-      projectId: props.project.id,
-      file: fileQuery.data(),
-      localContent: conflictState()?.localContent,
-      onSuccess: (relPath) => {
-        exitEditToRead({ clearDraft: true });
-        props.onFileMutated();
-        toast.success(t('desktop.projects.saved'));
-        props.onSelectEntry({ kind: 'file', relPath });
-      },
-      onError: (msg) => toast.error(msg),
-    });
 
   const saveCsvEdit = () =>
     runProjectSaveCsvEdit({
@@ -629,6 +594,25 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       },
       onError: (isConflict, msg) => toast.error(isConflict ? t('desktop.projects.fileConflict') : msg),
     });
+
+  props.registerDraftActions?.({
+    dirty: () => dirty() || csvDirty() || companionNotes.dirty(),
+    save: async () => {
+      if (saving()) return false;
+      if (companionNotes.dirty()) await companionNotes.save({ exitEdit: true });
+      if (companionNotes.dirty()) return false;
+      if (csvDirty() && !rawCsvMode()) return saveCsvEdit();
+      return !dirty() || saveTextEdit();
+    },
+    discard: () => {
+      clearLocalDraft();
+      setDirty(false);
+      setCsvDirty(false);
+      companionNotes.setDirty(false);
+      props.onDirtyChange?.(false);
+    },
+  });
+  onCleanup(() => props.registerDraftActions?.(undefined));
 
   const handlePatchFrontmatter = (patch: Record<string, ProjectFrontmatterValue | null>) =>
     runProjectFrontmatterPatch({
@@ -759,6 +743,19 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       onMouseOut={wikiHover.handleMouseOut}
     >
       <ProjectFileToolbar
+        readingEnabled={Boolean(
+          props.canWrite &&
+            !props.project.secondaryLock &&
+            !props.project.privacyIsolated &&
+            !props.manifest?.secondaryLock &&
+            !props.manifest?.privacyIsolated,
+        )}
+        onResume={requestNavigation}
+        canCreateEntry={
+          props.canWrite &&
+          (props.canManage !== false || !(fileQuery.data()?.capability.aiReadOnly || dirQuery.data()?.aiReadOnlyDir))
+        }
+        onOpenDirectory={(relPath) => requestNavigation({ kind: 'dir', relPath })}
         projectId={props.project.id}
         selection={props.selection}
         file={fileQuery.data()}
@@ -777,7 +774,10 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           if (dirty()) void saveTextEdit(undefined, true);
           else exitEditToRead();
         }}
-        onStartEdit={startEdit}
+        onStartEdit={(mode) => {
+          startEdit(mode);
+          if (isMarkdownFile()) writeDefaultMarkdownDocMode(mode);
+        }}
         onCancelTextEdit={() => exitEditToRead({ clearDraft: true })}
         onSaveTextEdit={(exitToRead) => void saveTextEdit(undefined, exitToRead)}
         isMarkdownFile={isMarkdownFile()}
@@ -832,18 +832,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         onBackToChat={() => requestNavigation(undefined)}
       />
 
-      <Show when={externalConflict()}>
-        {(conflict) => (
-          <ProjectExternalConflictBanner
-            showDiff={conflict().showDiff}
-            diffText={externalConflictDiffText()}
-            onToggleDiff={() => setExternalConflict((cur) => (cur ? { ...cur, showDiff: !cur.showDiff } : undefined))}
-            onReload={reloadFromExternalConflict}
-            onKeepDraft={keepDraftOverExternalConflict}
-          />
-        )}
-      </Show>
-
+      <ConflictBanners />
       <div class={['project-file-body', { 'is-pdf-stage': isPdfFile() }]}>
         <Show
           when={props.selection.kind === 'file'}
@@ -935,6 +924,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
 
                       <Match when={f().capability.tier === 'editable'}>
                         <ProjectEditableDocView
+                          memory={props.memory}
                           projectId={props.project.id}
                           file={f()}
                           isMarkdownFile={isMarkdownFile()}
@@ -1101,6 +1091,11 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
 
                   <Show when={outlineOpen() && isMarkdownFile()}>
                     <ProjectContextRail
+                      editor={
+                        canEditCurrentFile() && docMode() !== 'read'
+                          ? () => props.memory?.editor(f().relPath)
+                          : undefined
+                      }
                       projectId={props.project.id}
                       relPath={f().relPath}
                       headings={outlineHeadings()}
@@ -1142,49 +1137,20 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         lightboxImage={lightboxImage()}
         onCloseLightbox={() => setLightboxImage(undefined)}
         conflictState={conflictState()}
-        onReloadDisk={(diskContent) =>
-          buildProjectReloadDiskReset({
-            diskContent,
-            diskSha: conflictState()?.diskSha256,
-            clearLocalDraft,
-            setEditDraft,
-            setDirty,
-            setConflictState,
-            setExternalConflict,
-            setKeptDraftBaseSha256,
-            refreshFile: () => fileQuery.refresh(),
-          })
-        }
+        onReloadDisk={() => void reloadFromExternalConflict()}
         onOverwriteDisk={(diskSha256) => void saveTextEdit(diskSha256, false)}
         onSaveConflictCopy={() => void saveConflictCopy()}
-        onCloseConflict={() => setConflictState(undefined)}
-        pendingNavOpen={pendingNav() !== undefined}
-        onStayUnsaved={() => setPendingNav(undefined)}
-        onDiscardUnsaved={() =>
-          runProjectDiscardUnsaved({
-            target: pendingNav(),
-            clearPending: () => setPendingNav(undefined),
-            clearLocalDraft,
-            setDirty,
-            setCsvDirty,
-            setCompanionDirty: companionNotes.setDirty,
-            onDirtyChange: props.onDirtyChange,
-            onSelectEntry: props.onSelectEntry,
-          })
-        }
-        onSaveAndLeave={() =>
-          void runProjectSaveAndLeave({
-            target: pendingNav(),
-            clearPending: () => setPendingNav(undefined),
-            isCompanionDirty: companionNotes.dirty(),
-            saveCompanion: () => companionNotes.save({ exitEdit: true }).then(() => !companionNotes.dirty()),
-            isCsvEditableDirty: csvDirty() && !rawCsvMode(),
-            saveCsv: saveCsvEdit,
-            saveText: () => saveTextEdit(undefined, true),
-            onDirtyChange: props.onDirtyChange,
-            onSelectEntry: props.onSelectEntry,
-          })
-        }
+        onCloseConflict={() => {
+          const pending = conflictState();
+          if (pending)
+            setExternalConflict({
+              relPath: props.selection.relPath,
+              diskSha256: pending.diskSha256,
+              diskContent: pending.diskContent,
+              showDiff: false,
+            });
+          setConflictState(undefined);
+        }}
       />
     </section>
   );

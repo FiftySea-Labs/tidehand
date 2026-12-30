@@ -9,6 +9,7 @@ import { DESKTOP_REMOTE_CAPABILITIES } from '../../remote-client/capabilities';
 import { BASE_REMOTE_GATEWAY_CAPABILITIES } from '../../remote/gateway-capabilities';
 import { appendProjectFile, clearProjectAppendDedupForTest } from './file-append';
 import { readProjectFile } from './files';
+import { appendToJournalSection } from './journal-section';
 import { writeProjectManifest } from './manifest';
 
 function makeProject(rootPath: string): ProjectRecord {
@@ -123,6 +124,52 @@ describe('P0-3 Host atomic daily append & PDF sha256', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('renders the configured journal template once and merges repeated excerpts ahead of the next section', () => {
+    clearProjectAppendDedupForTest();
+    const tmp = mkdtempSync(join(tmpdir(), 'tidehand-journal-excerpt-'));
+    try {
+      const project = makeProject(tmp);
+      writeProjectManifest(tmp, {
+        schemaVersion: 1,
+        dailyNote: { enabled: true, pathTemplate: 'Notes/{{YYYY-MM-DD}}.md', templateId: 'diary' },
+        documentTemplates: [
+          {
+            id: 'diary',
+            label: 'Journal',
+            fileNameTemplate: '{{date}}.md',
+            bodyTemplate: '# {{date}}\n\n## Highlights\n\n## Reflections\n\nPrompt\n',
+          },
+        ],
+      });
+      const input = {
+        relPath: 'Notes/2026-12-30.md',
+        journalDate: '2026-12-30',
+        sectionHeading: '## Highlights',
+        content: '> first',
+        clientMutationId: 'journal-one',
+        isOwner: true,
+      };
+      assert.throws(() => appendProjectFile(project, { ...input, journalDate: '2026-12-31' }), /INVALID_FIELD/);
+      assert.equal(existsSync(join(tmp, input.relPath)), false);
+      assert.ok(appendProjectFile(project, input).created);
+      assert.ok(appendProjectFile(project, input).deduplicated);
+      appendProjectFile(project, { ...input, clientMutationId: 'journal-two', content: '> second' });
+      const doc = readFileSync(join(tmp, input.relPath), 'utf8');
+      assert.equal(doc.match(/## Highlights/g)?.length, 1);
+      assert.match(doc, /# 2026-12-30\n\n## Highlights\n\n> first\n\n> second\n\n## Reflections\n\nPrompt/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves frontmatter, quoted or fenced headings and CRLF line endings', () => {
+    const doc = ['---', '## Highlights', '---', '> ## Highlights', '', '~~~', '## Highlights', '~~~', ''].join('\r\n');
+    assert.equal(
+      appendToJournalSection(doc, '## Highlights', '> one\n> two'),
+      doc + '\r\n## Highlights\r\n\r\n> one\r\n> two\r\n',
+    );
   });
 
   it('returns sha256 when reading project PDF files so mobile hits disk cache', () => {

@@ -127,6 +127,35 @@ export function FlowPage(props: {
   const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
   const [retroExpanded, setRetroExpanded] = createSignal(false);
+  const [instructionDrafts, setInstructionDrafts] = createSignal<Record<string, string>>({});
+  const [preparingRun, setPreparingRun] = createSignal(false);
+  let flushInspector: (() => void) | undefined;
+  let pageActive = true;
+  onCleanup(() => {
+    pageActive = false;
+  });
+  const invalidStep = createMemo(() =>
+    props.flow.steps.find((s) => {
+      const draft = instructionDrafts()[s.id];
+      return typeof draft === 'string' && !draft.trim();
+    }),
+  );
+  createKeyedEffect(
+    () => props.flow.id,
+    () => setInstructionDrafts({}),
+  );
+  createEffect(
+    () => props.flow.steps,
+    (steps) => {
+      setInstructionDrafts((prev) => {
+        const outstanding = Object.entries(prev).filter(([id, text]) => {
+          const step = steps.find((s) => s.id === id);
+          return step && (!text.trim() || step.instruction.trim() !== text.trim());
+        });
+        return outstanding.length === Object.keys(prev).length ? prev : Object.fromEntries(outstanding);
+      });
+    },
+  );
   const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
   const quickAction = createHostAction();
   const retroQuery = createHostQuery<{
@@ -275,7 +304,27 @@ export function FlowPage(props: {
     go(`${flowPath()}/runs/${runId}`);
   }
 
-  function handlePrimaryRunClick() {
+  async function readyToRun() {
+    if (preparingRun() || quickAction.pending() || props.flow.archived) return false;
+    flushInspector?.();
+    const invalid = invalidStep();
+    if (invalid) {
+      handleSelectStep(invalid.id);
+      showNotice(t('desktop.flows.instructionRequired'));
+      return false;
+    }
+    setPreparingRun(true);
+    try {
+      const ok = await graphController.waitForSave(instructionDrafts);
+      if (pageActive && !ok && !graphSaveError()) showNotice(t('desktop.flows.instructionNotSaved'));
+      return pageActive && ok && !invalidStep();
+    } finally {
+      setPreparingRun(false);
+    }
+  }
+
+  async function handlePrimaryRunClick() {
+    if (!(await readyToRun())) return;
     if (props.flow.archived) return;
     setStartStepOptions(undefined);
     if (props.flow.inputFields.length === 0) {
@@ -336,8 +385,8 @@ export function FlowPage(props: {
     );
   }
 
-  function runFromStep(stepId: string) {
-    if (props.flow.archived) return;
+  async function runFromStep(stepId: string) {
+    if (!(await readyToRun())) return;
     if (needsRequiredFlowInputPrompt(props.flow.inputFields, selected()?.request.input)) {
       setStartStepOptions({ fromStepId: stepId });
       setStarting(true);
@@ -358,8 +407,8 @@ export function FlowPage(props: {
     );
   }
 
-  function runSoloStep(stepId: string) {
-    if (props.flow.archived) return;
+  async function runSoloStep(stepId: string) {
+    if (!(await readyToRun())) return;
     if (needsRequiredFlowInputPrompt(props.flow.inputFields, selected()?.request.input)) {
       setStartStepOptions({ onlyStepId: stepId });
       setStarting(true);
@@ -441,7 +490,9 @@ export function FlowPage(props: {
                     <Action
                       icon="play"
                       primary
-                      disabled={props.flow.archived || quickAction.pending()}
+                      disabled={
+                        Boolean(invalidStep()) || preparingRun() || props.flow.archived || quickAction.pending()
+                      }
                       onClick={handlePrimaryRunClick}
                     >
                       {t('desktop.base.run')}
@@ -452,10 +503,10 @@ export function FlowPage(props: {
                     <button
                       type="button"
                       class="flow-run-split-main"
-                      disabled={quickAction.pending()}
+                      disabled={Boolean(invalidStep()) || preparingRun() || quickAction.pending()}
                       onClick={() => {
                         setRunMenuOpen(false);
-                        handlePrimaryRunClick();
+                        void handlePrimaryRunClick();
                       }}
                     >
                       <Icon name="play" size="sm" />
@@ -490,8 +541,9 @@ export function FlowPage(props: {
                       type="button"
                       role="menuitem"
                       class="nav-link"
-                      onClick={() => {
+                      onClick={async () => {
                         setRunMenuOpen(false);
+                        if (!(await readyToRun())) return;
                         setStartWithModelOverride(true);
                         setStarting(true);
                       }}
@@ -582,6 +634,11 @@ export function FlowPage(props: {
               stepResults={stepResults()}
               onSelectStep={handleSelectStep}
               onEditBasics={() => setEditing(true)}
+              instructionDrafts={instructionDrafts()}
+              onDraftInstruction={(id, value) => setInstructionDrafts((prev) => ({ ...prev, [id]: value }))}
+              registerFlush={(flush) => {
+                flushInspector = flush;
+              }}
               onUpdateStep={graphController.updateSelectedStep}
               onSetConnection={graphController.setStepConnection}
               onRunFromStep={runFromStep}
@@ -591,6 +648,13 @@ export function FlowPage(props: {
         }
       >
         <div class="flow-workspace-shell">
+          <Show when={invalidStep()}>
+            {(step) => (
+              <button type="button" class="text-link" onClick={() => handleSelectStep(step().id)}>
+                {step().title || step().id} · {t('desktop.flows.instructionRequired')}
+              </button>
+            )}
+          </Show>
           <Show when={graphSaveError() ?? quickAction.error()}>
             <div class="flow-error-banner">
               <ErrorNotice error={graphSaveError() ?? quickAction.error()} />
@@ -830,7 +894,9 @@ export function FlowPage(props: {
                           flow={props.flow}
                           run={run()}
                           onSelectRun={openRunInRunsPane}
-                          onRerun={(target) => setRerunTarget(target)}
+                          onRerun={async (target) => {
+                            if (await readyToRun()) setRerunTarget(target);
+                          }}
                           onHandoff={(target) => setHandoffTarget(target)}
                           onRunFromStep={runFromStep}
                           onRunSoloStep={runSoloStep}
@@ -868,7 +934,7 @@ export function FlowPage(props: {
         onFocusRun={focusRun}
         rerunTarget={rerunTarget()}
         onCloseRerun={() => setRerunTarget(undefined)}
-        reuseRunId={props.reuseRunId}
+        reuseRunId={invalidStep() || graphSaveError() ? undefined : props.reuseRunId}
         priorRun={prior.data()}
         ownsPriorRun={owns(prior.data())}
         handoffTarget={handoffTarget()}

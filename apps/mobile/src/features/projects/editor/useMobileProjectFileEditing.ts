@@ -9,7 +9,7 @@ import { selectPhotoFromCamera, selectPhotosFromLibrary } from '../../media/pick
 import type { MobileProjectDetail, MobileProjectFileReadResult } from '../projectClient';
 import { getSharedProjectOfflineCache, type ProjectCacheSecurityFence } from '../projectOfflineCache';
 import { joinProjectFrontmatter, splitProjectFrontmatter } from '../projectMarkdownHelpers';
-import { deleteMobileProjectDraft } from './mobileDraftStore';
+import { deleteMobileProjectDraft, parseMobileDraftFrontmatter } from './mobileDraftStore';
 import type { MobilePropertyFieldSchema } from './MobileFrontmatterEditor';
 
 export const PROJECT_IMAGE_CACHE_SUBDIR = 'tidehand-project-images/';
@@ -164,22 +164,56 @@ export function useMobileProjectFileEditing(params: {
     return bestFields;
   }, [detail?.manifest?.propertySchemas, openedFile?.relPath]);
 
+  const fileKey = JSON.stringify([
+    hostId,
+    cacheFence?.principalId,
+    cacheFence?.aclVersion,
+    projectId,
+    openedFile?.relPath,
+  ]);
+  const keyRef = useRef(fileKey);
+  keyRef.current = fileKey;
+  const savingRef = useRef(false);
   const handleSaveFile = useCallback(
     async (nextContent: string, overrideSha256?: string): Promise<boolean> => {
-      if (!projectId || !openedFile) return false;
+      if (!projectId || !openedFile || savingRef.current || keyRef.current !== fileKey) return false;
+      savingRef.current = true;
       setSavingFile(true);
       const isMd = openedFile.ext === '.md' || openedFile.ext === '.markdown';
       try {
-        await writeProjectFile({
+        const result = await writeProjectFile({
           projectId,
           relPath: openedFile.relPath,
           content: nextContent,
           expectedSha256: overrideSha256 ?? openedFile.sha256,
           autoTouchFrontmatter: isMd,
         });
-        await deleteMobileProjectDraft(hostId, projectId, openedFile.relPath);
+        if (keyRef.current !== fileKey || result.relPath !== openedFile.relPath || !result.sha256) return false;
+        const content = isMd && 'content' in result && typeof result.content === 'string' ? result.content : undefined;
+        const reloaded: MobileProjectFileReadResult =
+          content === undefined
+            ? await readProjectFile(projectId, openedFile.relPath)
+            : {
+                ...openedFile,
+                content,
+                frontmatter: parseMobileDraftFrontmatter(content),
+                size: result.bytes,
+                mtimeMs: result.mtimeMs,
+                sha256: result.sha256,
+                focusNewMarkdown: false,
+              };
+        if (keyRef.current !== fileKey || reloaded.relPath !== openedFile.relPath) return false;
+        if (reloaded.sha256 !== result.sha256) {
+          setConflictModal({
+            relPath: openedFile.relPath,
+            diskContent: reloaded.content ?? '',
+            diskSha256: reloaded.sha256 ?? '',
+            localContent: nextContent,
+          });
+          return false;
+        }
+        void deleteMobileProjectDraft(hostId, projectId, openedFile.relPath, nextContent);
         editorDirtyRef.current = false;
-        const reloaded = await readProjectFile(projectId, openedFile.relPath);
         setOpenedFile(reloaded);
         setConflictModal(null);
         const cache = getSharedProjectOfflineCache();
@@ -188,10 +222,12 @@ export function useMobileProjectFileEditing(params: {
         }
         return true;
       } catch (err) {
+        if (keyRef.current !== fileKey) return false;
         const code = (err as { code?: string })?.code;
         if (code === 'FILE_CONFLICT') {
           try {
             const latest = await readProjectFile(projectId, openedFile.relPath);
+            if (keyRef.current !== fileKey || latest.relPath !== openedFile.relPath) return false;
             setConflictModal({
               relPath: openedFile.relPath,
               diskContent: latest.content ?? '',
@@ -206,10 +242,12 @@ export function useMobileProjectFileEditing(params: {
         }
         return false;
       } finally {
+        savingRef.current = false;
         setSavingFile(false);
       }
     },
     [
+      fileKey,
       cacheFence,
       hostId,
       language,

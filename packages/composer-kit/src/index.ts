@@ -20,6 +20,7 @@ export * from './mermaid-autofix';
 export * from './pdf-citations';
 export * from './project-file-links';
 export * from './project-folder-view-prefs';
+export * from './project-markdown-transfer';
 export * from './project-rel-path';
 export * from './reading-navigation';
 export * from './search';
@@ -34,3 +35,5 @@ export * from './unread-anchor';
 export * from './web-brands';
 export * from './web-brand-vectors';
 export * from './wire';
+
+export * from './project-editing-snippets';

@@ -105,22 +105,56 @@ import {
   type MobileProjectSearchResult,
   type MobileProjectSummary,
 } from '../../features/projects/projectClient';
+import { createProjectSnippetActions } from '../../features/projects/projectSnippetClient';
 import type {
   MobileProjectFileDownloadResult,
   MobileProjectFileUploadParams,
   MobileProjectFileUploadResult,
 } from '../../features/media/transferClient';
+import {
+  PROJECT_READING_CAPABILITY,
+  type ProjectReadingState,
+  type ProjectReadingChange,
+} from '@tidehand/remote-protocol';
+import { flushProjectOfflineQueueOnConnect } from '../../features/projects/projectOfflineQueueRuntime';
+import type { MobileKeyValueStorage } from '../../transport/persistentStorage';
 import { useHostSessionStore } from '../../stores/remoteStores';
 
 export interface ProjectActionDeps {
+  encryptedMetaStorage: MobileKeyValueStorage;
   getActiveRpc: () => RemoteRpcClient | null;
   setProjects?: (next: MobileProjectSummary[]) => void;
 }
 
 export function useProjectActions(deps: ProjectActionDeps) {
-  const { getActiveRpc, setProjects } = deps;
+  const { getActiveRpc, encryptedMetaStorage, setProjects } = deps;
+
+  const flushOfflineProjectWrites = useCallback(
+    async (hostId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc || useHostSessionStore.getState().activeHost?.hostId !== hostId) throw new Error('HOST_NOT_CONNECTED');
+      await flushProjectOfflineQueueOnConnect(encryptedMetaStorage, hostId, rpc);
+    },
+    [getActiveRpc, encryptedMetaStorage],
+  );
 
   const caps = () => useHostSessionStore.getState().hostCapabilities;
+
+  const projectReading = useCallback(
+    async (projectId: string, change?: ProjectReadingChange) => {
+      const rpc = getActiveRpc();
+      if (!rpc || !caps().has(PROJECT_READING_CAPABILITY)) throw new Error('HOST_UPGRADE_REQUIRED');
+      return rpc.invoke<ProjectReadingState>(change ? 'projects.reading.update' : 'projects.reading.list', {
+        projectId,
+        ...change,
+      });
+    },
+    [getActiveRpc],
+  );
+  const projectSnippets = useMemo(
+    () => createProjectSnippetActions(getActiveRpc, useHostSessionStore.getState),
+    [getActiveRpc],
+  );
 
   const listProjects = useCallback(async (): Promise<MobileProjectSummary[]> => {
     const list = await listRemoteProjects(getActiveRpc(), caps());
@@ -834,6 +868,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
 
   return useMemo(
     () => ({
+      projectReading,
+      flushOfflineProjectWrites,
       listProjects,
       getProject,
       updateProject,
@@ -911,10 +947,13 @@ export function useProjectActions(deps: ProjectActionDeps) {
       rolloverProjectJournalTasks,
       getProjectFileContext,
       linkProjectMention,
+      projectSnippets,
       listProjectTasks,
       toggleProjectTask,
     }),
     [
+      projectReading,
+      flushOfflineProjectWrites,
       listProjects,
       getProject,
       updateProject,
@@ -992,6 +1031,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       rolloverProjectJournalTasks,
       getProjectFileContext,
       linkProjectMention,
+      projectSnippets,
       listProjectTasks,
       toggleProjectTask,
     ],

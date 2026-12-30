@@ -92,28 +92,39 @@ export function flowNeedsRunInput(flow: MobileFlowSummary): boolean {
   return Boolean((flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs);
 }
 
-/**
- * Resolves the in-app navigation href for a global search hit across Projects,
- * Group Chats, Flows, Schedules, and BOTs/sessions.
- */
-export function resolveGlobalSearchNavigationHref(hit: MobileGlobalSearchHit): string | null {
+export type MobileSearchTarget =
+  | { kind: 'project'; href: string }
+  | { kind: 'group' | 'bot'; id: string; sessionId?: string; href: string }
+  | { kind: 'flow' | 'schedule'; id: string; href: string };
+
+/** Resolve once for both navigation stacks. A message ID is never an entity fallback. */
+export function resolveGlobalSearchTarget(
+  hit: MobileGlobalSearchHit,
+  acl?: EffectiveAclView | null,
+): MobileSearchTarget | null {
   const projectHref = resolveGlobalSearchProjectHref(hit);
-  if (projectHref) return projectHref;
-  if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-    return `/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}`;
-  }
-  if (hit.kind === 'flow') {
-    return `/flows/${encodeURIComponent(hit.id)}`;
-  }
-  if (hit.kind === 'schedule') {
-    return hit.id ? `/schedules/${encodeURIComponent(hit.id)}` : '/schedules';
-  }
-  if (hit.botId) {
-    return hit.sessionId
-      ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
-      : `/bots/${encodeURIComponent(hit.botId)}`;
-  }
-  return null;
+  if (projectHref) return { kind: 'project', href: projectHref };
+  if (hit.kind === 'flow')
+    return hit.id ? { kind: 'flow', id: hit.id, href: `/flows/${encodeURIComponent(hit.id)}` } : null;
+  if (hit.kind === 'schedule')
+    return { kind: 'schedule', id: hit.id, href: hit.id ? `/schedules/${encodeURIComponent(hit.id)}` : '/schedules' };
+  const groupId = hit.groupChatId || (hit.kind === 'group_chat' ? hit.id : undefined);
+  const id = groupId || hit.botId || (hit.kind === 'bot' ? hit.id : undefined);
+  const sessionId = hit.sessionId;
+  if (!id?.trim() || ((hit.kind === 'message' || hit.kind === 'session') && !sessionId?.trim())) return null;
+  const modes = groupId ? acl?.groupModes : acl?.botModes;
+  if (acl && !acl.isOwner && modes && !modes[id]) return null;
+  const suffix = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+  return {
+    kind: groupId ? 'group' : 'bot',
+    id,
+    sessionId,
+    href: `/${groupId ? 'groups' : 'bots'}/${encodeURIComponent(id)}${suffix}`,
+  };
+}
+
+export function resolveGlobalSearchNavigationHref(hit: MobileGlobalSearchHit): string | null {
+  return resolveGlobalSearchTarget(hit)?.href ?? null;
 }
 
 /**

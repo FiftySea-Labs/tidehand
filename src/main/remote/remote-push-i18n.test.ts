@@ -157,6 +157,18 @@ test('createRemotePushService routes localized copy per registered device locale
   assert.equal(deliveredByDevice.get('dev-en')?.subtitle, 'Approval needed · read_file');
   assert.equal(deliveredByDevice.get('dev-en')?.quickActions?.[0]?.label, 'Allow once');
 
+  deliveredByDevice.clear();
+  await push.onAttentionCreated({
+    id: 'att-no-target',
+    runId: 'run-sched-1',
+    kind: 'approval',
+    details: { toolName: 'write_file', riskLevel: 'low', summary: 'Save a document' },
+  });
+  for (const device of ['dev-en', 'dev-zh']) {
+    assert.equal(deliveredByDevice.get(device)?.requiresUnlock, true);
+    assert.deepEqual(deliveredByDevice.get(device)?.quickActions, []);
+  }
+
   // 5. Group chat sender decouples speaking BOT id from group conversationId
   store.put(STORE_TABLES.group_chats, {
     id: 'grp-research',

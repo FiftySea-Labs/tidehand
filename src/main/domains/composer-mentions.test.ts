@@ -1041,11 +1041,17 @@ test('composer.mentionCatalog and resolveContextMentions scope files to projectI
       sessionId: projSess.id,
       requestId: 'req-proj-mention-1',
       text: `Read ${formatMentionToken('file', '01-Public/thesis.md', 'thesis.md')} and ${formatMentionToken('file', '99-Secret/private.md', 'private.md')}`,
+      contextRefs: [
+        { kind: 'dir', id: '01-Public', label: '01-Public' },
+        { kind: 'dir', id: '99-Secret', label: '99-Secret' },
+      ],
       origin: { kind: 'remote', principalId: collab.id },
     })) as { runId: string };
     const prepared = await h.domains.prepare(h.store.get<Run>('runs', sendRes.runId)!);
     const userPrompt = [...prepared.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
     assert.ok(userPrompt.includes('PUBLIC_THESIS_CONTENT'));
+    assert.match(userPrompt, /<mentioned-dir path="01-Public"[^>]*>[^<]*thesis.md/);
+    assert.doesNotMatch(userPrompt, /<mentioned-dir path="99-Secret"/);
     assert.equal(userPrompt.includes('TOP_SECRET_ALPHA'), false);
   } finally {
     await h.cleanup();

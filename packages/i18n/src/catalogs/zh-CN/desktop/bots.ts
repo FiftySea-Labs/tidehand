@@ -2,6 +2,7 @@ import type { ExactTranslation } from '../../../message';
 import type { enDesktopBots } from '../../en/desktop/bots';
 
 export const zhCNDesktopBots: ExactTranslation<typeof enDesktopBots> = {
+  'desktop.bots.copyMarkdownTranscript': '复制 Markdown',
   'desktop.bots.activeRunSAreStill': '当前仍有 {activeRunCount} 项进行中的运行，请先停止后再删除。',
   'desktop.bots.addPrompt': '+ 添加开场白',
   'desktop.bots.alsoDeleteTidehandDefaultIsolated': '同时删除搭把手默认隔离工作区文件夹',

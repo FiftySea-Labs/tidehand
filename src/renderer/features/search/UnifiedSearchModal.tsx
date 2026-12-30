@@ -12,6 +12,7 @@ import { Icon, type IconName } from '../../ui/icons';
 import { GlidingHighlight } from '../../ui/motion/GlidingHighlight';
 import { SectionErrorBoundary } from '../../ui/SectionErrorBoundary';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { PROJECT_SHORTCUTS } from '../../app/shortcuts';
 import { dispatchProjectCommand } from '../projects/useProjectPageCommands';
 import { BatchModelSwitchModal } from '../settings/BatchModelSwitchModal';
 import '../settings/settings-overview.css';
@@ -29,7 +30,10 @@ import {
 } from './engine';
 import type { SearchHitItem, SearchProvider, SearchResultGroup, SearchScope } from './types';
 
+import { buildSessionsRoute } from '../sessions/sessions-routing';
+
 interface FtsSearchHit {
+  groupChatId?: string;
   kind: 'bot' | 'group_chat' | 'flow' | 'session' | 'message' | 'schedule' | 'memory' | 'project' | 'project_file';
   id: string;
   title: string;
@@ -113,6 +117,7 @@ export interface UnifiedSearchModalProps {
   groupChats?: readonly { id: string; name: string }[];
   currentPage?: string;
   initialQuery?: string;
+  initialArchiveFilter?: 'active' | 'archived' | 'all';
   canManage?: boolean;
   onNew?: (kind: 'newBot' | 'newFlow') => void;
   onOpenGuidedCreate?: () => void;
@@ -126,7 +131,9 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
 
   const [rawQuery, setRawQuery] = createSignal(untrack(() => props.initialQuery ?? ''));
   const [selectedScope, setSelectedScope] = createSignal<SearchScope>('all');
-  const [archiveFilter, setArchiveFilter] = createSignal<'active' | 'archived' | 'all'>('active');
+  const [archiveFilter, setArchiveFilter] = createSignal<'active' | 'archived' | 'all'>(
+    untrack(() => props.initialArchiveFilter ?? 'active'),
+  );
   const [activeIndex, setActiveIndex] = createSignal(0);
   const [pointerNav, setPointerNav] = createSignal(false);
   const [ftsHits, setFtsHits] = createSignal<FtsSearchHit[]>([]);
@@ -175,14 +182,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
 
   const settingDocs = createMemo(() => buildSettingSearchDocuments(language(), settingsCtx()));
 
-  function navigateSession(path: string, sessionId?: string) {
-    if (sessionId) {
-      try {
-        sessionStorage.setItem('tidehand:jump-session', sessionId);
-      } catch {
-        // Ignore storage restrictions.
-      }
-    }
+  function navigateSession(path: string) {
     props.onClose();
     go(path);
   }
@@ -204,6 +204,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
         setSearchingFts(false);
         return;
       }
+      setFtsHits([]);
       setSearchingFts(true);
       const includeArchived = archive === 'all' ? true : archive === 'archived' ? 'only' : false;
       const timer = setTimeout(() => {
@@ -393,6 +394,18 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
 
     if (props.currentPage?.startsWith('projects/')) {
       const activeProjectId = props.currentPage.slice('projects/'.length).split('?')[0];
+      for (const command of PROJECT_SHORTCUTS) {
+        list.push({
+          id: 'cmd:' + command.id,
+          title: t(command.labelKey),
+          keywords: 'project ' + command.id,
+          icon: 'folder',
+          execute: () => {
+            props.onClose();
+            dispatchProjectCommand({ action: command.id, projectId: activeProjectId });
+          },
+        });
+      }
       list.push(
         {
           id: 'cmd:project-today-journal',
@@ -764,7 +777,19 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
       badge: ftsKindLabel(hit.kind, t),
       icon: ftsKindIcon(hit.kind),
       score: 100,
-      execute: () => navigateSession(hit.path, hit.sessionId),
+      execute: () => {
+        const entityId = hit.groupChatId ?? hit.botId;
+        if (hit.sessionId && entityId) {
+          navigateSession(
+            buildSessionsRoute({
+              kind: hit.groupChatId ? 'group' : 'bot',
+              entityId,
+              sessionId: hit.sessionId,
+              projectId: hit.projectId,
+            }),
+          );
+        } else navigateSession(hit.path);
+      },
     }));
 
     return [...sync, ...fts];

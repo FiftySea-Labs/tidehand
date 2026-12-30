@@ -1,3 +1,4 @@
+import type { createProjectSnippetActions } from '../../features/projects/projectSnippetClient';
 import type { MobileProjectFileUploadParams, MobileProjectFileUploadResult } from '../../features/media/transferClient';
 import type {
   MobileProjectBacklinkEntry,
@@ -54,7 +55,10 @@ import type {
   MobileProjectWordCountSummary,
 } from '../../features/projects/projectV6Client';
 
+import type { ProjectReadingChange, ProjectReadingState } from '@tidehand/remote-protocol';
 export interface ProjectRemoteAppActions {
+  projectReading: (projectId: string, change?: ProjectReadingChange) => Promise<ProjectReadingState>;
+  projectSnippets: ReturnType<typeof createProjectSnippetActions>;
   listProjects: () => Promise<MobileProjectSummary[]>;
   getProject: (projectId: string) => Promise<MobileProjectDetail>;
   listProjectDir: (params: {

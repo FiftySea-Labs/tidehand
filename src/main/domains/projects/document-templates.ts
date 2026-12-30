@@ -1,3 +1,4 @@
+import type { PrepareWrite } from './project-receipts';
 /**
  * Declarative document template renderer for TideHand Projects.
  *
@@ -132,7 +133,7 @@ export function renderProjectDocumentTemplate(params: {
   resolveSafeScanDir?: (relDir: string) => string | undefined;
 }): { relPath: string; content: string } {
   const now = params.now ?? new Date();
-  const baseDir = normalizeProjectRelPath(params.parentRelDir || params.template.defaultDir || '');
+  const baseDir = normalizeProjectRelPath(params.parentRelDir ?? params.template.defaultDir ?? '');
   const dateVars = buildTemplateDateVars(now);
   const safeExtra = sanitizeExtraTemplateVars(params.extraVars);
 
@@ -203,10 +204,12 @@ export function renderProjectDocumentTemplate(params: {
 }
 
 export function createProjectFileFromTemplate(params: {
+  prepareWrite?: PrepareWrite;
   project: ProjectRecord;
   template: ProjectDocumentTemplate;
   parentRelDir?: string;
   title?: string;
+  templateBody?: string;
   initialContent?: string;
   templateVars?: Record<string, string>;
   onExists?: 'error' | 'open_or_append';
@@ -269,7 +272,8 @@ export function createProjectFileFromTemplate(params: {
   }
   const onExistsMode = params.onExists ?? template.onExists ?? 'error';
   if (existsSync(absPath)) {
-    if (onExistsMode === 'open_or_append') {
+    // An existing file is an open-only result. A pending body must never be acknowledged as written.
+    if (onExistsMode === 'open_or_append' && !params.templateBody?.trim() && params.initialContent === undefined) {
       const existingBuf = readFileSync(absPath);
       return {
         relPath: canonicalRelPath,
@@ -284,13 +288,16 @@ export function createProjectFileFromTemplate(params: {
   if (!params.isOwner && isPathInImmutableDir(realRoot, absPath, immutableDirs).blocked) {
     throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: canonicalRelPath });
   }
-  const content = params.initialContent !== undefined ? params.initialContent : rendered.content;
+  const content =
+    params.initialContent ??
+    (params.templateBody?.trim() ? rendered.content.trimEnd() + '\n\n' + params.templateBody + '\n' : rendered.content);
   const byteLen = Buffer.byteLength(content, 'utf8');
   const maxBytes = params.isRemote ? MAX_PROJECT_REMOTE_EDIT_BYTES : MAX_LOCAL_TEMPLATE_BYTES;
   if (byteLen > maxBytes) {
     throw new HostError('FILE_TOO_LARGE', { relPath: canonicalRelPath, bytes: byteLen, maxBytes });
   }
   mkdirSync(dirname(absPath), { recursive: true });
-  const written = writeFileAtomicChecked(absPath, content);
+  params.prepareWrite?.(canonicalRelPath, '', content);
+  const written = writeFileAtomicChecked(absPath, content, undefined, canonicalRelPath);
   return { relPath: canonicalRelPath, kind: 'file', sha256: written.sha256 };
 }

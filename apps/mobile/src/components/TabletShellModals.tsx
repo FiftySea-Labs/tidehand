@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
-import type { UnifiedSessionItemDto } from '@tidehand/remote-protocol';
+import { buildEffectiveAclSignature, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import {
@@ -30,7 +30,6 @@ import {
   type MobileFlowImportResultState,
 } from './flow-detail/FlowImportResultModal';
 import { FlowRunInputSheet } from './FlowRunInputSheet';
-import { resolveGlobalSearchProjectHref } from '../features/projects/projectGovernanceClient';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { GroupCreateModal } from './GroupChatModals';
 import { HostSwitcherModal } from './HostSwitcherModal';
@@ -46,6 +45,8 @@ import { ScheduleEditorModal } from './ScheduleEditorModal';
 export interface TabletShellModalState {
   showHostSwitcher: boolean;
   showGlobalSearch: boolean;
+  initialQuery?: string;
+  archiveFilter?: 'active' | 'archived' | 'all';
   showCreateSheet: boolean;
   showCreateBot: boolean;
   showCreateGroupChat: boolean;
@@ -125,6 +126,19 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
       hostCapabilities: s.hostCapabilities,
     })),
   );
+  const hostScope = JSON.stringify([activeHost?.hostId, buildEffectiveAclSignature(effectiveAcl)]);
+  const lastScope = useRef(hostScope);
+  useEffect(() => {
+    if (lastScope.current === hostScope) return;
+    lastScope.current = hostScope;
+    setState((prev) => ({
+      ...prev,
+      showGlobalSearch: false,
+      initialQuery: undefined,
+      archiveFilter: undefined,
+      actionSession: null,
+    }));
+  }, [hostScope, setState]);
   const { bots, botGroups, groupChats, sidebarPrefs } = useRosterStore(
     useShallow((s) => ({
       bots: s.bots,
@@ -480,26 +494,20 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
 
       <GlobalSearchModal
         visible={state.showGlobalSearch}
+        initialQuery={state.initialQuery}
+        archiveFilter={state.archiveFilter}
         language={language}
         onSearch={searchGlobal}
-        onSelectHit={(hit) => {
-          setState((prev) => ({ ...prev, showGlobalSearch: false }));
-          const projectHref = resolveGlobalSearchProjectHref(hit);
-          if (projectHref) {
-            router.push(projectHref as Href);
-          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-            onSelectGroup(hit.groupChatId ?? hit.id);
-          } else if (hit.kind === 'flow') {
-            onSelectFlow(hit.id);
-          } else if (hit.kind === 'schedule') {
-            onSelectSchedules(hit.id || undefined);
-          } else if (hit.botId) {
-            onSelectBot(hit.botId, hit.sessionId);
-          } else if (hit.id) {
-            router.push(`/bots/${encodeURIComponent(hit.id)}` as Href);
-          }
+        onSelectHit={(target) => {
+          if (target.kind === 'project') router.push(target.href as Href);
+          else if (target.kind === 'group') onSelectGroup(target.id, target.sessionId);
+          else if (target.kind === 'bot') onSelectBot(target.id, target.sessionId);
+          else if (target.kind === 'flow') onSelectFlow(target.id);
+          else onSelectSchedules(target.id || undefined);
         }}
-        onClose={() => setState((prev) => ({ ...prev, showGlobalSearch: false }))}
+        onClose={() =>
+          setState((prev) => ({ ...prev, showGlobalSearch: false, initialQuery: undefined, archiveFilter: undefined }))
+        }
       />
     </>
   );

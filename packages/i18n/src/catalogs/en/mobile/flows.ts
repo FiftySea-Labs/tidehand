@@ -1,6 +1,9 @@
 import { defineMessages } from '../../../message';
 
 export const enMobileFlows = defineMessages('mobile.flows', {
+  'mobile.flows.limitHint': 'Enter a whole number from 1 to 1000, or leave blank for unlimited runs.',
+  'mobile.flows.endAtInvalid': 'Enter a valid date and time for this time zone.',
+  'mobile.flows.noFutureRuns': 'No runs are scheduled before this deadline.',
   'mobile.flows.1stOfMonth': '1st of month',
   'mobile.flows.5FieldCronExpression': '5-field Cron expression',
   'mobile.flows.addField': 'Add field',

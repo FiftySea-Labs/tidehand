@@ -2,7 +2,7 @@ import { Match, Show, Switch } from 'solid-js';
 import type { ProjectManifestV1, ProjectWordCountSummary } from '../../../shared/projects';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Modal } from '../../ui/components';
+import { Modal } from '../../ui/components';
 import type { ProjectActiveSelection, ProjectFileEntry, ProjectFolderViewMode } from './live-types';
 import { ProjectConflictModal } from './ProjectConflictModal';
 import { ProjectFolderCalendarView } from './ProjectFolderCalendarView';
@@ -129,10 +129,6 @@ export function ProjectStageDialogs(props: {
   onOverwriteDisk: (diskSha256: string) => void;
   onSaveConflictCopy: () => void;
   onCloseConflict: () => void;
-  pendingNavOpen: boolean;
-  onStayUnsaved: () => void;
-  onDiscardUnsaved: () => void;
-  onSaveAndLeave: () => void;
 }) {
   const { t } = usePreferences();
 
@@ -161,19 +157,6 @@ export function ProjectStageDialogs(props: {
             onClose={props.onCloseConflict}
           />
         )}
-      </Show>
-
-      <Show when={props.pendingNavOpen}>
-        <Modal title={t('desktop.projects.unsavedTitle')} onClose={props.onStayUnsaved}>
-          <p>{t('desktop.projects.unsavedDesc')}</p>
-          <div class="project-modal-actions">
-            <Action onClick={props.onStayUnsaved}>{t('desktop.projects.unsavedStay')}</Action>
-            <Action onClick={props.onDiscardUnsaved}>{t('desktop.projects.unsavedDiscard')}</Action>
-            <button type="button" class="project-neutral-cta" onClick={props.onSaveAndLeave}>
-              {t('desktop.projects.unsavedSaveAndLeave')}
-            </button>
-          </div>
-        </Modal>
       </Show>
     </>
   );

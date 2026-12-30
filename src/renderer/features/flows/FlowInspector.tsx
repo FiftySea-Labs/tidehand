@@ -62,6 +62,9 @@ export function FlowInspector(props: {
   stepResults?: Record<string, FlowStepExecutionState>;
   onSelectStep?: (stepId: string | undefined) => void;
   onEditBasics?: () => void;
+  instructionDrafts?: Record<string, string>;
+  onDraftInstruction?: (id: string, value: string) => void;
+  registerFlush?: (flush: (() => void) | undefined) => void;
   onUpdateStep?: (stepId: string, patch: Partial<FlowStep>) => void;
   onSetConnection?: (fromStepId: string, targetStepId: string | undefined, branch?: FlowBranch) => void;
   onRunFromStep?: (stepId: string) => void;
@@ -763,6 +766,9 @@ export function FlowInspector(props: {
           <FlowNodeInspector
             flow={props.flow}
             step={step()}
+            instructionDraft={props.instructionDrafts?.[step().id]}
+            onDraftInstruction={props.onDraftInstruction}
+            registerFlush={props.registerFlush}
             isLoopTarget={loopTargetIds().has(step().id)}
             stepState={props.stepResults?.[step().id]}
             readOnly={props.flow.archived}

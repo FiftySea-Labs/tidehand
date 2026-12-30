@@ -9,6 +9,8 @@ import {
   type SessionHubStatusFilter,
 } from '@tidehand/composer-kit';
 import {
+  buildEffectiveAclSignature,
+  isReusableEmptySession,
   type EntityAttentionEntry,
   LEGACY_DEFAULT_SESSION_SENTINEL,
   resolveClientConnectionIndicator,
@@ -17,7 +19,8 @@ import {
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
-import { invoke } from '../../app/host';
+import { createHostQuery, invoke } from '../../app/host';
+import { beginManualMarkUnreadSuppression, clearManualMarkUnreadSuppression } from '../../app/unread-suppression';
 import { go } from '../../app/navigation';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
 import { useAttentionGraceSettle } from '../../app/useAttentionGraceSettle';
@@ -29,6 +32,7 @@ import type { Bot } from '../bots/live-types';
 import type { GroupChat } from '../groups/live-types';
 import type { ProjectListItem } from '../projects/live-types';
 import type { RemoteHostPublicEntry } from '../remote/remote-clients-types';
+import { SessionHistorySearch } from './SessionHistorySearch';
 import { SessionListCard } from './SessionListCard';
 import { readSessionsPrefs, writeSessionsPrefs, type SessionsViewPrefs } from './sessions-prefs';
 import { buildSessionsRoute } from './sessions-routing';
@@ -91,6 +95,30 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   const [groupBy, setGroupBy] = createSignal<SessionHubGroupBy>(initialPrefs.groupBy);
   const [density, setDensity] = createSignal<SessionHubDensity>(initialPrefs.density);
   const [filterQuery, setFilterQuery] = createSignal('');
+  const [searchTerm, setSearchTerm] = createSignal('');
+  createEffect(
+    () => filterQuery().trim(),
+    (query) => {
+      setSearchTerm('');
+      if (!query) return;
+      const timer = setTimeout(() => setSearchTerm(query), 160);
+      return () => clearTimeout(timer);
+    },
+  );
+  const search = createHostQuery<SessionsOverviewResponseDto>(
+    'sessions.overview',
+    () => {
+      if (!searchTerm() || searchTerm() !== filterQuery().trim()) return undefined;
+      const status = props.statusFilter;
+      return {
+        query: searchTerm(),
+        includeAutomation: props.includeAutomation,
+        status: status === 'all' || status === 'archived' ? status : 'active',
+      };
+    },
+    true,
+    { scopes: ['bot_sessions', 'group_sessions', 'runs', 'attention', 'projects', 'bots', 'group_chats'] },
+  );
   const [recentExpanded, setRecentExpanded] = createSignal(false);
   const [collapsedGroups, setCollapsedGroups] = createSignal<Set<string>>(readCollapsedGroups(props.activeHostId));
   const [optimisticPatches, setOptimisticPatches] = createSignal<
@@ -169,8 +197,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     density() !== 'comfortable' ||
     props.includeAutomation;
 
-  const effectiveItems = createMemo(() => {
-    const raw = props.overview?.items ?? [];
+  const patched = (raw: UnifiedSessionItemDto[]) => {
     const patches = optimisticPatches();
     if (Object.keys(patches).length === 0) return raw;
     const out: UnifiedSessionItemDto[] = [];
@@ -184,7 +211,11 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
       out.push({ ...item, ...patch });
     }
     return out;
-  });
+  };
+  const allItems = createMemo(() => patched(props.overview?.items ?? []));
+  const effectiveItems = createMemo(() =>
+    searchTerm() && searchTerm() === filterQuery().trim() && search.data() ? patched(search.data()!.items) : allItems(),
+  );
 
   const selectedSessionKey = createMemo(() => {
     if (!props.selectedSessionId) return undefined;
@@ -216,7 +247,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
       hostId: props.activeHostId,
       statusFilter: props.statusFilter,
       loaded: Boolean(props.overview),
-      keys: effectiveItems()
+      keys: allItems()
         .filter((item) => isSessionNeedsAttention(item))
         .map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`),
     }),
@@ -375,6 +406,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
         });
       }
       props.onRefresh();
+      if (searchTerm()) search.refresh();
     } catch {
       patchItemOptimistic(item, { pinned: item.pinned });
       toast.error(t('desktop.sessions.actionFailed'));
@@ -384,48 +416,73 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   async function handleToggleRead(item: SessionHubItemLike) {
     const isUnread =
       item.runtimeSummary.unreadDone || item.runtimeSummary.hasUnreadMessage || item.runtimeSummary.state === 'error';
+    const latch = isUnread ? undefined : beginManualMarkUnreadSuppression(item.kind, item.entityId, item.sessionId);
     try {
-      if (item.kind === 'bot') {
-        await invoke(isUnread ? 'conversations.markRead' : 'conversations.markUnread', {
-          botId: item.entityId,
-          sessionId: item.sessionId,
-        });
-      } else {
-        await invoke(isUnread ? 'groupChats.sessions.markRead' : 'groupChats.sessions.markUnread', {
-          groupChatId: item.entityId,
-          groupSessionId: item.sessionId,
-        });
-      }
+      const bot = item.kind === 'bot';
+      const rpc = bot
+        ? isUnread
+          ? 'conversations.markRead'
+          : 'conversations.markUnread'
+        : isUnread
+          ? 'groupChats.sessions.markRead'
+          : 'groupChats.sessions.markUnread';
+      const result = await invoke<{
+        lastAssistantMessageAt?: number;
+        lastBotMessageAt?: number;
+        latestActivityAt?: number;
+      }>(
+        rpc,
+        bot
+          ? { botId: item.entityId, sessionId: item.sessionId }
+          : { groupChatId: item.entityId, groupSessionId: item.sessionId },
+      );
+      if (isUnread) clearManualMarkUnreadSuppression(item.kind, item.entityId, item.sessionId);
+      const reply = bot ? result?.lastAssistantMessageAt : result?.lastBotMessageAt;
+      latch?.confirm(item.sessionId, Math.max(reply ?? 0, result?.latestActivityAt ?? 0) || undefined);
       props.onRefresh();
+      if (searchTerm()) search.refresh();
     } catch {
+      latch?.rollback();
       toast.error(t('desktop.sessions.actionFailed'));
     }
   }
 
+  const cancelling = new Set<string>();
   async function handleStopSession(item: SessionHubItemLike) {
+    const key = item.kind + ':' + item.sessionId;
+    if (cancelling.has(key)) return;
+    cancelling.add(key);
     try {
-      const runs = await invoke<Run[]>(
-        'runs.list',
-        item.kind === 'bot' ? { botId: item.entityId, limit: 20 } : { limit: 30 },
-      );
-      const activeRun = (runs ?? []).find((run) => {
-        if (
-          run.status === 'succeeded' ||
-          run.status === 'failed' ||
-          run.status === 'cancelled' ||
-          run.status === 'interrupted'
-        ) {
-          return false;
-        }
-        return item.kind === 'bot'
-          ? run.request.target.sessionId === item.sessionId
-          : (run.request.target.groupSessionId ?? run.request.target.sessionId) === item.sessionId;
-      });
-      if (!activeRun) return;
-      await invoke('runs.cancel', { runId: activeRun.id });
-      props.onRefresh();
+      let runId = item.activeRunId;
+      if (!runId) {
+        const runs = await invoke<Run[]>(
+          'runs.list',
+          item.kind === 'bot'
+            ? { botId: item.entityId, sessionId: item.sessionId }
+            : { groupChatId: item.entityId, groupSessionId: item.sessionId },
+        );
+        runId = runs.find((run) => {
+          if (!['running', 'preparing', 'dispatching', 'waiting_input', 'waiting_approval'].includes(run.status))
+            return false;
+          return item.kind === 'bot'
+            ? run.request.executor.kind === 'bot' &&
+                run.request.executor.id === item.entityId &&
+                run.request.target.sessionId === item.sessionId &&
+                !run.request.target.groupChatId
+            : run.request.target.groupChatId === item.entityId && run.request.target.groupSessionId === item.sessionId;
+        })?.id;
+      }
+      if (!runId) {
+        toast.info(t('desktop.sessions.noRunningTask'));
+        return;
+      }
+      await invoke('runs.cancel', { runId });
     } catch {
       toast.error(t('desktop.sessions.actionFailed'));
+    } finally {
+      cancelling.delete(key);
+      props.onRefresh();
+      if (searchTerm()) search.refresh();
     }
   }
 
@@ -448,6 +505,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
         await invoke('groupChats.sessions.archive', { groupChatId: item.entityId, groupSessionId: item.sessionId });
       }
       props.onRefresh();
+      if (searchTerm()) search.refresh();
       const restoreTarget = { ...item, version: updatedVersion };
       toast.info(t('desktop.sessions.archivedToast'), {
         action: { label: t('desktop.sessions.undo'), onClick: () => void handleRestore(restoreTarget) },
@@ -471,6 +529,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
         await invoke('groupChats.sessions.restore', { groupChatId: item.entityId, groupSessionId: item.sessionId });
       }
       props.onRefresh();
+      if (searchTerm()) search.refresh();
     } catch {
       patchItemOptimistic(item, { archived: true });
       toast.error(t('desktop.sessions.actionFailed'));
@@ -488,6 +547,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
         });
       }
       props.onRefresh();
+      if (searchTerm()) search.refresh();
     } catch {
       toast.error(t('desktop.sessions.actionFailed'));
     }
@@ -516,6 +576,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
         });
       }
       props.onRefresh();
+      if (searchTerm()) search.refresh();
     } catch {
       patchItemOptimistic(target.item, { title: target.item.title });
       toast.error(t('desktop.sessions.actionFailed'));
@@ -556,6 +617,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
       }
       props.onSessionDeleted?.(item.kind, item.sessionId);
       props.onRefresh();
+      if (searchTerm()) search.refresh();
       if (props.selectedSessionId === item.sessionId) go('sessions');
     } catch {
       patchItemOptimistic(item, { _deleted: false });
@@ -564,55 +626,37 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
   }
 
   async function handleCreateSession(target: { kind: 'bot' | 'group'; entityId: string; projectId?: string }) {
-    if (creating()) return;
+    if (creating() || !canWriteItem(target)) return;
     setNewMenuOpen(false);
-    const existingEmpty = effectiveItems().find(
-      (item) =>
-        !item.archived &&
-        item.purpose === 'chat' &&
-        item.kind === target.kind &&
-        item.entityId === target.entityId &&
-        (item.projectId ?? '') === (target.projectId ?? '') &&
-        item.turnCount === 0 &&
-        item.runtimeSummary.state === 'idle',
-    );
-    if (existingEmpty) {
-      handleSelectSession(existingEmpty);
-      toast.info(t('common.session.alreadyEmptyHint'));
-      return;
-    }
-
+    const scope = () =>
+      JSON.stringify([props.activeHostId, buildEffectiveAclSignature(activeRemoteHost()?.effectiveAcl)]);
+    const initial = scope();
+    const current = () => initial === scope() && canWriteItem(target);
     setCreating(true);
     try {
-      if (target.kind === 'bot') {
-        const created = await invoke<{ id: string }>('conversations.create', {
-          botId: target.entityId,
-          ...(target.projectId ? { projectId: target.projectId } : {}),
-        });
-        props.onRefresh();
-        go(
-          buildSessionsRoute({
-            kind: 'bot',
-            entityId: target.entityId,
-            sessionId: created.id,
-            ...(target.projectId ? { projectId: target.projectId } : {}),
-          }),
-        );
-      } else {
-        const created = await invoke<{ id: string }>('groupChats.sessions.create', {
-          groupChatId: target.entityId,
-          ...(target.projectId ? { projectId: target.projectId } : {}),
-        });
-        props.onRefresh();
-        go(
-          buildSessionsRoute({
-            kind: 'group',
-            entityId: target.entityId,
-            sessionId: created.id,
-            ...(target.projectId ? { projectId: target.projectId } : {}),
-          }),
-        );
+      const local = !props.overview?.legacyFallback && allItems().find((item) => isReusableEmptySession(item, target));
+      const checked =
+        !local && !props.overview?.legacyFallback
+          ? await invoke<SessionsOverviewResponseDto>('sessions.overview', { status: 'active', emptyFor: target })
+          : undefined;
+      if (!current()) return;
+      const existing = local || checked?.items.find((item) => isReusableEmptySession(item, target));
+      if (existing) {
+        handleSelectSession(existing);
+        toast.info(t('common.session.alreadyEmptyHint'));
+        return;
       }
+      const created = await invoke<{ id: string }>(
+        target.kind === 'bot' ? 'conversations.create' : 'groupChats.sessions.create',
+        {
+          ...(target.kind === 'bot' ? { botId: target.entityId } : { groupChatId: target.entityId }),
+          ...(target.projectId ? { projectId: target.projectId } : {}),
+        },
+      );
+      if (!current()) return;
+      props.onRefresh();
+      if (searchTerm()) search.refresh();
+      go(buildSessionsRoute({ ...target, sessionId: created.id }));
       props.onNavigate();
     } catch {
       toast.error(t('desktop.sessions.actionFailed'));
@@ -777,6 +821,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
             </button>
           </Show>
         </div>
+        <SessionHistorySearch sidebar={props} query={filterQuery().trim()} />
       </div>
 
       <Show when={props.overview?.legacyFallback}>
@@ -794,7 +839,15 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
             when={partitioned().filteredTotal > 0 || partitioned().groups.length > 0}
             fallback={
               <div class="sessions-empty-state">
-                <p>{filterQuery().trim() ? t('desktop.sessions.noSearchMatch') : t('desktop.sessions.emptyList')}</p>
+                <p>
+                  {!filterQuery().trim()
+                    ? t('desktop.sessions.emptyList')
+                    : !searchTerm() || search.loading()
+                      ? t('desktop.sessions.searching')
+                      : search.error()
+                        ? t('desktop.sessions.actionFailed')
+                        : t('desktop.sessions.noSearchMatch')}
+                </p>
                 <Show when={filterQuery().trim()}>
                   <button
                     type="button"

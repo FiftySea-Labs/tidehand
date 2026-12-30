@@ -1,9 +1,13 @@
+import { ProjectAdaptiveStage } from '../../../src/features/projects/ProjectAdaptiveStage';
+import { canWriteOffline } from '../../../src/features/projects/projectWriteAccess';
+import { ProjectDraftEditor } from '../../../src/features/projects/quick-capture/ProjectDraftEditor';
+import { ProjectSyncAction } from '../../../src/features/projects/quick-capture/OfflineProjectItems';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, View } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { PaneWidthProvider, useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
@@ -71,10 +75,9 @@ import { useProjectLiveWatch } from '../../../src/features/projects/useProjectLi
 import { useProjectMediaDrop } from '../../../src/features/projects/useProjectMediaDrop';
 import { MobileProjectSecondaryLockScreen } from '../../../src/features/projects/MobileProjectLockGate';
 import { useProjectPdfCitations } from '../../../src/features/projects/useProjectPdfCitations';
-import { executeMobileProjectEntryDialog } from '../../../src/features/projects/projectEntrySubmit';
+import { useProjectEntrySubmit } from '../../../src/features/projects/useProjectEntrySubmit';
 import { useProjectDetailOperations } from '../../../src/features/projects/useProjectDetailOperations';
 import { useProjectWikiResolver } from '../../../src/features/projects/useProjectWikiResolver';
-import { tMobile } from '../../../src/i18n';
 import {
   makeProjectFsEventKey,
   useFlowStore,
@@ -225,6 +228,7 @@ export default function ProjectDetailScreen() {
     setDetail(null);
     setAllConvs([]);
     setDirData(null);
+    setPhoneTab('chat');
     setSchedules(null);
     setChanges([]);
     setRelatedConvs([]);
@@ -245,13 +249,16 @@ export default function ProjectDetailScreen() {
     onSelectEntity: setActiveEntity,
   });
 
+  useEffect(() => {
+    if (useWideSplit && openedFile) setPhoneTab('files');
+  }, [openedFile, useWideSplit]);
   const prevWideTierRef = useRef(padGeo.shouldDefaultSplitChat);
   useEffect(() => {
     if (prevWideTierRef.current && !padGeo.shouldDefaultSplitChat && openedFile) setPadShowSplitChat(false);
     prevWideTierRef.current = padGeo.shouldDefaultSplitChat;
   }, [openedFile, padGeo.shouldDefaultSplitChat]);
 
-  const { refreshMetadata, refreshDir } = useProjectStudioLoaders({
+  const { refreshMetadata, refreshDir, directoryState } = useProjectStudioLoaders({
     projectId,
     cacheFence,
     isOnline,
@@ -282,9 +289,6 @@ export default function ProjectDetailScreen() {
     searchProject,
     getProjectPropertiesSummary,
   });
-
-  useEffect(() => void refreshMetadata(), [refreshMetadata]);
-  useEffect(() => void refreshDir(), [refreshDir]);
 
   const handleReloadOpenedFile = useCallback(
     (relPath: string) => {
@@ -452,37 +456,22 @@ export default function ProjectDetailScreen() {
     setSettingsOpen(true);
   }, [detail, projectId]);
 
-  const submitEntryDialog = useCallback(async () => {
-    if (!projectId || !entryDialog) return;
-    const cur = entryDialog;
-    if (cur.mode !== 'move' && !(cur.mode === 'create' && cur.templateId) && !cur.value.trim()) return;
-    setEntryDialog(null);
-    try {
-      const outcome = await executeMobileProjectEntryDialog({
-        projectId,
-        relDir,
-        dialog: cur,
-        createProjectEntry,
-        renameProjectEntry,
-        moveProjectEntry,
-      });
-      await refreshDir();
-      if (outcome?.createdRelPath && outcome.createdKind === 'file')
-        void openFileRelPath(outcome.createdRelPath, false);
-    } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-    }
-  }, [
-    createProjectEntry,
-    entryDialog,
-    language,
-    moveProjectEntry,
-    openFileRelPath,
+  const knownDirectory = !relDir || dirData?.relDir === relDir;
+  const { submitEntryDialog, draft, setDraft } = useProjectEntrySubmit({
+    offline: !isOnline,
+    cacheFence,
+    knownDirectory,
     projectId,
-    refreshDir,
     relDir,
+    entryDialog,
+    setEntryDialog,
+    createProjectEntry,
     renameProjectEntry,
-  ]);
+    moveProjectEntry,
+    language,
+    refreshDir,
+    openFileRelPath,
+  });
 
   const handleSelectFile = useCallback(
     (entry: MobileProjectFileEntry) => {
@@ -794,6 +783,10 @@ export default function ProjectDetailScreen() {
     [listProjectTimeline],
   );
 
+  const canCreateOffline = Boolean(
+    !isOnline && knownDirectory && cacheFence && projectId && canWriteOffline(cacheFence, projectId),
+  );
+
   const renderFileBrowser = (selectedPath?: string) => (
     <MobileProjectFileBrowser
       theme={theme}
@@ -801,7 +794,10 @@ export default function ProjectDetailScreen() {
       projectId={projectId}
       fenceKey={`${activeHost?.hostId || 'default'}:${cacheFence?.principalId ?? 'owner'}:${cacheFence?.aclVersion ?? 0}`}
       relDir={relDir}
-      dirData={dirData}
+      dirData={dirData?.relDir === relDir ? dirData : null}
+      directoryState={directoryState}
+      onRetryDirectory={refreshDir}
+      syncAction={<ProjectSyncAction fence={cacheFence} project={rosterSummary} online={isOnline} />}
       selectedRelPath={selectedPath}
       filter={fileFilter}
       sort={fileSort}
@@ -825,6 +821,7 @@ export default function ProjectDetailScreen() {
       onFilterChange={setFileFilter}
       onSortToggle={() => setFileSort((s) => (s === 'name' ? 'recent' : 'name'))}
       onSearchChange={setSearchQuery}
+      canCreateOffline={canCreateOffline}
       onOpenCreate={() => setEntryDialog({ mode: 'create', kind: 'md', value: 'note.md' })}
       onAddFiles={(src) => void handleAddProjectFiles(src)}
       onLoadThumb={projectId && isOnline ? handleLoadProjectThumb : undefined}
@@ -947,14 +944,12 @@ export default function ProjectDetailScreen() {
     onCloseOpenedFile: () => fileEditing.confirmLeaveIfDirty(() => setOpenedFile(null)),
   });
 
-  const rosterProject = projects.find((p) => p.id === projectId);
-
   return (
     <MobileProjectSecondaryLockScreen
       projectId={projectId}
-      projectName={detail?.project.name ?? rosterProject?.name ?? ''}
+      projectName={detail?.project.name ?? rosterSummary?.name ?? ''}
       enabled={Boolean(
-        rosterProject?.secondaryLock || detail?.project.secondaryLock || detail?.manifest?.secondaryLock,
+        rosterSummary?.secondaryLock || detail?.project.secondaryLock || detail?.manifest?.secondaryLock,
       )}
       theme={theme}
       language={language}
@@ -969,7 +964,7 @@ export default function ProjectDetailScreen() {
           useWideSplit={useWideSplit}
           showNewChat={canChatInProject && (useWideSplit || phoneTab === 'chat')}
           showTodayJournal={
-            canEdit && isOnline && isMobileProjectJournalVisible(detail, rosterProject?.dailyNoteEnabled)
+            canEdit && isOnline && isMobileProjectJournalVisible(detail, rosterSummary?.dailyNoteEnabled)
           }
           showHistory={!useWideSplit && boundMembers.length > 0}
           showSettings={showSettings}
@@ -1005,107 +1000,113 @@ export default function ProjectDetailScreen() {
         />
 
         <MobileProjectOfflineBanner theme={theme} language={language} visible={!isOnline} />
+        {draft && draft.projectId === projectId && canWriteOffline(draft, draft.projectId) && (
+          <ProjectDraftEditor draft={draft} onClose={() => setDraft(undefined)} />
+        )}
 
         {loading ? (
           <View style={styles.centerWrap}>
             <ActivityIndicator color={theme.colors.accent} />
           </View>
-        ) : useWideSplit ? (
-          <View style={styles.padBody}>
-            <View
-              style={[
-                styles.padRail,
-                {
-                  width: padRailWidth,
-                  backgroundColor: theme.colors.surface,
-                  borderRightColor: theme.colors.border,
-                },
-              ]}
-            >
-              <PaneWidthProvider width={padRailWidth}>
-                <View style={styles.padSegMargin}>
+        ) : (
+          <ProjectAdaptiveStage
+            wide={useWideSplit}
+            split={!!openedFile}
+            chatWidth={padChatWidth}
+            border={theme.colors.border}
+            navigation={
+              useWideSplit ? (
+                <View
+                  style={[
+                    styles.padRail,
+                    {
+                      width: padRailWidth,
+                      backgroundColor: theme.colors.surface,
+                      borderRightColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <PaneWidthProvider width={padRailWidth}>
+                    <View style={styles.padSegMargin}>
+                      <MobileSlidingSegmentedControl
+                        theme={theme}
+                        options={padRailOptions}
+                        value={padRailTab}
+                        onChange={(nextTab) => {
+                          setPadRailTab(nextTab);
+                          if (nextTab === 'files') void refreshDir();
+                          else if (nextTab === 'history') void refreshMetadata();
+                        }}
+                      />
+                    </View>
+                    {padRailTab === 'files' ? (
+                      renderFileBrowser(openedFile?.relPath)
+                    ) : padRailTab === 'history' ? (
+                      <MobileProjectConversationsList
+                        theme={theme}
+                        language={language}
+                        conversations={enrichedConvs}
+                        boundMembers={boundMembers}
+                        activeSessionId={effectiveSessionId}
+                        openedFileRelPath={openedFile?.relPath}
+                        canManageSessions={canChatInProject}
+                        canExportSessions={isOnline}
+                        canSaveToNote={canEdit && isOnline}
+                        onSelectConversation={(conv) =>
+                          openConversationTarget(conv.kind, conv.entityId, conv.sessionId)
+                        }
+                        onSearchConversations={convActions.handleSearchProjectConversations}
+                        onStop={convActions.handleStopConversation}
+                        onTogglePin={convActions.handleTogglePinConversation}
+                        onRename={convActions.handleRenameConversation}
+                        onMarkRead={convActions.handleMarkConversationRead}
+                        onCompact={convActions.handleCompactConversation}
+                        onExport={convActions.handleExportConversation}
+                        onSaveToNote={convActions.handleSaveConversationToNote}
+                        onOpenInFullPage={convActions.handleOpenInFullPage}
+                        onOpenRefFile={openProjectFileFromSheet}
+                        onArchive={convActions.handleArchiveConversation}
+                        onRestore={convActions.handleRestoreConversation}
+                        onDelete={convActions.handleDeleteConversation}
+                        onCleanupEmpty={convActions.handleCleanupEmptyConversations}
+                      />
+                    ) : padRailTab === 'flows' ? (
+                      renderFlowsView()
+                    ) : (
+                      renderTasksView()
+                    )}
+                  </PaneWidthProvider>
+                </View>
+              ) : (
+                <View style={[styles.phoneSegBar, { borderBottomColor: theme.colors.border }]}>
                   <MobileSlidingSegmentedControl
                     theme={theme}
-                    options={padRailOptions}
-                    value={padRailTab}
-                    onChange={(nextTab) => {
-                      setPadRailTab(nextTab);
-                      if (nextTab === 'files') void refreshDir();
-                      else if (nextTab === 'history') void refreshMetadata();
-                    }}
+                    options={phoneTabOptions}
+                    value={phoneTab}
+                    onChange={(nextTab) =>
+                      fileEditing.confirmLeaveIfDirty(() => {
+                        setPhoneTab(nextTab);
+                        if (nextTab === 'files') void refreshDir();
+                      })
+                    }
                   />
                 </View>
-                {padRailTab === 'files' ? (
-                  renderFileBrowser(openedFile?.relPath)
-                ) : padRailTab === 'history' ? (
-                  <MobileProjectConversationsList
-                    theme={theme}
-                    language={language}
-                    conversations={enrichedConvs}
-                    boundMembers={boundMembers}
-                    activeSessionId={effectiveSessionId}
-                    openedFileRelPath={openedFile?.relPath}
-                    canManageSessions={canChatInProject}
-                    canExportSessions={isOnline}
-                    canSaveToNote={canEdit && isOnline}
-                    onSelectConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
-                    onSearchConversations={convActions.handleSearchProjectConversations}
-                    onStop={convActions.handleStopConversation}
-                    onTogglePin={convActions.handleTogglePinConversation}
-                    onRename={convActions.handleRenameConversation}
-                    onMarkRead={convActions.handleMarkConversationRead}
-                    onCompact={convActions.handleCompactConversation}
-                    onExport={convActions.handleExportConversation}
-                    onSaveToNote={convActions.handleSaveConversationToNote}
-                    onOpenInFullPage={convActions.handleOpenInFullPage}
-                    onOpenRefFile={openProjectFileFromSheet}
-                    onArchive={convActions.handleArchiveConversation}
-                    onRestore={convActions.handleRestoreConversation}
-                    onDelete={convActions.handleDeleteConversation}
-                    onCleanupEmpty={convActions.handleCleanupEmptyConversations}
-                  />
-                ) : padRailTab === 'flows' ? (
-                  renderFlowsView()
-                ) : (
-                  renderTasksView()
-                )}
-              </PaneWidthProvider>
-            </View>
-
-            <View style={styles.padStage}>
-              {openedFile ? (
-                <View style={[styles.padDocPane, { borderRightColor: theme.colors.border }]}>
-                  {renderFileViewer(true)}
-                </View>
-              ) : null}
-              {!openedFile || padShowSplitChat ? (
-                <View style={openedFile ? [styles.padChatSplit, { width: padChatWidth }] : styles.padChatFull}>
-                  {renderChatPane()}
-                </View>
-              ) : null}
-            </View>
-          </View>
-        ) : (
-          <View style={styles.root}>
-            <View style={[styles.phoneSegBar, { borderBottomColor: theme.colors.border }]}>
-              <MobileSlidingSegmentedControl
-                theme={theme}
-                options={phoneTabOptions}
-                value={phoneTab}
-                onChange={(nextTab) =>
-                  fileEditing.confirmLeaveIfDirty(() => {
-                    setPhoneTab(nextTab);
-                    if (nextTab === 'files') void refreshDir();
-                  })
-                }
-              />
-            </View>
-
-            {phoneTab === 'chat' ? renderChatPane() : null}
-            {phoneTab === 'files' ? (openedFile ? renderFileViewer(false) : renderFileBrowser()) : null}
-            {phoneTab === 'flows' ? renderFlowsView() : null}
-            {phoneTab === 'tasks' ? renderTasksView() : null}
-          </View>
+              )
+            }
+            viewer={openedFile && (useWideSplit || phoneTab === 'files') ? renderFileViewer(useWideSplit) : null}
+            chat={(useWideSplit ? !openedFile || padShowSplitChat : phoneTab === 'chat') ? renderChatPane() : null}
+            other={
+              useWideSplit
+                ? null
+                : phoneTab === 'files' && !openedFile
+                  ? renderFileBrowser()
+                  : phoneTab === 'flows'
+                    ? renderFlowsView()
+                    : phoneTab === 'tasks'
+                      ? renderTasksView()
+                      : null
+            }
+          />
         )}
 
         <MobileProjectStudioOverlays
@@ -1171,7 +1172,7 @@ export default function ProjectDetailScreen() {
           }
           onClearOpenedFile={() => setOpenedFile(null)}
           onChangeEntryDialog={setEntryDialog}
-          onSubmitEntryDialog={() => void submitEntryDialog()}
+          onSubmitEntryDialog={submitEntryDialog}
           onCloseSettings={() => setSettingsOpen(false)}
           onCloseRunInputFlow={() => setRunInputFlow(null)}
           onCloseScheduleEditor={() => setScheduleEditorOpen(false)}

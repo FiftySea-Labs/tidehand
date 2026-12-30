@@ -20,6 +20,7 @@ export type MobileProjectEntryDialogState =
       value: string;
       templateId?: string;
       templateDir?: string;
+      targetDir?: string;
       templateOnExists?: 'error' | 'open_or_append';
       templateLabel?: string;
     }
@@ -28,6 +29,7 @@ export type MobileProjectEntryDialogState =
   | null;
 
 export function MobileProjectModals(props: {
+  relDir?: string;
   theme: MobileTheme;
   language: MobileLanguage;
   isOwner: boolean;
@@ -56,7 +58,7 @@ export function MobileProjectModals(props: {
   entryDialog: MobileProjectEntryDialogState;
   documentTemplates?: readonly MobileProjectDocumentTemplate[];
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
-  onSubmitEntryDialog: () => void;
+  onSubmitEntryDialog: (afterDismiss: (action: () => void) => void) => void;
   onAddFiles?: (source: 'camera' | 'photos' | 'files' | 'scan') => void;
   onRecordAudio?: () => void;
   uploadingFiles?: boolean;
@@ -323,16 +325,29 @@ export function MobileProjectModals(props: {
               },
             ]}
           >
-            {browsingMoveDir && props.entryDialog?.mode === 'move' && props.onListDir ? (
+            {browsingMoveDir &&
+            (props.entryDialog?.mode === 'move' || props.entryDialog?.mode === 'create') &&
+            props.onListDir ? (
               <MobileProjectDirectoryPickerContent
                 theme={theme}
                 language={language}
-                title={tMobile(language, 'mobile.projects.move')}
-                initialDir={props.entryDialog.value}
+                title={tMobile(
+                  language,
+                  props.entryDialog.mode === 'move' ? 'mobile.projects.move' : 'mobile.projects.saveToFolder',
+                )}
+                initialDir={
+                  props.entryDialog.mode === 'move'
+                    ? props.entryDialog.value
+                    : (props.entryDialog.targetDir ?? props.relDir ?? '')
+                }
                 onListDir={props.onListDir}
                 onSelectSingle={(dir) => {
                   props.onChangeEntryDialog(
-                    props.entryDialog?.mode === 'move' ? { ...props.entryDialog, value: dir } : props.entryDialog,
+                    props.entryDialog?.mode === 'move'
+                      ? { ...props.entryDialog, value: dir }
+                      : props.entryDialog?.mode === 'create'
+                        ? { ...props.entryDialog, targetDir: dir }
+                        : props.entryDialog,
                   );
                 }}
                 onDone={() => setBrowsingMoveDir(false)}
@@ -456,6 +471,8 @@ export function MobileProjectModals(props: {
                             onPress={() =>
                               props.onChangeEntryDialog({
                                 mode: 'create',
+                                targetDir:
+                                  props.entryDialog?.mode === 'create' ? props.entryDialog.targetDir : undefined,
                                 kind: k,
                                 value: defaultName,
                               })
@@ -484,6 +501,8 @@ export function MobileProjectModals(props: {
                             onPress={() =>
                               props.onChangeEntryDialog({
                                 mode: 'create',
+                                targetDir:
+                                  props.entryDialog?.mode === 'create' ? props.entryDialog.targetDir : undefined,
                                 kind: 'md',
                                 value: '',
                                 templateId: tpl.id,
@@ -507,8 +526,30 @@ export function MobileProjectModals(props: {
                     </View>
                   </>
                 ) : null}
+                {props.entryDialog?.mode === 'create' ? (
+                  <Pressable
+                    testID="projectEntry.directory"
+                    accessibilityRole="button"
+                    disabled={!props.onListDir || !!props.entryDialog.templateDir}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12 }}
+                    onPress={() => setBrowsingMoveDir(true)}
+                  >
+                    <Text style={{ color: theme.colors.muted }}>
+                      {tMobile(language, 'mobile.projects.saveToFolder')}
+                    </Text>
+                    <Text numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, color: theme.colors.text }}>
+                      {props.entryDialog.templateDir || (props.entryDialog.targetDir ?? props.relDir) || '/'}
+                    </Text>
+                    {props.onListDir && !props.entryDialog.templateDir && (
+                      <Text style={{ color: theme.colors.text }}>
+                        {tMobile(language, 'mobile.projects.chooseFolder')}
+                      </Text>
+                    )}
+                  </Pressable>
+                ) : null}
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
                   <TextInput
+                    selectTextOnFocus={props.entryDialog?.mode === 'create' && props.entryDialog.value === 'note.md'}
                     value={props.entryDialog?.value ?? ''}
                     onChangeText={(value) =>
                       props.onChangeEntryDialog(props.entryDialog ? { ...props.entryDialog, value } : null)
@@ -559,7 +600,7 @@ export function MobileProjectModals(props: {
                   <Pressable
                     onPress={() => {
                       setBrowsingMoveDir(false);
-                      props.onSubmitEntryDialog();
+                      props.onSubmitEntryDialog(runAfterEntryDialogDismiss);
                     }}
                     style={[styles.saveBtn, { backgroundColor: theme.colors.ctaNeutral }]}
                   >

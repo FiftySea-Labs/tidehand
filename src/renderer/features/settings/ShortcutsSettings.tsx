@@ -76,6 +76,7 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
     notifyHostRecording(true);
 
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === 'Escape') {
@@ -84,7 +85,7 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
       }
       const chord = eventToShortcutChord(event);
       if (!chord) return;
-      if (isGlobalShortcutId(id)) {
+      if (isGlobalShortcutId(id) || APP_SHORTCUT_DEFINITIONS.some((def) => def.id === id && def.scope === 'project')) {
         const validation = validateGlobalShortcutChord(chord);
         if (!validation.valid) {
           stopRecording();
@@ -149,6 +150,9 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
                       <div class="setting-label">
                         <span>
                           {t(def.labelKey)}
+                          <Show when={def.scope === 'project'}>
+                            <span class="muted"> · {t('desktop.base.projects')}</span>
+                          </Show>
                           <Show when={isGlobal()}>
                             <span class="muted"> · {t('desktop.settingsGeneral.shortcutGlobalBadge')}</span>
                           </Show>

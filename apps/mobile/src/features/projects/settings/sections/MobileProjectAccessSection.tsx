@@ -6,7 +6,7 @@ import { tMobile, type MobileLanguage } from '../../../../i18n';
 import { SettingsInfoRow, SettingsSection, SettingsSwitchRow } from '../../../settings/components/SettingsPrimitives';
 import type { MobileProjectDetail } from '../../projectClient';
 import type { MobileProjectUpdateParams } from '../../projectGovernanceClient';
-import { lockMobileProjectNow, markMobileProjectUnlocked } from '../../useProjectSecondaryLock';
+import { captureMobileProjectUnlock, lockMobileProjectNow } from '../../useProjectSecondaryLock';
 import type { MobileProjectSettingsAccess } from '../mobile-project-settings-access';
 
 export function MobileProjectAccessSection(props: {
@@ -97,8 +97,9 @@ export function MobileProjectAccessSection(props: {
     if (next && deviceAuthEnrolled === false) return;
     setBusyField('lock');
     try {
+      const markUnlocked = captureMobileProjectUnlock(project.id);
       await props.onUpdateProject({ secondaryLock: next });
-      if (next) markMobileProjectUnlocked(project.id);
+      if (next) markUnlocked();
       else lockMobileProjectNow(project.id);
       mobileToast.success(tMobile(language, 'mobile.projects.saved'));
     } catch (err) {

@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
+import { SessionOverviewNotice } from '../../src/features/sessions/SessionOverviewNotice';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -27,7 +28,6 @@ import { Reicon, type ReiconName } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
-import { resolveGlobalSearchNavigationHref } from '../../src/features/roster/rosterHelpers';
 import { MobileSessionCard } from '../../src/features/sessions/MobileSessionCard';
 import {
   MobileNewSessionSheet,
@@ -84,6 +84,10 @@ export default function SessionsTab() {
     bots,
     groupChats,
     loading,
+    overviewNotice,
+    lastUpdatedAt,
+    serverStatus,
+    scope,
     refreshing,
     statusFilter,
     setStatusFilter,
@@ -121,6 +125,11 @@ export default function SessionsTab() {
   const [showFilterSheet, setShowFilterSheet] = useState(false);
   const [showNewSessionSheet, setShowNewSessionSheet] = useState(false);
   const [actionItem, setActionItem] = useState<UnifiedSessionItemDto | null>(null);
+
+  useEffect(() => {
+    setActionItem(null);
+    setShowGlobalSearch(false);
+  }, [scope]);
 
   const openSession = useCallback(
     (item: UnifiedSessionItemDto) => {
@@ -557,6 +566,13 @@ export default function SessionsTab() {
             })}
           </ScrollView>
 
+          {overviewNotice && (
+            <SessionOverviewNotice
+              lastUpdatedAt={lastUpdatedAt}
+              notice={overviewNotice}
+              retry={() => void refresh(true)}
+            />
+          )}
           <FlatList
             data={flatRows}
             keyExtractor={rowKeyExtractor}
@@ -576,13 +592,15 @@ export default function SessionsTab() {
               />
             }
             ListEmptyComponent={
-              <View style={styles.emptyWrap}>
-                <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-                  {loading
-                    ? tMobile(language, 'mobile.sessions.loading')
-                    : tMobile(language, 'mobile.sessions.emptyList')}
-                </Text>
-              </View>
+              overviewNotice ? null : (
+                <View style={styles.emptyWrap}>
+                  <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
+                    {loading
+                      ? tMobile(language, 'mobile.sessions.loading')
+                      : tMobile(language, 'mobile.sessions.emptyList')}
+                  </Text>
+                </View>
+              )
             }
           />
         </SafeAreaView>
@@ -637,13 +655,11 @@ export default function SessionsTab() {
 
       <GlobalSearchModal
         visible={showGlobalSearch}
+        initialQuery={query}
+        archiveFilter={serverStatus}
         language={language}
         onSearch={actions.searchGlobal}
-        onSelectHit={(hit) => {
-          setShowGlobalSearch(false);
-          const href = resolveGlobalSearchNavigationHref(hit);
-          if (href) router.push(href as Href);
-        }}
+        onSelectHit={(target) => router.push(target.href as Href)}
         onClose={() => setShowGlobalSearch(false)}
       />
 

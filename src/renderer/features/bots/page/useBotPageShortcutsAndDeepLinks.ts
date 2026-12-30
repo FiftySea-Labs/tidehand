@@ -1,11 +1,10 @@
 import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
-import { go } from '../../../app/navigation';
 import { matchesAppShortcut } from '../../../app/shortcuts';
 import { consumeBotDraft, useBotDraftVersion } from '../../../shared/execution/run-detail/run-detail-utils';
 import { createKeyedEffect } from '../../../ui/reactivity';
 import { consumeComposerHandoff, OPEN_INSPECTOR_FILES_STORAGE_KEY } from '../../library/library-helpers';
-import type { AttachmentMeta, Conversation, ConversationMessage } from '../live-types';
-import { consumeJumpSessionIf, findBotTranscriptMatches } from './bot-page-actions';
+import type { AttachmentMeta, ConversationMessage } from '../live-types';
+import { findBotTranscriptMatches } from './bot-page-actions';
 import type { BotTranscriptVirtualHandle } from './BotTranscriptBody';
 
 export interface UseBotPageShortcutsAndDeepLinksParams {
@@ -17,7 +16,6 @@ export interface UseBotPageShortcutsAndDeepLinksParams {
   hostScope: () => string;
   isRemote: () => boolean;
   canCreateSession: () => boolean;
-  sessions: () => Conversation[] | undefined;
   transcript: () => readonly ConversationMessage[];
   language: () => 'en' | 'zh-CN';
   draft: () => string;
@@ -96,15 +94,6 @@ export function useBotPageShortcutsAndDeepLinks(params: UseBotPageShortcutsAndDe
         params.setDraft((prev) => (prev.trim() ? `${prev}\n\n${staged}` : staged));
         queueMicrotask(() => params.focusInput());
       }
-    },
-  );
-
-  // Honor session jump requests initiated by Cmd+K global FTS5 search results.
-  createEffect(
-    () => params.sessions(),
-    (list) => {
-      const jumpId = consumeJumpSessionIf(list);
-      if (jumpId && params.selectedSessionId() !== jumpId) go(`bots/${params.botId()}/${jumpId}`);
     },
   );
 

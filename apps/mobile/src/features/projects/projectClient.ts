@@ -181,6 +181,8 @@ export interface MobileProjectDirResponse {
 }
 
 export interface MobileProjectFileReadResult {
+  /** Ephemeral view hint, not part of the host response or offline cache. */
+  focusNewMarkdown?: boolean;
   relPath: string;
   name: string;
   ext: string;
@@ -428,13 +430,14 @@ export async function writeRemoteProjectFile(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
   params: {
+    clientMutationId?: string;
     projectId: string;
     relPath: string;
     content: string;
     expectedSha256?: string;
     autoTouchFrontmatter?: boolean;
   },
-): Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }> {
+): Promise<{ operationId?: string; relPath: string; sha256: string; bytes: number; mtimeMs: number }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.write', params);
 }
@@ -453,6 +456,7 @@ export async function appendRemoteProjectFile(
     clientMutationId?: string;
   },
 ): Promise<{
+  operationId?: string;
   relPath: string;
   sha256: string;
   bytes: number;
@@ -586,6 +590,7 @@ export async function createRemoteProjectEntry(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
   params: {
+    clientMutationId?: string;
     projectId: string;
     parentRelDir?: string;
     name: string;
@@ -595,7 +600,7 @@ export async function createRemoteProjectEntry(
     templateVars?: Record<string, string>;
     onExists?: 'error' | 'open_or_append';
   },
-): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }> {
+): Promise<{ operationId?: string; relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.createEntry', params);
 }

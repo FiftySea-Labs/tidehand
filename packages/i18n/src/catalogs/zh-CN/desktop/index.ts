@@ -17,6 +17,8 @@ import { zhCNDesktopSettingsRemote } from './settingsRemote';
 import { zhCNDesktopUsage } from './usage';
 
 export const zhCNDesktopCore: ExactTranslation<typeof enDesktopCore> = {
+  'desktop.sessions.noRunningTask': '未找到该会话正在执行的任务。',
+  'desktop.sessions.searching': '正在查找会话…',
   'desktop.nav.navigation': '工作区导航',
   'desktop.bots.rewindSummary': {
     other: '将回退此后的 {count} 条消息（共 {turns} 轮对话），并把该条提问回填到输入框以便修改重发。',
@@ -201,7 +203,7 @@ export const zhCNDesktopCore: ExactTranslation<typeof enDesktopCore> = {
   'desktop.sessions.collapseAll': '折叠全部分组',
   'desktop.sessions.searchPlaceholder': '搜索会话和工作区',
   'desktop.sessions.legacyHostHint': '当前远端电脑版本较旧，升级后可查看完整会话摘要与工作区分组。',
-  'desktop.sessions.noSearchMatch': '没有匹配的会话',
+  'desktop.sessions.noSearchMatch': '标题和近期摘要中没有匹配项',
   'desktop.sessions.emptyList': '暂无会话',
   'desktop.sessions.searchGlobally': '在全局搜索中查找（⌘K）',
   'desktop.sessions.needsYou': '等你处理',

@@ -281,6 +281,35 @@ describe('P1-21b & P1-21c: UnifiedSearchModal archive filter tabs and EntityActi
     view = undefined;
   });
 
+  it('routes Markdown commands only to the selected project', async () => {
+    const received: string[] = [];
+    const capture = (event: Event) => received.push((event as CustomEvent).detail.projectId);
+    window.addEventListener('tidehand:project-command', capture);
+    try {
+      view = renderWithProviders(
+        () => (
+          <UnifiedSearchModal
+            currentPage="projects/book"
+            initialQuery="projectDuplicate"
+            bots={[]}
+            flows={[]}
+            onClose={() => {}}
+          />
+        ),
+        { handlers: { 'search.global': () => ({ items: [] }) } },
+      );
+      const button = () =>
+        [...view!.container.querySelectorAll<HTMLElement>('[role=option],button')].find((item) =>
+          item.textContent?.includes('Copy current document'),
+        );
+      await vi.waitFor(() => expect(button()).toBeTruthy());
+      button()!.click();
+      expect(received).toEqual(['book']);
+    } finally {
+      window.removeEventListener('tidehand:project-command', capture);
+    }
+  });
+
   it('renders Active / Archived / All archive filter tabs in UnifiedSearchModal', () => {
     view = renderWithProviders(() => <UnifiedSearchModal bots={[]} flows={[]} onClose={() => {}} />, {
       language: 'en',

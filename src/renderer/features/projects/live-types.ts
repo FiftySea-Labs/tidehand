@@ -75,6 +75,7 @@ export type ProjectChatMode = 'full' | 'split' | 'floating' | 'minimized';
 export type ProjectFolderViewMode = 'list' | 'table' | 'gallery' | 'calendar';
 
 export interface ProjectActiveSelection {
+  pdfPage?: number;
   kind: 'file' | 'dir';
   relPath: string;
   lineNumber?: number;

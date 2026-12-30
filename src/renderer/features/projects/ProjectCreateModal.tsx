@@ -1,3 +1,5 @@
+import { PROJECT_DEDICATED_BOT_CAPABILITY } from '@tidehand/remote-protocol';
+import { useRemoteContext } from '../../app/remote-context';
 import { presetAvatar } from '@tidehand/avatar-kit';
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import {
@@ -5,7 +7,8 @@ import {
   type ScenarioPackCategory,
   type ScenarioPackSummary,
 } from '../../../shared/scenario-packs';
-import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { go } from '../../app/navigation';
+import { createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -71,6 +74,9 @@ export function ProjectCreateModal(props: {
   onCreated: (project: ProjectRecord) => void;
 }) {
   const { t, language } = usePreferences();
+  const remote = useRemoteContext();
+  const supportsDedicatedBot = () =>
+    !remote.isRemote() || remote.activeHost()?.capabilities?.includes(PROJECT_DEDICATED_BOT_CAPABILITY) === true;
   const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
   const [rootPath, setRootPath] = createSignal('');
   const [name, setName] = createSignal('');
@@ -83,6 +89,7 @@ export function ProjectCreateModal(props: {
   const [userCustomizedIdentity, setUserCustomizedIdentity] = createSignal(false);
   const [privacyIsolated, setPrivacyIsolated] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const [existingProject, setExistingProject] = createSignal<{ id: string; name: string; folder: string }>();
   const [error, setError] = createSignal<string>();
 
   const templatesQuery = createHostQuery<{ templates: ScenarioPackSummary[] }>(
@@ -110,10 +117,20 @@ export function ProjectCreateModal(props: {
   const packDesc = (pack: ScenarioPackSummary) =>
     resolveScenarioPackLabel(language(), pack.descriptionKey, pack.description);
 
+  const selectedBot = () => {
+    const selected = leadBotId();
+    if (selected === CREATE_RECOMMENDED_BOT_VALUE)
+      return supportsDedicatedBot() && selectedPack().recommendedBot ? selected : '';
+    if (activeBots().some((bot) => bot.id === selected)) return selected;
+    return (
+      activeBots()[0]?.id ??
+      (supportsDedicatedBot() && selectedPack().recommendedBot ? CREATE_RECOMMENDED_BOT_VALUE : '')
+    );
+  };
   const botOptions = createMemo(() => {
     const options = activeBots().map((b) => ({ value: b.id, label: b.name }));
     const rec = selectedPack().recommendedBot;
-    if (rec) {
+    if (rec && supportsDedicatedBot()) {
       const recName = resolveScenarioPackLabel(language(), rec.nameKey, rec.name);
       options.unshift({
         value: CREATE_RECOMMENDED_BOT_VALUE,
@@ -217,39 +234,49 @@ export function ProjectCreateModal(props: {
     }
   }
 
+  let creation: { key: string; id: string } | undefined;
   async function handleSubmit(e: Event) {
     e.preventDefault();
     const folder = rootPath().trim();
     const projectName = name().trim();
     const pack = selectedPack();
-    let botId = leadBotId() || activeBots()[0]?.id || '';
-    if (!folder || !projectName || (!botId && !pack.recommendedBot)) {
+    if (saving()) return;
+    const botId = selectedBot();
+    if (!botId && !supportsDedicatedBot()) {
+      setError(t('desktop.projects.packLegacyBot'));
+      return;
+    }
+    if (!folder || !projectName || !botId) {
       setError(t('desktop.projects.createValidationError'));
       return;
     }
     setSaving(true);
     setError(undefined);
     try {
-      if (botId === CREATE_RECOMMENDED_BOT_VALUE && pack.recommendedBot) {
+      setExistingProject(undefined);
+      let dedicatedBot: Record<string, unknown> | undefined;
+      if (botId === CREATE_RECOMMENDED_BOT_VALUE && pack.recommendedBot && supportsDedicatedBot()) {
         const rec = pack.recommendedBot;
         const recName = resolveScenarioPackLabel(language(), rec.nameKey, rec.name);
         const baseRole = resolveScenarioPackLabel(language(), rec.roleKey, rec.role);
         const activeMode = pack.focusModes?.find((m) => m.id === selectedFocusMode());
         const recRole = activeMode?.botRoleAddendum ? `${baseRole}\n\n${activeMode.botRoleAddendum}` : baseRole;
-        const createdBot = await invoke<Bot>('bots.save', {
+        dedicatedBot = {
           name: recName,
           role: recRole,
           ...(rec.avatarPresetId ? { avatar: presetAvatar(rec.avatarPresetId) } : {}),
           permissionPolicy: 'workspace_auto',
           allowShell: rec.allowShell !== false,
           ...(rec.allowWebSearch ? { allowWebSearch: true } : {}),
-        });
-        botId = createdBot.id;
+        };
       }
+      const key = JSON.stringify([folder, projectName, botId, pack.id, selectedFocusMode(), privacyIsolated()]);
+      if (creation?.key !== key) creation = { key, id: crypto.randomUUID() };
       const res = await invoke<{ project: ProjectRecord }>('projects.create', {
+        creationId: creation.id,
         name: projectName,
         rootPath: folder,
-        leadBotId: botId,
+        ...(dedicatedBot ? { dedicatedBot } : { leadBotId: botId }),
         icon: icon(),
         color: tone(),
         templateId: pack.id !== 'blank' ? pack.id : undefined,
@@ -261,6 +288,22 @@ export function ProjectCreateModal(props: {
       toast.success(projectName);
       props.onCreated(res.project);
     } catch (err) {
+      if (err instanceof HostFailure && Array.isArray(err.details?.retained)) {
+        setError(t('desktop.projects.creationRetained', { paths: err.details.retained.join(', ') }));
+        return;
+      }
+      if (
+        err instanceof HostFailure &&
+        err.code === 'PROJECT_ROOT_ALREADY_BOUND' &&
+        typeof err.details?.existingProjectId === 'string'
+      ) {
+        setExistingProject({
+          id: err.details.existingProjectId,
+          name: String(err.details.existingProjectName ?? projectName),
+          folder,
+        });
+        return;
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
@@ -401,11 +444,14 @@ export function ProjectCreateModal(props: {
       <div class="field">
         <span class="field-label">{t('desktop.projects.createLeadBotLabel')}</span>
         <SelectMenu
-          value={leadBotId() || activeBots()[0]?.id || ''}
+          value={selectedBot()}
           options={botOptions()}
           onChange={setLeadBotId}
           ariaLabel={t('desktop.projects.createLeadBotLabel')}
         />
+        <Show when={!supportsDedicatedBot() && (selectedPack().recommendedBot || !activeBots().length)}>
+          <span class="field-hint">{t('desktop.projects.packLegacyBot')}</span>
+        </Show>
       </div>
 
       <div class="field">
@@ -418,13 +464,29 @@ export function ProjectCreateModal(props: {
         />
       </div>
 
+      <Show when={existingProject()?.folder === rootPath().trim() && existingProject()} keyed>
+        {(project) => (
+          <div class="project-modal-actions">
+            <span>{t('desktop.projects.duplicateRoot', { name: project.name })}</span>
+            <Action
+              onClick={() => {
+                props.onCancel();
+                go(`projects/${encodeURIComponent(project.id)}`);
+              }}
+            >
+              {t('desktop.projects.openBoundProject')}
+            </Action>
+            <Action onClick={() => void pickFolder()}>{t('desktop.projects.changeRoot')}</Action>
+          </div>
+        )}
+      </Show>
       <Show when={error()}>
         <p class="form-error">{error()}</p>
       </Show>
 
       <div class="project-modal-actions">
         <Action onClick={props.onCancel}>{t('desktop.projects.cancelEdit')}</Action>
-        <button type="submit" class="project-neutral-cta" disabled={saving()}>
+        <button type="submit" class="project-neutral-cta" disabled={saving() || !selectedBot()}>
           {saving() ? t('desktop.projects.saving') : t('desktop.projects.createSubmit')}
         </button>
       </div>

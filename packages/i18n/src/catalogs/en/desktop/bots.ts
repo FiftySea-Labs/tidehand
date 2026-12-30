@@ -1,6 +1,7 @@
 import { defineMessages } from '../../../message';
 
 export const enDesktopBots = defineMessages('desktop.bots', {
+  'desktop.bots.copyMarkdownTranscript': 'Copy Markdown',
   'desktop.bots.activeRunSAreStill': '{activeRunCount} active run(s) are still in progress. Stop them before deleting.',
   'desktop.bots.addPrompt': '+ Add prompt',
   'desktop.bots.alsoDeleteTidehandDefaultIsolated': 'Also delete TideHand default isolated workspace folder',

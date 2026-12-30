@@ -207,6 +207,7 @@ export interface MobileGlobalSearchHit {
   relPath?: string;
   sessionId?: string;
   messageId?: string;
+  archived?: boolean;
   updatedAt?: number;
 }
 

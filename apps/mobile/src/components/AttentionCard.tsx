@@ -6,6 +6,7 @@ import {
   DEVICE_LOCATION_REQUEST_TYPE,
   extractAttentionPresentation,
   formatBytesCompact,
+  hasApprovalContext,
   parseAskUserQuestions,
   type LocalizedText,
 } from '@tidehand/remote-protocol';
@@ -112,6 +113,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     !isSwitchOffer &&
     !delegatedToOwner &&
     (presentation.capabilities.requireStrongConfirm || isHighRiskAttention(item));
+  const missingContext = !isInput && !isSwitchOffer && !delegatedToOwner && !hasApprovalContext(presentation);
   const isTruncatedLocked =
     !isInput && !isSwitchOffer && !delegatedToOwner && presentation.technical.truncated && !fullPayloadUnlocked;
 
@@ -171,7 +173,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
 
   const handleApproval = useCallback(
     async (decision: 'allow' | 'deny', rememberForSession = false, rememberForRun = false) => {
-      if (submitting || (decision === 'allow' && isTruncatedLocked)) return;
+      if (submitting || delegatedToOwner || (decision === 'allow' && (isTruncatedLocked || missingContext))) return;
       if (decision === 'allow' && highRisk && !armedHighRisk) {
         if (Platform.OS === 'ios') {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {
@@ -201,6 +203,8 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
       canRememberForSession,
       highRisk,
       isTruncatedLocked,
+      missingContext,
+      delegatedToOwner,
       item.id,
       onRespond,
       runGuarded,
@@ -389,18 +393,31 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             delegatedToOwner={delegatedToOwner}
             highRisk={highRisk}
             armedHighRisk={armedHighRisk}
+            missingContext={missingContext}
             isTruncatedLocked={isTruncatedLocked}
             submitting={submitting}
             actionError={actionError}
             canRememberForRun={canRememberForRun}
             canRememberForSession={canRememberForSession}
             sessionScopeLabel={sessionScope?.label}
-            canUpgradeTrusted={canUpgradeTrusted}
+            canUpgradeTrusted={
+              !missingContext &&
+              canUpgradeTrusted &&
+              item.status === 'pending' &&
+              (item.expiresAt === undefined || item.expiresAt > Date.now())
+            }
             onRespondSwitchOffer={
               props.onRespondSwitchOffer ? (params) => runGuarded(() => props.onRespondSwitchOffer!(params)) : undefined
             }
             onApproval={handleApproval}
-            onUpgradeTrusted={onUpgradeTrusted ? () => void runGuarded(() => onUpgradeTrusted()) : undefined}
+            onUpgradeTrusted={
+              onUpgradeTrusted
+                ? () => {
+                    if (item.expiresAt !== undefined && item.expiresAt <= Date.now()) return;
+                    void runGuarded(() => onUpgradeTrusted());
+                  }
+                : undefined
+            }
           />
         )}
 

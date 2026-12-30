@@ -2,6 +2,9 @@ import type { ExactTranslation } from '../../../message';
 import type { enDesktopFlows } from '../../en/desktop/flows';
 
 export const zhCNDesktopFlows: ExactTranslation<typeof enDesktopFlows> = {
+  'desktop.flows.instructionNotSaved': '请确认修改已保存后再运行。',
+  'desktop.flows.instructionRequired': '填写执行指令后再运行。',
+  'desktop.flows.restoreInstruction': '恢复原指令',
   'desktop.flows.0TokenCheck': '零成本判定',
   'desktop.flows.0TokenSkip': '零消耗跳过',
   'desktop.flows.addInput': '添加输入',
@@ -92,7 +95,7 @@ export const zhCNDesktopFlows: ExactTranslation<typeof enDesktopFlows> = {
   'desktop.flows.invalidJsonFormat': 'JSON 格式无效',
   'desktop.flows.jsonValue': 'JSON 值',
   'desktop.flows.latestConversation': '追加到最近对话',
-  'desktop.flows.latestRunOutput': '本次运行输出',
+  'desktop.flows.latestRunOutput': '上次运行输出',
   'desktop.flows.localFolder': '本地目录',
   'desktop.flows.longText': '多行文本',
   'desktop.flows.maxLoopIterations': '循环上限次数',
