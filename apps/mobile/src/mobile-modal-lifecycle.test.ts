@@ -188,26 +188,14 @@ test('BOT chat, Group chat, and Flow detail use AnchoredHeaderMenu and keep Keyb
 });
 
 test('Tablet shell keeps all SafeModal instances persistently mounted outside conditional panes and split empty stages', () => {
-  const botsTab = readFileSync(join(mobileRoot, 'app/(tabs)/bots.tsx'), 'utf8');
-  assert.doesNotMatch(
-    botsTab,
-    /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
-    'bots.tsx must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage',
-  );
-
-  const flowsTab = readFileSync(join(mobileRoot, 'app/(tabs)/flows.tsx'), 'utf8');
-  assert.doesNotMatch(
-    flowsTab,
-    /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
-    'flows.tsx must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage',
-  );
-
-  const sessionsTab = readFileSync(join(mobileRoot, 'app/(tabs)/sessions.tsx'), 'utf8');
-  assert.doesNotMatch(
-    sessionsTab,
-    /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
-    'sessions.tsx must keep GlobalSearchModal and Sessions sheets mounted when rendering TabletEmptyDetailStage',
-  );
+  for (const rel of ['app/(tabs)/bots.tsx', 'app/(tabs)/flows.tsx', 'app/(tabs)/sessions.tsx']) {
+    const tabSrc = readFileSync(join(mobileRoot, rel), 'utf8');
+    assert.doesNotMatch(
+      tabSrc,
+      /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
+      `${rel} must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage`,
+    );
+  }
 
   const forbiddenModalPattern =
     /<(?:SafeModal|KeyboardAwareBottomSheet|GlobalSearchModal|HostSwitcherModal|BotEditorModal|FlowEditorModal|FlowRunInputSheet|ScheduleEditorModal|GroupCreateModal|RosterCreateActionSheet|RosterRowActionSheet|ManageGroupsAndSortModal|MobileSessionsFilterSheet|MobileSessionActionSheet|MobileNewSessionSheet)\b/;
