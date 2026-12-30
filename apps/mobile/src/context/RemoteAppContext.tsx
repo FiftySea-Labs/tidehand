@@ -40,6 +40,7 @@ import {
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
   useChatStore,
+  useHostSessionStore,
   useRunStreamStore,
 } from '../stores/remoteStores';
 import {
@@ -812,10 +813,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       // Read via ref so `loadBotConversation` and `useRemoteActions()` stay referentially stable.
       if (!ctrl) return requestedSessionId ?? conversationsByBotRef.current[botId]?.[0]?.id;
 
+      const capturedHostId = activeHostRef.current?.hostId;
+      const capturedAcl = useHostSessionStore.getState().effectiveAcl;
+      const current = () =>
+        ctrl === chatCtrlRef.current &&
+        activeHostRef.current?.hostId === capturedHostId &&
+        capturedAcl === useHostSessionStore.getState().effectiveAcl;
       if (options?.loadOlder && requestedSessionId) {
         const cursor = nextBeforeSeqRef.current[requestedSessionId];
         if (cursor === undefined) return requestedSessionId;
         const page = await ctrl.loadPage(botId, requestedSessionId, cursor);
+        if (!current()) return undefined;
         nextBeforeSeqRef.current[requestedSessionId] = page.nextBeforeSeq;
         storeSetters.setHasMoreBySession((prev) => ({ ...prev, [requestedSessionId]: page.hasMore }));
         storeSetters.setMessagesBySession((prev) => ({
@@ -827,7 +835,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
       const listSeq = (convListSeqByBotRef.current.get(botId) ?? 0) + 1;
       convListSeqByBotRef.current.set(botId, listSeq);
-      const capturedHostId = activeHostRef.current?.hostId;
       const etagOpts = resolveOpenBotEtagOptions({
         requestedSessionId,
         activeSessionId: activeBotSessionRef.current.get(botId),
@@ -837,7 +844,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       });
       const preOpenBotRunIds = captureActiveBotRunIds(botId);
       const opened = await ctrl.openBot(botId, requestedSessionId, 30, etagOpts);
-      if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return opened.activeSessionId;
+      if (!current() || (requestedSessionId && opened.activeSessionId !== requestedSessionId)) return undefined;
       const convs = opened.sessions;
       if (convListSeqByBotRef.current.get(botId) === listSeq) setProjectedBotConversations(botId, convs);
       const targetId = opened.activeSessionId;

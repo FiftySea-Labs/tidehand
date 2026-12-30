@@ -194,7 +194,7 @@ export function workspacePages(
     if (!idx.startsWith('["bot",') || !validTime(index.at, now)) continue;
     for (const key of index.keys) {
       const row = d.rows[key];
-      if (row?.kind !== 'bot') continue;
+      if (row?.kind !== 'bot' || row.archived) continue;
       (out.conversationsByBot[row.entityId] ??= []).push({
         botId: row.entityId,
         id: row.sessionId,
@@ -208,6 +208,14 @@ export function workspacePages(
   for (const key of Object.keys(d.pages).sort((a, b) => d.pages[b]!.at - d.pages[a]!.at)) {
     const row = d.rows[key];
     if (!row || row.archived) continue;
+    const membership = d.indexes[nameKey(row.kind, row.entityId)];
+    const explicit = d.indexes['opened:' + key];
+    if (!membership || !validTime(membership.at, now)) continue;
+    if (
+      !membership.keys.includes(key) &&
+      !(membership.partial && explicit && validTime(explicit.at, now) && explicit.keys.includes(key))
+    )
+      continue;
     const page = verifiedPage(d, p, row, now);
     if (page && 'botId' in page) out.recentSessions.push({ ...page, title: row.title });
     else if (page) out.recentGroupSessions.push({ ...page, title: row.title });

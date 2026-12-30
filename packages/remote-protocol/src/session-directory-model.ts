@@ -17,6 +17,7 @@ export interface SessionIndex {
 }
 export interface SessionDirectoryData {
   format: 1;
+  migrated?: boolean;
   scope: string;
   rows: Record<string, DirectoryRow>;
   names: Record<string, string>;
@@ -87,7 +88,20 @@ export function cleanLabel(value: unknown, limit = 120) {
     )
   )
     return '';
-  return Array.from(plain).slice(0, limit).join('');
+  if (plain.length <= limit) return plain;
+  if (typeof Intl.Segmenter === 'function') {
+    let out = '',
+      n = 0;
+    for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(plain)) {
+      if (n++ >= limit) break;
+      out += segment;
+    }
+    return out;
+  }
+  return Array.from(plain)
+    .slice(0, limit)
+    .join('')
+    .replace(/(?:[\u200d\ufe0f]|\p{M})+$/gu, '');
 }
 export function emptyDirectory(scope: string): SessionDirectoryData {
   return { format: 1, scope, rows: {}, names: {}, indexes: {}, pages: {} };

@@ -1,3 +1,4 @@
+import { useSessionListPosition } from '../features/sessions/useSessionListPosition';
 import { CachedSessionPreview, type PreviewProps } from '../features/sessions/CachedSessionPreview';
 import { SessionOverviewNotice } from '../features/sessions/SessionOverviewNotice';
 import React, { useCallback, useMemo } from 'react';
@@ -100,7 +101,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     openCached,
     closeCached,
     statusFilter,
-    setStatusFilter,
+    viewCached,
     lastUpdatedAt,
     serverStatus,
     refreshing,
@@ -137,6 +138,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     [canWriteItem, onOpenSessionActions],
   );
 
+  const listPosition = useSessionListPosition(JSON.stringify([activeHost?.hostId, query, groupBy, statusFilter]));
   const flatRows = useMemo<MobileSessionsFlatRow[]>(() => {
     const rows: MobileSessionsFlatRow[] = [];
     const hasSearch = query.trim().length > 0;
@@ -349,7 +351,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         <MobileSessionCard
           cached={!!cacheLabel}
           item={item.item}
-          selected={activeSessionId === item.item.sessionId}
+          selected={(cachePreview?.sessionId ?? activeSessionId) === item.item.sessionId}
           density={density}
           hideProjectTag={item.hideProjectTag}
           hideEntityTag={item.hideEntityTag}
@@ -372,6 +374,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     },
     [
       activeSessionId,
+      cachePreview?.sessionId,
       readOnly,
       openCached,
       cacheLabel,
@@ -464,20 +467,21 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         </View>
       </View>
 
-      <View style={[styles.searchBox, { backgroundColor: theme.colors.quiet }]}>
-        <Reicon name="search" color={theme.colors.muted} size={14} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder={tMobile(
-            language,
-            cacheLabel ? 'mobile.sessions.cachePlaceholder' : 'mobile.sessions.searchPlaceholder',
-          )}
-          placeholderTextColor={theme.colors.muted}
-          style={[styles.searchInput, { color: theme.colors.text }]}
-        />
-      </View>
-
+      {overviewNotice !== 'offline' && (
+        <View style={[styles.searchBox, { backgroundColor: theme.colors.quiet }]}>
+          <Reicon name="search" color={theme.colors.muted} size={14} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={tMobile(
+              language,
+              cacheLabel ? 'mobile.sessions.cachePlaceholder' : 'mobile.sessions.searchPlaceholder',
+            )}
+            placeholderTextColor={theme.colors.muted}
+            style={[styles.searchInput, { color: theme.colors.text }]}
+          />
+        </View>
+      )}
       {!onPreview && <CachedSessionPreview data={cachePreview} close={closeCached} />}
       {cacheLabel && (
         <Text
@@ -489,7 +493,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         </Text>
       )}
       {readOnly && statusFilter !== 'active' && (
-        <Pressable accessibilityRole="button" onPress={() => setStatusFilter('active')} style={{ padding: 12 }}>
+        <Pressable accessibilityRole="button" onPress={viewCached} style={{ padding: 12 }}>
           <Text style={{ color: theme.colors.text }}>{tMobile(language, 'mobile.sessions.cacheActive')}</Text>
         </Pressable>
       )}
@@ -497,7 +501,8 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
         <SessionOverviewNotice lastUpdatedAt={lastUpdatedAt} notice={overviewNotice} retry={() => void refresh(true)} />
       )}
       <FlatList
-        data={flatRows}
+        {...listPosition}
+        data={overviewNotice === 'offline' ? [] : flatRows}
         keyExtractor={sessionsRowKeyExtractor}
         renderItem={renderRow}
         contentContainerStyle={[styles.listContent, { paddingBottom: Math.max(insets.bottom, 16) }]}

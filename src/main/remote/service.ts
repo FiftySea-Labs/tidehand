@@ -77,6 +77,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
   const relayDiagnostics: RelayProxyDiagnostics = options.relayDiagnostics ?? createRelayProxyDiagnostics({ now });
 
   let lanServer: HostLanServer | undefined;
+  let previousLanPort: number | undefined;
   let relayClient: HostRelayClient | undefined;
   let localRelay: RelayServerHandle | undefined;
   let relayErrorCode: string | undefined;
@@ -234,6 +235,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       lanServer = await startHostLanServer({
         host: options.lanHost,
         port: options.lanPort,
+        preferredPort: previousLanPort,
         advertiseMdns: options.advertiseMdns ?? true,
         trustProxy: options.trustProxy,
         trustedProxyCidrs: options.trustedProxyCidrs,
@@ -246,6 +248,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
         dispatchWebhook: options.dispatchWebhook,
         now,
       });
+      previousLanPort = lanServer.port;
       if (settings.allowOverlayDirect !== false) {
         // Warm Tailscale / EasyTier discovery cache in the background on cold start
         // so early inbound overlay peers are classified accurately without blocking startup.

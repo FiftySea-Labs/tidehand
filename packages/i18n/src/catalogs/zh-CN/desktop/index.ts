@@ -207,6 +207,7 @@ export const zhCNDesktopCore: ExactTranslation<typeof enDesktopCore> = {
   'desktop.sessions.cacheMiss': '此会话需联网打开',
   'desktop.sessions.cachePreview': '仅显示已缓存消息',
   'desktop.sessions.cachePlaceholder': '搜索已缓存会话',
+  'desktop.sessions.pickConversation': '选择要查看的会话',
   'desktop.sessions.cacheEmpty': '上次同步时没有活跃会话',
   'desktop.sessions.cacheNoMatch': '已缓存会话中未找到',
   'desktop.sessions.cachePartial': '仅显示部分已缓存会话',

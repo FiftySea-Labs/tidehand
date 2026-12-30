@@ -1,3 +1,4 @@
+import { useConversationAccessReset } from './useConversationAccessReset';
 import type React from 'react';
 import { useCallback, useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
@@ -166,6 +167,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     appendSecurityEvent,
   } = deps;
 
+  useConversationAccessReset();
   const poolBuildEpochRef = useRef(0);
   useEffect(() => {
     return () => {

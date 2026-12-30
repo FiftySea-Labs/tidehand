@@ -29,7 +29,7 @@ import {
   applyInboxUnreadToRosterSetters,
   reconcileRosterUnreadFromInbox,
 } from '../../features/inbox/unreadSyncHelpers';
-import { useAttentionStore, type WorkspaceHydrationState } from '../../stores/remoteStores';
+import { useHostSessionStore, useAttentionStore, type WorkspaceHydrationState } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { COLD_START_META_TIMEOUT_MS, QUIET_START_GRACE_MS } from './helpers';
 import type { HostSummarySnapshot } from './types';
@@ -192,6 +192,8 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
 
   const hydrateOfflinePagesLazy = useCallback(
     async (hostId: string, epoch: number) => {
+      if (activeHostRef.current?.hostId === hostId)
+        workspaceCache.sessions?.restore(activeHostRef.current, useHostSessionStore.getState().effectiveAcl);
       pageRestoreLockRef.current.set(hostId, (pageRestoreLockRef.current.get(hostId) ?? 0) + 1);
       try {
         const [pages, outboxEntries] = await Promise.all([

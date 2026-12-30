@@ -1,4 +1,5 @@
-import type React from 'react';
+import { withConversationAccess } from '../sessions/withConversationAccess';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type TextInput, View } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
@@ -6,7 +7,7 @@ import { useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
-import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
+import type { MentionCandidate } from '@tidehand/composer-kit';
 import { useTabletShell } from '../../components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../components/AnchoredHeaderMenu';
 import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
@@ -95,31 +96,9 @@ import { MobileChatTopScrim } from '../../components/MobileChatTopScrim';
 import { resolveMobileChatTopScrimHeight } from '../../features/bots/mobileChatChromeLayers';
 import { botChatScreenStyles as styles } from '../../features/bots/botChatScreenStyles';
 
-export interface EmbeddedBotChatViewProps {
-  botId: string;
-  sessionId?: string;
-  initialSend?: string;
-  devMode?: string;
-  openFilesParam?: string;
-  inspectorParam?: string;
-  /** Optional slots for embedding inside Projects (omits full-screen header/scrim when embedded). */
-  embedded?: boolean;
-  projectId?: string;
-  extraContextRefs?: readonly StructuredContextRef[];
-  composerCollarSlot?: React.ReactNode;
-  quickActionsSlot?: React.ReactNode;
-  rolloverNoticeSlot?: React.ReactNode;
-  emptyStateSlot?: React.ReactNode;
-  onSessionResolved?: (
-    sessionId: string,
-    meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
-  ) => void;
-  onRegisterDraftSetter?: (setter: (value: string) => void) => void;
-  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
-}
-
-export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
+import type { EmbeddedBotChatViewProps } from './embeddedBotChatProps';
+export type { EmbeddedBotChatViewProps } from './embeddedBotChatProps';
+function BotTranscript(props: EmbeddedBotChatViewProps) {
   const {
     botId,
     sessionId: initialSessionParam,
@@ -1198,3 +1177,4 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     </View>
   );
 }
+export const EmbeddedBotChatView = withConversationAccess(BotTranscript);

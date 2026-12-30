@@ -146,7 +146,9 @@ export function createHostRouter(options: HostRouterOptions) {
           const host = remoteClients.activeHostId;
           if (!host || host === 'local' || input.hostId !== host) return { ok: true, value: null };
           if (input.refresh === true) {
-            remoteClients.getSession(host)?.rpc.sessionReads?.refreshOverview();
+            const session = remoteClients.getSession(host);
+            if (session) session.rpc.sessionReads?.refreshOverview();
+            else remoteClients.retryHost(host);
             return { ok: true, value: null };
           }
           const dir = remoteClients.sessionDirectory(host);

@@ -13,6 +13,7 @@ export interface RemoteHostPublicEntry {
   activeEndpoint?: string;
   pairedAt: number;
   lastConnectedAt?: number;
+  directoryRevision?: number;
   connectionState: ConnectionState;
   route?: TransportMode;
   subscriptionMode: 'full' | 'presence' | 'disconnected';

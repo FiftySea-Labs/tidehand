@@ -87,8 +87,19 @@ export function applySessionList(d: SessionDirectoryData, action: string, input:
   const keys = new Set<string>();
   // Reject malformed partial batches before they can change any shared row.
   if (list.slice(0, limit).some((raw) => !object(raw) || !rowFrom(input, raw))) return;
-  let partial = list.length > limit;
-  for (const raw of list.slice(0, limit)) {
+  let partial =
+    list.length > limit ||
+    (overview &&
+      list.length === limit &&
+      object(result) &&
+      object(result.counts) &&
+      Number(result.counts.activeTotal) > limit);
+  const candidates = list.slice(0, limit);
+  if (action === 'conversations.openBot' && object(result)) {
+    const opened = list.find((r) => object(r) && r.id === result.activeSessionId);
+    if (opened && !candidates.includes(opened)) candidates.push(opened);
+  }
+  for (const raw of candidates) {
     if (!object(raw)) return;
     const row = rowFrom(input, raw);
     if (!row) return;
@@ -127,13 +138,16 @@ export function applySessionList(d: SessionDirectoryData, action: string, input:
       d.names[nameKey(row.kind, row.entityId)] = cleanLabel(raw.entityName, 80);
       if (row.projectId) d.names[nameKey('project', row.projectId)] = cleanLabel(raw.projectName, 80);
     }
-    keys.add(key);
+    if (keys.size < limit) keys.add(key);
+    if (action === 'conversations.openBot' && object(result) && row.sessionId === result.activeSessionId) {
+      d.indexes['opened:' + key] = { at: now, keys: [key], partial: false };
+    }
   }
   if (overview && object(result) && Array.isArray(result.workspaces)) {
     const visible = new Set(result.workspaces.filter(object).map((w) => w.id));
     for (const [k, r] of Object.entries(d.rows)) if (r.projectId && !visible.has(r.projectId)) forgetRow(d, k, true);
   }
-  if (overview) delete d.indexes[overviewKey(!input.includeAutomation)];
+
   d.indexes[index] = { at: now, keys: [...keys], partial };
 }
 
@@ -145,7 +159,21 @@ export function applySessionMutation(d: SessionDirectoryData, action: string, in
   const key = rowKey({ kind, sessionId, entityId }),
     row = d.rows[key];
   if (!row) return;
-  if (action.endsWith('.delete') || action.endsWith('.archive')) {
+  if (action.endsWith('.archive') || action.endsWith('.restore')) {
+    if (
+      object(result) &&
+      typeof result.version === 'number' &&
+      row.version !== undefined &&
+      result.version < row.version
+    )
+      return;
+    row.archived = action.endsWith('.archive');
+    if (row.archived) {
+      row.pinned = false;
+      delete d.pages[key];
+    }
+  }
+  if (action.endsWith('.delete')) {
     forgetRow(d, key, false);
     return;
   }

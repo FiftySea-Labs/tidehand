@@ -1032,6 +1032,7 @@ export function createCoreHost(
         ),
     },
     {
+      onSessionMutation: remoteEventBus.emitSessionMutation,
       onTrace: (span) => diagnostics.trace.record(span),
     },
   );

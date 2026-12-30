@@ -82,7 +82,7 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     groupBy,
     density,
     includeAutomation,
-    statusFilter,
+    statusFilter: preferredStatus,
     refreshNonce,
     hydrateHostSync,
     hydrateHost,
@@ -148,9 +148,14 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
   >({});
 
   const hostId = activeHost?.hostId ?? 'none';
+  const [localFilter, setLocalFilter] = useState<string>();
+  const isOnline = connectionState.kind === 'online';
+  const statusFilter = !isOnline && localFilter === hostId + preferredStatus ? 'active' : preferredStatus;
+  useEffect(() => {
+    setLocalFilter(undefined);
+  }, [hostId, isOnline, preferredStatus]);
   const serverStatus: 'active' | 'archived' | 'all' =
     statusFilter === 'archived' ? 'archived' : statusFilter === 'all' ? 'all' : 'active';
-  const isOnline = connectionState.kind === 'online';
   const scope = JSON.stringify([
     hostId,
     activeHost?.deviceId,
@@ -214,7 +219,10 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
       const seq = ++fetchSeqRef.current;
       if (isPull) setRefreshing(true);
       try {
-        if (!isOnline) return;
+        if (!isOnline) {
+          if (isPull) await actions.refreshWorkspace();
+          return;
+        }
         const res = await actions.fetchSessionsOverview({
           refresh: isPull,
           status: serverStatus,
@@ -676,6 +684,10 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean; activ
     loading,
     refreshing,
     statusFilter,
+    viewCached: () => {
+      setLocalFilter(hostId + preferredStatus);
+      setQuickFilter('all');
+    },
     setStatusFilter,
     groupBy,
     setGroupBy,

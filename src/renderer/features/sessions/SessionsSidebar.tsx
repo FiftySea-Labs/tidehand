@@ -1,3 +1,4 @@
+import { sessionScrollAnchor } from './scroll-anchor';
 import { createSessionRenderWindow } from './session-render-window';
 import { SessionCacheNotice } from './SessionCacheNotice';
 import { useSessionSearch } from './useSessionSearch';
@@ -66,6 +67,7 @@ export interface SessionsSidebarProps {
   canWrite: boolean;
   statusFilter: SessionHubStatusFilter;
   includeAutomation: boolean;
+  onViewCached?: () => void;
   onStatusFilterChange: (next: SessionHubStatusFilter) => void;
   onIncludeAutomationChange: (next: boolean) => void;
   onRefresh: () => void;
@@ -76,22 +78,21 @@ export interface SessionsSidebarProps {
   onPointerLeave?: (event: PointerEvent) => void;
 }
 
-/**
- * Permanently mounted Desktop Sessions Context List pane:
- * - Header: `Sessions` heading + optional multi-host subtitle + Filter/Density, New session
- * - Embedded 0ms inline filter input (`Enter`/`⌘K` handoff to UnifiedSearchModal)
- * - Four-zone layout: Needs you -> Pinned -> Recent -> Workspaces (Unscoped BOTs + Projects)
- */
 export function SessionsSidebar(props: SessionsSidebarProps) {
   const { t } = usePreferences();
   const shortcutOverrides = useShortcutOverrides();
   const cached = () =>
-    props.readOnly ? (props.overview as import('@tidehand/remote-protocol').CachedOverview | undefined) : undefined;
+    props.readOnly && props.overview && 'cachedAt' in props.overview
+      ? (props.overview as import('@tidehand/remote-protocol').CachedOverview | undefined)
+      : undefined;
 
   const initialPrefs = readSessionsPrefs();
   const [groupBy, setGroupBy] = createSignal<SessionHubGroupBy>(initialPrefs.groupBy);
   const [density, setDensity] = createSignal<SessionHubDensity>(initialPrefs.density);
   const { filterQuery, setFilterQuery, searchTerm, search } = useSessionSearch(props);
+  const bindScroll = sessionScrollAnchor(() =>
+    JSON.stringify([props.identity, props.statusFilter, filterQuery(), groupBy()]),
+  );
   const [recentExpanded, setRecentExpanded] = createSignal(false);
   const [collapsedGroups, setCollapsedGroups] = createSignal<Set<string>>(readCollapsedGroups(props.activeHostId));
   const [optimisticPatches, setOptimisticPatches] = createSignal<
@@ -228,8 +229,6 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     (id) => collapsedGroups().has(id),
   );
 
-  // Auto-re-expand `Needs you` ONLY when a genuinely new attention session arrives after initial hydration
-  // (skipping `archived` views and unfiltered by search query so leaving archive or clearing search never overrides a saved collapse).
   let lastAttentionHostId: string | undefined;
   let attentionBaselineReady = false;
   let seenAttentionKeys = new Set<string>();
@@ -765,7 +764,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
           </div>
         </div>
 
-        <div class="sidebar-inline-search">
+        <div hidden={props.offline && !cached()} class="sidebar-inline-search">
           <Icon name="search" size="sm" class="sidebar-inline-search-icon" />
           <input
             id="workspace-search"
@@ -831,13 +830,13 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
         failed={props.failed}
         retry={props.onRefresh}
       />
-      <div class="sidebar-scroll sessions-list-scroll">
+      <div ref={bindScroll} class="sidebar-scroll sessions-list-scroll">
         <Show
           when={!props.loading || effectiveItems().length > 0}
           fallback={<div class="sessions-empty-state">{t('desktop.sessions.loading')}</div>}
         >
           <Show
-            when={partitioned().filteredTotal > 0 || partitioned().groups.length > 0}
+            when={partitioned().filteredTotal > 0 || (!props.readOnly && partitioned().groups.length > 0)}
             fallback={
               <div class="sessions-empty-state">
                 <p>
@@ -856,11 +855,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                               : t('desktop.sessions.noSearchMatch')}
                 </p>
                 <Show when={props.readOnly && props.statusFilter !== 'active'}>
-                  <button
-                    type="button"
-                    class="sessions-empty-action"
-                    onClick={() => props.onStatusFilterChange('active')}
-                  >
+                  <button type="button" class="sessions-empty-action" onClick={props.onViewCached}>
                     {t('desktop.sessions.cacheActive')}
                   </button>
                 </Show>
@@ -1060,7 +1055,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                   {(group) => {
                     const isCollapsed = () => collapsedGroups().has(group.id) && !filterQuery().trim();
                     return (
-                      <div class="sessions-ws-group">
+                      <div class="sessions-ws-group" data-session-group={group.id}>
                         <div class="sessions-ws-header">
                           <button
                             type="button"

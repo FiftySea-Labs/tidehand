@@ -12,7 +12,7 @@ import { mobileSessionDirectory } from '../../context/workspaceStorage';
 import { useHostSessionStore, useMobileLanguage } from '../../stores/remoteStores';
 import { tMobile } from '../../i18n';
 
-export type MobilePreview = SessionPreview & { title: string };
+export type MobilePreview = SessionPreview & { title: string; sessionId: string };
 export function useCachedSessions(active: boolean, auto: boolean, online: boolean, onChange: () => void) {
   const host = useHostSessionStore((s) => s.activeHost);
   const acl = useHostSessionStore((s) => s.effectiveAcl);
@@ -93,7 +93,7 @@ export function useCachedSessions(active: boolean, auto: boolean, online: boolea
       const ticket = ++seq.current;
       const data = await directory?.preview(item, auto).catch(() => null);
       if (ticket !== seq.current || locked) return;
-      if (data) setPreview({ ...data, title: item.title });
+      if (data) setPreview({ ...data, title: item.title, sessionId: item.sessionId });
       else mobileToast.info(tMobile(language, 'mobile.sessions.cacheMiss'));
     },
     [directory, auto, language, locked],

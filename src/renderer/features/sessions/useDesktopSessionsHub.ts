@@ -20,7 +20,13 @@ export function useDesktopSessionsHub(opts: {
   activeRemoteHost?: Accessor<RemoteHostPublicEntry | undefined>;
   activeHostId?: Accessor<string>;
 }) {
-  const [statusFilter, setStatusFilter] = createSignal<SessionHubStatusFilter>('active');
+  const [preferredStatus, saveStatus] = createSignal<SessionHubStatusFilter>('active');
+  const [viewingCache, viewCached] = createSignal(false);
+  const statusFilter = (): SessionHubStatusFilter => (viewingCache() && offline() ? 'active' : preferredStatus());
+  const setStatusFilter = (next: SessionHubStatusFilter) => {
+    viewCached(false);
+    saveStatus(next);
+  };
   const [includeAutomation, setIncludeAutomation] = createSignal(readSessionsPrefs().includeAutomation);
   const [deletedKeys, setDeletedKeys] = createSignal<ReadonlySet<string>>(new Set());
 
@@ -34,7 +40,13 @@ export function useDesktopSessionsHub(opts: {
   const identity = createMemo(() =>
     JSON.stringify([host(), remote()?.fingerprint, remote()?.pairedAt, remote()?.effectiveAcl]),
   );
-  const connectionIdentity = () => JSON.stringify([identity(), offline()]);
+  createEffect(
+    () => [host(), offline()],
+    () => {
+      viewCached(false);
+    },
+  );
+  const connectionIdentity = () => JSON.stringify([identity(), offline(), remote()?.directoryRevision]);
   const live = createHostQuery<SessionsOverviewResponseDto>(
     'sessions.overview',
     () => {
@@ -88,11 +100,11 @@ export function useDesktopSessionsHub(opts: {
     ['RPC_TIMEOUT', 'HOST_OFFLINE', 'TRANSPORT_CLOSED', 'NETWORK_ERROR'].includes(
       (live.error() as { code?: string })?.code ?? '',
     );
-  const fallback = () => offline() || transportError() || (!live.data() && live.loading());
+  const fallback = () => offline() || (!live.data() && (transportError() || live.loading()));
   const readonly = () => offline() || !!live.error() || !!(fallback() && snapshot());
   const overview = {
     ...live,
-    data: () => (fallback() ? snapshot() : live.error() ? undefined : live.data()),
+    data: () => (fallback() ? snapshot() : live.error() && !transportError() ? undefined : live.data()),
     loading: () => !snapshot() && (offline() ? cached.loading() : live.loading()),
     refresh: () => {
       const current = host();
@@ -109,7 +121,9 @@ export function useDesktopSessionsHub(opts: {
         });
     },
   };
-  const [preview, setPreview] = createSignal<SessionPreview & { title: string }>();
+  const [preview, setPreview] = createSignal<
+    SessionPreview & { title: string; sessionId: string; kind: 'bot' | 'group' }
+  >();
   let request = 0;
   let inspected = false;
   createEffect(
@@ -148,7 +162,7 @@ export function useDesktopSessionsHub(opts: {
     }).catch(() => null);
     if (id !== identity() || ticket !== request || !readonly() || !snapshot()) return true;
     if (!result || result.expiresAt <= Date.now()) return false;
-    setPreview({ ...result, title: item.title });
+    setPreview({ ...result, title: item.title, sessionId: item.sessionId, kind: item.kind });
     return true;
   }
   // Prune suppressed deleted keys once fresh host data arrives without them.
@@ -208,6 +222,7 @@ export function useDesktopSessionsHub(opts: {
     archiveFilter,
     statusFilter,
     setStatusFilter,
+    viewCached: () => viewCached(true),
     includeAutomation,
     setIncludeAutomation,
     markSessionDeleted,

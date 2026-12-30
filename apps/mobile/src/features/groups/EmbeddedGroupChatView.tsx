@@ -1,3 +1,4 @@
+import { withConversationAccess } from '../sessions/withConversationAccess';
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, type TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
@@ -106,7 +107,7 @@ export interface EmbeddedGroupChatViewProps {
   onDraftCleared?: () => void;
 }
 
-export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
+function GroupTranscript(props: EmbeddedGroupChatViewProps) {
   const {
     groupId,
     sessionId: initialSessionParam,
@@ -1157,3 +1158,4 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     </View>
   );
 }
+export const EmbeddedGroupChatView = withConversationAccess(GroupTranscript);

@@ -331,6 +331,14 @@ test('createDesktopRemoteClientStorage encrypts workspace cache at rest with AES
       sessions.epoch,
     );
     await sessions.flush();
+    locked = true;
+    const lockedSessions = createDesktopRemoteClientStorage({
+      userDataDir: dir,
+      secrets: toggleVault,
+    }).workspaceCache.sessions.restore(binding, access)!;
+    assert.equal(await lockedSessions.overview(false), null);
+    locked = false;
+    assert.equal((await lockedSessions.overview(false))?.items[0]?.title, item.title);
     const file = join(storage.cacheDir, 'host-session.sessions.json');
     const raw = readFileSync(file, 'utf8');
     assert.ok(raw.includes('"enc":"aes-256-gcm"'));

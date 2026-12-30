@@ -412,8 +412,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
           locale,
           nowMs: now,
         });
-        const secondaryLock = input.secondaryLock === true;
-        if (secondaryLock) {
+        const secondaryLock =
+          input.secondaryLock === true || readProjectManifest(rootPath).data?.secondaryLock === true;
+        if (input.secondaryLock === true) {
           patchProjectManifestForUpdate({
             rootPath,
             patch: { secondaryLock: true },
@@ -781,6 +782,10 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         const dailyPath = manifest.data?.dailyNote?.pathTemplate?.trim();
         return {
           ...project,
+          ...(manifest.data?.secondaryLock || manifest.corruptError || manifest.readOnlyHigherVersion
+            ? { secondaryLock: true }
+            : {}),
+          ...(manifest.data?.privacyIsolated ? { privacyIsolated: true } : {}),
           folderLabel: basename(project.rootPath),
           ...(manifest.data?.inboxDir ? { inboxDir: manifest.data.inboxDir } : {}),
           ...(dailyEnabled ? { dailyNoteEnabled: true } : {}),
@@ -796,7 +801,13 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const automations = evaluateProjectAutomationsConsent(store, project);
       const obsidianConfig = readObsidianVaultConfig(project.rootPath);
       return {
-        project,
+        project: {
+          ...project,
+          ...(manifest.data?.secondaryLock || manifest.corruptError || manifest.readOnlyHigherVersion
+            ? { secondaryLock: true }
+            : {}),
+          ...(manifest.data?.privacyIsolated ? { privacyIsolated: true } : {}),
+        },
         folderLabel: basename(project.rootPath),
         resolvedInstructionsFile: resolveInstructionsFileName(project.rootPath, manifest.data),
         manifest: manifest.data,

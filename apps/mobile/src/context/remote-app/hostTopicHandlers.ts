@@ -1,3 +1,4 @@
+import { useSessionsPrefsStore } from '../../features/sessions/sessionsPrefsStore';
 import type React from 'react';
 import {
   parseRemoteHostRestartingEvent,
@@ -239,6 +240,13 @@ export function handleHostStatusTopicEvent(
     return true;
   }
 
+  if (
+    ev.topic === 'host:status' &&
+    (ev.type === 'sessions.invalidated' || ev.type === 'sidebar.changed') &&
+    ctx.activeHostRef.current?.hostId === ctx.hostId
+  ) {
+    useSessionsPrefsStore.getState().bumpRefreshNonce();
+  }
   if (ev.topic === 'host:status' && ev.type === 'sidebar.changed') {
     void Promise.all([
       ctx.rpc.invoke<MobileBotGroup[]>('botGroups.list', {}).catch(() => null),

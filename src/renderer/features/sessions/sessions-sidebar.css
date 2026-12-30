@@ -897,3 +897,7 @@
   font-size: var(--text-chat);
   line-height: 1.65;
 }
+
+.sessions-sidebar .sidebar-inline-search[hidden] {
+  display: none;
+}

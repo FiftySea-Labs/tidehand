@@ -66,6 +66,7 @@ export interface RemoteHostPublicEntry {
   dynamicLanHint?: string;
   pairedAt: number;
   lastConnectedAt?: number;
+  directoryRevision?: number;
   connectionState: ConnectionState;
   route?: TransportMode;
   subscriptionMode: 'full' | 'presence' | 'disconnected';
@@ -303,6 +304,12 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
   const aclByHost = new Map<string, EffectiveAclView>();
   const buildInfoByHost = new Map<string, { hostVersion?: string; hostCommit?: string }>();
   const actionableSync = createHostActionableCountSync({ sessions, emit });
+  const directoryRevisions = new Map<string, number>();
+  options.storage.workspaceCache.sessions?.subscribe((id) => {
+    directoryRevisions.set(id, (directoryRevisions.get(id) ?? 0) + 1);
+    conversationEtagCache.clearHost(id);
+    emit();
+  });
   const warmSnapshotByHost = new Map<string, { fetchedAt: number; data: Record<string, unknown> }>();
   const cacheEpochByHost = new Map<string, number>();
   const conversationEtagCache = createRemoteConversationEtagCache(now);
@@ -317,16 +324,10 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     return next;
   }
 
-  function hasEffectiveAclChanged(prev: EffectiveAclView | undefined, next: EffectiveAclView): boolean {
-    if (!prev) return false;
-    if (prev.aclVersion !== next.aclVersion) return true;
-    return JSON.stringify(prev) !== JSON.stringify(next);
-  }
-
   function applyEffectiveAcl(hostId: string, nextAcl: EffectiveAclView, persistIndex: boolean): void {
     const entry = indexByHost.get(hostId);
     const prevAcl = aclByHost.get(hostId) ?? entry?.lastEffectiveAcl;
-    const changed = hasEffectiveAclChanged(prevAcl, nextAcl);
+    const changed = !!prevAcl && JSON.stringify(prevAcl) !== JSON.stringify(nextAcl);
     aclByHost.set(hostId, nextAcl);
     if (entry) {
       entry.lastEffectiveAcl = nextAcl;
@@ -1231,6 +1232,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         const route: TransportMode | undefined = connectionState.kind === 'online' ? connectionState.route : undefined;
         return {
           hostId: entry.hostId,
+          directoryRevision: directoryRevisions.get(entry.hostId),
           alias: entry.alias,
           hostName: entry.hostName,
           fingerprint: fp,
@@ -1292,6 +1294,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     setViewedTopics,
     invokeHost,
     readOfflineCache,
+    retryHost: (id: string) => pool.retryHost(id),
     sessionDirectory: (hostId: string) => options.storage.workspaceCache.sessions.current(hostId),
     getPublicState,
     async onNetworkChange(kind: MobileNetworkKind) {

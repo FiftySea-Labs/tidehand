@@ -76,6 +76,7 @@ function fixture() {
     manager,
     seed,
     kv,
+    disk,
     capture,
     reads,
     writes,
@@ -241,7 +242,7 @@ test('an open in flight satisfies the requested page only for the exact target',
   assert.equal(p, page);
   assert.equal(count, 0);
   rpc.clear();
-  await Promise.all([call('s2'), read()]);
+  await Promise.all([assert.rejects(call('s2'), { code: 'CONVERSATION_NOT_FOUND' }), read()]);
   assert.equal(count, 1);
 });
 
@@ -352,4 +353,231 @@ test('active overview is warm per connection, manual refresh and change events f
   await read();
   assert.equal(calls, 3);
   await f.dir.flush();
+});
+
+test('an explicit target mismatch is refused both times, never cached', async () => {
+  const rpc = new SessionReads();
+  let calls = 0;
+  for (let i = 0; i < 2; i++)
+    await assert.rejects(
+      rpc.invoke('conversations.openBot', lookup, async () => {
+        calls++;
+        return { ...open, activeSessionId: 'other' };
+      }),
+      { code: 'CONVERSATION_NOT_FOUND' },
+    );
+  assert.equal(calls, 2);
+});
+test('search, project and older pages are fenced across access changes and duplicate history is coalesced', async () => {
+  const rpc = new SessionReads();
+  let calls = 0;
+  let finish!: (value: unknown) => void;
+  const delayed = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const requests = [{ query: 'search' }, { activeProjectId: 'p1' }, { beforeSeq: 30 }, { beforeSeq: 30 }].map((input) =>
+    rpc.invoke('conversations.page', { ...lookup, ...input }, () => {
+      calls++;
+      return delayed;
+    }),
+  );
+  rpc.event('acl.updated');
+  finish(page);
+  for (const request of requests) await assert.rejects(request, { code: 'RPC_CANCELLED' });
+  assert.equal(calls, 3);
+});
+test('deletion cannot be undone by another list write while the response is pending', async () => {
+  const f = fixture();
+  await f.seed();
+  const rpc = new SessionReads(f.dir);
+  let finish!: (v: unknown) => void, start!: () => void;
+  const started = new Promise<void>((r) => {
+    start = r;
+  });
+  const deleting = rpc.invoke(
+    'conversations.delete',
+    lookup,
+    () =>
+      new Promise((r) => {
+        finish = r;
+        start();
+      }),
+  );
+  await started;
+  await rpc.invoke('conversations.list', { botId: 'other' }, async () => []);
+  await f.dir.flush();
+  const cold = await f.restart().restore(host, acl)?.preview(target, false);
+  rpc.close();
+  finish({ deleted: true });
+  await deleting;
+  assert.equal(cold, null);
+  assert.equal(await f.restart().restore(host, acl)?.preview(target, false), null);
+});
+test('late reads and run events cannot roll an authoritative list or a newer page back', async () => {
+  const f = fixture();
+  await f.seed();
+  const rpc = new SessionReads(f.dir);
+  let finish!: (r: unknown) => void;
+  const pending = rpc.invoke(
+    'conversations.page',
+    lookup,
+    () =>
+      new Promise((r) => {
+        finish = r;
+      }),
+  );
+  await new Promise((r) => setImmediate(r));
+  await rpc.invoke('conversations.openBot', lookup, async () => ({
+    ...open,
+    page: { items: [...page.items, { ...page.items[0], id: 'm2', seq: 2 }] },
+  }));
+  finish(page);
+  await pending.catch(() => null);
+  await f.dir.flush();
+  assert.equal((await f.dir.preview(target, false))?.messages.length, 2);
+  const read = rpc.invoke('sessions.overview', { status: 'active' }, async () => {
+    rpc.event('run.delta');
+    return { schemaVersion: 1, items: [] };
+  });
+  await read;
+  await f.dir.flush();
+  assert.deepEqual((await f.restart().restore(host, acl)?.overview(false))?.items, []);
+});
+test('a confirmed project lock invalidates disk and previews before the next overview', async () => {
+  const f = fixture();
+  await f.seed();
+  const rpc = new SessionReads(f.dir);
+  await rpc.invoke('projects.list', {}, async () => ({ projects: [{ id: 'p1', secondaryLock: true }] }));
+  assert.equal(await f.dir.preview(target, false), null);
+  assert.equal(await f.restart().restore(host, acl)?.preview(target, false), null);
+});
+test('an active connection clears both its warm results and its disk data and can refill', async () => {
+  const f = fixture();
+  const rpc = { hasNegotiatedCapability: () => true, sessionReads: undefined as SessionReads | undefined };
+  f.manager.connect(host, acl, rpc as never);
+  const read = () =>
+    rpc.sessionReads!.invoke('sessions.overview', { status: 'active' }, async () => {
+      calls++;
+      return overview;
+    });
+  let calls = 0;
+  await read();
+  await f.workspace.wipeHost(host.hostId);
+  await read();
+  assert.equal(calls, 2);
+  assert.equal((await f.manager.current(host.hostId)?.overview(false))?.items.length, 3);
+});
+
+test('member and unknown scopes retain no chat snippets in the workspace skeleton', async () => {
+  const f = fixture();
+  f.manager.connect(host, { ...acl, isOwner: false }, { hasNegotiatedCapability: () => true } as never);
+  await f.workspace.saveSkeleton(host.hostId, { bots: [{ id: 'b', name: 'B', lastMessagePreview: 'hidden' }] });
+  assert.doesNotMatch([...f.kv.values()].join(''), /hidden/);
+  assert.equal((await f.workspace.read(host.hostId))?.bots[0]?.lastMessagePreview, undefined);
+});
+
+test('pending deletion with a storage fault fails before sending the host request', async () => {
+  const f = fixture();
+  await f.seed();
+  const rpc = new SessionReads(f.dir);
+  let calls = 0;
+  f.disk.removeItem = () => {
+    throw Error('storage unavailable');
+  };
+  f.disk.setItem = () => {
+    throw Error('storage unavailable');
+  };
+  await assert.rejects(
+    rpc.invoke('conversations.delete', lookup, async () => {
+      calls++;
+      return { deleted: true };
+    }),
+  );
+  assert.equal(calls, 0);
+});
+test('migrating a legacy snapshot removes the old page and never allows a member to repopulate it', async () => {
+  const f = fixture();
+  await f.workspace.sessions.wipe(host.hostId);
+  const old = new WorkspaceFrameCache(f.disk);
+  await old.saveBotConversations(host.hostId, { assistant: [session] });
+  await old.saveSessionSnapshot(host.hostId, {
+    botId: 'assistant',
+    sessionId: 's1',
+    title: session.title,
+    lastSeq: 1,
+    updatedAt: 10000,
+    messages: [{ id: 'm1', text: 'private message', role: 'user', createdAt: 1 }],
+  });
+  const current = new WorkspaceFrameCache(f.disk);
+  const dir = current.sessions.restore(host, acl)!;
+  await dir.capture('sessions.overview', {}, overview, dir.epoch);
+  await dir.flush();
+  assert.equal([...f.kv.values()].join('').split(session.title).length - 1, 1);
+  assert.equal(await dir.preview(target, false), null);
+  current.sessions.connect(host, { ...acl, isOwner: false }, { hasNegotiatedCapability: () => true } as never);
+  await current.saveBotConversations(host.hostId, { assistant: [session] });
+  assert.equal(await current.readPages(host.hostId), null);
+  assert.equal(await new WorkspaceFrameCache(f.disk).readPages(host.hostId), null);
+});
+test('a fresh body cannot renew an expired list or the opened-session proof', async () => {
+  const f = fixture();
+  await f.seed();
+  f.advance(SESSION_TTL - 10);
+  await f.capture('conversations.page', lookup, page);
+  f.advance(20);
+  const restored = await f.dir.readPages();
+  assert.equal(restored?.recentSessions.length, 0);
+  assert.equal(Object.keys(restored?.conversationsByBot ?? {}).length, 0);
+});
+test('archive and restore preserve eligible membership, the automation variants do not overwrite each other', async () => {
+  const f = fixture();
+  await f.seed();
+  await f.capture('sessions.overview', { includeAutomation: true }, overview);
+  await f.dir.capture('conversations.archive', lookup, { version: 3 }, f.dir.epoch, true);
+  assert.equal((await f.dir.overview(false))?.items.length, 2);
+  await f.dir.capture('conversations.restore', lookup, { version: 4 }, f.dir.epoch, true);
+  assert.equal((await f.dir.overview(false))?.items.length, 3);
+  assert.equal((await f.dir.overview(true))?.items.length, 3);
+});
+test('opening the thirteenth item retains a bound page outside the ten assistant references', async () => {
+  const f = fixture();
+  const sessions = Array.from({ length: 13 }, (_, i) => ({ ...session, projectId: undefined, id: 'row' + i }));
+  await f.capture(
+    'conversations.openBot',
+    { ...lookup, sessionId: 'row12' },
+    { sessions, activeSessionId: 'row12', page },
+  );
+  await f.dir.flush();
+  const cold = await f.restart().restore(host, acl)?.readPages();
+  assert.equal(cold?.conversationsByBot.assistant?.length, 10);
+  assert.equal(cold?.recentSessions[0]?.sessionId, 'row12');
+});
+test('host-side truncation and grapheme-safe titles are reflected in the restored snapshot', async () => {
+  const f = fixture();
+  const title = 'x'.repeat(119) + '👩‍💻Z';
+  const items = Array.from({ length: 150 }, (_, i) => ({ ...base, title, sessionId: 's' + i }));
+  await f.capture('sessions.overview', {}, { schemaVersion: 1, items, counts: { activeTotal: 179 } });
+  const snapshot = await f.dir.overview(false);
+  assert.equal(snapshot?.partial, true);
+  assert.equal(snapshot?.items[0]?.title, 'x'.repeat(119) + '👩‍💻');
+});
+test('a verified empty assistant list cannot be rebuilt from an opened page', async () => {
+  const f = fixture();
+  await f.seed();
+  await f.capture('conversations.list', { botId: 'assistant' }, []);
+  assert.equal((await f.dir.readPages())?.recentSessions.length, 0);
+  assert.equal((await f.dir.overview(false))?.items.length, 3);
+});
+test('project rows can reuse a newer confirmed title but never add other rows or private fields', async () => {
+  const f = fixture();
+  await f.seed();
+  await f.dir.capture('conversations.rename', lookup, { version: 4, title: 'Updated' }, f.dir.epoch, true);
+  const rpc = new SessionReads(f.dir);
+  const result = (await rpc.invoke('projects.conversations.list', { projectId: 'p1' }, async () => ({
+    conversations: [base],
+  }))) as { conversations: (typeof base)[] };
+  assert.equal(result.conversations.length, 1);
+  assert.equal(result.conversations[0]?.title, 'Updated');
+  assert.equal(result.conversations[0]?.version, 4);
+  assert.equal((await f.dir.overview(false))?.items[0]?.title, 'Updated');
 });

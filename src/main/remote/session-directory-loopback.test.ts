@@ -1,3 +1,4 @@
+import { createBotChatController } from '../../../apps/mobile/src/features/bots/botChatStore';
 import { STORE_TABLES } from '../../shared/store-tables';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,4 +55,16 @@ test('paired remote host restores verified conversations across views and a cold
   assert.ok(target);
   assert.equal((await restored?.preview(target, false))?.messages[0]?.text, 'Page from the paired host');
   assert.equal((await restored?.readPages())?.conversationsByBot[botId]?.filter((c) => ids.includes(c.id)).length, 3);
+  const controller = createBotChatController(rpc);
+  await controller.deleteConversation(botId, target.sessionId);
+  const afterDelete = new WorkspaceFrameCache(disk).sessions.restore(credential, ready.effectiveAcl)!;
+  assert.equal(await afterDelete.preview(target, false), null);
+  assert.equal(
+    (await afterDelete.overview(false))?.items.some((r) => r.sessionId === target.sessionId),
+    false,
+  );
+  assert.doesNotMatch([...map.values()].join(''), /Page from the paired host/);
+  await assert.rejects(rpc.invoke('conversations.openBot', { botId, sessionId: target.sessionId, limit: 30 }), {
+    code: 'CONVERSATION_NOT_FOUND',
+  });
 });

@@ -26,6 +26,8 @@ const MAX_HTTP_BODY_BYTES = 64 * 1024;
 export const DEFAULT_PREFERRED_LAN_PORT = 49218;
 
 export interface LanServerOptions {
+  /** Preserve verified LAN hints when the default port is occupied. */
+  preferredPort?: number;
   host?: string;
   port?: number;
   advertiseMdns?: boolean;
@@ -512,7 +514,7 @@ export async function startHostLanServer(options: LanServerOptions) {
     await bindPort(options.port);
   } else {
     try {
-      await bindPort(DEFAULT_PREFERRED_LAN_PORT);
+      await bindPort(options.preferredPort ?? DEFAULT_PREFERRED_LAN_PORT);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== 'EADDRINUSE' && code !== 'EACCES') throw err;

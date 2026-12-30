@@ -214,6 +214,7 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.sessions.cacheMiss': 'Connect to open this session.',
   'desktop.sessions.cachePreview': 'Cached messages only',
   'desktop.sessions.cachePlaceholder': 'Search cached sessions',
+  'desktop.sessions.pickConversation': 'Select a conversation to view it',
   'desktop.sessions.cacheEmpty': 'No active sessions at last sync',
   'desktop.sessions.cacheNoMatch': 'No match in cached sessions',
   'desktop.sessions.cachePartial': 'Showing a subset of cached sessions',

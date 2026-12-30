@@ -1,10 +1,11 @@
 import type { HostDirectory } from './session-directory';
-import { object, type Fields } from './session-directory-model';
+import { object, rowKey, type Fields } from './session-directory-model';
 import { RemoteProtocolError } from './types';
 
 const reads = new Set([
   'sessions.overview',
   'projects.conversations.list',
+  'projects.conversations.forFile',
   'conversations.list',
   'conversations.openBot',
   'conversations.page',
@@ -14,9 +15,9 @@ const reads = new Set([
 const edits =
   /^(conversations|groupChats\.sessions)\.(rename|archive|restore|delete|deleteMessage|rewindCommit|editAndResend|setPinned|regenerateTitle)$/;
 const destructive = /\.(delete|archive|deleteMessage|rewindCommit|editAndResend)$/;
-const deny = new Set(['ACL_FORBIDDEN', 'FORBIDDEN', 'DEVICE_REVOKED', 'HOST_REVOKED', 'PROJECT_LOCKED']);
-type Pending = { action: string; input: Fields; promise: Promise<unknown>; until: number };
-function requestKey(action: string, input: Fields) {
+const denied = new Set(['ACL_FORBIDDEN', 'FORBIDDEN', 'DEVICE_REVOKED', 'HOST_REVOKED', 'PROJECT_LOCKED']);
+type Entry = { action: string; input: Fields; promise: Promise<unknown>; until: number };
+function keyFor(action: string, input: Fields) {
   return JSON.stringify([
     action,
     Object.keys(input)
@@ -25,28 +26,72 @@ function requestKey(action: string, input: Fields) {
       .map((k) => [k, input[k]]),
   ]);
 }
+function target(action: string, input: Fields) {
+  const group = action.startsWith('groupChats.');
+  const entityId = group ? input.groupChatId : input.botId;
+  const sessionId = input.groupSessionId ?? input.sessionId;
+  return typeof sessionId === 'string' && typeof entityId === 'string'
+    ? rowKey({ kind: group ? 'group' : 'bot', entityId, sessionId })
+    : undefined;
+}
+function isList(action: string) {
+  return action === 'sessions.overview' || action.endsWith('.list') || action.endsWith('.forFile');
+}
+function cancelled(): never {
+  throw new RemoteProtocolError('RPC_CANCELLED');
+}
 
-// One coordinator per authenticated transport. Keys exclude the UI origin but
-// retain every query field. A conditional response is never a full page.
 export class SessionReads {
-  private pending = new Map<string, Pending>();
+  private pending = new Map<string, Entry>();
   private closed = false;
   private epoch = 0;
-  private mutationEpoch = 0;
+  private access = 0;
+  private next = 0;
+  private mutationRevision = 0;
+  private mutations = new Map<string, number>();
+  private latest = new Map<string, number>();
   constructor(private readonly directory?: HostDirectory) {}
+  get isClosed() {
+    return this.closed;
+  }
   close() {
     this.closed = true;
-    this.clear();
+    this.reset();
   }
-  refreshOverview() {
-    for (const [key, entry] of this.pending)
-      if (entry.action === 'sessions.overview' && Number.isFinite(entry.until)) this.pending.delete(key);
+  reset() {
+    this.access++;
+    this.clear();
+    this.mutations.clear();
+    this.latest.clear();
   }
   clear() {
     this.epoch++;
     this.pending.clear();
   }
-  event(type: string) {
+  refreshOverview() {
+    for (const [k, v] of this.pending) if (isList(v.action) && Number.isFinite(v.until)) this.pending.delete(k);
+  }
+  event(type: string, payload?: Fields) {
+    if (type === 'sessions.invalidated') {
+      this.clear();
+      this.mutationRevision = ++this.next;
+      const { action, sessionId, entityId } = payload ?? {};
+      if (
+        typeof action === 'string' &&
+        edits.test(action) &&
+        typeof sessionId === 'string' &&
+        typeof entityId === 'string'
+      ) {
+        const input = action.startsWith('groupChats.')
+          ? { groupChatId: entityId, groupSessionId: sessionId }
+          : { botId: entityId, sessionId };
+        if (destructive.test(action) || action.endsWith('.restore')) {
+          const dir = this.directory;
+          if (dir) void dir.capture(action, input, {}, dir.epoch, true).catch(() => dir.invalidate().catch(() => {}));
+        }
+      }
+      return;
+    }
     if (type === 'acl.updated') {
       this.close();
       void this.directory?.invalidate().catch(() => {});
@@ -62,126 +107,195 @@ export class SessionReads {
     )
       this.clear();
   }
+  private invalidateTarget(action: string, input: Fields) {
+    const key = target(action, input);
+    this.mutationRevision = ++this.next;
+    if (key) this.mutations.set(key, this.next);
+    for (const [k, v] of this.pending) {
+      const other = target(v.action, v.input);
+      if (isList(v.action) || other === key || (!other && v.input.botId === input.botId)) this.pending.delete(k);
+    }
+  }
   private async mutate(action: string, input: Fields, send: () => Promise<unknown>) {
-    const dir = this.directory;
-    this.clear();
-    this.mutationEpoch++;
-    const fenced = destructive.test(action);
-    if (fenced) await dir?.fenceMutation().catch(() => dir.invalidate().catch(() => {}));
+    this.invalidateTarget(action, input);
+    const dir = this.directory,
+      epoch = dir?.epoch,
+      key = target(action, input),
+      revision = key ? this.mutations.get(key) : undefined;
+    const secure = destructive.test(action) && !!dir;
+    let committed = false;
+    if (secure) await dir.beginMutation();
     try {
-      const result = await send();
-      if (!this.closed) {
-        this.clear();
-        this.mutationEpoch++;
-        await dir?.capture(action, input, result, dir.epoch, true).catch(() => dir.invalidate().catch(() => {}));
+      if (this.closed || dir?.epoch !== epoch) cancelled();
+      const value = await send();
+      if (!this.closed && dir?.epoch === epoch && (!key || revision === this.mutations.get(key))) {
+        this.invalidateTarget(action, input);
+        if (dir && epoch !== undefined) {
+          await dir.capture(action, input, value, epoch, true).catch(() => dir.invalidate());
+          committed = true;
+        }
       }
-      return result;
-    } catch (error) {
-      if (fenced) await dir?.invalidate().catch(() => {});
-      throw error;
+      return value;
+    } finally {
+      if (secure) await dir.endMutation(committed);
     }
   }
   private async matchOpen(input: Fields) {
     if (!input.sessionId || Object.keys(input).some((k) => !['botId', 'sessionId', 'limit', 'ifNoneMatch'].includes(k)))
       return;
-    for (const entry of this.pending.values()) {
-      const spec = entry.input;
+    for (const e of this.pending.values()) {
       if (
-        entry.action !== 'conversations.openBot' ||
-        entry.until <= Date.now() ||
-        spec.botId !== input.botId ||
-        spec.sessionId !== input.sessionId ||
-        spec.limit !== input.limit ||
-        spec.activeProjectId
+        e.action !== 'conversations.openBot' ||
+        e.until <= Date.now() ||
+        e.input.sessionId !== input.sessionId ||
+        e.input.botId !== input.botId ||
+        e.input.limit !== input.limit ||
+        e.input.activeProjectId
       )
         continue;
-      const res = await entry.promise.catch(() => null);
+      const res = await e.promise.catch(() => null);
       if (object(res) && res.activeSessionId === input.sessionId && object(res.page) && Array.isArray(res.page.items))
         return res.page;
     }
   }
   async invoke(action: string, input: Fields, send: () => Promise<unknown>) {
-    if (this.closed) return send();
+    if (this.closed) cancelled();
+    const dir = this.directory;
     try {
       if (edits.test(action)) return await this.mutate(action, input, send);
-      if (!reads.has(action)) {
-        if (
-          /^(conversations|groupChats|projects|bots)\./.test(action) &&
-          !action.endsWith('.get') &&
-          !action.endsWith('.list')
-        )
-          this.clear();
-        if (/^projects\.(delete|update|sharing\.update)$/.test(action))
-          await this.directory?.invalidate().catch(() => {});
-        return await send();
-      }
+      if (reads.has(action)) return await this.read(action, input, send);
       if (
-        input.emptyFor ||
-        input.query ||
-        input.beforeSeq !== undefined ||
-        input.includePrivacyIsolated ||
-        input.activeProjectId
+        /^(conversations|groupChats|projects|bots)\./.test(action) &&
+        !action.endsWith('.get') &&
+        !action.endsWith('.list')
       )
-        return await send();
-      return await this.read(action, input, send);
-    } catch (error) {
-      if (deny.has(String((error as { code?: string })?.code)) && (reads.has(action) || edits.test(action))) {
         this.clear();
-        await this.directory?.invalidate().catch(() => {});
+      if (/^projects\.(delete|update|sharing\.update)$/.test(action)) await dir?.invalidate();
+      const access = this.access;
+      const result = await send();
+      if (action === 'projects.list' || action === 'remote.syncSnapshot' || action === 'projects.get') {
+        if (access !== this.access || this.closed) cancelled();
+        const items = object(result) ? (result.projects ?? [result.project ?? result]) : result;
+        if (Array.isArray(items)) {
+          if (items.some((p) => object(p) && (p.secondaryLock || p.privacyIsolated || p.archived))) this.clear();
+          await dir?.restrictProjects(items);
+        }
       }
-      throw error;
+      return result;
+    } catch (e) {
+      if (denied.has(String((e as { code?: string })?.code)) && (reads.has(action) || edits.test(action))) {
+        this.reset();
+        await dir?.invalidate().catch(() => {});
+      }
+      throw e;
     }
   }
   private async read(action: string, input: Fields, send: () => Promise<unknown>) {
-    const dir = this.directory;
-    const key = requestKey(action, input);
+    const dir = this.directory,
+      scope = dir?.epoch,
+      access = this.access,
+      epoch = this.epoch;
+    const key = keyFor(action, input);
+    const historical = input.beforeSeq !== undefined;
+    const transient = !!(
+      input.query ||
+      historical ||
+      input.emptyFor ||
+      input.activeProjectId ||
+      input.includePrivacyIsolated ||
+      action.endsWith('.forFile')
+    );
     const hit = this.pending.get(key);
     if (hit && hit.until > Date.now()) return hit.promise;
     if (input.ifNoneMatch) {
-      const complete = this.pending.get(
-        requestKey(action, { ...input, ifNoneMatch: undefined, ifNoneMatchSessionId: undefined }),
+      const full = this.pending.get(
+        keyFor(action, { ...input, ifNoneMatch: undefined, ifNoneMatchSessionId: undefined }),
       );
-      if (complete && complete.until > Date.now()) return complete.promise;
+      if (full && full.until > Date.now()) return full.promise;
     }
-    const epoch = this.epoch,
-      mutation = this.mutationEpoch,
-      scopeEpoch = dir?.epoch;
-    const valid = () => !this.closed && scopeEpoch === dir?.epoch && mutation === this.mutationEpoch;
-    const load = async () => {
-      if (action === 'conversations.page') {
-        const match = await this.matchOpen(input);
-        if (!valid()) throw new RemoteProtocolError('RPC_CANCELLED');
-        if (match && epoch === this.epoch) return match;
-      }
-      const result = await send();
-      if (!valid()) throw new RemoteProtocolError('RPC_CANCELLED');
-      if (dir && scopeEpoch !== undefined && epoch === this.epoch)
-        void dir.capture(action, input, result, scopeEpoch).catch(() => {});
-      return result;
+    const id = target(action, input),
+      revision = this.next,
+      seq = ++this.next;
+    const stream = !transient && (action.endsWith('.page') || action === 'conversations.openBot') ? id : undefined;
+    const joining =
+      action === 'conversations.page' &&
+      Array.from(this.pending.values()).some(
+        (e) =>
+          e.action === 'conversations.openBot' &&
+          e.until === Infinity &&
+          target(e.action, e.input) === id &&
+          e.input.limit === input.limit,
+      );
+    const order = joining ? key : (stream ?? key);
+    this.latest.set(order, seq);
+    const check = () => {
+      if (
+        this.closed ||
+        access !== this.access ||
+        scope !== dir?.epoch ||
+        (id && (this.mutations.get(id) ?? 0) > revision) ||
+        (isList(action) && this.mutationRevision > revision) ||
+        this.latest.get(order) !== seq
+      )
+        cancelled();
     };
-    const entry: Pending = { action, input, promise: load(), until: Infinity };
+    const run = async () => {
+      if (action === 'conversations.page' && !transient) {
+        const page = await this.matchOpen(input);
+        check();
+        if (page && epoch === this.epoch) return page;
+      }
+      let value = await send();
+      check();
+      if (
+        action === 'conversations.openBot' &&
+        input.sessionId &&
+        (!object(value) || value.activeSessionId !== input.sessionId)
+      )
+        throw new RemoteProtocolError('CONVERSATION_NOT_FOUND');
+      // One trailing verification reconciles changes that arrived during the read.
+      if (!transient && epoch !== this.epoch && isList(action)) {
+        value = await send();
+        check();
+      }
+      if (dir && scope !== undefined && !transient) {
+        if (
+          action === 'conversations.list' ||
+          action === 'projects.conversations.list' ||
+          action === 'conversations.openBot'
+        )
+          this.refreshOverview();
+        await dir.capture(action, input, value, scope).catch(() => {});
+        check();
+        if (action === 'projects.conversations.list') return dir.reconcileProject(input, value);
+      }
+      return value;
+    };
+    const entry: Entry = { action, input, promise: run(), until: Infinity };
     this.pending.set(key, entry);
     try {
-      const res = await entry.promise;
+      const result = await entry.promise;
       if (
-        object(res) &&
-        !res.unchanged &&
-        !res.pageUnchanged &&
+        !transient &&
+        epoch === this.epoch &&
+        object(result) &&
+        !result.unchanged &&
+        !result.pageUnchanged &&
         (action.endsWith('.page') ||
           action === 'conversations.openBot' ||
-          (action === 'sessions.overview' && this.directory && input.status === 'active' && Array.isArray(res.items)))
+          (action === 'sessions.overview' && dir && input.status === 'active' && Array.isArray(result.items)))
       ) {
         entry.until = Date.now() + 5000;
-        if (this.pending.size > 64) {
-          for (const [k, item] of this.pending)
-            if (Number.isFinite(item.until)) {
+        if (this.pending.size > 64)
+          for (const [k, e] of this.pending)
+            if (Number.isFinite(e.until)) {
               this.pending.delete(k);
               break;
             }
-        }
       }
-      return res;
+      return result;
     } finally {
+      if (this.latest.get(order) === seq) this.latest.delete(order);
       if (!Number.isFinite(entry.until) && this.pending.get(key) === entry) this.pending.delete(key);
     }
   }

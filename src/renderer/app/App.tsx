@@ -128,6 +128,7 @@ export function App() {
         hostId: state.activeHostId ?? 'local',
         hostSignatures: state.hosts.map((h) => ({
           hostId: h.hostId,
+          blocked: h.connectionState.kind !== 'online' && !h.effectiveAcl?.isOwner,
           aclSig: buildRemoteHostAclSignature(h.effectiveAcl),
         })),
         revokedHostId: state.lastRevokedHostId,
@@ -151,14 +152,20 @@ export function App() {
       for (const prevId of knownRemoteHostIds) {
         if (!nextSet.has(prevId)) clearHostClientState(prevId, true);
       }
-      for (const { hostId: id, aclSig } of hostSignatures) {
+      for (const { hostId: id, aclSig, blocked } of hostSignatures) {
+        if (blocked) clearQueryCacheForHost(id);
         const prevSig = aclSignatureByHost.get(id);
         if (prevSig !== undefined && prevSig !== aclSig) clearHostClientState(id, false);
         aclSignatureByHost.set(id, aclSig);
       }
       if (revokedHostId && !nextSet.has(revokedHostId)) clearHostClientState(revokedHostId, true);
       knownRemoteHostIds = nextSet;
-      if (desktop && hostId !== 'local' && !hydratedOfflineHosts.has(hostId)) {
+      if (
+        desktop &&
+        hostId !== 'local' &&
+        !hydratedOfflineHosts.has(hostId) &&
+        !hostSignatures.find((h) => h.hostId === hostId)?.blocked
+      ) {
         hydratedOfflineHosts.add(hostId);
         void invoke<WorkspaceFrameDocument | null>('remoteClients.getOfflineCache', { hostId })
           .then((doc) => {
@@ -389,6 +396,10 @@ export function App() {
   const schedule = () => schedules().find((item) => item.id === parts()[1]);
   const run = () => runs().find((item) => item.id === parts()[1]);
   const setting = () => resolveDesktopSettingsPage(parts());
+  const shield = () =>
+    activeRemoteHost() &&
+    activeRemoteHost()?.connectionState.kind !== 'online' &&
+    !activeRemoteHost()?.effectiveAcl?.isOwner;
   function buildNavigationBots() {
     return desktop
       ? (liveBots.data() ?? [])
@@ -396,8 +407,8 @@ export function App() {
           .map((item) => ({
             id: item.id,
             name: item.name,
-            title: item.lastMessagePreview || '',
-            lastMessagePreview: item.lastMessagePreview,
+            title: shield() ? '' : item.lastMessagePreview || '',
+            lastMessagePreview: shield() ? undefined : item.lastMessagePreview,
             lastActivityAt: item.lastActivityAt ?? item.updatedAt,
             unreadCount: item.unreadCount ?? 0,
             avatarColor: item.avatarColor,
@@ -426,7 +437,7 @@ export function App() {
   );
   const activeBotGroups = () => (desktop ? (liveBotGroups.data() ?? []) : previewGroups().botGroups);
   const activeFlowGroups = () => (desktop ? (liveFlowGroups.data() ?? []) : []);
-  const activeGroupChats = () => (desktop ? (liveGroupChats.data() ?? []) : previewGroups().groupChats);
+  const activeGroupChats = () => (shield() ? [] : desktop ? (liveGroupChats.data() ?? []) : previewGroups().groupChats);
   const navigationFlows = createMemo(() =>
     desktop
       ? (liveFlows.data() ?? []).filter((item) => !item.archived)

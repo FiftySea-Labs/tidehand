@@ -774,6 +774,13 @@ export class WorkspaceFrameCache {
     }
   }
 
+  private roster(hostId: string, snapshot: WorkspaceMetaSnapshot | null) {
+    if (snapshot && (this.sessions.controls(hostId) || snapshot.hostMeta?.effectiveAcl?.isOwner === false)) {
+      for (const row of [...snapshot.bots, ...snapshot.groupChats]) delete row.lastMessagePreview;
+    }
+    return snapshot;
+  }
+
   private async readMetaUnlocked(hostId: string): Promise<WorkspaceMetaSnapshot | null> {
     const rawMeta = await Promise.resolve(this.storage.getItem(this.metaKey(hostId)));
     const parsed = parseMetaDocument(rawMeta, hostId, this.now());
@@ -781,7 +788,7 @@ export class WorkspaceFrameCache {
       await this.wipeHostUnlocked(hostId);
       return null;
     }
-    if (parsed.snapshot) return parsed.snapshot;
+    if (parsed.snapshot) return this.roster(hostId, parsed.snapshot);
     const legacy = await this.readLegacyV1(hostId, this.storage);
     if (!legacy) return null;
     return {
@@ -802,6 +809,7 @@ export class WorkspaceFrameCache {
   private async readPagesUnlocked(hostId: string): Promise<WorkspacePagesSnapshot | null> {
     const directory = this.sessions.current(hostId);
     if (directory) return directory.readPages();
+    if (this.sessions.controls(hostId)) return null;
     const rawPages = await Promise.resolve(this.pagesStorage.getItem(this.pagesKey(hostId)));
     const parsed = parsePagesDocument(rawPages, hostId, this.now());
     if (parsed.expired) {
@@ -849,7 +857,7 @@ export class WorkspaceFrameCache {
       void this.wipeHost(hostId).catch(() => {});
       return null;
     }
-    return parsed.snapshot;
+    return this.roster(hostId, parsed.snapshot);
   }
 
   /**
@@ -930,6 +938,9 @@ export class WorkspaceFrameCache {
           ? sanitizeInboxSnapshotForCache(patch.inboxSnapshot)
           : (existing?.inboxSnapshot ?? null);
 
+      if (this.sessions.controls(hostId) || hostMeta?.effectiveAcl?.isOwner === false) {
+        for (const row of [...bots, ...groupChats]) delete row.lastMessagePreview;
+      }
       const metaDoc: WorkspaceMetaDocument = {
         v: 2,
         schemaRev: 3,
@@ -984,10 +995,10 @@ export class WorkspaceFrameCache {
    */
   async saveSessionSnapshot(hostId: string, snapshot: CachedSessionSnapshot): Promise<void> {
     // Authenticated directory connections persist once at the RPC boundary.
-    if (this.sessions.current(hostId)) return;
+    if (this.sessions.controls(hostId)) return;
     const epoch = this.getHostEpoch(hostId);
     await this.inOrder(hostId, async () => {
-      if (epoch !== this.getHostEpoch(hostId) || this.sessions.current(hostId)) return;
+      if (epoch !== this.getHostEpoch(hostId) || this.sessions.controls(hostId)) return;
       const existing = await this.readPagesUnlocked(hostId);
       if (epoch !== this.getHostEpoch(hostId)) return;
 
@@ -1037,10 +1048,10 @@ export class WorkspaceFrameCache {
    */
   async saveGroupSessionSnapshot(hostId: string, snapshot: CachedGroupSessionSnapshot): Promise<void> {
     // Authenticated directory connections persist once at the RPC boundary.
-    if (this.sessions.current(hostId)) return;
+    if (this.sessions.controls(hostId)) return;
     const epoch = this.getHostEpoch(hostId);
     await this.inOrder(hostId, async () => {
-      if (epoch !== this.getHostEpoch(hostId) || this.sessions.current(hostId)) return;
+      if (epoch !== this.getHostEpoch(hostId) || this.sessions.controls(hostId)) return;
       const existing = await this.readPagesUnlocked(hostId);
       if (epoch !== this.getHostEpoch(hostId)) return;
 
@@ -1093,10 +1104,10 @@ export class WorkspaceFrameCache {
     conversationsPatch: Record<string, CachedConversationMeta[]>,
   ): Promise<void> {
     // Authenticated directory connections persist once at the RPC boundary.
-    if (this.sessions.current(hostId)) return;
+    if (this.sessions.controls(hostId)) return;
     const epoch = this.getHostEpoch(hostId);
     await this.inOrder(hostId, async () => {
-      if (epoch !== this.getHostEpoch(hostId) || this.sessions.current(hostId)) return;
+      if (epoch !== this.getHostEpoch(hostId) || this.sessions.controls(hostId)) return;
       const existing = await this.readPagesUnlocked(hostId);
       if (epoch !== this.getHostEpoch(hostId)) return;
 
@@ -1128,7 +1139,7 @@ export class WorkspaceFrameCache {
   /** Atomically wipes all cached skeletons and session snapshots for a host. */
   async wipeHost(hostId: string): Promise<void> {
     this.invalidateHost(hostId);
-    const directoryRemoval = this.sessions.wipe(hostId);
+    const directoryRemoval = this.sessions.wipe(hostId, true);
     await this.inOrder(hostId, () => this.wipeHostUnlocked(hostId, directoryRemoval));
   }
 

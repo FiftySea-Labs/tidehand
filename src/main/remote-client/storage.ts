@@ -116,6 +116,7 @@ function createDesktopEncryptedKeyValueStorage(
     async setItem(key: string, value: string): Promise<void> {
       const cacheKey = await resolveCacheKey();
       if (!cacheKey) {
+        if (key.startsWith(DIRECTORY_PREFIX)) throw new Error('KEYCHAIN_LOCKED');
         // Fail closed: never persist remote conversation caches in plaintext.
         return;
       }

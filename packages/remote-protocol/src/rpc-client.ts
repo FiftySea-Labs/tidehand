@@ -208,7 +208,7 @@ export class RemoteRpcClient {
     }
 
     if (msg.kind === 'topic.event') {
-      this.sessionReads?.event(msg.type);
+      this.sessionReads?.event(msg.type, msg.payload);
       for (const fn of this.topicListeners) fn(msg);
       return;
     }

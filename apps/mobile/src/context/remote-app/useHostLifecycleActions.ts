@@ -966,7 +966,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         .getState()
         .clearAll()
         .catch(() => {}),
-      draftStore.clearAll().catch(() => {}),
+      // Drafts and pending sends are user data, not disposable cache entries.
       clearAllOfflineMediaDirs().catch(() => {}),
       clearProjectPdfDiskCache().catch(() => {}),
       clearProjectMediaDiskCache().catch(() => {}),
