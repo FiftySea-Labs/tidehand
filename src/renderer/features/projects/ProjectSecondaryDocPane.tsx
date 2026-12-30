@@ -25,7 +25,7 @@ export function ProjectSecondaryDocPane(props: {
     return ext === '.md' || ext === '.markdown';
   };
 
-  const fileName = () => props.selection.relPath.split('/').pop() ?? props.selection.relPath;
+  const fileName = () => props.selection.relPath;
 
   return (
     <aside class="project-secondary-doc-pane" aria-label={props.selection.relPath}>

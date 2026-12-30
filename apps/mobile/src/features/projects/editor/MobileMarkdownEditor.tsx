@@ -12,6 +12,7 @@ import {
   type TextInputSelectionChangeEventData,
 } from 'react-native';
 import {
+  projectSnippet,
   computeMarkdownDocumentStats,
   insertCodeBlock,
   insertMarkdownLink,
@@ -21,6 +22,10 @@ import {
   toggleLineListPrefix,
   type MarkdownTextEdit,
 } from '@tidehand/composer-kit';
+import { mobileToast } from '../../../components/toast';
+import { ProjectSnippetTool } from './ProjectSnippetTool';
+import { captureSnippetSelection, insertSavedSnippet } from './snippetSelection';
+import type { ProjectSnippetTarget } from '../projectSnippetClient';
 import { Reicon } from '../../../components/Reicon';
 import { translateForMobile, type MobileLanguage } from '../../../i18n';
 import type { MobileTheme } from '../../../theme/tokens';
@@ -37,6 +42,7 @@ export function MobileMarkdownEditor(props: {
   language: MobileLanguage;
   value: string;
   isMarkdown: boolean;
+  snippetTarget?: ProjectSnippetTarget;
   canInsertImage?: boolean;
   canAiInlineEdit?: boolean;
   uploadingImage?: boolean;
@@ -55,6 +61,7 @@ export function MobileMarkdownEditor(props: {
   const c = theme.colors;
   const t = translateForMobile(language);
 
+  const inputRef = useRef<TextInput>(null);
   const valueRef = useRef(props.value);
   valueRef.current = props.value;
   const mountedRef = useRef(true);
@@ -142,20 +149,25 @@ export function MobileMarkdownEditor(props: {
     [props.isMarkdown, props.value],
   );
 
-  const applyEdit = (edit: MarkdownTextEdit) => {
-    if (!mountedRef.current) return;
-    selectionRef.current = { start: edit.selectionStart, end: edit.selectionEnd };
-    valueRef.current = edit.text;
-    props.onChange(edit.text);
+  const moveSelection = (start: number, end: number) => {
+    selectionRef.current = { start, end };
+    setHasSelection(start !== end);
     // Apply controlled selection for one tick so cursor moves accurately without fighting CJK IME.
     if (selectionTimerRef.current !== null) {
       clearTimeout(selectionTimerRef.current);
     }
-    setPendingSelection({ start: edit.selectionStart, end: edit.selectionEnd });
+    setPendingSelection({ start, end });
     selectionTimerRef.current = setTimeout(() => {
       selectionTimerRef.current = null;
       if (mountedRef.current) setPendingSelection(undefined);
     }, 32);
+  };
+
+  const applyEdit = (edit: MarkdownTextEdit) => {
+    if (!mountedRef.current) return;
+    valueRef.current = edit.text;
+    props.onChange(edit.text);
+    moveSelection(edit.selectionStart, edit.selectionEnd);
   };
 
   const insertAtCursor = (snippet: string) => {
@@ -247,7 +259,30 @@ export function MobileMarkdownEditor(props: {
     return { start: from, end: to, text: live.slice(from, to) };
   };
 
+  const addBlock = (kind: 'meeting' | 'excerpt') => {
+    const part = projectSnippet(
+      kind === 'meeting' ? t('mobile.projects.meetingSnippet') : t('mobile.projects.excerptSnippet'),
+    );
+    const value = valueRef.current;
+    const from = Math.max(0, Math.min(selectionRef.current.end, value.length));
+    const prefix = from > 0 && value[from - 1] !== '\n' ? '\n\n' : '';
+    const insertedText = prefix + part.text;
+    const selectionStart = from + prefix.length + part.offset;
+    applyEdit({
+      text: value.slice(0, from) + insertedText + value.slice(from),
+      changeFrom: from,
+      changeTo: from,
+      insertedText,
+      selectionStart,
+      selectionEnd: selectionStart + part.length,
+    });
+  };
   const buttons: Array<{ label: string; onPress: () => void }> = [
+    {
+      label: t('mobile.projects.meetingNotes'),
+      onPress: () => addBlock('meeting'),
+    },
+    { label: t('mobile.projects.researchExcerpt'), onPress: () => addBlock('excerpt') },
     {
       label: 'H1',
       onPress: () =>
@@ -407,6 +442,33 @@ export function MobileMarkdownEditor(props: {
               )}
             </Pressable>
           ) : null}
+          {props.snippetTarget ? (
+            <ProjectSnippetTool
+              key={JSON.stringify([props.snippetTarget.hostId, props.snippetTarget.projectId])}
+              target={props.snippetTarget}
+              language={language}
+              theme={theme}
+              buttonStyle={[styles.toolBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+              labelStyle={[styles.toolText, { color: c.text }]}
+              capture={() => ({
+                ...captureSnippetSelection(valueRef.current, selectionRef.current),
+                focused: inputRef.current?.isFocused() ?? false,
+              })}
+              restore={(snapshot, insert) => {
+                if (!mountedRef.current) return;
+                if (snapshot.document !== valueRef.current) {
+                  if (insert !== undefined) mobileToast.info(t('mobile.projects.snippetDocumentChanged'));
+                  return;
+                }
+                if (snapshot.focused) inputRef.current?.focus();
+                if (insert === undefined) moveSelection(snapshot.from, snapshot.to);
+                else {
+                  const edit = insertSavedSnippet(valueRef.current, snapshot, insert);
+                  if (edit) applyEdit(edit);
+                }
+              }}
+            />
+          ) : null}
           {buttons.map((btn) => (
             <Pressable
               key={btn.label}
@@ -420,6 +482,8 @@ export function MobileMarkdownEditor(props: {
       ) : null}
 
       <TextInput
+        ref={inputRef}
+        testID="projectEditor.text"
         multiline
         scrollEnabled
         value={props.value}

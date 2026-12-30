@@ -1,3 +1,4 @@
+import { createProjectSnippetHandlers, clearProjectSnippets } from './snippets';
 import { randomUUID } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -719,6 +720,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     deleteProjectFileHistory(options.dataRoot, projectId);
     deleteOwnerFileHistory(store, 'project', projectId);
     removeProjectMemoryProposalsForProject(store, projectId);
+    clearProjectSnippets(store, projectId);
     store.remove(STORE_TABLES.projects, projectId);
     notify();
     return { deleted: true, projectId, metadataRemoved };
@@ -974,6 +976,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       pauseUnapprovedMaterializedAutomations(project, consent.items);
       return listProjectSchedules(store, project, { nowMs: nowFn() });
     },
+    ...createProjectSnippetHandlers(store, aclStore, get, nowFn),
     ...createProjectV10Handlers({
       store,
       aclStore,

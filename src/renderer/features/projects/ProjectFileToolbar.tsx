@@ -5,6 +5,8 @@ import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
+import { requestTree } from './project-directory-shortcuts';
+import { newEntryDirectory, parentDir } from './project-entry-navigation';
 import type { ProjectEditorMode } from './editor/ProjectMarkdownEditor';
 import type {
   ProjectActiveSelection,
@@ -19,6 +21,8 @@ import { ProjectFileHistoryModal } from './ProjectFileHistoryModal';
 
 export function ProjectFileToolbar(props: {
   projectId: string;
+  canCreateEntry?: boolean;
+  onOpenDirectory?: (relPath: string) => void;
   selection: ProjectActiveSelection;
   file?: ProjectFileReadResult;
   dirty: boolean;
@@ -65,13 +69,30 @@ export function ProjectFileToolbar(props: {
   onFileRestored?: () => void;
   onBackToChat: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
   const remote = useRemoteContext();
   const supportsProjectsV6 = () =>
     !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('projects-v6'));
   const [exportOpen, setExportOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [compileOpen, setCompileOpen] = createSignal(false);
+  const [locationOpen, setLocationOpen] = createSignal(false);
+  let pathButton: HTMLButtonElement | undefined;
+  const path = () => props.selection.relPath;
+  const ancestors = () => {
+    const directories = [''];
+    for (let dir = parentDir(path()); dir; dir = parentDir(dir)) directories.push(dir);
+    return directories;
+  };
+  const copyPath = async () => {
+    setLocationOpen(false);
+    try {
+      await navigator.clipboard.writeText(path());
+      toast.success(t('common.action.copied'));
+    } catch (error) {
+      toast.error(formatError(error).message);
+    }
+  };
   let exportBtnRef: HTMLButtonElement | undefined;
   let relatedBtnRef: HTMLButtonElement | undefined;
 
@@ -79,7 +100,76 @@ export function ProjectFileToolbar(props: {
     <div class="project-file-toolbar">
       <div class="project-file-crumb">
         <Icon name={props.selection.kind === 'dir' ? 'folder' : 'file'} size="sm" />
-        <span class="project-file-path">{props.selection.relPath}</span>
+        <button
+          ref={pathButton}
+          type="button"
+          title={path() || t('desktop.projects.settingsInboxDirRoot')}
+          class="project-file-path"
+          aria-expanded={locationOpen() ? 'true' : 'false'}
+          onClick={() => setLocationOpen((open) => !open)}
+        >
+          <Show when={parentDir(path())}>
+            <span>{parentDir(path())}/</span>
+          </Show>
+          <b>{path().split('/').pop() || t('desktop.projects.settingsInboxDirRoot')}</b>
+        </button>
+        <AnchoredMenuPortal
+          open={locationOpen()}
+          anchorEl={pathButton}
+          minWidth={210}
+          align="start"
+          class="project-portal-menu project-location-menu"
+          onClose={() => setLocationOpen(false)}
+        >
+          <Show when={props.onOpenDirectory && path()}>
+            <For each={ancestors()}>
+              {(dir) => (
+                <button
+                  type="button"
+                  class="project-popover-item"
+                  title={dir}
+                  onClick={() => {
+                    setLocationOpen(false);
+                    props.onOpenDirectory?.(dir);
+                  }}
+                >
+                  <Icon name="folder" size="xs" />
+                  {dir || t('desktop.projects.settingsInboxDirRoot')}
+                </button>
+              )}
+            </For>
+          </Show>
+          <Show when={path()}>
+            <button
+              type="button"
+              class="project-popover-item"
+              onClick={() => {
+                setLocationOpen(false);
+                requestTree({ action: 'reveal', projectId: props.projectId, path: path() });
+              }}
+            >
+              <Icon name="search" size="xs" />
+              {t('desktop.projects.navReveal')}
+            </button>
+            <button type="button" class="project-popover-item" onClick={() => void copyPath()}>
+              <Icon name="copy" size="xs" />
+              {t('desktop.projects.copyRelPath')}
+            </button>
+          </Show>
+          <Show when={props.canCreateEntry}>
+            <button
+              type="button"
+              class="project-popover-item"
+              onClick={() => {
+                setLocationOpen(false);
+                requestTree({ action: 'new', projectId: props.projectId, path: newEntryDirectory(props.selection) });
+              }}
+            >
+              <Icon name="plus" size="xs" />
+              {t('desktop.projects.navNewHere')}
+            </button>
+          </Show>
+        </AnchoredMenuPortal>
         <Show when={props.dirty || props.csvDirty}>
           <span class="project-dirty-dot" title={t('desktop.projects.unsavedIndicator')} />
         </Show>

@@ -1,3 +1,5 @@
+import { ProjectCaptureDialog, type ProjectCaptureState } from './ProjectCaptureDialog';
+import { useRemoteContext } from '../../app/remote-context';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ProjectQuickAction } from '../../../shared/projects';
@@ -7,9 +9,7 @@ import { go } from '../../app/navigation';
 import { matchesAppShortcut } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
-import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
-import { SelectMenu } from '../../ui/SelectMenu';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { toast } from '../../ui/toast';
 import { Avatar } from '../bots/Avatar';
@@ -56,7 +56,7 @@ export function ProjectChatPane(props: {
   selection: ProjectActiveSelection | undefined;
   actions?: readonly ProjectQuickAction[];
   inboxDir?: string;
-  externalInsert?: { nonce: number; text?: string; fileRelPath?: string };
+  externalInsert?: { nonce: number; text?: string; fileRelPath?: string; fileRelPaths?: string[] };
   onOpenTab?: (tab: ProjectTopTab) => void;
   onSelectEntry?: (sel: ProjectActiveSelection) => void;
   onOpenSettings?: () => void;
@@ -71,16 +71,9 @@ export function ProjectChatPane(props: {
   const { t, language } = usePreferences();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [switcherQuery, setSwitcherQuery] = createSignal('');
-  const [captureDialog, setCaptureDialog] = createSignal<{
-    title: string;
-    targetDir: string;
-    text: string;
-    templateId?: string;
-    captureMode?: ProjectQuickAction['captureMode'];
-    targetPathTemplate?: string;
-    fields?: NonNullable<ProjectQuickAction['fields']>;
-    fieldValues: Record<string, string>;
-  }>();
+  const remote = useRemoteContext();
+  const [creatingDocument, setCreatingDocument] = createSignal(false);
+  const [captureDialog, setCaptureDialog] = createSignal<ProjectCaptureState>();
   const canEditProjectFiles = createMemo(() => {
     const mode = props.detail?.remoteGrantMode ?? props.project.remoteGrantMode;
     return mode !== 'view_only' && mode !== 'none';
@@ -149,11 +142,14 @@ export function ProjectChatPane(props: {
     (ins) => {
       if (!ins || ins.nonce <= handledInsertNonce) return;
       handledInsertNonce = ins.nonce;
-      if (ins.fileRelPath) {
-        const rel = ins.fileRelPath;
-        setAttachedRefs((prev) =>
-          prev.some((r) => r.relPath === rel) ? prev : [...prev, { relPath: rel, label: rel.split('/').pop() ?? rel }],
-        );
+      const paths = ins.fileRelPaths ?? (ins.fileRelPath ? [ins.fileRelPath] : []);
+      if (paths.length) {
+        setAttachedRefs((prev) => {
+          const refs = new Map(prev.map((item) => [item.relPath, item]));
+          for (const relPath of paths)
+            if (!refs.has(relPath)) refs.set(relPath, { relPath, label: relPath.split('/').pop() || relPath });
+          return [...refs.values()];
+        });
       }
       if (ins.text) {
         const text = ins.text;
@@ -435,21 +431,29 @@ export function ProjectChatPane(props: {
 
     if (dlg.templateId && (!dlg.fields || dlg.fields.length === 0)) {
       const title = dlg.text.trim();
-      if (!title) return;
-      setCaptureDialog(undefined);
+      if (!title || creatingDocument()) return;
+      if (remote.isRemote() && dlg.body?.trim()) {
+        toast.info(t('desktop.projects.templateRemoteTitle'));
+        return;
+      }
+      setCreatingDocument(true);
       try {
         const res = await invoke<{ relPath: string }>('projects.files.createEntry', {
           projectId: props.project.id,
           parentRelDir: dlg.targetDir,
           name: title,
+          ...(dlg.body?.trim() ? { templateBody: dlg.body } : {}),
           kind: 'md',
           templateId: dlg.templateId,
         });
+        setCaptureDialog(undefined);
         props.onFilesMutated?.();
         props.onSelectEntry?.({ kind: 'file', relPath: res.relPath });
         toast.success(t('desktop.projects.saved'));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setCreatingDocument(false);
       }
       return;
     }
@@ -1057,99 +1061,12 @@ export function ProjectChatPane(props: {
 
         <Show when={captureDialog()}>
           {(dlg) => (
-            <Modal title={dlg().title} onClose={() => setCaptureDialog(undefined)}>
-              <form class="form" onSubmit={(e) => void submitCaptureDialog(e)}>
-                <Show
-                  when={(dlg().fields?.length ?? 0) > 0}
-                  fallback={
-                    <textarea
-                      class="project-editor-textarea"
-                      style={{ 'min-height': dlg().templateId ? '56px' : '140px' }}
-                      placeholder={t('desktop.projects.capturePlaceholder')}
-                      value={dlg().text}
-                      onInput={(e) =>
-                        setCaptureDialog((cur) => (cur ? { ...cur, text: e.currentTarget.value } : undefined))
-                      }
-                    />
-                  }
-                >
-                  <For each={dlg().fields ?? []}>
-                    {(field) => {
-                      const fieldLabel = () => resolveScenarioPackLabel(language(), field.labelKey, field.label);
-                      return (
-                        <div class="field">
-                          <span class="field-label">{fieldLabel()}</span>
-                          <Show
-                            when={field.type === 'select' && (field.options?.length ?? 0) > 0}
-                            fallback={
-                              <Show
-                                when={field.type === 'textarea'}
-                                fallback={
-                                  <input
-                                    class="field-input"
-                                    type={field.type === 'date' ? 'date' : field.type === 'number' ? 'number' : 'text'}
-                                    required={field.required}
-                                    value={dlg().fieldValues[field.key] ?? ''}
-                                    onInput={(e) => {
-                                      const val = e.currentTarget.value;
-                                      setCaptureDialog((cur) =>
-                                        cur
-                                          ? { ...cur, fieldValues: { ...cur.fieldValues, [field.key]: val } }
-                                          : undefined,
-                                      );
-                                    }}
-                                  />
-                                }
-                              >
-                                <textarea
-                                  class="project-editor-textarea"
-                                  style={{ 'min-height': '100px' }}
-                                  required={field.required}
-                                  value={dlg().fieldValues[field.key] ?? ''}
-                                  onInput={(e) => {
-                                    const val = e.currentTarget.value;
-                                    setCaptureDialog((cur) =>
-                                      cur
-                                        ? { ...cur, fieldValues: { ...cur.fieldValues, [field.key]: val } }
-                                        : undefined,
-                                    );
-                                  }}
-                                />
-                              </Show>
-                            }
-                          >
-                            <SelectMenu
-                              value={dlg().fieldValues[field.key] ?? ''}
-                              options={(field.options ?? []).map((opt) => ({ value: opt, label: opt }))}
-                              ariaLabel={fieldLabel()}
-                              onChange={(val) => {
-                                setCaptureDialog((cur) =>
-                                  cur ? { ...cur, fieldValues: { ...cur.fieldValues, [field.key]: val } } : undefined,
-                                );
-                              }}
-                            />
-                          </Show>
-                        </div>
-                      );
-                    }}
-                  </For>
-                </Show>
-                <div class="project-modal-actions">
-                  <Action onClick={() => setCaptureDialog(undefined)}>{t('desktop.projects.cancelEdit')}</Action>
-                  <button
-                    type="submit"
-                    class="project-neutral-cta"
-                    disabled={
-                      (dlg().fields?.length ?? 0) > 0
-                        ? (dlg().fields ?? []).some((f) => f.required && !(dlg().fieldValues[f.key] ?? '').trim())
-                        : !dlg().text.trim()
-                    }
-                  >
-                    {t('desktop.projects.saveFile')}
-                  </button>
-                </div>
-              </form>
-            </Modal>
+            <ProjectCaptureDialog
+              value={dlg()}
+              saving={creatingDocument()}
+              onChange={setCaptureDialog}
+              onSubmit={submitCaptureDialog}
+            />
           )}
         </Show>
       </section>

@@ -171,6 +171,7 @@ export function MobileProjectStudioOverlays(props: {
   return (
     <>
       <MobileProjectModals
+        relDir={props.relDir}
         theme={theme}
         language={language}
         isOwner={props.isOwner && props.isOnline}

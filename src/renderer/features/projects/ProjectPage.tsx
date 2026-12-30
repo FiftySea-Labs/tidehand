@@ -52,6 +52,8 @@ import {
   openOrCreateTodayJournalDesktop,
   openProjectLocalPathDesktop,
 } from './useProjectPageCommands';
+import { createProjectNavigationGuard } from './project-navigation-guard';
+import { movedPath } from './projectDocumentState';
 import { useProjectTabs } from './useProjectTabs';
 import './projects.css';
 import './projects-motion.css';
@@ -112,9 +114,22 @@ export function ProjectPage(props: {
         prevOutlineOpen: boolean;
       }
     | undefined;
-  const [externalInsert, setExternalInsert] = createSignal<{ nonce: number; text?: string; fileRelPath?: string }>();
+  const [externalInsert, setExternalInsert] = createSignal<{
+    nonce: number;
+    text?: string;
+    fileRelPath?: string;
+    fileRelPaths?: string[];
+  }>();
   const [fileStageDirty, setFileStageDirty] = createSignal(false);
-  const [pendingSwitchAction, setPendingSwitchAction] = createSignal<() => void>();
+  const { memory } = projectTabs;
+  const {
+    GuardDialog,
+    runWithUnsavedGuard,
+    guardPathChange,
+    pendingSwitchAction,
+    reset: resetGuard,
+    registerDraftActions,
+  } = createProjectNavigationGuard(fileStageDirty);
   const [fileRefreshTick, setFileRefreshTick] = createSignal(0);
   const [lastFsDelta, setLastFsDelta] = createSignal<{ seq: number; event: ProjectFsDeltaEvent }>();
   const [pdfJump, setPdfJump] = createSignal<{ page: number; seq: number }>();
@@ -284,7 +299,7 @@ export function ProjectPage(props: {
     );
   }
 
-  // Never trap the user in a blank Zen canvas if the active file/folder closes or topTab leaves Home.
+  // Keep a way out of Zen if the active document is removed.
   createKeyedEffect(
     () => Boolean(zenMode() && (!selection() || topTab() !== 'home')),
     (shouldExit) => {
@@ -293,14 +308,16 @@ export function ProjectPage(props: {
     { skipInitial: false },
   );
 
-  // Reset active state cleanly only when switching to a different project ID.
+  const remote = useRemoteContext();
   createKeyedEffect(
-    () => props.project.id,
+    () => [remote.activeHost()?.hostId, remote.activeHost()?.effectiveAcl?.principalId, props.project.id].join('/'),
     () => {
       if (zenMode()) exitZenMode();
       setTopTab('home');
       setSelection(undefined);
       projectTabs.reset();
+      setFileStageDirty(false);
+      resetGuard();
       setChatMode('full');
       setActiveEntity({ kind: 'bot', id: props.project.leadBotId });
       setActiveSessionId(undefined);
@@ -309,7 +326,6 @@ export function ProjectPage(props: {
     },
   );
 
-  const remote = useRemoteContext();
   const projectDraftVersion = useProjectDraftVersion();
   createKeyedEffect(
     () => `${remote.activeHost()?.hostId ?? 'local'}:${props.project.id}:${projectDraftVersion()}`,
@@ -331,8 +347,7 @@ export function ProjectPage(props: {
         const hit = consumeProjectHashParams(projectId);
         if (!hit) return;
         if (hit.file) {
-          setSelection({ kind: 'file', relPath: hit.file });
-          projectTabs.recordSelection({ kind: 'file', relPath: hit.file });
+          handleSelectEntry({ kind: 'file', relPath: hit.file });
           setChatMode('split');
           props.onCollapseGlobalSidebar?.();
         }
@@ -383,14 +398,8 @@ export function ProjectPage(props: {
       setRailOpen(true);
       setRailTab('tags_tasks');
     },
-    goBack: () => {
-      const prev = projectTabs.stepBack();
-      if (prev) handleSelectEntry(prev, { fromHistory: true });
-    },
-    goForward: () => {
-      const next = projectTabs.stepForward();
-      if (next) handleSelectEntry(next, { fromHistory: true });
-    },
+    goBack: () => navigateHistory(-1),
+    goForward: () => navigateHistory(1),
   });
 
   function startPaneResize(kind: 'rail' | 'split', e: PointerEvent) {
@@ -430,32 +439,52 @@ export function ProjectPage(props: {
   const canWrite = () =>
     props.canManage || props.project.remoteGrantMode === 'collaborate' || props.project.remoteGrantMode === 'manage';
 
-  function runWithUnsavedGuard(action: () => void) {
-    if (fileStageDirty()) {
-      setPendingSwitchAction(() => action);
-      return;
-    }
-    action();
+  function applySelection(next: ProjectActiveSelection | undefined, fromHistory = false) {
+    setFileStageDirty(false);
+    setSelection(next);
+    if (next) {
+      projectTabs.recordSelection(next, { fromHistory });
+      props.onCollapseGlobalSidebar?.();
+      if (chatMode() === 'full') setChatMode('split');
+    } else setChatMode('full');
   }
 
-  function handleSelectEntry(next: ProjectActiveSelection | undefined, opts?: { fromHistory?: boolean }) {
-    const apply = () => {
-      setFileStageDirty(false);
-      setSelection(next);
-      if (next) {
-        projectTabs.recordSelection(next, opts);
-        // Spatial continuity: auto-collapse outer global sidebar when opening a file/folder beside chat.
-        props.onCollapseGlobalSidebar?.();
-        if (chatMode() === 'full') setChatMode('split');
-      } else {
-        setChatMode('full');
-      }
-    };
-    if (next?.relPath !== selection()?.relPath || next?.kind !== selection()?.kind) {
-      runWithUnsavedGuard(apply);
-    } else {
-      apply();
+  function navigateHistory(delta: -1 | 1) {
+    runWithUnsavedGuard(() => {
+      const dest = delta < 0 ? projectTabs.stepBack() : projectTabs.stepForward();
+      if (dest) applySelection(dest, true);
+    });
+  }
+
+  function closeTab(path: string) {
+    if (selection()?.relPath !== path) {
+      projectTabs.closeTab(path);
+      return;
     }
+    runWithUnsavedGuard(() => applySelection(projectTabs.closeTab(path, path)));
+  }
+
+  function handlePathChange(oldPath: string, next: string, kind: 'file' | 'dir') {
+    const active = selection();
+    projectTabs.move(oldPath, next, kind);
+    if (!active) return;
+    const relPath = movedPath(active.relPath, oldPath, next, kind);
+    if (relPath !== active.relPath) setSelection({ kind: active.kind, relPath });
+  }
+
+  function openCreatedMarkdown(relPath: string) {
+    setTopTab('home');
+    memory.markCreated(relPath);
+    handleSelectEntry({ kind: 'file', relPath });
+  }
+
+  function handleSelectEntry(next: ProjectActiveSelection | undefined) {
+    if (next && next.relPath === selection()?.relPath && next.kind === selection()?.kind) {
+      if (next.lineNumber) setLineJump({ relPath: next.relPath, lineStart: next.lineNumber, seq: ++lineJumpSeq });
+      if (chatMode() === 'full') setChatMode('split');
+      return;
+    }
+    runWithUnsavedGuard(() => applySelection(next));
   }
 
   function handleSelectConversation(conv: ProjectConversationSummary) {
@@ -624,10 +653,11 @@ export function ProjectPage(props: {
 
     setTopTab('home');
     props.onCollapseGlobalSidebar?.();
-    setSelection({ kind: 'file', relPath: targetRelPath });
-    if (chatMode() === 'full') setChatMode('split');
-    pdfJumpSeq += 1;
-    setPdfJump({ page: cite.page, seq: pdfJumpSeq });
+    const relPath = targetRelPath;
+    runWithUnsavedGuard(() => {
+      applySelection({ kind: 'file', relPath });
+      setPdfJump({ page: cite.page, seq: ++pdfJumpSeq });
+    });
   }
 
   // Omit `sessionId` deliberately: `resolveEffectiveBotWorkspacePathInStore` overrides a BOT's
@@ -662,6 +692,7 @@ export function ProjectPage(props: {
       setTopTab('home');
       setFileStageDirty(false);
       props.onCollapseGlobalSidebar?.();
+      projectTabs.recordSelection(next);
       setSelection(next.kind === 'file' && lineStart && lineStart >= 1 ? { ...next, lineNumber: lineStart } : next);
       if (chatMode() === 'full') setChatMode('split');
       triggerJump();
@@ -895,6 +926,16 @@ export function ProjectPage(props: {
                 style={{ width: railOpen() ? `${railWidth()}px` : '0px' }}
               >
                 <ProjectLeftRail
+                  defaultDir={detail.data()?.obsidianConfig?.newFileFolderPath}
+                  onRevealTree={() => {
+                    setRailTab('files');
+                    setRailOpen(true);
+                  }}
+                  onMarkdownCreated={openCreatedMarkdown}
+                  onBeforePathChange={guardPathChange}
+                  onPathChanged={handlePathChange}
+                  onPinnedChange={projectTabs.setPinned}
+                  onPathRemoved={projectTabs.remove}
                   project={currentProject()}
                   manifest={detail.data()?.manifest}
                   bots={props.bots}
@@ -911,6 +952,7 @@ export function ProjectPage(props: {
                   onConversationRemoved={handleConversationRemoved}
                   onPromoteToFlow={handlePromoteConversationToFlow}
                   onOpenSearch={(q) => setSearchState({ open: true, initialQuery: q })}
+                  onQuoteFilesToChat={(paths) => setExternalInsert({ nonce: Date.now(), fileRelPaths: paths })}
                   onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
                   dailyJournalEnabled={dailyJournalEnabled() && canWrite()}
                   onOpenTodayJournal={triggerOpenTodayJournal}
@@ -944,6 +986,9 @@ export function ProjectPage(props: {
                       manifest={detail.data()?.manifest}
                       selection={sel()}
                       tabs={projectTabs.tabs()}
+                      closed={projectTabs.closed()}
+                      memory={memory}
+                      registerDraftActions={registerDraftActions}
                       secondary={projectTabs.secondarySelection()}
                       activeDirty={fileStageDirty()}
                       canGoBack={projectTabs.canGoBack()}
@@ -953,25 +998,17 @@ export function ProjectPage(props: {
                       canManage={props.canManage}
                       dailyJournalEnabled={dailyJournalEnabled()}
                       obsidianNewFileFolder={detail.data()?.obsidianConfig?.newFileFolderPath}
+                      obsidianDailyNotesPathTemplate={detail.data()?.obsidianConfig?.dailyNotesPathTemplate}
                       zenMode={zenMode()}
                       outlineOpen={outlineOpen()}
                       lastFsDelta={lastFsDelta()}
                       pdfTargetPage={pdfJump()?.page}
                       pdfTargetPageSeq={pdfJump()?.seq}
                       lineJump={lineJump()}
-                      onBack={() => {
-                        const prev = projectTabs.stepBack();
-                        if (prev) handleSelectEntry(prev, { fromHistory: true });
-                      }}
-                      onForward={() => {
-                        const next = projectTabs.stepForward();
-                        if (next) handleSelectEntry(next, { fromHistory: true });
-                      }}
+                      onBack={() => navigateHistory(-1)}
+                      onForward={() => navigateHistory(1)}
                       onSelectEntry={handleSelectEntry}
-                      onCloseTab={(relPath) => {
-                        const fallback = projectTabs.closeTab(relPath, selection()?.relPath);
-                        if (selection()?.relPath === relPath) handleSelectEntry(fallback);
-                      }}
+                      onCloseTab={closeTab}
                       onOpenSecondary={(tab) => {
                         projectTabs.setSecondarySelection(tab);
                         setOutlineOpen(false);
@@ -1090,15 +1127,20 @@ export function ProjectPage(props: {
             projectId={props.project.id}
             initialQuery={searchState().initialQuery}
             canWrite={canWrite()}
-            onCreateNote={(title) =>
-              void createNoteFromSearchDesktop({
+            recentEntries={projectTabs.recentEntries()}
+            selection={selection()}
+            defaultDir={detail.data()?.obsidianConfig?.newFileFolderPath}
+            onBeforePathChange={guardPathChange}
+            onOpenDirectory={(relPath) => {
+              setTopTab('home');
+              handleSelectEntry({ kind: 'dir', relPath });
+            }}
+            onCreateNote={(title, parentRelDir) =>
+              createNoteFromSearchDesktop({
                 projectId: props.project.id,
                 title,
-                defaultDir: detail.data()?.obsidianConfig?.newFileFolderPath,
-                onSelectEntry: (sel) => {
-                  setTopTab('home');
-                  handleSelectEntry(sel);
-                },
+                defaultDir: parentRelDir,
+                onSelectEntry: (sel) => openCreatedMarkdown(sel.relPath),
                 onMutated: () => setFileRefreshTick((v) => v + 1),
               })
             }
@@ -1113,36 +1155,7 @@ export function ProjectPage(props: {
             onClose={() => setSearchState({ open: false })}
           />
         </Show>
-        <Show when={pendingSwitchAction()}>
-          {(action) => (
-            <Modal title={t('desktop.projects.unsavedTitle')} onClose={() => setPendingSwitchAction(undefined)}>
-              <p>{t('desktop.projects.unsavedDesc')}</p>
-              <div class="project-modal-actions">
-                <Action onClick={() => setPendingSwitchAction(undefined)}>{t('desktop.projects.unsavedStay')}</Action>
-                <button
-                  type="button"
-                  class="project-neutral-cta"
-                  onClick={() => {
-                    const fn = action();
-                    setPendingSwitchAction(undefined);
-                    setFileStageDirty(false);
-                    const rel = selection()?.relPath;
-                    if (rel) {
-                      try {
-                        sessionStorage.removeItem(`tidehand:proj-draft:${props.project.id}:${rel}`);
-                      } catch {
-                        // Ignore storage errors.
-                      }
-                    }
-                    fn();
-                  }}
-                >
-                  {t('desktop.projects.unsavedDiscard')}
-                </button>
-              </div>
-            </Modal>
-          )}
-        </Show>
+        <GuardDialog />
         <Show when={projectAmbiguous()} keyed>
           {(pick) => (
             <Modal

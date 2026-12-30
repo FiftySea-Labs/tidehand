@@ -207,6 +207,7 @@ export function createProjectFileFromTemplate(params: {
   template: ProjectDocumentTemplate;
   parentRelDir?: string;
   title?: string;
+  templateBody?: string;
   initialContent?: string;
   templateVars?: Record<string, string>;
   onExists?: 'error' | 'open_or_append';
@@ -284,7 +285,9 @@ export function createProjectFileFromTemplate(params: {
   if (!params.isOwner && isPathInImmutableDir(realRoot, absPath, immutableDirs).blocked) {
     throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: canonicalRelPath });
   }
-  const content = params.initialContent !== undefined ? params.initialContent : rendered.content;
+  const content =
+    params.initialContent ??
+    (params.templateBody?.trim() ? rendered.content.trimEnd() + '\n\n' + params.templateBody + '\n' : rendered.content);
   const byteLen = Buffer.byteLength(content, 'utf8');
   const maxBytes = params.isRemote ? MAX_PROJECT_REMOTE_EDIT_BYTES : MAX_LOCAL_TEMPLATE_BYTES;
   if (byteLen > maxBytes) {

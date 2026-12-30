@@ -13,6 +13,7 @@ export async function executeMobileProjectEntryDialog(params: {
         value: string;
         templateId?: string;
         templateDir?: string;
+        targetDir?: string;
         templateOnExists?: 'error' | 'open_or_append';
       }
     | { mode: 'rename'; entry: { relPath: string }; value: string }
@@ -35,7 +36,7 @@ export async function executeMobileProjectEntryDialog(params: {
   if (!allowEmpty && !val) return null;
 
   if (dialog.mode === 'create') {
-    const parentRelDir = dialog.templateDir ?? relDir;
+    const parentRelDir = dialog.templateDir || (dialog.targetDir ?? relDir);
     const res = await params.createProjectEntry({
       projectId,
       parentRelDir,

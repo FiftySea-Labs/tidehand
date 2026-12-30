@@ -1,0 +1,175 @@
+.project-file-toolbar .project-file-crumb {
+  min-width: min(144px, 46%);
+}
+
+.project-file-toolbar .project-file-actions {
+  min-width: 0;
+  max-width: calc(100% - min(144px, 46%) - 6px);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+button.project-file-path {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+button.project-file-path:hover {
+  background: var(--hover);
+}
+
+button.project-file-path span,
+button.project-file-path b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: inherit;
+}
+
+button.project-file-path span {
+  flex-shrink: 3;
+  color: var(--muted);
+}
+
+button.project-file-path b {
+  min-width: min(88px, 100%);
+}
+
+.project-dir-picker,
+.project-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.project-dir-target,
+.project-dir-trail,
+.project-tree-batch,
+.project-move-preview,
+.project-dir-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-dir-target {
+  width: 100%;
+  text-align: left;
+  color: var(--text);
+  padding: 7px;
+  background: var(--quiet);
+  border: 1px solid var(--field-line);
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.project-dir-target span,
+.project-dir-trail span,
+.project-move-preview span:first-child {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.project-dir-list {
+  overflow-y: auto;
+  max-height: min(28vh, 224px);
+}
+
+.project-dir-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 78px;
+  overflow-y: auto;
+}
+
+.project-dir-shortcuts button,
+.project-location-menu button,
+.project-dir-list button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.project-entry-preview,
+.project-dir-trail,
+.project-dir-confirm,
+.project-move-preview {
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.project-tree-batch {
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.project-tree-batch span:first-child {
+  margin-right: auto;
+}
+
+.project-tree-batch button.icon-button {
+  width: 24px;
+  height: 24px;
+}
+
+.project-search-hit.is-current .project-search-hit-title {
+  color: var(--accent);
+}
+
+.project-quick-dialog .project-search-hit-top {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.project-file-search-bar input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.project-snippet-list {
+  display: grid;
+  gap: 4px;
+  overflow-y: auto;
+  max-height: min(45vh, 400px);
+}
+.project-snippet-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project-snippet-preview {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 8px;
+  text-align: start;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.project-snippet-preview:hover {
+  background: var(--quiet);
+}
+.project-snippet-preview > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.project-snippet-preview strong {
+  overflow-wrap: anywhere;
+}

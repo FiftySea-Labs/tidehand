@@ -408,6 +408,10 @@ export function MobileProjectFileViewer(props: {
     isMarkdown && file.frontmatter ? stripProjectFrontmatter(file.content ?? '') : (file.content ?? '');
   const displayProse = isMarkdown ? formatProjectWikiLinksForPreview(rawDisplayProse) : rawDisplayProse;
   const cardL2 = [styles.cardL2, { backgroundColor: c.surfaceL2, borderColor: c.border }];
+  const snippetTarget =
+    props.hostId && props.projectId && props.isFocused !== false
+      ? { hostId: props.hostId, projectId: props.projectId }
+      : undefined;
   const hostScope = props.hostId ?? 'default';
 
   const handleDraftChange = (next: string) => {
@@ -645,6 +649,7 @@ export function MobileProjectFileViewer(props: {
             </View>
           ) : null}
           <MobileProjectPdfView
+            snippetTarget={snippetTarget}
             theme={theme}
             language={language}
             file={file}
@@ -746,6 +751,7 @@ export function MobileProjectFileViewer(props: {
                   const split = isMarkdown ? splitProjectFrontmatter(draft) : { frontmatterBlock: '', body: draft };
                   return (
                     <MobileMarkdownEditor
+                      snippetTarget={snippetTarget}
                       theme={theme}
                       language={language}
                       value={split.body}

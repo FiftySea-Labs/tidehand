@@ -46,6 +46,7 @@ export function MobileProjectPdfView(props: {
   language: MobileLanguage;
   file: MobileProjectFileReadResult;
   canEdit: boolean;
+  snippetTarget?: { hostId: string; projectId: string };
   isWide?: boolean;
   targetPage?: number;
   targetPageSeq?: number;
@@ -630,13 +631,7 @@ export function MobileProjectPdfView(props: {
   const mountInlinePdf = Boolean(pdfLocalUri) && !(Platform.OS === 'android' && fullscreenOpen);
   const flushPhonePdf = !metrics.canSplit;
   const editorBottomPadding =
-    Platform.OS === 'ios'
-      ? keyboardHeight > 0
-        ? keyboardHeight + 6
-        : Math.max(10, insets.bottom)
-      : keyboardHeight > 0
-        ? 8
-        : Math.max(10, insets.bottom);
+    keyboardHeight > 0 ? (Platform.OS === 'ios' ? keyboardHeight + 6 : 8) : Math.max(10, insets.bottom);
 
   return (
     <View
@@ -1003,6 +998,7 @@ export function MobileProjectPdfView(props: {
                 ]}
               >
                 <MobileMarkdownEditor
+                  snippetTarget={props.snippetTarget}
                   theme={theme}
                   language={language}
                   value={notesDraft}

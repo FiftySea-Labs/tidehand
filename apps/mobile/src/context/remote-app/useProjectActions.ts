@@ -105,6 +105,7 @@ import {
   type MobileProjectSearchResult,
   type MobileProjectSummary,
 } from '../../features/projects/projectClient';
+import { createProjectSnippetActions } from '../../features/projects/projectSnippetClient';
 import type {
   MobileProjectFileDownloadResult,
   MobileProjectFileUploadParams,
@@ -133,6 +134,11 @@ export function useProjectActions(deps: ProjectActionDeps) {
   );
 
   const caps = () => useHostSessionStore.getState().hostCapabilities;
+
+  const projectSnippets = useMemo(
+    () => createProjectSnippetActions(getActiveRpc, useHostSessionStore.getState),
+    [getActiveRpc],
+  );
 
   const listProjects = useCallback(async (): Promise<MobileProjectSummary[]> => {
     const list = await listRemoteProjects(getActiveRpc(), caps());
@@ -924,6 +930,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       rolloverProjectJournalTasks,
       getProjectFileContext,
       linkProjectMention,
+      projectSnippets,
       listProjectTasks,
       toggleProjectTask,
     }),
@@ -1006,6 +1013,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       rolloverProjectJournalTasks,
       getProjectFileContext,
       linkProjectMention,
+      projectSnippets,
       listProjectTasks,
       toggleProjectTask,
     ],

@@ -13,6 +13,7 @@ import { dirname } from 'node:path';
 import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
 import {
   DEFAULT_PROJECT_DAILY_NOTE_PATH_TEMPLATE,
+  isProjectDailyNoteEnabled,
   type ProjectDocumentTemplate,
   type ProjectFileIndexRecord,
   type ProjectJournalNeighborsResult,
@@ -175,6 +176,63 @@ function findMatchingDailyDocumentTemplate(manifest?: ProjectManifestV1): Projec
   );
 }
 
+function initialDailyNote(
+  project: ProjectRecord,
+  relPath: string,
+  isoDate: string,
+  manifest: ProjectManifestV1 | undefined,
+  effective: ReturnType<typeof resolveEffectiveDailyNoteTemplate>,
+  excludedSubdirs: readonly string[],
+): string {
+  const dateObj = parseIsoDateToLocalDate(isoDate);
+  const vars = buildTemplateDateVars(dateObj);
+  let content: string | undefined;
+
+  const matchingDocTpl = findMatchingDailyDocumentTemplate(manifest);
+  if (matchingDocTpl) {
+    const rendered = renderProjectDocumentTemplate({
+      rootPath: project.rootPath,
+      parentRelDir: dirname(relPath) === '.' ? '' : dirname(relPath),
+      template: matchingDocTpl,
+      now: dateObj,
+    });
+    content = rendered.content;
+  } else if (
+    effective.obsidianTemplateRelPath &&
+    (excludedSubdirs.length === 0 ||
+      !isPathInExcludedSubdir(project.rootPath, effective.obsidianTemplateRelPath, excludedSubdirs))
+  ) {
+    const rawObsTpl = readObsidianTemplateFile(project.rootPath, effective.obsidianTemplateRelPath);
+    if (rawObsTpl !== undefined) {
+      content = interpolateTemplateString(rawObsTpl.replace(/\{\{\s*title\s*\}\}/gi, vars.date), vars);
+    }
+  }
+  if (!content) {
+    const heading = effective.titleTemplate ? interpolateTemplateString(effective.titleTemplate, vars) : isoDate;
+    content = `---\ndate: ${isoDate}\ntags:\n  - journal\n---\n\n# ${heading}\n\n`;
+  }
+
+  return content;
+}
+
+export function prepareJournalAppend(
+  project: ProjectRecord,
+  relPath: string,
+  isoDate: string,
+  excludedSubdirs: readonly string[],
+) {
+  const manifest = readProjectManifest(project.rootPath).data;
+  const effective = resolveEffectiveDailyNoteTemplate(project.rootPath, manifest);
+  if (
+    !isProjectDailyNoteEnabled(manifest?.dailyNote) ||
+    !isValidCalendarIsoDate(isoDate) ||
+    expandDailyNotePathForIsoDate(effective.pathTemplate, isoDate) !== relPath
+  ) {
+    throw new HostError('INVALID_FIELD', { field: 'journalDate' });
+  }
+  return () => initialDailyNote(project, relPath, isoDate, manifest, effective, excludedSubdirs);
+}
+
 function buildDailyNoteNeighborsAndCarryover(params: {
   store: Store;
   project: ProjectRecord;
@@ -305,34 +363,7 @@ export function createProjectJournalHandlers(opts: CreateProjectJournalHandlersO
           throw new HostError('FILE_READ_ONLY', { relPath: safe.relPath });
         }
 
-        const dateObj = parseIsoDateToLocalDate(isoDate);
-        const vars = buildTemplateDateVars(dateObj);
-        let content: string | undefined;
-
-        const matchingDocTpl = findMatchingDailyDocumentTemplate(manifest);
-        if (matchingDocTpl) {
-          const rendered = renderProjectDocumentTemplate({
-            rootPath: project.rootPath,
-            parentRelDir: dirname(safe.relPath) === '.' ? '' : dirname(safe.relPath),
-            template: matchingDocTpl,
-            now: dateObj,
-          });
-          content = rendered.content;
-        } else if (
-          effective.obsidianTemplateRelPath &&
-          (excludedSubdirs.length === 0 ||
-            !isPathInExcludedSubdir(project.rootPath, effective.obsidianTemplateRelPath, excludedSubdirs))
-        ) {
-          const rawObsTpl = readObsidianTemplateFile(project.rootPath, effective.obsidianTemplateRelPath);
-          if (rawObsTpl !== undefined) {
-            content = interpolateTemplateString(rawObsTpl.replace(/\{\{\s*title\s*\}\}/gi, vars.date), vars);
-          }
-        }
-        if (!content) {
-          const heading = effective.titleTemplate ? interpolateTemplateString(effective.titleTemplate, vars) : isoDate;
-          content = `---\ndate: ${isoDate}\ntags:\n  - journal\n---\n\n# ${heading}\n\n`;
-        }
-
+        const content = initialDailyNote(project, safe.relPath, isoDate, manifest, effective, excludedSubdirs);
         opts.markInternalWrite(projectId, safe.relPath);
         writeFileAtomicChecked(safe.absPath, content);
         invalidateProjectIndexCache(projectId);

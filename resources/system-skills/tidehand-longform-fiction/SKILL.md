@@ -18,3 +18,15 @@ Use this Skill when outlining, drafting, reviewing, or checking continuity acros
 
 - **Word count & target tracking**: `04-Chapters/` tracks cross-file word counts automatically from the project index (and aggregates numeric `word_target` frontmatter goals across chapters). Keep `volume`, `chapter`, `pov`, `timeline_day`, and `word_target` frontmatter accurate so the Calendar/Timeline folder view and natural chapter ordering stay aligned.
 - **Multi-chapter compilation**: Authors can compile selected chapters into a single `.md`, `.html`, `.pdf`, `.docx`, or `.epub` (valid EPUB 3 ebook with TOC and local images) manuscript (with optional TOC, chapter page breaks, and per-chapter relative image rebasing) from the Desktop folder toolbar or Mobile folder menu, and focus in distraction-free Desktop Zen Mode (`Cmd+Alt+F` / `Ctrl+Alt+F`).
+
+## Project editing
+
+Use New chapter to allocate the next file in the chapter folder. Keep the title on one line. In local desktop capture, paste body paragraphs into the optional body field. For a remote host, open the created chapter before adding the body. File-level templates that need a sequence number cannot be inserted as a paragraph.
+
+Desktop project search requires an explicit create selection. Confirm the destination and resolve unsaved changes before moving or renaming files. Use the tab menu for recently closed documents. Insert meeting notes or an excerpt with `/meeting` or `/excerpt`. Choose Save snippet to keep text in this window or explicitly save a named copy on the project host. My project snippets is private to the same user on that host and project. Reopen the library on a paired device to retrieve the latest list. While offline or using an older host, use built-in snippets. An unavailable library does not mean its contents were deleted. Mobile provides meeting and excerpt buttons and a destination picker for ordinary new documents.
+
+For tab-separated notes, select multiple lines and choose Convert to table. The first line becomes the header. The editor preserves pinned files when making room for new tabs and removes discarded paths from navigation after successful trash operations.
+
+Desktop writers can extract a selection into a new Markdown file. Keep the original by default. Only replace it with a wiki link after successful creation and a matching selection. In a project with daily journaling enabled, preview the date and path before appending a quote to the Highlights section. The source stays open. Creating a note, appending a quote and saving a snippet require no model call.
+
+When transferring selected text across directories, verify project-relative links in the destination preview. Leave the source intact for incomplete links and review any unresolved references. For templates, honor an explicit project root and retain unsaved body text when a name is taken. Use intersecting directory scopes for search, keep folder references typed as directories, and wait for move results before changing paths.

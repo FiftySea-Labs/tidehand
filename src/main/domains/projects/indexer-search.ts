@@ -163,16 +163,45 @@ function matchesPropertyFilters(
   return true;
 }
 
+// Prefer the typed phrase. Otherwise walk a sliding window over one occurrence
+// per term, advancing only the earliest term until no complete window remains.
+function closestBodyMatch(text: string, terms: readonly string[]) {
+  if (terms.length === 1) return findFirstTermIndex(text, terms);
+  const lower = text.toLowerCase();
+  const phrase = terms.join(' ');
+  const exact = lower.indexOf(phrase.toLowerCase());
+  if (exact >= 0) return { index: exact, term: phrase, complete: true };
+  const positions = terms.map((term) => ({ term: term.toLowerCase(), index: lower.indexOf(term.toLowerCase()) }));
+  if (positions.some((item) => item.index < 0)) return findFirstTermIndex(text, terms);
+  let first = 0;
+  let length = Infinity;
+  while (true) {
+    let earliest = positions[0]!;
+    let end = earliest.index + earliest.term.length;
+    for (const item of positions) {
+      if (item.index < earliest.index) earliest = item;
+      end = Math.max(end, item.index + item.term.length);
+    }
+    if (end - earliest.index < length) {
+      first = earliest.index;
+      length = end - first;
+    }
+    earliest.index = lower.indexOf(earliest.term, earliest.index + 1);
+    if (earliest.index < 0) break;
+  }
+  return { index: first, term: text.slice(first, first + Math.min(length, 144)), complete: true };
+}
+
 function buildBodySnippetAndLine(
   bodyText: string | undefined,
   terms: readonly string[],
-): { snippet: string; lineNumber?: number } {
+): { snippet: string; lineNumber?: number; complete?: boolean } {
   if (!bodyText) return { snippet: '' };
   if (terms.length === 0) {
     const first = bodyText.replace(/\s+/g, ' ').trim();
     return { snippet: first.length > 140 ? `${first.slice(0, 139)}…` : first, lineNumber: 1 };
   }
-  const hit = findFirstTermIndex(bodyText, terms);
+  const hit = closestBodyMatch(bodyText, terms);
   if (hit.index < 0) {
     const first = bodyText.replace(/\s+/g, ' ').trim();
     return { snippet: first.length > 140 ? `${first.slice(0, 139)}…` : first };
@@ -184,6 +213,7 @@ function buildBodySnippetAndLine(
   return {
     snippet: `${start > 0 ? '…' : ''}${slice}${end < bodyText.length ? '…' : ''}`,
     lineNumber,
+    complete: 'complete' in hit && hit.complete === true,
   };
 }
 
@@ -320,7 +350,10 @@ export function searchProject(
       const bodyLower = (rec.bodyText ?? '').toLowerCase();
       const combinedSurface = `${nameLower}\n${relLower}\n${titleLower}\n${fmLower}\n${bodyLower}`;
 
-      if (nameLower === lowerText) {
+      if (relLower === lowerText || relLower.replace(/\.(?:md|markdown)$/, '') === lowerText) {
+        score += 400;
+        matchedBy.push('name');
+      } else if (nameLower === lowerText) {
         score += 120;
         matchedBy.push('name');
       } else if (matchesAllTerms(`${nameLower} ${relLower}`, parsedTerms)) {
@@ -391,16 +424,28 @@ export function searchProject(
       }
     }
 
-    const { snippet: bodySnippet, lineNumber: fallbackLineNumber } = buildBodySnippetAndLine(rec.bodyText, parsedTerms);
-    const resolvedLineNumber = ftsHit?.lineNumber ?? fallbackLineNumber;
+    const {
+      snippet: bodySnippet,
+      lineNumber: fallbackLineNumber,
+      complete,
+    } = buildBodySnippetAndLine(rec.bodyText, parsedTerms);
+    const useWindow = complete && !page && !rec.sidecarRelPath;
+    const resolvedLineNumber = useWindow ? fallbackLineNumber : (ftsHit?.lineNumber ?? fallbackLineNumber);
     const ftsSnippetMatchesAny =
       Boolean(ftsHit?.snippet) &&
       (parsedTerms.length === 0 || findFirstTermIndex(ftsHit!.snippet, parsedTerms).index >= 0);
     const resolvedSnippet =
-      (ftsSnippetMatchesAny ? ftsHit!.snippet : bodySnippet) ||
+      (ftsSnippetMatchesAny && !useWindow ? ftsHit!.snippet : bodySnippet) ||
       ftsHit?.snippet ||
       (rec.frontmatterTokens ? rec.frontmatterTokens.slice(0, 120) : rec.relPath);
-    const resolvedMatches = ftsHit?.matches && ftsHit.matches.length > 0 ? ftsHit.matches : undefined;
+    const resolvedMatches = useWindow
+      ? [
+          { lineNumber: resolvedLineNumber, snippet: resolvedSnippet },
+          ...(ftsHit?.matches ?? []).filter((m) => m.lineNumber !== resolvedLineNumber),
+        ]
+      : ftsHit?.matches && ftsHit.matches.length > 0
+        ? ftsHit.matches
+        : undefined;
 
     const fileHit: ProjectSearchFileHit = {
       relPath: rec.relPath,
