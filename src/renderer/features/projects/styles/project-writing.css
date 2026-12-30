@@ -1,0 +1,86 @@
+.project-field-hint {
+  color: var(--muted);
+  pointer-events: none;
+  user-select: none;
+  font-style: italic;
+}
+.project-field-active {
+  background: var(--quiet);
+}
+.project-writing-form {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.project-writing-form textarea {
+  width: 100%;
+  min-height: 112px;
+  max-height: 32vh;
+  resize: vertical;
+}
+.project-writing-preview {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 24vh;
+  overflow: auto;
+}
+.project-writing-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.project-writing-row .field {
+  flex: 1;
+  min-width: 96px;
+}
+.project-writing-row input[type="checkbox"] {
+  width: auto;
+}
+.project-writing-row .is-active {
+  color: var(--accent);
+}
+.project-writing-section {
+  display: flex;
+  align-items: center;
+}
+.project-writing-section .project-outline-item {
+  min-width: 0;
+  flex: 1;
+  padding-left: 4px;
+}
+.project-writing-section .icon-button {
+  width: 20px;
+  height: 24px;
+}
+.project-writing-meta {
+  align-items: flex-end;
+}
+.project-writing-row label:has(input[type="checkbox"]) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  gap: 4px;
+}
+.project-writing-form select {
+  border: 1px solid var(--field-line);
+  padding: 8px;
+  min-height: 40px;
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
+}
+.project-writing-row select {
+  width: 108px;
+}
+.project-writing-row [aria-pressed="true"] {
+  background: var(--quiet);
+  color: var(--accent);
+}
+
+.project-snippet-star {
+  color: var(--accent);
+  margin-right: 4px;
+}

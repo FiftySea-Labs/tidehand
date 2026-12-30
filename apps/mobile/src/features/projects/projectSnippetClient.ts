@@ -2,6 +2,7 @@ import {
   PROJECT_SNIPPET_MAX_NAME,
   PROJECT_SNIPPET_MAX_TEXT,
   PROJECT_SNIPPETS_CAPABILITY,
+  PROJECT_SNIPPETS_V2,
   buildEffectiveAclSignature,
   canCollaborateProject,
   RemoteProtocolError,
@@ -19,12 +20,14 @@ type HostState = Pick<
 export interface ProjectSnippetTarget {
   hostId: string;
   projectId: string;
+  relPath?: string;
 }
 
 export interface ProjectSnippetScope extends ProjectSnippetTarget {
   epoch: number;
   acl: string;
   writable: boolean;
+  advanced?: boolean;
 }
 
 export function projectSnippetAccess(target: ProjectSnippetTarget, state: HostState) {
@@ -39,6 +42,7 @@ export function projectSnippetAccess(target: ProjectSnippetTarget, state: HostSt
     epoch: state.hostOnlineEpoch,
     acl: buildEffectiveAclSignature(acl),
     writable: canCollaborateProject(ctx, project),
+    advanced: state.hostCapabilities.has(PROJECT_SNIPPETS_V2),
   };
 }
 
@@ -60,8 +64,8 @@ export function validSnippetText(text: string) {
 export function createProjectSnippetActions(getRpc: () => RemoteRpcClient | null, getState: () => HostState) {
   async function request<T>(
     scope: ProjectSnippetScope,
-    action: 'list' | 'save' | 'delete',
-    fields: Record<string, string> = {},
+    action: 'list' | 'save' | 'delete' | 'update',
+    fields: Record<string, unknown> = {},
   ): Promise<T> {
     const rpc = getRpc();
     if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
@@ -70,7 +74,8 @@ export function createProjectSnippetActions(getRpc: () => RemoteRpcClient | null
       typeof access === 'string' ||
       access.epoch !== scope.epoch ||
       access.acl !== scope.acl ||
-      (action !== 'list' && !access.writable)
+      (action !== 'list' && !access.writable) ||
+      (action === 'update' && !access.advanced)
     )
       throw new RemoteProtocolError('ACL_FORBIDDEN');
 
@@ -83,13 +88,35 @@ export function createProjectSnippetActions(getRpc: () => RemoteRpcClient | null
       const result = await request<{ snippets: ProjectSnippet[] }>(scope, 'list');
       return result.snippets;
     },
-    async save(scope: ProjectSnippetScope, name: string, text: string) {
+    async save(scope: ProjectSnippetScope, name: string, text: string, metadata: Partial<ProjectSnippet> = {}) {
       if (!validSnippetName(name) || !validSnippetText(text)) throw new RemoteProtocolError('INVALID_FIELD');
-      const result = await request<{ snippet: ProjectSnippet }>(scope, 'save', { name: name.trim(), text });
+      const extra = scope.advanced
+        ? {
+            ...metadata,
+            ...(scope.relPath &&
+            !metadata.sourceRelPath &&
+            (text.includes('](') || text.includes('[[') || text.includes(']:'))
+              ? { sourceRelPath: scope.relPath }
+              : {}),
+          }
+        : {};
+      const result = await request<{ snippet: ProjectSnippet }>(scope, 'save', { ...extra, name: name.trim(), text });
       return result.snippet;
     },
-    async remove(scope: ProjectSnippetScope, id: string) {
-      const result = await request<{ deleted: boolean }>(scope, 'delete', { id });
+    async update(scope: ProjectSnippetScope, item: ProjectSnippet, patch: Partial<ProjectSnippet>) {
+      const result = await request<{ snippet: ProjectSnippet }>(scope, 'update', {
+        id: item.id,
+        expectedRevision: item.revision ?? 0,
+        patch,
+        mutationId: crypto.randomUUID(),
+      });
+      return result.snippet;
+    },
+    async remove(scope: ProjectSnippetScope, id: string, revision?: number) {
+      const result = await request<{ deleted: boolean }>(scope, 'delete', {
+        id,
+        ...(revision !== undefined ? { expectedRevision: revision } : {}),
+      });
       return result.deleted;
     },
   };

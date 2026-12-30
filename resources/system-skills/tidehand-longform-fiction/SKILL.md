@@ -21,7 +21,7 @@ Use this Skill when outlining, drafting, reviewing, or checking continuity acros
 
 ## Project editing
 
-Use New chapter to allocate the next file in the chapter folder. Keep the title on one line. In local desktop capture, paste body paragraphs into the optional body field. For a remote host, open the created chapter before adding the body. File-level templates that need a sequence number cannot be inserted as a paragraph.
+Use New chapter to allocate the next file in the chapter folder. Keep the title on one line. In local desktop capture, paste body paragraphs into the optional body field. For an older remote host without body support, open the created chapter before adding the body. File-level templates that need a sequence number cannot be inserted as a paragraph.
 
 Desktop project search requires an explicit create selection. Confirm the destination and resolve unsaved changes before moving or renaming files. Use the tab menu for recently closed documents. Insert meeting notes or an excerpt with `/meeting` or `/excerpt`. Choose Save snippet to keep text in this window or explicitly save a named copy on the project host. My project snippets is private to the same user on that host and project. Reopen the library on a paired device to retrieve the latest list. While offline or using an older host, use built-in snippets. An unavailable library does not mean its contents were deleted. Mobile provides meeting and excerpt buttons and a destination picker for ordinary new documents.
 
@@ -34,3 +34,11 @@ When transferring selected text across directories, verify project-relative link
 After moving a file or folder, look for saved conflict copies under the new path. If local storage is full, keep the original recovery data until the move can be verified.
 
 On compatible hosts, check the project write receipt before repeating an interrupted creation, edit or append. Only undo an append if the host still confirms the same file version. If a newer change exists, compare the file instead.
+
+## Reusable Markdown
+
+Search with a slash in the Desktop editor to insert a window snippet, private snippet or inline project template. Enter confirms a command. Tab and Shift+Tab navigate fields. Esc leaves the text in place. On Mobile use Previous field, Next field and Done. Only explicit field ranges are substituted. An author must be supplied by the user. Save a private snippet on a compatible host to edit, categorize or favorite it across devices. If the version changed, reload or save under another name.
+
+Desktop New can copy the current draft or start with pasted plain text after an explicit clipboard action. Preview the destination and check unsaved changes. On compatible hosts include an optional body when creating a chapter. Resolve a name collision by renaming, inspecting the existing document or explicitly appending the pending body. Preview whole-line edits. Drag sibling headings in the outline or use Alt+Up/Down to move a section with its descendants.
+
+For Append to or Move to, review the target path, section and links. The editor removes the original only after a confirmed target write and a matching source selection. Keep the original when the write is uncertain. Check the operation status before trying again.

@@ -1089,6 +1089,11 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
 
                   <Show when={outlineOpen() && isMarkdownFile()}>
                     <ProjectContextRail
+                      editor={
+                        canEditCurrentFile() && docMode() !== 'read'
+                          ? () => props.memory?.editor(f().relPath)
+                          : undefined
+                      }
                       projectId={props.project.id}
                       relPath={f().relPath}
                       headings={outlineHeadings()}

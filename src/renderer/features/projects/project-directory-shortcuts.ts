@@ -3,7 +3,7 @@ import { invoke } from '../../app/host';
 import type { ProjectListDirResponse } from './live-types';
 import { remapDirectoryList, validDirectory } from './project-entry-navigation';
 
-export type TreeRequest = { projectId: string; action: 'reveal' | 'new'; path: string };
+export type TreeRequest = { projectId: string; action: 'reveal' | 'new'; templateId?: string; path: string };
 export const TREE_REQUEST = 'tidehand:project-tree-request';
 
 export function requestTree(request: TreeRequest) {

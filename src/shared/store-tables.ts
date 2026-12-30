@@ -238,7 +238,7 @@ export interface StoreTableRecordMap {
   project_file_index: ProjectFileIndexRecord;
   project_memory_proposals: ProjectMemoryProposalRecord;
   project_write_receipts: Item & { projectId: string; receipts: ProjectWriteReceipt[] };
-  project_snippets: Item & { projectId: string; snippets: ProjectSnippet[] };
+  project_snippets: Item & { projectId: string; snippets: (ProjectSnippet & { mutation?: string })[] };
   projects: ProjectRecord;
   remote_devices: Item & { deviceId?: string; principalId?: string; status?: string };
   remote_settings: Item;

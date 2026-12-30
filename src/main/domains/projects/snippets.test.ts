@@ -172,3 +172,64 @@ test('paired phone can reuse and remove desktop snippets via the negotiated host
   });
   assert.deepEqual(await actions['projects.snippets.list']!(target), { snippets: [snippet] });
 });
+
+test('v2 updates compare revisions, retry one mutation, and hide metadata from legacy clients', async (t) => {
+  const f = await fixture(t);
+  const body = {
+    name: 'Report',
+    text: 'Title {{literal}}',
+    fields: [{ type: 'title', from: 0, to: 5, name: 'Title' }],
+    sourceRelPath: 'folder/a.md',
+  };
+  await f.call('save', body);
+  const [old] = await f.list();
+  const update = {
+    id: old!.id,
+    expectedRevision: 1,
+    mutationId: 'first',
+    patch: { category: 'Templates', starred: true },
+  };
+  const result = await f.call('update', update);
+  assert.deepEqual(await f.call('update', update), result);
+  assert.equal((await f.list())[0]!.revision, 2);
+  await assert.rejects(f.call('update', { ...update, mutationId: 'second' }), { code: 'FILE_CONFLICT' });
+  await assert.rejects(f.call('delete', { id: old!.id, expectedRevision: 1 }), { code: 'FILE_CONFLICT' });
+  await assert.rejects(
+    f.call('update', { ...update, expectedRevision: 2, mutationId: 'second', patch: { text: 'Other' } }),
+    { code: 'INVALID_FIELD' },
+  );
+  const { gateway } = f.current;
+  const device = f.device(OWNER_PRINCIPAL_ID);
+  const legacy = await gateway.dispatchInvoke(device, 'projects.snippets.list', { projectId: f.projectId });
+  assert.equal(legacy.ok, true);
+  if (legacy.ok)
+    assert.deepEqual(Object.keys((legacy.value as { snippets: ProjectSnippet[] }).snippets[0]!).sort(), [
+      'id',
+      'name',
+      'text',
+      'updatedAt',
+    ]);
+  const v2 = { ...device, capabilities: new Set([...device.capabilities!, 'project-snippets-v2']) };
+  const changed = await gateway.dispatchInvoke(v2, 'projects.snippets.update', {
+    ...update,
+    projectId: f.projectId,
+    expectedRevision: 2,
+    mutationId: 'new',
+    patch: { name: 'Renamed' },
+  });
+  assert.equal(changed.ok, true);
+  assert.equal((await f.list())[0]!.name, 'Renamed');
+});
+
+test('rejects fields inside code, overlapping markers and split surrogate pairs', async (t) => {
+  const f = await fixture(t);
+  const field = { type: 'text', from: 1, to: 2, name: 'Field' };
+  for (const body of [
+    { text: '📝', fields: [field] },
+    { text: '`a`', fields: [field] },
+    { text: 'one', fields: [field, field] },
+    { text: 'abc', fields: [{ ...field, type: 'script' }] },
+  ])
+    await assert.rejects(f.call('save', { name: 'Test', ...body }), { code: 'INVALID_FIELD' });
+  assert.equal((await f.list()).length, 0);
+});

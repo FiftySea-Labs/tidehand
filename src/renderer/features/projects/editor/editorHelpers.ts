@@ -389,7 +389,9 @@ export function renderInlineTemplateBody(tpl: ProjectDocumentTemplate, now = new
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
   const dateStr = `${yyyy}-${mm}-${dd}`;
+  if (/\{\{\s*seq\s*\}\}/.test(tpl.fileNameTemplate)) return '';
   const body = tpl.bodyTemplate
+    .replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '')
     .replaceAll('{{date}}', dateStr)
     .replaceAll('{{YYYY-MM-DD}}', dateStr)
     .replaceAll('{{YYYY}}', yyyy)

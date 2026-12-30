@@ -410,7 +410,7 @@ export function MobileProjectFileViewer(props: {
   const cardL2 = [styles.cardL2, { backgroundColor: c.surfaceL2, borderColor: c.border }];
   const snippetTarget =
     props.hostId && props.projectId && props.isFocused !== false
-      ? { hostId: props.hostId, projectId: props.projectId }
+      ? { hostId: props.hostId, projectId: props.projectId, relPath: file.relPath }
       : undefined;
   const hostScope = props.hostId ?? 'default';
 

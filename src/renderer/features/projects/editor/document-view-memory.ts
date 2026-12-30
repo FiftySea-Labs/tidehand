@@ -10,7 +10,7 @@ export function mountDocumentMemory(
   const outer = editor.dom.closest<HTMLElement>('.project-file-body');
   const fresh = memory.consumeCreation(path);
   const previous = memory.read(path);
-  const release = memory.track(path);
+  const release = memory.track(path, editor);
   const original = editor.state;
   const frame = requestAnimationFrame(() => {
     if (editor.state.doc !== original.doc || props.scrollToLine || editor.hasFocus) return;
