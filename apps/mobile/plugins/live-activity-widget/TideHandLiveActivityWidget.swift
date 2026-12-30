@@ -895,7 +895,7 @@ private struct AdaptiveLiveActivityBannerRoot: View {
     .activityBackgroundTint(
       isSmall
         ? nil
-        : TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced).opacity(0.10)
+        : TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced)
     )
     .activitySystemActionForegroundColor(
       isSmall ? nil : TideHandPalette.systemActionForeground(colorScheme: colorScheme)
@@ -913,7 +913,7 @@ private struct LegacyLockScreenBannerRoot: View {
   var body: some View {
     LockScreenLiveActivityView(context: context)
       .activityBackgroundTint(
-        TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced).opacity(0.10)
+        TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced)
       )
       .activitySystemActionForegroundColor(TideHandPalette.systemActionForeground(colorScheme: colorScheme))
       .widgetURL(TideHandPalette.deepLinkUrl(for: context.state.deepLink))

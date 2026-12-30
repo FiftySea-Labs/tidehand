@@ -46,6 +46,9 @@ test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids unava
     widgetCode.indexOf('private struct LockScreenTrailingStatus'),
   );
   assert.match(banner, /\.background\(\s*TideHandPalette\.lockScreenBackground\(colorScheme: colorScheme,/);
+  // Keep both system permission surfaces backed by the full appearance tint.
+  assert.equal((widgetCode.match(/\.activityBackgroundTint\(/g) ?? []).length, 2);
+  assert.doesNotMatch(widgetCode, /TideHandPalette\.lockScreenBackground\([^)]*\)\.opacity\(/);
   assert.match(widgetSwift, /NSCache<NSString,\s*UIImage>/);
   assert.match(widgetSwift, /public init\(from decoder: Decoder\) throws/);
 
