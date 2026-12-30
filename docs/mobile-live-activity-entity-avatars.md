@@ -117,3 +117,7 @@ On a cold ActivityKit start, the selected preset may still be rendering. Sending
 - Record failed start/update acknowledgements separately from successful sends. On foreground return, reconcile current state and retry an unchanged failed request once. Do not resurrect a dismissed cycle, retry stale content, schedule a retry loop, or recreate a successfully accepted activity based on guessed system visibility.
 - Verify ordering with controlled timers and late native completions. Compare the first real system request after an in-place install, the lock-screen-style Notification Center card and the exact run reached on tap. Keep device-only privacy and simultaneous-activity behavior as separate release checks.
 - Ignore delayed dismissal callbacks for older cycles so an older event cannot undo the current user's swipe dismissal.
+
+### Lock Screen readability during the first-use prompt
+
+On iPad the system can composite a light consent platter behind a banner archived with dark-mode text colors. Keep the medium banner's complete padded background and foreground in the same SwiftUI color-scheme environment. Keep a subtle root tint for the system chrome, retain the warm translucent palette, and increase the contrast of the description, elapsed time and completed-step count. Do not change the layout, link target, privacy masks, Dynamic Island or small presentation. Verify on light and dark iPad appearances with the permission prompt, then confirm iPhone return navigation and Lock Screen rendering.

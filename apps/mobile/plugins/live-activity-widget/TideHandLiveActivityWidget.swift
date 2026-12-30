@@ -153,9 +153,9 @@ enum TideHandPalette {
   // Warm stone / warm obsidian translucent Lock Screen platter tint.
   static func lockScreenBackground(colorScheme: ColorScheme, isLuminanceReduced: Bool) -> Color {
     if isLuminanceReduced {
-      return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.48), dark: rgba(0x1A1918, alpha: 0.42))
+      return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.76), dark: rgba(0x1A1918, alpha: 0.76))
     }
-    return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.82), dark: rgba(0x1A1918, alpha: 0.74))
+    return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.82), dark: rgba(0x1A1918, alpha: 0.80))
   }
 
   static func systemActionForeground(colorScheme: ColorScheme) -> Color {
@@ -168,11 +168,11 @@ enum TideHandPalette {
   }
 
   static func inkSecondary(colorScheme: ColorScheme) -> Color {
-    resolve(colorScheme, light: rgba(0x181818, alpha: 0.68), dark: rgba(0xF4F2EF, alpha: 0.72))
+    resolve(colorScheme, light: rgba(0x181818, alpha: 0.80), dark: rgba(0xF4F2EF, alpha: 0.86))
   }
 
   static func inkMuted(colorScheme: ColorScheme) -> Color {
-    resolve(colorScheme, light: rgba(0x181818, alpha: 0.48), dark: rgba(0xF4F2EF, alpha: 0.54))
+    resolve(colorScheme, light: rgba(0x181818, alpha: 0.74), dark: rgba(0xF4F2EF, alpha: 0.80))
   }
 
   static func trackFill(colorScheme: ColorScheme) -> Color {
@@ -734,6 +734,10 @@ private struct LockScreenLiveActivityView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 13)
+    // Archive the full banner surface with its text, independent of the system consent platter.
+    .background(
+      TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced)
+    )
   }
 }
 
@@ -891,7 +895,7 @@ private struct AdaptiveLiveActivityBannerRoot: View {
     .activityBackgroundTint(
       isSmall
         ? nil
-        : TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced)
+        : TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced).opacity(0.10)
     )
     .activitySystemActionForegroundColor(
       isSmall ? nil : TideHandPalette.systemActionForeground(colorScheme: colorScheme)
@@ -909,7 +913,7 @@ private struct LegacyLockScreenBannerRoot: View {
   var body: some View {
     LockScreenLiveActivityView(context: context)
       .activityBackgroundTint(
-        TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced)
+        TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced).opacity(0.10)
       )
       .activitySystemActionForegroundColor(TideHandPalette.systemActionForeground(colorScheme: colorScheme))
       .widgetURL(TideHandPalette.deepLinkUrl(for: context.state.deepLink))

@@ -40,6 +40,12 @@ test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids unava
   );
   assert.ok((widgetCode.match(/TideHandBoundedElapsedTimerView\s*\(/g) ?? []).length >= 2);
   assert.match(widgetSwift, /@Environment\(\\\.colorScheme\)/);
+  // A system consent platter can have a different appearance from the archived banner.
+  const banner = widgetCode.slice(
+    widgetCode.indexOf('private struct LockScreenLiveActivityView'),
+    widgetCode.indexOf('private struct LockScreenTrailingStatus'),
+  );
+  assert.match(banner, /\.background\(\s*TideHandPalette\.lockScreenBackground\(colorScheme: colorScheme,/);
   assert.match(widgetSwift, /NSCache<NSString,\s*UIImage>/);
   assert.match(widgetSwift, /public init\(from decoder: Decoder\) throws/);
 
