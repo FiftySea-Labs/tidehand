@@ -1,3 +1,4 @@
+import type { DismissedBotReply } from '@tidehand/remote-protocol';
 import type {
   Data,
   Item,
@@ -111,6 +112,28 @@ export function isFailedDisplayRun(
   return (
     (run.status === 'failed' || run.status === 'interrupted') && typeof run.error === 'string' && run.error.length > 0
   );
+}
+
+/** Preserve just the identity and state of an acknowledged interactive failure. */
+export function dismissedBotReply(run: Run | undefined, localDismissal?: string | null): DismissedBotReply | undefined {
+  if (
+    !run ||
+    (!run.errorDismissed && localDismissal !== run.id) ||
+    (run.status !== 'failed' && run.status !== 'interrupted') ||
+    !run.error ||
+    run.request.trigger !== 'bot_message' ||
+    run.request.origin?.delegationWakeup === true
+  )
+    return undefined;
+  const messageId = run.request.input?.messageId;
+  return {
+    runId: run.id,
+    status: run.status,
+    error: /^[A-Z][A-Z0-9_]{0,127}$/.test(run.error) ? run.error : 'EXECUTION_FAILED',
+    ...(typeof messageId === 'string' ? { userMessageId: messageId } : {}),
+    triggerKind: 'bot_message',
+    errorDismissed: true,
+  };
 }
 
 export interface Runs {

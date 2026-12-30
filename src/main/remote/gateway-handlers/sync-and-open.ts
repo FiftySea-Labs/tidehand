@@ -1,6 +1,12 @@
 import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
 import { type ActiveEntityRunInput, collectActiveEntityRunsFromList } from '../../../shared/active-entity-runs';
-import { isFailedDisplayRun, isSupersededSteerRun, type HostResponse, type Run } from '../../../shared/host';
+import {
+  dismissedBotReply,
+  isFailedDisplayRun,
+  isSupersededSteerRun,
+  type HostResponse,
+  type Run,
+} from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { queryActiveRuns } from '../../storage/indexed-queries';
 import { isOwnerPolicy, isRunWaitingOnlyOnDelegatedApproval } from '../acl';
@@ -184,8 +190,8 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       if (!r || typeof r !== 'object') return false;
       return isActiveRunStatus((r as { status?: unknown }).status);
     });
-    const latestFailedRun = (() => {
-      if (!activeSessionId || visibleScopedRuns.length === 0) return null;
+    const newestSessionRun = (() => {
+      if (!activeSessionId || visibleScopedRuns.length === 0) return undefined;
       const sessionRuns = visibleScopedRuns
         .filter((r) => {
           if (!r || typeof r !== 'object') return false;
@@ -200,14 +206,10 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
           const tb = Number((b as { createdAt?: unknown }).createdAt ?? 0);
           return tb - ta;
         });
-      const newest = sessionRuns[0] as
-        | { status?: unknown; error?: unknown; errorDismissed?: unknown; steeredIntoRunId?: unknown }
-        | undefined;
-      if (isFailedDisplayRun(newest)) {
-        return newest;
-      }
-      return null;
+      return sessionRuns[0] as Run | undefined;
     })();
+    const latestFailedRun = isFailedDisplayRun(newestSessionRun) ? newestSessionRun : null;
+    const dismissedFailedRun = dismissedBotReply(newestSessionRun);
     const scopedTurnChanges =
       activeSessionId && turnChangesRes.ok
         ? ctx.aclEnforcer.filterRpcResult(
@@ -264,6 +266,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         ...(etag ? { etag } : {}),
         activeRuns,
         latestFailedRun,
+        ...(dismissedFailedRun ? { dismissedFailedRun } : {}),
         turnChanges: Array.isArray(scopedTurnChanges) ? scopedTurnChanges : [],
         controlActions: Array.isArray(scopedControlActions) ? scopedControlActions : [],
       },

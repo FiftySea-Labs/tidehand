@@ -743,12 +743,13 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         delete next[sessionId];
         return { failedRunBySession: next };
       }
-      if (state.dismissedFailedRunIds.has(failed.runId)) return state;
       const prev = state.failedRunBySession[sessionId];
       if (prev && prev.runId === failed.runId) {
         const merged: MobileFailedRunSummary = {
           ...prev,
           ...failed,
+          // A late settled event has no Inbox state. Only the host snapshot can undo dismissal.
+          errorDismissed: failed.errorDismissed ?? prev.errorDismissed,
           errorDetail: failed.errorDetail ?? prev.errorDetail,
           startedAt: failed.startedAt ?? prev.startedAt,
           endedAt: failed.endedAt ?? prev.endedAt,
@@ -771,6 +772,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         const unchanged =
           prev.status === merged.status &&
           prev.error === merged.error &&
+          prev.errorDismissed === merged.errorDismissed &&
           prev.modelLabel === merged.modelLabel &&
           prev.durationMs === merged.durationMs &&
           prev.userMessageId === merged.userMessageId &&
@@ -804,15 +806,13 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
     }),
   dismissSessionFailedRun: (sessionId, runId) =>
     set((state) => {
-      const nextDismissed = new Set(state.dismissedFailedRunIds);
-      nextDismissed.add(runId);
-      const nextFailed = { ...state.failedRunBySession };
-      if (nextFailed[sessionId]?.runId === runId) {
-        delete nextFailed[sessionId];
-      }
+      const failed = state.failedRunBySession[sessionId];
+      if (failed?.runId !== runId || failed.errorDismissed) return state;
       return {
-        dismissedFailedRunIds: nextDismissed,
-        failedRunBySession: nextFailed,
+        failedRunBySession: {
+          ...state.failedRunBySession,
+          [sessionId]: { ...failed, errorDismissed: true },
+        },
       };
     }),
   setGroupSessionFailedRuns: (groupSessionId, runs) =>
@@ -984,7 +984,28 @@ function computeMobileBadgeCount(
     : attentions.filter((a) => a.status === 'pending' && !isReadonlyDelegatedApproval(a)).length;
 }
 
-export const useAttentionStore = create<AttentionStoreState>((set) => ({
+// Inbox events carry no private IDs. Reconcile only explicit, matching entries from the
+// accepted principal-scoped snapshot. A truncated or degraded list cannot imply a restore.
+function reconcileFailedReplyDismissals(snapshot: UnifiedInboxSnapshot): void {
+  const store = useRunStreamStore.getState();
+  const apply = (
+    item: UnifiedInboxSnapshot['items'][number] | UnifiedInboxSnapshot['resolved'][number],
+    dismissed: boolean,
+  ) => {
+    if (item.kind !== 'failed_bot_turn' && item.kind !== 'switch_offer') return;
+    const { kind, sessionId, runId } = item.entity;
+    if (kind !== 'bot' || !sessionId || !runId) return;
+    const failed = store.failedRunBySession[sessionId];
+    if (failed?.runId !== runId || Boolean(failed.errorDismissed) === dismissed) return;
+    store.setSessionFailedRun(sessionId, { ...failed, errorDismissed: dismissed });
+  };
+  for (const item of snapshot.resolved) {
+    if (item.status === 'dismissed') apply(item, true);
+  }
+  for (const item of snapshot.items) apply(item, false);
+}
+
+export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
   attentions: [],
   allPendingAttentions: [],
   pendingAttentionCount: 0,
@@ -1003,7 +1024,7 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
       }
       return { attentions, allPendingAttentions, pendingAttentionCount };
     }),
-  syncUnifiedInbox: (hostId, snapshot, activeHostId, options) =>
+  syncUnifiedInbox: (hostId, snapshot, activeHostId, options) => {
     set((state) => {
       if (snapshot && !options?.force) {
         const prev = state.unifiedInboxByHost[hostId];
@@ -1034,7 +1055,11 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
         pendingAttentionCount,
         inboxUnreadCount,
       };
-    }),
+    });
+    if (snapshot && activeHostId === hostId && get().unifiedInbox === snapshot) {
+      reconcileFailedReplyDismissals(snapshot);
+    }
+  },
   setActiveHostUnifiedInbox: (activeHostId) =>
     set((state) => ({
       unifiedInbox: activeHostId ? (state.unifiedInboxByHost[activeHostId] ?? null) : null,

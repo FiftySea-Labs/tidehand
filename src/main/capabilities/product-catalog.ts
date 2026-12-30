@@ -295,7 +295,22 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
     title: 'Unified Inbox (Pending, Unread Replies & Handled)',
     summary:
       'Review approvals, failures, suggestions, and unread BOT/group replies together inside one prioritized Pending list across Desktop and Mobile.',
-    aliases: ['inbox', 'pending', 'unread', 'attention', 'mark read', '待处理', '收件箱', '未读', '全部已读'],
+    aliases: [
+      'inbox',
+      'pending',
+      'unread',
+      'attention',
+      'mark read',
+      'reply failed',
+      'retry',
+      '待处理',
+      '收件箱',
+      '未读',
+      '全部已读',
+      '回复失败',
+      '没有回复',
+      '重试',
+    ],
     content: [
       '1. Open Inbox from the top-left sidebar icon (Cmd+Shift+I / Ctrl+Shift+I on Desktop), the top-bar Inbox icon on Phone (BOTs, Flows, and Projects tabs), or the Inbox destination in the iPad Navigation Rail (Cmd+Shift+I).',
       '2. Inbox uses two tabs: Pending (showing all waiting items and unread replies together) and Handled (recent audit trail with Restore/Rollback).',
@@ -303,6 +318,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '4. Clear unread replies by opening the conversation (auto-marks read while the window/app is active in the foreground), tapping Mark read, swiping left on Mobile, clicking Mark all read on the Unread replies section header, or multi-selecting non-high-risk and unread items together (with 5-second Undo).',
       '5. Outer navigation badges show a numeric count when urgent items (Your call / Needs a fix) need attention, and a quiet indicator dot when only unread replies are waiting.',
       '6. Interactive ask_user prompts support per-question isSecret masking (zero plaintext storage, excluded from chat-box direct reply) and optional nonBlocking mode paired with withdraw_ask_user to cancel obsolete pending questions.',
+      '7. In a one-to-one BOT chat, closing a failure card or dismissing it in Inbox clears the alert. If the last prompt is unanswered, Desktop and Mobile keep a short Reply failed or Reply interrupted line. Choose Retry there to try the original prompt and attachments again when permitted. To reopen the full card, select Restore under Handled.',
     ].join('\n'),
   },
   {

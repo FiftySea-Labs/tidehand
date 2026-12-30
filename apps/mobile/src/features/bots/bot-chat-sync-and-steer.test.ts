@@ -213,6 +213,14 @@ test('mobile botChatStore composite bot loader forwards ifNoneMatch/ifNoneMatchS
           etag: 'etag-s1',
           activeRuns: [],
           latestFailedRun: null,
+          dismissedFailedRun: {
+            runId: 'run-fail',
+            triggerKind: 'bot_message',
+            status: 'failed',
+            error: 'MODEL_PROTOCOL_TIMEOUT',
+            errorDismissed: true,
+            userMessageId: 'm1',
+          },
         };
       }
       return {
@@ -245,6 +253,9 @@ test('mobile botChatStore composite bot loader forwards ifNoneMatch/ifNoneMatchS
     assert.equal(second.page, undefined);
     assert.equal(second.etag, 'etag-s1');
     assert.equal(second.activeSessionId, 'sess-1');
+    assert.equal(second.latestFailedRun?.runId, 'run-fail');
+    assert.equal(second.latestFailedRun?.errorDismissed, true);
+    assert.equal(second.latestFailedRun?.source, 'hydrated');
     const secondCall = mock.calls.at(-1);
     assert.equal(secondCall?.input?.ifNoneMatch, 'etag-s1');
     assert.equal(secondCall?.input?.ifNoneMatchSessionId, 'sess-1');

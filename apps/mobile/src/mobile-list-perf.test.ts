@@ -415,14 +415,15 @@ test('Failed run summary normalizes host payloads and respects session dismiss l
   assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1']?.runId, 'run-fail-1');
 
   useRunStreamStore.getState().dismissSessionFailedRun('sess-1', 'run-fail-1');
-  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1'], undefined);
+  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1']?.errorDismissed, true);
 
   // Re-hydrating the same dismissed runId must stay hidden, while a newer failure shows immediately.
-  useRunStreamStore.getState().setSessionFailedRun('sess-1', normalized);
-  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1'], undefined);
+  useRunStreamStore.getState().setSessionFailedRun('sess-1', { ...normalized, errorDismissed: true });
+  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1']?.errorDismissed, true);
 
   useRunStreamStore.getState().setSessionFailedRun('sess-1', { ...normalized, runId: 'run-fail-2' });
   assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1']?.runId, 'run-fail-2');
+  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1']?.errorDismissed, false);
 
   // Same runId hydration after sparse live settled event must enrich modelLabel/durationMs/userMessageId without losing live source.
   useRunStreamStore.getState().setSessionFailedRun('sess-2', {

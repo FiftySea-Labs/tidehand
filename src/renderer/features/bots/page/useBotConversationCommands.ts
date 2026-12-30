@@ -167,7 +167,6 @@ export function useBotConversationCommands(params: UseBotConversationCommandsPar
 
   function retryRun(runId: string) {
     if (params.inProgress() || params.bot().archived || params.session()?.archived) return;
-    setDismissedFailedRunId(null);
     void params.action.execute(
       () => invoke('conversations.retry', { botId: params.bot().id, runId, requestId: requestId() }),
       undefined,

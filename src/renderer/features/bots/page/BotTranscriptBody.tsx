@@ -1,11 +1,12 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
+import { isUnansweredReply } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
-import { isFailedDisplayRun, type ControlActionRecord, type Run } from '../../../../shared/host';
+import { dismissedBotReply, isFailedDisplayRun, type ControlActionRecord, type Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
 import { createHostAction, HostFailure, invoke, refreshHostScopes } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
-import { canSwitchBotModelForHost } from '../../../app/remote-privilege-gates';
+import { canChatWithBotForHost, canSwitchBotModelForHost } from '../../../app/remote-privilege-gates';
 import { useI18n, usePreferences } from '../../../i18n/preferences';
 import {
   collectA2uiBlocksFromMessages,
@@ -25,7 +26,7 @@ import {
   createChatVirtualizer,
   estimateChatMessageHeight,
 } from '../../../shared/execution/createChatVirtualizer';
-import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
+import { ChatTurnErrorCard, DismissedReplyRow } from '../../../shared/execution/ChatTurnErrorCard';
 import type { DesktopConversationShareController } from '../../../shared/execution/ConversationShareOverlay';
 import { resolveDesktopFailedTurnEditableUserMessage } from '../../../shared/execution/failedTurnRecovery';
 import type { ModelSetupBannerMode } from './bot-page-actions';
@@ -111,7 +112,7 @@ export interface BotTranscriptBodyProps {
   onSendMessage: (text: string) => void;
   onOpenMemoryPanel?: () => void;
   onInsertDraft: (text: string) => void;
-  onDismissFailedRun: (runId: string) => void;
+  onDismissFailedRun: (runId: string | null) => void;
   onNotice: (text: string) => void;
   onOpenLocalPath?: (path: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
@@ -165,6 +166,19 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   const remote = useRemoteContext();
   const { formatError } = useI18n();
   const resetRetryAction = createHostAction();
+  const canRetry = () => !props.session?.archived && canChatWithBotForHost(remote.activeHost(), props.bot);
+  const dismissedReply = createMemo(() => {
+    if (props.inProgress) return;
+    const reply = dismissedBotReply(props.latestRun, props.dismissedFailedRunId);
+    return reply && isUnansweredReply(reply, props.transcript.at(-1)) ? reply : undefined;
+  });
+  // Once the host confirms dismissal, an Inbox restore must be able to show the full card again.
+  createEffect(
+    () => props.latestRun?.errorDismissed && props.latestRun.id === props.dismissedFailedRunId,
+    (confirmed) => {
+      if (confirmed) props.onDismissFailedRun(null);
+    },
+  );
 
   const streamHold = createDesktopBotRunStreamHold({
     sessionKey: () => (props.sessionId ? `${props.bot.id}:${props.sessionId}` : props.bot.id),
@@ -637,6 +651,15 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
           )}
         </Show>
 
+        <Show when={dismissedReply()}>
+          {(reply) => (
+            <DismissedReplyRow
+              reply={reply()}
+              retrying={props.actionPending || resetRetryAction.pending()}
+              onRetry={canRetry() ? () => props.onRetryRun(reply().runId) : undefined}
+            />
+          )}
+        </Show>
         <Show
           when={
             isFailedDisplayRun(props.latestRun) &&
@@ -672,9 +695,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                           );
                         }
                   }
-                  onRetry={
-                    props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)
-                  }
+                  onRetry={canRetry() ? () => props.onRetryRun(failed().id) : undefined}
                   onEditAndResend={
                     props.bot.archived || props.session?.archived || !editableUser()
                       ? undefined
@@ -684,8 +705,9 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                         }
                   }
                   onDismiss={() => {
-                    props.onDismissFailedRun(failed().id);
-                    persistFailedTurnDismiss(props.session?.id, failed().id);
+                    const runId = failed().id;
+                    props.onDismissFailedRun(runId);
+                    persistFailedTurnDismiss(props.sessionId, runId);
                   }}
                   onSwitched={() =>
                     refreshHostScopes([

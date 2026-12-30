@@ -41,7 +41,7 @@ export interface LiveActivityFlowInput extends Pick<MobileFlowSummary, 'id' | 'n
 export interface LiveActivityInputSnapshot {
   activeRuns: Record<string, MobileActiveRunStream>;
   runTargets: Record<string, RemoteRunTarget>;
-  failedRunBySession?: Record<string, { runId?: string }>;
+  failedRunBySession?: Record<string, { runId?: string; errorDismissed?: boolean }>;
   bots: readonly LiveActivityBotInput[];
   flows: readonly LiveActivityFlowInput[];
   groupChats: readonly Pick<MobileGroupChat, 'id' | 'name'>[];

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildLegacyInboxSnapshot } from '@tidehand/remote-protocol';
 import { normalizeMobileFailedRunSummary, type MobileChatMessage } from './botChatStore';
 import {
   canRegenerateMobileAssistantMessage,
   deriveLiveFailedRunTriggerFields,
   isScheduleFailedTurn,
+  mobileFailedTurnPresentation,
   resolveMobileFailedTurnEditableUserMessage,
 } from './failedTurnRecovery';
-import { resetAllRemoteStores, useRunStreamStore } from '../../stores/remoteStores';
+import { resetAllRemoteStores, useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
 
 function makeMsg(overrides: Partial<MobileChatMessage>): MobileChatMessage {
   return {
@@ -19,6 +21,64 @@ function makeMsg(overrides: Partial<MobileChatMessage>): MobileChatMessage {
     ...overrides,
   };
 }
+
+test('dismissal survives late live events, applies only to the unanswered tail and can be restored across devices', () => {
+  resetAllRemoteStores();
+  const { setSessionFailedRun, dismissSessionFailedRun } = useRunStreamStore.getState();
+  const { syncUnifiedInbox } = useAttentionStore.getState();
+  const failed = { runId: 'r1', status: 'failed', error: 'MODEL_PROTOCOL_TIMEOUT', source: 'live' } as const;
+  const user = makeMsg({ text: '', runId: 'r1' });
+  const current = () => useRunStreamStore.getState().failedRunBySession.s1;
+  const display = () => mobileFailedTurnPresentation(current(), user, false);
+  setSessionFailedRun('s1', failed);
+  assert.equal(display(), 'card');
+  dismissSessionFailedRun('s1', 'r1');
+  assert.equal(display(), 'compact');
+  setSessionFailedRun('s1', failed);
+  assert.equal(display(), 'compact');
+  assert.equal(mobileFailedTurnPresentation(current(), user, true), 'hidden');
+  assert.equal(mobileFailedTurnPresentation(current(), { ...user, runId: 'r2' }, false), 'hidden');
+  assert.equal(mobileFailedTurnPresentation(current(), { ...user, role: 'assistant' }, false), 'hidden');
+  assert.equal(
+    mobileFailedTurnPresentation({ ...failed, errorDismissed: true, triggerKind: 'schedule' }, user, false),
+    'hidden',
+  );
+
+  const item = {
+    id: 'failed_bot_turn:s1',
+    kind: 'failed_bot_turn',
+    ref: 's1',
+    title: 'Timeout',
+    entity: { kind: 'bot', id: 'b1', name: 'BOT', sessionId: 's1', runId: 'r1' },
+  } as const;
+  const restored = buildLegacyInboxSnapshot({ attentions: [] });
+  restored.items.push({
+    ...item,
+    summary: '',
+    group: 'fix',
+    createdAt: 1,
+    updatedAt: 2,
+    fingerprint: 'run:r1:failed',
+    availability: 'all',
+    blocking: false,
+    batchActions: ['dismiss'],
+    payload: {},
+  });
+  syncUnifiedInbox('other', restored, 'active');
+  assert.equal(display(), 'compact');
+  syncUnifiedInbox('active', restored, 'active');
+  assert.equal(display(), 'card');
+  const dismissed = buildLegacyInboxSnapshot({ attentions: [] });
+  dismissed.resolved.push({ ...item, status: 'dismissed', resolvedAt: 3, restorable: true });
+  syncUnifiedInbox('active', dismissed, 'active');
+  assert.equal(display(), 'compact');
+  setSessionFailedRun('s1', { ...failed, runId: 'r2', status: 'interrupted' });
+  syncUnifiedInbox('active', dismissed, 'active');
+  assert.equal(current()?.runId, 'r2');
+  assert.equal(display(), 'card');
+  setSessionFailedRun('s1', null);
+  assert.equal(display(), 'hidden');
+});
 
 test('deriveLiveFailedRunTriggerFields marks automated triggers non-retryable and preserves scheduleId', () => {
   assert.deepEqual(deriveLiveFailedRunTriggerFields(undefined), { retryable: true });

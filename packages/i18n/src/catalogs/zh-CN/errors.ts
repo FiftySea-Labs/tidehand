@@ -19,6 +19,8 @@ export const zhCNErrors: ExactTranslation<typeof enErrors> = {
   'errors.ui.working': '正在处理…',
   'errors.turn.title': '本轮未能完成',
   'errors.turn.interruptedTitle': '本轮执行已中断',
+  'errors.turn.replyFailed': '回复失败',
+  'errors.turn.replyInterrupted': '回复已中断',
   'errors.turn.editAndResend': '编辑重发',
   'errors.turn.viewSchedule': '查看定时任务',
   'errors.turn.technicalDetails': '技术详情',

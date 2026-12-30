@@ -211,7 +211,7 @@ function hasRecentFailure(
   }
   if (input.failedRunBySession) {
     for (const failed of Object.values(input.failedRunBySession)) {
-      if (failed?.runId && !baselineFailedRunIds.has(failed.runId)) {
+      if (failed?.runId && !failed.errorDismissed && !baselineFailedRunIds.has(failed.runId)) {
         return true;
       }
     }

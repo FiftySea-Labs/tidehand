@@ -12,7 +12,10 @@ import { useShallow } from 'zustand/react/shallow';
 import type { MobileAttentionItem } from '../features/attention/attentionStore';
 import { resolveBotAttentionUpgradeTargetId } from '../features/attention/trustUpgradeEligibility';
 import type { MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
-import { resolveMobileFailedTurnEditableUserMessage } from '../features/bots/failedTurnRecovery';
+import {
+  mobileFailedTurnPresentation,
+  resolveMobileFailedTurnEditableUserMessage,
+} from '../features/bots/failedTurnRecovery';
 import { estimateMobileMessageHeight } from '../features/bots/initialScrollBottom';
 import {
   buildDisplayBotMessages,
@@ -34,7 +37,7 @@ import { useAdaptiveLayout } from './ResponsiveLayout';
 import { isReadonlyDelegatedApproval } from '@tidehand/remote-protocol';
 import { AttentionCard } from './AttentionCard';
 import { MobileReadonlyApprovalBar, useMobileReadonlyApprovalTransitions } from './MobileReadonlyApprovalBar';
-import { ChatTurnErrorCard } from './ChatTurnErrorCard';
+import { ChatTurnErrorCard, DismissedReplyRow } from './ChatTurnErrorCard';
 import { Reicon } from './Reicon';
 import { MobileUnreadDivider } from './MobileUnreadDivider';
 import { BotChatMessageRow } from './bot-chat/BotChatMessageRow';
@@ -157,13 +160,19 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const activeAttention = attentionCount > 0 ? actionableAttentions[clampedIdx] : undefined;
 
   useEffect(() => {
-    if (failedRun && failedRun.source === 'live' && failedRun.runId !== lastNotifiedFailedRunRef.current) {
+    if (
+      failedRun &&
+      !failedRun.errorDismissed &&
+      failedRun.source === 'live' &&
+      failedRun.runId !== lastNotifiedFailedRunRef.current
+    ) {
       lastNotifiedFailedRunRef.current = failedRun.runId;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     }
   }, [failedRun]);
 
-  const showFailedCard = Boolean(failedRun && !props.isStreaming);
+  const presentation = mobileFailedTurnPresentation(failedRun, props.lastMessage, props.isStreaming);
+  const showFailedCard = presentation === 'card';
   const editableFailedUserMessage = useMemo(
     () => (showFailedCard && failedRun ? resolveMobileFailedTurnEditableUserMessage(failedRun, props.messages) : null),
     [failedRun, props.messages, showFailedCard],
@@ -185,12 +194,20 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
       : null;
   const canOpenFailedTrigger = Boolean(props.onOpenTriggerDetail && failedTrigger && failedRun?.runId);
 
-  if (!showFailedCard && props.inlineAttentions.length === 0 && queuedItems.length === 0) {
+  if (presentation === 'hidden' && props.inlineAttentions.length === 0 && queuedItems.length === 0) {
     return null;
   }
 
   return (
     <View style={{ gap: 14, marginTop: 4 }}>
+      {presentation === 'compact' && failedRun ? (
+        <DismissedReplyRow
+          failedRun={failedRun}
+          language={props.language}
+          retrying={props.retryingFailedRunId === failedRun.runId}
+          onRetry={props.onRetryFailedRun}
+        />
+      ) : null}
       {showFailedCard && failedRun ? (
         <View style={{ gap: 10 }}>
           {failedBoundary?.showBoundary ? (

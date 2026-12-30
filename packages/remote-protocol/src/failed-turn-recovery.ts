@@ -22,6 +22,30 @@ export interface FailedTurnTargetInput {
   readonly userMessageId?: string;
 }
 
+/** Compact acknowledgement sent independently of the full, actionable error card. */
+export interface DismissedBotReply {
+  runId: string;
+  status: 'failed' | 'interrupted';
+  error: string;
+  userMessageId?: string;
+  triggerKind: 'bot_message';
+  errorDismissed: true;
+}
+
+export function isRetryRestricted(error: string | undefined): boolean {
+  return error === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || error === 'REMOTE_PRIVILEGE_REQUIRED';
+}
+
+/** Retries can rebind the same message ID to a new run. Prefer the run ID when present. */
+export function isUnansweredReply(
+  failure: FailedTurnTargetInput,
+  lastMessage: Pick<FailedTurnTranscriptMessageLike, 'id' | 'role' | 'runId'> | undefined,
+): boolean {
+  if (!failure.runId || lastMessage?.role !== 'user') return false;
+  if (failure.triggerKind && failure.triggerKind !== 'bot_message') return false;
+  return lastMessage.runId ? lastMessage.runId === failure.runId : lastMessage.id === failure.userMessageId;
+}
+
 /**
  * Returns true when a trigger string represents a scheduled or schedule-trial turn.
  */
