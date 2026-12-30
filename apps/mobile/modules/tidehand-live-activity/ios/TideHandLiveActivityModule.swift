@@ -13,9 +13,9 @@ import ActivityKit
 private let defaultAppGroupIdentifier = "group.com.fiftysea.tidehand.mobile"
 private let avatarCacheDirName = "live-activity-avatars"
 private let sourceAvatarCacheSubdir = "tidehand-avatars"
-private let maxCachedAvatarFiles = 24
+private let maxCachedAvatarFiles = 48
 private let maxSourceAvatarBytes: Int64 = 512 * 1024
-private let avatarTargetPixelSize: CGFloat = 88
+private let avatarTargetPixelSize: CGFloat = 128
 
 private func sanitizeAvatarFileName(_ raw: String?) -> String? {
   guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
@@ -25,7 +25,7 @@ private func sanitizeAvatarFileName(_ raw: String?) -> String? {
     return nil
   }
   let base = (raw as NSString).lastPathComponent
-  guard base == raw, base.hasSuffix(".png") else { return nil }
+  guard base == raw, !base.hasPrefix("."), base.hasSuffix(".png") else { return nil }
   let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
   guard base.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
     return nil

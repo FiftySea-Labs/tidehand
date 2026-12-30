@@ -1412,3 +1412,193 @@ test('delegated read-only approvals never trigger Live Activity attention alerts
   assert.equal(lowRiskPreHydrate.attentionCount, 0);
   assert.equal(lowRiskPreHydrate.detail, '等待管理员审批');
 });
+
+test('computeLiveActivitySnapshot and controller resolve cached preset avatars for BOTs, Flows, and pending attentions', () => {
+  const nowMs = 1_760_000_200_000;
+  const botWithPreset = {
+    id: 'bot-maker',
+    name: '硬件创客搭档',
+    avatar: { kind: 'preset' as const, id: 'pocket-bot', tone: 'sage' as const },
+  };
+  const flowWithPreset = {
+    id: 'flow-archive',
+    name: '链接归档到 Notion',
+    avatar: { kind: 'preset' as const, id: 'sequence', tone: 'cobalt' as const },
+  };
+
+  // 1. Before rasterization finishes, preset falls back cleanly to initials with preserved tone.
+  const uncachedSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      bots: [botWithPreset],
+      activeRuns: {
+        'run-maker-1': {
+          runId: 'run-maker-1',
+          status: 'running',
+          text: '正在生成结构方案',
+          reasoningText: '',
+          startedAt: nowMs - 5_000,
+          steps: [],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-maker-1': { kind: 'bot', botId: 'bot-maker', sessionId: 'sess-1' } },
+    }),
+  );
+  assert.ok(uncachedSnap);
+  assert.equal(uncachedSnap.avatarKind, 'initials');
+  assert.equal(uncachedSnap.avatarTone, 'sage');
+  assert.equal(uncachedSnap.avatarGlyph, '硬');
+  assert.equal(uncachedSnap.avatarFileName, undefined);
+
+  // 2. Once cached in `avatarFilesByKey`, BOT preset emits `avatarKind: 'image'` with its PNG filename.
+  const cachedBotSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      bots: [botWithPreset],
+      activeRuns: {
+        'run-maker-1': {
+          runId: 'run-maker-1',
+          status: 'running',
+          text: '正在生成结构方案',
+          reasoningText: '',
+          startedAt: nowMs - 5_000,
+          steps: [],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-maker-1': { kind: 'bot', botId: 'bot-maker', sessionId: 'sess-1' } },
+      avatarFilesByKey: {
+        'preset:pocket-bot:sage': 'p1-pocket-bot-sage.png',
+      },
+    }),
+  );
+  assert.ok(cachedBotSnap);
+  assert.equal(cachedBotSnap.avatarKind, 'image');
+  assert.equal(cachedBotSnap.avatarTone, 'sage');
+  assert.equal(cachedBotSnap.avatarGlyph, '硬');
+  assert.equal(cachedBotSnap.avatarFileName, 'p1-pocket-bot-sage.png');
+
+  // 3. Flow preset resolves through `avatarFilesByKey` as well.
+  const cachedFlowSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      flows: [flowWithPreset],
+      activeRuns: {
+        'run-flow-1': {
+          runId: 'run-flow-1',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs - 2_000,
+          steps: [{ id: 's1', title: '抓取网页', status: 'running' }],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-flow-1': { kind: 'flow', flowId: 'flow-archive' } },
+      avatarFilesByKey: {
+        'preset:sequence:cobalt': 'p1-sequence-cobalt.png',
+      },
+    }),
+  );
+  assert.ok(cachedFlowSnap);
+  assert.equal(cachedFlowSnap.entityKind, 'flow');
+  assert.equal(cachedFlowSnap.avatarKind, 'image');
+  assert.equal(cachedFlowSnap.avatarFileName, 'p1-sequence-cobalt.png');
+
+  // 4. Pending attention matched by botName without active runTarget resolves preset avatar.
+  const attentionPresetSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      bots: [botWithPreset],
+      attentions: [
+        {
+          id: 'att-maker',
+          runId: 'run-untracked-maker',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: nowMs - 1_000,
+          version: 1,
+          details: { botName: '硬件创客搭档', toolName: 'run_shell' },
+        },
+      ],
+      avatarFilesByKey: {
+        'preset:pocket-bot:sage': 'p1-pocket-bot-sage.png',
+      },
+    }),
+  );
+  assert.ok(attentionPresetSnap);
+  assert.equal(attentionPresetSnap.status, 'attention');
+  assert.equal(attentionPresetSnap.avatarKind, 'image');
+  assert.equal(attentionPresetSnap.avatarFileName, 'p1-pocket-bot-sage.png');
+
+  // 5. Legacy `avatarFilesByAssetId` stays backward-compatible for custom uploaded photos.
+  const assetId = 'f'.repeat(64);
+  const legacyPhotoSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      nowMs,
+      bots: [
+        {
+          id: 'bot-photo',
+          name: 'Photo Bot',
+          avatar: { kind: 'image', version: 2, assetId, mimeType: 'image/png', tone: 'coral' },
+        },
+      ],
+      activeRuns: {
+        'run-photo': {
+          runId: 'run-photo',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs - 1_000,
+          steps: [],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-photo': { kind: 'bot', botId: 'bot-photo', sessionId: 'sess-p' } },
+      avatarFilesByAssetId: { [assetId]: 'avatar-ffffffffffffffff.png' },
+    }),
+  );
+  assert.ok(legacyPhotoSnap);
+  assert.equal(legacyPhotoSnap.avatarKind, 'image');
+  assert.equal(legacyPhotoSnap.avatarFileName, 'avatar-ffffffffffffffff.png');
+
+  // 6. Controller pushes an immediate update when a BOT switches presets mid-run.
+  const fake = createFakeAdapter();
+  const ctrl = createLiveActivityController({ adapter: fake.adapter, isEnabled: () => true, now: () => nowMs });
+  const baseRunInput = makeBaseInput({
+    language: 'zh-CN',
+    nowMs,
+    bots: [botWithPreset],
+    activeRuns: {
+      'run-maker-1': {
+        runId: 'run-maker-1',
+        status: 'running',
+        text: '正在输出',
+        reasoningText: '',
+        startedAt: nowMs - 1_000,
+        steps: [],
+        lastSeq: 1,
+      },
+    },
+    runTargets: { 'run-maker-1': { kind: 'bot', botId: 'bot-maker', sessionId: 'sess-1' } },
+    avatarFilesByKey: { 'preset:pocket-bot:sage': 'p1-pocket-bot-sage.png' },
+  });
+  ctrl.reconcile(baseRunInput);
+  assert.equal(fake.started.length, 1);
+  assert.equal(fake.started[0]?.avatarFileName, 'p1-pocket-bot-sage.png');
+
+  // Updating preset to `snail` produces a new filename and bypasses payload deduplication.
+  ctrl.reconcile({
+    ...baseRunInput,
+    bots: [{ ...botWithPreset, avatar: { kind: 'preset', id: 'snail', tone: 'sage' } }],
+    avatarFilesByKey: { 'preset:snail:sage': 'p1-snail-sage.png' },
+  });
+  assert.equal(fake.started.length, 2);
+  assert.equal(fake.started[1]?.avatarFileName, 'p1-snail-sage.png');
+  ctrl.dispose();
+});

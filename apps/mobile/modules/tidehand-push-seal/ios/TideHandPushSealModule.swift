@@ -1,8 +1,18 @@
 import CryptoKit
 import ExpoModulesCore
 import Foundation
+#if canImport(ImageIO)
+import ImageIO
+#endif
 import Security
 import UIKit
+
+private let defaultLiveActivityAppGroupId = "group.com.fiftysea.tidehand.mobile"
+private let liveActivityAvatarsDirName = "live-activity-avatars"
+private let sourceAvatarCacheSubdir = "tidehand-avatars"
+private let maxCachedLiveActivityAvatarFiles = 48
+private let maxLiveActivitySourceAvatarBytes: Int64 = 512 * 1024
+private let liveActivityAvatarPixelSize: CGFloat = 128
 
 /// Synchronizes per-host 32-byte `pushSealSecret` values into the shared Keychain
 /// Access Group, localized notification preferences, and pre-rendered 128x128 entity
@@ -12,6 +22,10 @@ public final class TideHandPushSealModule: Module {
   private let service = "com.fiftysea.tidehand.mobile.push-seal"
   private let prefsFileName = "notification-prefs.json"
   private let avatarsDirName = "notification-avatars"
+  private let liveActivityCacheQueue = DispatchQueue(
+    label: "com.fiftysea.tidehand.live-activity-avatar-cache",
+    qos: .utility
+  )
 
   public func definition() -> ModuleDefinition {
     Name("TideHandPushSeal")
@@ -69,14 +83,123 @@ public final class TideHandPushSealModule: Module {
         }
       }
     }
+
+    AsyncFunction("cacheLiveActivityAvatar") { (fileName: String, entry: [String: Any], promise: Promise) in
+      self.liveActivityCacheQueue.async {
+        let saved = self.writeLiveActivityAvatar(fileName: fileName, entry: entry)
+        promise.resolve(saved)
+      }
+    }
   }
 
   private func appGroupContainerUrl() -> URL? {
-    guard let group = Bundle.main.object(forInfoDictionaryKey: "TideHandAppGroup") as? String,
-          !group.isEmpty else {
+    let rawGroup = (Bundle.main.object(forInfoDictionaryKey: "TideHandAppGroup") as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let group = (rawGroup?.isEmpty == false ? rawGroup! : defaultLiveActivityAppGroupId)
+    return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+  }
+
+  private static func sanitizeLiveActivityAvatarFileName(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
       return nil
     }
-    return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+    guard trimmed != ".", trimmed != "..", trimmed.count <= 48 else {
+      return nil
+    }
+    let base = (trimmed as NSString).lastPathComponent
+    guard base == trimmed, !base.hasPrefix("."), base.hasSuffix(".png") else { return nil }
+    let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+    guard base.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+      return nil
+    }
+    return base
+  }
+
+  private static func resolveAuthorizedLiveActivityImageURL(uri: String) -> URL? {
+    let rawURL: URL
+    if uri.hasPrefix("file://"), let parsed = URL(string: uri), parsed.isFileURL {
+      rawURL = parsed
+    } else if uri.hasPrefix("/") {
+      rawURL = URL(fileURLWithPath: uri)
+    } else {
+      return nil
+    }
+    let canonicalSource = rawURL.resolvingSymlinksInPath().standardizedFileURL
+    guard let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    let allowedRoot = cachesRoot
+      .appendingPathComponent(sourceAvatarCacheSubdir, isDirectory: true)
+      .resolvingSymlinksInPath()
+      .standardizedFileURL
+    let allowedPrefix = allowedRoot.path.hasSuffix("/") ? allowedRoot.path : "\(allowedRoot.path)/"
+    guard canonicalSource.path.hasPrefix(allowedPrefix) else {
+      return nil
+    }
+    guard let values = try? canonicalSource.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+          values.isRegularFile == true,
+          let size = values.fileSize,
+          size > 0,
+          Int64(size) <= maxLiveActivitySourceAvatarBytes else {
+      return nil
+    }
+    return canonicalSource
+  }
+
+  private func writeLiveActivityAvatar(fileName: String, entry: [String: Any]) -> String? {
+    guard let safeName = Self.sanitizeLiveActivityAvatarFileName(fileName),
+          let container = appGroupContainerUrl() else {
+      return nil
+    }
+    let fm = FileManager.default
+    let dir = container.appendingPathComponent(liveActivityAvatarsDirName, isDirectory: true)
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    var sanitizedEntry = entry
+    if (entry["kind"] as? String) == "image" {
+      guard let rawUri = entry["imageUri"] as? String,
+            let authorizedUrl = Self.resolveAuthorizedLiveActivityImageURL(uri: rawUri) else {
+        return nil
+      }
+      sanitizedEntry["imageUri"] = authorizedUrl.path
+    }
+
+    guard let pngData = NotificationAvatarRasterizer.renderPng(
+      entry: sanitizedEntry,
+      size: liveActivityAvatarPixelSize,
+      strict: true
+    ) else {
+      return nil
+    }
+
+    let destination = dir.appendingPathComponent(safeName)
+    do {
+      try pngData.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
+      Self.pruneLiveActivityAvatarCache(in: dir)
+      return safeName
+    } catch {
+      return nil
+    }
+  }
+
+  private static func pruneLiveActivityAvatarCache(in dir: URL) {
+    let keys: [URLResourceKey] = [.contentModificationDateKey]
+    guard let files = try? FileManager.default.contentsOfDirectory(
+      at: dir,
+      includingPropertiesForKeys: keys,
+      options: [.skipsHiddenFiles]
+    ), files.count > maxCachedLiveActivityAvatarFiles else {
+      return
+    }
+    let sorted = files.sorted { lhs, rhs in
+      let lDate = (try? lhs.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
+      let rDate = (try? rhs.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
+      return lDate > rDate
+    }
+    for stale in sorted.dropFirst(maxCachedLiveActivityAvatarFiles) {
+      try? FileManager.default.removeItem(at: stale)
+    }
   }
 
   private func hostAvatarDirUrl(hostId: String) -> URL? {
@@ -137,13 +260,21 @@ public final class TideHandPushSealModule: Module {
 /// `emoji`, `initials`, or local cached `image`) into 128x128 PNGs for the Notification
 /// Service Extension.
 enum NotificationAvatarRasterizer {
-  static func renderPng(entry: [String: Any], size: CGFloat) -> Data? {
+  static func renderPng(entry: [String: Any], size: CGFloat, strict: Bool = false) -> Data? {
     let kind = entry["kind"] as? String ?? "initials"
     let bgColor = parseHexColor(entry["bgHex"] as? String) ?? UIColor(red: 0.98, green: 0.90, blue: 0.89, alpha: 1)
     let fgColor = parseHexColor(entry["fgHex"] as? String) ?? UIColor(red: 0.79, green: 0.27, blue: 0.19, alpha: 1)
 
-    if kind == "image", let uri = entry["imageUri"] as? String, let image = loadLocalImage(uri: uri) {
-      return renderCroppedImage(image, size: size)
+    if kind == "image" {
+      if let uri = entry["imageUri"] as? String, let image = loadLocalImage(uri: uri) {
+        return renderCroppedImage(image, size: size)
+      }
+      if strict { return nil }
+    }
+
+    let vectorLayers = entry["layers"] as? [[String: Any]]
+    if strict && kind == "vector" && (vectorLayers?.isEmpty ?? true) {
+      return nil
     }
 
     let format = UIGraphicsImageRendererFormat()
@@ -155,7 +286,7 @@ enum NotificationAvatarRasterizer {
       bgColor.setFill()
       cg.fill(CGRect(x: 0, y: 0, width: size, height: size))
 
-      if kind == "vector", let layers = entry["layers"] as? [[String: Any]], !layers.isEmpty {
+      if kind == "vector", let layers = vectorLayers, !layers.isEmpty {
         drawVectorLayers(layers, in: cg, size: size)
       } else if kind == "emoji", let emoji = entry["emoji"] as? String, !emoji.isEmpty {
         drawCenteredText(emoji, font: UIFont.systemFont(ofSize: size * 0.54), color: fgColor, size: size)
@@ -168,20 +299,36 @@ enum NotificationAvatarRasterizer {
   }
 
   private static func loadLocalImage(uri: String) -> UIImage? {
-    let path: String
-    if uri.hasPrefix("file://"), let url = URL(string: uri) {
-      path = url.path
+    let fileURL: URL
+    if uri.hasPrefix("file://"), let url = URL(string: uri), url.isFileURL {
+      fileURL = url
     } else {
-      path = uri
+      fileURL = URL(fileURLWithPath: uri)
     }
-    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+    #if canImport(ImageIO)
+    guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+      return nil
+    }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: 256,
+    ]
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+      return nil
+    }
+    return UIImage(cgImage: cgImage)
+    #else
+    guard let data = try? Data(contentsOf: fileURL) else { return nil }
     return UIImage(data: data)
+    #endif
   }
 
   private static func renderCroppedImage(_ image: UIImage, size: CGFloat) -> Data? {
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
-    format.opaque = true
+    format.opaque = false
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format)
     let result = renderer.image { _ in
       let imgSize = image.size

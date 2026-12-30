@@ -1,4 +1,5 @@
 import { entityInitial, resolveBotAvatar, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { buildLiveActivityAvatarCacheKey } from './liveActivityAvatar';
 import {
   clipToVisualColumns,
   extractLatestThinkingSnippet,
@@ -57,6 +58,8 @@ export interface LiveActivityInputSnapshot {
   fallbackStartedAtMs?: number;
   /** Optional map of custom avatar `assetId` -> App Group cached filename (`live-activity-avatars/<file>`). */
   avatarFilesByAssetId?: Readonly<Record<string, string>>;
+  /** Optional map of avatar cache key (`preset:<id>:<tone>` or `image:<assetId>`) -> cached filename. */
+  avatarFilesByKey?: Readonly<Record<string, string>>;
 }
 
 export type LiveActivitySnapshot = Omit<LiveActivityPayload, 'cycleId'>;
@@ -119,11 +122,30 @@ function avatarFromConfig(
   entityKind: LiveActivityEntityKind,
   entityName: string,
   avatarFilesByAssetId?: Readonly<Record<string, string>>,
+  avatarFilesByKey?: Readonly<Record<string, string>>,
 ): Omit<ResolvedEntityVisual, 'entityKind' | 'entityName'> {
   const tone = config.tone || 'coral';
   const fallbackGlyph = entityInitial(entityName, entityKind === 'flow' ? 'F' : entityKind === 'group' ? 'G' : 'B');
+  const cacheKey = buildLiveActivityAvatarCacheKey(config);
   if (config.kind === 'image') {
-    const cachedFile = avatarFilesByAssetId?.[config.assetId.toLowerCase()];
+    const cachedFile =
+      (cacheKey ? avatarFilesByKey?.[cacheKey] : undefined) ?? avatarFilesByAssetId?.[config.assetId.toLowerCase()];
+    if (cachedFile) {
+      return {
+        avatarKind: 'image',
+        avatarTone: tone,
+        avatarGlyph: fallbackGlyph,
+        avatarFileName: cachedFile,
+      };
+    }
+    return {
+      avatarKind: 'initials',
+      avatarTone: tone,
+      avatarGlyph: fallbackGlyph,
+    };
+  }
+  if (config.kind === 'preset') {
+    const cachedFile = cacheKey ? avatarFilesByKey?.[cacheKey] : undefined;
     if (cachedFile) {
       return {
         avatarKind: 'image',
@@ -159,6 +181,7 @@ function resolveEntityVisual(
   groupChats: readonly Pick<MobileGroupChat, 'id' | 'name'>[],
   fallbackName?: string,
   avatarFilesByAssetId?: Readonly<Record<string, string>>,
+  avatarFilesByKey?: Readonly<Record<string, string>>,
 ): ResolvedEntityVisual {
   if (target?.kind === 'bot') {
     const bot = bots.find((b) => b.id === target.botId);
@@ -168,7 +191,7 @@ function resolveEntityVisual(
       return {
         entityKind: 'bot',
         entityName: name,
-        ...avatarFromConfig(config, 'bot', name, avatarFilesByAssetId),
+        ...avatarFromConfig(config, 'bot', name, avatarFilesByAssetId, avatarFilesByKey),
       };
     }
     return {
@@ -187,7 +210,7 @@ function resolveEntityVisual(
       return {
         entityKind: 'flow',
         entityName: name,
-        ...avatarFromConfig(config, 'flow', name, avatarFilesByAssetId),
+        ...avatarFromConfig(config, 'flow', name, avatarFilesByAssetId, avatarFilesByKey),
       };
     }
     return {
@@ -219,7 +242,7 @@ function resolveEntityVisual(
     return {
       entityKind: 'bot',
       entityName: name,
-      ...avatarFromConfig(config, 'bot', name, avatarFilesByAssetId),
+      ...avatarFromConfig(config, 'bot', name, avatarFilesByAssetId, avatarFilesByKey),
     };
   }
   const matchedFlow = fallbackName ? flows.find((f) => f.name === fallbackName) : undefined;
@@ -229,7 +252,7 @@ function resolveEntityVisual(
     return {
       entityKind: 'flow',
       entityName: name,
-      ...avatarFromConfig(config, 'flow', name, avatarFilesByAssetId),
+      ...avatarFromConfig(config, 'flow', name, avatarFilesByAssetId, avatarFilesByKey),
     };
   }
   const safeName = sanitizeLiveActivityText(fallbackName || 'TideHand', MAX_ENTITY_NAME_COLUMNS) || 'TideHand';
@@ -623,6 +646,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
       input.groupChats,
       fallbackName,
       input.avatarFilesByAssetId,
+      input.avatarFilesByKey,
     );
     const { phaseLabel, detail } = classifyAttentionCopy(primaryAtt, waitingRun, attentionCount, lang);
     const attHostId =
@@ -677,6 +701,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
     input.groupChats,
     undefined,
     input.avatarFilesByAssetId,
+    input.avatarFilesByKey,
   );
   const flowTarget = primary.target?.kind === 'flow' ? primary.target : undefined;
   const flow = flowTarget ? input.flows.find((f) => f.id === flowTarget.flowId) : undefined;

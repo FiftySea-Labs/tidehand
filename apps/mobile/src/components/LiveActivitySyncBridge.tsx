@@ -1,8 +1,16 @@
+import { resolveBotAvatar, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { isReadonlyDelegatedApproval } from '@tidehand/remote-protocol';
 import { useEffect } from 'react';
-import { cacheLiveActivityAvatarImage } from '../../modules/tidehand-live-activity';
+import { cacheLiveActivityAvatarImage, type LiveActivityEntityKind } from '../../modules/tidehand-live-activity';
 import { subscribeEffectiveAppState } from '../context/remote-app/appForegroundState';
 import { resolveMobileAvatarImageUri } from '../features/media/avatarCache';
+import {
+  buildLiveActivityAvatarCacheKey,
+  buildLiveActivityAvatarFileName,
+  buildLiveActivityAvatarRasterEntry,
+  cacheLiveActivityAvatarEntry,
+  LIVE_ACTIVITY_AVATAR_CACHE_LIMIT,
+} from '../features/notifications/liveActivityAvatar';
 import {
   createLiveActivityController,
   createLiveActivitySyncScheduler,
@@ -11,6 +19,7 @@ import {
   LIVE_ACTIVITY_RUNNING_THROTTLE_MS,
   subscribeLiveActivityEnabled,
 } from '../features/notifications/liveActivityController';
+import { subscribeNotificationAvatarImageCached } from '../features/notifications/notificationAvatarSync';
 import {
   isRunStatusActive,
   useAttentionStore,
@@ -20,7 +29,7 @@ import {
   useRunStreamStore,
 } from '../stores/remoteStores';
 
-const MAX_CACHED_AVATAR_ENTRIES = 24;
+const MAX_CACHED_AVATAR_ENTRIES = LIVE_ACTIVITY_AVATAR_CACHE_LIMIT;
 const AVATAR_RETRY_COOLDOWN_MS = 30_000;
 
 /**
@@ -31,7 +40,7 @@ const AVATAR_RETRY_COOLDOWN_MS = 30_000;
 export function LiveActivitySyncBridge() {
   useEffect(() => {
     let disposed = false;
-    // Bounded LRU map aligned with the 24-file native App Group disk cache.
+    // Bounded LRU map aligned with the 48-file native App Group / Android disk cache.
     const cachedAvatarLru = new Map<string, string>();
     const inflightAvatars = new Set<string>();
     const failedAvatarUntilMs = new Map<string, number>();
@@ -40,9 +49,9 @@ export function LiveActivitySyncBridge() {
       isEnabled: getLiveActivityEnabled,
     });
 
-    const recordCachedAvatar = (assetId: string, fileName: string) => {
-      cachedAvatarLru.delete(assetId);
-      cachedAvatarLru.set(assetId, fileName);
+    const recordCachedAvatar = (cacheKey: string, fileName: string) => {
+      cachedAvatarLru.delete(cacheKey);
+      cachedAvatarLru.set(cacheKey, fileName);
       while (cachedAvatarLru.size > MAX_CACHED_AVATAR_ENTRIES) {
         const oldestKey = cachedAvatarLru.keys().next().value;
         if (oldestKey === undefined) break;
@@ -50,39 +59,69 @@ export function LiveActivitySyncBridge() {
       }
     };
 
-    const warmAvatarImage = (assetId: string, onCached: () => void) => {
-      const normalized = assetId.trim().toLowerCase();
-      if (!normalized || inflightAvatars.has(normalized)) return;
-      const existing = cachedAvatarLru.get(normalized);
+    const warmEntityAvatar = (
+      config: EntityAvatarConfig,
+      entityKind: LiveActivityEntityKind,
+      entityName: string,
+      onCached: () => void,
+    ) => {
+      const cacheKey = buildLiveActivityAvatarCacheKey(config);
+      const fileName = buildLiveActivityAvatarFileName(config);
+      if (!cacheKey || !fileName || inflightAvatars.has(cacheKey)) return;
+      const existing = cachedAvatarLru.get(cacheKey);
       if (existing) {
         // Refresh LRU recency on hit so JS eviction order matches active usage.
-        recordCachedAvatar(normalized, existing);
+        recordCachedAvatar(cacheKey, existing);
         return;
       }
-      const cooldownUntil = failedAvatarUntilMs.get(normalized) ?? 0;
+      const cooldownUntil = failedAvatarUntilMs.get(cacheKey) ?? 0;
       if (Date.now() < cooldownUntil) return;
 
-      inflightAvatars.add(normalized);
+      inflightAvatars.add(cacheKey);
       void (async () => {
         try {
-          const uri = await resolveMobileAvatarImageUri(normalized);
-          if (!uri || disposed) {
-            failedAvatarUntilMs.set(normalized, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
-            return;
+          let saved: string | null = null;
+          if (config.kind === 'image') {
+            const uri = await resolveMobileAvatarImageUri(config.assetId);
+            if (!uri || disposed) {
+              failedAvatarUntilMs.set(cacheKey, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
+              return;
+            }
+            // iOS uses `TideHandLiveActivity.cacheAvatarImage`; Android falls back to
+            // `TideHandPushSeal.cacheLiveActivityAvatar` to render circular large icons.
+            saved = await cacheLiveActivityAvatarImage(fileName, uri);
+            if (!saved && !disposed) {
+              const entry = buildLiveActivityAvatarRasterEntry({
+                config,
+                entityKind,
+                entityName,
+                imageUri: uri,
+              });
+              if (entry) {
+                saved = await cacheLiveActivityAvatarEntry(fileName, entry);
+              }
+            }
+          } else if (config.kind === 'preset') {
+            const entry = buildLiveActivityAvatarRasterEntry({
+              config,
+              entityKind,
+              entityName,
+            });
+            if (entry) {
+              saved = await cacheLiveActivityAvatarEntry(fileName, entry);
+            }
           }
-          const fileName = `avatar-${normalized.slice(0, 16)}.png`;
-          const saved = await cacheLiveActivityAvatarImage(fileName, uri);
           if (saved && !disposed) {
-            failedAvatarUntilMs.delete(normalized);
-            recordCachedAvatar(normalized, saved);
+            failedAvatarUntilMs.delete(cacheKey);
+            recordCachedAvatar(cacheKey, saved);
             onCached();
           } else {
-            failedAvatarUntilMs.set(normalized, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
+            failedAvatarUntilMs.set(cacheKey, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
           }
         } catch {
-          failedAvatarUntilMs.set(normalized, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
+          failedAvatarUntilMs.set(cacheKey, Date.now() + AVATAR_RETRY_COOLDOWN_MS);
         } finally {
-          inflightAvatars.delete(normalized);
+          inflightAvatars.delete(cacheKey);
         }
       })();
     };
@@ -97,53 +136,58 @@ export function LiveActivitySyncBridge() {
       const warmForTarget = (target: (typeof runs.runTargets)[string] | undefined) => {
         if (target?.kind === 'bot') {
           const bot = roster.bots.find((b) => b.id === target.botId);
-          if (bot?.avatar?.kind === 'image') {
-            warmAvatarImage(bot.avatar.assetId, () => scheduler.scheduleRunning());
+          if (bot) {
+            warmEntityAvatar(resolveBotAvatar(bot), 'bot', bot.name || 'BOT', () => scheduler.flushNow());
           }
         } else if (target?.kind === 'flow') {
           const flowItem = flow.flows.find((f) => f.id === target.flowId);
-          if (flowItem?.avatar?.kind === 'image') {
-            warmAvatarImage(flowItem.avatar.assetId, () => scheduler.scheduleRunning());
+          if (flowItem) {
+            warmEntityAvatar(resolveFlowAvatar(flowItem), 'flow', flowItem.name || 'Flow', () => scheduler.flushNow());
           }
         }
       };
 
-      // Lazily mirror custom avatar images for active runs AND pending attention entities.
+      // Lazily rasterize/cache preset & custom avatars for active runs AND pending attention entities.
       for (const [runId, stream] of Object.entries(runs.activeRuns)) {
         if (!isRunStatusActive(stream.status)) continue;
         warmForTarget(runs.runTargets[runId]);
       }
-      const pendingAttentions =
-        attention.allPendingAttentions.length > 0 ? attention.allPendingAttentions : attention.attentions;
+      const pendingFromAll = attention.allPendingAttentions.filter((a) => a.status === 'pending');
+      const pendingFromActive = attention.attentions.filter((a) => a.status === 'pending');
+      const pendingAttentions = pendingFromAll.length > 0 ? pendingFromAll : pendingFromActive;
       for (const att of pendingAttentions) {
-        if (att.status !== 'pending' || isReadonlyDelegatedApproval(att)) continue;
+        if (isReadonlyDelegatedApproval(att)) continue;
         if (att.runId && runs.runTargets[att.runId]) {
           warmForTarget(runs.runTargets[att.runId]);
           continue;
         }
         const details = att.details;
-        const botName =
-          (typeof details?.botName === 'string' && details.botName) ||
+        const fallbackName =
           (typeof details?.entityName === 'string' && details.entityName) ||
+          (typeof details?.botName === 'string' && details.botName) ||
+          (typeof details?.flowName === 'string' && details.flowName) ||
           '';
-        if (botName) {
-          const matchedBot = roster.bots.find((b) => b.name === botName);
-          if (matchedBot?.avatar?.kind === 'image') {
-            warmAvatarImage(matchedBot.avatar.assetId, () => scheduler.flushNow());
-          }
+        if (!fallbackName) continue;
+        const matchedBot = roster.bots.find((b) => b.name === fallbackName);
+        if (matchedBot) {
+          warmEntityAvatar(resolveBotAvatar(matchedBot), 'bot', matchedBot.name || 'BOT', () => scheduler.flushNow());
+          continue;
         }
-        const flowName = typeof details?.flowName === 'string' ? details.flowName : '';
-        if (flowName) {
-          const matchedFlow = flow.flows.find((f) => f.name === flowName);
-          if (matchedFlow?.avatar?.kind === 'image') {
-            warmAvatarImage(matchedFlow.avatar.assetId, () => scheduler.flushNow());
-          }
+        const matchedFlow = flow.flows.find((f) => f.name === fallbackName);
+        if (matchedFlow) {
+          warmEntityAvatar(resolveFlowAvatar(matchedFlow), 'flow', matchedFlow.name || 'Flow', () =>
+            scheduler.flushNow(),
+          );
         }
       }
 
+      const avatarFilesByKey: Record<string, string> = {};
       const avatarFilesByAssetId: Record<string, string> = {};
-      for (const [assetId, fileName] of cachedAvatarLru.entries()) {
-        avatarFilesByAssetId[assetId] = fileName;
+      for (const [cacheKey, fileName] of cachedAvatarLru.entries()) {
+        avatarFilesByKey[cacheKey] = fileName;
+        if (cacheKey.startsWith('image:')) {
+          avatarFilesByAssetId[cacheKey.slice(6)] = fileName;
+        }
       }
 
       const activePoolEntry = host.activeHost
@@ -166,6 +210,7 @@ export function LiveActivitySyncBridge() {
         subscriptionMode: activePoolEntry?.subscriptionMode,
         language: host.language,
         avatarFilesByAssetId,
+        avatarFilesByKey,
       });
     };
 
@@ -219,6 +264,15 @@ export function LiveActivitySyncBridge() {
         scheduler.flushNow();
       }
     });
+    const unsubAvatarDownloaded = subscribeNotificationAvatarImageCached(() => {
+      // Clear cooldowns for custom photos so newly cached images warm immediately.
+      for (const key of [...failedAvatarUntilMs.keys()]) {
+        if (key.startsWith('image:')) {
+          failedAvatarUntilMs.delete(key);
+        }
+      }
+      scheduler.flushNow();
+    });
 
     // Initial cold-start reconcile (also sweeps any orphaned Live Activity when idle).
     scheduler.flushNow();
@@ -232,6 +286,7 @@ export function LiveActivitySyncBridge() {
       unsubHost();
       unsubPref();
       unsubAppState();
+      unsubAvatarDownloaded();
       scheduler.dispose();
       controller.dispose();
     };

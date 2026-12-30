@@ -431,7 +431,7 @@ private final class WidgetAvatarImageCache: @unchecked Sendable {
 
   private let cache: NSCache<NSString, UIImage> = {
     let store = NSCache<NSString, UIImage>()
-    store.countLimit = 16
+    store.countLimit = 24
     return store
   }()
 
@@ -454,7 +454,7 @@ private func sanitizeWidgetAvatarFileName(_ raw: String?) -> String? {
     return nil
   }
   let base = (trimmed as NSString).lastPathComponent
-  guard base == trimmed, base.hasSuffix(".png") else {
+  guard base == trimmed, !base.hasPrefix("."), base.hasSuffix(".png") else {
     return nil
   }
   let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
@@ -533,6 +533,13 @@ private struct TideHandEntityAvatarGraphic: View {
           .aspectRatio(contentMode: .fill)
           .frame(width: size, height: size)
           .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+              .stroke(
+                onIsland || colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
+                lineWidth: 0.75
+              )
+          )
       } else {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
           .fill(tone.bg)
