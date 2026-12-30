@@ -1,3 +1,4 @@
+import { markdown } from '@codemirror/lang-markdown';
 import { history, undo } from '@codemirror/commands';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
@@ -174,4 +175,43 @@ describe('Project selection workflows', () => {
     expect(canLinkSelection('A/测试 123.md')).toBe(true);
     expect(mount(vi.fn(), true).root.querySelector('.project-ghost-btn')).toBeNull();
   });
+});
+
+describe('Selection replacement boundaries', () => {
+  it.each(['[Example](url)', '![Example](url)', '[[Example|title]]', '![[Example]]', '`Example`'])(
+    'keeps a partially selected %s intact at either end, including its delimiters',
+    (markup) => {
+      const doc = 'Text ' + markup + ' seen';
+      const start = 5;
+      const end = start + markup.length;
+      const state = EditorState.create({ doc, extensions: [markdown()] });
+      const dispatch = vi.fn();
+      for (let position = start + 1; position < end; position++) {
+        for (const [anchor, head] of [
+          [0, position],
+          [doc.length, position],
+          [start, position],
+          [end, position],
+        ]) {
+          const editor = {
+            state: state.update({ selection: { anchor, head } }).state,
+            dispatch,
+          } as unknown as EditorView;
+          const selection = captureSelection(editor)!;
+          expect(selection.text).toBe(doc.slice(Math.min(anchor, head), Math.max(anchor, head)));
+          expect(selection.canReplace, 'cut at ' + position).toBe(false);
+          expect(selection.replace(editor, 'Next.md')).toBe(false);
+        }
+      }
+      expect(dispatch).not.toHaveBeenCalled();
+      for (const [anchor, head] of [
+        [0, start],
+        [end, doc.length],
+        [start, end],
+      ]) {
+        const editor = { state: state.update({ selection: { anchor, head } }).state } as EditorView;
+        expect(captureSelection(editor)?.canReplace).toBe(true);
+      }
+    },
+  );
 });

@@ -14,6 +14,7 @@ import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { createKeyedEffect } from '../../../ui/reactivity';
 import { toast } from '../../../ui/toast';
+import { warnAboutLiteralSnippet } from './project-markdown-transfer';
 import type { DocumentMemory } from '../projectDocumentState';
 
 interface Source {
@@ -243,6 +244,7 @@ function SnippetBrowser(props: Source & { close: () => void; dismiss: () => void
       scrollIntoView: true,
       annotations: isolateHistory.of('full'),
     });
+    warnAboutLiteralSnippet(t, item.text, props.relPath);
     props.dismiss();
     props.close();
     requestAnimationFrame(() => {

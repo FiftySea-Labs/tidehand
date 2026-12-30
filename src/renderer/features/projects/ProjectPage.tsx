@@ -30,7 +30,7 @@ import type {
   ProjectTopTab,
 } from './live-types';
 import { consumeProjectHashParams } from './editor/projectHashParams';
-import { ProjectChatPane } from './ProjectChatPane';
+import { ProjectChatPane, type ProjectChatInsert } from './ProjectChatPane';
 import { ProjectFlowsView } from './ProjectFlowsView';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 import { ProjectLeftRail } from './ProjectLeftRail';
@@ -117,12 +117,10 @@ export function ProjectPage(props: {
         prevOutlineOpen: boolean;
       }
     | undefined;
-  const [externalInsert, setExternalInsert] = createSignal<{
-    nonce: number;
-    text?: string;
-    fileRelPath?: string;
-    fileRelPaths?: string[];
-  }>();
+  const [externalInsert, setExternalInsert] = createSignal<ProjectChatInsert>();
+  let insertNonce = 0;
+  const quoteEntries = (entries: ProjectActiveSelection[], text?: string) =>
+    setExternalInsert({ nonce: ++insertNonce, entries, text });
   const [fileStageDirty, setFileStageDirty] = createSignal(false);
   const { memory } = projectTabs;
   const {
@@ -318,6 +316,7 @@ export function ProjectPage(props: {
       setTopTab('home');
       setSelection(undefined);
       projectTabs.reset();
+      setExternalInsert(undefined);
       setFileStageDirty(false);
       resetGuard();
       setChatMode('full');
@@ -452,6 +451,7 @@ export function ProjectPage(props: {
   }
 
   function navigateHistory(delta: -1 | 1) {
+    if (delta < 0 ? !projectTabs.canGoBack() : !projectTabs.canGoForward()) return;
     runWithUnsavedGuard(() => {
       const dest = delta < 0 ? projectTabs.stepBack() : projectTabs.stepForward();
       if (dest) applySelection(dest, true);
@@ -951,8 +951,7 @@ export function ProjectPage(props: {
                   onConversationRemoved={handleConversationRemoved}
                   onPromoteToFlow={handlePromoteConversationToFlow}
                   onOpenSearch={(q) => setSearchState({ open: true, initialQuery: q })}
-                  onQuoteFilesToChat={(paths) => setExternalInsert({ nonce: Date.now(), fileRelPaths: paths })}
-                  onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
+                  onQuoteFilesToChat={quoteEntries}
                   dailyJournalEnabled={dailyJournalEnabled() && canWrite()}
                   onOpenTodayJournal={triggerOpenTodayJournal}
                   canWrite={canWrite()}
@@ -1024,13 +1023,9 @@ export function ProjectPage(props: {
                       onOpenConversation={handleSelectConversation}
                       onOpenSearchWithQuery={(q) => setSearchState({ open: true, initialQuery: q })}
                       onAskAiSelection={({ relPath, selectedText, promptPrefix }) =>
-                        setExternalInsert({
-                          nonce: Date.now(),
-                          fileRelPath: relPath,
-                          text: `${promptPrefix}\n\n> ${selectedText}`,
-                        })
+                        quoteEntries([{ kind: 'file', relPath }], `${promptPrefix}\n\n> ${selectedText}`)
                       }
-                      onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
+                      onQuoteFileToChat={(relPath) => quoteEntries([{ kind: 'file', relPath }])}
                       onDirtyChange={setFileStageDirty}
                       onFileMutated={() => setFileRefreshTick((v) => v + 1)}
                       onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}

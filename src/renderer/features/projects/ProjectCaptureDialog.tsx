@@ -12,6 +12,7 @@ export interface ProjectCaptureState {
   targetDir: string;
   text: string;
   body?: string;
+  duplicate?: boolean;
   templateId?: string;
   captureMode?: ProjectQuickAction['captureMode'];
   targetPathTemplate?: string;
@@ -30,11 +31,12 @@ export function ProjectCaptureDialog(props: {
   return (
     <Modal
       title={props.value.title}
+      preventDismiss={props.saving}
       onClose={() => {
         if (!props.saving) props.onChange(undefined);
       }}
     >
-      <form class="form" onSubmit={(e) => void props.onSubmit(e)}>
+      <form class="preview-form" onSubmit={(e) => void props.onSubmit(e)}>
         <Show
           when={(props.value.fields?.length ?? 0) > 0}
           fallback={
@@ -63,7 +65,7 @@ export function ProjectCaptureDialog(props: {
                 value={props.value.text}
                 onInput={(e) => {
                   const text = e.currentTarget.value;
-                  props.onChange((cur) => (cur ? { ...cur, text } : cur));
+                  props.onChange((cur) => (cur ? { ...cur, text, duplicate: false } : cur));
                 }}
                 onPaste={(e) => {
                   const raw = e.clipboardData?.getData('text/plain').trim();
@@ -84,6 +86,7 @@ export function ProjectCaptureDialog(props: {
                       ? {
                           ...cur,
                           text: next,
+                          duplicate: false,
                           body: [cur.body, rest.join('\n').trim()].filter(Boolean).join('\n\n'),
                         }
                       : cur,
@@ -92,7 +95,8 @@ export function ProjectCaptureDialog(props: {
               />
               <Show when={!remote.isRemote()}>
                 <textarea
-                  class="project-editor-textarea"
+                  class="field-input"
+                  rows={6}
                   disabled={props.saving}
                   placeholder={t('desktop.projects.templateBody')}
                   value={props.value.body ?? ''}
@@ -162,8 +166,12 @@ export function ProjectCaptureDialog(props: {
             }}
           </For>
         </Show>
+        <Show when={props.value.duplicate}>
+          <div role="alert">{t('desktop.projects.templateDuplicate')}</div>
+        </Show>
         <div class="project-modal-actions">
           <Action
+            disabled={props.saving}
             onClick={() => {
               if (!props.saving) props.onChange(undefined);
             }}
@@ -176,7 +184,7 @@ export function ProjectCaptureDialog(props: {
             disabled={
               (props.value.fields?.length ?? 0) > 0
                 ? (props.value.fields ?? []).some((f) => f.required && !(props.value.fieldValues[f.key] ?? '').trim())
-                : props.saving || !props.value.text.trim()
+                : props.saving || !props.value.text.trim() || Boolean(props.value.duplicate && props.value.body?.trim())
             }
           >
             {t('desktop.projects.saveFile')}

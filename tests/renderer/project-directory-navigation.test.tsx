@@ -302,6 +302,104 @@ describe('Project quick search and new note', () => {
     expect(onSelectFile).toHaveBeenCalledWith('South/Week/Report.md', 51);
   });
 
+  it('narrows old host searches to intersecting paths and never broadens an empty intersection', async () => {
+    const [query, setQuery] = createSignal('in:Area/Keep needle beta');
+    const search = vi.fn(({ dirPrefix }: Record<string, unknown> = {}) => {
+      const hits = ['Area/Keep', 'Area/Keep2', 'Other'].map((dir) => ({ ...entry(dir + '/Report.md'), title: dir }));
+      return { files: hits, hits, conversations: [], dirPrefix };
+    });
+    view = renderWithProviders(
+      () => (
+        <ProjectSearchPanel
+          projectId="docs"
+          query={query()}
+          scopes={['Area', 'Other']}
+          onKeyboard={vi.fn()}
+          onSelectDirectory={vi.fn()}
+          onSelectFile={vi.fn()}
+        />
+      ),
+      { handlers: { 'projects.search': search } },
+    );
+    await vi.waitFor(() => expect(view?.container.querySelectorAll('.project-search-hit')).toHaveLength(1));
+    expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ dirPrefix: 'Area/Keep' }));
+    setQuery('path:Area2 needle beta');
+    await vi.waitFor(() => expect(view?.container.querySelector('.sidebar-empty')).toBeTruthy());
+    expect(search).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'guards a delayed batch move against dismissal and stale projects (switch=%s)',
+    async (switchProject) => {
+      const [projectId, setProjectId] = createSignal('project');
+      const close = vi.fn();
+      const moved = vi.fn();
+      const changed = vi.fn();
+      const sources = [entry('East/First.md'), entry('East/Second.md')];
+      let complete!: () => void;
+      const move = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              complete = () => resolve({ newRelPath: 'Dest/First.md' });
+            }),
+        )
+        .mockRejectedValueOnce(new Error('FILE_NOT_FOUND'));
+      view = renderWithProviders(
+        () => (
+          <ProjectEntryDialog
+            projectId={projectId()}
+            request={{ mode: 'move', sources, directory: 'East', value: '' }}
+            onClose={close}
+            canWrite
+            onSelect={vi.fn()}
+            onCreate={vi.fn()}
+            onMoved={moved}
+            onPathChanged={changed}
+            shortcuts={{ pinned: () => [], recent: () => ['Dest'], remember: vi.fn() }}
+            onBeforePathChange={(fn) => fn()}
+          />
+        ),
+        {
+          handlers: {
+            'projects.files.listDir': ({ relDir } = {}) => ({ relDir, entries: [] }),
+            'projects.files.move': move,
+          },
+        },
+      );
+      await flushUi();
+      const dialog = view.container.querySelector('dialog')!;
+      dialog.querySelector<HTMLButtonElement>('button[title="Dest"]')!.click();
+      const save = dialog.querySelector<HTMLButtonElement>('button[type=submit]')!;
+      await vi.waitFor(() => expect(save.disabled).toBe(false));
+      save.click();
+      await vi.waitFor(() => expect(move).toHaveBeenCalledOnce());
+      const cancel = new Event('cancel', { cancelable: true });
+      dialog.dispatchEvent(cancel);
+      dialog.querySelector<HTMLButtonElement>('header button')!.click();
+      dialog.click();
+      expect(cancel.defaultPrevented).toBe(true);
+      expect(dialog.open).toBe(true);
+      expect(close).not.toHaveBeenCalled();
+      if (switchProject) {
+        setProjectId('next');
+        await flushUi();
+      }
+      complete();
+      await flushUi();
+      if (switchProject) {
+        expect(move).toHaveBeenCalledOnce();
+        expect(changed).not.toHaveBeenCalled();
+        expect(moved).not.toHaveBeenCalled();
+        return;
+      }
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      expect(changed).toHaveBeenCalledExactlyOnceWith('East/First.md', 'Dest/First.md', 'file');
+      expect(moved).toHaveBeenCalledWith(sources.slice(1));
+    },
+  );
+
   it('previews a single destination and retains conflicting and failed moves for retry', async () => {
     const onClose = vi.fn();
     const onMoved = vi.fn();

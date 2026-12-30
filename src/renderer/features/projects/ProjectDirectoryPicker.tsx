@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
@@ -21,8 +21,8 @@ export function ProjectDirectoryPicker(props: {
 }) {
   const { t } = usePreferences();
   const open = () => props.open;
-  if (open()) void preloadPinyinMatcher();
-  const [path, setPath] = createSignal(props.directory);
+  if (untrack(open)) void preloadPinyinMatcher();
+  const [path, setPath] = createSignal(untrack(() => props.directory));
   const [query, setQuery] = createSignal('');
   let input: HTMLInputElement | undefined;
   const allowed = (dir: string) => validDirectory(dir) && !props.excluded?.some((root) => isInside(dir, root));

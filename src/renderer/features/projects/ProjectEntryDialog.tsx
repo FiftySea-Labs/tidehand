@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { ProjectDocumentTemplate } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -35,7 +35,7 @@ export function ProjectEntryDialog(props: {
 }) {
   const { t, formatError } = usePreferences();
   const request = props.request;
-  const projectId = props.projectId;
+  const projectId = untrack(() => props.projectId);
   const [value, setValue] = createSignal(request.value);
   const [directory, setDirectory] = createSignal(request.mode === 'rename' ? '' : request.directory);
   const [browsing, setBrowsing] = createSignal(request.mode === 'move');
@@ -170,7 +170,10 @@ export function ProjectEntryDialog(props: {
             ? 'desktop.projects.renameFile'
             : 'desktop.projects.moveFile',
       )}
-      onClose={props.onClose}
+      preventDismiss={busy()}
+      onClose={() => {
+        if (!submitting) props.onClose();
+      }}
     >
       <form
         class="form"

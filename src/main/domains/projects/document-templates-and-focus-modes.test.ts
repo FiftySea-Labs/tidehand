@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { ProjectRecord } from '../../../shared/projects';
 import { createProjectEntry } from './files';
+import { STORE_TABLES } from '../../../shared/store-tables';
+import { openWorkspace } from '../../storage/sqlite';
+import { createProjectsDomain } from './index';
 import { readProjectAutomations, readProjectManifest, writeProjectManifest } from './manifest';
 import {
   BUILTIN_SCENARIO_PACKS,
@@ -284,4 +287,84 @@ describe('P0-5 & P0-6: manifest preservation, document templates, and in-place S
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+});
+
+it('rejects a second template body without modifying the original and permits an explicit open', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-capture-'));
+  try {
+    writeProjectManifest(root, {
+      name: 'Writing',
+      documentTemplates: [
+        {
+          id: 'note',
+          label: 'Note',
+          fileNameTemplate: '{{title}}.md',
+          defaultDir: 'Notes',
+          bodyTemplate: '# {{title}}\n',
+          onExists: 'open_or_append',
+        },
+      ],
+    });
+    const project = makeProject(root);
+    const input = { kind: 'md', name: 'Draft', templateId: 'note', isOwner: true } as const;
+    const first = createProjectEntry(project, { ...input, templateBody: 'First' });
+    assert.equal(first.relPath, 'Notes/Draft.md');
+    for (const content of [{ templateBody: 'Second' }, { initialContent: 'Second' }]) {
+      assert.throws(() => createProjectEntry(project, { ...input, ...content }), /FILE_ALREADY_EXISTS/);
+    }
+    assert.equal(readFileSync(join(root, first.relPath), 'utf8'), '# Draft\n\nFirst\n');
+    assert.equal(createProjectEntry(project, input).existed, true);
+    const renamed = createProjectEntry(project, { ...input, name: 'Next', templateBody: 'Second' });
+    assert.equal(readFileSync(join(root, renamed.relPath), 'utf8'), '# Next\n\nSecond\n');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('honors an explicit project root over ordinary and chapter template defaults through createEntry', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'tidehand-template-root-'));
+  const rootPath = join(base, 'docs');
+  const dataRoot = join(base, 'data');
+  mkdirSync(rootPath);
+  mkdirSync(dataRoot);
+  const store = openWorkspace(dataRoot);
+  const domain = createProjectsDomain(store, { dataRoot });
+  try {
+    store.put(STORE_TABLES.bots, { id: 'writer', name: 'Writer', archived: false });
+    const { project } = (await domain.handlers['projects.create']({
+      name: 'Writing',
+      rootPath,
+      leadBotId: 'writer',
+    })) as { project: { id: string } };
+    writeProjectManifest(rootPath, {
+      name: 'Writing',
+      documentTemplates: ['note', 'chapter'].map((id) => ({
+        id,
+        label: id,
+        defaultDir: 'Notes',
+        bodyTemplate: '# {{title}}\n',
+        fileNameTemplate: id === 'note' ? '{{title}}.md' : 'Ch{{seq}}-{{title}}.md',
+      })),
+    });
+    const create = async (templateId: string, parentRelDir?: string) => {
+      const result = (await domain.handlers['projects.files.createEntry']({
+        projectId: project.id,
+        kind: 'md',
+        name: 'Title',
+        templateId,
+        parentRelDir,
+      })) as { relPath: string };
+      assert.equal(readFileSync(join(rootPath, result.relPath), 'utf8'), '# Title\n');
+      return result.relPath;
+    };
+    assert.equal(await create('note', ''), 'Title.md');
+    assert.equal(await create('note'), 'Notes/Title.md');
+    writeFileSync(join(rootPath, 'Ch008-Intro.md'), 'Intro');
+    assert.equal(await create('chapter', ''), 'Ch009-Title.md');
+    assert.equal(await create('chapter'), 'Notes/Ch001-Title.md');
+  } finally {
+    domain.closeWatchers();
+    store.close();
+    rmSync(base, { recursive: true, force: true });
+  }
 });
