@@ -10,6 +10,7 @@ export interface StoredProjectDraft {
   relPath: string;
   draft: string;
   baseSha256: string;
+  pendingDecision?: boolean;
   updatedAt: number;
 }
 
@@ -140,6 +141,7 @@ export async function saveProjectDraft(params: {
   relPath: string;
   draft: string;
   baseSha256: string;
+  pendingDecision?: boolean;
 }): Promise<void> {
   if (new TextEncoder().encode(params.draft).byteLength > MAX_DRAFT_BYTES) return;
   const key = makeDraftKey(params.hostId, params.projectId, params.relPath);
@@ -150,6 +152,7 @@ export async function saveProjectDraft(params: {
     relPath: params.relPath,
     draft: params.draft,
     baseSha256: params.baseSha256,
+    ...(params.pendingDecision ? { pendingDecision: true } : {}),
     updatedAt: Date.now(),
   };
 

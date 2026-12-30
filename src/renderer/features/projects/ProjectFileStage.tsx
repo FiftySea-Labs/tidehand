@@ -465,10 +465,20 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       }
       const openRel = f.relPath;
       const openSha = f.sha256 ?? '';
-      void loadProjectDraft(hostScope(), props.project.id, openRel).then((stored) => {
+      const openedHost = hostScope();
+      const openedProject = props.project.id;
+      void loadProjectDraft(openedHost, openedProject, openRel).then((stored) => {
+        if (openedHost !== hostScope() || openedProject !== props.project.id || f.sha256 !== fileQuery.data()?.sha256)
+          return;
         if (!stored || dirty() || fileQuery.data()?.relPath !== openRel || editDraft() !== initial) return;
         if (stored.draft === initial) return;
-        if (stored.baseSha256 === openSha) {
+        if (stored.pendingDecision) {
+          if (f.csvPreview) setRawCsvMode(true);
+          setKeptDraftBaseSha256(stored.baseSha256);
+          setExternalConflict({ relPath: openRel, diskContent: initial, diskSha256: openSha, showDiff: true });
+          setEditDraft(stored.draft);
+          setDirty(true);
+        } else if (stored.baseSha256 === openSha) {
           setEditDraft(stored.draft);
           setDirty(true);
           toast.info(t('desktop.projects.draftRestored'));
@@ -499,7 +509,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     if (isMarkdownFile()) writeDefaultMarkdownDocMode(resolvedMode);
   }
 
-  function handleDraftChange(next: string) {
+  function handleDraftChange(next: string, decision?: { baseSha256: string; pending: boolean }) {
     setEditDraft(next);
     const f = fileQuery.data();
     const isChanged = next !== (f?.content ?? '');
@@ -511,7 +521,8 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           projectId: props.project.id,
           relPath: f.relPath,
           draft: next,
-          baseSha256: keptDraftBaseSha256() ?? f.sha256 ?? '',
+          pendingDecision: decision?.pending ?? Boolean(externalConflict() || conflictState()),
+          baseSha256: decision?.baseSha256 ?? keptDraftBaseSha256() ?? f.sha256 ?? '',
         });
       } else {
         void deleteProjectDraft(hostScope(), props.project.id, f.relPath);
@@ -521,7 +532,8 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
 
   async function saveTextEdit(overrideSha256?: string, exitToRead = false, silent = false): Promise<boolean> {
     const f = fileQuery.data();
-    if (!f) return false;
+    if (!f || saving() || !canEditCurrentFile() || externalConflict() || (conflictState() && !overrideSha256))
+      return false;
     const targetProjectId = props.project.id;
     const targetRelPath = f.relPath;
     const submittedDraft = editDraft();

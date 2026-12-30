@@ -6,7 +6,7 @@ import { ProjectExternalConflictBanner } from '../ProjectFileStagePanels';
 import { serializeCsv, type DocStageMode } from '../project-file-utils';
 import type { ProjectFileReadResult } from '../live-types';
 import { buildProjectReloadDiskReset, runProjectSaveConflictCopy } from './editorHelpers';
-import { type ConflictCopy, readConflictCopies, updateConflictCopies } from './projectDraftStore';
+import { type ConflictCopy, loadProjectDraft, readConflictCopies, updateConflictCopies } from './projectDraftStore';
 import { buildExternalConflictPatch } from './projectReadingActions';
 import type { ProjectFileStageProps } from './projectSpeechActions';
 
@@ -30,7 +30,7 @@ interface ConflictOptions {
   setRawCsvMode: Setter<boolean>;
   clearLocalDraft: () => void;
   startEdit: (mode: 'source') => void;
-  handleDraftChange: (draft: string) => void;
+  handleDraftChange: (draft: string, decision?: { baseSha256: string; pending: boolean }) => void;
 }
 
 export function useProjectFileConflicts({
@@ -103,20 +103,46 @@ export function useProjectFileConflicts({
     },
   );
 
-  function restoreRecovery(copy: ConflictCopy) {
+  async function restoreRecovery(copy: ConflictCopy) {
     const file = fileQuery.data();
     if (!file || !canEditCurrentFile() || dirty() || csvDirty() || file.relPath !== props.selection.relPath) return;
+    if (file.content === copy.draft) return;
+    const scope = [hostScope(), props.project.id, file.relPath] as const;
+    const previous = await loadProjectDraft(...scope);
+    if (
+      scope[0] !== hostScope() ||
+      scope[1] !== props.project.id ||
+      scope[2] !== props.selection.relPath ||
+      file !== fileQuery.data() ||
+      !canEditCurrentFile() ||
+      dirty() ||
+      csvDirty() ||
+      !recoveries().includes(copy)
+    )
+      return;
+    if (previous && previous.draft !== file.content && previous.draft !== copy.draft) {
+      try {
+        setRecoveries(
+          updateConflictCopies(...scope, {
+            add: { draft: previous.draft, baseSha256: previous.baseSha256, savedAt: previous.updatedAt },
+          }),
+        );
+      } catch {
+        toast.error(t('desktop.projects.recoveryFailed'));
+        return;
+      }
+    }
     if (file.csvPreview) setRawCsvMode(true);
     if (docMode() === 'read') startEdit('source');
-    handleDraftChange(copy.draft);
-    // Require an explicit merge decision before auto-save can touch the newer disk version.
-    if (copy.draft !== (file.content ?? ''))
-      setExternalConflict({
-        relPath: file.relPath,
-        diskContent: file.content ?? '',
-        diskSha256: file.sha256 ?? '',
-        showDiff: true,
-      });
+    // Set the decision before persisting anything, including edits made while comparing.
+    setKeptDraftBaseSha256(copy.baseSha256);
+    setExternalConflict({
+      relPath: file.relPath,
+      diskContent: file.content ?? '',
+      diskSha256: file.sha256 ?? '',
+      showDiff: true,
+    });
+    handleDraftChange(copy.draft, { baseSha256: copy.baseSha256, pending: true });
   }
 
   function deleteRecovery(copy: ConflictCopy) {
@@ -186,6 +212,8 @@ export function useProjectFileConflicts({
       setKeptDraftBaseSha256(conflict.diskSha256);
     }
     setExternalConflict(undefined);
+    if (dirty() && conflict?.diskSha256)
+      handleDraftChange(editDraft(), { baseSha256: conflict.diskSha256, pending: false });
   }
 
   const saveConflictCopy = () =>
