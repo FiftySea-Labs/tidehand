@@ -71,21 +71,24 @@ export type ProjectOfflineFlushExecutor = (
   entry: ProjectOfflineQueueEntry,
 ) => Promise<{ ok: true } | { ok: false; conflict?: boolean; errorCode?: string; errorMessage?: string }>;
 
-export function isVisibleProjectWrite(
-  entry: ProjectOfflineQueueEntry,
-  fence: Pick<ProjectOfflineQueueEntry, 'hostId' | 'principalId' | 'aclVersion'>,
-  projectId: string,
-): boolean {
+type QueueFence = Pick<ProjectOfflineQueueEntry, 'hostId' | 'principalId' | 'aclVersion'>;
+
+function belongsToFence(entry: ProjectOfflineQueueEntry, fence: QueueFence) {
   return (
-    entry.hostId === fence.hostId &&
-    entry.principalId === fence.principalId &&
-    entry.aclVersion === fence.aclVersion &&
-    entry.projectId === projectId &&
-    entry.lastErrorCode !== 'ACCESS_REVOKED' &&
-    (!entry.lastErrorCode ||
-      entry.lastErrorCode === 'FILE_NOT_FOUND' ||
-      !NON_CACHEABLE_PROJECT_FILE_ERROR_CODES.has(entry.lastErrorCode))
+    entry.hostId === fence.hostId && entry.principalId === fence.principalId && entry.aclVersion === fence.aclVersion
   );
+}
+
+function restricted(entry: ProjectOfflineQueueEntry): boolean {
+  const code = entry.lastErrorCode;
+  return (
+    code === 'ACCESS_REVOKED' ||
+    (!!code && code !== 'FILE_NOT_FOUND' && NON_CACHEABLE_PROJECT_FILE_ERROR_CODES.has(code))
+  );
+}
+
+export function isVisibleProjectWrite(entry: ProjectOfflineQueueEntry, fence: QueueFence, projectId: string): boolean {
+  return belongsToFence(entry, fence) && entry.projectId === projectId && !restricted(entry);
 }
 
 export interface ProjectOfflineQueueOptions {
@@ -254,12 +257,51 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
     return byHost.get(hostId.trim())?.entries.length ?? 0;
   }
 
-  async function updateIdleEntry(hostId: string, entryId: string, remove: boolean): Promise<boolean> {
+  // The confirmation carries opaque row IDs only. Recheck access and restrict
+  // removal to that snapshot so new failures never inherit a previous consent.
+  function inaccessibleIds(fence: QueueFence, canManage: (projectId: string) => boolean = () => true): string[] {
+    return listForHost(fence.hostId)
+      .filter(
+        (entry) =>
+          belongsToFence(entry, fence) && entry.status === 'failed' && restricted(entry) && canManage(entry.projectId),
+      )
+      .map((entry) => entry.id);
+  }
+
+  async function removeInaccessible(
+    fence: QueueFence,
+    confirmed: readonly string[],
+    canManage: (projectId: string) => boolean,
+  ) {
+    const key = fence.hostId;
+    const ids = new Set(confirmed);
+    return writes.run(key, async () => {
+      const bucket = byHost.get(key);
+      if (!bucket) return 0;
+      const eligible = new Set(inaccessibleIds(fence, canManage));
+      const removing = new Set(bucket.entries.filter((entry) => ids.has(entry.id) && eligible.has(entry.id)));
+      if (!removing.size) return 0;
+      const remaining = () => bucket.entries.filter((entry) => !removing.has(entry));
+      await persist(key, { ...bucket, entries: remaining() });
+      if (byHost.get(key) !== bucket) return 0;
+      bucket.entries = remaining();
+      emit();
+      for (const entry of removing) await Promise.resolve(onCleanupEntryFiles?.(entry)).catch(() => {});
+      return removing.size;
+    });
+  }
+
+  async function updateIdleEntry(
+    hostId: string,
+    entryId: string,
+    remove: boolean,
+    allowed?: () => boolean,
+  ): Promise<boolean> {
     const key = hostId.trim();
     return writes.run(key, async () => {
       const bucket = byHost.get(key);
       const entry = bucket?.entries.find((e) => e.id === entryId);
-      if (!entry || !bucket || entry.status === 'syncing') return false;
+      if (!entry || !bucket || entry.status === 'syncing' || restricted(entry) || (allowed && !allowed())) return false;
       const retry: ProjectOfflineQueueEntry = {
         ...entry,
         status: 'queued_offline',
@@ -279,8 +321,10 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
     });
   }
 
-  const removeEntry = (hostId: string, entryId: string) => updateIdleEntry(hostId, entryId, true);
-  const retryEntry = (hostId: string, entryId: string) => updateIdleEntry(hostId, entryId, false);
+  const removeEntry = (hostId: string, entryId: string, allowed?: () => boolean) =>
+    updateIdleEntry(hostId, entryId, true, allowed);
+  const retryEntry = (hostId: string, entryId: string, allowed?: () => boolean) =>
+    updateIdleEntry(hostId, entryId, false, allowed);
 
   async function clearHost(hostId: string): Promise<void> {
     const cleanHost = hostId.trim();
@@ -492,6 +536,8 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
     ensureCapacity,
     listForHost,
     countPendingForHost,
+    inaccessibleIds,
+    removeInaccessible,
     removeEntry,
     retryEntry,
     clearHost,

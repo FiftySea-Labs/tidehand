@@ -93,3 +93,61 @@ test('createMobileAttentionController excludes readonly delegated approvals from
   assert.equal(calls[0]?.input.expectedVersion, 1);
   assert.equal(ctrl.listAll().find((i) => i.id === 'att-del')?.status, 'cancelled');
 });
+
+test('file approvals on mobile guard missing fields, expiration, delegation and high risk', async () => {
+  const decisions: string[] = [];
+  const ctrl = createAttentionController({
+    onTopicEvent: () => () => {},
+    invoke: async (_action: string, input: { decision: string }) => {
+      decisions.push(input.decision);
+    },
+  } as never);
+  const make = (id: string, caption = '', recipient = 'Review team', fileName = 'Draft.md'): MobileAttentionItem => ({
+    id,
+    version: 1,
+    runId: 'run',
+    kind: 'approval',
+    status: 'pending',
+    createdAt: 1,
+    details: {
+      toolName: 'channel_send_file',
+      riskLevel: 'high',
+      presentation: {
+        schemaVersion: 1,
+        category: 'outbound_message',
+        intentTitle: { key: '', fallback: 'Send file' },
+        risk: { level: 'high', reasons: [] },
+        capabilities: { requireStrongConfirm: true },
+        technical: { toolName: 'channel_send_file', truncated: false },
+        preview: {
+          kind: 'outbound_message',
+          recipient,
+          platform: 'Slack',
+          chatType: 'group',
+          messagePreview: caption,
+          file: { name: fileName, path: 'notes/source.md', bytes: 30 },
+        },
+      },
+    },
+  });
+  ctrl.hydrate([
+    make('a'),
+    make('b', 'caption'),
+    make('c', 'caption', ''),
+    make('d', 'caption', 'Team', ''),
+    { ...make('expired'), expiresAt: 2 },
+    { ...make('guest'), delegatedToOwner: true, approvalViewMode: 'readonly_waiting' },
+  ]);
+  const allow = (attentionId: string, confirmedHighRisk = true) =>
+    ctrl.respond({ attentionId, decision: 'allow', confirmedHighRisk });
+  await assert.rejects(allow('a', false), { code: 'HIGH_RISK_CONFIRMATION_REQUIRED' });
+  await assert.rejects(allow('expired'), { code: 'ATTENTION_EXPIRED' });
+  await assert.rejects(allow('guest'), { code: 'ACL_FORBIDDEN' });
+  for (const id of ['c', 'd']) {
+    await assert.rejects(allow(id), { code: 'APPROVAL_DETAILS_REQUIRED' });
+    await ctrl.respond({ attentionId: id, decision: 'deny' });
+  }
+  await allow('a');
+  await allow('b');
+  assert.deepEqual(decisions, ['deny', 'deny', 'allow', 'allow']);
+});

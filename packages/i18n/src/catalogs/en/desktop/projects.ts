@@ -436,6 +436,7 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.packPreviewAutomations': '{count} pending automations',
   'desktop.projects.packPreviewPluginSingular': '{count} optional plugin',
   'desktop.projects.packPreviewPlugins': '{count} optional plugins',
+  'desktop.projects.packLegacyBot': 'Choose an existing BOT or create one first on this host.',
   'desktop.projects.packCreateRecommendedBot': '+ Create dedicated "{name}" BOT',
   'desktop.projects.packSettingsSection': 'Scenario pack',
   'desktop.projects.packApplyButton': 'Apply scenario pack',

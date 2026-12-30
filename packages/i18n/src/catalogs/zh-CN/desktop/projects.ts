@@ -426,6 +426,7 @@ export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
   'desktop.projects.packPreviewAutomations': '{count} 项待审批自动化',
   'desktop.projects.packPreviewPluginSingular': '{count} 个可选插件',
   'desktop.projects.packPreviewPlugins': '{count} 个可选插件',
+  'desktop.projects.packLegacyBot': '请选择已有助手，或先在此主机上新建助手。',
   'desktop.projects.packCreateRecommendedBot': '+ 按场景新建专属「{name}」助手',
   'desktop.projects.packSettingsSection': '工作场景包',
   'desktop.projects.packApplyButton': '套用场景包',

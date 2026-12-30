@@ -1,3 +1,5 @@
+import { PROJECT_DEDICATED_BOT_CAPABILITY } from '@tidehand/remote-protocol';
+import { useRemoteContext } from '../../app/remote-context';
 import { presetAvatar } from '@tidehand/avatar-kit';
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import {
@@ -72,6 +74,9 @@ export function ProjectCreateModal(props: {
   onCreated: (project: ProjectRecord) => void;
 }) {
   const { t, language } = usePreferences();
+  const remote = useRemoteContext();
+  const supportsDedicatedBot = () =>
+    !remote.isRemote() || remote.activeHost()?.capabilities?.includes(PROJECT_DEDICATED_BOT_CAPABILITY) === true;
   const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
   const [rootPath, setRootPath] = createSignal('');
   const [name, setName] = createSignal('');
@@ -112,10 +117,20 @@ export function ProjectCreateModal(props: {
   const packDesc = (pack: ScenarioPackSummary) =>
     resolveScenarioPackLabel(language(), pack.descriptionKey, pack.description);
 
+  const selectedBot = () => {
+    const selected = leadBotId();
+    if (selected === CREATE_RECOMMENDED_BOT_VALUE)
+      return supportsDedicatedBot() && selectedPack().recommendedBot ? selected : '';
+    if (activeBots().some((bot) => bot.id === selected)) return selected;
+    return (
+      activeBots()[0]?.id ??
+      (supportsDedicatedBot() && selectedPack().recommendedBot ? CREATE_RECOMMENDED_BOT_VALUE : '')
+    );
+  };
   const botOptions = createMemo(() => {
     const options = activeBots().map((b) => ({ value: b.id, label: b.name }));
     const rec = selectedPack().recommendedBot;
-    if (rec) {
+    if (rec && supportsDedicatedBot()) {
       const recName = resolveScenarioPackLabel(language(), rec.nameKey, rec.name);
       options.unshift({
         value: CREATE_RECOMMENDED_BOT_VALUE,
@@ -225,8 +240,12 @@ export function ProjectCreateModal(props: {
     const projectName = name().trim();
     const pack = selectedPack();
     if (saving()) return;
-    const botId = leadBotId() || activeBots()[0]?.id || '';
-    if (!folder || !projectName || (!botId && !pack.recommendedBot)) {
+    const botId = selectedBot();
+    if (!botId && !supportsDedicatedBot()) {
+      setError(t('desktop.projects.packLegacyBot'));
+      return;
+    }
+    if (!folder || !projectName || !botId) {
       setError(t('desktop.projects.createValidationError'));
       return;
     }
@@ -235,7 +254,7 @@ export function ProjectCreateModal(props: {
     try {
       setExistingProject(undefined);
       let dedicatedBot: Record<string, unknown> | undefined;
-      if ((!botId || botId === CREATE_RECOMMENDED_BOT_VALUE) && pack.recommendedBot) {
+      if (botId === CREATE_RECOMMENDED_BOT_VALUE && pack.recommendedBot && supportsDedicatedBot()) {
         const rec = pack.recommendedBot;
         const recName = resolveScenarioPackLabel(language(), rec.nameKey, rec.name);
         const baseRole = resolveScenarioPackLabel(language(), rec.roleKey, rec.role);
@@ -417,11 +436,14 @@ export function ProjectCreateModal(props: {
       <div class="field">
         <span class="field-label">{t('desktop.projects.createLeadBotLabel')}</span>
         <SelectMenu
-          value={leadBotId() || activeBots()[0]?.id || ''}
+          value={selectedBot()}
           options={botOptions()}
           onChange={setLeadBotId}
           ariaLabel={t('desktop.projects.createLeadBotLabel')}
         />
+        <Show when={!supportsDedicatedBot() && (selectedPack().recommendedBot || !activeBots().length)}>
+          <span class="field-hint">{t('desktop.projects.packLegacyBot')}</span>
+        </Show>
       </div>
 
       <div class="field">
@@ -456,7 +478,7 @@ export function ProjectCreateModal(props: {
 
       <div class="project-modal-actions">
         <Action onClick={props.onCancel}>{t('desktop.projects.cancelEdit')}</Action>
-        <button type="submit" class="project-neutral-cta" disabled={saving()}>
+        <button type="submit" class="project-neutral-cta" disabled={saving() || !selectedBot()}>
           {saving() ? t('desktop.projects.saving') : t('desktop.projects.createSubmit')}
         </button>
       </div>

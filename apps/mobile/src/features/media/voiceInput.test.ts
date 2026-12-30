@@ -148,6 +148,12 @@ test('shareFileSafely enforces availability check, single-flight lock, and iPad-
   assert.equal(firstRes.ok, true);
   assert.equal(shareCalls.length, 1);
   assert.equal(shareCalls[0]?.uri, 'file:///tmp/report.png');
+
+  let unlocked = true;
+  const protectedShare = shareFileSafely('file:///tmp/private.png', { canShare: () => unlocked });
+  unlocked = false;
+  assert.equal((await protectedShare).ok, false);
+  assert.equal(shareCalls.length, 1);
 });
 
 test('createVoiceDictationController stops active session on Send, drops late transcripts, and fences pending starts', async () => {
