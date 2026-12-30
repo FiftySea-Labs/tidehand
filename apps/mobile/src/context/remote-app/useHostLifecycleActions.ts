@@ -35,6 +35,7 @@ import {
 } from '../../features/flows/flowStore';
 import type { MobileBotGroup, MobileGroupChat, MobileSidebarPrefs } from '../../features/groups/groupChatStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
+import { useSessionsPrefsStore } from '../../features/sessions/sessionsPrefsStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
 import { clearSessionLocationGrantsForHost } from '../../features/location/locationPreferences';
@@ -526,6 +527,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         hostManager.wipeRevokedHost(hostId),
         projectOfflineCache?.wipeHost(hostId).catch(() => {}) ?? Promise.resolve(),
         useRosterPrefsStore.getState().wipeHost(hostId),
+        useSessionsPrefsStore.getState().wipeHost(hostId),
         draftStore.wipeHost(hostId),
         durableOutbox.clearHost(hostId),
         durableReadQueue.clearHost(hostId),
@@ -957,6 +959,10 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       ...[...knownHostIds].map((hid) => workspaceCache.wipeHost(hid).catch(() => {})),
       ...[...knownHostIds].map((hid) => projectOfflineCache?.wipeHost(hid).catch(() => {}) ?? Promise.resolve()),
       useRosterPrefsStore
+        .getState()
+        .clearAll()
+        .catch(() => {}),
+      useSessionsPrefsStore
         .getState()
         .clearAll()
         .catch(() => {}),

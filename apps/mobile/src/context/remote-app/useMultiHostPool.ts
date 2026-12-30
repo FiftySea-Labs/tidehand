@@ -31,6 +31,7 @@ import type { DurableReadQueueStore } from '../../features/inbox/durableReadQueu
 import type { createDebouncedMetaPersister, PersistedSyncCursor } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
+import { useSessionsPrefsStore } from '../../features/sessions/sessionsPrefsStore';
 import {
   createMultiHostPool,
   MAX_PAIRED_HOSTS,
@@ -222,6 +223,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       const validHostIds = hosts.map((h) => h.hostId);
       void workspaceCache.retainHosts(validHostIds).catch(() => {});
       void useRosterPrefsStore
+        .getState()
+        .retainHosts(validHostIds)
+        .catch(() => {});
+      void useSessionsPrefsStore
         .getState()
         .retainHosts(validHostIds)
         .catch(() => {});
@@ -874,6 +879,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             hostManager.wipeRevokedHost(revokedHostId),
             projectOfflineCache?.wipeHost(revokedHostId).catch(() => {}) ?? Promise.resolve(),
             useRosterPrefsStore.getState().wipeHost(revokedHostId),
+            useSessionsPrefsStore.getState().wipeHost(revokedHostId),
             draftStore.wipeHost(revokedHostId),
             durableOutbox.clearHost(revokedHostId),
             durableReadQueue.clearHost(revokedHostId),

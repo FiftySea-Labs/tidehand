@@ -517,6 +517,23 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [handleSelectBot, handleSelectGroup, navigateEntity],
   );
 
+  const handleOpenSessionsFilter = useCallback(() => {
+    setModalState((prev) => ({ ...prev, showSessionsFilter: true }));
+  }, []);
+
+  const handleOpenNewSession = useCallback(() => {
+    setModalState((prev) => ({ ...prev, showNewSession: true }));
+  }, []);
+
+  const handleOpenSessionActions = useCallback((item: import('@tidehand/remote-protocol').UnifiedSessionItemDto) => {
+    setModalState((prev) => ({ ...prev, actionSession: item }));
+  }, []);
+
+  const handleClearDeletedSession = useCallback(() => {
+    setStickySessionsSidebar(false);
+    navigateEntity('/(tabs)/sessions' as Href);
+  }, [navigateEntity]);
+
   const handleSelectFlow = useCallback(
     (flowId: string) => {
       navigateEntity(`/flows/${encodeURIComponent(flowId)}` as Href);
@@ -726,6 +743,9 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onSelectSession={handleSelectSession}
                     onOpenHostSwitcher={handleOpenHostSwitcher}
                     onOpenSearch={handleOpenSearch}
+                    onOpenFilterSheet={handleOpenSessionsFilter}
+                    onOpenNewSession={handleOpenNewSession}
+                    onOpenSessionActions={handleOpenSessionActions}
                   />
                 ) : masterDomain === 'flows' ? (
                   <TabletFlowsMasterPane
@@ -814,6 +834,9 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onSelectSession={handleSelectSession}
                     onOpenHostSwitcher={handleOpenHostSwitcher}
                     onOpenSearch={handleOpenSearch}
+                    onOpenFilterSheet={handleOpenSessionsFilter}
+                    onOpenNewSession={handleOpenNewSession}
+                    onOpenSessionActions={handleOpenSessionActions}
                     onCloseDrawer={closeOverlayDrawer}
                   />
                 ) : masterDomain === 'flows' ? (
@@ -870,8 +893,11 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       <TabletShellModals
         state={modalState}
         setState={setModalState}
+        activeSessionId={typeof activeRouteSessionId === 'string' ? activeRouteSessionId : null}
         onSelectBot={handleSelectBot}
         onSelectGroup={handleSelectGroup}
+        onSelectSession={handleSelectSession}
+        onClearDeletedSession={handleClearDeletedSession}
         onSelectFlow={handleSelectFlow}
         onSelectSchedules={handleSelectSchedules}
         onOpenFlowRun={handleOpenFlowRun}

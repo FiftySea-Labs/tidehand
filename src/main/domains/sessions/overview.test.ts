@@ -515,3 +515,191 @@ test('CR regressions: secondaryLock fencing, query oracle immunity, lastError re
     cleanup();
   }
 });
+
+test('buildSessionsOverview falls back to workspace default model, resolves modelRoute names, and prefixes group bot sender', () => {
+  const { store, now, cleanup } = setupFixture();
+  try {
+    // Configure workspace default bot model + a named modelRoute
+    store.put(STORE_TABLES.model_connections, {
+      id: 'conn-default',
+      version: 1,
+      kind: 'pi',
+      name: 'OpenAI',
+      enabled: true,
+      createdAt: now - 20_000,
+    });
+    store.put(STORE_TABLES.model_settings, {
+      id: 'bot-default',
+      selection: { kind: 'direct', connectionId: 'conn-default', modelId: 'openai/gpt-5.4', effort: 'medium' },
+    });
+    store.put(STORE_TABLES.model_routes, {
+      id: 'route-smart',
+      version: 1,
+      name: 'Smart Balanced',
+      kind: 'modelRoute',
+      strategy: 'auto',
+      effort: 'high',
+      enabled: true,
+      autoFallback: true,
+      candidates: [{ connectionId: 'conn-default', modelId: 'openai/gpt-5.4' }],
+    });
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-route',
+      version: 1,
+      name: 'Routed Bot',
+      role: 'analyst',
+      archived: false,
+      selection: { kind: 'modelRoute', routeId: 'route-smart' },
+      createdAt: now - 10_000,
+      updatedAt: now - 500,
+      historyEpoch: 1,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-route',
+      version: 1,
+      botId: 'bot-route',
+      title: 'Market Check',
+      purpose: 'chat',
+      archived: false,
+      createdAt: now - 2_000,
+      updatedAt: now - 400,
+      nextSeq: 3,
+      completedSeq: 1,
+    });
+    // Group bot message should prefix sender displayName
+    store.put(STORE_TABLES.group_messages, {
+      id: 'gmsg-bot-reply',
+      groupChatId: 'gc-1',
+      groupSessionId: 'gs-1',
+      seq: 7,
+      sender: { kind: 'bot', botId: 'bot-dev', displayName: 'Dev Assistant' },
+      text: 'Checklist verified and ready.',
+      createdAt: now - 200,
+    });
+
+    const overview = buildSessionsOverview({ store, now: () => now }, {});
+    // bot-secret has no explicit selection -> must inherit workspace default model
+    const inherited = overview.items.find((i) => i.sessionId === 'sess-secret-bot')!;
+    assert.equal(inherited.modelLabel, 'gpt-5.4');
+    assert.equal(inherited.reasoningEffort, 'medium');
+
+    // bot-route uses modelRoute -> must resolve friendly route name & route effort
+    const routed = overview.items.find((i) => i.sessionId === 'sess-route')!;
+    assert.equal(routed.modelLabel, 'Smart Balanced');
+    assert.equal(routed.reasoningEffort, 'high');
+
+    // Group bot message preview includes sender display name prefix
+    const groupItem = overview.items.find((i) => i.sessionId === 'gs-1')!;
+    assert.equal(groupItem.lastMessageRole, 'assistant');
+    assert.equal(groupItem.lastMessagePreview, 'Dev Assistant: Checklist verified and ready.');
+
+    // providerRoute resolves modelKey (respecting model overrides.name), never vendor name or pool hash
+    store.put(STORE_TABLES.models, {
+      id: 'm-gpt54',
+      connectionId: 'conn-default',
+      identityEpoch: 1,
+      modelId: 'openai/gpt-5.4',
+      modelKey: 'openai/gpt-5.4',
+      name: 'GPT-5.4 Raw',
+      overrides: { name: 'GPT-5.4 Studio' },
+      source: 'catalog',
+      available: true,
+      verified: true,
+      tools: true,
+      efforts: ['medium', 'high'],
+    });
+    store.put(STORE_TABLES.model_routes, {
+      id: 'pool-openai-1',
+      version: 1,
+      name: 'OpenAI',
+      kind: 'providerRoute',
+      strategy: 'auto',
+      enabled: true,
+      autoFallback: true,
+      candidates: [{ connectionId: 'conn-default', modelId: 'openai/gpt-5.4' }],
+    });
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-pool-live',
+      version: 1,
+      name: 'Pool Live Bot',
+      role: 'engineer',
+      archived: false,
+      selection: { kind: 'providerRoute', routeId: 'pool-openai-1', modelKey: 'openai/gpt-5.4', effort: 'high' },
+      createdAt: now - 9_000,
+      updatedAt: now - 300,
+      historyEpoch: 1,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-pool-live',
+      version: 1,
+      botId: 'bot-pool-live',
+      title: 'Pooled Run',
+      purpose: 'chat',
+      archived: false,
+      createdAt: now - 1_000,
+      updatedAt: now - 200,
+      nextSeq: 3,
+      completedSeq: 1,
+    });
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-pool-gone',
+      version: 1,
+      name: 'Pool Gone Bot',
+      role: 'engineer',
+      archived: false,
+      selection: { kind: 'providerRoute', routeId: 'pool-deadbeef1234567890', modelKey: 'anthropic/claude-sonnet-4' },
+      createdAt: now - 9_000,
+      updatedAt: now - 300,
+      historyEpoch: 1,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-pool-gone',
+      version: 1,
+      botId: 'bot-pool-gone',
+      title: 'Stale Pool Run',
+      purpose: 'chat',
+      archived: false,
+      createdAt: now - 1_000,
+      updatedAt: now - 150,
+      nextSeq: 3,
+      completedSeq: 1,
+    });
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-route-gone',
+      version: 1,
+      name: 'Deleted Route Bot',
+      role: 'engineer',
+      archived: false,
+      selection: { kind: 'modelRoute', routeId: 'route-deleted-999' },
+      createdAt: now - 9_000,
+      updatedAt: now - 300,
+      historyEpoch: 1,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-route-gone',
+      version: 1,
+      botId: 'bot-route-gone',
+      title: 'Deleted Route Run',
+      purpose: 'chat',
+      archived: false,
+      createdAt: now - 1_000,
+      updatedAt: now - 120,
+      nextSeq: 3,
+      completedSeq: 1,
+    });
+
+    const poolOverview = buildSessionsOverview({ store, now: () => now }, {});
+    const livePoolItem = poolOverview.items.find((i) => i.sessionId === 'sess-pool-live')!;
+    assert.equal(livePoolItem.modelLabel, 'GPT-5.4 Studio');
+    assert.equal(livePoolItem.reasoningEffort, 'high');
+
+    const gonePoolItem = poolOverview.items.find((i) => i.sessionId === 'sess-pool-gone')!;
+    assert.equal(gonePoolItem.modelLabel, 'claude-sonnet-4');
+    assert.equal(gonePoolItem.modelLabel?.includes('pool-'), false);
+
+    const goneRouteItem = poolOverview.items.find((i) => i.sessionId === 'sess-route-gone')!;
+    assert.equal(goneRouteItem.modelLabel, undefined);
+  } finally {
+    cleanup();
+  }
+});

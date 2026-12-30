@@ -150,12 +150,13 @@ test('All mobile screens and components route native Modal through SafeModal to 
     'src/components/BotInspectorModal.tsx',
     'src/components/TurnChangesAndDiff.tsx',
     'src/components/GlobalSearchModal.tsx',
+    'src/features/sessions/MobileSessionsSheets.tsx',
   ];
   for (const rel of keepMountedFiles) {
     const src = readFileSync(join(mobileRoot, rel), 'utf8');
     assert.doesNotMatch(
       src,
-      /if\s*\(!props\.visible(?:\s*\|\|\s*!bot)?\)\s*return\s+null;/,
+      /if\s*\((?:!props\.visible(?:\s*\|\|\s*!bot)?|!item)\)\s*return\s+null;/,
       `${rel} must keep SafeModal/KeyboardAwareBottomSheet mounted while closed so visible transitions true -> false`,
     );
   }
@@ -187,26 +188,22 @@ test('BOT chat, Group chat, and Flow detail use AnchoredHeaderMenu and keep Keyb
 });
 
 test('Tablet shell keeps all SafeModal instances persistently mounted outside conditional panes and split empty stages', () => {
-  const botsTab = readFileSync(join(mobileRoot, 'app/(tabs)/bots.tsx'), 'utf8');
-  assert.doesNotMatch(
-    botsTab,
-    /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
-    'bots.tsx must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage',
-  );
-
-  const flowsTab = readFileSync(join(mobileRoot, 'app/(tabs)/flows.tsx'), 'utf8');
-  assert.doesNotMatch(
-    flowsTab,
-    /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
-    'flows.tsx must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage',
-  );
+  for (const rel of ['app/(tabs)/bots.tsx', 'app/(tabs)/flows.tsx', 'app/(tabs)/sessions.tsx']) {
+    const tabSrc = readFileSync(join(mobileRoot, rel), 'utf8');
+    assert.doesNotMatch(
+      tabSrc,
+      /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
+      `${rel} must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage`,
+    );
+  }
 
   const forbiddenModalPattern =
-    /<(?:SafeModal|GlobalSearchModal|HostSwitcherModal|BotEditorModal|FlowEditorModal|FlowRunInputSheet|ScheduleEditorModal|GroupCreateModal|RosterCreateActionSheet|RosterRowActionSheet|ManageGroupsAndSortModal)\b/;
+    /<(?:SafeModal|KeyboardAwareBottomSheet|GlobalSearchModal|HostSwitcherModal|BotEditorModal|FlowEditorModal|FlowRunInputSheet|ScheduleEditorModal|GroupCreateModal|RosterCreateActionSheet|RosterRowActionSheet|ManageGroupsAndSortModal|MobileSessionsFilterSheet|MobileSessionActionSheet|MobileNewSessionSheet)\b/;
   for (const rel of [
     'src/components/TabletBotsMasterPane.tsx',
     'src/components/TabletFlowsMasterPane.tsx',
     'src/components/TabletSchedulesMasterPane.tsx',
+    'src/components/TabletSessionsMasterPane.tsx',
   ]) {
     const paneSrc = readFileSync(join(mobileRoot, rel), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')

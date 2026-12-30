@@ -20,6 +20,7 @@ import {
 } from '../features/cache/workspaceCacheBridge';
 import { bindSharedMobileDraftStore } from '../features/composer/draftStore';
 import { bindRosterPrefsStorage } from '../features/groups/rosterPrefsStore';
+import { bindSessionsPrefsStorage } from '../features/sessions/sessionsPrefsStore';
 import type { createAttentionController } from '../features/attention/attentionStore';
 import { DEMO_HOST_ID } from '../features/demo/demoFixtures';
 import {
@@ -153,6 +154,7 @@ const resilienceDeps = {
   projectOfflineCache,
 };
 bindRosterPrefsStorage(() => cacheStorage);
+bindSessionsPrefsStorage(() => cacheStorage);
 bindLiveActivityPrefsStorage(() => cacheStorage);
 const metaPersister = createDebouncedMetaPersister(workspaceCache, 1_000);
 const hostManager = createMobileHostManager({

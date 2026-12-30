@@ -59,12 +59,17 @@ export interface SessionHubGroupBucket<T extends SessionHubItemLike = SessionHub
   entityAvatar?: Record<string, unknown>;
 }
 
+export const DEFAULT_RECENT_SESSIONS_LIMIT = 5;
+export const EXPANDED_RECENT_SESSIONS_LIMIT = 20;
+
 export interface PartitionSessionsOptions {
   statusFilter?: SessionHubStatusFilter;
   groupBy?: SessionHubGroupBy;
   includeAutomation?: boolean;
   query?: string;
   recentLimit?: number;
+  /** Optional `kind:entityId:sessionId` key of the active session to guarantee visibility inside Recent when collapsed to the default cap. */
+  selectedSessionKey?: string;
   nowMs?: number;
 }
 
@@ -72,13 +77,33 @@ export interface PartitionedSessionsResult<T extends SessionHubItemLike = Sessio
   needsAttention: T[];
   pinned: T[];
   recent: T[];
+  recentTotal: number;
   hasMoreRecent: boolean;
   groups: SessionHubGroupBucket<T>[];
   filteredTotal: number;
 }
 
+export interface SessionCardTimeLabels {
+  justNow: string;
+  yesterday: string;
+}
+
+export interface SessionCardSnippetLabels {
+  youPrefix: string;
+  sentNoReply: string;
+  generatingReply: string;
+  waitingForYou: string;
+  formattedError?: string;
+}
+
+export interface SessionCardSnippetResult {
+  text: string;
+  tone: 'normal' | 'muted' | 'error';
+}
+
 const MAX_PREVIEW_CHARS = 160;
 const DAY_MS = 86_400_000;
+const JUST_NOW_MS = 5 * 60_000;
 
 export function isAutomationSession(item: Pick<SessionHubItemLike, 'purpose'>): boolean {
   return item.purpose === 'schedule' || item.purpose === 'call' || item.purpose === 'channel';
@@ -135,6 +160,19 @@ export function sanitizeSessionPreviewText(raw: string | undefined | null, maxCh
   return `${stripped.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
+const RAW_OPAQUE_MODEL_ID_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:pool|accounts)-[0-9a-f]{16,})$/i;
+
+/**
+ * Normalizes a raw model display label, discarding opaque UUIDs or internal pool IDs
+ * that may arrive from older remote hosts or deleted routes.
+ */
+export function normalizeSessionModelLabel(modelLabel?: string | null): string | undefined {
+  const model = modelLabel?.trim();
+  if (!model || RAW_OPAQUE_MODEL_ID_RE.test(model)) return undefined;
+  return model;
+}
+
 /**
  * Formats an optional model display name + reasoning effort into a compact pill label
  * such as `Gemini 4 Neon · high`.
@@ -143,13 +181,106 @@ export function formatSessionModelBadge(
   modelLabel?: string | null,
   reasoningEffort?: string | null,
 ): string | undefined {
-  const model = modelLabel?.trim();
+  const model = normalizeSessionModelLabel(modelLabel);
   if (!model) return undefined;
   const effort = reasoningEffort?.trim();
   if (!effort || effort === 'none' || effort === 'off' || effort === 'default') {
     return model;
   }
   return `${model} · ${effort}`;
+}
+
+/**
+ * Formats a compact, unified cross-platform timestamp for session cards:
+ * - Invalid / non-positive timestamp: empty string
+ * - < 5 min: localized `justNow` label
+ * - < 60 min: `Xm`
+ * - < 24 hours: `Xh`
+ * - Yesterday (local calendar day): localized `yesterday` label
+ * - < 30 local calendar days: `Xd` (at least `2d`)
+ * - Same calendar year: `M/D`
+ * - Earlier years: `YYYY/M/D`
+ */
+export function formatSessionCardTime(updatedAt: number, nowMs: number, labels: SessionCardTimeLabels): string {
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0 || !Number.isFinite(nowMs)) return '';
+  const diffMs = Math.max(0, nowMs - updatedAt);
+  if (diffMs < JUST_NOW_MS) return labels.justNow;
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  if (updatedAt >= startOfYesterday) return labels.yesterday;
+
+  const target = new Date(updatedAt);
+  const startOfTarget = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  const calendarDays = Math.max(2, Math.round((startOfToday - startOfTarget) / DAY_MS));
+  if (calendarDays < 30) return `${calendarDays}d`;
+
+  const monthDay = `${target.getMonth() + 1}/${target.getDate()}`;
+  if (target.getFullYear() === now.getFullYear()) return monthDay;
+  return `${target.getFullYear()}/${monthDay}`;
+}
+
+function normalizeEchoComparableText(raw: string): string {
+  return raw
+    .replace(/\s+#\d+\s*$/, '')
+    .replace(/[….,!?;:，。！？；：\s]+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function hasTrailingEllipsis(raw: string): boolean {
+  const trimmed = raw.trimEnd();
+  return trimmed.endsWith('…') || trimmed.endsWith('...');
+}
+
+function isEchoOfTitle(title: string, preview: string): boolean {
+  const normTitle = normalizeEchoComparableText(title);
+  const normPreview = normalizeEchoComparableText(preview);
+  if (!normTitle || !normPreview) return false;
+  if (normTitle === normPreview) return true;
+  const shorter = normTitle.length <= normPreview.length ? normTitle : normPreview;
+  const longer = normTitle.length <= normPreview.length ? normPreview : normTitle;
+  if (!longer.startsWith(shorter)) return false;
+  if (shorter.length >= 6 && (hasTrailingEllipsis(title) || hasTrailingEllipsis(preview))) {
+    return true;
+  }
+  return shorter.length >= 16 && shorter.length / longer.length >= 0.7;
+}
+
+/**
+ * Resolves a role-aware, de-duplicated preview line for a session card:
+ * - Surfaces formatted errors first when the session is in `error` state.
+ * - Replaces verbatim title echoes on user-authored trailing turns with a clear status hint.
+ * - Prefixes non-echo trailing user turns with the localized `youPrefix` so users can tell who spoke last.
+ */
+export function resolveSessionCardSnippet(
+  item: Pick<SessionHubItemLike, 'title' | 'lastMessagePreview' | 'lastMessageRole' | 'runtimeSummary'>,
+  labels: SessionCardSnippetLabels,
+): SessionCardSnippetResult | undefined {
+  const state = item.runtimeSummary?.state ?? 'idle';
+  if (state === 'error' && labels.formattedError?.trim()) {
+    return { text: labels.formattedError.trim(), tone: 'error' };
+  }
+  const preview = item.lastMessagePreview?.trim();
+  if (!preview) {
+    if (state === 'running') return { text: labels.generatingReply, tone: 'muted' };
+    if (state === 'awaiting') return { text: labels.waitingForYou, tone: 'muted' };
+    return undefined;
+  }
+  if (item.lastMessageRole === 'user') {
+    if (isEchoOfTitle(item.title, preview)) {
+      if (state === 'running') return { text: labels.generatingReply, tone: 'muted' };
+      if (state === 'awaiting') return { text: labels.waitingForYou, tone: 'muted' };
+      return { text: labels.sentNoReply, tone: 'muted' };
+    }
+    return { text: `${labels.youPrefix}${preview}`, tone: 'normal' };
+  }
+  return { text: preview, tone: 'normal' };
 }
 
 export function matchesSessionHubQuery(item: SessionHubItemLike, rawQuery: string): boolean {
@@ -194,8 +325,9 @@ function shouldIncludeByAutomationPolicy(
 function resolveRecencyBucket(updatedAt: number, nowMs: number): 'today' | 'week' | 'earlier' {
   const now = new Date(nowMs);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
   if (updatedAt >= startOfToday) return 'today';
-  if (updatedAt >= startOfToday - 6 * DAY_MS) return 'week';
+  if (updatedAt >= startOfWeek) return 'week';
   return 'earlier';
 }
 
@@ -217,7 +349,8 @@ export function partitionUnifiedSessions<T extends SessionHubItemLike>(
   const includeAutomation = options.includeAutomation === true;
   const query = (options.query ?? '').trim();
   const hasQuery = query.length > 0;
-  const recentLimit = options.recentLimit ?? 5;
+  const recentLimit = options.recentLimit ?? DEFAULT_RECENT_SESSIONS_LIMIT;
+  const selectedSessionKey = options.selectedSessionKey;
   const nowMs = options.nowMs ?? Date.now();
 
   const visibleItems = items.filter(
@@ -258,8 +391,22 @@ export function partitionUnifiedSessions<T extends SessionHubItemLike>(
     })
     .sort(compareSessionsByRecent);
 
-  const recent = allRecentCandidates.slice(0, recentLimit);
-  const hasMoreRecent = allRecentCandidates.length > recentLimit;
+  const recentTotal = allRecentCandidates.length;
+  let recent = allRecentCandidates.slice(0, recentLimit);
+  if (selectedSessionKey && recentLimit > 0 && recentTotal > recentLimit) {
+    const alreadyShown = recent.some(
+      (item) => `${item.kind}:${item.entityId}:${item.sessionId}` === selectedSessionKey,
+    );
+    if (!alreadyShown) {
+      const selectedItem = allRecentCandidates.find(
+        (item) => `${item.kind}:${item.entityId}:${item.sessionId}` === selectedSessionKey,
+      );
+      if (selectedItem) {
+        recent = [...recent.slice(0, Math.max(0, recentLimit - 1)), selectedItem];
+      }
+    }
+  }
+  const hasMoreRecent = recentTotal > recentLimit;
 
   const groups: SessionHubGroupBucket<T>[] = [];
 
@@ -373,6 +520,7 @@ export function partitionUnifiedSessions<T extends SessionHubItemLike>(
     needsAttention,
     pinned,
     recent,
+    recentTotal,
     hasMoreRecent,
     groups,
     filteredTotal: visibleItems.length,
