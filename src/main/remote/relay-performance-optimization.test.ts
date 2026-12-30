@@ -837,6 +837,9 @@ test('AC-RP-7: system proxy parsing, HTTP CONNECT tunnel agent, diagnostics, rel
 
 test('conversations.openBot exposes latestFailedRun when newest session run failed and clears once superseded', async () => {
   const store = createMemoryStore();
+  let outsideWindow = false;
+  let answered = false;
+  const sessionLookups: unknown[] = [];
   let runs: unknown[] = [
     {
       id: 'run-failed-1',
@@ -865,10 +868,15 @@ test('conversations.openBot exposes latestFailedRun when newest session run fail
       if (action === 'conversations.page') {
         return {
           ok: true,
-          value: { items: [{ id: 'm1', seq: 1, role: 'user', text: 'hi', createdAt: 200 }], hasMore: false },
+          value: {
+            items: [{ id: 'm1', seq: 1, role: answered ? 'assistant' : 'user', text: 'hi', createdAt: 200 }],
+            hasMore: false,
+          },
         };
       }
       if (action === 'runs.list') {
+        if (input.sessionId) sessionLookups.push(input);
+        else if (outsideWindow) return { ok: true, value: [] };
         return { ok: true, value: runs };
       }
       return { ok: true, value: [] };
@@ -942,6 +950,25 @@ test('conversations.openBot exposes latestFailedRun when newest session run fail
     assert.equal((automated.value as Record<string, unknown>).dismissedFailedRun, undefined);
   }
   await dismiss('bot_message');
+  assert.equal(sessionLookups.length, 0);
+  outsideWindow = true;
+  const older = await gateway.dispatchInvoke(device, 'conversations.openBot', {
+    botId: 'bot-1',
+    sessionId: 's1',
+    ifNoneMatch: (compact.value as { etag: string }).etag,
+    ifNoneMatchSessionId: 's1',
+  });
+  assert.equal(older.ok, true);
+  assert.equal((older.value as { pageUnchanged: boolean }).pageUnchanged, true);
+  assert.deepEqual((older.value as typeof summary).dismissedFailedRun, summary.dismissedFailedRun);
+  assert.deepEqual(sessionLookups, [{ botId: 'bot-1', sessionId: 's1', limit: 30, origin: { principalId: 'owner' } }]);
+  answered = true;
+  const answeredPage = await gateway.dispatchInvoke(device, 'conversations.openBot', { botId: 'bot-1' });
+  assert.equal(answeredPage.ok, true);
+  assert.equal((answeredPage.value as typeof summary).dismissedFailedRun, undefined);
+  assert.equal(sessionLookups.length, 1);
+  answered = false;
+  outsideWindow = false;
 
   // Once a newer succeeded run lands in the same session, latestFailedRun must be null even if a
   // newer steered placeholder run was created during that succeeded run.

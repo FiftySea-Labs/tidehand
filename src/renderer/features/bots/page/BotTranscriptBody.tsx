@@ -2,9 +2,15 @@ import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
 import { isUnansweredReply } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
-import { dismissedBotReply, isFailedDisplayRun, type ControlActionRecord, type Run } from '../../../../shared/host';
+import {
+  dismissedBotReply,
+  findUnansweredSessionRun,
+  isFailedDisplayRun,
+  type ControlActionRecord,
+  type Run,
+} from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
-import { createHostAction, HostFailure, invoke, refreshHostScopes } from '../../../app/host';
+import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostScopes } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { canChatWithBotForHost, canSwitchBotModelForHost } from '../../../app/remote-privilege-gates';
 import { useI18n, usePreferences } from '../../../i18n/preferences';
@@ -167,14 +173,34 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   const { formatError } = useI18n();
   const resetRetryAction = createHostAction();
   const canRetry = () => !props.session?.archived && canChatWithBotForHost(remote.activeHost(), props.bot);
+  // A busy BOT can push every turn of an older session out of its recent run list.
+  const recoveryRuns = createHostQuery<Run[]>(
+    'runs.list',
+    () =>
+      !props.latestRun &&
+      !props.inProgress &&
+      !props.loading &&
+      props.sessionId &&
+      props.transcript.at(-1)?.role === 'user'
+        ? { botId: props.bot.id, sessionId: props.sessionId, limit: 30, projection: 'chat' }
+        : undefined,
+    true,
+    { scopes: ['runs', 'inbox_triage'] },
+  );
+  const recoveryRun = createMemo(() => {
+    if (props.latestRun) return props.latestRun;
+    const tail = props.transcript.at(-1);
+    if (!props.sessionId || tail?.role !== 'user') return;
+    return findUnansweredSessionRun(recoveryRuns.data() ?? [], props.bot.id, props.sessionId, tail);
+  });
   const dismissedReply = createMemo(() => {
     if (props.inProgress) return;
-    const reply = dismissedBotReply(props.latestRun, props.dismissedFailedRunId);
+    const reply = dismissedBotReply(recoveryRun(), props.dismissedFailedRunId);
     return reply && isUnansweredReply(reply, props.transcript.at(-1)) ? reply : undefined;
   });
   // Once the host confirms dismissal, an Inbox restore must be able to show the full card again.
   createEffect(
-    () => props.latestRun?.errorDismissed && props.latestRun.id === props.dismissedFailedRunId,
+    () => recoveryRun()?.errorDismissed && recoveryRun()?.id === props.dismissedFailedRunId,
     (confirmed) => {
       if (confirmed) props.onDismissFailedRun(null);
     },
@@ -662,12 +688,10 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
         </Show>
         <Show
           when={
-            isFailedDisplayRun(props.latestRun) &&
-            !props.inProgress &&
-            props.dismissedFailedRunId !== props.latestRun?.id
+            isFailedDisplayRun(recoveryRun()) && !props.inProgress && props.dismissedFailedRunId !== recoveryRun()?.id
           }
         >
-          <Show when={props.latestRun}>
+          <Show when={recoveryRun()}>
             {(failed) => {
               const editableUser = () => resolveDesktopFailedTurnEditableUserMessage(failed(), props.transcript);
               return (

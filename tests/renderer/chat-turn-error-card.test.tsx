@@ -61,24 +61,29 @@ describe('ChatTurnErrorCard', () => {
   it('keeps the original unanswered prompt retryable after local dismissal, host refresh and restore', async () => {
     const bot = { id: 'bot-1', name: 'Helper', version: 1, role: 'Helper', archived: false, updatedAt: 1 };
     const initial = makeFailedRun({ error: 'MODEL_PROTOCOL_TIMEOUT' });
-    const [run, setRun] = createSignal(initial);
+    const [run, setRun] = createSignal<Run | undefined>(initial);
+    const sessionRuns = vi.fn(() => [{ ...initial, errorDismissed: true }]);
     const user = { id: 'msg-1', seq: 1, role: 'user', text: 'Check the design', runId: initial.id, createdAt: 1 };
     const retryRequest = vi
       .fn()
       .mockRejectedValueOnce(new Error('HOST_OFFLINE'))
       .mockResolvedValueOnce({ runId: 'retry-2' });
-    view = renderWithProviders(() => <EmbeddedBotChatPane bot={bot} sessionId="sess-1" runs={[run()]} />, {
-      language: 'zh-CN',
-      handlers: {
-        'conversations.list': () => [{ id: 'sess-1', botId: bot.id, title: 'Chat', updatedAt: 1 }],
-        'conversations.page': () => ({ items: [user] }),
-        'conversations.retry': retryRequest,
-        'turnChanges.list': () => [],
-        'controlActions.list': () => [],
-        'attention.list': () => [],
-        'models.list': () => ({ connections: [], models: [], routes: [] }),
+    view = renderWithProviders(
+      () => <EmbeddedBotChatPane bot={bot} sessionId="sess-1" runs={run() ? [run()!] : []} />,
+      {
+        language: 'zh-CN',
+        handlers: {
+          'conversations.list': () => [{ id: 'sess-1', botId: bot.id, title: 'Chat', updatedAt: 1 }],
+          'conversations.page': () => ({ items: [user] }),
+          'conversations.retry': retryRequest,
+          'runs.list': sessionRuns,
+          'turnChanges.list': () => [],
+          'controlActions.list': () => [],
+          'attention.list': () => [],
+          'models.list': () => ({ connections: [], models: [], routes: [] }),
+        },
       },
-    });
+    );
     await flushUi();
     const { container, bridge } = view;
     const row = () => container.querySelector('.chat-dismissed-reply');
@@ -118,6 +123,11 @@ describe('ChatTurnErrorCard', () => {
     setRun({ ...initial, id: 'unrelated', errorDismissed: true });
     await flushUi();
     expect(row()).toBeNull();
+    expect(sessionRuns).not.toHaveBeenCalled();
+    setRun(undefined);
+    await flushUi();
+    expect(sessionRuns).toHaveBeenCalledWith(expect.objectContaining({ botId: bot.id, sessionId: 'sess-1' }));
+    expect(row()?.textContent).toBe('回复失败·重试');
   });
 
   it('renders model settings CTA for model config errors and wires retry/edit/dismiss callbacks', async () => {
