@@ -7,8 +7,8 @@ name: Mobile OTA Release
 #
 # Triggers:
 #   - Manual `workflow_dispatch` only (`action: publish | rollout | rollback | status`).
-#   - Leave `runtime_version` blank to auto-compute the current Expo native
-#     fingerprint from `apps/mobile`.
+#   - Automatic production Android targets come from verified mobile-v* artifacts.
+#     iOS and Android preview compute the fingerprint from apps/mobile.
 #
 # Outputs & Artifacts:
 #   - `publish`: exports and signs the OTA bundle with offline RSA-SHA256, uploads
@@ -50,7 +50,7 @@ on:
           - ios
           - android
       android_variant:
-        description: Android variant when auto-computing runtime_version (ignored for iOS or explicit runtime_version)
+        description: Production Android artifacts to target when runtime_version is empty
         required: false
         default: all
         type: choice
@@ -59,12 +59,12 @@ on:
           - production-apk
           - production-aab
       runtime_version:
-        description: Native runtime fingerprint (leave empty to auto-compute from apps/mobile)
+        description: Override runtime fingerprint (empty uses shipped production Android builds or Expo for iOS and preview)
         required: false
         default: ""
         type: string
       extra_runtime_versions:
-        description: Optional comma-separated legacy runtime fingerprints to co-target alongside auto-computed target(s)
+        description: Optional comma-separated legacy runtime fingerprints to co-target alongside resolved target(s)
         required: false
         default: ""
         type: string
@@ -177,6 +177,16 @@ jobs:
             npm --prefix apps/mobile test
           fi
 
+      - name: Resolve shipped Android runtimes from the versioned release
+        id: shipped
+        if: inputs.platform == 'android' && inputs.channel == 'production' && inputs.runtime_version == ''
+        timeout-minutes: 50
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_VARIANT: ${{ inputs.android_variant }}
+          ACTION: ${{ inputs.action }}
+        run: node scripts/android-ota-runtime.mjs resolve
+
       - name: Resolve native runtime fingerprint
         id: runtime
         shell: bash
@@ -186,6 +196,8 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           PLATFORM: ${{ inputs.platform }}
           ANDROID_VARIANT: ${{ inputs.android_variant }}
+          SHIPPED_AAB: ${{ steps.shipped.outputs.production-aab }}
+          SHIPPED_APK: ${{ steps.shipped.outputs.production-apk }}
           INPUT_TAG: ${{ inputs.release_tag }}
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
@@ -214,6 +226,7 @@ jobs:
           add_target() {
             local label="$1"
             local hash="$2"
+            validate_runtime_version "$label" "$hash"
             local existing
             for existing in "${targets[@]:-}"; do
               if [[ "${existing#*:}" == "$hash" ]]; then
@@ -242,7 +255,6 @@ jobs:
 
           explicit_rt="$(trim_ws "${INPUT_RUNTIME_VERSION:-}")"
           if [[ -n "${explicit_rt}" ]]; then
-            validate_runtime_version "runtime_version" "${explicit_rt}"
             add_target "explicit" "${explicit_rt}"
           elif [[ "${PLATFORM}" == "ios" ]]; then
             add_target "ios" "$(compute_fp "")"
@@ -251,10 +263,10 @@ jobs:
             add_target "preview-apk" "$(compute_fp "1")"
           else
             if [[ "${ANDROID_VARIANT}" == "all" || "${ANDROID_VARIANT}" == "production-aab" ]]; then
-              add_target "production-aab" "$(compute_fp "")"
+              add_target "production-aab" "$SHIPPED_AAB"
             fi
             if [[ "${ANDROID_VARIANT}" == "all" || "${ANDROID_VARIANT}" == "production-apk" ]]; then
-              add_target "production-apk" "$(compute_fp "1")"
+              add_target "production-apk" "$SHIPPED_APK"
             fi
           fi
 
@@ -266,7 +278,6 @@ jobs:
               if [[ -z "${extra_rt}" ]]; then
                 continue
               fi
-              validate_runtime_version "extra_runtime_versions" "${extra_rt}"
               extra_idx=$((extra_idx + 1))
               add_target "legacy-${extra_idx}" "${extra_rt}"
             done

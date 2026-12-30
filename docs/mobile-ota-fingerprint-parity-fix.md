@@ -21,7 +21,7 @@ During the `v0.1.17` / `iOS v0.1.2 (94)` hotfix release, real installed binaries
 
 - Unify `apps/mobile/app.config.ts` so `easSlug` defaults to `'tidehand'` (matching the canonical EAS project slug and GitHub repository variable `EAS_SLUG=tidehand`).
 - Keep `'ExpoConfigEASProject'` in `sourceSkips` (alongside `'PackageJsonAndroidAndIosScriptsIfNotContainRun'`), removing `owner`, `extra.eas`, and `updates.url` from the hashed `expoConfig` while keeping channel isolation intact via `extra.appEnv`, `updates.requestHeaders['expo-channel-name']`, and R2 `pointers/<channel>/<platform>/<runtimeVersion>.json`.
-- Strip both non-ABI `slug` and signing-only `ios.appleTeamId` from `{ type: 'contents', id: 'expoConfig' }` inside `fileHookTransform` before hashing, preserving native `scheme` (`"tidehand"`) and all other native config keys byte-identical. This guarantees that local builds, CI/EAS builds, and forks overriding `EAS_SLUG` always compute the exact same native runtime fingerprint.
+- Strip both non-ABI `slug` and signing-only `ios.appleTeamId` from `{ type: 'contents', id: 'expoConfig' }` inside `fileHookTransform` before hashing, preserving native `scheme` (`"tidehand"`) and all other native config keys byte-identical. This removes one source of drift. The fingerprint in a shipped Android binary can still differ from a fresh CI calculation.
 
 ### 2. Unified Idempotent `postinstall` Native Patching
 
@@ -49,6 +49,16 @@ During the `v0.1.17` / `iOS v0.1.2 (94)` hotfix release, real installed binaries
   - `channel=production` + `platform=android` + `runtime_version=""` + `android_variant=all`: resolves and publishes/operates on both the `production-apk` (`TIDEHAND_ENABLE_SELF_UPDATE_APK="1"`) and `production` AAB (`TIDEHAND_ENABLE_SELF_UPDATE_APK=""` / unset) fingerprints (deduplicated if equal), archiving both in the GitHub Release.
 - Add optional `extra_runtime_versions` input (comma-separated runtime fingerprints) to `mobile-ota.yml` so maintainers can co-publish/rollout/rollback/inspect legacy shipped binaries alongside auto-computed target(s) in a single dispatch during a native fingerprint transition window.
 - Explicit `runtime_version` overrides remain available for targeted rollbacks or status inspection.
+
+### 5. Android production runtime selection
+
+In Android 0.1.29 both EAS artifacts shipped with a different runtime from the corresponding source estimate. Expo Updates reads the literal asset named by `file:fingerprint`. A successful publish to a predicted hash can therefore leave both installed variants receiving HTTP 204.
+
+- Before uploading an Android production artifact, read exactly one `assets/fingerprint` in the APK or `base/assets/fingerprint` in the AAB. Require exactly 40 lowercase hexadecimal bytes and report the runtime alongside the artifact in the job summary. Pin newly created native release tags to the build commit.
+- Automatic Android production actions resolve the exact requested variants from the published, stable `mobile-v<apps/mobile/package.json version>` release. Check each file against its GitHub SHA-256 digest and companion checksum before reading its embedded runtime. Existing releases need no metadata migration. Never target a guessed hash or another version.
+- For concurrent cold and OTA releases, publish waits up to 40 minutes for every requested artifact and checksum. Other actions check immediately. No pointer changes occur if selection, validation or download fails. Use a single variant for a single-format release. Keep explicit overrides, extra runtime deduplication, preview and iOS behavior.
+- Before auto-publishing against a released build, compare the checked-out Android native inputs with the release tag. Permit JS and UI hotfixes. Stop on native configuration, plugin, module, dependency or native asset changes. Publish a new native build if incompatible. Status, rollout and rollback still address the shipped runtimes.
+- Acceptance requires both 0.1.29 runtimes to resolve from verified binaries, even when local estimates differ. Exercise missing, malformed, stale and partially uploaded builds plus single-variant, override and duplicate targets without writing to production.
 
 ## Rollout & Transition Note
 

@@ -231,6 +231,10 @@ jobs:
             npx tsx scripts/android-apk-release.ts --apk "$ANDROID_ARTIFACT_PATH"
           fi
 
+      - name: Verify embedded Android OTA runtime
+        if: inputs.profile == 'production' || inputs.profile == 'production-apk'
+        run: node scripts/android-ota-runtime.mjs inspect "$ANDROID_ARTIFACT_PATH"
+
       - name: Stage named Android release asset & checksum
         shell: bash
         env:
@@ -256,6 +260,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: TideHand Mobile ${{ steps.meta.outputs.tag }}
           draft: ${{ inputs.release_draft }}
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
