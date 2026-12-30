@@ -10,12 +10,12 @@ import { parseDraftFrontmatter } from './editor/frontmatterDraft';
 import { resolveProjectMarkdownImageUrl } from './editor/projectAssetUrlCache';
 import {
   buildProjectReloadDiskReset,
-  runProjectDiscardUnsaved,
+  runProjectSaveConflictCopy,
   runProjectExportWithToast,
   runProjectFrontmatterPatch,
-  runProjectSaveAndLeave,
-  runProjectSaveConflictCopy,
   runProjectSaveCsvEdit,
+  runProjectSaveAndLeave,
+  runProjectDiscardUnsaved,
   saveProjectTextFileWithConflict,
   useProjectStageAutosaveAndPreviewEffects,
   useProjectWikiHoverPreview,
@@ -126,6 +126,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     diskSha256: string;
     localContent: string;
   }>();
+
   const [pendingNav, setPendingNav] = createSignal<ProjectActiveSelection | null | undefined>(undefined);
   const wikiHover = useProjectWikiHoverPreview(() => props.project.id);
 
@@ -479,7 +480,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       const openRel = f.relPath;
       const openSha = f.sha256 ?? '';
       void loadProjectDraft(hostScope(), props.project.id, openRel).then((stored) => {
-        if (!stored || fileQuery.data()?.relPath !== openRel) return;
+        if (!stored || dirty() || fileQuery.data()?.relPath !== openRel || editDraft() !== initial) return;
         if (stored.draft === initial) return;
         if (stored.baseSha256 === openSha) {
           setEditDraft(stored.draft);
