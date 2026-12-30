@@ -12,7 +12,7 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
 | ---------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------- |
 | **桌面端**             | `package.json`（`version`）                                                                                    | `vX.Y.Z` / `vX.Y.Z-beta.N`            | 仅桌面稳定版 `vX.Y.Z` 为 `true` |
 | **移动端**             | `apps/mobile/package.json`、`apps/mobile/app.config.ts`（`version`、`ios.buildNumber`、`android.versionCode`） | `mobile-vX.Y.Z`                       | `false`                         |
-| **移动端 OTA**         | 读取 `apps/mobile/package.json` 和原生运行时指纹                                                       | `mobile-ota-<channel>-vX.Y.Z-<短SHA>` | `false`                         |
+| **移动端 OTA**         | 读取 `apps/mobile/package.json` 和原生运行时指纹                                                               | `mobile-ota-<channel>-vX.Y.Z-<短SHA>` | `false`                         |
 | **自建中继**           | `packages/remote-relay/package.json`（`version`）                                                              | `relay-vX.Y.Z`                        | `false`                         |
 | **Cloudflare Workers** | 从 `main` 直接按环境部署（`relay-cf`、`push-cf`、`mobile-updates-worker`）                                     | 无                                    | 无                              |
 
