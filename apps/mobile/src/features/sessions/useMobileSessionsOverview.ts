@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import {
+  DEFAULT_RECENT_SESSIONS_LIMIT,
+  EXPANDED_RECENT_SESSIONS_LIMIT,
+  isSessionNeedsAttention,
   partitionUnifiedSessions,
-  type SessionHubGroupBy,
   type SessionHubItemLike,
   type SessionHubStatusFilter,
 } from '@tidehand/composer-kit';
@@ -9,11 +12,26 @@ import type { SessionsOverviewResponseDto, UnifiedSessionItemDto } from '@tideha
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { useAttentionStore, useHostSessionStore, useMobileLanguage, useRosterStore } from '../../stores/remoteStores';
+import { useSessionsPrefsStore } from './sessionsPrefsStore';
 
 export type MobileSessionsQuickFilter = 'all' | 'attention' | 'pinned' | 'workspaces';
 
 export type MobileSessionsFlatRow =
-  | { key: string; kind: 'sectionHeader'; title: string; count?: number }
+  | {
+      key: string;
+      kind: 'sectionHeader';
+      zoneKey?: string;
+      title: string;
+      count?: number;
+      collapsible?: boolean;
+      collapsed?: boolean;
+    }
+  | {
+      key: string;
+      kind: 'recentToggle';
+      expanded: boolean;
+      remainingCount: number;
+    }
   | {
       key: string;
       kind: 'workspaceHeader';
@@ -27,10 +45,13 @@ export type MobileSessionsFlatRow =
       key: string;
       kind: 'session';
       item: UnifiedSessionItemDto;
-      hideOwnerTag: boolean;
+      hideProjectTag: boolean;
+      hideEntityTag: boolean;
     };
 
-export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
+const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
+
+export function useMobileSessionsOverview(options?: { isFocused?: boolean; activeSessionId?: string | null }) {
   const actions = useRemoteActions();
   const language = useMobileLanguage();
   const { activeHost, connectionState, effectiveAcl } = useHostSessionStore(
@@ -47,6 +68,32 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     })),
   );
   const attentionCount = useAttentionStore((s) => s.attentions.length);
+
+  const {
+    collapsedKeys: collapsedGroups,
+    groupBy,
+    density,
+    includeAutomation,
+    hydrateHost,
+    toggleCollapsed: toggleGroupCollapsed,
+    setKeyCollapsed,
+    setGroupBy,
+    setDensity,
+    setIncludeAutomation,
+  } = useSessionsPrefsStore(
+    useShallow((s) => ({
+      collapsedKeys: s.collapsedKeys,
+      groupBy: s.groupBy,
+      density: s.density,
+      includeAutomation: s.includeAutomation,
+      hydrateHost: s.hydrateHost,
+      toggleCollapsed: s.toggleCollapsed,
+      setKeyCollapsed: s.setKeyCollapsed,
+      setGroupBy: s.setGroupBy,
+      setDensity: s.setDensity,
+      setIncludeAutomation: s.setIncludeAutomation,
+    })),
+  );
 
   // Lightweight live activity signature so staying on the Sessions screen automatically
   // refreshes when any reply, unread state, or title updates arrive over topic events.
@@ -73,17 +120,38 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [statusFilter, setStatusFilter] = useState<SessionHubStatusFilter>('active');
-  const [groupBy, setGroupBy] = useState<SessionHubGroupBy>('workspace');
-  const [includeAutomation, setIncludeAutomation] = useState(false);
   const [quickFilter, setQuickFilter] = useState<MobileSessionsQuickFilter>('all');
   const [query, setQuery] = useState('');
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [recentExpanded, setRecentExpanded] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [optimisticPatches, setOptimisticPatches] = useState<
     Record<string, Partial<UnifiedSessionItemDto> & { _deleted?: boolean }>
   >({});
 
   const hostId = activeHost?.hostId ?? 'none';
   const fetchSeqRef = useRef(0);
+  const attentionBaselineReadyRef = useRef(false);
+  const seenAttentionKeysRef = useRef<Set<string>>(new Set());
+
+  // 60-second clock tick for live relative timestamps (paused while backgrounded or unfocused).
+  useEffect(() => {
+    if (options?.isFocused === false) return;
+    setNowMs(Date.now());
+    let interval: ReturnType<typeof setInterval> | null = setInterval(() => setNowMs(Date.now()), 60_000);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        setNowMs(Date.now());
+        if (!interval) interval = setInterval(() => setNowMs(Date.now()), 60_000);
+      } else if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+    });
+    return () => {
+      if (interval) clearInterval(interval);
+      sub.remove();
+    };
+  }, [options?.isFocused]);
 
   const refresh = useCallback(
     async (isPull = false) => {
@@ -109,15 +177,18 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     [actions, includeAutomation, statusFilter],
   );
 
-  // Reset local filters when switching active host (Alma PM-003 guard).
+  // Hydrate persisted per-host preferences and reset transient view state on host switch.
   useEffect(() => {
+    void hydrateHost(activeHost?.hostId ?? null);
     setOverview(null);
     setOptimisticPatches({});
-    setCollapsedGroups({});
     setQuery('');
+    setRecentExpanded(false);
+    attentionBaselineReadyRef.current = false;
+    seenAttentionKeysRef.current = new Set();
     setLoading(true);
     void refresh(false);
-  }, [hostId, refresh]);
+  }, [activeHost?.hostId, hostId, hydrateHost, refresh]);
 
   // Re-fetch real `sessions.overview` as soon as the host transport comes online so cold-start
   // screens (especially iPad's docked `TabletSessionsMasterPane`) never stay stuck on a legacy fallback.
@@ -151,6 +222,13 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     return out;
   }, [optimisticPatches, overview?.items]);
 
+  const selectedSessionKey = useMemo(() => {
+    const sid = options?.activeSessionId;
+    if (!sid) return undefined;
+    const match = effectiveItems.find((item) => item.sessionId === sid);
+    return match ? `${match.kind}:${match.entityId}:${match.sessionId}` : undefined;
+  }, [effectiveItems, options?.activeSessionId]);
+
   const partitioned = useMemo(
     () =>
       partitionUnifiedSessions(effectiveItems, overview?.workspaces ?? [], {
@@ -158,14 +236,41 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
         groupBy,
         includeAutomation,
         query,
-        recentLimit: 10,
+        recentLimit: recentExpanded ? EXPANDED_RECENT_SESSIONS_LIMIT : DEFAULT_RECENT_SESSIONS_LIMIT,
+        selectedSessionKey,
+        nowMs,
       }),
-    [effectiveItems, groupBy, includeAutomation, overview?.workspaces, query, statusFilter],
+    [
+      effectiveItems,
+      groupBy,
+      includeAutomation,
+      nowMs,
+      overview?.workspaces,
+      query,
+      recentExpanded,
+      selectedSessionKey,
+      statusFilter,
+    ],
   );
 
-  const toggleGroupCollapsed = useCallback((groupId: string) => {
-    setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
-  }, []);
+  // Auto-re-expand `Needs you` ONLY when a genuinely new attention session arrives after initial hydration
+  // (using unfiltered `effectiveItems` so cold-start hydration or clearing a search query never overrides a saved collapse).
+  useEffect(() => {
+    if (!overview) return;
+    const currentKeys = effectiveItems
+      .filter((item) => isSessionNeedsAttention(item))
+      .map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`);
+    if (!attentionBaselineReadyRef.current) {
+      attentionBaselineReadyRef.current = true;
+      seenAttentionKeysRef.current = new Set(currentKeys);
+      return;
+    }
+    const hasNew = currentKeys.some((k) => !seenAttentionKeysRef.current.has(k));
+    seenAttentionKeysRef.current = new Set(currentKeys);
+    if (hasNew && collapsedGroups['sec:attention']) {
+      setKeyCollapsed('sec:attention', false);
+    }
+  }, [collapsedGroups, effectiveItems, overview, setKeyCollapsed]);
 
   const patchItem = useCallback(
     (
@@ -228,6 +333,64 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     [actions, refresh],
   );
 
+  const stopSession = useCallback(
+    async (item: UnifiedSessionItemDto) => {
+      try {
+        const runs = await actions.listRuns(item.kind === 'bot' ? { botId: item.entityId, limit: 20 } : { limit: 30 });
+        const activeRun = runs.find((run) => {
+          if (TERMINAL_RUN_STATUSES.has(run.status)) return false;
+          const target = run.request?.target;
+          return item.kind === 'bot'
+            ? target?.sessionId === item.sessionId
+            : (target?.groupSessionId ?? target?.sessionId) === item.sessionId;
+        });
+        if (!activeRun) return;
+        await actions.cancelRun(activeRun.id);
+        void refresh(false);
+      } catch {
+        // Ignore transient errors.
+      }
+    },
+    [actions, refresh],
+  );
+
+  const renameSession = useCallback(
+    async (item: UnifiedSessionItemDto, nextTitle: string) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed) return;
+      patchItem(item, { title: trimmed });
+      try {
+        if (item.kind === 'bot') {
+          await actions.renameBotConversation(item.entityId, item.sessionId, trimmed);
+        } else {
+          await actions.renameGroupSession(item.entityId, item.sessionId, trimmed);
+        }
+        void refresh(false);
+      } catch {
+        patchItem(item, { title: item.title });
+        throw new Error('rename_failed');
+      }
+    },
+    [actions, patchItem, refresh],
+  );
+
+  const regenerateTitle = useCallback(
+    async (item: UnifiedSessionItemDto) => {
+      patchItem(item, { titleNaming: true });
+      try {
+        if (item.kind === 'bot') {
+          await actions.regenerateBotSessionTitle(item.entityId, item.sessionId);
+        } else {
+          await actions.regenerateGroupSessionTitle(item.entityId, item.sessionId);
+        }
+        void refresh(false);
+      } catch {
+        patchItem(item, { titleNaming: false });
+      }
+    },
+    [actions, patchItem, refresh],
+  );
+
   const archiveSession = useCallback(
     async (item: UnifiedSessionItemDto) => {
       patchItem(item, { archived: true, pinned: false });
@@ -262,8 +425,97 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     [actions, patchItem, refresh],
   );
 
-  const canWrite = Boolean(effectiveAcl?.isOwner ?? true);
+  const deleteSession = useCallback(
+    async (item: UnifiedSessionItemDto) => {
+      patchItem(item, { _deleted: true });
+      try {
+        if (item.kind === 'bot') {
+          await actions.deleteConversation(item.entityId, item.sessionId);
+        } else {
+          await actions.deleteGroupSession(item.entityId, item.sessionId);
+        }
+        void refresh(false);
+      } catch {
+        patchItem(item, { _deleted: false });
+        throw new Error('delete_failed');
+      }
+    },
+    [actions, patchItem, refresh],
+  );
+
+  const createSession = useCallback(
+    async (target: {
+      kind: 'bot' | 'group';
+      entityId: string;
+      projectId?: string;
+    }): Promise<{
+      kind: 'bot' | 'group';
+      entityId: string;
+      sessionId: string;
+      projectId?: string;
+    } | null> => {
+      const existingEmpty = effectiveItems.find(
+        (item) =>
+          !item.archived &&
+          item.purpose === 'chat' &&
+          item.kind === target.kind &&
+          item.entityId === target.entityId &&
+          (item.projectId ?? '') === (target.projectId ?? '') &&
+          item.turnCount === 0 &&
+          item.runtimeSummary.state === 'idle',
+      );
+      if (existingEmpty) {
+        return {
+          kind: existingEmpty.kind,
+          entityId: existingEmpty.entityId,
+          sessionId: existingEmpty.sessionId,
+          ...(existingEmpty.projectId ? { projectId: existingEmpty.projectId } : {}),
+        };
+      }
+      if (target.kind === 'bot') {
+        const created = await actions.createBotConversation(
+          target.entityId,
+          undefined,
+          target.projectId ? { projectId: target.projectId } : undefined,
+        );
+        if (!created) return null;
+        void refresh(false);
+        return {
+          kind: 'bot',
+          entityId: target.entityId,
+          sessionId: created.id,
+          ...(target.projectId ? { projectId: target.projectId } : {}),
+        };
+      }
+      const created = await actions.createGroupSession(
+        target.entityId,
+        undefined,
+        target.projectId ? { projectId: target.projectId } : undefined,
+      );
+      if (!created) return null;
+      void refresh(false);
+      return {
+        kind: 'group',
+        entityId: target.entityId,
+        sessionId: created.id,
+        ...(target.projectId ? { projectId: target.projectId } : {}),
+      };
+    },
+    [actions, effectiveItems, refresh],
+  );
+
+  const activeBots = useMemo(
+    () => bots.filter((b) => !b.archived && canWriteItem({ kind: 'bot', entityId: b.id })),
+    [bots, canWriteItem],
+  );
+  const activeGroups = useMemo(
+    () => groupChats.filter((g) => !g.archived && canWriteItem({ kind: 'group', entityId: g.id })),
+    [canWriteItem, groupChats],
+  );
+  const canWrite = Boolean(effectiveAcl?.isOwner ?? true) || activeBots.length > 0 || activeGroups.length > 0;
   const allowGlobalSearch = Boolean(effectiveAcl?.isOwner ?? true);
+  const hasNonDefaultFilter =
+    statusFilter !== 'active' || groupBy !== 'workspace' || density !== 'comfortable' || includeAutomation;
 
   return {
     language,
@@ -272,8 +524,8 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     canWrite,
     canWriteItem,
     allowGlobalSearch,
-    bots,
-    groupChats,
+    bots: activeBots,
+    groupChats: activeGroups,
     overview,
     loading,
     refreshing,
@@ -281,19 +533,30 @@ export function useMobileSessionsOverview(options?: { isFocused?: boolean }) {
     setStatusFilter,
     groupBy,
     setGroupBy,
+    density,
+    setDensity,
     includeAutomation,
     setIncludeAutomation,
+    hasNonDefaultFilter,
     quickFilter,
     setQuickFilter,
     query,
     setQuery,
+    recentExpanded,
+    setRecentExpanded,
+    nowMs,
     collapsedGroups,
     toggleGroupCollapsed,
     partitioned,
     refresh,
     togglePin,
     markSessionRead,
+    stopSession,
+    renameSession,
+    regenerateTitle,
     archiveSession,
     restoreSession,
+    deleteSession,
+    createSession,
   };
 }

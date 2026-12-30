@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_RECENT_SESSIONS_LIMIT,
+  EXPANDED_RECENT_SESSIONS_LIMIT,
+  formatSessionCardTime,
   formatSessionModelBadge,
   partitionUnifiedSessions,
+  resolveSessionCardSnippet,
   sanitizeSessionPreviewText,
   type SessionHubItemLike,
   type SessionHubWorkspaceLike,
@@ -170,4 +174,106 @@ test('partitionUnifiedSessions keys legacy fallback items by entityId so shared 
     ['bot-b'],
     'Bot B with __default__ sentinel must NOT be deduplicated against Bot A',
   );
+  assert.equal(partitioned.recentTotal, 1);
+});
+
+test('partitionUnifiedSessions reports recentTotal, defaults to 5 rows, and preserves selectedSessionKey visibility', () => {
+  assert.equal(DEFAULT_RECENT_SESSIONS_LIMIT, 5);
+  assert.equal(EXPANDED_RECENT_SESSIONS_LIMIT, 20);
+  const items = Array.from({ length: 12 }, (_, idx) =>
+    makeItem({
+      sessionId: `s-${idx + 1}`,
+      updatedAt: 100_000 - idx * 1_000,
+    }),
+  );
+  const partitioned = partitionUnifiedSessions(items, [], {
+    recentLimit: DEFAULT_RECENT_SESSIONS_LIMIT,
+    selectedSessionKey: 'bot:bot-1:s-9',
+  });
+  assert.equal(partitioned.recentTotal, 12);
+  assert.equal(partitioned.hasMoreRecent, true);
+  assert.equal(partitioned.recent.length, 5);
+  assert.equal(
+    partitioned.recent.some((i) => i.sessionId === 's-9'),
+    true,
+    'currently selected session beyond default recent cap must stay visible',
+  );
+
+  const expanded = partitionUnifiedSessions(items, [], {
+    recentLimit: EXPANDED_RECENT_SESSIONS_LIMIT,
+  });
+  assert.equal(expanded.recentTotal, 12);
+  assert.equal(expanded.recent.length, 12);
+  assert.equal(expanded.hasMoreRecent, false);
+});
+
+test('formatSessionCardTime renders unified relative and calendar timestamps across boundaries', () => {
+  const now = new Date(2026, 11, 30, 14, 0, 0).getTime(); // 2026-12-30 14:00 local
+  const labels = { justNow: 'Just now', yesterday: 'Yesterday' };
+  assert.equal(formatSessionCardTime(now - 2 * 60_000, now, labels), 'Just now');
+  assert.equal(formatSessionCardTime(now - 18 * 60_000, now, labels), '18m');
+  assert.equal(formatSessionCardTime(now - 5 * 3_600_000, now, labels), '5h');
+  assert.equal(formatSessionCardTime(new Date(2026, 11, 29, 10, 0, 0).getTime(), now, labels), 'Yesterday');
+  assert.equal(formatSessionCardTime(now - 6 * 86_400_000, now, labels), '6d');
+  assert.equal(formatSessionCardTime(new Date(2026, 9, 5, 10, 0, 0).getTime(), now, labels), '10/5');
+  assert.equal(formatSessionCardTime(new Date(2025, 10, 12, 10, 0, 0).getTime(), now, labels), '2025/11/12');
+});
+
+test('resolveSessionCardSnippet deduplicates user title echoes, prefixes non-echo user turns, and prioritizes errors', () => {
+  const labels = {
+    youPrefix: 'You: ',
+    sentNoReply: 'Sent · No reply yet',
+    generatingReply: 'Generating reply…',
+    waitingForYou: 'Waiting for your confirmation…',
+  };
+
+  // Exact echo on idle turn -> status hint instead of duplicating title
+  const echoIdle = resolveSessionCardSnippet(
+    makeItem({
+      sessionId: 'e1',
+      title: 'The turret clip snapped off #2',
+      lastMessagePreview: 'The turret clip snapped off',
+      lastMessageRole: 'user',
+    }),
+    labels,
+  );
+  assert.deepEqual(echoIdle, { text: 'Sent · No reply yet', tone: 'muted' });
+
+  // Echo while running -> generating hint
+  const echoRunning = resolveSessionCardSnippet(
+    makeItem({
+      sessionId: 'e2',
+      title: 'The turret clip snapped off',
+      lastMessagePreview: 'The turret clip snapped off',
+      lastMessageRole: 'user',
+      runtimeSummary: { state: 'running', queuedCount: 0, pendingAttentionCount: 0, unreadDone: false },
+    }),
+    labels,
+  );
+  assert.deepEqual(echoRunning, { text: 'Generating reply…', tone: 'muted' });
+
+  // Distinct user message -> You: prefix
+  const distinctUser = resolveSessionCardSnippet(
+    makeItem({
+      sessionId: 'e3',
+      title: 'Turret clip repair',
+      lastMessagePreview: 'Please export STL with 0.2mm tolerance',
+      lastMessageRole: 'user',
+    }),
+    labels,
+  );
+  assert.deepEqual(distinctUser, { text: 'You: Please export STL with 0.2mm tolerance', tone: 'normal' });
+
+  // Error state takes precedence
+  const errorCase = resolveSessionCardSnippet(
+    makeItem({
+      sessionId: 'e4',
+      title: 'Broken run',
+      lastMessagePreview: 'Some text',
+      lastMessageRole: 'user',
+      runtimeSummary: { state: 'error', queuedCount: 0, pendingAttentionCount: 0, unreadDone: false },
+    }),
+    { ...labels, formattedError: 'Provider rate limit exceeded' },
+  );
+  assert.deepEqual(errorCase, { text: 'Provider rate limit exceeded', tone: 'error' });
 });

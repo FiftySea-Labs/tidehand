@@ -1,57 +1,106 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { formatSessionModelBadge } from '@tidehand/composer-kit';
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import {
+  formatSessionCardTime,
+  formatSessionModelBadge,
+  resolveSessionCardSnippet,
+  type SessionHubDensity,
+} from '@tidehand/composer-kit';
 import type { UnifiedSessionItemDto } from '@tidehand/remote-protocol';
-import { Reicon } from '../../components/Reicon';
+import { MobileBotAvatar } from '../../components/EntityAvatar';
+import { Reicon, type ReiconName } from '../../components/Reicon';
+import { SessionStateIndicator } from '../../components/SessionStateIndicator';
 import { formatMobileError, tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 
-function formatMobileCompactTime(ts: number, language: MobileLanguage): string {
-  const diffMs = Math.max(0, Date.now() - ts);
-  const mins = Math.floor(diffMs / 60_000);
-  if (mins < 5) return tMobile(language, 'mobile.sessions.justNow');
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d`;
-  const date = new Date(ts);
-  return `${date.getMonth() + 1}/${date.getDate()}`;
+function resolveOriginIcon(item: UnifiedSessionItemDto): ReiconName | undefined {
+  if (item.purpose === 'schedule') return 'clock';
+  if (item.purpose === 'channel') return 'globe';
+  if (item.purpose === 'call') return 'mic';
+  if (item.kind === 'group') return 'users';
+  return undefined;
 }
 
 export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
   item: UnifiedSessionItemDto;
   selected?: boolean;
-  hideOwnerTag?: boolean;
+  density?: SessionHubDensity;
+  hideProjectTag?: boolean;
+  hideEntityTag?: boolean;
+  nowMs?: number;
   language: MobileLanguage;
   theme: MobileTheme;
   onPress: (item: UnifiedSessionItemDto) => void;
   onLongPress?: (item: UnifiedSessionItemDto) => void;
 }) {
-  const { item, selected, hideOwnerTag, language, theme, onPress, onLongPress } = props;
+  const {
+    item,
+    selected,
+    density = 'comfortable',
+    hideProjectTag = false,
+    hideEntityTag = false,
+    nowMs = Date.now(),
+    language,
+    theme,
+    onPress,
+    onLongPress,
+  } = props;
+
   const state = item.runtimeSummary?.state ?? 'idle';
   const hasState = state !== 'idle';
-  const modelBadge = formatSessionModelBadge(item.modelLabel, item.reasoningEffort);
-  const metaText = hideOwnerTag
-    ? item.projectId && item.entityName
-      ? modelBadge
-        ? `${item.entityName} · ${modelBadge}`
-        : item.entityName
-      : (modelBadge ?? item.entityName)
-    : (() => {
-        const owner = item.projectName ? `${item.projectName} · ${item.entityName}` : item.entityName;
-        return modelBadge ? `${owner} · ${modelBadge}` : owner;
-      })();
+  const originIcon = resolveOriginIcon(item);
+
+  const formattedError =
+    state === 'error' && item.runtimeSummary?.lastError
+      ? formatMobileError(language, item.runtimeSummary.lastError).message
+      : undefined;
+
+  const snippet = resolveSessionCardSnippet(item, {
+    youPrefix: tMobile(language, 'mobile.sessions.youPrefix'),
+    sentNoReply: tMobile(language, 'mobile.sessions.sentNoReply'),
+    generatingReply: tMobile(language, 'mobile.sessions.generatingReply'),
+    waitingForYou: tMobile(language, 'mobile.sessions.waitingForYou'),
+    ...(formattedError ? { formattedError } : {}),
+  });
+
+  const compactTime = formatSessionCardTime(item.updatedAt, nowMs, {
+    justNow: tMobile(language, 'mobile.sessions.justNow'),
+    yesterday: tMobile(language, 'mobile.sessions.yesterday'),
+  });
+
+  const showEntity = !hideEntityTag && Boolean(item.entityName);
+  const showProject = !hideProjectTag && Boolean(item.projectName);
+  const modelText = formatSessionModelBadge(item.modelLabel, item.reasoningEffort);
+
+  const queuedCount = item.runtimeSummary?.queuedCount ?? 0;
+  const statusBadge: { label: string; bg: string; fg: string } | undefined =
+    state === 'awaiting'
+      ? {
+          label: tMobile(language, 'mobile.sessions.needsYou'),
+          bg: theme.colors.warningBg,
+          fg: theme.colors.warningFg,
+        }
+      : state === 'running' && queuedCount > 0
+        ? {
+            label: tMobile(language, 'mobile.sessions.queuedCount', { count: queuedCount }),
+            bg: theme.colors.accentWash,
+            fg: theme.colors.accent,
+          }
+        : item.runtimeSummary?.planMode
+          ? {
+              label: tMobile(language, 'mobile.sessions.planModeBadge'),
+              bg: theme.colors.quiet,
+              fg: theme.colors.muted,
+            }
+          : undefined;
 
   const turnText =
     item.turnCount > 0
       ? tMobile(language, 'mobile.sessions.turnsCount', { count: item.turnCount })
       : tMobile(language, 'mobile.sessions.newTurn');
 
-  const snippetText =
-    state === 'error' && item.runtimeSummary?.lastError
-      ? formatMobileError(language, item.runtimeSummary.lastError).message || item.lastMessagePreview
-      : item.lastMessagePreview;
+  const isCompact = density === 'compact';
 
   return (
     <Pressable
@@ -62,6 +111,7 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
       onLongPress={onLongPress ? () => onLongPress(item) : undefined}
       style={({ pressed }) => [
         styles.card,
+        isCompact ? styles.cardCompact : null,
         {
           backgroundColor: selected ? theme.colors.selected : pressed ? theme.colors.quiet : 'transparent',
           opacity: item.archived ? 0.72 : 1,
@@ -71,51 +121,104 @@ export const MobileSessionCard = React.memo(function MobileSessionCard(props: {
       <View style={styles.topRow}>
         {hasState ? (
           <View style={styles.stateSlot}>
-            {state === 'error' ? (
-              <Reicon name="alertCircle" color={theme.colors.danger} size={13} />
-            ) : state === 'awaiting' ? (
-              <View style={[styles.dot, { backgroundColor: theme.colors.warning }]} />
-            ) : state === 'running' ? (
-              <View style={[styles.runningHalo, { backgroundColor: theme.colors.accentWash }]}>
-                <View style={[styles.dot, { backgroundColor: theme.colors.accent }]} />
-              </View>
-            ) : state === 'unread_done' ? (
-              <View style={[styles.dot, { backgroundColor: theme.colors.success }]} />
-            ) : (
-              <Reicon name="edit" color={theme.colors.muted} size={12} />
-            )}
+            <SessionStateIndicator state={state} />
           </View>
         ) : null}
 
-        <Text numberOfLines={1} style={[styles.title, { color: theme.colors.text }]}>
+        {originIcon ? (
+          <View style={styles.originSlot}>
+            <Reicon name={originIcon} color={theme.colors.muted} size={13} boxSize={14} />
+          </View>
+        ) : null}
+
+        <Text
+          numberOfLines={1}
+          style={[styles.title, { color: theme.colors.text, opacity: item.titleNaming ? 0.72 : 1 }]}
+        >
           {item.title}
         </Text>
 
         <View style={styles.topRight}>
-          {item.pinned && !item.archived ? <Reicon name="star" color={theme.colors.warning} size={12} /> : null}
-          <Text style={[styles.time, { color: theme.colors.muted }]}>
-            {formatMobileCompactTime(item.updatedAt, language)}
-          </Text>
+          {item.pinned && !item.archived ? (
+            <Reicon name="star" color={theme.colors.warning} size={12} boxSize={14} />
+          ) : null}
+          <Text style={[styles.time, { color: theme.colors.muted }]}>{compactTime}</Text>
         </View>
       </View>
 
-      {snippetText ? (
+      {!isCompact && snippet ? (
         <Text
           numberOfLines={2}
-          style={[styles.snippet, hasState ? styles.indented : null, { color: theme.colors.muted }]}
+          style={[
+            styles.snippet,
+            hasState ? styles.indented : null,
+            {
+              color:
+                snippet.tone === 'error'
+                  ? theme.colors.danger
+                  : snippet.tone === 'muted'
+                    ? theme.colors.muted
+                    : theme.colors.textSecondary,
+              opacity: snippet.tone === 'muted' ? 0.8 : 1,
+            },
+          ]}
         >
-          {snippetText}
+          {snippet.text}
         </Text>
       ) : null}
 
       <View style={[styles.metaRow, hasState ? styles.indented : null]}>
-        <View style={[styles.metaPill, { backgroundColor: theme.colors.quiet }]}>
-          {item.kind === 'group' ? <Reicon name="users" color={theme.colors.muted} size={11} /> : null}
-          <Text numberOfLines={1} style={[styles.metaText, { color: theme.colors.muted }]}>
-            {metaText}
-          </Text>
+        <View style={styles.metaLeft}>
+          {showEntity ? (
+            <View style={styles.metaEntity}>
+              {item.kind === 'bot' ? (
+                <MobileBotAvatar
+                  bot={{
+                    id: item.entityId,
+                    name: item.entityName,
+                    avatarColor: item.entityAvatarColor,
+                    avatar: item.entityAvatar as EntityAvatarConfig | undefined,
+                  }}
+                  size={14}
+                />
+              ) : (
+                <Reicon name="users" color={theme.colors.muted} size={11} boxSize={14} />
+              )}
+              <Text numberOfLines={1} style={[styles.metaEntityText, { color: theme.colors.textSecondary }]}>
+                {item.entityName}
+              </Text>
+            </View>
+          ) : null}
+
+          {showProject ? (
+            <View style={styles.metaProject}>
+              <Reicon name="folder" color={theme.colors.muted} size={11} boxSize={13} />
+              <Text numberOfLines={1} style={[styles.metaProjectText, { color: theme.colors.muted }]}>
+                {item.projectName}
+              </Text>
+            </View>
+          ) : null}
+
+          {modelText ? (
+            <View style={styles.metaModel}>
+              {showEntity || showProject ? (
+                <Text style={[styles.metaDot, { color: theme.colors.muted }]}>·</Text>
+              ) : null}
+              <Text numberOfLines={1} style={[styles.metaModelText, { color: theme.colors.muted }]}>
+                {modelText}
+              </Text>
+            </View>
+          ) : null}
         </View>
-        <Text style={[styles.turns, { color: theme.colors.muted }]}>{turnText}</Text>
+
+        <View style={styles.metaRight}>
+          {statusBadge ? (
+            <View style={[styles.statusBadge, { backgroundColor: statusBadge.bg }]}>
+              <Text style={[styles.statusBadgeText, { color: statusBadge.fg }]}>{statusBadge.label}</Text>
+            </View>
+          ) : null}
+          <Text style={[styles.turns, { color: theme.colors.muted }]}>{turnText}</Text>
+        </View>
       </View>
     </Pressable>
   );
@@ -129,28 +232,28 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     gap: 4,
   },
+  cardCompact: {
+    paddingVertical: 7,
+    gap: 3,
+  },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 6,
   },
   stateSlot: {
     width: 14,
     height: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
-  dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 999,
-  },
-  runningHalo: {
-    width: 13,
-    height: 13,
-    borderRadius: 999,
+  originSlot: {
+    width: 14,
+    height: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   title: {
     flex: 1,
@@ -162,6 +265,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    flexShrink: 0,
   },
   time: {
     fontSize: 11.5,
@@ -172,7 +276,7 @@ const styles = StyleSheet.create({
     lineHeight: 17.5,
   },
   indented: {
-    paddingLeft: 21,
+    paddingLeft: 20,
   },
   metaRow: {
     flexDirection: 'row',
@@ -181,18 +285,68 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 2,
   },
-  metaPill: {
+  metaLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    overflow: 'hidden',
+  },
+  metaEntity: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
-    borderRadius: 999,
-    maxWidth: '78%',
+    flexShrink: 1,
+    minWidth: 0,
   },
-  metaText: {
-    fontSize: 11,
+  metaEntityText: {
+    fontSize: 11.5,
     fontWeight: '500',
+    flexShrink: 1,
+  },
+  metaProject: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    flexShrink: 2,
+    minWidth: 0,
+  },
+  metaProjectText: {
+    fontSize: 11.5,
+    flexShrink: 1,
+  },
+  metaModel: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 4,
+    minWidth: 0,
+  },
+  metaDot: {
+    fontSize: 11,
+    opacity: 0.6,
+  },
+  metaModelText: {
+    fontSize: 11,
+    opacity: 0.85,
+    flexShrink: 1,
+  },
+  metaRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  statusBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+  },
+  statusBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   turns: {
     fontSize: 11.5,

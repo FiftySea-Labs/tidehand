@@ -1,4 +1,7 @@
 import {
+  DEFAULT_RECENT_SESSIONS_LIMIT,
+  EXPANDED_RECENT_SESSIONS_LIMIT,
+  isSessionNeedsAttention,
   partitionUnifiedSessions,
   type SessionHubDensity,
   type SessionHubGroupBy,
@@ -182,15 +185,63 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     return out;
   });
 
+  const selectedSessionKey = createMemo(() => {
+    if (!props.selectedSessionId) return undefined;
+    const found = effectiveItems().find(
+      (item) => item.sessionId === props.selectedSessionId && (!props.selectedKind || props.selectedKind === item.kind),
+    );
+    return found ? `${found.kind}:${found.entityId}:${found.sessionId}` : undefined;
+  });
+
   const partitioned = createMemo(() =>
     partitionUnifiedSessions(effectiveItems(), props.overview?.workspaces ?? [], {
       statusFilter: props.statusFilter,
       groupBy: groupBy(),
       includeAutomation: props.includeAutomation,
       query: filterQuery(),
-      recentLimit: recentExpanded() ? 30 : 5,
+      recentLimit: recentExpanded() ? EXPANDED_RECENT_SESSIONS_LIMIT : DEFAULT_RECENT_SESSIONS_LIMIT,
+      selectedSessionKey: selectedSessionKey(),
       nowMs: nowMs(),
     }),
+  );
+
+  // Auto-re-expand `Needs you` ONLY when a genuinely new attention session arrives after initial hydration
+  // (using unfiltered `effectiveItems` so cold-start hydration or clearing a search query never overrides a saved collapse).
+  let attentionBaselineReady = false;
+  let seenAttentionKeys = new Set<string>();
+  createEffect(
+    () => props.activeHostId,
+    () => {
+      attentionBaselineReady = false;
+      seenAttentionKeys = new Set();
+    },
+  );
+  createEffect(
+    () => ({
+      loaded: Boolean(props.overview),
+      keys: effectiveItems()
+        .filter((item) => isSessionNeedsAttention(item))
+        .map((item) => `${item.kind}:${item.entityId}:${item.sessionId}`),
+    }),
+    ({ loaded, keys }) => {
+      if (!loaded) return;
+      if (!attentionBaselineReady) {
+        attentionBaselineReady = true;
+        seenAttentionKeys = new Set(keys);
+        return;
+      }
+      const hasNew = keys.some((key) => !seenAttentionKeys.has(key));
+      seenAttentionKeys = new Set(keys);
+      if (hasNew) {
+        setCollapsedGroups((prev) => {
+          if (!prev.has('sec:attention')) return prev;
+          const next = new Set(prev);
+          next.delete('sec:attention');
+          writeCollapsedGroups(props.activeHostId, next);
+          return next;
+        });
+      }
+    },
   );
 
   // Hold resolved "Needs you" rows briefly while hovering so rapid triage never shifts rows under the pointer.
@@ -247,6 +298,8 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     return groups.every((g) => set.has(g.id));
   });
 
+  const isZoneCollapsed = (zoneKey: string) => collapsedGroups().has(zoneKey) && !filterQuery().trim();
+
   function toggleGroupCollapsed(groupId: string) {
     setCollapsedGroups((prev) => {
       const next = new Set(prev);
@@ -259,9 +312,17 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
 
   function toggleCollapseAllGroups() {
     const groups = partitioned().groups;
-    const next = allGroupsCollapsed() ? new Set<string>() : new Set(groups.map((g) => g.id));
-    setCollapsedGroups(next);
-    writeCollapsedGroups(props.activeHostId, next);
+    const groupIds = new Set(groups.map((g) => g.id));
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (allGroupsCollapsed()) {
+        for (const id of groupIds) next.delete(id);
+      } else {
+        for (const id of groupIds) next.add(id);
+      }
+      writeCollapsedGroups(props.activeHostId, next);
+      return next;
+    });
   }
 
   function patchItemOptimistic(
@@ -545,8 +606,12 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
     }
   }
 
-  const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
-  const activeGroups = createMemo(() => props.groupChats.filter((g) => !g.archived));
+  const activeBots = createMemo(() =>
+    props.bots.filter((b) => !b.archived && canWriteItem({ kind: 'bot', entityId: b.id })),
+  );
+  const activeGroups = createMemo(() =>
+    props.groupChats.filter((g) => !g.archived && canWriteItem({ kind: 'group', entityId: g.id })),
+  );
 
   function openHostMenuFromSubtitle() {
     document.getElementById('host-switcher-trigger')?.click();
@@ -630,19 +695,7 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                   setNewMenuOpen((open) => !open);
                 }}
               >
-                <Icon name="plus" size="md" />
-              </button>
-            </Show>
-
-            <Show when={partitioned().groups.length > 0}>
-              <button
-                type="button"
-                class="icon-button sessions-head-btn"
-                aria-label={t(allGroupsCollapsed() ? 'desktop.sessions.expandAll' : 'desktop.sessions.collapseAll')}
-                title={t(allGroupsCollapsed() ? 'desktop.sessions.expandAll' : 'desktop.sessions.collapseAll')}
-                onClick={toggleCollapseAllGroups}
-              >
-                <Icon name={allGroupsCollapsed() ? 'down' : 'up'} size="sm" />
+                <Icon name="squarePen" size="sm" />
               </button>
             </Show>
           </div>
@@ -739,85 +792,124 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                 onPointerEnter={() => setAttentionHovered(true)}
                 onPointerLeave={() => setAttentionHovered(false)}
               >
-                <div class="sessions-zone-head">
-                  <span>{t('desktop.sessions.needsYou')}</span>
+                <button
+                  type="button"
+                  class="sessions-zone-head sessions-zone-toggle"
+                  aria-expanded={isZoneCollapsed('sec:attention') ? 'false' : 'true'}
+                  onClick={() => toggleGroupCollapsed('sec:attention')}
+                >
+                  <span class="sessions-zone-toggle-left">
+                    <Icon name={isZoneCollapsed('sec:attention') ? 'next' : 'down'} size="xs" />
+                    <span>{t('desktop.sessions.needsYou')}</span>
+                  </span>
                   <span class="sessions-zone-count">{partitioned().needsAttention.length}</span>
-                </div>
-                <For each={needsAttentionDisplay()}>
-                  {(item) => (
-                    <SessionListCard
-                      item={item}
-                      selected={isSelected(item)}
-                      density={density()}
-                      menuOpen={rowMenu()?.item.sessionId === item.sessionId}
-                      canWrite={canWriteItem(item)}
-                      nowMs={nowMs()}
-                      onSelect={handleSelectSession}
-                      onTogglePin={handleTogglePin}
-                      onArchive={handleArchive}
-                      onRestore={handleRestore}
-                      onStop={handleStopSession}
-                      onOpenMenu={openMenuForRow}
-                    />
-                  )}
-                </For>
+                </button>
+                <Show when={!isZoneCollapsed('sec:attention')}>
+                  <For each={needsAttentionDisplay()}>
+                    {(item) => (
+                      <SessionListCard
+                        item={item}
+                        selected={isSelected(item)}
+                        density={density()}
+                        menuOpen={rowMenu()?.item.sessionId === item.sessionId}
+                        canWrite={canWriteItem(item)}
+                        nowMs={nowMs()}
+                        onSelect={handleSelectSession}
+                        onTogglePin={handleTogglePin}
+                        onArchive={handleArchive}
+                        onRestore={handleRestore}
+                        onStop={handleStopSession}
+                        onOpenMenu={openMenuForRow}
+                      />
+                    )}
+                  </For>
+                </Show>
               </section>
             </Show>
 
             <Show when={partitioned().pinned.length > 0}>
               <section class="sessions-zone" aria-label={t('desktop.sessions.pinned')}>
-                <div class="sessions-zone-head">
-                  <span>{t('desktop.sessions.pinned')}</span>
+                <button
+                  type="button"
+                  class="sessions-zone-head sessions-zone-toggle"
+                  aria-expanded={isZoneCollapsed('sec:pinned') ? 'false' : 'true'}
+                  onClick={() => toggleGroupCollapsed('sec:pinned')}
+                >
+                  <span class="sessions-zone-toggle-left">
+                    <Icon name={isZoneCollapsed('sec:pinned') ? 'next' : 'down'} size="xs" />
+                    <span>{t('desktop.sessions.pinned')}</span>
+                  </span>
                   <span class="sessions-zone-count">{partitioned().pinned.length}</span>
-                </div>
-                <For each={partitioned().pinned}>
-                  {(item) => (
-                    <SessionListCard
-                      item={item}
-                      selected={isSelected(item)}
-                      density={density()}
-                      menuOpen={rowMenu()?.item.sessionId === item.sessionId}
-                      canWrite={canWriteItem(item)}
-                      nowMs={nowMs()}
-                      onSelect={handleSelectSession}
-                      onTogglePin={handleTogglePin}
-                      onArchive={handleArchive}
-                      onRestore={handleRestore}
-                      onStop={handleStopSession}
-                      onOpenMenu={openMenuForRow}
-                    />
-                  )}
-                </For>
+                </button>
+                <Show when={!isZoneCollapsed('sec:pinned')}>
+                  <For each={partitioned().pinned}>
+                    {(item) => (
+                      <SessionListCard
+                        item={item}
+                        selected={isSelected(item)}
+                        density={density()}
+                        menuOpen={rowMenu()?.item.sessionId === item.sessionId}
+                        canWrite={canWriteItem(item)}
+                        nowMs={nowMs()}
+                        onSelect={handleSelectSession}
+                        onTogglePin={handleTogglePin}
+                        onArchive={handleArchive}
+                        onRestore={handleRestore}
+                        onStop={handleStopSession}
+                        onOpenMenu={openMenuForRow}
+                      />
+                    )}
+                  </For>
+                </Show>
               </section>
             </Show>
 
             <Show when={partitioned().recent.length > 0}>
               <section class="sessions-zone" aria-label={t('desktop.sessions.recent')}>
-                <div class="sessions-zone-head">
-                  <span>{t('desktop.sessions.recent')}</span>
-                </div>
-                <For each={partitioned().recent}>
-                  {(item) => (
-                    <SessionListCard
-                      item={item}
-                      selected={isSelected(item)}
-                      density={density()}
-                      menuOpen={rowMenu()?.item.sessionId === item.sessionId}
-                      canWrite={canWriteItem(item)}
-                      nowMs={nowMs()}
-                      onSelect={handleSelectSession}
-                      onTogglePin={handleTogglePin}
-                      onArchive={handleArchive}
-                      onRestore={handleRestore}
-                      onStop={handleStopSession}
-                      onOpenMenu={openMenuForRow}
-                    />
-                  )}
-                </For>
-                <Show when={partitioned().hasMoreRecent}>
-                  <button type="button" class="sessions-show-more-btn" onClick={() => setRecentExpanded((v) => !v)}>
-                    {t(recentExpanded() ? 'desktop.sessions.showLess' : 'desktop.sessions.showMore')}
-                  </button>
+                <button
+                  type="button"
+                  class="sessions-zone-head sessions-zone-toggle"
+                  aria-expanded={isZoneCollapsed('sec:recent') ? 'false' : 'true'}
+                  onClick={() => toggleGroupCollapsed('sec:recent')}
+                >
+                  <span class="sessions-zone-toggle-left">
+                    <Icon name={isZoneCollapsed('sec:recent') ? 'next' : 'down'} size="xs" />
+                    <span>{t('desktop.sessions.recent')}</span>
+                  </span>
+                  <span class="sessions-zone-count">{partitioned().recentTotal}</span>
+                </button>
+                <Show when={!isZoneCollapsed('sec:recent')}>
+                  <For each={partitioned().recent}>
+                    {(item) => (
+                      <SessionListCard
+                        item={item}
+                        selected={isSelected(item)}
+                        density={density()}
+                        menuOpen={rowMenu()?.item.sessionId === item.sessionId}
+                        canWrite={canWriteItem(item)}
+                        nowMs={nowMs()}
+                        onSelect={handleSelectSession}
+                        onTogglePin={handleTogglePin}
+                        onArchive={handleArchive}
+                        onRestore={handleRestore}
+                        onStop={handleStopSession}
+                        onOpenMenu={openMenuForRow}
+                      />
+                    )}
+                  </For>
+                  <Show when={partitioned().hasMoreRecent || recentExpanded()}>
+                    <button type="button" class="sessions-show-more-btn" onClick={() => setRecentExpanded((v) => !v)}>
+                      {recentExpanded()
+                        ? t('desktop.sessions.showLess')
+                        : t('desktop.sessions.showMoreCount', {
+                            count: Math.max(
+                              1,
+                              Math.min(EXPANDED_RECENT_SESSIONS_LIMIT, partitioned().recentTotal) -
+                                partitioned().recent.length,
+                            ),
+                          })}
+                    </button>
+                  </Show>
                 </Show>
               </section>
             </Show>
@@ -929,9 +1021,8 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
                                     item={item}
                                     selected={isSelected(item)}
                                     density={density()}
-                                    hideOwnerTag={
-                                      group.kind !== 'today' && group.kind !== 'week' && group.kind !== 'earlier'
-                                    }
+                                    hideProjectTag={group.kind === 'project' || group.kind === 'unscoped_bots'}
+                                    hideEntityTag={group.kind === 'bot' || group.kind === 'group'}
                                     menuOpen={rowMenu()?.item.sessionId === item.sessionId}
                                     canWrite={canWriteItem(item)}
                                     nowMs={nowMs()}

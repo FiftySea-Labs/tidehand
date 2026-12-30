@@ -99,13 +99,14 @@ export interface MobileRootHeaderPrimaryAction {
   onPress: () => void;
   testID: string;
   iconSize?: number;
+  badgeDot?: boolean;
 }
 
 /**
- * Unified root tab header shared by Phone `BOTs`, `Flows`, and `Projects` tabs:
+ * Unified root tab header shared by Phone `BOTs`, `Flows`, `Projects`, and `Sessions` tabs:
  * - Upper bare-at-rest host scope eyebrow (`<ConnectionDot>` + active host + chevron)
  * - Lower 32px title row paired with uniform 36×36 circular action buttons
- *   (Inbox with two-tier badge, Workspace tools, Search, and optional Create/Sort).
+ *   (Inbox with two-tier badge, Workspace tools, Search, and optional Filter/Create).
  */
 export const MobileRootTabHeader = React.memo(function MobileRootTabHeader(props: {
   title: string;
@@ -117,6 +118,7 @@ export const MobileRootTabHeader = React.memo(function MobileRootTabHeader(props
   onOpenWorkspaceTools: () => void;
   showSearch?: boolean;
   onOpenSearch?: () => void;
+  secondaryAction?: MobileRootHeaderPrimaryAction;
   primaryAction?: MobileRootHeaderPrimaryAction;
 }) {
   const router = useRouter();
@@ -224,6 +226,46 @@ export const MobileRootTabHeader = React.memo(function MobileRootTabHeader(props
               </Pressable>
             ) : null}
 
+            {props.secondaryAction ? (
+              <Pressable
+                onPress={() => {
+                  if (Platform.OS === 'ios') {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  }
+                  props.secondaryAction?.onPress();
+                }}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={props.secondaryAction.accessibilityLabel}
+                testID={props.secondaryAction.testID}
+                style={({ pressed }) => [
+                  styles.iconActionBtn,
+                  {
+                    backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <Reicon
+                  name={props.secondaryAction.icon}
+                  color={theme.colors.text}
+                  size={props.secondaryAction.iconSize ?? 16}
+                  boxSize={20}
+                />
+                {props.secondaryAction.badgeDot ? (
+                  <View
+                    style={[
+                      styles.badgeDot,
+                      {
+                        backgroundColor: theme.colors.action,
+                        borderColor: theme.colors.background,
+                      },
+                    ]}
+                  />
+                ) : null}
+              </Pressable>
+            ) : null}
+
             {props.primaryAction ? (
               <Pressable
                 onPress={() => {
@@ -250,6 +292,17 @@ export const MobileRootTabHeader = React.memo(function MobileRootTabHeader(props
                   size={props.primaryAction.iconSize ?? 17}
                   boxSize={20}
                 />
+                {props.primaryAction.badgeDot ? (
+                  <View
+                    style={[
+                      styles.badgeDot,
+                      {
+                        backgroundColor: theme.colors.action,
+                        borderColor: theme.colors.background,
+                      },
+                    ]}
+                  />
+                ) : null}
               </Pressable>
             ) : null}
           </View>

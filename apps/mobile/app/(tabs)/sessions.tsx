@@ -16,27 +16,54 @@ import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { EXPANDED_RECENT_SESSIONS_LIMIT } from '@tidehand/composer-kit';
 import { LEGACY_DEFAULT_SESSION_SENTINEL, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { formatMobileHostDisplayName, MobileRootTabHeader } from '../../src/components/MobileRootTabHeader';
 import { MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
-import { Reicon } from '../../src/components/Reicon';
+import { Reicon, type ReiconName } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { resolveGlobalSearchNavigationHref } from '../../src/features/roster/rosterHelpers';
 import { MobileSessionCard } from '../../src/features/sessions/MobileSessionCard';
 import {
+  MobileNewSessionSheet,
+  MobileSessionActionSheet,
+  MobileSessionsFilterSheet,
+} from '../../src/features/sessions/MobileSessionsSheets';
+import {
   type MobileSessionsFlatRow,
   type MobileSessionsQuickFilter,
   useMobileSessionsOverview,
 } from '../../src/features/sessions/useMobileSessionsOverview';
-import { tMobile } from '../../src/i18n';
+import { tMobile, type MobileLanguage } from '../../src/i18n';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 const rowKeyExtractor = (row: MobileSessionsFlatRow) => row.key;
+
+function resolveGroupIcon(
+  kind: 'unscoped_bots' | 'project' | 'bot' | 'group' | 'today' | 'week' | 'earlier',
+): ReiconName {
+  if (kind === 'project') return 'folder';
+  if (kind === 'group') return 'users';
+  if (kind === 'today' || kind === 'week' || kind === 'earlier') return 'clock';
+  return 'bot';
+}
+
+function resolveGroupTitle(
+  kind: 'unscoped_bots' | 'project' | 'bot' | 'group' | 'today' | 'week' | 'earlier',
+  name: string,
+  language: MobileLanguage,
+): string {
+  if (kind === 'unscoped_bots') return tMobile(language, 'mobile.base.tabBots');
+  if (kind === 'today') return tMobile(language, 'mobile.sessions.today');
+  if (kind === 'week') return tMobile(language, 'mobile.sessions.previous7Days');
+  if (kind === 'earlier') return tMobile(language, 'mobile.sessions.earlier');
+  return name;
+}
 
 export default function SessionsTab() {
   const router = useRouter();
@@ -51,30 +78,49 @@ export default function SessionsTab() {
     language,
     activeHost,
     connectionState,
+    canWrite,
     canWriteItem,
     allowGlobalSearch,
+    bots,
+    groupChats,
     loading,
     refreshing,
     statusFilter,
     setStatusFilter,
+    groupBy,
+    setGroupBy,
+    density,
+    setDensity,
     includeAutomation,
     setIncludeAutomation,
+    hasNonDefaultFilter,
     quickFilter,
     setQuickFilter,
     query,
     setQuery,
+    recentExpanded,
+    setRecentExpanded,
+    nowMs,
     collapsedGroups,
     toggleGroupCollapsed,
     partitioned,
     refresh,
     togglePin,
     markSessionRead,
+    stopSession,
+    renameSession,
+    regenerateTitle,
     archiveSession,
     restoreSession,
+    deleteSession,
+    createSession,
   } = model;
 
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showWorkspaceTools, setShowWorkspaceTools] = useState(false);
+  const [showFilterSheet, setShowFilterSheet] = useState(false);
+  const [showNewSessionSheet, setShowNewSessionSheet] = useState(false);
+  const [actionItem, setActionItem] = useState<UnifiedSessionItemDto | null>(null);
 
   const openSession = useCallback(
     (item: UnifiedSessionItemDto) => {
@@ -95,146 +141,137 @@ export default function SessionsTab() {
 
   const openSessionActions = useCallback(
     (item: UnifiedSessionItemDto) => {
-      const writable = canWriteItem(item);
-      if (!writable && !item.projectId) return;
+      if (!canWriteItem(item) && !item.projectId) return;
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       }
-      const isUnread =
-        item.runtimeSummary.unreadDone || item.runtimeSummary.hasUnreadMessage || item.runtimeSummary.state === 'error';
-      Alert.alert(item.title, undefined, [
-        ...(writable && !item.archived
-          ? [
-              {
-                text: tMobile(language, item.pinned ? 'mobile.sessions.unpin' : 'mobile.sessions.pin'),
-                onPress: () => void togglePin(item),
-              },
-              ...(isUnread
-                ? [
-                    {
-                      text: tMobile(language, 'mobile.sessions.markRead'),
-                      onPress: () => void markSessionRead(item),
-                    },
-                  ]
-                : []),
-            ]
-          : []),
-        ...(item.projectId
-          ? [
-              {
-                text: tMobile(language, 'mobile.sessions.openInProject'),
-                onPress: () =>
-                  router.push(
-                    `/projects/${encodeURIComponent(item.projectId!)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href,
-                  ),
-              },
-            ]
-          : []),
-        ...(writable
-          ? [
-              {
-                text: tMobile(language, item.archived ? 'mobile.sessions.restore' : 'mobile.sessions.archive'),
-                onPress: () => (item.archived ? void restoreSession(item) : void archiveSession(item)),
-              },
-            ]
-          : []),
-        { text: tMobile(language, 'mobile.sessions.cancel'), style: 'cancel' },
-      ]);
+      setActionItem(item);
     },
-    [archiveSession, canWriteItem, language, markSessionRead, restoreSession, router, togglePin],
+    [canWriteItem],
   );
 
-  const openFilterSheet = useCallback(() => {
-    Alert.alert(tMobile(language, 'mobile.sessions.filterTitle'), undefined, [
-      {
-        text: tMobile(language, 'mobile.sessions.statusActive'),
-        onPress: () => setStatusFilter('active'),
-      },
-      {
-        text: tMobile(language, 'mobile.sessions.statusRunning'),
-        onPress: () => {
-          setStatusFilter('running');
-          setQuickFilter('all');
-        },
-      },
-      {
-        text: tMobile(language, 'mobile.sessions.statusArchived'),
-        onPress: () => {
-          setStatusFilter('archived');
-          setQuickFilter('all');
-        },
-      },
-      {
-        text: `${includeAutomation ? '✓ ' : ''}${tMobile(language, 'mobile.sessions.showAutomation')}`,
-        onPress: () => setIncludeAutomation(!includeAutomation),
-      },
-      { text: tMobile(language, 'mobile.sessions.cancel'), style: 'cancel' },
-    ]);
-  }, [includeAutomation, language, setIncludeAutomation, setQuickFilter, setStatusFilter]);
+  const handleCreateSession = useCallback(
+    async (target: { kind: 'bot' | 'group'; entityId: string }) => {
+      try {
+        const created = await createSession(target);
+        if (!created) return;
+        const q = `?sessionId=${encodeURIComponent(created.sessionId)}`;
+        if (created.kind === 'group') {
+          router.push(`/groups/${encodeURIComponent(created.entityId)}${q}` as Href);
+        } else {
+          router.push(`/bots/${encodeURIComponent(created.entityId)}${q}` as Href);
+        }
+      } catch {
+        Alert.alert(tMobile(language, 'mobile.sessions.actionFailed'));
+      }
+    },
+    [createSession, language, router],
+  );
 
   const flatRows = useMemo<MobileSessionsFlatRow[]>(() => {
     const rows: MobileSessionsFlatRow[] = [];
     const showAll = quickFilter === 'all';
+    const hasSearch = query.trim().length > 0;
 
     if ((showAll || quickFilter === 'attention') && partitioned.needsAttention.length > 0) {
+      const collapsed = showAll && Boolean(collapsedGroups['sec:attention']) && !hasSearch;
       rows.push({
         key: 'sec:attention',
         kind: 'sectionHeader',
+        zoneKey: 'sec:attention',
         title: tMobile(language, 'mobile.sessions.needsYou'),
         count: partitioned.needsAttention.length,
+        collapsible: showAll,
+        collapsed,
       });
-      for (const item of partitioned.needsAttention) {
-        rows.push({
-          key: `att:${item.kind}:${item.entityId}:${item.sessionId}`,
-          kind: 'session',
-          item,
-          hideOwnerTag: false,
-        });
+      if (!collapsed) {
+        for (const item of partitioned.needsAttention) {
+          rows.push({
+            key: `att:${item.kind}:${item.entityId}:${item.sessionId}`,
+            kind: 'session',
+            item,
+            hideProjectTag: false,
+            hideEntityTag: false,
+          });
+        }
       }
     }
 
     if ((showAll || quickFilter === 'pinned') && partitioned.pinned.length > 0) {
+      const collapsed = showAll && Boolean(collapsedGroups['sec:pinned']) && !hasSearch;
       rows.push({
         key: 'sec:pinned',
         kind: 'sectionHeader',
+        zoneKey: 'sec:pinned',
         title: tMobile(language, 'mobile.sessions.pinned'),
         count: partitioned.pinned.length,
+        collapsible: showAll,
+        collapsed,
       });
-      for (const item of partitioned.pinned) {
-        rows.push({
-          key: `pin:${item.kind}:${item.entityId}:${item.sessionId}`,
-          kind: 'session',
-          item,
-          hideOwnerTag: false,
-        });
+      if (!collapsed) {
+        for (const item of partitioned.pinned) {
+          rows.push({
+            key: `pin:${item.kind}:${item.entityId}:${item.sessionId}`,
+            kind: 'session',
+            item,
+            hideProjectTag: false,
+            hideEntityTag: false,
+          });
+        }
       }
     }
 
     if (showAll && partitioned.recent.length > 0) {
+      const collapsed = Boolean(collapsedGroups['sec:recent']) && !hasSearch;
       rows.push({
         key: 'sec:recent',
         kind: 'sectionHeader',
+        zoneKey: 'sec:recent',
         title: tMobile(language, 'mobile.sessions.recent'),
+        count: partitioned.recentTotal,
+        collapsible: true,
+        collapsed,
       });
-      for (const item of partitioned.recent) {
-        rows.push({
-          key: `rec:${item.kind}:${item.entityId}:${item.sessionId}`,
-          kind: 'session',
-          item,
-          hideOwnerTag: false,
-        });
+      if (!collapsed) {
+        for (const item of partitioned.recent) {
+          rows.push({
+            key: `rec:${item.kind}:${item.entityId}:${item.sessionId}`,
+            kind: 'session',
+            item,
+            hideProjectTag: false,
+            hideEntityTag: false,
+          });
+        }
+        if (partitioned.hasMoreRecent || recentExpanded) {
+          const remainingCount = Math.max(
+            1,
+            Math.min(EXPANDED_RECENT_SESSIONS_LIMIT, partitioned.recentTotal) - partitioned.recent.length,
+          );
+          rows.push({
+            key: 'sec:recent:toggle',
+            kind: 'recentToggle',
+            expanded: recentExpanded,
+            remainingCount,
+          });
+        }
       }
     }
 
     if ((showAll || quickFilter === 'workspaces') && partitioned.groups.length > 0) {
+      const workspacesTitle =
+        groupBy === 'entity'
+          ? tMobile(language, 'mobile.sessions.groupByEntity')
+          : groupBy === 'timeline'
+            ? tMobile(language, 'mobile.sessions.groupByTimeline')
+            : tMobile(language, 'mobile.sessions.workspaces');
       rows.push({
         key: 'sec:workspaces',
         kind: 'sectionHeader',
-        title: tMobile(language, 'mobile.sessions.workspaces'),
+        title: workspacesTitle,
       });
       for (const group of partitioned.groups) {
-        const collapsed = Boolean(collapsedGroups[group.id]) && !query.trim();
-        const title = group.kind === 'unscoped_bots' ? tMobile(language, 'mobile.base.tabBots') : group.name;
+        const collapsed = Boolean(collapsedGroups[group.id]) && !hasSearch;
+        const title = resolveGroupTitle(group.kind, group.name, language);
         rows.push({
           key: `ws:${group.id}`,
           kind: 'workspaceHeader',
@@ -245,12 +282,15 @@ export default function SessionsTab() {
           collapsed,
         });
         if (!collapsed) {
+          const hideProjectTag = group.kind === 'project' || group.kind === 'unscoped_bots';
+          const hideEntityTag = group.kind === 'bot' || group.kind === 'group';
           for (const item of group.items) {
             rows.push({
               key: `ws:${group.id}:${item.kind}:${item.entityId}:${item.sessionId}`,
               kind: 'session',
               item,
-              hideOwnerTag: true,
+              hideProjectTag,
+              hideEntityTag,
             });
           }
         }
@@ -258,11 +298,39 @@ export default function SessionsTab() {
     }
 
     return rows;
-  }, [collapsedGroups, language, partitioned, query, quickFilter]);
+  }, [collapsedGroups, groupBy, language, partitioned, query, quickFilter, recentExpanded]);
 
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<MobileSessionsFlatRow>) => {
       if (item.kind === 'sectionHeader') {
+        if (item.collapsible && item.zoneKey) {
+          const zoneKey = item.zoneKey;
+          return (
+            <Pressable
+              testID={`sessions.section.${zoneKey}`}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: !item.collapsed }}
+              onPress={() => toggleGroupCollapsed(zoneKey)}
+              style={({ pressed }) => [
+                styles.sectionHeadBtn,
+                { backgroundColor: pressed ? theme.colors.quiet : 'transparent' },
+              ]}
+            >
+              <View style={styles.sectionHeadLeft}>
+                <Reicon
+                  name={item.collapsed ? 'chevronRight' : 'chevronDown'}
+                  color={theme.colors.muted}
+                  size={13}
+                  boxSize={14}
+                />
+                <Text style={[styles.sectionHeadText, { color: theme.colors.muted }]}>{item.title}</Text>
+              </View>
+              {typeof item.count === 'number' ? (
+                <Text style={[styles.sectionHeadCount, { color: theme.colors.muted }]}>{item.count}</Text>
+              ) : null}
+            </Pressable>
+          );
+        }
         return (
           <View style={styles.sectionHead}>
             <Text style={[styles.sectionHeadText, { color: theme.colors.muted }]}>{item.title}</Text>
@@ -272,17 +340,38 @@ export default function SessionsTab() {
           </View>
         );
       }
+      if (item.kind === 'recentToggle') {
+        return (
+          <Pressable
+            testID="sessions.recentToggle"
+            accessibilityRole="button"
+            onPress={() => setRecentExpanded((v) => !v)}
+            style={({ pressed }) => [
+              styles.recentToggleBtn,
+              { backgroundColor: pressed ? theme.colors.quiet : 'transparent' },
+            ]}
+          >
+            <Text style={[styles.recentToggleText, { color: theme.colors.muted }]}>
+              {item.expanded
+                ? tMobile(language, 'mobile.sessions.showLess')
+                : tMobile(language, 'mobile.sessions.showMoreCount', { count: item.remainingCount })}
+            </Text>
+          </Pressable>
+        );
+      }
       if (item.kind === 'workspaceHeader') {
         return (
           <Pressable
             onPress={() => toggleGroupCollapsed(item.id)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: !item.collapsed }}
             style={({ pressed }) => [
               styles.wsHeader,
               { backgroundColor: pressed ? theme.colors.quiet : 'transparent' },
             ]}
           >
             <Reicon name={item.collapsed ? 'chevronRight' : 'chevronDown'} color={theme.colors.muted} size={14} />
-            <Reicon name={item.groupKind === 'project' ? 'folder' : 'bot'} color={theme.colors.muted} size={14} />
+            <Reicon name={resolveGroupIcon(item.groupKind)} color={theme.colors.muted} size={14} />
             <Text numberOfLines={1} style={[styles.wsHeaderTitle, { color: theme.colors.text }]}>
               {item.title}
             </Text>
@@ -293,7 +382,10 @@ export default function SessionsTab() {
       return (
         <MobileSessionCard
           item={item.item}
-          hideOwnerTag={item.hideOwnerTag}
+          density={density}
+          hideProjectTag={item.hideProjectTag}
+          hideEntityTag={item.hideEntityTag}
+          nowMs={nowMs}
           language={language}
           theme={theme}
           onPress={openSession}
@@ -301,7 +393,7 @@ export default function SessionsTab() {
         />
       );
     },
-    [language, openSession, openSessionActions, theme, toggleGroupCollapsed],
+    [density, language, nowMs, openSession, openSessionActions, setRecentExpanded, theme, toggleGroupCollapsed],
   );
 
   // On iPad Expanded split-view, `TabletSessionsMasterPane` renders the live list beside this Detail pane.
@@ -338,6 +430,8 @@ export default function SessionsTab() {
     { id: 'workspaces', label: tMobile(language, 'mobile.sessions.workspaces') },
   ];
 
+  const canCreateSession = canWrite && (bots.length > 0 || groupChats.length > 0);
+
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
       <MobileRootTabHeader
@@ -350,12 +444,24 @@ export default function SessionsTab() {
         onOpenWorkspaceTools={() => setShowWorkspaceTools(true)}
         showSearch={allowGlobalSearch}
         onOpenSearch={() => setShowGlobalSearch(true)}
-        primaryAction={{
+        secondaryAction={{
           icon: 'sliders',
-          accessibilityLabel: tMobile(language, 'mobile.sessions.toggleArchived'),
-          onPress: openFilterSheet,
+          accessibilityLabel: tMobile(language, 'mobile.sessions.filterAndDisplay'),
+          onPress: () => setShowFilterSheet(true),
           testID: 'sessions.toggleArchived',
+          badgeDot: hasNonDefaultFilter,
         }}
+        primaryAction={
+          canCreateSession
+            ? {
+                icon: 'squarePen',
+                accessibilityLabel: tMobile(language, 'mobile.sessions.newSession'),
+                onPress: () => setShowNewSessionSheet(true),
+                testID: 'sessions.newSession',
+                iconSize: 16,
+              }
+            : undefined
+        }
       />
 
       {statusFilter !== 'active' ? (
@@ -372,7 +478,11 @@ export default function SessionsTab() {
             <Text style={[styles.filterBannerText, { color: theme.colors.accent }]}>
               {statusFilter === 'archived'
                 ? tMobile(language, 'mobile.sessions.viewingArchived')
-                : tMobile(language, 'mobile.sessions.statusRunning')}
+                : statusFilter === 'running'
+                  ? tMobile(language, 'mobile.sessions.statusRunning')
+                  : statusFilter === 'attention'
+                    ? tMobile(language, 'mobile.sessions.needsYou')
+                    : tMobile(language, 'mobile.sessions.statusAll')}
             </Text>
             <Text style={[styles.filterBannerAction, { color: theme.colors.accent }]}>
               {tMobile(language, 'mobile.sessions.backToActive')}
@@ -455,6 +565,53 @@ export default function SessionsTab() {
             </Text>
           </View>
         }
+      />
+
+      <MobileSessionsFilterSheet
+        visible={showFilterSheet}
+        language={language}
+        statusFilter={statusFilter}
+        groupBy={groupBy}
+        density={density}
+        includeAutomation={includeAutomation}
+        onSelectStatusFilter={(next) => {
+          setStatusFilter(next);
+          setQuickFilter('all');
+        }}
+        onSelectGroupBy={setGroupBy}
+        onToggleDensity={() => setDensity(density === 'compact' ? 'comfortable' : 'compact')}
+        onToggleAutomation={() => setIncludeAutomation(!includeAutomation)}
+        onClose={() => setShowFilterSheet(false)}
+      />
+
+      <MobileSessionActionSheet
+        item={actionItem}
+        language={language}
+        canWrite={actionItem ? canWriteItem(actionItem) : false}
+        onClose={() => setActionItem(null)}
+        onStop={(item) => void stopSession(item)}
+        onTogglePin={(item) => void togglePin(item)}
+        onRename={renameSession}
+        onRegenerateTitle={(item) => void regenerateTitle(item)}
+        onMarkRead={(item) => void markSessionRead(item)}
+        onOpenInProject={(item) => {
+          if (!item.projectId) return;
+          router.push(
+            `/projects/${encodeURIComponent(item.projectId)}?sessionId=${encodeURIComponent(item.sessionId)}` as Href,
+          );
+        }}
+        onArchive={(item) => void archiveSession(item)}
+        onRestore={(item) => void restoreSession(item)}
+        onDelete={deleteSession}
+      />
+
+      <MobileNewSessionSheet
+        visible={showNewSessionSheet}
+        language={language}
+        bots={bots}
+        groupChats={groupChats}
+        onCreate={(target) => void handleCreateSession(target)}
+        onClose={() => setShowNewSessionSheet(false)}
       />
 
       <GlobalSearchModal
@@ -553,6 +710,20 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 4,
   },
+  sectionHeadBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginTop: 6,
+    borderRadius: 9,
+  },
+  sectionHeadLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
   sectionHeadText: {
     fontSize: 12,
     fontWeight: '600',
@@ -560,6 +731,19 @@ const styles = StyleSheet.create({
   sectionHeadCount: {
     fontSize: 11.5,
     fontVariant: ['tabular-nums'],
+  },
+  recentToggleBtn: {
+    alignSelf: 'flex-start',
+    marginLeft: 10,
+    marginTop: 2,
+    marginBottom: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  recentToggleText: {
+    fontSize: 12,
+    fontWeight: '500',
   },
   wsHeader: {
     flexDirection: 'row',

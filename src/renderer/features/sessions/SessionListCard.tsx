@@ -1,15 +1,24 @@
-import { formatSessionModelBadge, type SessionHubDensity, type SessionHubItemLike } from '@tidehand/composer-kit';
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import {
+  formatSessionCardTime,
+  formatSessionModelBadge,
+  resolveSessionCardSnippet,
+  type SessionHubDensity,
+  type SessionHubItemLike,
+} from '@tidehand/composer-kit';
 import { Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
-import { Icon } from '../../ui/icons';
-import { formatCompactSessionTime } from '../bots/session-grouping';
+import { Icon, type IconName } from '../../ui/icons';
+import { Avatar } from '../bots/Avatar';
 
 export interface SessionListCardProps {
   item: SessionHubItemLike;
   selected: boolean;
   density: SessionHubDensity;
-  /** Hide owning project / bot badge inside workspace or entity group headers to avoid redundancy. */
-  hideOwnerTag?: boolean;
+  /** Hide owning project tag inside a specific project folder to avoid redundancy. */
+  hideProjectTag?: boolean;
+  /** Hide owning BOT / group name inside an entity-grouped folder to avoid redundancy. */
+  hideEntityTag?: boolean;
   menuOpen?: boolean;
   canWrite?: boolean;
   nowMs: number;
@@ -23,43 +32,80 @@ export interface SessionListCardProps {
 
 /**
  * Zero-box-in-box unified session row following TideHand Stone hierarchy:
- * - Line 1: single 6-state indicator + title + pin star + tabular-nums time (swaps in-place on hover/focus)
- * - Line 2: <=2 line sanitized plain-text snippet (hidden in compact density)
- * - Line 3: source/model pill on left + tabular-nums turn count on right
+ * - Line 1: single 6-state indicator + subtle origin icon (schedule/channel/call/group) + title + pin star + relative time (swaps in-place on hover/focus)
+ * - Line 2: role-aware de-duplicated <=2-line snippet (hidden in compact density)
+ * - Line 3: layered entity avatar/name + optional project + model on left; optional status badge + tabular-nums turn count on right
  */
 export function SessionListCard(props: SessionListCardProps) {
   const { t, formatError } = usePreferences();
   const state = () => props.item.runtimeSummary?.state ?? 'idle';
-  const snippetText = () => {
-    if (state() === 'error' && props.item.runtimeSummary?.lastError) {
-      const formatted = formatError(props.item.runtimeSummary.lastError).message;
-      return formatted || props.item.lastMessagePreview;
-    }
-    return props.item.lastMessagePreview;
-  };
   const isRunning = () => state() === 'running';
   const hasStateIndicator = () => state() !== 'idle';
 
+  const originMeta = (): { icon: IconName; label: string } | undefined => {
+    if (props.item.purpose === 'schedule') {
+      return { icon: 'clock', label: t('desktop.sessions.scheduleSource') };
+    }
+    if (props.item.purpose === 'channel') {
+      return { icon: 'globe', label: t('desktop.sessions.channelSource') };
+    }
+    if (props.item.purpose === 'call') {
+      return { icon: 'mic', label: t('desktop.sessions.callSource') };
+    }
+    if (props.item.kind === 'group') {
+      return { icon: 'users', label: t('desktop.sessions.groupSource') };
+    }
+    return undefined;
+  };
+
+  const snippet = () => {
+    const formattedError =
+      state() === 'error' && props.item.runtimeSummary?.lastError
+        ? formatError(props.item.runtimeSummary.lastError).message
+        : undefined;
+    return resolveSessionCardSnippet(props.item, {
+      youPrefix: t('desktop.sessions.youPrefix'),
+      sentNoReply: t('desktop.sessions.sentNoReply'),
+      generatingReply: t('desktop.sessions.generatingReply'),
+      waitingForYou: t('desktop.sessions.waitingForYou'),
+      ...(formattedError ? { formattedError } : {}),
+    });
+  };
+
   const compactTime = () =>
-    formatCompactSessionTime(props.item.updatedAt, props.nowMs, {
+    formatSessionCardTime(props.item.updatedAt, props.nowMs, {
       justNow: t('desktop.sessions.justNow'),
       yesterday: t('desktop.sessions.yesterday'),
     });
 
-  const modelBadge = () => formatSessionModelBadge(props.item.modelLabel, props.item.reasoningEffort);
+  const fullTimestampTooltip = () => new Date(props.item.updatedAt).toLocaleString();
 
-  const metaPillText = () => {
-    const model = modelBadge();
-    if (props.hideOwnerTag) {
-      if (props.item.projectId && props.item.entityName) {
-        return model ? `${props.item.entityName} · ${model}` : props.item.entityName;
-      }
-      return model ?? props.item.entityName;
+  const fullModelBadge = () => formatSessionModelBadge(props.item.modelLabel, props.item.reasoningEffort);
+  const shortModelLabel = () => props.item.modelLabel?.trim() || undefined;
+  const showEntity = () => !props.hideEntityTag && Boolean(props.item.entityName);
+  const showProject = () => !props.hideProjectTag && Boolean(props.item.projectName);
+
+  const metaTooltip = () => {
+    const parts: string[] = [];
+    if (props.item.entityName) parts.push(props.item.entityName);
+    if (props.item.projectName) parts.push(props.item.projectName);
+    const model = fullModelBadge();
+    if (model) parts.push(model);
+    return parts.join(' · ');
+  };
+
+  const statusBadge = (): { label: string; kind: 'awaiting' | 'queued' | 'plan' } | undefined => {
+    if (state() === 'awaiting') {
+      return { label: t('desktop.sessions.needsYou'), kind: 'awaiting' };
     }
-    const owner = props.item.projectName
-      ? `${props.item.projectName} · ${props.item.entityName}`
-      : props.item.entityName;
-    return model ? `${owner} · ${model}` : owner;
+    const queued = props.item.runtimeSummary?.queuedCount ?? 0;
+    if (isRunning() && queued > 0) {
+      return { label: t('desktop.sessions.queuedCount', { count: queued }), kind: 'queued' };
+    }
+    if (props.item.runtimeSummary?.planMode) {
+      return { label: t('desktop.sessions.planModeBadge'), kind: 'plan' };
+    }
+    return undefined;
   };
 
   const turnLabel = () =>
@@ -116,7 +162,18 @@ export function SessionListCard(props: SessionListCardProps) {
           </span>
         </Show>
 
-        <span class="session-hub-row-title" title={props.item.title}>
+        <Show when={originMeta()}>
+          {(origin) => (
+            <span class="session-hub-origin-icon" title={origin().label} aria-label={origin().label}>
+              <Icon name={origin().icon} size="xs" />
+            </span>
+          )}
+        </Show>
+
+        <span
+          class={['session-hub-row-title', { 'is-naming': Boolean(props.item.titleNaming) }]}
+          title={props.item.title}
+        >
           {props.item.title}
         </span>
 
@@ -125,7 +182,9 @@ export function SessionListCard(props: SessionListCardProps) {
             <Show when={props.item.pinned && !props.item.archived}>
               <Icon name="star" size="xs" class="session-hub-pin-star" />
             </Show>
-            <span class="session-hub-row-time">{compactTime()}</span>
+            <span class="session-hub-row-time" title={fullTimestampTooltip()}>
+              {compactTime()}
+            </span>
           </div>
 
           <div class="session-hub-row-actions" onClick={(event) => event.stopPropagation()}>
@@ -175,20 +234,74 @@ export function SessionListCard(props: SessionListCardProps) {
         </div>
       </div>
 
-      <Show when={props.density === 'comfortable' && snippetText()}>
-        {(snippet) => (
-          <div class={['session-hub-row-snippet', { 'is-indented': hasStateIndicator() }]}>{snippet()}</div>
+      <Show when={props.density === 'comfortable' && snippet()}>
+        {(entry) => (
+          <div
+            class={[
+              'session-hub-row-snippet',
+              {
+                'is-indented': hasStateIndicator(),
+                'is-error': entry().tone === 'error',
+                'is-muted': entry().tone === 'muted',
+              },
+            ]}
+          >
+            {entry().text}
+          </div>
         )}
       </Show>
 
-      <div class={['session-hub-row-meta', { 'is-indented': hasStateIndicator() }]}>
-        <span class="session-hub-meta-pill" title={metaPillText()}>
-          <Show when={props.item.kind === 'group'}>
-            <Icon name="users" size="xs" class="session-hub-meta-icon" />
+      <div class={['session-hub-row-meta', { 'is-indented': hasStateIndicator() }]} title={metaTooltip()}>
+        <div class="session-hub-meta-left">
+          <Show when={showEntity()}>
+            <span class="session-hub-meta-entity">
+              <Show
+                when={props.item.kind === 'bot'}
+                fallback={<Icon name="users" size="xs" class="session-hub-meta-icon" />}
+              >
+                <Avatar
+                  bot={{
+                    id: props.item.entityId,
+                    name: props.item.entityName,
+                    avatarColor: props.item.entityAvatarColor,
+                    avatar: props.item.entityAvatar as EntityAvatarConfig | undefined,
+                  }}
+                  size="mini"
+                  alive={false}
+                  class="session-hub-meta-avatar"
+                />
+              </Show>
+              <span class="session-hub-meta-entity-name">{props.item.entityName}</span>
+            </span>
           </Show>
-          <span class="session-hub-meta-text">{metaPillText()}</span>
-        </span>
-        <span class="session-hub-row-turns">{turnLabel()}</span>
+
+          <Show when={showProject()}>
+            <span class="session-hub-meta-project">
+              <Icon name="folder" size="xs" class="session-hub-meta-icon" />
+              <span class="session-hub-meta-project-name">{props.item.projectName}</span>
+            </span>
+          </Show>
+
+          <Show when={shortModelLabel()}>
+            {(model) => (
+              <span class="session-hub-meta-model">
+                <Show when={showEntity() || showProject()}>
+                  <span class="session-hub-meta-dot" aria-hidden="true">
+                    ·
+                  </span>
+                </Show>
+                <span class="session-hub-meta-model-name">{model()}</span>
+              </span>
+            )}
+          </Show>
+        </div>
+
+        <div class="session-hub-meta-right">
+          <Show when={statusBadge()}>
+            {(badge) => <span class={['session-hub-status-badge', `is-${badge().kind}`]}>{badge().label}</span>}
+          </Show>
+          <span class="session-hub-row-turns">{turnLabel()}</span>
+        </div>
       </div>
     </div>
   );

@@ -23,6 +23,8 @@ import {
 } from '../../../shared/host';
 import type { ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { modelRoutes } from '../../models/provider-pools';
+import { defaultSelection } from '../../models/settings';
 import { isProjectPrivacyIsolated, isSessionVisibleForActiveProject } from '../../policy/project-privacy';
 import { redactInlineSecrets } from '../../policy/redact';
 import {
@@ -107,33 +109,71 @@ function resolveCallerPrincipalId(input: Data): string {
   return OWNER_PRINCIPAL_ID;
 }
 
+interface ResolvedRouteLabel {
+  name: string;
+  effort?: string;
+}
+
+function stripProviderPrefix(rawModel: string): string {
+  const slashIdx = rawModel.lastIndexOf('/');
+  return slashIdx >= 0 && slashIdx < rawModel.length - 1 ? rawModel.slice(slashIdx + 1) : rawModel;
+}
+
 function resolveFriendlyModelLabel(
   selection: ModelSelection | undefined,
   modelNamesById: ReadonlyMap<string, string>,
+  routesById: ReadonlyMap<string, ResolvedRouteLabel>,
 ): { modelLabel?: string; reasoningEffort?: string } {
   if (!selection) return {};
-  const rawModel =
-    selection.kind === 'direct' && typeof selection.modelId === 'string'
-      ? selection.modelId.trim()
-      : selection.kind === 'modelRoute' && typeof selection.routeId === 'string'
-        ? selection.routeId.trim()
-        : '';
   let modelLabel: string | undefined;
-  if (rawModel) {
-    const exact = modelNamesById.get(rawModel);
-    if (exact) {
-      modelLabel = exact;
-    } else {
-      const slashIdx = rawModel.lastIndexOf('/');
-      modelLabel = slashIdx >= 0 && slashIdx < rawModel.length - 1 ? rawModel.slice(slashIdx + 1) : rawModel;
+  let fallbackEffort: string | undefined;
+  if (selection.kind === 'direct' && typeof selection.modelId === 'string') {
+    const rawModel = selection.modelId.trim();
+    if (rawModel) {
+      modelLabel = modelNamesById.get(rawModel) ?? stripProviderPrefix(rawModel);
+    }
+  } else if (
+    (selection.kind === 'modelRoute' || selection.kind === 'providerRoute') &&
+    typeof selection.routeId === 'string'
+  ) {
+    const rawRoute = selection.routeId.trim();
+    if (rawRoute) {
+      const route = routesById.get(rawRoute);
+      if (route) {
+        modelLabel = route.name;
+        fallbackEffort = route.effort;
+      } else {
+        modelLabel = modelNamesById.get(rawRoute) ?? stripProviderPrefix(rawRoute);
+      }
     }
   }
-  const reasoningEffort =
+  const explicitEffort =
     typeof selection.effort === 'string' && selection.effort.trim() ? selection.effort.trim() : undefined;
+  const reasoningEffort = explicitEffort ?? fallbackEffort;
   return {
     ...(modelLabel ? { modelLabel } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
   };
+}
+
+function buildRouteLabelMap(
+  store: Store,
+  modelNamesById: ReadonlyMap<string, string>,
+): Map<string, ResolvedRouteLabel> {
+  const map = new Map<string, ResolvedRouteLabel>();
+  for (const route of modelRoutes(store)) {
+    if (route.removed) continue;
+    const explicitName = route.name?.trim();
+    const firstModelId = route.candidates
+      ?.find((c) => typeof c.modelId === 'string' && c.modelId.trim())
+      ?.modelId?.trim();
+    const candidateName = firstModelId ? (modelNamesById.get(firstModelId) ?? stripProviderPrefix(firstModelId)) : '';
+    const resolvedName = explicitName || candidateName;
+    if (!resolvedName) continue;
+    const effort = typeof route.effort === 'string' && route.effort.trim() ? route.effort.trim() : undefined;
+    map.set(route.id, { name: resolvedName, ...(effort ? { effort } : {}) });
+  }
+  return map;
 }
 
 /**
@@ -182,8 +222,15 @@ function cleanPreviewFromGroupMessage(msg: StoredPreviewGroupMessage | undefined
         cardAction: msg.cardAction,
       })
     : msg.text;
-  const preview = sanitizeSessionPreviewText(redactInlineSecrets(plain));
-  return preview ? { preview, role } : {};
+  let preview = sanitizeSessionPreviewText(redactInlineSecrets(plain));
+  if (!preview) return {};
+  if (!isUser) {
+    const senderName = msg.sender?.displayName?.trim();
+    if (senderName && !preview.startsWith(`${senderName}:`) && !preview.startsWith(`${senderName}：`)) {
+      preview = sanitizeSessionPreviewText(`${senderName}: ${preview}`);
+    }
+  }
+  return { preview, role };
 }
 
 function buildModelNameMap(store: Store): Map<string, string> {
@@ -250,6 +297,8 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
   }
 
   const modelNamesById = buildModelNameMap(store);
+  const routesById = buildRouteLabelMap(store, modelNamesById);
+  const workspaceDefaultSelection = defaultSelection(store, 'bot');
 
   // Collect active and bounded recent runs via indexed queries (avoiding full-table `runs` scans).
   const botRunsBySession = new Map<string, Run[]>();
@@ -409,8 +458,8 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
       ...(hasRecentError && latestRunErrorAt > 0 ? { lastErrorAt: latestRunErrorAt } : {}),
     };
 
-    const effectiveSelection = sess.modelOverride ?? bot.selection;
-    const { modelLabel, reasoningEffort } = resolveFriendlyModelLabel(effectiveSelection, modelNamesById);
+    const effectiveSelection = sess.modelOverride ?? bot.selection ?? workspaceDefaultSelection;
+    const { modelLabel, reasoningEffort } = resolveFriendlyModelLabel(effectiveSelection, modelNamesById, routesById);
     const updatedAt = Math.max(sess.updatedAt ?? 0, sess.lastAssistantMessageAt ?? 0, sess.createdAt ?? 0);
 
     builtBotCandidates.push({
@@ -504,7 +553,11 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
     const leadBot =
       (gc.leadBotId ? botsById.get(gc.leadBotId) : undefined) ??
       (gc.memberBotIds?.[0] ? botsById.get(gc.memberBotIds[0]) : undefined);
-    const { modelLabel, reasoningEffort } = resolveFriendlyModelLabel(leadBot?.selection, modelNamesById);
+    const { modelLabel, reasoningEffort } = resolveFriendlyModelLabel(
+      leadBot?.selection ?? workspaceDefaultSelection,
+      modelNamesById,
+      routesById,
+    );
     const updatedAt = Math.max(gSess.updatedAt ?? 0, gSess.lastBotMessageAt ?? 0, gSess.createdAt ?? 0);
 
     builtGroupCandidates.push({

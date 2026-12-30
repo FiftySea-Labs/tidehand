@@ -146,4 +146,148 @@ describe('Desktop SessionsSidebar unified conversation hub', () => {
     searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     expect(onSearch).toHaveBeenCalledWith('Release');
   });
+
+  it('collapses Recent with persistence, keeps Show less visible for 6..20 items, and preserves BOT names inside unscoped BOTs group', async () => {
+    const now = 1_767_000_000_000;
+    const manyRecent: SessionsOverviewResponseDto = {
+      schemaVersion: 1,
+      generatedAt: now,
+      items: Array.from({ length: 8 }, (_, idx) => ({
+        sessionId: `sess-r-${idx + 1}`,
+        kind: 'bot' as const,
+        entityId: 'bot-maker',
+        entityName: 'Hardware Maker',
+        title: idx === 0 ? 'Turret clip snapped off #2' : `Recent Topic ${idx + 1}`,
+        purpose: idx === 1 ? ('schedule' as const) : ('chat' as const),
+        pinned: false,
+        archived: false,
+        createdAt: now - (idx + 1) * 60_000,
+        updatedAt: now - (idx + 1) * 60_000,
+        lastMessagePreview: idx === 0 ? 'Turret clip snapped off' : `Summary ${idx + 1}`,
+        lastMessageRole: idx === 0 ? ('user' as const) : ('assistant' as const),
+        turnCount: idx + 1,
+        modelLabel: 'GPT-6.3-Astra',
+        reasoningEffort: 'max',
+        runtimeSummary: {
+          state: 'idle' as const,
+          queuedCount: 0,
+          pendingAttentionCount: 0,
+          unreadDone: false,
+        },
+      })),
+      workspaces: [{ id: 'unscoped_bots', kind: 'unscoped_bots', name: '', sessionCount: 8 }],
+      counts: { needsAttention: 0, pinned: 0, activeTotal: 8, archivedTotal: 0 },
+    };
+
+    view = renderWithProviders(
+      () => (
+        <SessionsSidebar
+          overview={manyRecent}
+          loading={false}
+          bots={[]}
+          groupChats={[]}
+          projects={[]}
+          activeHostId="local"
+          remoteHosts={[]}
+          canWrite
+          statusFilter="active"
+          includeAutomation
+          onStatusFilterChange={() => {}}
+          onIncludeAutomationChange={() => {}}
+          onRefresh={() => {}}
+          onSearch={() => {}}
+          onNavigate={() => {}}
+        />
+      ),
+      { language: 'en' },
+    );
+    await flushUi();
+
+    const recentSection = view.container.querySelector<HTMLElement>('section[aria-label="Recent"]')!;
+    // Defaults to 5 visible rows out of 8 total
+    expect(recentSection.querySelectorAll('.session-hub-row').length).toBe(5);
+    // Verbatim user title echo is replaced by status hint
+    expect(recentSection.textContent).toContain('Sent · No reply yet');
+
+    // Expanding 8 items still renders Show less (regression fix for 6..30 total items)
+    const showMoreBtn = recentSection.querySelector<HTMLButtonElement>('.sessions-show-more-btn')!;
+    expect(showMoreBtn.textContent).toContain('Show 3 more');
+    showMoreBtn.click();
+    await flushUi();
+    expect(recentSection.querySelectorAll('.session-hub-row').length).toBe(8);
+    const showLessBtn = recentSection.querySelector<HTMLButtonElement>('.sessions-show-more-btn')!;
+    expect(showLessBtn.textContent).toContain('Show less');
+    showLessBtn.click();
+    await flushUi();
+    expect(recentSection.querySelectorAll('.session-hub-row').length).toBe(5);
+
+    // Clicking Recent header collapses the section and persists sec:recent
+    const recentToggle = recentSection.querySelector<HTMLButtonElement>('.sessions-zone-toggle')!;
+    recentToggle.click();
+    await flushUi();
+    expect(recentSection.querySelectorAll('.session-hub-row').length).toBe(0);
+    expect(localStorage.getItem('tidehand.sessionsCollapsed:local')).toContain('sec:recent');
+
+    // Unscoped BOTs group inside Workspaces MUST preserve entityName even when modelLabel is present
+    const workspacesSection = view.container.querySelector<HTMLElement>('section[aria-label="Workspaces"]')!;
+    expect(workspacesSection.textContent).toContain('Hardware Maker');
+  });
+
+  it('preserves saved Needs you collapse on initial hydration and auto-re-expands only when a new attention session arrives', async () => {
+    localStorage.setItem('tidehand.sessionsCollapsed:local', JSON.stringify(['sec:attention']));
+    const [overview, setOverview] = createSignal<SessionsOverviewResponseDto | undefined>(undefined);
+
+    view = renderWithProviders(
+      () => (
+        <SessionsSidebar
+          overview={overview()}
+          loading={false}
+          bots={[]}
+          groupChats={[]}
+          projects={[]}
+          activeHostId="local"
+          remoteHosts={[]}
+          canWrite
+          statusFilter="active"
+          includeAutomation={false}
+          onStatusFilterChange={() => {}}
+          onIncludeAutomationChange={() => {}}
+          onRefresh={() => {}}
+          onSearch={() => {}}
+          onNavigate={() => {}}
+        />
+      ),
+      { language: 'en' },
+    );
+    await flushUi();
+
+    // First hydration with pre-existing attention item keeps sec:attention collapsed
+    setOverview(SAMPLE_OVERVIEW);
+    await flushUi();
+    const attentionSection = view.container.querySelector<HTMLElement>('section[aria-label="Needs you"]')!;
+    expect(attentionSection.querySelectorAll('.session-hub-row').length).toBe(0);
+
+    // Arrival of a brand-new attention session auto-re-expands sec:attention
+    setOverview({
+      ...SAMPLE_OVERVIEW,
+      generatedAt: SAMPLE_OVERVIEW.generatedAt + 5_000,
+      items: [
+        ...SAMPLE_OVERVIEW.items,
+        {
+          ...SAMPLE_OVERVIEW.items[1]!,
+          sessionId: 'sess-new-alert',
+          title: 'Urgent Approval Needed',
+          runtimeSummary: {
+            state: 'awaiting',
+            queuedCount: 0,
+            pendingAttentionCount: 1,
+            unreadDone: false,
+          },
+        },
+      ],
+    });
+    await flushUi();
+    expect(attentionSection.querySelectorAll('.session-hub-row').length).toBe(2);
+    expect(attentionSection.textContent).toContain('Urgent Approval Needed');
+  });
 });

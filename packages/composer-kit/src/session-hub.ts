@@ -59,12 +59,17 @@ export interface SessionHubGroupBucket<T extends SessionHubItemLike = SessionHub
   entityAvatar?: Record<string, unknown>;
 }
 
+export const DEFAULT_RECENT_SESSIONS_LIMIT = 5;
+export const EXPANDED_RECENT_SESSIONS_LIMIT = 20;
+
 export interface PartitionSessionsOptions {
   statusFilter?: SessionHubStatusFilter;
   groupBy?: SessionHubGroupBy;
   includeAutomation?: boolean;
   query?: string;
   recentLimit?: number;
+  /** Optional `kind:entityId:sessionId` key of the active session to guarantee visibility inside Recent when collapsed to the default cap. */
+  selectedSessionKey?: string;
   nowMs?: number;
 }
 
@@ -72,13 +77,33 @@ export interface PartitionedSessionsResult<T extends SessionHubItemLike = Sessio
   needsAttention: T[];
   pinned: T[];
   recent: T[];
+  recentTotal: number;
   hasMoreRecent: boolean;
   groups: SessionHubGroupBucket<T>[];
   filteredTotal: number;
 }
 
+export interface SessionCardTimeLabels {
+  justNow: string;
+  yesterday: string;
+}
+
+export interface SessionCardSnippetLabels {
+  youPrefix: string;
+  sentNoReply: string;
+  generatingReply: string;
+  waitingForYou: string;
+  formattedError?: string;
+}
+
+export interface SessionCardSnippetResult {
+  text: string;
+  tone: 'normal' | 'muted' | 'error';
+}
+
 const MAX_PREVIEW_CHARS = 160;
 const DAY_MS = 86_400_000;
+const JUST_NOW_MS = 5 * 60_000;
 
 export function isAutomationSession(item: Pick<SessionHubItemLike, 'purpose'>): boolean {
   return item.purpose === 'schedule' || item.purpose === 'call' || item.purpose === 'channel';
@@ -152,6 +177,87 @@ export function formatSessionModelBadge(
   return `${model} · ${effort}`;
 }
 
+/**
+ * Formats a compact, unified cross-platform timestamp for session cards:
+ * - < 5 min: `Just now` / `刚刚`
+ * - < 60 min: `Xm`
+ * - < 24 hours: `Xh`
+ * - Yesterday: `Yesterday` / `昨天`
+ * - < 30 days: `Xd`
+ * - Same calendar year: `M/D`
+ * - Earlier years: `YYYY/M/D`
+ */
+export function formatSessionCardTime(updatedAt: number, nowMs: number, labels: SessionCardTimeLabels): string {
+  const diffMs = Math.max(0, nowMs - updatedAt);
+  if (diffMs < JUST_NOW_MS) return labels.justNow;
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - DAY_MS;
+  if (updatedAt >= startOfYesterday) return labels.yesterday;
+
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d`;
+
+  const date = new Date(updatedAt);
+  const monthDay = `${date.getMonth() + 1}/${date.getDate()}`;
+  if (date.getFullYear() === now.getFullYear()) return monthDay;
+  return `${date.getFullYear()}/${monthDay}`;
+}
+
+function normalizeEchoComparableText(raw: string): string {
+  return raw
+    .replace(/\s+#\d+\s*$/, '')
+    .replace(/[….,!?;:，。！？；：\s]+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function isEchoOfTitle(title: string, preview: string): boolean {
+  const normTitle = normalizeEchoComparableText(title);
+  const normPreview = normalizeEchoComparableText(preview);
+  if (!normTitle || !normPreview) return false;
+  if (normTitle === normPreview) return true;
+  const shorter = normTitle.length <= normPreview.length ? normTitle : normPreview;
+  const longer = normTitle.length <= normPreview.length ? normPreview : normTitle;
+  return shorter.length >= 6 && longer.startsWith(shorter);
+}
+
+/**
+ * Resolves a role-aware, de-duplicated preview line for a session card:
+ * - Surfaces formatted errors first when the session is in `error` state.
+ * - Replaces verbatim title echoes on user-authored trailing turns with a clear status hint.
+ * - Prefixes non-echo trailing user turns with `You:` / `我：` so users can tell who spoke last.
+ */
+export function resolveSessionCardSnippet(
+  item: Pick<SessionHubItemLike, 'title' | 'lastMessagePreview' | 'lastMessageRole' | 'runtimeSummary'>,
+  labels: SessionCardSnippetLabels,
+): SessionCardSnippetResult | undefined {
+  const state = item.runtimeSummary?.state ?? 'idle';
+  if (state === 'error' && labels.formattedError?.trim()) {
+    return { text: labels.formattedError.trim(), tone: 'error' };
+  }
+  const preview = item.lastMessagePreview?.trim();
+  if (!preview) {
+    if (state === 'running') return { text: labels.generatingReply, tone: 'muted' };
+    if (state === 'awaiting') return { text: labels.waitingForYou, tone: 'muted' };
+    return undefined;
+  }
+  if (item.lastMessageRole === 'user') {
+    if (isEchoOfTitle(item.title, preview)) {
+      if (state === 'running') return { text: labels.generatingReply, tone: 'muted' };
+      if (state === 'awaiting') return { text: labels.waitingForYou, tone: 'muted' };
+      return { text: labels.sentNoReply, tone: 'muted' };
+    }
+    return { text: `${labels.youPrefix}${preview}`, tone: 'normal' };
+  }
+  return { text: preview, tone: 'normal' };
+}
+
 export function matchesSessionHubQuery(item: SessionHubItemLike, rawQuery: string): boolean {
   const needle = rawQuery.trim().toLowerCase();
   if (!needle) return true;
@@ -217,7 +323,8 @@ export function partitionUnifiedSessions<T extends SessionHubItemLike>(
   const includeAutomation = options.includeAutomation === true;
   const query = (options.query ?? '').trim();
   const hasQuery = query.length > 0;
-  const recentLimit = options.recentLimit ?? 5;
+  const recentLimit = options.recentLimit ?? DEFAULT_RECENT_SESSIONS_LIMIT;
+  const selectedSessionKey = options.selectedSessionKey;
   const nowMs = options.nowMs ?? Date.now();
 
   const visibleItems = items.filter(
@@ -258,8 +365,22 @@ export function partitionUnifiedSessions<T extends SessionHubItemLike>(
     })
     .sort(compareSessionsByRecent);
 
-  const recent = allRecentCandidates.slice(0, recentLimit);
-  const hasMoreRecent = allRecentCandidates.length > recentLimit;
+  const recentTotal = allRecentCandidates.length;
+  let recent = allRecentCandidates.slice(0, recentLimit);
+  if (selectedSessionKey && recentLimit > 0 && recentTotal > recentLimit) {
+    const alreadyShown = recent.some(
+      (item) => `${item.kind}:${item.entityId}:${item.sessionId}` === selectedSessionKey,
+    );
+    if (!alreadyShown) {
+      const selectedItem = allRecentCandidates.find(
+        (item) => `${item.kind}:${item.entityId}:${item.sessionId}` === selectedSessionKey,
+      );
+      if (selectedItem) {
+        recent = [...recent.slice(0, Math.max(0, recentLimit - 1)), selectedItem];
+      }
+    }
+  }
+  const hasMoreRecent = recentTotal > recentLimit;
 
   const groups: SessionHubGroupBucket<T>[] = [];
 
@@ -373,6 +494,7 @@ export function partitionUnifiedSessions<T extends SessionHubItemLike>(
     needsAttention,
     pinned,
     recent,
+    recentTotal,
     hasMoreRecent,
     groups,
     filteredTotal: visibleItems.length,
