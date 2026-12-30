@@ -174,10 +174,11 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   const resetRetryAction = createHostAction();
   const canRetry = () => !props.session?.archived && canChatWithBotForHost(remote.activeHost(), props.bot);
   // A busy BOT can push every turn of an older session out of its recent run list.
-  const recoveryRuns = createHostQuery<Run[]>(
+  const recoveryRuns = createHostQuery<unknown>(
     'runs.list',
     () =>
       !props.latestRun &&
+      props.runsById.size === 0 &&
       !props.inProgress &&
       !props.loading &&
       props.sessionId &&
@@ -191,7 +192,8 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     if (props.latestRun) return props.latestRun;
     const tail = props.transcript.at(-1);
     if (!props.sessionId || tail?.role !== 'user') return;
-    return findUnansweredSessionRun(recoveryRuns.data() ?? [], props.bot.id, props.sessionId, tail);
+    const runs = recoveryRuns.data();
+    if (Array.isArray(runs)) return findUnansweredSessionRun(runs, props.bot.id, props.sessionId, tail);
   });
   const dismissedReply = createMemo(() => {
     if (props.inProgress) return;

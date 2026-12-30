@@ -2,6 +2,7 @@ import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatTurnErrorCard } from '../../src/renderer/shared/execution/ChatTurnErrorCard';
 import { EmbeddedBotChatPane } from '../../src/renderer/features/bots/EmbeddedBotChatPane';
+import { refreshHostScopes } from '../../src/renderer/app/host';
 import { isFailedDisplayRun, isSupersededSteerRun, type Run } from '../../src/shared/host';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
@@ -62,7 +63,10 @@ describe('ChatTurnErrorCard', () => {
     const bot = { id: 'bot-1', name: 'Helper', version: 1, role: 'Helper', archived: false, updatedAt: 1 };
     const initial = makeFailedRun({ error: 'MODEL_PROTOCOL_TIMEOUT' });
     const [run, setRun] = createSignal<Run | undefined>(initial);
-    const sessionRuns = vi.fn(() => [{ ...initial, errorDismissed: true }]);
+    const sessionRuns = vi
+      .fn<() => unknown>()
+      .mockReturnValueOnce({})
+      .mockReturnValue([{ ...initial, errorDismissed: true }]);
     const user = { id: 'msg-1', seq: 1, role: 'user', text: 'Check the design', runId: initial.id, createdAt: 1 };
     const retryRequest = vi
       .fn()
@@ -127,6 +131,9 @@ describe('ChatTurnErrorCard', () => {
     setRun(undefined);
     await flushUi();
     expect(sessionRuns).toHaveBeenCalledWith(expect.objectContaining({ botId: bot.id, sessionId: 'sess-1' }));
+    expect(row()).toBeNull();
+    refreshHostScopes(['inbox_triage']);
+    await flushUi();
     expect(row()?.textContent).toBe('回复失败·重试');
   });
 

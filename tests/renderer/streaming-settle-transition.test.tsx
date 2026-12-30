@@ -143,6 +143,7 @@ describe('Desktop seamless streaming-to-settled transition', () => {
 
     const articleHeld = view.container.querySelector<HTMLElement>('article[data-message-id="run:run-smooth-1"]');
     expect(articleHeld).toBe(articleStreaming);
+    expect(view.bridge.calls.some((call) => call.action === 'runs.list')).toBe(false);
     expect(articleHeld?.classList.contains('is-streaming')).toBe(false);
     expect(articleHeld?.classList.contains('is-fresh')).toBe(false);
 
