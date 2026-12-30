@@ -14,7 +14,7 @@ export function mountDocumentMemory(
     const { anchor, head } = editor.state.selection.main;
     return { anchor, head, scroll: top, innerScroll: editor.scrollDOM.scrollTop };
   };
-  const release = memory.track(path, capture);
+  const release = memory.track(path, editor, capture);
   const original = editor.state;
   const frame = requestAnimationFrame(() => {
     if (editor.state.doc !== original.doc || props.scrollToLine || editor.hasFocus) return;

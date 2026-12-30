@@ -1,26 +1,30 @@
-import { isolateHistory } from '@codemirror/commands';
+import { builtinWritingModule, rankWritingModules } from '@tidehand/composer-kit';
+import { WritingModuleForm, type ModuleDraft } from './WritingModuleForm';
+import { createModuleInsert } from './WritingModuleInsert';
 import type { EditorView } from '@codemirror/view';
 import {
   buildEffectiveAclSignature,
   PROJECT_SNIPPETS_CAPABILITY,
   PROJECT_SNIPPET_MAX_NAME,
+  PROJECT_SNIPPETS_V2,
   type ProjectSnippet,
 } from '@tidehand/remote-protocol';
 import { createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
-import { HostFailure, invoke } from '../../../app/host';
+import { invoke } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { createKeyedEffect } from '../../../ui/reactivity';
 import { toast } from '../../../ui/toast';
-import { warnAboutLiteralSnippet } from './project-markdown-transfer';
+
 import type { DocumentMemory } from '../projectDocumentState';
 
 interface Source {
   editor: () => EditorView | undefined;
   projectId: string;
   relPath: string;
+  memory?: DocumentMemory;
 }
 
 function createSnippetDialog(props: Source) {
@@ -52,109 +56,52 @@ function createSnippetDialog(props: Source) {
       if (alive && props.editor()?.dom.isConnected) props.editor()?.focus();
     });
   };
-  return { supported, visible, open, close };
+  return {
+    supported,
+    visible,
+    open,
+    close,
+    advanced: () => !remote.isRemote() || !!remote.activeHost()?.capabilities?.includes(PROJECT_SNIPPETS_V2),
+  };
 }
 
 export function ProjectSnippetSave(props: Source & { memory: DocumentMemory }) {
-  const { t, formatError } = usePreferences();
+  const { t } = usePreferences();
   const dialog = createSnippetDialog(props);
-  const [name, setName] = createSignal('');
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal('');
-  let selected = '';
-  let saving = false;
-  function saveHere() {
-    props.memory.saveSnippet(selected);
-    toast.success(t('desktop.projects.snippetSaved'));
-    dialog.close();
-  }
+  const [initial, setInitial] = createSignal<ModuleDraft>();
   function open() {
     const editor = props.editor();
-    if (!editor || editor.state.readOnly || saving) return;
+    if (!editor || editor.state.readOnly) return;
     const { from, to } = editor.state.selection.main;
-    selected = editor.state.sliceDoc(from, to);
-    if (!selected.trim()) return;
-    if (!dialog.supported()) return saveHere();
-    setName(
-      selected
-        .trim()
-        .split(/[\r\n]/)[0]!
-        .replace(/^#+\s*/, '')
-        .slice(0, PROJECT_SNIPPET_MAX_NAME),
-    );
-    setError('');
-    dialog.open();
-  }
-  async function saveOnHost() {
-    if (!dialog.visible() || !dialog.supported() || saving || !name().trim()) return;
-    saving = true;
-    setBusy(true);
-    try {
-      await invoke('projects.snippets.save', { projectId: props.projectId, name: name().trim(), text: selected });
-      if (!dialog.visible()) return;
-      toast.success(t('desktop.projects.snippetHostSaved'));
-      dialog.close();
-    } catch (err) {
-      if (!dialog.visible()) return;
-      if (err instanceof HostFailure && err.code === 'FILE_ALREADY_EXISTS')
-        setError(t('desktop.projects.snippetDuplicate'));
-      else if (err instanceof HostFailure && err.details?.field === 'snippets')
-        setError(t('desktop.projects.snippetFull'));
-      else setError(formatError(err).message);
-    } finally {
-      saving = false;
-      setBusy(false);
+    const text = editor.state.sliceDoc(from, to);
+    if (!text.trim()) return;
+    if (!dialog.supported()) {
+      props.memory.saveSnippet(text, { sourceRelPath: props.relPath });
+      toast.success(t('desktop.projects.snippetSaved'));
+      return;
     }
+    const name = (/^#{1,6}\s+(.+)$/m.exec(text)?.[1] ?? text.trim().split(/[\r\n]/)[0]!).slice(
+      0,
+      PROJECT_SNIPPET_MAX_NAME,
+    );
+    setInitial({ name, text, sourceRelPath: props.relPath });
+    dialog.open();
   }
   return (
     <>
       <button type="button" class="project-ghost-btn" onClick={open}>
         {t('desktop.projects.saveSnippet')}
       </button>
-      <Show when={dialog.visible()}>
-        <Modal title={t('desktop.projects.saveSnippet')} onClose={dialog.close}>
-          <form
-            class="form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void saveOnHost();
-            }}
-          >
-            <label class="field">
-              <span>{t('desktop.projects.colName')}</span>
-              <input
-                autofocus
-                type="text"
-                maxlength={PROJECT_SNIPPET_MAX_NAME}
-                value={name()}
-                disabled={busy()}
-                onFocus={(e) => e.currentTarget.select()}
-                onInput={(e) => {
-                  setName(e.currentTarget.value);
-                  setError('');
-                }}
-              />
-            </label>
-            <Show when={error()}>
-              <p role="alert">{error()}</p>
-            </Show>
-            <div class="project-modal-actions">
-              <Action disabled={busy()} onClick={dialog.close}>
-                {t('common.action.cancel')}
-              </Action>
-              <Action disabled={busy()} onClick={saveHere}>
-                {t('desktop.projects.snippetWindow')}
-              </Action>
-              <button
-                class="project-neutral-cta"
-                type="submit"
-                disabled={busy() || !name().trim() || !dialog.supported()}
-              >
-                {t('desktop.projects.snippetOnHost')}
-              </button>
-            </div>
-          </form>
-        </Modal>
+      <Show when={dialog.visible() && initial()}>
+        {(item) => (
+          <WritingModuleForm
+            initial={item()}
+            projectId={props.projectId}
+            advanced={dialog.advanced()}
+            memory={props.memory}
+            close={dialog.close}
+          />
+        )}
       </Show>
     </>
   );
@@ -169,14 +116,16 @@ export function ProjectSnippetLibrary(props: Source & { close: () => void }) {
         {t('desktop.projects.snippetLibrary')}
       </button>
       <Show when={dialog.visible()}>
-        <SnippetBrowser {...props} dismiss={dialog.close} />
+        <SnippetBrowser {...props} advanced={dialog.advanced()} dismiss={dialog.close} />
       </Show>
     </Show>
   );
 }
 
-function SnippetBrowser(props: Source & { close: () => void; dismiss: () => void }) {
+function SnippetBrowser(props: Source & { close: () => void; dismiss: () => void; advanced: boolean }) {
   const { t, formatError } = usePreferences();
+  const insertion = createModuleInsert();
+  const [editing, setEditing] = createSignal<ModuleDraft>();
   const [rows, setRows] = createSignal<ProjectSnippet[]>([]);
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(true);
@@ -190,10 +139,7 @@ function SnippetBrowser(props: Source & { close: () => void; dismiss: () => void
   onCleanup(() => {
     active = false;
   });
-  const matches = () => {
-    const term = filter().trim().toLowerCase();
-    return rows().filter((item) => item.name.toLowerCase().includes(term) || item.text.toLowerCase().includes(term));
-  };
+  const matches = () => rankWritingModules(rows(), filter(), props.memory?.recentModules());
   async function update(remove?: string) {
     if (working || !active) return;
     working = true;
@@ -202,12 +148,21 @@ function SnippetBrowser(props: Source & { close: () => void; dismiss: () => void
     setPending(undefined);
     try {
       if (remove) {
-        await invoke('projects.snippets.delete', { projectId, id: remove });
+        const rev = rows().find((item) => item.id === remove)?.revision;
+        await invoke('projects.snippets.delete', {
+          projectId,
+          id: remove,
+          ...(rev !== undefined ? { expectedRevision: rev } : {}),
+        });
+        window.dispatchEvent(new Event('tidehand:snippet-change'));
         if (!active) return;
         setRows((items) => items.filter((item) => item.id !== remove));
       } else {
         const result = await invoke<{ snippets: ProjectSnippet[] }>('projects.snippets.list', { projectId });
-        if (active) setRows(result.snippets);
+        if (active) {
+          setRows(result.snippets);
+          window.dispatchEvent(new Event('tidehand:snippet-change'));
+        }
       }
     } catch (err) {
       if (active) {
@@ -237,84 +192,136 @@ function SnippetBrowser(props: Source & { close: () => void; dismiss: () => void
       return;
     }
     const { from, to } = snapshot.selection.main;
-    const text = editor.state.toText(item.text);
-    editor.dispatch({
-      changes: { from, to, insert: text },
-      selection: { anchor: from + text.length },
-      scrollIntoView: true,
-      annotations: isolateHistory.of('full'),
-    });
-    warnAboutLiteralSnippet(t, item.text, props.relPath);
-    props.dismiss();
-    props.close();
-    requestAnimationFrame(() => {
-      if (editor.dom.isConnected) editor.focus();
+    insertion.insert({
+      item,
+      editor,
+      projectId,
+      relPath: props.relPath,
+      from,
+      to,
+      current: () => active && editor === props.editor(),
+      done: () => {
+        props.memory?.usedModule(item.id);
+        props.dismiss();
+        props.close();
+      },
     });
   }
   return (
-    <Modal title={t('desktop.projects.snippetLibrary')} onClose={props.dismiss}>
-      <div class="form">
-        <div class="project-snippet-row">
-          <label class="field" style={{ flex: '1' }}>
-            <input
-              type="search"
-              autofocus
-              placeholder={t('desktop.projects.snippetSearch')}
-              aria-label={t('desktop.projects.snippetSearch')}
-              value={filter()}
-              onInput={(e) => {
-                setFilter(e.currentTarget.value);
-                setPending(undefined);
-              }}
-            />
-          </label>
-          <Action disabled={busy()} onClick={() => void update()}>
-            {t('common.action.refresh')}
-          </Action>
-        </div>
-        <Show when={busy()}>
-          <span role="status">{t('desktop.projects.snippetLoading')}</span>
-        </Show>
-        <Show when={error()}>
-          <span role="alert">{error()}</span>
-        </Show>
-        <Show when={!busy() && !error() && !matches().length}>
-          <p class="project-conv-meta">
-            {t(rows().length ? 'desktop.projects.searchNoResults' : 'desktop.projects.snippetEmpty')}
-          </p>
-        </Show>
-        <div class="project-snippet-list">
-          <For each={matches()}>
-            {(item) => (
-              <div class="project-snippet-row">
-                <button type="button" class="project-snippet-preview" disabled={busy()} onClick={() => insert(item)}>
-                  <strong>{item.name}</strong>
-                  <span>{item.text}</span>
-                </button>
-                <Show
-                  when={pending() === item.id}
-                  fallback={
+    <>
+      <insertion.Prompt />
+      <Show when={editing()}>
+        {(item) => (
+          <WritingModuleForm
+            advanced={props.advanced}
+            initial={item()}
+            projectId={projectId}
+            close={() => setEditing(undefined)}
+            saved={() => void update()}
+          />
+        )}
+      </Show>
+      <Show when={!editing()}>
+        <Modal title={t('desktop.projects.snippetLibrary')} onClose={props.dismiss}>
+          <div class="form">
+            <div class="project-snippet-row">
+              <label class="field" style={{ flex: '1' }}>
+                <input
+                  type="search"
+                  autofocus
+                  placeholder={t('desktop.projects.snippetSearch')}
+                  aria-label={t('desktop.projects.snippetSearch')}
+                  value={filter()}
+                  onInput={(e) => {
+                    setFilter(e.currentTarget.value);
+                    setPending(undefined);
+                  }}
+                />
+              </label>
+              <Action disabled={busy()} onClick={() => void update()}>
+                {t('common.action.refresh')}
+              </Action>
+            </div>
+            <Show when={props.advanced}>
+              <details>
+                <summary class="project-conv-meta">
+                  {t('desktop.projects.moduleCopy')} · {t('desktop.projects.moduleBuiltIn')}
+                </summary>
+                <div class="project-writing-row">
+                  <For each={[t('desktop.projects.meetingSnippet'), t('desktop.projects.excerptSnippet')]}>
+                    {(value) => {
+                      const item = builtinWritingModule(value, '');
+                      return (
+                        <button type="button" class="project-ghost-btn" onClick={() => setEditing(item)}>
+                          {item.name}
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </details>
+            </Show>
+            <Show when={busy()}>
+              <span role="status">{t('desktop.projects.snippetLoading')}</span>
+            </Show>
+            <Show when={error()}>
+              <span role="alert">{error()}</span>
+            </Show>
+            <Show when={!busy() && !error() && !matches().length}>
+              <p class="project-conv-meta">
+                {t(rows().length ? 'desktop.projects.searchNoResults' : 'desktop.projects.snippetEmpty')}
+              </p>
+            </Show>
+            <div class="project-snippet-list">
+              <For each={matches()}>
+                {(item) => (
+                  <div class="project-snippet-row">
                     <button
                       type="button"
-                      class="icon-button"
+                      class="project-snippet-preview"
                       disabled={busy()}
-                      aria-label={t('desktop.projects.snippetDeleteButton', { name: item.name })}
-                      onClick={() => setPending(item.id)}
+                      onClick={() => insert(item)}
                     >
-                      <Icon name="trash" size="xs" />
+                      <strong>
+                        <Show when={item.starred}>
+                          <Icon name="star" size="xs" filled class="project-snippet-star" />
+                        </Show>
+                        {item.name}
+                        {item.category ? ' · ' + item.category : ''}
+                      </strong>
+                      <span>{item.text}</span>
                     </button>
-                  }
-                >
-                  <Action onClick={() => setPending(undefined)}>{t('common.action.cancel')}</Action>
-                  <Action disabled={busy()} onClick={() => void update(item.id)}>
-                    {t('desktop.projects.snippetConfirm')}
-                  </Action>
-                </Show>
-              </div>
-            )}
-          </For>
-        </div>
-      </div>
-    </Modal>
+                    <Show when={props.advanced && pending() !== item.id}>
+                      <Action disabled={busy()} onClick={() => setEditing(item)}>
+                        {t('desktop.projects.moduleEdit')}
+                      </Action>
+                    </Show>
+                    <Show
+                      when={pending() === item.id}
+                      fallback={
+                        <button
+                          type="button"
+                          class="icon-button"
+                          disabled={busy()}
+                          aria-label={t('desktop.projects.snippetDeleteButton', { name: item.name })}
+                          onClick={() => setPending(item.id)}
+                        >
+                          <Icon name="trash" size="xs" />
+                        </button>
+                      }
+                    >
+                      <Action onClick={() => setPending(undefined)}>{t('common.action.cancel')}</Action>
+                      <Action disabled={busy()} onClick={() => void update(item.id)}>
+                        {t('desktop.projects.snippetConfirm')}
+                      </Action>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </div>
+        </Modal>
+      </Show>
+    </>
   );
 }

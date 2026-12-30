@@ -1,5 +1,7 @@
 import { useRemoteContext } from '../../app/remote-context';
 import { supportsReceipts } from './project-operation-feedback';
+import { validInitialBody } from './ProjectDraftMenu';
+import { warnAboutLiteralSnippet } from './editor/project-markdown-transfer';
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { ProjectDocumentTemplate } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
@@ -18,6 +20,9 @@ export type ProjectEntryDialogState =
       directory: string;
       template?: ProjectDocumentTemplate;
       choose?: boolean;
+      initialContent?: string;
+      unsaved?: boolean;
+      sourcePath?: string;
     }
   | { mode: 'rename'; entry: ProjectFileEntry; value: string }
   | { mode: 'move'; sources: ProjectFileEntry[]; directory: string; value: string };
@@ -47,6 +52,7 @@ export function ProjectEntryDialog(props: {
     setNames((prev) => new Map(prev).set(path, value));
   }
   const projectId = untrack(() => props.projectId);
+  const [body, setBody] = createSignal(request.mode === 'create' ? request.initialContent : undefined);
   const [value, setValue] = createSignal(request.value);
   const [directory, setDirectory] = createSignal(request.mode === 'rename' ? '' : request.directory);
   const [browsing, setBrowsing] = createSignal(
@@ -163,7 +169,14 @@ export function ProjectEntryDialog(props: {
           }
         }
         if (!stillHere()) return;
-        await props.onCreate({ ...request, value: note?.name ?? name, directory: parent });
+        if (body() !== undefined && !validInitialBody(body()!)) return;
+        if (body() && note && request.sourcePath !== note.relPath) warnAboutLiteralSnippet(t, body()!, note.relPath);
+        await props.onCreate({
+          ...request,
+          value: note?.name ?? name,
+          directory: parent,
+          ...(body() !== undefined ? { initialContent: body() } : {}),
+        });
       } else if (name !== request.entry.name) {
         const res = await invoke<{ newRelPath: string }>('projects.files.rename', {
           projectId,
@@ -203,7 +216,8 @@ export function ProjectEntryDialog(props: {
         onSubmit={(e) => {
           e.preventDefault();
           if (busy()) return;
-          if (request.mode === 'create') props.onBeforePathChange(() => void submit());
+          if (request.mode === 'create' && body() === undefined && !request.template)
+            props.onBeforePathChange(() => void submit());
           else void submit();
         }}
       >
@@ -214,7 +228,12 @@ export function ProjectEntryDialog(props: {
               type="text"
               autofocus
               value={value()}
-              required
+              required={
+                request.mode !== 'create' ||
+                !request.template ||
+                request.template.fileNameTemplate.includes('{{title}}') ||
+                request.template.bodyTemplate.includes('{{title}}')
+              }
               maxlength={160}
               disabled={busy()}
               onFocus={(e) => {
@@ -272,6 +291,37 @@ export function ProjectEntryDialog(props: {
                   : value().trim(),
               )}
           </span>
+          <Show when={body() !== undefined}>
+            <Show when={request.mode === 'create' && request.unsaved}>
+              <div>{t('desktop.projects.moduleUnsaved')}</div>
+            </Show>
+            <label class="field">
+              {t('desktop.projects.moduleBody')}
+              <textarea
+                rows={6}
+                disabled={busy()}
+                value={body()}
+                onInput={(e) => {
+                  setBody(e.currentTarget.value);
+                  clearError();
+                }}
+              />
+            </label>
+            <Show when={!validInitialBody(body() ?? '')}>
+              <span role="alert">{t('desktop.projects.moduleClipboardError')}</span>
+            </Show>
+          </Show>
+          <Show when={request.mode === 'create' && request.template}>
+            {(tpl) => (
+              <div class="project-writing-preview">
+                {Object.entries(tpl().frontmatter ?? {})
+                  .map(([key, val]) => key + ' · ' + String(val))
+                  .join('\n')}
+                {'\n'}
+                {tpl().bodyTemplate.replaceAll('{{title}}', () => value())}
+              </div>
+            )}
+          </Show>
           <Show when={confirmFolder()}>
             <label class="project-dir-confirm">
               <input
@@ -349,6 +399,7 @@ export function ProjectEntryDialog(props: {
             class="project-neutral-cta"
             disabled={
               busy() ||
+              (body() !== undefined && !validInitialBody(body()!)) ||
               browsing() ||
               !props.canWrite ||
               (request.mode === 'move' && !movable().length) ||

@@ -898,6 +898,8 @@ export function ProjectPage(props: {
                 style={{ width: railOpen() ? `${railWidth()}px` : '0px' }}
               >
                 <ProjectLeftRail
+                  memory={memory}
+                  dirty={fileStageDirty()}
                   defaultDir={detail.data()?.obsidianConfig?.newFileFolderPath}
                   onRevealTree={() => {
                     setRailTab('files');

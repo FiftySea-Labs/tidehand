@@ -11,6 +11,7 @@ export type TreeRequest = {
   projectId: string;
   action: 'reveal' | 'new' | 'choose' | 'markdown' | 'worksets';
   path: string;
+  templateId?: string;
 };
 export const TREE_REQUEST = 'tidehand:project-tree-request';
 

@@ -1,3 +1,6 @@
+import { ProjectDraftMenu } from './ProjectDraftMenu';
+import type { DocumentMemory } from './projectDocumentState';
+import { buildEffectiveAclSignature } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show, onCleanup, onSettled } from 'solid-js';
 import type { TurnChangeSetSummary } from '../../../shared/host';
 import type { ProjectDocumentTemplate, ProjectManifestV1 } from '../../../shared/projects';
@@ -85,6 +88,8 @@ function extractDroppedLocalPaths(files: FileList | null): string[] {
 }
 
 export function ProjectLeftRail(props: {
+  memory?: DocumentMemory;
+  dirty?: boolean;
   project: ProjectRecord;
   manifest?: ProjectManifestV1;
   bots: readonly Bot[];
@@ -139,7 +144,7 @@ export function ProjectLeftRail(props: {
   let searchInput: HTMLInputElement | undefined;
   let rail: HTMLElement | undefined;
   let disposed = false;
-  const scopeKey = shortcuts.accessKey;
+  const scopeKey = () => JSON.stringify([shortcuts.accessKey(), props.canWrite]);
   const [trashTarget, setTrashTarget] = createSignal<ProjectFileEntry>();
   const [changesOpen, setChangesOpen] = createSignal(false);
   const [inspectChangeSet, setInspectChangeSet] = createSignal<TurnChangeSetSummary>();
@@ -258,15 +263,6 @@ export function ProjectLeftRail(props: {
       kind === 'md' ? props.defaultDir : undefined,
       explicit ?? template?.defaultDir,
     );
-    if (template && !template.fileNameTemplate.includes('{{title}}') && !template.bodyTemplate.includes('{{title}}')) {
-      guarded(
-        () =>
-          void createEntry({ mode: 'create', kind, template, value: '', directory }).catch((error) =>
-            toast.error(formatError(error).message),
-          ),
-      );
-      return;
-    }
     const value = template
       ? ''
       : kind === 'folder'
@@ -288,15 +284,32 @@ export function ProjectLeftRail(props: {
         parentRelDir: input.directory,
         name: input.value,
         kind: input.kind,
+        ...(input.initialContent !== undefined ? { initialContent: input.initialContent } : {}),
         ...(input.template ? { templateId: input.template.id } : {}),
         ...(input.template && input.value ? { templateVars: { title: input.value } } : {}),
         ...(input.template?.onExists === 'open_or_append' ? { onExists: 'open_or_append' } : {}),
       },
     );
     if (disposed || scopeKey() !== key) return;
+    if (input.initialContent !== undefined && res.existed) throw new Error('FILE_ALREADY_EXISTS');
     props.onFilesMutated();
     rootDir.refresh();
     shortcuts.remember(input.directory);
+    if (input.initialContent !== undefined || input.template) {
+      const notify = res.existed ? toast.info : toast.success;
+      notify(
+        res.existed ? t('desktop.projects.navExisting') : t('desktop.projects.convSavedToNote', { path: res.relPath }),
+        {
+          action: {
+            label: t('desktop.projects.convActionOpenNote'),
+            onClick: () => {
+              if (!disposed && scopeKey() === key) props.onSelectEntry({ kind: 'file', relPath: res.relPath });
+            },
+          },
+        },
+      );
+      return;
+    }
     if (!res.existed && res.kind === 'file' && input.kind === 'md' && props.onMarkdownCreated)
       props.onMarkdownCreated(res.relPath);
     else props.onSelectEntry({ kind: res.kind, relPath: res.relPath });
@@ -351,7 +364,11 @@ export function ProjectLeftRail(props: {
       return;
     }
     if (detail.action !== 'reveal') {
-      openCreateDialog('md', undefined, detail.action === 'new' ? detail.path : undefined, detail.action === 'choose');
+      const template = detail.templateId
+        ? props.manifest?.documentTemplates?.find((t) => t.id === detail.templateId)
+        : undefined;
+      if (!detail.templateId || template)
+        openCreateDialog('md', template, detail.action === 'new' ? detail.path : undefined, detail.action === 'choose');
       return;
     }
     const key = scopeKey();
@@ -790,6 +807,17 @@ export function ProjectLeftRail(props: {
                           </button>
                         )}
                       </For>
+                      <ProjectDraftMenu
+                        projectId={props.project.id}
+                        selection={props.selection}
+                        memory={props.memory}
+                        dirty={props.dirty}
+                        current={() => !disposed && props.canWrite}
+                        open={(request) => {
+                          setCreateMenuOpen(false);
+                          setNameDialog(request);
+                        }}
+                      />
                       <button type="button" class="project-popover-item" onClick={() => openCreateDialog('csv')}>
                         <Icon name="fileSheet" size="sm" />
                         <span>{t('desktop.projects.newCsv')}</span>

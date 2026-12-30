@@ -928,6 +928,7 @@ export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.spreadsheet.editCell',
   'projects.operations.undo',
   'projects.snippets.save',
+  'projects.snippets.update',
   'projects.snippets.delete',
   'projects.journal.openOrCreate',
   'projects.journal.rolloverTasks',

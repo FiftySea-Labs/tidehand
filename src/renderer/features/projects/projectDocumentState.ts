@@ -1,3 +1,5 @@
+import type { EditorView } from '@codemirror/view';
+import type { ProjectSnippet } from '@tidehand/remote-protocol';
 import { isInside } from './project-entry-navigation';
 import type { ProjectActiveSelection } from './live-types';
 
@@ -33,13 +35,14 @@ export function tabLabel(tab: ProjectActiveSelection, all: readonly ProjectActiv
 export type DocumentLocation = { anchor: number; head: number; scroll: number; innerScroll: number };
 export function createDocumentMemory() {
   const records = new Map<string, DocumentLocation>();
-  const active = new Set<{ path: string; capture?: () => DocumentLocation }>();
+  const active = new Set<{ path: string; editor?: EditorView; capture?: () => DocumentLocation }>();
   function remember(path: string, location: DocumentLocation) {
     records.delete(path);
     records.set(path, location);
     if (records.size > 60) records.delete(records.keys().next().value!);
   }
-  let snippets: string[] = [];
+  let snippets: ProjectSnippet[] = [];
+  let recent: string[] = [];
   let newPath: string | undefined;
   return {
     markCreated(path: string) {
@@ -53,19 +56,34 @@ export function createDocumentMemory() {
       if (fresh) newPath = undefined;
       return fresh;
     },
-    snippets: () => snippets,
-    saveSnippet(text: string) {
-      snippets = [text, ...snippets.filter((t) => t !== text)].slice(0, 8);
+    recentPaths: () => [...records.keys()].reverse(),
+    snippets: () => snippets.map((item) => item.text),
+    modules: () => snippets,
+    recentModules: () => recent,
+    usedModule(id: string) {
+      recent = [id, ...recent.filter((value) => value !== id)].slice(0, 64);
+    },
+    saveSnippet(text: string, metadata: Partial<ProjectSnippet> = {}) {
+      const item = {
+        id: crypto.randomUUID(),
+        name: text.trim().slice(0, 80),
+        updatedAt: Date.now(),
+        ...metadata,
+        text,
+      };
+      snippets = [item, ...snippets.filter((entry) => entry.text !== text)].slice(0, 8);
     },
     reset() {
       records.clear();
       active.clear();
       newPath = undefined;
       snippets = [];
+      recent = [];
     },
     read(path: string) {
       return records.get(path);
     },
+    editor: (path: string) => [...active].find((e) => e.path === path)?.editor,
     restore(path: string, position: DocumentLocation) {
       remember(path, position);
     },
@@ -73,8 +91,8 @@ export function createDocumentMemory() {
       const live = [...active].find((entry) => entry.path === path);
       return live?.capture?.() ?? records.get(path);
     },
-    track(path: string, capture?: () => DocumentLocation) {
-      const entry = { path, capture };
+    track(path: string, editor?: EditorView, capture?: () => DocumentLocation) {
+      const entry = { path, editor, capture };
       active.add(entry);
       return (location: DocumentLocation) => {
         if (active.delete(entry)) remember(entry.path, location);

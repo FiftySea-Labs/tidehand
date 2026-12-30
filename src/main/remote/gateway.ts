@@ -414,12 +414,12 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       effectiveInput = check.normalizedInput;
       privilegeElevation = check.privilegeElevation;
     }
+    if (action.startsWith('projects.snippets.')) {
+      effectiveInput = { ...effectiveInput, legacySnippets: !caps.has('project-snippets-v2') };
+    }
 
     if (action === 'hostUpdates.install') {
-      effectiveInput = {
-        ...effectiveInput,
-        _deviceName: device.deviceName,
-      };
+      effectiveInput = { ...effectiveInput, _deviceName: device.deviceName };
     }
 
     if (action === 'conversations.send' && Object.hasOwn(effectiveInput, 'clientContext')) {

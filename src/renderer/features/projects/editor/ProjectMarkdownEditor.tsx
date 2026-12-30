@@ -1,10 +1,13 @@
+import { writingFieldExtension } from './snippet-fields';
+import { createWritingSlash } from './writing-slash';
+import '../styles/project-writing.css';
 import { ProjectSelectionActions } from './ProjectSelectionActions';
 import { ProjectSnippetPicker } from './ProjectSnippetPicker';
 import { mountDocumentMemory } from './document-view-memory';
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { LanguageDescription } from '@codemirror/language';
+import { LanguageDescription, codeFolding } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState } from '@codemirror/state';
@@ -87,6 +90,7 @@ export function ProjectMarkdownEditor(props: {
 }) {
   const { t, language, remoteChatContentEnabled } = usePreferences();
   const remote = useRemoteContext();
+  const writing = createWritingSlash(props);
   let hostEl: HTMLDivElement | undefined;
   let imageInputEl: HTMLInputElement | undefined;
   let view: EditorView | undefined;
@@ -467,6 +471,8 @@ export function ProjectMarkdownEditor(props: {
       selection: initialAnchor > 0 ? { anchor: initialAnchor } : undefined,
       extensions: [
         history(),
+        codeFolding(),
+        writingFieldExtension,
         EditorView.lineWrapping,
         search({ top: true }),
         closeBrackets(),
@@ -491,33 +497,9 @@ export function ProjectMarkdownEditor(props: {
                       setInsertAiPos(pos);
                       setCustomRewriteOpen(true);
                     },
-                    getDetail: (id, fallback) => {
-                      const map: Record<string, string> = {
-                        h1: t('desktop.projects.slashH1'),
-                        h2: t('desktop.projects.slashH2'),
-                        h3: t('desktop.projects.slashH3'),
-                        todo: t('desktop.projects.slashTodo'),
-                        list: t('desktop.projects.slashList'),
-                        num: t('desktop.projects.slashNum'),
-                        quote: t('desktop.projects.slashQuote'),
-                        callout: t('desktop.projects.slashCallout'),
-                        code: t('desktop.projects.slashCode'),
-                        mermaid: t('desktop.projects.slashMermaid'),
-                        table: t('desktop.projects.slashTable'),
-                        math: t('desktop.projects.slashMath'),
-                        hr: t('desktop.projects.slashHr'),
-                        date: t('desktop.projects.slashDate'),
-                        time: t('desktop.projects.slashTime'),
-                        link: t('desktop.projects.slashLink'),
-                        meeting: t('desktop.projects.meetingNotes'),
-                        excerpt: t('desktop.projects.researchExcerpt'),
-                        template: t('desktop.projects.slashTemplate'),
-                        ai: t('desktop.projects.slashAi'),
-                        image: t('desktop.projects.slashImage'),
-                      };
-                      return map[id] ?? fallback;
-                    },
+                    getDetail: writing.detail,
                   }),
+                  writing.source,
                 ],
                 activateOnTyping: true,
                 maxRenderedOptions: 16,
@@ -622,7 +604,7 @@ export function ProjectMarkdownEditor(props: {
             setCursorPos({ line: lineInfo.number, col: main.head - lineInfo.from + 1 });
             const text = main.to > main.from ? update.state.doc.sliceString(main.from, main.to).trim() : '';
             setSelectionState(
-              text.length >= 2 && text.length <= MAX_INLINE_AI_SELECTION
+              text.length >= 1 && text.length <= MAX_INLINE_AI_SELECTION
                 ? { from: main.from, to: main.to, text }
                 : { from: main.from, to: main.to, text: '' },
             );
@@ -1009,7 +991,9 @@ export function ProjectMarkdownEditor(props: {
         </div>
       </Show>
 
+      <writing.Prompt />
       <ProjectSnippetPicker
+        writing={writing}
         projectId={props.projectId}
         memory={props.memory}
         editor={() => view}

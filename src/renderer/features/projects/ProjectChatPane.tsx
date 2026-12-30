@@ -146,7 +146,13 @@ export function ProjectChatPane(props: {
   );
 
   createEffect(
-    () => [remote.activeHost()?.hostId, remote.activeHost()?.effectiveAcl?.principalId, props.project.id, canEditProjectFiles()].join('/'),
+    () =>
+      [
+        remote.activeHost()?.hostId,
+        remote.activeHost()?.effectiveAcl?.principalId,
+        props.project.id,
+        canEditProjectFiles(),
+      ].join('/'),
     () => {
       setAttachedRefs([]);
       setCaptureDialog(undefined);
@@ -452,14 +458,19 @@ export function ProjectChatPane(props: {
     if (dlg.templateId && (!dlg.fields || dlg.fields.length === 0)) {
       const title = dlg.text.trim();
       if (!title || submittingTemplate || !canEditProjectFiles() || (dlg.duplicate && dlg.body?.trim())) return;
-      if (remote.isRemote() && dlg.body?.trim()) {
+      if (
+        remote.isRemote() &&
+        !remote.activeHost()?.capabilities?.includes('project-template-body-v1') &&
+        dlg.body?.trim()
+      ) {
         toast.info(t('desktop.projects.templateRemoteTitle'));
         return;
       }
       submittingTemplate = true;
       setCreatingDocument(true);
       const projectId = props.project.id;
-      const active = () => !disposed && props.project.id === projectId && captureDialog() === dlg && canEditProjectFiles();
+      const active = () =>
+        !disposed && props.project.id === projectId && captureDialog() === dlg && canEditProjectFiles();
       try {
         const res = await invoke<{ relPath: string; existed?: boolean }>('projects.files.createEntry', {
           projectId,
@@ -471,7 +482,7 @@ export function ProjectChatPane(props: {
         });
         if (!active()) return;
         if (res.existed && dlg.body?.trim()) {
-          setCaptureDialog({ ...dlg, duplicate: true });
+          setCaptureDialog({ ...dlg, duplicate: true, existingPath: res.relPath });
           return;
         }
         setCaptureDialog(undefined);
@@ -483,7 +494,8 @@ export function ProjectChatPane(props: {
       } catch (err) {
         if (!active()) return;
         if (err instanceof Error && err.message === 'FILE_ALREADY_EXISTS') {
-          setCaptureDialog({ ...dlg, duplicate: true });
+          const path = (err as { details?: { relPath?: string } }).details?.relPath;
+          setCaptureDialog({ ...dlg, duplicate: true, existingPath: typeof path === 'string' ? path : undefined });
         } else toast.error(err instanceof Error ? err.message : String(err));
       } finally {
         submittingTemplate = false;
@@ -1098,6 +1110,10 @@ export function ProjectChatPane(props: {
         <Show when={captureDialog()}>
           {(dlg) => (
             <ProjectCaptureDialog
+              projectId={props.project.id}
+              canWrite={canEditProjectFiles()}
+              onUpdated={() => props.onFilesMutated?.()}
+              onOpen={(path) => props.onSelectEntry?.({ kind: 'file', relPath: path })}
               value={dlg()}
               saving={creatingDocument()}
               onChange={setCaptureDialog}

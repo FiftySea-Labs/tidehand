@@ -14,7 +14,9 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { ProjectSnippet } from '@tidehand/remote-protocol';
+import { fillProjectSnippet, snippetContext, type FilledSnippet, type ProjectSnippet } from '@tidehand/remote-protocol';
+import { rankWritingModules } from '@tidehand/composer-kit';
+import { MobileModuleEditor, MobileModuleFill } from './MobileModuleEditor';
 import { useAppLockLocked } from '../../../components/AppLockGate';
 import { Reicon } from '../../../components/Reicon';
 import { SafeModal } from '../../../components/SafeModal';
@@ -35,6 +37,7 @@ import type { captureSnippetSelection } from './snippetSelection';
 
 type Snapshot = ReturnType<typeof captureSnippetSelection> & { focused: boolean };
 type Session = { scope: ProjectSnippetScope; snapshot: Snapshot };
+const recent = new Map<string, string[]>();
 
 export function ProjectSnippetTool(props: {
   target: ProjectSnippetTarget;
@@ -43,13 +46,13 @@ export function ProjectSnippetTool(props: {
   buttonStyle: StyleProp<ViewStyle>;
   labelStyle: StyleProp<TextStyle>;
   capture: () => Snapshot;
-  restore: (snapshot: Snapshot, insert?: string) => void;
+  restore: (snapshot: Snapshot, insert?: FilledSnippet) => void;
 }) {
   const { language, theme, target } = props;
   const t = translateForMobile(language);
   const locked = useAppLockLocked();
   const [session, setSession] = useState<Session | null>(null);
-  const pending = useRef<(Session & { insert?: string }) | null>(null);
+  const pending = useRef<(Session & { insert?: FilledSnippet }) | null>(null);
   const valid = useHostSessionStore((s) => session !== null && isCurrentSnippetScope(session.scope, s));
   const active = !locked && valid ? session : null;
 
@@ -79,7 +82,7 @@ export function ProjectSnippetTool(props: {
     setSession({ scope, snapshot: props.capture() });
   };
 
-  const close = (insert?: string) => {
+  const close = (insert?: FilledSnippet) => {
     if (active) pending.current = { ...active, insert };
     setSession(null);
   };
@@ -119,7 +122,7 @@ function ProjectSnippetList(props: {
   language: MobileLanguage;
   theme: MobileTheme;
   session: Session;
-  close: (insert?: string) => void;
+  close: (insert?: FilledSnippet) => void;
 }) {
   const {
     language,
@@ -132,7 +135,28 @@ function ProjectSnippetList(props: {
   const insets = useSafeAreaInsets();
   const { projectSnippets } = useRemoteActions();
   const [rows, setRows] = useState<ProjectSnippet[] | null>(null);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(
+    snapshot.text
+      .trim()
+      .split('\n')[0]
+      ?.replace(/^#+\s*/, '')
+      .slice(0, 80) ?? '',
+  );
+  const [editing, setEditing] = useState<ProjectSnippet>();
+  const [conflict, setConflict] = useState<ProjectSnippet>();
+  const [filling, setFilling] = useState<ProjectSnippet>();
+  const [filter, setFilter] = useState('');
+  const key = JSON.stringify([scope.hostId, scope.acl, scope.projectId]);
+  const insert = (item: ProjectSnippet, value?: FilledSnippet) => {
+    const filled = value ?? fillProjectSnippet(item, snippetContext(scope.relPath ?? ''));
+    if (!filled) return setError(t('mobile.projects.snippetWriteFailed'));
+    if (filled.missing.length) return setFilling(item);
+    recent.set(key, [item.id, ...(recent.get(key) ?? []).filter((id) => id !== item.id)].slice(0, 64));
+    if (recent.size > 64) recent.delete(recent.keys().next().value!);
+    if (scope.relPath !== item.sourceRelPath && (filled.text.includes('](') || filled.text.includes('[[')))
+      mobileToast.info(t('mobile.projects.moduleCheck'));
+    close(filled);
+  };
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -171,7 +195,7 @@ function ProjectSnippetList(props: {
     setError('');
     try {
       if (remove) {
-        await projectSnippets.remove(scope, remove.id);
+        await projectSnippets.remove(scope, remove.id, remove.revision);
         if (generation.current === seq) setRows(rows.filter((item) => item.id !== remove.id));
       } else {
         await projectSnippets.save(scope, name, snapshot.text);
@@ -203,6 +227,48 @@ function ProjectSnippetList(props: {
     }
   };
 
+  const edit = async (patch: Partial<ProjectSnippet>, copy: boolean) => {
+    if (!editing || writing.current || !rows) return;
+    writing.current = true;
+    setBusy(true);
+    setError('');
+    const seq = generation.current;
+    try {
+      const saved = copy
+        ? await projectSnippets.save(scope, patch.name!, patch.text!, {
+            ...patch,
+            sourceRelPath: editing.sourceRelPath,
+          })
+        : await projectSnippets.update(scope, editing, patch);
+      if (seq !== generation.current) return;
+      setRows([saved, ...rows.filter((row) => row.id !== saved.id)]);
+      setEditing(undefined);
+      setConflict(undefined);
+    } catch (err) {
+      if (seq !== generation.current) return;
+      const code = (err as { code?: string }).code;
+      if (lostProjectAccess(code)) {
+        close();
+        return;
+      }
+      if (code === 'FILE_CONFLICT') {
+        const updated = await projectSnippets.list(scope).catch(() => null);
+        if (seq !== generation.current) return;
+        if (updated) {
+          setRows(updated);
+          setConflict(updated.find((row) => row.id === editing.id));
+        }
+        setError(t('mobile.projects.moduleConflict'));
+      } else
+        setError(
+          t(code === 'FILE_ALREADY_EXISTS' ? 'mobile.projects.snippetDuplicate' : 'mobile.projects.snippetWriteFailed'),
+        );
+    } finally {
+      writing.current = false;
+      if (seq === generation.current) setBusy(false);
+    }
+  };
+
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -224,7 +290,30 @@ function ProjectSnippetList(props: {
             {error}
           </Text>
         ) : null}
-        {rows === null ? (
+        {editing ? (
+          <MobileModuleEditor
+            theme={theme}
+            language={language}
+            item={editing}
+            busy={busy}
+            conflict={conflict}
+            cancel={() => {
+              setEditing(undefined);
+              setConflict(undefined);
+              setError('');
+            }}
+            save={edit}
+          />
+        ) : filling ? (
+          <MobileModuleFill
+            theme={theme}
+            language={language}
+            item={filling}
+            path={scope.relPath ?? ''}
+            cancel={() => setFilling(undefined)}
+            insert={(filled) => insert(filling, filled)}
+          />
+        ) : rows === null ? (
           error ? (
             <Pressable style={styles.action} accessibilityRole="button" onPress={() => setReload((n) => n + 1)}>
               <Text style={{ color: c.accent }}>{t('common.action.retry')}</Text>
@@ -280,7 +369,14 @@ function ProjectSnippetList(props: {
                 {t(canSave || !scope.writable ? 'mobile.projects.snippetEmpty' : 'mobile.projects.snippetHint')}
               </Text>
             ) : null}
-            {rows.map((item) =>
+            <TextInput
+              value={filter}
+              onChangeText={setFilter}
+              style={[styles.name, { color: c.text, borderColor: c.fieldBorder, flex: 0 }]}
+              placeholder={t('mobile.projects.moduleSearch')}
+              placeholderTextColor={c.muted}
+            />
+            {rankWritingModules(rows, filter, recent.get(key)).map((item) =>
               confirmId === item.id ? (
                 <View key={item.id} style={styles.row}>
                   <Text style={{ flex: 1, color: c.text }}>
@@ -313,15 +409,29 @@ function ProjectSnippetList(props: {
                     disabled={busy}
                     style={{ flex: 1, paddingVertical: 12, gap: 4 }}
                     accessibilityLabel={t('mobile.projects.snippetInsert', { name: item.name })}
-                    onPress={() => close(item.text)}
+                    onPress={() => insert(item)}
                   >
-                    <Text style={[styles.label, { color: c.text }]} numberOfLines={1}>
-                      {item.name}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      {item.starred ? <Reicon name="star" filled color={c.accent} size={14} boxSize={16} /> : null}
+                      <Text style={[styles.label, { color: c.text, flex: 1 }]} numberOfLines={1}>
+                        {item.name}
+                        {item.category ? ' · ' + item.category : ''}
+                      </Text>
+                    </View>
                     <Text style={{ color: c.textSecondary }} numberOfLines={2}>
                       {item.text.trim().slice(0, 180)}
                     </Text>
                   </Pressable>
+                  {scope.writable && scope.advanced ? (
+                    <Pressable
+                      style={styles.action}
+                      disabled={busy}
+                      onPress={() => setEditing(item)}
+                      accessibilityLabel={t('mobile.projects.moduleEdit')}
+                    >
+                      <Reicon name="edit" color={c.muted} size={16} boxSize={22} />
+                    </Pressable>
+                  ) : null}
                   {scope.writable ? (
                     <Pressable
                       accessibilityRole="button"

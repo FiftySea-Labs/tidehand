@@ -1,5 +1,8 @@
-import { snippet } from '@codemirror/autocomplete';
-import { projectSnippet, type ProjectSnippetKind } from '@tidehand/composer-kit';
+import { ensureSyntaxTree, language } from '@codemirror/language';
+import { parser } from '@lezer/markdown';
+import { fillProjectSnippet, snippetContext } from '@tidehand/remote-protocol';
+import { insertWritingModule } from './snippet-fields';
+import { builtinWritingModule, type ProjectSnippetKind } from '@tidehand/composer-kit';
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 
 export type SlashCommandId =
@@ -121,7 +124,7 @@ const SLASH_ITEMS: readonly SlashItem[] = [
     id: 'meeting',
     label: '/meeting',
     defaultDetail: 'Meeting notes',
-    keywords: 'meeting minutes huiyi jiyao',
+    keywords: 'meeting minutes huiyi jiyao huiyijiyao',
     snippet: '',
   },
   { id: 'excerpt', label: '/excerpt', defaultDetail: 'Excerpt', keywords: 'excerpt quote zhailu', snippet: '' },
@@ -151,6 +154,24 @@ const SLASH_ITEMS: readonly SlashItem[] = [
   },
 ];
 
+export function matchWritingSlash(context: CompletionContext) {
+  const { state, pos } = context;
+  if (state.readOnly || context.view?.composing || !state.selection.main.empty) return;
+  const match = context.matchBefore(/(?:^|\s)\/[\p{L}\p{N}_-]*$/u);
+  if (!match) return;
+  const from = match.from + (match.text.startsWith('/') ? 0 : 1);
+  const before = state.doc.sliceString(state.doc.lineAt(from).from, from);
+  if ((before.match(/\x60/g)?.length ?? 0) % 2) return;
+  const tree = state.facet(language) ? ensureSyntaxTree(state, pos) : parser.parse(state.doc.toString());
+  if (!tree) return;
+  for (let node = tree.resolveInner(from + 1, -1); node.parent; node = node.parent) {
+    if (['InlineCode', 'FencedCode', 'CodeBlock', 'Link', 'Image', 'URL', 'Autolink', 'HTMLBlock'].includes(node.name))
+      return;
+  }
+  const raw = state.sliceDoc(from, pos);
+  return { from, raw, query: raw.slice(1).toLowerCase() };
+}
+
 /**
  * CodeMirror 6 `/` slash-command completion source triggered at the start of a line or after whitespace.
  */
@@ -162,13 +183,9 @@ export function createSlashCommandCompletionSource(callbacks?: {
   getDetail?: (id: SlashCommandId, fallback: string) => string;
 }) {
   return (context: CompletionContext): CompletionResult | null => {
-    const match = context.matchBefore(/(?:^|\s)\/[a-zA-Z0-9\u4e00-\u9fff-]*$/);
+    const match = matchWritingSlash(context);
     if (!match) return null;
-
-    const leadingWs = match.text.startsWith('/') ? 0 : 1;
-    const from = match.from + leadingWs;
-    const query = match.text.slice(leadingWs + 1).toLowerCase();
-
+    const { from, query } = match;
     const resolvedItems = SLASH_ITEMS.map((item) => ({
       ...item,
       detail: callbacks?.getDetail?.(item.id, item.defaultDetail) ?? item.defaultDetail,
@@ -192,10 +209,13 @@ export function createSlashCommandCompletionSource(callbacks?: {
       type: 'keyword',
       apply: (view, _completion, applyFrom, applyTo) => {
         const live = view.state.sliceDoc(applyFrom, applyTo);
-        if (live !== match.text.slice(leadingWs)) return;
+        if (live !== match.raw || view.state.readOnly || view.composing) return;
         if (item.id === 'meeting' || item.id === 'excerpt') {
           const text = callbacks?.snippetText?.(item.id);
-          if (text) snippet(projectSnippet(text).template)(view, _completion, applyFrom, applyTo);
+          if (text) {
+            const module = builtinWritingModule(text, view.state.sliceDoc(0, applyFrom));
+            insertWritingModule(view, applyFrom, applyTo, fillProjectSnippet(module, snippetContext(''))!);
+          }
           return;
         }
         if (item.action === 'upload_image') {
