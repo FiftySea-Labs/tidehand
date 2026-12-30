@@ -15,7 +15,7 @@ import {
   scopedSessionsView,
 } from '../../../apps/mobile/src/features/sessions/sessionQueryState';
 import { cancelSessionTask } from '../../../apps/mobile/src/features/sessions/cancelSessionTask';
-import type { MobileRunSummary } from '../../../apps/mobile/src/features/runs/runHistoryStore';
+import type { MobileRunSummary } from '../../../apps/mobile/src/features/runs/runHistoryTypes';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createMobileLoopback } from '../../../tests/helpers/remote-loopback-fixture';
 function createMemoryKv(): KeyValueStorage & { map: Map<string, string> } {

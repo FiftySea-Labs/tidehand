@@ -1,5 +1,5 @@
 import type { UnifiedSessionItemDto } from '@tidehand/remote-protocol';
-import type { MobileRunListParams, MobileRunSummary } from '../runs/runHistoryStore';
+import type { MobileRunListParams, MobileRunSummary } from '../runs/runHistoryTypes';
 
 type Item = Pick<UnifiedSessionItemDto, 'kind' | 'entityId' | 'sessionId' | 'activeRunId'>;
 const cancellable = new Set(['preparing', 'dispatching', 'running', 'waiting_approval', 'waiting_input']);
