@@ -1,3 +1,6 @@
+import { useProjectTabs } from '../../src/renderer/features/projects/useProjectTabs';
+import { readConflictCopies } from '../../src/renderer/features/projects/editor/projectDraftStore';
+import type { DraftActions } from '../../src/renderer/features/projects/projectDocumentState';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderWithProviders, flushUi, type RenderedView } from './render-helper';
 import { ProjectFileStage } from '../../src/renderer/features/projects/ProjectFileStage';
@@ -36,6 +39,7 @@ it('keeps a recovered copy pending across remount, manual save and auto-save', a
   writeProjectAutoSavePref(true);
   updateConflictCopies(...key, { add: { draft: 'old text', baseSha256: 'old-version', savedAt: 1 } });
   const write = vi.fn(() => ({ content: 'old text', sha256: 'saved' }));
+  let actions: DraftActions | undefined;
   const mount = () =>
     renderWithProviders(
       () => (
@@ -45,6 +49,9 @@ it('keeps a recovered copy pending across remount, manual save and auto-save', a
           canWrite
           canManage
           isFullWidth
+          registerDraftActions={(value) => {
+            actions = value;
+          }}
           onOpenConversation={vi.fn()}
           onFileMutated={vi.fn()}
           onSelectEntry={vi.fn()}
@@ -60,6 +67,8 @@ it('keeps a recovered copy pending across remount, manual save and auto-save', a
   view.container.querySelector<HTMLButtonElement>('.project-external-conflict-actions button')!.click();
   await flushUi();
   await vi.waitFor(async () => expect((await loadProjectDraft(...key))?.baseSha256).toBe('old-version'));
+  expect(await actions?.save()).toBe(false);
+  expect(write).not.toHaveBeenCalled();
   view.unmount();
   view = mount();
   await vi.waitFor(() => expect(view?.container.querySelector('[data-save]')?.textContent).toBe('old text'));
@@ -75,4 +84,28 @@ it('keeps a recovered copy pending across remount, manual save and auto-save', a
   await vi.waitFor(() =>
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ content: 'old text', expectedSha256: 'new-version' })),
   );
+});
+
+it('moves recovery copies by path segment without dropping existing copies', () => {
+  const scope = ['host', 'a'] as const;
+  const copy = { draft: 'old', baseSha256: 'version', savedAt: 2 };
+  for (const path of ['a/x.md', 'ab/x.md']) updateConflictCopies(...scope, path, { add: copy });
+  updateConflictCopies(...scope, 'b/x.md', { add: { ...copy, draft: 'existing', savedAt: 1 } });
+  const failed = vi.fn();
+  const tabs = useProjectTabs({ scope: () => [...scope], failed });
+  tabs.move('a', 'b', 'dir');
+  expect(failed).not.toHaveBeenCalled();
+  expect(readConflictCopies(...scope, 'b/x.md').map((c) => c.draft)).toEqual(['old', 'existing']);
+  expect(readConflictCopies(...scope, 'a/x.md')).toEqual([]);
+  expect(readConflictCopies(...scope, 'ab/x.md')).toEqual([copy]);
+  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('Quota');
+  });
+  try {
+    tabs.move('ab/x.md', 'c.md', 'file');
+  } finally {
+    set.mockRestore();
+  }
+  expect(failed).toHaveBeenCalledOnce();
+  expect(readConflictCopies(...scope, 'ab/x.md')).toEqual([copy]);
 });

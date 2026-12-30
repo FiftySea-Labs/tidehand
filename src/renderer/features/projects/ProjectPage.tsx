@@ -53,7 +53,6 @@ import {
   openProjectLocalPathDesktop,
 } from './useProjectPageCommands';
 import { createProjectNavigationGuard } from './project-navigation-guard';
-import { movedPath } from './projectDocumentState';
 import { useProjectTabs } from './useProjectTabs';
 import './projects.css';
 import './projects-motion.css';
@@ -94,7 +93,11 @@ export function ProjectPage(props: {
   const [resizingTarget, setResizingTarget] = createSignal<'rail' | 'split' | undefined>();
   const [railTab, setRailTab] = createSignal<ProjectLeftRailTab>('files');
   const [selection, setSelection] = createSignal<ProjectActiveSelection>();
-  const projectTabs = useProjectTabs();
+  const remote = useRemoteContext();
+  const projectTabs = useProjectTabs({
+    scope: () => [remote.activeHost()?.hostId ?? 'local', props.project.id],
+    failed: () => toast.error(t('desktop.projects.recoveryFailed')),
+  });
   const [chatMode, setChatMode] = createSignal<ProjectChatMode>('full');
   const [activeEntity, setActiveEntity] = createSignal<ProjectActiveEntity>({
     kind: 'bot',
@@ -308,7 +311,6 @@ export function ProjectPage(props: {
     { skipInitial: false },
   );
 
-  const remote = useRemoteContext();
   createKeyedEffect(
     () => [remote.activeHost()?.hostId, remote.activeHost()?.effectiveAcl?.principalId, props.project.id].join('/'),
     () => {
@@ -465,11 +467,8 @@ export function ProjectPage(props: {
   }
 
   function handlePathChange(oldPath: string, next: string, kind: 'file' | 'dir') {
-    const active = selection();
-    projectTabs.move(oldPath, next, kind);
-    if (!active) return;
-    const relPath = movedPath(active.relPath, oldPath, next, kind);
-    if (relPath !== active.relPath) setSelection({ kind: active.kind, relPath });
+    const moved = projectTabs.move(oldPath, next, kind, selection());
+    if (moved) setSelection(moved);
   }
 
   function openCreatedMarkdown(relPath: string) {

@@ -1,3 +1,4 @@
+import { moveConflictCopies } from './editor/projectDraftStore';
 import { createSignal } from 'solid-js';
 import type { ProjectActiveSelection } from './live-types';
 import { isInside } from './project-entry-navigation';
@@ -7,7 +8,7 @@ const MAX_OPEN_TABS = 12;
 const MAX_HISTORY_ENTRIES = 60;
 type Entry = ProjectActiveSelection;
 
-export function useProjectTabs() {
+export function useProjectTabs(recovery?: { scope: () => [string, string]; failed: () => void }) {
   const memory = createDocumentMemory();
   const [tabs, setTabs] = createSignal<Entry[]>([]);
   const [history, setHistory] = createSignal<Entry[]>([]);
@@ -67,7 +68,14 @@ export function useProjectTabs() {
     if (activeRelPath === relPath) return next.find((t) => t.relPath === recent[0]) ?? next.at(-1);
   }
 
-  function move(oldPath: string, next: string, kind: 'dir' | 'file') {
+  function move(oldPath: string, next: string, kind: 'dir' | 'file', active?: Entry) {
+    if (recovery) {
+      try {
+        moveConflictCopies(...recovery.scope(), oldPath, next, kind);
+      } catch {
+        recovery.failed();
+      }
+    }
     memory.move(oldPath, next, kind);
     const rename = (path: string) => movedPath(path, oldPath, next, kind);
     const map = (t: Entry) => (rename(t.relPath) === t.relPath ? t : { ...t, relPath: rename(t.relPath) });
@@ -78,6 +86,10 @@ export function useProjectTabs() {
     setClosed(unique(closed()).filter((t) => !recent.includes(t.relPath)));
     setHistory(history().map(map));
     setSecondarySelection((t) => (t ? map(t) : undefined));
+    if (active) {
+      const relPath = rename(active.relPath);
+      if (relPath !== active.relPath) return { kind: active.kind, relPath };
+    }
   }
 
   function remove(path: string) {

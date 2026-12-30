@@ -302,3 +302,28 @@ export function updateConflictCopies(
   else localStorage.removeItem(key);
   return next;
 }
+
+/** Move recovery copies only after the host confirms the new path. Each target is durable before its source is removed. */
+export function moveConflictCopies(host: string, project: string, from: string, to: string, kind: 'dir' | 'file') {
+  if (!from || !to || from === to) return;
+  const prefix = FALLBACK_PREFIX + (host || 'local') + '::recovery:';
+  const sources: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(prefix)) continue;
+    const scope: unknown = JSON.parse(key.slice(prefix.length));
+    if (!Array.isArray(scope) || scope[0] !== project || typeof scope[1] !== 'string') continue;
+    const path: string = scope[1];
+    if (path === from || (kind === 'dir' && path.startsWith(from + '/'))) sources.push(path);
+  }
+  for (const path of sources) {
+    const dest = to + path.slice(from.length);
+    const merged = readConflictCopies(host, project, dest);
+    for (const copy of readConflictCopies(host, project, path)) {
+      if (!merged.some((row) => row.draft === copy.draft && row.baseSha256 === copy.baseSha256)) merged.push(copy);
+    }
+    merged.sort((a, b) => b.savedAt - a.savedAt);
+    localStorage.setItem(recoveryKey(host, project, dest), JSON.stringify(merged));
+    localStorage.removeItem(recoveryKey(host, project, path));
+  }
+}

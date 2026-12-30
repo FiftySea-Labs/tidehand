@@ -30,3 +30,5 @@ For tab-separated notes, select multiple lines and choose Convert to table. The 
 Desktop writers can extract a selection into a new Markdown file. Keep the original by default. Only replace it with a wiki link after successful creation and a matching selection. In a project with daily journaling enabled, preview the date and path before appending a quote to the Highlights section. The source stays open. Creating a note, appending a quote and saving a snippet require no model call.
 
 When transferring selected text across directories, verify project-relative links in the destination preview. Leave the source intact for incomplete links and review any unresolved references. For templates, honor an explicit project root and retain unsaved body text when a name is taken. Use intersecting directory scopes for search, keep folder references typed as directories, and wait for move results before changing paths.
+
+After moving a file or folder, look for saved conflict copies under the new path. If local storage is full, keep the original recovery data until the move can be verified.
