@@ -115,7 +115,7 @@ export function createProjectSnippetActions(getRpc: () => RemoteRpcClient | null
     async remove(scope: ProjectSnippetScope, id: string, revision?: number) {
       const result = await request<{ deleted: boolean }>(scope, 'delete', {
         id,
-        ...(revision !== undefined ? { expectedRevision: revision } : {}),
+        expectedRevision: revision ?? 0,
       });
       return result.deleted;
     },

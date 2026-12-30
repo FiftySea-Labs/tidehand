@@ -425,6 +425,9 @@ test('Message history applies entity, archive and project visibility before pagi
     assert.equal(new Set(items.map((item) => item.messageId)).size, 3);
     assert.ok(items.every((item) => item.sessionId === 'aarchived' && item.archived));
     assert.equal(query(first.nextCursor, 'b').indexState, 'stale');
+    const original = store.searchMessageHistory!.bind(store);
+    store.searchMessageHistory = (term) => [...original(term)].reverse();
+    assert.equal(query(first.nextCursor).indexState, 'stale');
   } finally {
     store.close();
     rmSync(root, { force: true, recursive: true });

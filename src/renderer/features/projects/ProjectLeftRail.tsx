@@ -1,4 +1,4 @@
-import { ProjectDraftMenu } from './ProjectDraftMenu';
+import { createProjectDraftActions } from './ProjectDraftMenu';
 import type { DocumentMemory } from './projectDocumentState';
 import { createEffect, createMemo, createSignal, For, Show, onCleanup, onSettled } from 'solid-js';
 import type { TurnChangeSetSummary } from '../../../shared/host';
@@ -106,6 +106,7 @@ export function ProjectLeftRail(props: {
   onBeforePathChange?: (action: () => void) => void;
   onPathRemoved?: (path: string) => void;
   onPinnedChange?: (paths: string[]) => void;
+  registerPathChange?: (apply?: (from: string, to: string, kind: 'file' | 'dir') => void) => void;
   onPathChanged?: (oldPath: string, newPath: string, kind: 'file' | 'dir') => void;
   onSelectConversation: (conv: ProjectConversationSummary) => void;
   onNewConversation: (targetEntity?: ProjectActiveEntity) => void;
@@ -318,6 +319,8 @@ export function ProjectLeftRail(props: {
     if (sources.length) setNameDialog({ mode: 'move', sources, directory, value: '' });
   }
 
+  props.registerPathChange?.(pathChanged);
+  onCleanup(() => props.registerPathChange?.());
   function pathChanged(from: string, to: string, kind: 'file' | 'dir') {
     props.onFilesMutated();
     rootDir.refresh();
@@ -353,9 +356,20 @@ export function ProjectLeftRail(props: {
     }
   }
 
+  const drafts = createProjectDraftActions(props, {
+    current: () => !disposed && props.canWrite && !nameDialog(),
+    open: (request) => {
+      setCreateMenuOpen(false);
+      setNameDialog(request);
+    },
+  });
   async function handleTreeRequest(e: Event) {
     const detail = (e as CustomEvent<TreeRequest>).detail;
     if (detail?.projectId !== props.project.id) return;
+    if (detail.action === 'projectDuplicate' || detail.action === 'projectClipboard') {
+      await drafts.start(detail.action === 'projectDuplicate');
+      return;
+    }
     if (detail.action === 'worksets') {
       props.onRevealTree?.();
       setFileSearch('');
@@ -806,17 +820,7 @@ export function ProjectLeftRail(props: {
                           </button>
                         )}
                       </For>
-                      <ProjectDraftMenu
-                        projectId={props.project.id}
-                        selection={props.selection}
-                        memory={props.memory}
-                        dirty={props.dirty}
-                        current={() => !disposed && props.canWrite}
-                        open={(request) => {
-                          setCreateMenuOpen(false);
-                          setNameDialog(request);
-                        }}
-                      />
+                      <drafts.Menu />
                       <button type="button" class="project-popover-item" onClick={() => openCreateDialog('csv')}>
                         <Icon name="fileSheet" size="sm" />
                         <span>{t('desktop.projects.newCsv')}</span>
@@ -914,7 +918,9 @@ export function ProjectLeftRail(props: {
               shortcuts.remember(relPath);
               props.onSelectEntry({ kind: 'dir', relPath });
             }}
-            onSelectFile={(relPath, lineNumber) => props.onSelectEntry({ kind: 'file', relPath, lineNumber })}
+            onSelectFile={(relPath, lineNumber, pdfPage) =>
+              props.onSelectEntry({ kind: 'file', relPath, lineNumber, pdfPage })
+            }
           />
         </Show>
 

@@ -1,3 +1,4 @@
+import { SelectMenu } from '../../../ui/SelectMenu';
 import { isolateHistory } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
 import { markdownTransferTargets, planMarkdownTransfer, type MarkdownTransferSelection } from '@tidehand/composer-kit';
@@ -242,21 +243,25 @@ export function ProjectTransferDialog(props: { source: Source }) {
       }
       const clientMutationId = crypto.randomUUID();
       setPending(clientMutationId);
-      const result = await invoke<ProjectWriteResult>('projects.files.append', {
-        projectId,
-        relPath: target.relPath,
-        exactMarkdown: true,
-        expectedSha256: target.sha256,
-        createIfMissing: false,
-        content: body(),
-        clientMutationId,
-        ...(line() ? { insertAt: at() } : {}),
-      });
+      const result = await invoke<ProjectWriteResult & { moveAccepted?: boolean; replayed?: boolean }>(
+        'projects.files.append',
+        {
+          projectId,
+          relPath: target.relPath,
+          exactMarkdown: true,
+          ...(src.move ? { moveIntent: true } : {}),
+          expectedSha256: target.sha256,
+          createIfMissing: false,
+          content: body(),
+          clientMutationId,
+          ...(line() ? { insertAt: at() } : {}),
+        },
+      );
       if (result.operationId !== clientMutationId || !result.sha256 || result.relPath !== target.relPath) {
         await check();
         return;
       }
-      success(result, true);
+      success(result, result.moveAccepted === true && !result.replayed && !result.undoUntil);
     } catch (err) {
       if (err instanceof HostFailure && err.code === 'FILE_CONFLICT') {
         setPending('');
@@ -314,16 +319,20 @@ export function ProjectTransferDialog(props: { source: Source }) {
           <Show when={file()}>
             <label class="field">
               {t('desktop.projects.moduleTarget')}
-              <select disabled={busy() || !!pending()} onChange={(e) => setLine(Number(e.currentTarget.value))}>
-                <option value="0">{t('desktop.projects.moduleEnd')}</option>
-                <For each={sections()}>
-                  {(s) => (
-                    <option value={s.line}>
-                      {s.path} · {s.line}
-                    </option>
-                  )}
-                </For>
-              </select>
+              <SelectMenu
+                class="project-section-select"
+                ariaLabel={t('desktop.projects.moduleTarget')}
+                disabled={busy() || !!pending()}
+                value={String(line())}
+                options={[
+                  { value: '0', label: t('desktop.projects.moduleEnd') },
+                  ...sections().map((section) => ({
+                    value: String(section.line),
+                    label: section.path + ' · ' + section.line,
+                  })),
+                ]}
+                onChange={(value) => setLine(Number(value))}
+              />
             </label>
             <div class="project-writing-preview">
               <span class="project-conv-meta">{nearby().before}</span>

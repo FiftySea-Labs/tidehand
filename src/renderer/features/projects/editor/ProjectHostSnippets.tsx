@@ -152,7 +152,7 @@ function SnippetBrowser(props: Source & { close: () => void; dismiss: () => void
         await invoke('projects.snippets.delete', {
           projectId,
           id: remove,
-          ...(rev !== undefined ? { expectedRevision: rev } : {}),
+          expectedRevision: rev ?? 0,
         });
         window.dispatchEvent(new Event('tidehand:snippet-change'));
         if (!active) return;

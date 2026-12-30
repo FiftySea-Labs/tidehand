@@ -124,7 +124,12 @@ describe('copy before deleting a source selection', () => {
     const append = vi.fn((data?: Record<string, unknown>) => {
       if (mode === 'lost') throw new Error('HOST_OFFLINE');
       if (mode === 'late') original.dispatch({ selection: { anchor: 1 } });
-      return { relPath: 'target.md', sha256: 'after', operationId: data?.clientMutationId };
+      return {
+        relPath: 'target.md',
+        sha256: 'after',
+        operationId: data?.clientMutationId,
+        moveAccepted: data?.moveIntent,
+      };
     });
     const status = vi.fn(() => ({ state: 'unknown' }));
     rendered = renderWithProviders(
@@ -167,9 +172,9 @@ describe('copy before deleting a source selection', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await flushUi();
     await click('.project-writing-row button');
-    const select = root.querySelector<HTMLSelectElement>('select')!;
-    select.value = '1';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await click('.project-section-select');
+    await vi.waitFor(() => expect(root.querySelectorAll('[role="option"]').length).toBeGreaterThan(1));
+    root.querySelectorAll<HTMLButtonElement>('[role="option"]')[1]!.click();
     await flushUi();
     expect(original.state.doc.toString()).toBe('Chosen\nOther');
     await click('.project-neutral-cta');
@@ -182,6 +187,7 @@ describe('copy before deleting a source selection', () => {
         expectedSha256: 'before',
         insertAt: 12,
         exactMarkdown: true,
+        moveIntent: true,
         content: 'Chosen',
         createIfMissing: false,
       }),

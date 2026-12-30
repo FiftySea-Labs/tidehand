@@ -130,7 +130,7 @@ export interface ProjectWriteReceipt {
   batchId?: string;
   links?: Array<{ path: string; id: string; after: string }>;
   hash: string;
-  state: 'pending' | 'committed' | 'undone';
+  state: 'pending' | 'committed' | 'undone' | 'conflict';
   relPath: string;
   sha256: string;
   beforeSha256: string;

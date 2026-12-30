@@ -36,6 +36,7 @@ const picked = [
   'autoTouchFrontmatter',
   'insertAt',
   'exactMarkdown',
+  'moveIntent',
   'templateId',
   'templateBody',
   'templateVars',
@@ -94,27 +95,46 @@ export function projectReceipts(
       };
     }
     if (kind === 'create' && input.kind === 'folder') throw new HostError('INVALID_FIELD', { field: 'kind' });
+    const moveAccepted = kind === 'append' && input.exactMarkdown === true && input.moveIntent === true;
     let receipt: ProjectWriteReceipt | undefined;
-    const result = run((relPath, before, after) => {
-      const range = kind === 'append' ? insertion(before, after) : undefined;
-      const at = nowFn();
-      receipt = {
-        id,
-        hash,
-        at,
-        kind,
-        relPath,
-        sha256: sha256Utf8(after),
-        state: 'pending',
-        beforeSha256: sha256Utf8(before),
-        ...(range ? { range, undoUntil: at + 7 * day } : {}),
-      };
-      put(p, a, receipt);
-    });
+    let result: T;
+    try {
+      result = run((relPath, before, after) => {
+        const range = kind === 'append' && !moveAccepted ? insertion(before, after) : undefined;
+        const at = nowFn();
+        receipt = {
+          id,
+          hash,
+          at,
+          kind,
+          relPath,
+          sha256: sha256Utf8(after),
+          state: 'pending',
+          beforeSha256: sha256Utf8(before),
+          ...(range ? { range, undoUntil: at + 7 * day } : {}),
+        };
+        put(p, a, receipt);
+      });
+    } catch (error) {
+      if (
+        receipt &&
+        error instanceof HostError &&
+        (error.code === 'FILE_CONFLICT' || error.code === 'FILE_ALREADY_EXISTS')
+      ) {
+        // The conditional publish never occurred. A failure is not an ambiguous write.
+        put(p, a, { ...receipt, state: 'conflict', range: undefined, undoUntil: undefined, sha256: '' });
+      }
+      throw error;
+    }
     if (!receipt) return result;
     const { bytes, created, mtimeMs, kind: entryKind } = result;
     put(p, a, { ...receipt, state: 'committed', result: { bytes, created, mtimeMs, kind: entryKind } });
-    return { ...result, operationId: id, undoUntil: receipt.undoUntil };
+    return {
+      ...result,
+      operationId: id,
+      undoUntil: receipt.undoUntil,
+      ...(moveAccepted ? { moveAccepted: true } : {}),
+    };
   }
   function record(
     p: ProjectRecord,
@@ -158,13 +178,14 @@ export function projectReceipts(
       const r = records.find((item) => item.id === id);
       if (!r) return { state: 'unknown' };
       if (r.at < nowFn() - 30 * day) return { state: 'expired' };
-      return { state: r.state === 'undone' ? 'conflict' : r.state, relPath: r.relPath, sha256: r.sha256 };
+      if (r.state === 'conflict' || r.state === 'undone') return { state: 'conflict' };
+      return { state: r.state, relPath: r.relPath, ...(r.state === 'committed' ? { sha256: r.sha256 } : {}) };
     },
     'projects.operations.list': (input) => {
       const { records } = context(input);
       return {
         operations: records
-          .filter((r) => r.at >= nowFn() - 7 * day)
+          .filter((r) => r.state !== 'conflict' && r.at >= nowFn() - 7 * day)
           .slice(0, 50)
           .map(({ id, kind, state, at, relPath, sha256, undoUntil, previousPath, entryKind, batchId }) => ({
             previousPath,

@@ -124,7 +124,7 @@ describe('Private project snippets', () => {
     await click('.project-snippet-row .icon-button');
     expect(remove).not.toHaveBeenCalled();
     await click('.project-snippet-list button:last-child');
-    expect(remove).toHaveBeenCalledExactlyOnceWith({ projectId: 'p', id: 's' });
+    expect(remove).toHaveBeenCalledExactlyOnceWith({ projectId: 'p', id: 's', expectedRevision: 0 });
     expect(root.querySelector('.project-snippet-preview')).toBeNull();
     expect(editor.state.doc.toString()).toBe(doc);
   });

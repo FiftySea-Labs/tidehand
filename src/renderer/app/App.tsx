@@ -1154,6 +1154,7 @@ export function App() {
             <AppDialogs
               desktop={Boolean(desktop)}
               examples={examples()}
+              projectId={selectedProject()}
               page={page()}
               canManage={canCreateInActiveHost()}
               remoteActive={Boolean(activeRemoteHost())}

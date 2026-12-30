@@ -22,7 +22,7 @@ export function ProjectSearchModal(props: {
   onBeforePathChange?: (action: () => void) => void;
   onCreateNote?: (title: string, parentRelDir: string) => Promise<boolean>;
   onOpenDirectory?: (relPath: string) => void;
-  onOpenFile: (relPath: string, lineNumber?: number) => void;
+  onOpenFile: (relPath: string, lineNumber?: number, pdfPage?: number) => void;
   onOpenConversation: (conv: ProjectConversationSummary) => void;
   onClose: () => void;
 }) {
@@ -134,6 +134,7 @@ export function ProjectSearchModal(props: {
   function open(entry: ProjectActiveSelection) {
     props.onClose();
     if (entry.kind === 'dir') props.onOpenDirectory?.(entry.relPath);
+    else if (entry.pdfPage) props.onOpenFile(entry.relPath, undefined, entry.pdfPage);
     else props.onOpenFile(entry.relPath, entry.lineNumber);
   }
 
@@ -294,14 +295,19 @@ export function ProjectSearchModal(props: {
                   class={rowClass(i())}
                   disabled={creating()}
                   onClick={() =>
-                    void search.open(hit, (relPath, lineNumber) => open({ kind: 'file', relPath, lineNumber }))
+                    void search.open(hit, (relPath, lineNumber, pdfPage) =>
+                      open({ kind: 'file', relPath, lineNumber, pdfPage }),
+                    )
                   }
                 >
                   <div class="project-search-hit-top">
                     <Icon name={hit.ext === '.pdf' ? 'filePdf' : hit.ext === '.csv' ? 'fileSheet' : 'file'} size="sm" />
                     <span class="project-search-hit-title">{hit.title}</span>
                     <span class="project-conv-meta">{hit.relPath}</span>
-                    <Show when={hit.lineNumber}>
+                    <Show when={hit.page}>
+                      <span class="project-tree-tag">p.{hit.page}</span>
+                    </Show>
+                    <Show when={hit.lineNumber && !hit.page}>
                       <span class="project-tree-tag">L{hit.lineNumber}</span>
                     </Show>
                   </div>

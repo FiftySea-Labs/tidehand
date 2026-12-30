@@ -1,3 +1,4 @@
+import { SelectMenu } from '../../../ui/SelectMenu';
 import { Icon } from '../../../ui/icons';
 import { parser } from '@lezer/markdown';
 import {
@@ -214,17 +215,18 @@ export function WritingModuleForm(props: {
                       onInput={(e) => change(i, { name: e.currentTarget.value })}
                     />
                   </label>
-                  <select
+                  <SelectMenu
                     disabled={busy()}
-                    aria-label={t('desktop.projects.moduleKind')}
+                    ariaLabel={t('desktop.projects.moduleKind')}
                     value={field().type}
-                    onChange={(e) => change(i, { type: e.currentTarget.value as ProjectSnippetField['type'] })}
-                  >
-                    <option value="text">{t('desktop.projects.moduleText')}</option>
-                    <option value="date">{t('desktop.projects.moduleDate')}</option>
-                    <option value="title">{t('desktop.projects.moduleTitle')}</option>
-                    <option value="author">{t('desktop.projects.moduleAuthor')}</option>
-                  </select>
+                    onChange={(value) => change(i, { type: value as ProjectSnippetField['type'] })}
+                    options={[
+                      { value: 'text', label: t('desktop.projects.moduleText') },
+                      { value: 'date', label: t('desktop.projects.moduleDate') },
+                      { value: 'title', label: t('desktop.projects.moduleTitle') },
+                      { value: 'author', label: t('desktop.projects.moduleAuthor') },
+                    ]}
+                  />
                   <label class="field">
                     <input
                       maxlength={512}

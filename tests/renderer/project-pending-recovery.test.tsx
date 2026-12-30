@@ -8,6 +8,7 @@ import type { ProjectRecord } from '../../src/renderer/features/projects/live-ty
 import {
   updateConflictCopies,
   loadProjectDraft,
+  saveProjectDraft,
   writeProjectAutoSavePref,
 } from '../../src/renderer/features/projects/editor/projectDraftStore';
 
@@ -26,7 +27,7 @@ afterEach(() => {
   vi.useRealTimers();
   localStorage.clear();
 });
-it('keeps a recovered copy pending across remount, manual save and auto-save', async () => {
+it.each(['copy', 'draft'])('keeps recovered %s pending across remount, manual save and auto-save', async (source) => {
   const disk = {
     relPath: 'a.md',
     content: 'new text',
@@ -37,7 +38,16 @@ it('keeps a recovered copy pending across remount, manual save and auto-save', a
   };
   const key = ['local', 'p', 'a.md'] as const;
   writeProjectAutoSavePref(true);
-  updateConflictCopies(...key, { add: { draft: 'old text', baseSha256: 'old-version', savedAt: 1 } });
+  if (source === 'copy')
+    updateConflictCopies(...key, { add: { draft: 'old text', baseSha256: 'old-version', savedAt: 1 } });
+  else
+    await saveProjectDraft({
+      hostId: 'local',
+      projectId: 'p',
+      relPath: 'a.md',
+      draft: 'old text',
+      baseSha256: 'old-version',
+    });
   const write = vi.fn(() => ({ content: 'old text', sha256: 'saved' }));
   let actions: DraftActions | undefined;
   const mount = () =>
@@ -64,7 +74,8 @@ it('keeps a recovered copy pending across remount, manual save and auto-save', a
     expect(view?.container.querySelector('.project-external-conflict-actions button')).toBeTruthy(),
   );
   await flushUi();
-  view.container.querySelector<HTMLButtonElement>('.project-external-conflict-actions button')!.click();
+  if (source === 'copy')
+    view.container.querySelector<HTMLButtonElement>('.project-external-conflict-actions button')!.click();
   await flushUi();
   await vi.waitFor(async () => expect((await loadProjectDraft(...key))?.baseSha256).toBe('old-version'));
   expect(await actions?.save()).toBe(false);
@@ -76,7 +87,11 @@ it('keeps a recovered copy pending across remount, manual save and auto-save', a
   view.container.querySelector<HTMLButtonElement>('[data-save]')!.click();
   await flushUi();
   expect(write).not.toHaveBeenCalled();
-  expect(await loadProjectDraft(...key)).toMatchObject({ pendingDecision: true, draft: 'old text' });
+  expect(await loadProjectDraft(...key)).toMatchObject({
+    ...(source === 'copy' ? { pendingDecision: true } : {}),
+    baseSha256: 'old-version',
+    draft: 'old text',
+  });
   view.container.querySelector<HTMLButtonElement>('.project-external-conflict-actions .project-neutral-cta')!.click();
   await flushUi();
   expect((await loadProjectDraft(...key))?.pendingDecision).toBeFalsy();

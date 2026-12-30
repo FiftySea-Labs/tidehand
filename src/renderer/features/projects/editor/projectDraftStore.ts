@@ -61,7 +61,7 @@ function readFallback(key: string): StoredProjectDraft | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredProjectDraft;
     if (!parsed || typeof parsed.draft !== 'string') return null;
-    if (Date.now() - parsed.updatedAt > DRAFT_TTL_MS) {
+    if (!parsed.pendingDecision && Date.now() - parsed.updatedAt > DRAFT_TTL_MS) {
       localStorage.removeItem(`${FALLBACK_PREFIX}${key}`);
       return null;
     }
@@ -96,8 +96,11 @@ async function pruneOldDrafts(db: IDBDatabase): Promise<void> {
       req.onerror = () => resolve([]);
     });
     const now = Date.now();
-    const expired = all.filter((d) => now - d.updatedAt > DRAFT_TTL_MS);
-    const alive = all.filter((d) => now - d.updatedAt <= DRAFT_TTL_MS).sort((a, b) => b.updatedAt - a.updatedAt);
+    const managed = all.filter((d) => d.hostId === 'local' || d.hostId.includes('::account:'));
+    const expired = managed.filter((d) => !d.pendingDecision && now - d.updatedAt > DRAFT_TTL_MS);
+    const alive = managed
+      .filter((d) => !d.pendingDecision && now - d.updatedAt <= DRAFT_TTL_MS)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
     const overflow = alive.slice(MAX_DRAFTS);
     const toDelete = [...expired, ...overflow];
     if (toDelete.length === 0) return;
@@ -133,7 +136,7 @@ export async function loadProjectDraft(
     }
   });
   if (!entry) return readFallback(key);
-  if (Date.now() - entry.updatedAt > DRAFT_TTL_MS) {
+  if (!entry.pendingDecision && Date.now() - entry.updatedAt > DRAFT_TTL_MS) {
     void deleteProjectDraft(hostId, projectId, relPath);
     return null;
   }

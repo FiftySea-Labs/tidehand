@@ -50,3 +50,7 @@ Search with a slash in the Desktop editor to insert a window snippet, private sn
 Desktop New can copy the current draft or start with pasted plain text after an explicit clipboard action. Preview the destination and check unsaved changes. On compatible hosts include an optional body when creating a chapter. Resolve a name collision by renaming, inspecting the existing document or explicitly appending the pending body. Preview whole-line edits. Drag sibling headings in the outline or use Alt+Up/Down to move a section with its descendants.
 
 For Append to or Move to, review the target path, section and links. The editor removes the original only after a confirmed target write and a matching source selection. Keep the original when the write is uncertain. Check the operation status before trying again.
+
+Never remove source text after an uncertain transfer or a replayed receipt. Moving a selection does not allow undoing only its destination in file activity. Review a changed snippet before trying to remove it again. A mismatched draft remains pending until the user chooses a version.
+
+Use the command list or configure project shortcuts to duplicate the current Markdown document or create one from clipboard text. Review the destination and contents before confirming.

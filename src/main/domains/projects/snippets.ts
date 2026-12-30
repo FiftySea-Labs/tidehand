@@ -175,8 +175,7 @@ export function createProjectSnippetHandlers(
         const id = text(input.id, 'id', 100);
         const old = row.snippets.find((entry) => entry.id === id);
         if (!old) return { deleted: false };
-        if (input.expectedRevision !== undefined && input.expectedRevision !== (old.revision ?? 0))
-          throw new HostError('FILE_CONFLICT');
+        if ((input.expectedRevision ?? 0) !== (old.revision ?? 0)) throw new HostError('FILE_CONFLICT');
         commit(
           row,
           row.snippets.filter((entry) => entry.id !== id),

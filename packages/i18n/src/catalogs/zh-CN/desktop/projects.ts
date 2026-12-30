@@ -405,7 +405,6 @@ export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
   'desktop.projects.moduleTarget': '目标小节',
   'desktop.projects.moduleAppendNow': '追加',
   'desktop.projects.moduleMoveNow': '移动',
-  'desktop.projects.operationUndone': '已撤销',
   'desktop.projects.meetingSnippet': '## 会议纪要\n\n结论\n\n- [ ] 行动项\n\n负责人\n\n截止日期',
   'desktop.projects.excerptSnippet': '## 摘录\n\n来源\n\n> 原文\n\n想法',
   'desktop.projects.meetingNotes': '会议纪要',

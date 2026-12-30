@@ -254,7 +254,10 @@ function SelectionDialog(props: { source: Source; scope: Scope; request: Request
         return;
       }
       const relPath = result.relPath;
-      const unexpected = relPath !== expected || (!asWritten && planFor(relPath).body !== body);
+      const unexpected =
+        ('replayed' in result && result.replayed === true) ||
+        relPath !== expected ||
+        (!asWritten && planFor(relPath).body !== body);
       const current = sameSource();
       const retained = link && (unexpected || !current || !snapshot.replace(props.source.editor(), relPath));
       if (!journal && active) shortcuts.remember(directory());

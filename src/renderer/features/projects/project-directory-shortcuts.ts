@@ -9,7 +9,7 @@ import { remapDirectoryList, validDirectory } from './project-entry-navigation';
 
 export type TreeRequest = {
   projectId: string;
-  action: 'reveal' | 'new' | 'choose' | 'markdown' | 'worksets';
+  action: 'reveal' | 'new' | 'choose' | 'markdown' | 'worksets' | 'projectDuplicate' | 'projectClipboard';
   path: string;
   templateId?: string;
 };

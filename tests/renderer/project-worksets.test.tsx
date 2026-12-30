@@ -62,6 +62,7 @@ describe('Desktop worksets and scoped search', () => {
     setRev(1);
     await vi.waitFor(() => expect(state.unavailable()).toBe(2));
     search.mockClear();
+    // real-wait: observe the full debounce interval to exclude a late, unscoped request.
     await new Promise((done) => setTimeout(done, 180));
     expect(search).not.toHaveBeenCalled();
     expect(state.scoped()).toBe(true);
@@ -98,6 +99,7 @@ describe('Desktop worksets and scoped search', () => {
     input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
     input.value = '周报';
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    // real-wait: observe the full debounce interval to exclude a late, unscoped request.
     await new Promise((done) => setTimeout(done, 180));
     expect(search).not.toHaveBeenCalled();
     input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
@@ -135,6 +137,41 @@ describe('Desktop worksets and scoped search', () => {
     view.container.querySelector<HTMLButtonElement>('.project-search-hit')!.click();
     await vi.waitFor(() => expect(open).toHaveBeenCalledWith('note.md', 3));
   });
+  it('routes a PDF result by its page instead of its source line', async () => {
+    const open = vi.fn();
+    const files = [
+      {
+        relPath: 'guide.pdf',
+        name: 'guide.pdf',
+        title: 'Guide',
+        snippet: 'match',
+        lineNumber: 125,
+        page: 7,
+        mtimeMs: 1,
+        ext: '.pdf',
+      },
+    ];
+    view = renderWithProviders(
+      () => (
+        <ProjectSearchModal
+          projectId="docs"
+          initialMode="body"
+          initialQuery="match"
+          onClose={vi.fn()}
+          onOpenConversation={vi.fn()}
+          onOpenFile={open}
+        />
+      ),
+      {
+        handlers: {
+          'projects.search': () => ({ files, hits: files, conversations: [], parsedFilters: { text: 'match' } }),
+        },
+      },
+    );
+    await vi.waitFor(() => expect(view?.container.querySelector('.project-search-hit')).toBeTruthy());
+    view.container.querySelector<HTMLButtonElement>('.project-search-hit')!.click();
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith('guide.pdf', undefined, 7));
+  });
   it('labels partial results when one old-host request fails', async () => {
     const host = createPreviewRemoteClientsState('multi').hosts[0]!;
     view = renderWithProviders(
@@ -168,5 +205,7 @@ describe('Desktop worksets and scoped search', () => {
     expect(resolveShortcutChord('projectQuickOpen', { projectQuickOpen: null })).toBeNull();
     expect(findShortcutConflict('projectChoose', 'Mod+Shift+O', {})?.id).toBe('newConversation');
     expect(findShortcutConflict('projectChoose', 'Mod+P', {})?.id).toBe('projectQuickOpen');
+    expect(findShortcutConflict('projectClipboard', 'Mod+K', {})?.id).toBe('search');
+    expect(findShortcutConflict('projectDuplicate', 'Mod+P', {})?.id).toBe('projectQuickOpen');
   });
 });

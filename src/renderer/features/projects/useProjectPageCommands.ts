@@ -236,6 +236,10 @@ export function attachProjectPageShortcutsAndCommands(params: {
         }
         requestAnimationFrame(() => {
           if (params.projectId() !== pid || params.locked()) return;
+          if (id === 'projectDuplicate' || id === 'projectClipboard') {
+            requestTree({ projectId: pid, path: '', action: id });
+            return;
+          }
           requestTree({
             projectId: pid,
             path: '',

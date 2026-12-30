@@ -412,7 +412,6 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.moduleTarget': 'Target section',
   'desktop.projects.moduleAppendNow': 'Append',
   'desktop.projects.moduleMoveNow': 'Move',
-  'desktop.projects.operationUndone': 'Undone',
   'desktop.projects.meetingSnippet': '## Meeting notes\n\nDecision\n\n- [ ] Action\n\nOwner\n\nDue date',
   'desktop.projects.excerptSnippet': '## Excerpt\n\nSource\n\n> Quote\n\nNotes',
   'desktop.projects.meetingNotes': 'Meeting notes',

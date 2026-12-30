@@ -180,3 +180,40 @@ test('receipt access tracks the authorization that created the operation', async
     /FILE_CONFLICT/,
   );
 });
+
+test('moving Markdown never exposes a destructive single-sided undo in activity or RPC', async (t) => {
+  const f = await fixture(t);
+  const file = await f.call('files.createEntry', { kind: 'md', name: 'notes.md', initialContent: '## Topic\n' });
+  const input = {
+    expectedSha256: file.sha256,
+    relPath: 'notes.md',
+    exactMarkdown: true,
+    insertAt: 9,
+    content: 'Only copy',
+    clientMutationId: 'move-text',
+    moveIntent: true,
+  };
+  const result = await f.call('files.append', input);
+  assert.equal(result.moveAccepted, true);
+  assert.equal(result.undoUntil, undefined);
+  const list = await f.call('operations.list');
+  assert.equal((list.operations as Array<{ undoUntil?: number }>)[0]?.undoUntil, undefined);
+  await assert.rejects(
+    f.call('operations.undo', { operationId: result.operationId, expectedAfterVersion: result.sha256 }),
+    /FILE_CONFLICT/,
+  );
+  await assert.rejects(f.call('files.append', { ...input, moveIntent: false }), /FILE_CONFLICT/);
+  assert.ok(readFileSync(join(f.folder, 'notes.md'), 'utf8').includes('Only copy'));
+});
+
+test('a failed version comparison is definite and never returns an unwritten version', async (t) => {
+  const f = await fixture(t);
+  writeFileSync(join(f.folder, 'report.md'), 'changed');
+  const clientMutationId = 'stale-version';
+  await assert.rejects(
+    f.call('files.write', { clientMutationId, relPath: 'report.md', expectedSha256: 'expired', content: 'wrong' }),
+    /FILE_CONFLICT/,
+  );
+  assert.deepEqual(await f.call('operations.status', { clientMutationId }), { state: 'conflict' });
+  assert.equal(readFileSync(join(f.folder, 'report.md'), 'utf8'), 'changed');
+});

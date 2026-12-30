@@ -1,3 +1,4 @@
+import { SelectMenu } from '../../ui/SelectMenu';
 import { createEffect, For, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
@@ -115,31 +116,30 @@ export function ProjectTabsBar(props: {
 
         <div class="project-tabs-right">
           <Show when={props.tabs.length > 1 || props.closed?.length}>
-            <label class="project-tab-picker icon-button" title={t('desktop.projects.openTabs')}>
-              <Icon name="down" size="xs" />
-              <select
-                aria-label={t('desktop.projects.openTabs')}
-                onChange={(e) => {
-                  const entry = [...props.tabs, ...(props.closed ?? [])][Number(e.currentTarget.value)];
-                  e.currentTarget.value = '';
-                  if (entry) props.onSelectTab(entry);
-                }}
-              >
-                <option value="" disabled selected>
-                  {t('desktop.projects.openTabs')}
-                </option>
-                <optgroup label={t('desktop.projects.openTabs')}>
-                  <For each={props.tabs}>{(tab, i) => <option value={String(i())}>{tab.relPath || '/'}</option>}</For>
-                </optgroup>
-                <Show when={props.closed?.length}>
-                  <optgroup label={t('desktop.projects.closedTabs')}>
-                    <For each={props.closed}>
-                      {(tab, i) => <option value={String(props.tabs.length + i())}>{tab.relPath || '/'}</option>}
-                    </For>
-                  </optgroup>
-                </Show>
-              </select>
-            </label>
+            <SelectMenu
+              variant="ghost"
+              align="end"
+              class="project-tab-picker"
+              title={t('desktop.projects.openTabs')}
+              ariaLabel={t('desktop.projects.openTabs')}
+              value=""
+              options={[
+                ...props.tabs.map((tab, i) => ({
+                  value: String(i),
+                  label: tab.relPath || '/',
+                  description: t('desktop.projects.openTabs'),
+                })),
+                ...(props.closed ?? []).map((tab, i) => ({
+                  value: String(props.tabs.length + i),
+                  label: tab.relPath || '/',
+                  description: t('desktop.projects.closedTabs'),
+                })),
+              ]}
+              onChange={(value) => {
+                const entry = [...props.tabs, ...(props.closed ?? [])][Number(value)];
+                if (entry) props.onSelectTab(entry);
+              }}
+            />
           </Show>
           <Show
             when={props.secondary}

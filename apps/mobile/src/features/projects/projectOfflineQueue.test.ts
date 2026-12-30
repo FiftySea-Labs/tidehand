@@ -509,3 +509,29 @@ test('template-backed notes wait for explicit confirmation, then use a fresh mut
   await queue.flushHost('h1', executor, fence);
   assert.equal(queue.listRecent(fence, 'p')[0]?.relPath, 'weekly.md');
 });
+
+test('expired attempted writes are checked instead of replayed even after manual retry', async () => {
+  const { projectReplayExecutor } = await import('./projectOfflineReplay');
+  let now = 1;
+  const queue = createProjectOfflineQueueStore({ storage: createMemoryStorage(), now: () => now });
+  const draft = await queue.enqueue({ ...createInput, kind: 'append_note', relPath: 'daily.md' });
+  await queue.flushHost('h1', async () => ({ ok: false, errorCode: 'INVALID_FIELD' }), fence);
+  now += 31 * 86400000;
+  assert.equal(await queue.retryEntry('h1', draft.id), true);
+  const calls: string[] = [];
+  const executor = projectReplayExecutor(
+    {
+      invoke: async (action: string) => {
+        calls.push(action);
+        return { state: 'unknown' };
+      },
+    } as never,
+    ['projects-v1', 'projects-v5', 'project-write-receipts-v1'],
+    async () => {
+      throw new Error('unexpected upload');
+    },
+  );
+  await queue.flushHost('h1', executor, fence);
+  assert.deepEqual(calls, ['projects.operations.status']);
+  assert.equal(queue.listForHost('h1')[0]?.status, 'checking');
+});

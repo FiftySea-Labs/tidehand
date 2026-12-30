@@ -139,6 +139,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'projects.operations.undo',
   'projects.snippets.save',
   'projects.snippets.delete',
+  'projects.snippets.update',
   'projects.reading.update',
   'projects.files.createEntry',
   'projects.files.rename',

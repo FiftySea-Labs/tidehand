@@ -98,6 +98,13 @@ describe('Project selection workflows', () => {
     expect(editor.state.doc.toString()).toBe(doc);
     expect(refresh).toHaveBeenCalledOnce();
   });
+  it('keeps the original when the creation response is a replay and the destination could have changed', async () => {
+    const { click, editor } = mount(() => ({ relPath: 'Area/First.md', replayed: true, operationId: 'replay' }));
+    await click('button');
+    await click('input[type=checkbox]');
+    await click('button[type=submit]');
+    expect(editor.state.doc.toString()).toBe(doc);
+  });
   it('only links after success and preserves the line break in an undoable edit', async () => {
     const { click, editor } = mount(() => ({ relPath: 'Area/First.md' }));
     await click('button');

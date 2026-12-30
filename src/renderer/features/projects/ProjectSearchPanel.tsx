@@ -21,7 +21,7 @@ export function ProjectSearchPanel(props: {
   composing?: boolean;
   focus?: () => void;
   selectedRelPath?: string;
-  onSelectFile: (relPath: string, lineNumber?: number) => void;
+  onSelectFile: (relPath: string, lineNumber?: number, pdfPage?: number) => void;
   onSelectDirectory: (relPath: string) => void;
   onKeyboard: (handler?: (e: KeyboardEvent) => void) => void;
   scopes?: readonly string[];

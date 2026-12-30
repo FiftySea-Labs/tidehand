@@ -233,3 +233,14 @@ test('rejects fields inside code, overlapping markers and split surrogate pairs'
     await assert.rejects(f.call('save', { name: 'Test', ...body }), { code: 'INVALID_FIELD' });
   assert.equal((await f.list()).length, 0);
 });
+
+test('a stale plain snippet row cannot remove a later revision from a second device', async (t) => {
+  const f = await fixture(t);
+  await f.call('save', { name: 'Example', text: 'v0' });
+  const { id } = (await f.list())[0]!;
+  await f.call('update', { id, expectedRevision: 0, mutationId: 'another-device', patch: { text: 'v1' } });
+  for (const params of [{ id }, { id, expectedRevision: 0 }]) {
+    await assert.rejects(f.call('delete', params), { code: 'FILE_CONFLICT' });
+  }
+  assert.equal((await f.list())[0]?.text, 'v1');
+});

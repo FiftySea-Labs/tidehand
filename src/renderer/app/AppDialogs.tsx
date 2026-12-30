@@ -47,6 +47,7 @@ export interface AppDialogsProps {
   desktop: boolean;
   examples: boolean;
   page: string;
+  projectId?: string;
   canManage: boolean;
   remoteActive: boolean;
   connectModal: AppConnectModalState;
@@ -103,7 +104,7 @@ export function AppDialogs(props: AppDialogsProps) {
             bots={props.navigationBots}
             flows={props.navigationFlows}
             groupChats={props.activeGroupChats}
-            currentPage={props.page}
+            currentPage={props.page === 'projects' && props.projectId ? 'projects/' + props.projectId : props.page}
             initialQuery={props.searchInitialQuery}
             initialArchiveFilter={props.searchArchiveFilter}
             canManage={props.canManage}

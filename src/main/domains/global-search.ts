@@ -108,9 +108,11 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       const policy = principalId && aclStore ? aclStore.resolvePolicy(principalId) : undefined;
       const nonOwner = Boolean(policy && !isOwnerPolicy(policy));
 
+      const token = history ? optionalText(input.cursor, 'cursor', 120) : undefined;
+      const [baseToken, previousPrefix] = token?.split('~') ?? [];
       const cursor = searchCursor(
         [principalId, policy, archiveFilter, query, entity, input.entityKind, historyProject],
-        history ? optionalText(input.cursor, 'cursor', 120) : undefined,
+        baseToken,
       );
       if (history && (!store.searchMessageHistory || cursor.stale))
         return { query, items: [], indexState: cursor.stale ? 'stale' : 'building' };
@@ -535,13 +537,24 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       }
 
       // Include authorized project files from host-local FTS5 index (strictly enforcing ACL + excludedSubdirs).
-      if (history)
+      if (history) {
+        // A pending row can change rank when the index drains between two page requests.
+        const prefix = (end: number) =>
+          searchCursor(
+            hits
+              .slice(0, end)
+              .map((hit) => [hit.kind, hit.id, hit.sessionId, hit.groupChatId, hit.botId, hit.updatedAt]),
+          ).at(end);
+        if (token && (cursor.offset > hits.length || previousPrefix !== prefix(cursor.offset)))
+          return { query, items: [], indexState: 'stale' };
+        const end = cursor.offset + limit;
         return {
           query,
           items: hits.slice(cursor.offset, cursor.offset + limit),
           indexState: 'ready',
-          nextCursor: hits.length >= pageLimit ? cursor.at(cursor.offset + limit) : undefined,
+          nextCursor: hits.length >= pageLimit ? cursor.at(end) + '~' + prefix(end) : undefined,
         };
+      }
       if (hits.length < limit) {
         const remaining = limit - hits.length;
         const projectHits = store.searchProjectFilesFts

@@ -102,7 +102,7 @@ test('Snippet RPC includes only project-scoped data and never forwards the sessi
   assert.deepEqual(calls, [
     ['projects.snippets.save', { projectId: target.projectId, name: item.name, text: item.text }],
     ['projects.snippets.list', { projectId: target.projectId }],
-    ['projects.snippets.delete', { projectId: target.projectId, id: item.id }],
+    ['projects.snippets.delete', { projectId: target.projectId, id: item.id, expectedRevision: 0 }],
   ]);
 });
 

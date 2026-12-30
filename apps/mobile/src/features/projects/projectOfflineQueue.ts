@@ -364,7 +364,8 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
         return false;
       const retry: ProjectOfflineQueueEntry = {
         ...entry,
-        status: 'queued_offline',
+        status:
+          entry.attempts > 0 && nowFn() - entry.createdAt >= 30 * 24 * 60 * 60 * 1000 ? 'checking' : 'queued_offline',
         attempts: 0,
         updatedAt: nowFn(),
         lastError: undefined,
@@ -631,7 +632,9 @@ export function createProjectOfflineQueueStore(options: ProjectOfflineQueueOptio
           .filter((e) => e.status === 'queued_offline' || e.status === 'checking')
           .sort((a, b) => a.seq - b.seq);
         for (const entry of queued) {
-          const checking = entry.status === 'checking';
+          const checking =
+            entry.status === 'checking' ||
+            (entry.attempts > 0 && nowFn() - entry.createdAt >= 30 * 24 * 60 * 60 * 1000);
           const start = await writes.run(cleanHost, async () => {
             if (
               byHost.get(cleanHost) !== bucket ||

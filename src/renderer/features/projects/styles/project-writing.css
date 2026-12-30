@@ -62,17 +62,11 @@
   min-height: 40px;
   gap: 4px;
 }
-.project-writing-form select {
-  border: 1px solid var(--field-line);
-  padding: 8px;
-  min-height: 40px;
-  border-radius: 12px;
-  color: var(--text);
-  background: var(--surface);
+.project-writing-form .project-section-select {
   min-width: 0;
   max-width: 100%;
 }
-.project-writing-row select {
+.project-writing-row .select-menu-trigger {
   width: 108px;
 }
 .project-writing-row [aria-pressed="true"] {

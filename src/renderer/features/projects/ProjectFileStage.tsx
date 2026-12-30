@@ -461,25 +461,16 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
           return;
         if (!stored || dirty() || fileQuery.data()?.relPath !== openRel || editDraft() !== initial) return;
         if (stored.draft === initial) return;
-        if (stored.pendingDecision) {
+        if (stored.pendingDecision || stored.baseSha256 !== openSha) {
           if (f.csvPreview) setRawCsvMode(true);
           setKeptDraftBaseSha256(stored.baseSha256);
           setExternalConflict({ relPath: openRel, diskContent: initial, diskSha256: openSha, showDiff: true });
           setEditDraft(stored.draft);
           setDirty(true);
-        } else if (stored.baseSha256 === openSha) {
+        } else {
           setEditDraft(stored.draft);
           setDirty(true);
           toast.info(t('desktop.projects.draftRestored'));
-        } else {
-          // Disk changed since local draft was saved -> offer non-destructive conflict resolution.
-          setEditDraft(stored.draft);
-          setDirty(true);
-          setConflictState({
-            diskContent: initial,
-            diskSha256: openSha,
-            localContent: stored.draft,
-          });
         }
       });
     } else if (targetMode === 'split') {
@@ -1149,7 +1140,17 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         onReloadDisk={() => void reloadFromExternalConflict()}
         onOverwriteDisk={(diskSha256) => void saveTextEdit(diskSha256, false)}
         onSaveConflictCopy={() => void saveConflictCopy()}
-        onCloseConflict={() => setConflictState(undefined)}
+        onCloseConflict={() => {
+          const pending = conflictState();
+          if (pending)
+            setExternalConflict({
+              relPath: props.selection.relPath,
+              diskSha256: pending.diskSha256,
+              diskContent: pending.diskContent,
+              showDiff: false,
+            });
+          setConflictState(undefined);
+        }}
       />
     </section>
   );

@@ -5,6 +5,8 @@ export const PROJECT_SHORTCUTS = [
   { id: 'projectQuickOpen', labelKey: 'desktop.projects.quickOpen', defaultChord: 'Mod+P', scope: 'project' },
   { id: 'projectSearchBody', labelKey: 'desktop.projects.searchBody', defaultChord: 'Mod+Shift+F', scope: 'project' },
   { id: 'projectMarkdown', labelKey: 'desktop.projects.projectMarkdown', defaultChord: null, scope: 'project' },
+  { id: 'projectDuplicate', labelKey: 'desktop.projects.moduleDuplicate', defaultChord: null, scope: 'project' },
+  { id: 'projectClipboard', labelKey: 'desktop.projects.moduleClipboard', defaultChord: null, scope: 'project' },
   { id: 'projectChoose', labelKey: 'desktop.projects.projectChoose', defaultChord: null, scope: 'project' },
   { id: 'projectPrevious', labelKey: 'desktop.projects.projectPrevious', defaultChord: null, scope: 'project' },
   { id: 'projectReopen', labelKey: 'desktop.projects.projectReopen', defaultChord: null, scope: 'project' },

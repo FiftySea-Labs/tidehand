@@ -388,6 +388,7 @@ export function ProjectPage(props: {
   function applySelection(next: ProjectActiveSelection | undefined, fromHistory = false) {
     setFileStageDirty(false);
     setSelection(next);
+    setPdfJump(next?.pdfPage ? { page: next.pdfPage, seq: ++pdfJumpSeq } : undefined);
     if (next) {
       projectTabs.recordSelection(next, { fromHistory });
       props.onCollapseGlobalSidebar?.();
@@ -411,6 +412,7 @@ export function ProjectPage(props: {
     runWithUnsavedGuard(() => applySelection(projectTabs.closeTab(path, path)));
   }
 
+  let undoPath: typeof handlePathChange | undefined;
   function handlePathChange(oldPath: string, next: string, kind: 'file' | 'dir') {
     const moved = projectTabs.move(oldPath, next, kind, selection());
     if (moved) setSelection(moved);
@@ -424,6 +426,7 @@ export function ProjectPage(props: {
 
   function handleSelectEntry(next: ProjectActiveSelection | undefined) {
     if (next && next.relPath === selection()?.relPath && next.kind === selection()?.kind) {
+      if (next.pdfPage) setPdfJump({ page: next.pdfPage, seq: ++pdfJumpSeq });
       if (next.lineNumber) setLineJump({ relPath: next.relPath, lineStart: next.lineNumber, seq: ++lineJumpSeq });
       if (chatMode() === 'full') setChatMode('split');
       return;
@@ -907,6 +910,9 @@ export function ProjectPage(props: {
                   }}
                   onMarkdownCreated={openCreatedMarkdown}
                   onBeforePathChange={guardPathChange}
+                  registerPathChange={(apply) => {
+                    undoPath = apply;
+                  }}
                   onPathChanged={handlePathChange}
                   onPinnedChange={projectTabs.setPinned}
                   onPathRemoved={projectTabs.remove}
@@ -1117,9 +1123,9 @@ export function ProjectPage(props: {
                 onMutated: () => setFileRefreshTick((v) => v + 1),
               })
             }
-            onOpenFile={(relPath, lineNumber) => {
+            onOpenFile={(relPath, lineNumber, pdfPage) => {
               setTopTab('home');
-              handleSelectEntry({ kind: 'file', relPath, lineNumber });
+              handleSelectEntry({ kind: 'file', relPath, lineNumber, pdfPage });
             }}
             onOpenConversation={(conv) => {
               setTopTab('home');
@@ -1134,7 +1140,7 @@ export function ProjectPage(props: {
             workspace={workspace}
             canWrite={canWrite() && !fileStageDirty()}
             onSelect={handleSelectEntry}
-            onPathChange={handlePathChange}
+            onPathChange={(...args) => (undoPath ?? handlePathChange)(...args)}
             onClose={() => setWorkHistory('')}
           />
         </Show>

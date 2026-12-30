@@ -67,6 +67,8 @@ export const ALLOWED_SHORTCUT_IDS = new Set([
   'projectQuickOpen',
   'projectSearchBody',
   'projectMarkdown',
+  'projectDuplicate',
+  'projectClipboard',
   'projectChoose',
   'projectPrevious',
   'projectReopen',

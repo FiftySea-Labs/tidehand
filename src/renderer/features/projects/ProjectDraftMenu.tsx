@@ -18,24 +18,34 @@ export function validInitialBody(text: string) {
   );
 }
 
-export function ProjectDraftMenu(props: {
-  projectId: string;
-  selection?: ProjectActiveSelection;
-  memory?: DocumentMemory;
-  dirty?: boolean;
-  open: (request: ProjectEntryDialogState) => void;
-  current: () => boolean;
-}) {
+export function createProjectDraftActions(
+  props: {
+    project: { id: string };
+    selection?: ProjectActiveSelection;
+    memory?: DocumentMemory;
+    dirty?: boolean;
+  },
+  actions: {
+    open: (request: ProjectEntryDialogState) => void;
+    current: () => boolean;
+  },
+) {
   const { t, formatError } = usePreferences();
   const remote = useRemoteContext();
   const scope = () =>
     JSON.stringify([
       remote.activeHost()?.hostId,
       buildEffectiveAclSignature(remote.activeHost()?.effectiveAcl),
-      props.projectId,
+      props.project.id,
     ]);
+  const supported = () => !remote.isRemote() || remote.activeHost()?.capabilities?.includes('project-selection-v1');
+  const canCopy = () => props.selection?.kind === 'file' && /\.(?:md|markdown)$/i.test(props.selection.relPath);
   async function start(copy: boolean) {
-    const id = props.projectId,
+    if (!actions.current() || !supported() || (copy && !canCopy())) {
+      toast.info(t('desktop.projects.moduleUnavailable'));
+      return;
+    }
+    const id = props.project.id,
       key = scope();
     const path = props.selection?.relPath;
     const directory = newEntryDirectory(props.selection);
@@ -59,12 +69,12 @@ export function ProjectDraftMenu(props: {
           body = '';
         }
       }
-      if (!props.current() || scope() !== key || props.selection?.relPath !== path) return;
+      if (!actions.current() || scope() !== key || props.selection?.relPath !== path) return;
       if (!validInitialBody(body)) {
         if (copy) return toast.info(t('desktop.projects.moduleUnavailable'));
         body = '';
       }
-      props.open({
+      actions.open({
         kind: 'md',
         mode: 'create',
         directory,
@@ -74,12 +84,12 @@ export function ProjectDraftMenu(props: {
         sourcePath: copy ? path : undefined,
       });
     } catch (err) {
-      if (props.current()) toast.error(formatError(err).message);
+      if (actions.current()) toast.error(formatError(err).message);
     }
   }
-  return (
-    <Show when={!remote.isRemote() || remote.activeHost()?.capabilities?.includes('project-selection-v1')}>
-      <Show when={props.selection?.kind === 'file' && /\.(?:md|markdown)$/i.test(props.selection.relPath)}>
+  const Menu = () => (
+    <Show when={supported()}>
+      <Show when={canCopy()}>
         <button type="button" class="project-popover-item" onClick={() => void start(true)}>
           <Icon name="copy" size="sm" />
           <span>{t('desktop.projects.moduleDuplicate')}</span>
@@ -91,4 +101,5 @@ export function ProjectDraftMenu(props: {
       </button>
     </Show>
   );
+  return { start, Menu };
 }

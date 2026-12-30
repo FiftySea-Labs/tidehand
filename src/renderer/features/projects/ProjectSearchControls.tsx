@@ -1,3 +1,4 @@
+import { SelectMenu } from '../../ui/SelectMenu';
 import { For, Show, useContext } from 'solid-js';
 import type { ProjectSearchMode } from '../../../shared/projects';
 import { usePreferences } from '../../i18n/preferences';
@@ -39,26 +40,32 @@ export function ProjectSearchModes(props: {
       <Show when={dirs}>
         {(context) => (
           <>
-            <select
-              class="project-filter-pill project-workset-trigger"
-              aria-label={t('desktop.projects.worksets')}
+            <SelectMenu
+              variant="ghost"
+              class="project-workset-trigger"
+              ariaLabel={t('desktop.projects.worksets')}
               disabled={props.disabled}
               value={context().active() ? 'set:' + context().active() : context().scoped() ? 'selected' : 'all'}
-              onChange={(e) => {
-                const name = e.currentTarget.value;
+              options={[
+                { value: 'all', label: t('desktop.projects.worksetExit') },
+                ...(!context().active() && context().scoped()
+                  ? [
+                      {
+                        value: 'selected',
+                        label: t('desktop.projects.navScopeCount', { count: context().scopes().length }),
+                      },
+                    ]
+                  : []),
+                ...context()
+                  .sets()
+                  .map((set) => ({ value: 'set:' + set, label: set })),
+              ]}
+              onChange={(name) => {
                 if (name.startsWith('set:')) context().activate(name.slice(4));
                 else if (name === 'all') context().clear();
                 props.focus();
               }}
-            >
-              <option value="all">{t('desktop.projects.worksetExit')}</option>
-              <Show when={!context().active() && context().scoped()}>
-                <option value="selected">
-                  {t('desktop.projects.navScopeCount', { count: context().scopes().length })}
-                </option>
-              </Show>
-              <For each={context().sets()}>{(set) => <option value={'set:' + set}>{set}</option>}</For>
-            </select>
+            />
             <Show when={context().unavailable()}>
               <span role="status" class="project-conv-meta">
                 {t('desktop.projects.worksetUnavailable', { count: context().unavailable() })}

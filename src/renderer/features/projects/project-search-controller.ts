@@ -212,14 +212,15 @@ export function createProjectSearchController(options: {
   });
   async function open(
     hit: Pick<SearchHit, 'relPath' | 'mtimeMs' | 'lineNumber' | 'matchedCompanion' | 'page'>,
-    onOpen: (path: string, line?: number) => void,
+    onOpen: (path: string, line?: number, page?: number) => void,
   ) {
     const request = sequence;
     const seq = ++jump;
     const original = key();
     if (!active()?.result || options.composing?.() || blocked()) return;
     if (mode() !== 'body' || !hit.lineNumber || hit.page || hit.matchedCompanion || !hit.mtimeMs) {
-      onOpen(hit.relPath, hit.lineNumber);
+      if (hit.page && /\.pdf$/i.test(hit.relPath)) onOpen(hit.relPath, undefined, hit.page);
+      else onOpen(hit.relPath, hit.lineNumber);
       return;
     }
     const terms =
