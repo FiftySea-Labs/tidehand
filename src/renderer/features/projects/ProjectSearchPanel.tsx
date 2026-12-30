@@ -1,6 +1,6 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
-import type { ProjectSearchHit, ProjectSearchKind } from '../../../shared/projects';
-import { invoke } from '../../app/host';
+import { onCleanup, onSettled, createSignal, For, Show } from 'solid-js';
+import type { ProjectSearchKind } from '../../../shared/projects';
+import { createProjectSearchController, createProjectSearchKeyboard } from './project-search-controller';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon, type IconName } from '../../ui/icons';
 
@@ -18,48 +18,31 @@ export function ProjectSearchPanel(props: {
   projectId: string;
   query: string;
   selectedRelPath?: string;
-  onSelectFile: (relPath: string) => void;
+  onSelectFile: (relPath: string, lineNumber?: number) => void;
+  onSelectDirectory: (relPath: string) => void;
+  onKeyboard: (handler?: (e: KeyboardEvent) => void) => void;
+  scopes?: readonly string[];
 }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
   const [kind, setKind] = createSignal<ProjectSearchKind>('all');
-  const [hits, setHits] = createSignal<ProjectSearchHit[]>([]);
-  const [loading, setLoading] = createSignal(false);
-
-  createEffect(
-    () => ({ projectId: props.projectId, query: props.query.trim(), kind: kind() }),
-    ({ projectId, query, kind: activeKind }) => {
-      if (!query) {
-        setHits([]);
-        setLoading(false);
-        return;
-      }
-      let cancelled = false;
-      setLoading(true);
-      const timer = setTimeout(() => {
-        void invoke<{ hits?: ProjectSearchHit[] }>('projects.search', {
-          projectId,
-          query,
-          kinds: activeKind === 'all' ? undefined : [activeKind],
-          limit: 30,
-        })
-          .then((res) => {
-            if (cancelled) return;
-            setHits(Array.isArray(res?.hits) ? res.hits : []);
-          })
-          .catch(() => {
-            if (!cancelled) setHits([]);
-          })
-          .finally(() => {
-            if (!cancelled) setLoading(false);
-          });
-      }, 180);
-      return () => {
-        cancelled = true;
-        clearTimeout(timer);
-      };
+  const search = createProjectSearchController({
+    projectId: () => props.projectId,
+    query: () => props.query,
+    kind,
+    scopes: () => props.scopes ?? [],
+  });
+  const hits = () => search.result()?.hits ?? [];
+  let resultRef: HTMLDivElement | undefined;
+  const keyboard = createProjectSearchKeyboard(
+    search.key,
+    () => {
+      const exact = search.directories().indexOf(props.query.trim().replace(/\/$/, ''));
+      return exact < 0 ? 0 : hits().length + exact;
     },
+    () => resultRef,
   );
-
+  onSettled(() => props.onKeyboard(keyboard.onKeyDown));
+  onCleanup(() => props.onKeyboard(undefined));
   return (
     <div class="project-search-panel">
       <div class="project-rail-toolbar">
@@ -85,20 +68,25 @@ export function ProjectSearchPanel(props: {
         </div>
       </div>
 
-      <div class="project-rail-scroll">
-        <Show when={!loading() && hits().length === 0}>
-          <p class="sidebar-empty">{t('desktop.projects.searchNoResults')}</p>
+      <div class="project-rail-scroll" ref={resultRef}>
+        <Show when={!search.loading() && !search.directories().length && hits().length === 0}>
+          <p class="sidebar-empty">
+            {search.error() ? formatError(search.error()).message : t('desktop.projects.searchNoResults')}
+          </p>
         </Show>
         <Show when={hits().length > 0}>
           <div class="project-rail-section-label">
             {t('desktop.projects.searchResultCount', { count: hits().length })}
           </div>
           <For each={hits()}>
-            {(hit) => (
+            {(hit, i) => (
               <button
                 type="button"
-                class={['project-search-hit', { 'is-selected': props.selectedRelPath === hit.relPath }]}
-                onClick={() => props.onSelectFile(hit.relPath)}
+                class={[
+                  'project-search-hit',
+                  { 'is-selected': keyboard.index() === i(), 'is-current': props.selectedRelPath === hit.relPath },
+                ]}
+                onClick={() => props.onSelectFile(hit.relPath, hit.lineNumber)}
               >
                 <span class="project-search-hit-top">
                   <Icon name={iconForExt(hit.ext)} size="xs" />
@@ -115,6 +103,20 @@ export function ProjectSearchPanel(props: {
             )}
           </For>
         </Show>
+        <For each={search.directories()}>
+          {(path, i) => (
+            <button
+              type="button"
+              class={['project-search-hit', { 'is-selected': keyboard.index() === hits().length + i() }]}
+              onClick={() => props.onSelectDirectory(path)}
+            >
+              <span class="project-search-hit-top">
+                <Icon name="folder" size="sm" />
+                {path}
+              </span>
+            </button>
+          )}
+        </For>
       </div>
     </div>
   );

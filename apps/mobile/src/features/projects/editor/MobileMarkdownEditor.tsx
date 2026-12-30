@@ -12,6 +12,7 @@ import {
   type TextInputSelectionChangeEventData,
 } from 'react-native';
 import {
+  projectSnippet,
   computeMarkdownDocumentStats,
   insertCodeBlock,
   insertMarkdownLink,
@@ -247,7 +248,30 @@ export function MobileMarkdownEditor(props: {
     return { start: from, end: to, text: live.slice(from, to) };
   };
 
+  const addBlock = (kind: 'meeting' | 'excerpt') => {
+    const part = projectSnippet(
+      kind === 'meeting' ? t('mobile.projects.meetingSnippet') : t('mobile.projects.excerptSnippet'),
+    );
+    const value = valueRef.current;
+    const from = Math.max(0, Math.min(selectionRef.current.end, value.length));
+    const prefix = from > 0 && value[from - 1] !== '\n' ? '\n\n' : '';
+    const insertedText = prefix + part.text;
+    const selectionStart = from + prefix.length + part.offset;
+    applyEdit({
+      text: value.slice(0, from) + insertedText + value.slice(from),
+      changeFrom: from,
+      changeTo: from,
+      insertedText,
+      selectionStart,
+      selectionEnd: selectionStart + part.length,
+    });
+  };
   const buttons: Array<{ label: string; onPress: () => void }> = [
+    {
+      label: t('mobile.projects.meetingNotes'),
+      onPress: () => addBlock('meeting'),
+    },
+    { label: t('mobile.projects.researchExcerpt'), onPress: () => addBlock('excerpt') },
     {
       label: 'H1',
       onPress: () =>

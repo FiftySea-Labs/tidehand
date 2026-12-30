@@ -712,6 +712,7 @@ export function createProjectEntry(
     parentRelDir?: string;
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
+    templateBody?: string;
     initialContent?: string;
     templateId?: string;
     templateVars?: Record<string, string>;
@@ -731,16 +732,10 @@ export function createProjectEntry(
       });
     }
     return createProjectFileFromTemplate({
+      ...params,
       project,
       template: matchedTemplate,
-      parentRelDir: params.parentRelDir,
       title: params.name,
-      initialContent: params.initialContent,
-      templateVars: params.templateVars,
-      onExists: params.onExists,
-      isRemote: params.isRemote,
-      isOwner: params.isOwner,
-      excludedSubdirs: params.excludedSubdirs,
       resolveSafePath: (root, rel, opts) => resolveSafeProjectPath(root, rel, opts),
     });
   }

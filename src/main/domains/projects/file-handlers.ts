@@ -502,6 +502,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         parentRelDir: optionalText(input.parentRelDir, 'parentRelDir', 600),
         name: templateId ? (optionalText(input.name, 'name', 160) ?? '') : text(input.name, 'name', 160),
         kind: kindRaw,
+        templateBody: typeof input.templateBody === 'string' ? input.templateBody : undefined,
         initialContent: typeof input.initialContent === 'string' ? input.initialContent : undefined,
         ...(templateId ? { templateId } : {}),
         ...(templateVars ? { templateVars } : {}),

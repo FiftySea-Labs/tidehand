@@ -1,5 +1,5 @@
 import { toggleMarkdownTaskCheckboxAt } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, Match, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Match, Show, Switch } from 'solid-js';
 import type { ProjectBacklinkEntry, ProjectFrontmatterValue, ProjectPropertiesSummary } from '../../../shared/projects';
 import { createHostQuery } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
@@ -14,8 +14,6 @@ import {
   runProjectExportWithToast,
   runProjectFrontmatterPatch,
   runProjectSaveCsvEdit,
-  runProjectSaveAndLeave,
-  runProjectDiscardUnsaved,
   saveProjectTextFileWithConflict,
   useProjectStageAutosaveAndPreviewEffects,
   useProjectWikiHoverPreview,
@@ -48,12 +46,7 @@ import {
 import { useProjectFileStageFsSync } from './editor/useProjectFileStageSync';
 import type { ProjectEditorMode, ProjectEditorSelectionAction } from './editor/ProjectMarkdownEditor';
 import { ProjectEditableDocView } from './ProjectEditableDocView';
-import type {
-  ProjectActiveSelection,
-  ProjectFileReadResult,
-  ProjectListDirResponse,
-  ProjectConversationSummary,
-} from './live-types';
+import type { ProjectFileReadResult, ProjectListDirResponse, ProjectConversationSummary } from './live-types';
 import {
   extractOutlineHeadings,
   IMAGE_EXTS,
@@ -127,7 +120,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     localContent: string;
   }>();
 
-  const [pendingNav, setPendingNav] = createSignal<ProjectActiveSelection | null | undefined>(undefined);
   const wikiHover = useProjectWikiHoverPreview(() => props.project.id);
 
   const dirQuery = createHostQuery<ProjectListDirResponse>(
@@ -264,6 +256,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   createKeyedEffect(
     () => `${props.project.id}:${props.selection.kind}:${props.selection.relPath}`,
     () => {
+      wikiHover.dismiss();
       setDocMode('read');
       setDirty(false);
       setCsvDirty(false);
@@ -394,7 +387,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       const key = `${props.project.id}:${f.relPath}`;
       if (autoOpenedKey === key) return;
       autoOpenedKey = key;
-      const pref = readDefaultMarkdownDocMode();
+      const pref = props.memory?.creating(f.relPath) ? 'live_preview' : readDefaultMarkdownDocMode();
       if (pref !== 'read' && docMode() === 'read') {
         startEdit(pref === 'split' ? (props.isFullWidth ? 'split' : 'live_preview') : pref);
       }
@@ -455,13 +448,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     void deleteProjectDraft(hostScope(), props.project.id, target);
   }
 
-  function requestNavigation(next: ProjectActiveSelection | undefined) {
-    if (dirty() || csvDirty() || companionNotes.dirty()) {
-      setPendingNav(next ?? null);
-      return;
-    }
-    props.onSelectEntry(next);
-  }
+  const requestNavigation = props.onSelectEntry;
 
   function startEdit(targetMode: ProjectEditorMode | 'split' = 'live_preview') {
     const f = fileQuery.data();
@@ -631,6 +618,25 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       onError: (isConflict, msg) => toast.error(isConflict ? t('desktop.projects.fileConflict') : msg),
     });
 
+  props.registerDraftActions?.({
+    dirty: () => dirty() || csvDirty() || companionNotes.dirty(),
+    save: async () => {
+      if (saving()) return false;
+      if (companionNotes.dirty()) await companionNotes.save({ exitEdit: true });
+      if (companionNotes.dirty()) return false;
+      if (csvDirty() && !rawCsvMode()) return saveCsvEdit();
+      return !dirty() || saveTextEdit();
+    },
+    discard: () => {
+      clearLocalDraft();
+      setDirty(false);
+      setCsvDirty(false);
+      companionNotes.setDirty(false);
+      props.onDirtyChange?.(false);
+    },
+  });
+  onCleanup(() => props.registerDraftActions?.(undefined));
+
   const handlePatchFrontmatter = (patch: Record<string, ProjectFrontmatterValue | null>) =>
     runProjectFrontmatterPatch({
       projectId: props.project.id,
@@ -760,6 +766,11 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       onMouseOut={wikiHover.handleMouseOut}
     >
       <ProjectFileToolbar
+        canCreateEntry={
+          props.canWrite &&
+          (props.canManage !== false || !(fileQuery.data()?.capability.aiReadOnly || dirQuery.data()?.aiReadOnlyDir))
+        }
+        onOpenDirectory={(relPath) => requestNavigation({ kind: 'dir', relPath })}
         projectId={props.project.id}
         selection={props.selection}
         file={fileQuery.data()}
@@ -936,6 +947,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
 
                       <Match when={f().capability.tier === 'editable'}>
                         <ProjectEditableDocView
+                          memory={props.memory}
                           projectId={props.project.id}
                           file={f()}
                           isMarkdownFile={isMarkdownFile()}
@@ -1159,33 +1171,6 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         onOverwriteDisk={(diskSha256) => void saveTextEdit(diskSha256, false)}
         onSaveConflictCopy={() => void saveConflictCopy()}
         onCloseConflict={() => setConflictState(undefined)}
-        pendingNavOpen={pendingNav() !== undefined}
-        onStayUnsaved={() => setPendingNav(undefined)}
-        onDiscardUnsaved={() =>
-          runProjectDiscardUnsaved({
-            target: pendingNav(),
-            clearPending: () => setPendingNav(undefined),
-            clearLocalDraft,
-            setDirty,
-            setCsvDirty,
-            setCompanionDirty: companionNotes.setDirty,
-            onDirtyChange: props.onDirtyChange,
-            onSelectEntry: props.onSelectEntry,
-          })
-        }
-        onSaveAndLeave={() =>
-          void runProjectSaveAndLeave({
-            target: pendingNav(),
-            clearPending: () => setPendingNav(undefined),
-            isCompanionDirty: companionNotes.dirty(),
-            saveCompanion: () => companionNotes.save({ exitEdit: true }).then(() => !companionNotes.dirty()),
-            isCsvEditableDirty: csvDirty() && !rawCsvMode(),
-            saveCsv: saveCsvEdit,
-            saveText: () => saveTextEdit(undefined, true),
-            onDirtyChange: props.onDirtyChange,
-            onSelectEntry: props.onSelectEntry,
-          })
-        }
       />
     </section>
   );

@@ -1,3 +1,5 @@
+import { snippet } from '@codemirror/autocomplete';
+import { projectSnippet, type ProjectSnippetKind } from '@tidehand/composer-kit';
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 
 export type SlashCommandId =
@@ -17,6 +19,8 @@ export type SlashCommandId =
   | 'date'
   | 'time'
   | 'link'
+  | 'meeting'
+  | 'excerpt'
   | 'template'
   | 'ai'
   | 'image';
@@ -114,6 +118,14 @@ const SLASH_ITEMS: readonly SlashItem[] = [
     caretOffset: 2,
   },
   {
+    id: 'meeting',
+    label: '/meeting',
+    defaultDetail: 'Meeting notes',
+    keywords: 'meeting minutes huiyi jiyao',
+    snippet: '',
+  },
+  { id: 'excerpt', label: '/excerpt', defaultDetail: 'Excerpt', keywords: 'excerpt quote zhailu', snippet: '' },
+  {
     id: 'template',
     label: '/template',
     defaultDetail: 'Insert document template',
@@ -143,6 +155,7 @@ const SLASH_ITEMS: readonly SlashItem[] = [
  * CodeMirror 6 `/` slash-command completion source triggered at the start of a line or after whitespace.
  */
 export function createSlashCommandCompletionSource(callbacks?: {
+  snippetText?: (kind: ProjectSnippetKind) => string;
   onPickImage?: () => void;
   onInsertTemplate?: (pos: number) => void;
   onInlineAi?: (pos: number) => void;
@@ -171,12 +184,20 @@ export function createSlashCommandCompletionSource(callbacks?: {
       : resolvedItems;
 
     if (matched.length === 0) return null;
+    if (query) matched.sort((a, b) => Number(b.id === query) - Number(a.id === query));
 
     const options: Completion[] = matched.map((item) => ({
       label: item.label,
       detail: item.detail,
       type: 'keyword',
       apply: (view, _completion, applyFrom, applyTo) => {
+        const live = view.state.sliceDoc(applyFrom, applyTo);
+        if (live !== match.text.slice(leadingWs)) return;
+        if (item.id === 'meeting' || item.id === 'excerpt') {
+          const text = callbacks?.snippetText?.(item.id);
+          if (text) snippet(projectSnippet(text).template)(view, _completion, applyFrom, applyTo);
+          return;
+        }
         if (item.action === 'upload_image') {
           view.dispatch({ changes: { from: applyFrom, to: applyTo, insert: '' } });
           callbacks?.onPickImage?.();
@@ -208,7 +229,7 @@ export function createSlashCommandCompletionSource(callbacks?: {
       from,
       options,
       filter: false,
-      validFor: /^\/[a-zA-Z0-9\u4e00-\u9fff-]*$/,
+      // The query is filtered by this source, so every edit must recompute the options.
     };
   };
 }

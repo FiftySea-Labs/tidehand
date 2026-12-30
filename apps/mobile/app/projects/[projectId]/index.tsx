@@ -3,7 +3,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, View } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { PaneWidthProvider, useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
@@ -71,10 +71,9 @@ import { useProjectLiveWatch } from '../../../src/features/projects/useProjectLi
 import { useProjectMediaDrop } from '../../../src/features/projects/useProjectMediaDrop';
 import { MobileProjectSecondaryLockScreen } from '../../../src/features/projects/MobileProjectLockGate';
 import { useProjectPdfCitations } from '../../../src/features/projects/useProjectPdfCitations';
-import { executeMobileProjectEntryDialog } from '../../../src/features/projects/projectEntrySubmit';
+import { useProjectEntrySubmit } from '../../../src/features/projects/useProjectEntrySubmit';
 import { useProjectDetailOperations } from '../../../src/features/projects/useProjectDetailOperations';
 import { useProjectWikiResolver } from '../../../src/features/projects/useProjectWikiResolver';
-import { tMobile } from '../../../src/i18n';
 import {
   makeProjectFsEventKey,
   useFlowStore,
@@ -452,37 +451,18 @@ export default function ProjectDetailScreen() {
     setSettingsOpen(true);
   }, [detail, projectId]);
 
-  const submitEntryDialog = useCallback(async () => {
-    if (!projectId || !entryDialog) return;
-    const cur = entryDialog;
-    if (cur.mode !== 'move' && !(cur.mode === 'create' && cur.templateId) && !cur.value.trim()) return;
-    setEntryDialog(null);
-    try {
-      const outcome = await executeMobileProjectEntryDialog({
-        projectId,
-        relDir,
-        dialog: cur,
-        createProjectEntry,
-        renameProjectEntry,
-        moveProjectEntry,
-      });
-      await refreshDir();
-      if (outcome?.createdRelPath && outcome.createdKind === 'file')
-        void openFileRelPath(outcome.createdRelPath, false);
-    } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-    }
-  }, [
-    createProjectEntry,
-    entryDialog,
-    language,
-    moveProjectEntry,
-    openFileRelPath,
+  const submitEntryDialog = useProjectEntrySubmit({
     projectId,
-    refreshDir,
     relDir,
+    entryDialog,
+    setEntryDialog,
+    createProjectEntry,
     renameProjectEntry,
-  ]);
+    moveProjectEntry,
+    language,
+    refreshDir,
+    openFileRelPath,
+  });
 
   const handleSelectFile = useCallback(
     (entry: MobileProjectFileEntry) => {

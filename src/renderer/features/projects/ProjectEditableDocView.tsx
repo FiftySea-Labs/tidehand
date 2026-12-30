@@ -28,6 +28,7 @@ function formatBytesCompact(size: number): string {
 }
 
 export function ProjectEditableDocView(props: {
+  memory?: import('./projectDocumentState').DocumentMemory;
   projectId: string;
   file: ProjectFileReadResult;
   isMarkdownFile: boolean;
@@ -175,6 +176,7 @@ export function ProjectEditableDocView(props: {
           <div class="project-split-view">
             <div class="project-split-pane is-editor">
               <ProjectMarkdownEditor
+                memory={props.memory}
                 projectId={props.projectId}
                 relPath={props.file.relPath}
                 value={props.editDraft}
@@ -286,6 +288,7 @@ export function ProjectEditableDocView(props: {
           <div class="project-split-view">
             <div class="project-split-pane is-editor">
               <ProjectMarkdownEditor
+                memory={props.memory}
                 projectId={props.projectId}
                 relPath={props.file.relPath}
                 value={props.editDraft}
@@ -333,6 +336,7 @@ export function ProjectEditableDocView(props: {
 
         <Match when={true}>
           <ProjectMarkdownEditor
+            memory={props.memory}
             projectId={props.projectId}
             relPath={props.file.relPath}
             value={props.editDraft}

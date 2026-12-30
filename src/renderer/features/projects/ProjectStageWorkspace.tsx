@@ -1,3 +1,4 @@
+import type { DocumentMemory, DraftActions } from './projectDocumentState';
 import { Show } from 'solid-js';
 import type { ProjectFsDeltaEvent, ProjectManifestV1 } from '../../../shared/projects';
 import type { ProjectActiveSelection, ProjectConversationSummary, ProjectRecord } from './live-types';
@@ -6,9 +7,12 @@ import { ProjectSecondaryDocPane } from './ProjectSecondaryDocPane';
 import { ProjectTabsBar } from './ProjectTabsBar';
 
 export function ProjectStageWorkspace(props: {
+  memory?: DocumentMemory;
+  registerDraftActions?: (actions: DraftActions | undefined) => void;
   project: ProjectRecord;
   manifest?: ProjectManifestV1;
   selection: ProjectActiveSelection;
+  closed?: readonly ProjectActiveSelection[];
   tabs: readonly ProjectActiveSelection[];
   secondary?: ProjectActiveSelection;
   activeDirty: boolean;
@@ -46,6 +50,7 @@ export function ProjectStageWorkspace(props: {
     <div style={{ display: 'flex', 'flex-direction': 'column', flex: 1, 'min-width': 0, 'min-height': 0 }}>
       <ProjectTabsBar
         tabs={props.tabs}
+        closed={props.closed}
         active={props.selection}
         secondary={props.secondary}
         activeDirty={props.activeDirty}
@@ -60,6 +65,8 @@ export function ProjectStageWorkspace(props: {
       />
       <div style={{ display: 'flex', flex: 1, 'min-width': 0, 'min-height': 0 }}>
         <ProjectFileStage
+          memory={props.memory}
+          registerDraftActions={props.registerDraftActions}
           project={props.project}
           manifest={props.manifest}
           selection={props.selection}

@@ -7,6 +7,7 @@
  */
 
 import { resolveProjectFileLinkCandidate } from '@tidehand/composer-kit';
+import { noteTarget } from './project-entry-navigation';
 import { invoke } from '../../app/host';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
@@ -178,24 +179,18 @@ export async function createNoteFromSearchDesktop(params: {
   defaultDir?: string;
   onSelectEntry: (sel: ProjectActiveSelection) => void;
   onMutated: () => void;
-}): Promise<void> {
-  const clean = params.title.trim();
-  if (!clean) return;
-  try {
-    const safeName = /\.(md|markdown)$/i.test(clean) ? clean : `${clean}.md`;
-    const res = await invoke<{ relPath: string }>('projects.files.createEntry', {
-      projectId: params.projectId,
-      parentRelDir: params.defaultDir ?? '',
-      name: safeName,
-      kind: 'md',
-      initialContent: `# ${clean.replace(/\.(md|markdown)$/i, '')}\n\n`,
-      onExists: 'open_or_append',
-    });
-    params.onMutated();
-    params.onSelectEntry({ kind: 'file', relPath: res.relPath });
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : String(err));
-  }
+}): Promise<boolean> {
+  const target = noteTarget(params.title, params.defaultDir);
+  if (!target) return false;
+  const res = await invoke<{ relPath: string }>('projects.files.createEntry', {
+    projectId: params.projectId,
+    parentRelDir: target.directory,
+    name: target.name,
+    kind: 'md',
+  });
+  params.onMutated();
+  params.onSelectEntry({ kind: 'file', relPath: res.relPath });
+  return true;
 }
 
 export function attachProjectPageShortcutsAndCommands(params: {

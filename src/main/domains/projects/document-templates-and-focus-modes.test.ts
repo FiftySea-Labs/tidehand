@@ -158,6 +158,7 @@ describe('P0-5 & P0-6: manifest preservation, document templates, and in-place S
       const ch2 = createProjectEntry(project, {
         kind: 'md',
         name: 'Broken Blade',
+        templateBody: 'A witness at midnight.',
         templateId: 'novel-chapter',
         isOwner: true,
       });
@@ -165,6 +166,8 @@ describe('P0-5 & P0-6: manifest preservation, document templates, and in-place S
       const ch2Text = readFileSync(join(tmp, ch2.relPath), 'utf8');
       assert.match(ch2Text, /# Chapter 002 — Broken Blade/);
       assert.match(ch2Text, /word_target: 3000/);
+      assert.equal(ch2Text.split('A witness at midnight.').length, 2);
+      assert.ok(ch2Text.trimEnd().endsWith('A witness at midnight.'));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

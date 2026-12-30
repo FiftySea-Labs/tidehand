@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show, onCleanup, onSettled } from 'solid-js';
 import type { TurnChangeSetSummary } from '../../../shared/host';
 import type { ProjectDocumentTemplate, ProjectManifestV1 } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
@@ -6,7 +6,7 @@ import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
 import { Collapse } from '../../ui/Collapse';
-import { Action, Field, Modal } from '../../ui/components';
+import { Action, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import { COMPOSER_FILE_DRAG_MIME, encodeComposerFileDrag } from '../bots/files/file-format';
@@ -14,6 +14,17 @@ import type { Bot } from '../bots/live-types';
 import type { GroupChat } from '../groups/live-types';
 import { ProjectChangeDiffModal } from './ProjectChangeDiffModal';
 import { ProjectConversationsPanel } from './ProjectConversationsPanel';
+import { ProjectEntryDialog, type ProjectEntryDialogState } from './ProjectEntryDialog';
+import { ProjectTreeSelection, createTreeSelection } from './ProjectTreeSelection';
+import {
+  localizedTemplateLabel,
+  newEntryDirectory,
+  parentDir,
+  isInside,
+  remapDirectoryList,
+} from './project-entry-navigation';
+import { TREE_REQUEST, type TreeRequest, useDirectoryShortcuts } from './project-directory-shortcuts';
+import './styles/project-navigation.css';
 import { ProjectSearchPanel } from './ProjectSearchPanel';
 import { ProjectTagTaskRail } from './ProjectTagTaskRail';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
@@ -83,12 +94,18 @@ export function ProjectLeftRail(props: {
   activeEntity: ProjectActiveEntity;
   activeSessionId?: string;
   inboxDir?: string;
+  defaultDir?: string;
+  onMarkdownCreated?: (relPath: string) => void;
+  onRevealTree?: () => void;
+  onBeforePathChange?: (action: () => void) => void;
+  onPathChanged?: (oldPath: string, newPath: string, kind: 'file' | 'dir') => void;
   onSelectConversation: (conv: ProjectConversationSummary) => void;
   onNewConversation: (targetEntity?: ProjectActiveEntity) => void;
   onConversationRemoved: (removedSessionId: string, fallbackSessionId: string | undefined) => void;
   onPromoteToFlow?: (conv: ProjectConversationSummary) => void;
   onOpenSearch: (initialQuery?: string) => void;
   onQuoteFileToChat?: (relPath: string) => void;
+  onQuoteFilesToChat?: (paths: string[]) => void;
   dailyJournalEnabled?: boolean;
   onOpenTodayJournal?: () => void;
   canWrite: boolean;
@@ -96,7 +113,7 @@ export function ProjectLeftRail(props: {
   fileRefreshTick: number;
   onFilesMutated: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
   const remote = useRemoteContext();
   const [filter, setFilter] = createSignal<ProjectFileFilterKind>('all');
   const [sort, setSort] = createSignal<ProjectFileSortMode>('name');
@@ -108,11 +125,17 @@ export function ProjectLeftRail(props: {
   }>();
   const [createMenuOpen, setCreateMenuOpen] = createSignal(false);
   let createBtnRef: HTMLButtonElement | undefined;
-  const [nameDialog, setNameDialog] = createSignal<
-    | { mode: 'create'; kind: 'md' | 'thesis' | 'csv' | 'folder'; value: string; template?: ProjectDocumentTemplate }
-    | { mode: 'rename'; entry: ProjectFileEntry; value: string }
-    | { mode: 'move'; entry: ProjectFileEntry; value: string }
-  >();
+  const [nameDialog, setNameDialog] = createSignal<ProjectEntryDialogState>();
+  const [scopes, setScopes] = createSignal<string[]>([]);
+  const shortcuts = useDirectoryShortcuts(
+    () => props.project.id,
+    () => remote.activeHost()?.hostId ?? 'local',
+  );
+  let keyboard: ((event: KeyboardEvent) => void) | undefined;
+  let searchInput: HTMLInputElement | undefined;
+  let rail: HTMLElement | undefined;
+  let disposed = false;
+  const scopeKey = () => JSON.stringify([remote.activeHost()?.hostId, props.project.id]);
   const [trashTarget, setTrashTarget] = createSignal<ProjectFileEntry>();
   const [changesOpen, setChangesOpen] = createSignal(false);
   const [inspectChangeSet, setInspectChangeSet] = createSignal<TurnChangeSetSummary>();
@@ -130,6 +153,21 @@ export function ProjectLeftRail(props: {
     }),
     true,
   );
+
+  const multi = createTreeSelection(
+    () => rootDir.data()?.entries ?? [],
+    expandedDirs,
+    () => props.selection?.relPath,
+  );
+  createEffect(scopeKey, () => {
+    setNameDialog(undefined);
+    setTrashTarget(undefined);
+    setEntryMenu(undefined);
+    setExpandedDirs({});
+    multi.clear();
+    setScopes([]);
+    setFileSearch('');
+  });
 
   const changes = createHostQuery<{ changes: TurnChangeSetSummary[] }>(
     'projects.changes.list',
@@ -191,14 +229,34 @@ export function ProjectLeftRail(props: {
     }
   }
 
-  function openCreateDialog(kind: 'md' | 'thesis' | 'csv' | 'folder', template?: ProjectDocumentTemplate) {
+  function guarded(action: () => void) {
+    if (!props.canWrite) return;
+    if (props.onBeforePathChange) props.onBeforePathChange(action);
+    else action();
+  }
+
+  function openCreateDialog(
+    kind: 'md' | 'thesis' | 'csv' | 'folder',
+    template?: ProjectDocumentTemplate,
+    explicit?: string,
+  ) {
     setCreateMenuOpen(false);
+    if (!props.canWrite) return;
+    const directory = newEntryDirectory(
+      props.selection,
+      kind === 'md' ? props.defaultDir : undefined,
+      explicit ?? template?.defaultDir,
+    );
     if (template && !template.fileNameTemplate.includes('{{title}}') && !template.bodyTemplate.includes('{{title}}')) {
-      // One-click creation for date-based templates (e.g. `{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md`).
-      void createEntryDirect({ kind: 'md', name: '', template });
+      guarded(
+        () =>
+          void createEntry({ mode: 'create', kind, template, value: '', directory }).catch((error) =>
+            toast.error(formatError(error).message),
+          ),
+      );
       return;
     }
-    const defaultLabel = template
+    const value = template
       ? ''
       : kind === 'folder'
         ? 'New-Folder'
@@ -207,92 +265,113 @@ export function ProjectLeftRail(props: {
           : kind === 'thesis'
             ? 'ticker-thesis.md'
             : 'note.md';
-    setNameDialog({ mode: 'create', kind, value: defaultLabel, ...(template ? { template } : {}) });
+    setNameDialog({ mode: 'create', kind, template, value, directory });
   }
 
-  async function createEntryDirect(params: {
-    kind: 'md' | 'thesis' | 'csv' | 'folder';
-    name: string;
-    template?: ProjectDocumentTemplate;
-  }) {
-    const parentRelDir = params.template?.defaultDir
-      ? params.template.defaultDir
-      : props.selection?.kind === 'dir'
-        ? props.selection.relPath
-        : props.selection?.relPath.includes('/')
-          ? props.selection.relPath.slice(0, props.selection.relPath.lastIndexOf('/'))
-          : '';
-    try {
-      const res = await invoke<{ relPath: string; kind: 'file' | 'dir' }>('projects.files.createEntry', {
+  async function createEntry(input: Extract<ProjectEntryDialogState, { mode: 'create' }>) {
+    const key = scopeKey();
+    const res = await invoke<{ relPath: string; kind: 'file' | 'dir'; existed?: boolean }>(
+      'projects.files.createEntry',
+      {
         projectId: props.project.id,
-        parentRelDir,
-        name: params.name,
-        kind: params.kind,
-        ...(params.template ? { templateId: params.template.id } : {}),
-        ...(params.template && params.name.trim() ? { templateVars: { title: params.name.trim() } } : {}),
-        ...(params.template?.onExists === 'open_or_append' ? { onExists: 'open_or_append' } : {}),
-      });
-      props.onFilesMutated();
-      rootDir.refresh();
-      props.onSelectEntry({ kind: res.kind, relPath: res.relPath });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
+        parentRelDir: input.directory,
+        name: input.value,
+        kind: input.kind,
+        ...(input.template ? { templateId: input.template.id } : {}),
+        ...(input.template && input.value ? { templateVars: { title: input.value } } : {}),
+        ...(input.template?.onExists === 'open_or_append' ? { onExists: 'open_or_append' } : {}),
+      },
+    );
+    if (disposed || scopeKey() !== key) return;
+    props.onFilesMutated();
+    rootDir.refresh();
+    shortcuts.remember(input.directory);
+    if (!res.existed && res.kind === 'file' && input.kind === 'md' && props.onMarkdownCreated)
+      props.onMarkdownCreated(res.relPath);
+    else props.onSelectEntry({ kind: res.kind, relPath: res.relPath });
   }
 
-  async function submitNameDialog(e: Event) {
-    e.preventDefault();
-    const dlg = nameDialog();
-    if (!dlg) return;
-    const trimmed = dlg.value.trim();
-    const allowEmpty = dlg.mode === 'move' || (dlg.mode === 'create' && Boolean(dlg.template));
-    if (!allowEmpty && !trimmed) return;
-    setNameDialog(undefined);
+  function openMove(sources: ProjectFileEntry[], directory = parentDir(sources[0]?.relPath ?? '')) {
+    if (sources.length) setNameDialog({ mode: 'move', sources, directory, value: '' });
+  }
 
-    if (dlg.mode === 'create') {
-      await createEntryDirect({ kind: dlg.kind, name: trimmed, template: dlg.template });
+  function pathChanged(from: string, to: string, kind: 'file' | 'dir') {
+    props.onFilesMutated();
+    rootDir.refresh();
+    if (kind === 'dir') {
+      shortcuts.change(from, to);
+      setScopes((prev) => remapDirectoryList(prev, from, to));
+      setExpandedDirs((prev) =>
+        Object.fromEntries(remapDirectoryList(Object.keys(prev), from, to).map((dir) => [dir, prev[dir] ?? []])),
+      );
+    }
+    multi.clear();
+    if (props.onPathChanged) props.onPathChanged(from, to, kind);
+    else if (props.selection?.relPath === from) props.onSelectEntry({ kind, relPath: to });
+  }
+
+  async function handleMoveEntry(relPath: string, targetParentRelDir: string, kind: 'dir' | 'file') {
+    if (multi.items().length > 1 && multi.paths().has(relPath)) {
+      openMove(multi.items(), targetParentRelDir);
       return;
     }
-
-    if (dlg.mode === 'move') {
-      await handleMoveEntry(dlg.entry.relPath, trimmed, dlg.entry.kind);
-      return;
-    }
-
-    if (trimmed === dlg.entry.name) return;
+    const key = scopeKey();
     try {
-      const res = await invoke<{ newRelPath: string }>('projects.files.rename', {
-        projectId: props.project.id,
-        relPath: dlg.entry.relPath,
-        newName: trimmed,
-      });
-      props.onFilesMutated();
-      rootDir.refresh();
-      if (props.selection?.relPath === dlg.entry.relPath) {
-        props.onSelectEntry({ kind: dlg.entry.kind, relPath: res.newRelPath });
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function handleMoveEntry(relPath: string, targetParentRelDir: string, kind: 'file' | 'dir') {
-    try {
-      const res = await invoke<{ oldRelPath: string; newRelPath: string }>('projects.files.move', {
+      const res = await invoke<{ newRelPath: string }>('projects.files.move', {
         projectId: props.project.id,
         relPath,
         targetParentRelDir,
       });
-      props.onFilesMutated();
-      rootDir.refresh();
-      if (props.selection?.relPath === relPath) {
-        props.onSelectEntry({ kind, relPath: res.newRelPath });
-      }
+      if (disposed || scopeKey() !== key) return;
+      shortcuts.remember(targetParentRelDir);
+      pathChanged(relPath, res.newRelPath, kind);
       toast.success(t('desktop.projects.movedSuccess'));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+    } catch (error) {
+      toast.error(formatError(error).message);
     }
   }
+
+  async function handleTreeRequest(e: Event) {
+    const detail = (e as CustomEvent<TreeRequest>).detail;
+    if (detail?.projectId !== props.project.id) return;
+    if (detail.action === 'new') {
+      openCreateDialog('md', undefined, detail.path);
+      return;
+    }
+    const key = scopeKey();
+    setScopes([]);
+    multi.clear();
+    props.onRevealTree?.();
+    props.onRailTabChange('files');
+    setFileSearch('');
+    setFilter('all');
+    const ancestors: string[] = [];
+    for (let dir = parentDir(detail.path); dir; dir = parentDir(dir)) ancestors.push(dir);
+    try {
+      const entries = await Promise.all(
+        ancestors.map(async (relDir) => {
+          const result = await invoke<ProjectListDirResponse>('projects.files.listDir', {
+            projectId: props.project.id,
+            relDir,
+            sort: sort(),
+          });
+          return [relDir, result.entries] as const;
+        }),
+      );
+      if (disposed || scopeKey() !== key) return;
+      setExpandedDirs((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+      requestAnimationFrame(() =>
+        rail?.querySelector(`[data-project-entry="${CSS.escape(detail.path)}"]`)?.scrollIntoView({ block: 'center' }),
+      );
+    } catch (error) {
+      toast.error(formatError(error).message);
+    }
+  }
+  onSettled(() => window.addEventListener(TREE_REQUEST, handleTreeRequest));
+  onCleanup(() => {
+    disposed = true;
+    window.removeEventListener(TREE_REQUEST, handleTreeRequest);
+  });
 
   async function handleDropOnDir(e: DragEvent, targetDirRelPath: string) {
     e.preventDefault();
@@ -305,7 +384,7 @@ export function ProjectLeftRail(props: {
       try {
         const parsed = JSON.parse(internalRaw) as { relPath: string; kind: 'file' | 'dir' };
         if (parsed.relPath && parsed.relPath !== targetDirRelPath) {
-          await handleMoveEntry(parsed.relPath, targetDirRelPath, parsed.kind);
+          guarded(() => void handleMoveEntry(parsed.relPath, targetDirRelPath, parsed.kind));
         }
       } catch {
         // Ignore invalid internal drag payload.
@@ -347,13 +426,20 @@ export function ProjectLeftRail(props: {
 
   async function confirmTrash() {
     const entry = trashTarget();
+    const key = scopeKey();
     if (!entry) return;
     setTrashTarget(undefined);
     try {
       await invoke('projects.files.trash', { projectId: props.project.id, relPath: entry.relPath });
+      if (disposed || key !== scopeKey()) return;
+      multi.clear();
+      if (entry.kind === 'dir') {
+        shortcuts.change(entry.relPath);
+        setScopes((prev) => remapDirectoryList(prev, entry.relPath));
+      }
       props.onFilesMutated();
       rootDir.refresh();
-      if (props.selection?.relPath === entry.relPath) {
+      if (props.selection && isInside(props.selection.relPath, entry.relPath)) {
         props.onSelectEntry(undefined);
       }
     } catch (err) {
@@ -366,7 +452,8 @@ export function ProjectLeftRail(props: {
       <For each={entries}>
         {(entry) => {
           const isExpanded = () => entry.kind === 'dir' && Object.hasOwn(expandedDirs(), entry.relPath);
-          const isSelected = () => props.selection?.relPath === entry.relPath;
+          const isSelected = () =>
+            multi.paths().size ? multi.paths().has(entry.relPath) : props.selection?.relPath === entry.relPath;
           const isDropTarget = () => entry.kind === 'dir' && dropTargetDir() === entry.relPath;
           const isMenuOpen = () => entryMenu()?.entry.relPath === entry.relPath;
           return (
@@ -376,6 +463,7 @@ export function ProjectLeftRail(props: {
                   'project-tree-row',
                   { 'is-selected': isSelected(), 'is-drop-target': isDropTarget(), 'is-menu-open': isMenuOpen() },
                 ]}
+                data-project-entry={entry.relPath}
                 style={{ 'padding-left': `${8 + depth * 14}px` }}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -408,7 +496,11 @@ export function ProjectLeftRail(props: {
                   if (entry.kind !== 'dir') return;
                   void handleDropOnDir(e, entry.relPath);
                 }}
-                onClick={() => props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath })}
+                onClick={(e) => {
+                  if (multi.onClick(entry, e)) return;
+                  if (entry.kind === 'dir') shortcuts.remember(entry.relPath);
+                  props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath });
+                }}
               >
                 <Show when={entry.kind === 'dir'} fallback={<Icon name={iconForEntry(entry)} size="sm" />}>
                   <button
@@ -465,7 +557,7 @@ export function ProjectLeftRail(props: {
   ]);
 
   return (
-    <aside class="project-rail" aria-label={t('desktop.projects.railFiles')}>
+    <aside ref={rail} class="project-rail" aria-label={t('desktop.projects.railFiles')}>
       <div class="project-rail-switch-wrap">
         <SlidingSegmentedControl
           options={railTabOptions()}
@@ -525,15 +617,48 @@ export function ProjectLeftRail(props: {
           </button>
         </Show>
 
+        <Show when={multi.items().length}>
+          <ProjectTreeSelection
+            entries={multi.items()}
+            onMove={() => guarded(() => openMove(multi.items()))}
+            onQuote={props.onQuoteFilesToChat}
+            onClear={multi.clear}
+            canMove={props.canWrite && multi.items().every((entry) => props.canManage !== false || !entry.aiReadOnly)}
+            onScope={(paths) => {
+              setScopes(paths);
+              multi.clear();
+              searchInput?.focus();
+            }}
+          />
+        </Show>
+        <Show when={scopes().length}>
+          <div class="project-tree-batch">
+            <span title={scopes().join(' • ')}>{t('desktop.projects.navScopeCount', { count: scopes().length })}</span>
+            <button
+              type="button"
+              class="icon-button"
+              title={t('desktop.projects.navClear')}
+              onClick={() => setScopes([])}
+            >
+              <Icon name="close" size="xs" />
+            </button>
+          </div>
+        </Show>
         <div class="project-file-search-bar">
           <Icon name="search" size="xs" />
           <input
             type="search"
+            ref={searchInput}
             value={fileSearch()}
             placeholder={t('desktop.projects.searchFilesPlaceholder')}
             onInput={(e) => setFileSearch(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') setFileSearch('');
+              if (e.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setFileSearch('');
+                setScopes([]);
+              } else if (fileSearch().trim() && fileSearch().trim() === e.currentTarget.value.trim()) keyboard?.(e);
             }}
           />
           <Show
@@ -549,7 +674,14 @@ export function ProjectLeftRail(props: {
               </button>
             }
           >
-            <button type="button" class="project-search-clear-btn" onClick={() => setFileSearch('')}>
+            <button
+              type="button"
+              class="project-search-clear-btn"
+              onClick={() => {
+                setFileSearch('');
+                setScopes([]);
+              }}
+            >
               <Icon name="close" size="xs" />
             </button>
           </Show>
@@ -630,7 +762,7 @@ export function ProjectLeftRail(props: {
                             onClick={() => openCreateDialog('md', tpl)}
                           >
                             <Icon name="sparkles" size="sm" />
-                            <span>{tpl.label}</span>
+                            <span>{localizedTemplateLabel(t, tpl)}</span>
                           </button>
                         )}
                       </For>
@@ -659,6 +791,29 @@ export function ProjectLeftRail(props: {
                 }}
                 onDrop={(e) => void handleDropOnDir(e, '')}
               >
+                <For each={shortcuts.pinned()}>
+                  {(dir) => (
+                    <div
+                      class="project-tree-row"
+                      title={dir}
+                      onClick={() => props.onSelectEntry({ kind: 'dir', relPath: dir })}
+                    >
+                      <Icon name="folder" size="xs" />
+                      <span class="project-tree-name">{dir}</span>
+                      <button
+                        type="button"
+                        class="project-tree-more"
+                        title={t('desktop.projects.navUnpinDir')}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          shortcuts.toggle(dir);
+                        }}
+                      >
+                        <Icon name="pin" size="xs" filled />
+                      </button>
+                    </div>
+                  )}
+                </For>
                 <Show when={(rootDir.data()?.pinnedEntries?.length ?? 0) > 0}>
                   <div class="project-rail-pinned-group">
                     <div class="project-rail-section-label">{t('desktop.projects.pinnedFiles')}</div>
@@ -699,7 +854,15 @@ export function ProjectLeftRail(props: {
             projectId={props.project.id}
             query={fileSearch()}
             selectedRelPath={props.selection?.relPath}
-            onSelectFile={(relPath) => props.onSelectEntry({ kind: 'file', relPath })}
+            scopes={scopes()}
+            onKeyboard={(handler) => {
+              keyboard = handler;
+            }}
+            onSelectDirectory={(relPath) => {
+              shortcuts.remember(relPath);
+              props.onSelectEntry({ kind: 'dir', relPath });
+            }}
+            onSelectFile={(relPath, lineNumber) => props.onSelectEntry({ kind: 'file', relPath, lineNumber })}
           />
         </Show>
 
@@ -747,39 +910,20 @@ export function ProjectLeftRail(props: {
 
       <Show when={nameDialog()}>
         {(dlg) => (
-          <Modal
-            title={t(
-              dlg().mode === 'create'
-                ? 'desktop.projects.newFile'
-                : dlg().mode === 'move'
-                  ? 'desktop.projects.moveFile'
-                  : 'desktop.projects.renameFile',
-            )}
+          <ProjectEntryDialog
+            request={dlg()}
+            projectId={props.project.id}
+            canWrite={props.canWrite}
+            canManage={props.canManage}
+            selection={props.selection}
+            shortcuts={shortcuts}
             onClose={() => setNameDialog(undefined)}
-          >
-            <form class="form" onSubmit={(e) => void submitNameDialog(e)}>
-              <Field
-                label={t(dlg().mode === 'move' ? 'desktop.projects.targetDirLabel' : 'desktop.projects.colName')}
-                value={dlg().value}
-                placeholder={t(
-                  dlg().mode === 'move'
-                    ? 'desktop.projects.targetDirPlaceholder'
-                    : 'desktop.projects.enterNamePlaceholder',
-                )}
-                onInput={(val) => setNameDialog((cur) => (cur ? { ...cur, value: val } : undefined))}
-                required={
-                  dlg().mode !== 'move' &&
-                  !(dlg().mode === 'create' && Boolean((dlg() as { template?: unknown }).template))
-                }
-              />
-              <div class="project-modal-actions">
-                <Action onClick={() => setNameDialog(undefined)}>{t('desktop.projects.cancelEdit')}</Action>
-                <button type="submit" class="project-neutral-cta">
-                  {t('desktop.projects.saveFile')}
-                </button>
-              </div>
-            </form>
-          </Modal>
+            onSelect={props.onSelectEntry}
+            onBeforePathChange={guarded}
+            onCreate={createEntry}
+            onPathChanged={pathChanged}
+            onMoved={(pending) => multi.setSelected(pending)}
+          />
         )}
       </Show>
 
@@ -871,6 +1015,38 @@ export function ProjectLeftRail(props: {
                     </button>
                   </Show>
                 </Show>
+                <Show when={entry().kind === 'dir'}>
+                  <button
+                    type="button"
+                    class="project-popover-item"
+                    onClick={() => {
+                      shortcuts.toggle(entry().relPath);
+                      setEntryMenu(undefined);
+                    }}
+                  >
+                    <Icon name="pin" size="sm" />
+                    <span>
+                      {t(
+                        shortcuts.pinned().includes(entry().relPath)
+                          ? 'desktop.projects.navUnpinDir'
+                          : 'desktop.projects.navPinDir',
+                      )}
+                    </span>
+                  </button>
+                  <Show when={props.canWrite && (props.canManage !== false || !entry().aiReadOnly)}>
+                    <button
+                      type="button"
+                      class="project-popover-item"
+                      onClick={() => {
+                        openCreateDialog('md', undefined, entry().relPath);
+                        setEntryMenu(undefined);
+                      }}
+                    >
+                      <Icon name="plus" size="sm" />
+                      <span>{t('desktop.projects.navNewHere')}</span>
+                    </button>
+                  </Show>
+                </Show>
                 <Show when={entry().kind === 'file' && props.canManage !== false}>
                   <button
                     type="button"
@@ -888,7 +1064,7 @@ export function ProjectLeftRail(props: {
                     onClick={() => {
                       const target = entry();
                       setEntryMenu(undefined);
-                      setNameDialog({ mode: 'rename', entry: target, value: target.name });
+                      guarded(() => setNameDialog({ mode: 'rename', entry: target, value: target.name }));
                     }}
                   >
                     <Icon name="edit" size="sm" />
@@ -900,10 +1076,7 @@ export function ProjectLeftRail(props: {
                     onClick={() => {
                       const target = entry();
                       setEntryMenu(undefined);
-                      const parent = target.relPath.includes('/')
-                        ? target.relPath.slice(0, target.relPath.lastIndexOf('/'))
-                        : '';
-                      setNameDialog({ mode: 'move', entry: target, value: parent });
+                      guarded(() => openMove([target]));
                     }}
                   >
                     <Icon name="folder" size="sm" />
@@ -915,7 +1088,7 @@ export function ProjectLeftRail(props: {
                     onClick={() => {
                       const target = entry();
                       setEntryMenu(undefined);
-                      setTrashTarget(target);
+                      guarded(() => setTrashTarget(target));
                     }}
                   >
                     <Icon name="trash" size="sm" />
