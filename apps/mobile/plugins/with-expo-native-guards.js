@@ -267,6 +267,37 @@ function replaceOnceRequired(source, anchor, replacement, label) {
   return `${source.slice(0, firstIdx)}${replacement}${source.slice(firstIdx + anchor.length)}`;
 }
 
+function applyNotificationPermissionsPatch(source) {
+  const marker = '[tidehand:notification-permission-queue]';
+  const suffix = '.runOnQueue(notificationPermissionQueue)';
+  if (source.includes(marker)) {
+    if (source.split(suffix).length !== 3) {
+      throw new Error('[with-expo-native-guards] Incomplete notification permission queue patch');
+    }
+    return source;
+  }
+  const declaration = 'public class PermissionsModule: Module {';
+  let next = replaceOnceRequired(
+    source,
+    declaration,
+    `${declaration}
+  // ${marker} Keep blocking authorization reads off Expo's shared async queue.
+  private let notificationPermissionQueue = DispatchQueue(label: "com.fiftysea.tidehand.notification-permissions")`,
+    'PermissionsModule.swift declaration',
+  );
+  for (const name of ['getPermissionsAsync', 'requestPermissionsAsync']) {
+    const start = `    AsyncFunction("${name}")`;
+    const body = next.split(start);
+    const end = body[1]?.indexOf('\n    }\n');
+    if (body.length !== 2 || end === undefined || end < 0 || body[1].slice(0, end).includes('AsyncFunction(')) {
+      throw new Error(`[with-expo-native-guards] Expected a single unmodified PermissionsModule.swift ${name} binding`);
+    }
+    const binding = start + body[1].slice(0, end) + '\n    }';
+    next = replaceOnceRequired(next, binding, binding + suffix, name);
+  }
+  return next;
+}
+
 function applySharingModulePatch(source) {
   if (source.includes(SHARING_GUARD_MARKER)) {
     return source;
@@ -544,6 +575,11 @@ function patchExpoNativeGuardsInProject(projectRoot, options = {}) {
   }
   const targets = [
     {
+      pkgName: 'expo-notifications',
+      relPath: 'ios/EXNotifications/Permissions/PermissionsModule.swift',
+      apply: applyNotificationPermissionsPatch,
+    },
+    {
       pkgName: 'expo-sharing',
       relPath: 'ios/SharingModule.swift',
       apply: applySharingModulePatch,
@@ -670,6 +706,7 @@ module.exports.applySharingModulePatch = applySharingModulePatch;
 module.exports.applyNetworkModulePatch = applyNetworkModulePatch;
 module.exports.applyDocumentPickerPatch = applyDocumentPickerPatch;
 module.exports.applyClipboardModulePatch = applyClipboardModulePatch;
+module.exports.applyNotificationPermissionsPatch = applyNotificationPermissionsPatch;
 module.exports.patchExpoNativeGuardsInProject = patchExpoNativeGuardsInProject;
 module.exports.validateIosFabricCodegenConfigs = validateIosFabricCodegenConfigs;
 module.exports.validateGeneratedIosFabricProviders = validateGeneratedIosFabricProviders;
