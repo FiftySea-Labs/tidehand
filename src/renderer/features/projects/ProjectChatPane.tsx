@@ -35,6 +35,12 @@ import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from
 
 const SAFE_FM_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
+export interface ProjectChatInsert {
+  nonce: number;
+  entries: readonly ProjectActiveSelection[];
+  text?: string;
+}
+
 interface ActiveRunLike {
   id: string;
   status: string;
@@ -56,7 +62,7 @@ export function ProjectChatPane(props: {
   selection: ProjectActiveSelection | undefined;
   actions?: readonly ProjectQuickAction[];
   inboxDir?: string;
-  externalInsert?: { nonce: number; text?: string; fileRelPath?: string; fileRelPaths?: string[] };
+  externalInsert?: ProjectChatInsert;
   onOpenTab?: (tab: ProjectTopTab) => void;
   onSelectEntry?: (sel: ProjectActiveSelection) => void;
   onOpenSettings?: () => void;
@@ -73,6 +79,8 @@ export function ProjectChatPane(props: {
   const [switcherQuery, setSwitcherQuery] = createSignal('');
   const remote = useRemoteContext();
   const [creatingDocument, setCreatingDocument] = createSignal(false);
+  let submittingTemplate = false;
+  let disposed = false;
   const [captureDialog, setCaptureDialog] = createSignal<ProjectCaptureState>();
   const canEditProjectFiles = createMemo(() => {
     const mode = props.detail?.remoteGrantMode ?? props.project.remoteGrantMode;
@@ -87,7 +95,7 @@ export function ProjectChatPane(props: {
         !(qa.kind === 'a2ui_form' && ((qa.fields && qa.fields.length > 0) || Boolean(qa.templateId))),
     );
   });
-  const [attachedRefs, setAttachedRefs] = createSignal<Array<{ relPath: string; label: string }>>([]);
+  const [attachedRefs, setAttachedRefs] = createSignal<Array<ProjectActiveSelection & { label: string }>>([]);
   const [focusDismissedFor, setFocusDismissedFor] = createSignal<string>();
   const [nudgeDismissedFor, setNudgeDismissedFor] = createSignal<string>();
   const [nudge, setNudge] = createSignal<ProjectCrossTopicNudge>();
@@ -115,6 +123,7 @@ export function ProjectChatPane(props: {
   };
   document.addEventListener('keydown', onProjectNewConvKeyDown);
   onCleanup(() => {
+    disposed = true;
     stopDragListeners?.();
     document.removeEventListener('keydown', onProjectNewConvKeyDown);
   });
@@ -136,18 +145,25 @@ export function ProjectChatPane(props: {
     },
   );
 
+  createEffect(
+    () => [remote.activeHost()?.hostId, remote.activeHost()?.effectiveAcl?.principalId, props.project.id, canEditProjectFiles()].join('/'),
+    () => {
+      setAttachedRefs([]);
+      setCaptureDialog(undefined);
+    },
+  );
+
   // Handle external inserts (editor selection AI actions or "@ Mention in chat").
   createEffect(
     () => props.externalInsert,
     (ins) => {
       if (!ins || ins.nonce <= handledInsertNonce) return;
       handledInsertNonce = ins.nonce;
-      const paths = ins.fileRelPaths ?? (ins.fileRelPath ? [ins.fileRelPath] : []);
-      if (paths.length) {
+      if (ins.entries.length) {
         setAttachedRefs((prev) => {
           const refs = new Map(prev.map((item) => [item.relPath, item]));
-          for (const relPath of paths)
-            if (!refs.has(relPath)) refs.set(relPath, { relPath, label: relPath.split('/').pop() || relPath });
+          for (const { kind, relPath } of ins.entries)
+            refs.set(relPath, { kind, relPath, label: relPath.split('/').pop() || relPath });
           return [...refs.values()];
         });
       }
@@ -276,7 +292,7 @@ export function ProjectChatPane(props: {
       map.set(focus, { kind: 'file', id: focus, label: focus.split('/').pop() ?? focus });
     }
     for (const ref of attachedRefs()) {
-      map.set(ref.relPath, { kind: 'file', id: ref.relPath, label: ref.label });
+      map.set(ref.relPath, { kind: ref.kind, id: ref.relPath, label: ref.label });
     }
     return [...map.values()];
   };
@@ -405,7 +421,11 @@ export function ProjectChatPane(props: {
       }
       setCaptureDialog({
         title: resolveScenarioPackLabel(language(), qa.labelKey, qa.label),
-        targetDir: qa.targetDir ?? props.inboxDir ?? '',
+        targetDir:
+          qa.targetDir ??
+          props.detail?.manifest?.documentTemplates?.find((template) => template.id === qa.templateId)?.defaultDir ??
+          props.inboxDir ??
+          '',
         text: '',
         ...(qa.templateId ? { templateId: qa.templateId } : {}),
         ...(qa.captureMode ? { captureMode: qa.captureMode } : {}),
@@ -431,28 +451,42 @@ export function ProjectChatPane(props: {
 
     if (dlg.templateId && (!dlg.fields || dlg.fields.length === 0)) {
       const title = dlg.text.trim();
-      if (!title || creatingDocument()) return;
+      if (!title || submittingTemplate || !canEditProjectFiles() || (dlg.duplicate && dlg.body?.trim())) return;
       if (remote.isRemote() && dlg.body?.trim()) {
         toast.info(t('desktop.projects.templateRemoteTitle'));
         return;
       }
+      submittingTemplate = true;
       setCreatingDocument(true);
+      const projectId = props.project.id;
+      const active = () => !disposed && props.project.id === projectId && captureDialog() === dlg && canEditProjectFiles();
       try {
-        const res = await invoke<{ relPath: string }>('projects.files.createEntry', {
-          projectId: props.project.id,
+        const res = await invoke<{ relPath: string; existed?: boolean }>('projects.files.createEntry', {
+          projectId,
           parentRelDir: dlg.targetDir,
           name: title,
           ...(dlg.body?.trim() ? { templateBody: dlg.body } : {}),
           kind: 'md',
           templateId: dlg.templateId,
         });
+        if (!active()) return;
+        if (res.existed && dlg.body?.trim()) {
+          setCaptureDialog({ ...dlg, duplicate: true });
+          return;
+        }
         setCaptureDialog(undefined);
-        props.onFilesMutated?.();
+        if (!res.existed) {
+          props.onFilesMutated?.();
+          toast.success(t('desktop.projects.saved'));
+        }
         props.onSelectEntry?.({ kind: 'file', relPath: res.relPath });
-        toast.success(t('desktop.projects.saved'));
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (!active()) return;
+        if (err instanceof Error && err.message === 'FILE_ALREADY_EXISTS') {
+          setCaptureDialog({ ...dlg, duplicate: true });
+        } else toast.error(err instanceof Error ? err.message : String(err));
       } finally {
+        submittingTemplate = false;
         setCreatingDocument(false);
       }
       return;
@@ -698,7 +732,9 @@ export function ProjectChatPane(props: {
     e.preventDefault();
     const rel = dropped.relPath;
     setAttachedRefs((prev) =>
-      prev.some((r) => r.relPath === rel) ? prev : [...prev, { relPath: rel, label: dropped.name || rel }],
+      prev.some((r) => r.relPath === rel)
+        ? prev
+        : [...prev, { kind: dropped.kind, relPath: rel, label: dropped.name || rel }],
     );
   }
 
@@ -755,7 +791,7 @@ export function ProjectChatPane(props: {
         <For each={attachedRefs()}>
           {(ref) => (
             <span class="project-collar-chip">
-              <Icon name="file" size="xs" />
+              <Icon name={ref.kind === 'dir' ? 'folder' : 'file'} size="xs" />
               <span>@{ref.label}</span>
               <button
                 type="button"

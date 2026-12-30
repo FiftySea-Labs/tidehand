@@ -295,6 +295,7 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.closedTabs': 'Recently closed',
   'desktop.projects.chapterName': 'Chapter title',
   'desktop.projects.templateName': 'Document title',
+  'desktop.projects.templateDuplicate': 'This name is already in use. Change the title to save a new file.',
   'desktop.projects.templateBody': 'Body (optional)',
   'desktop.projects.templateOnly': 'Create this document from New in the Files pane',
   'desktop.projects.saveSnippet': 'Save snippet',

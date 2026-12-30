@@ -23,7 +23,8 @@ export function resolveProjectRelativeHref(currentDocRelPath: string, rawHref: s
   // Strip angle brackets `<path with spaces.png>`, query strings, and fragment hashes.
   const unwrapped =
     trimmed.startsWith('<') && trimmed.endsWith('>') && trimmed.length > 2 ? trimmed.slice(1, -1).trim() : trimmed;
-  const withoutHash = unwrapped.split('#')[0] ?? '';
+  // The editor passes raw Markdown destinations while rendered links are already unescaped.
+  const withoutHash = unwrapped.replace(/\\([()])/g, '$1').split('#')[0] ?? '';
   const withoutQuery = withoutHash.split('?')[0] ?? '';
   if (!withoutQuery) return null;
 

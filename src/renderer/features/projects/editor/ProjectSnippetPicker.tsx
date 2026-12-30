@@ -7,6 +7,7 @@ import type { ProjectDocumentTemplate } from '../../../../shared/projects';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
 import { toast } from '../../../ui/toast';
+import { warnAboutLiteralSnippet } from './project-markdown-transfer';
 import type { DocumentMemory } from '../projectDocumentState';
 import { localizedTemplateLabel } from '../project-entry-navigation';
 import { renderInlineTemplateBody } from './editorHelpers';
@@ -55,6 +56,7 @@ export function ProjectSnippetPicker(props: {
     props.close();
     if (kind === 'saved') {
       view.dispatch({ changes: { from, insert: text }, selection: { anchor: from + text.length } });
+      warnAboutLiteralSnippet(t, text, props.relPath);
     } else {
       applySnippet(projectSnippet(snippetText(kind)).template)(view, null, from, from);
     }

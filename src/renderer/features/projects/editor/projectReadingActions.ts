@@ -2,6 +2,7 @@ import { createTwoFilesPatch } from 'diff';
 import {
   findOutlineHeadingByAnchor,
   resolveProjectFileLinkCandidate,
+  resolveProjectRelativeHref,
   splitLinkTargetAndAnchor,
   toggleMarkdownTaskCheckboxAt,
 } from '@tidehand/composer-kit';
@@ -70,6 +71,27 @@ export async function resolveAndOpenProjectLink(params: {
     return;
   }
   if (!targetPath) return;
+  if (params.currentFile && /^\.\.?\//.test(targetPath)) {
+    // Explicit relative destinations must never fall back to an identically named project file or a new note.
+    const query = resolveProjectRelativeHref(params.currentFile.relPath, targetPath);
+    if (query) {
+      try {
+        const match = await invoke<{ found: boolean; source?: string; relPath?: string; entryKind?: string }>(
+          'projects.files.resolve',
+          { projectId: params.projectId, query },
+        );
+        if (match.found && match.source === 'project_exact' && match.relPath === query) {
+          if (anchor) params.onSetPendingAnchor(anchor);
+          params.onNavigate({ kind: match.entryKind === 'directory' ? 'dir' : 'file', relPath: query });
+          return;
+        }
+      } catch {
+        // Keep unavailable and excluded targets indistinguishable.
+      }
+    }
+    params.onNotFound(targetPath);
+    return;
+  }
   const tryCreateMissingNote = async (): Promise<boolean> => {
     if (!params.canCreateOnMiss || targetPath.includes('..') || targetPath.startsWith('/')) return false;
     const cleanRel = targetPath.replace(/^\.\//, '').replace(/\\/g, '/').trim();

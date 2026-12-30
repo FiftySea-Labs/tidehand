@@ -289,6 +289,7 @@ export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
   'desktop.projects.closedTabs': '最近关闭',
   'desktop.projects.chapterName': '章节标题',
   'desktop.projects.templateName': '文档标题',
+  'desktop.projects.templateDuplicate': '已有同名文件。请修改标题后另存。',
   'desktop.projects.templateBody': '正文（可选）',
   'desktop.projects.templateOnly': '请从文件栏的「新建」创建此文档',
   'desktop.projects.saveSnippet': '存为片段',
