@@ -1,4 +1,4 @@
-import { undoPathChange, recordPathChange, type LinkSnapshot } from './project-move-history';
+import { afterBatchRestore, undoPathChange, recordPathChange, type LinkSnapshot } from './project-move-history';
 import type { Data, Store, Handlers } from '../../../shared/host';
 import { HostError } from '../../../shared/host';
 import type { ProjectRecord } from '../../../shared/projects';
@@ -62,11 +62,19 @@ export function projectReceipts(
 ) {
   const { store, nowFn, getProject, resolveCallerAccess } = deps;
   const load = (p: ProjectRecord, a: Access) => store.get(table, rowId(p, a))?.receipts ?? [];
-  function put(p: ProjectRecord, a: Access, entry: ProjectWriteReceipt) {
+  function put(p: ProjectRecord, a: Access, entry: ProjectWriteReceipt, restored?: string[]) {
     const rest = load(p, a).filter((r) => r.id !== entry.id && r.at >= nowFn() - 30 * day);
     if (rest.length >= 4096)
       throw new HostError('INVALID_FIELD', { field: 'clientMutationId', reason: 'Write receipt capacity reached' });
-    store.put(table, { id: rowId(p, a), projectId: p.id, receipts: [{ ...entry, aclVersion: a.aclVersion }, ...rest] });
+    const remaining =
+      restored?.length && entry.batchId
+        ? rest.map((r) => (visible(p, a, r) ? afterBatchRestore(p, a, entry, restored, r) : r))
+        : rest;
+    store.put(table, {
+      id: rowId(p, a),
+      projectId: p.id,
+      receipts: [{ ...entry, aclVersion: a.aclVersion }, ...remaining],
+    });
   }
   function perform<T extends Outcome>(
     p: ProjectRecord,
@@ -211,7 +219,7 @@ export function projectReceipts(
         if (r.state === 'undone') return { replayed: true, relPath: r.previousPath };
         if (r.state !== 'committed') throw new HostError('FILE_CONFLICT');
         const { touched, ...result } = undoPathChange(deps, p, a, r);
-        put(p, a, { ...r, state: 'undone' });
+        put(p, a, { ...r, state: 'undone' }, result.incomplete ? undefined : touched);
         reindex(p, result.oldRelPath, result.relPath);
         for (const path of touched) changed(p, path);
         deps.notify();

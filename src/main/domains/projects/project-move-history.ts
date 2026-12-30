@@ -29,6 +29,7 @@ function version(p: ProjectRecord, path: string, a: Access) {
   if (doesPathContainExcludedSubdir(p.rootPath, resolved.absPath, a.excludedSubdirs))
     throw new HostError('FILE_NOT_FOUND');
   const digest = createHash('sha256');
+  const treeContent = createHash('sha256');
   let count = 0;
   let remaining = maxMoveBytes;
   const scan = (abs: string, rel: string) => {
@@ -41,6 +42,7 @@ function version(p: ProjectRecord, path: string, a: Access) {
     const st = lstatSync(abs);
     if (++count > 300 || (!st.isFile() && !st.isDirectory())) throw new HostError('FILE_CONFLICT');
     digest.update(JSON.stringify([rel, st.isDirectory(), st.dev, st.ino, st.size]));
+    treeContent.update(JSON.stringify([rel, st.isDirectory(), st.dev, st.isDirectory() ? st.ino : null, st.size]));
     if (st.isDirectory()) {
       const entries = readdirSync(abs);
       if (entries.length > 300) throw new HostError('FILE_CONFLICT');
@@ -48,12 +50,15 @@ function version(p: ProjectRecord, path: string, a: Access) {
     } else {
       remaining -= st.size;
       if (remaining < 0) throw new HostError('FILE_TOO_LARGE');
-      digest.update(readFileSync(abs));
+      const bytes = readFileSync(abs);
+      digest.update(bytes);
+      treeContent.update(bytes);
     }
   };
   scan(resolved.absPath, '');
   return {
     sha256: digest.digest('hex'),
+    treeContent: treeContent.digest('hex'),
     entryKind: lstatSync(resolved.absPath).isDirectory() ? ('dir' as const) : ('file' as const),
   };
 }
@@ -91,10 +96,40 @@ export function recordPathChange(
   return row;
 }
 
+// A verified link restoration uses atomic replacement, so a sibling moved earlier
+// in the same batch may have its original bytes again but a different inode.
+export function afterBatchRestore(
+  p: ProjectRecord,
+  a: Access,
+  undone: ProjectWriteReceipt,
+  restored: string[],
+  prior: ProjectWriteReceipt,
+) {
+  if (
+    !undone.batchId ||
+    prior.batchId !== undone.batchId ||
+    prior.kind !== 'move' ||
+    prior.state !== 'committed' ||
+    !prior.treeContent ||
+    prior.aclVersion !== a.aclVersion ||
+    prior.at > undone.at ||
+    !restored.some((path) => path === prior.relPath || path.startsWith(prior.relPath + '/'))
+  )
+    return prior;
+  try {
+    const actual = version(p, prior.relPath, a);
+    if (actual.treeContent === prior.treeContent) return { ...prior, restoredVersion: actual.sha256 };
+  } catch {
+    // No verifiable version means the original conflict check must remain in effect.
+  }
+  return prior;
+}
+
 export function undoPathChange(deps: ProjectFileHandlersDeps, p: ProjectRecord, a: Access, row: ProjectWriteReceipt) {
   const from = row.relPath;
   const to = row.previousPath;
-  if (!to || !row.entryKind || version(p, from, a).sha256 !== row.sha256) throw new HostError('FILE_CONFLICT');
+  if (!to || !row.entryKind || version(p, from, a).sha256 !== (row.restoredVersion ?? row.sha256))
+    throw new HostError('FILE_CONFLICT');
   const immutable = readProjectImmutableDirsSync(p.rootPath);
   const snapshots = (row.links ?? []).map((link) => {
     const file = readProjectFile(p, link.path, a);

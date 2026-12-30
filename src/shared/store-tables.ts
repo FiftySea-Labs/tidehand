@@ -134,6 +134,8 @@ export interface ProjectWriteReceipt {
   relPath: string;
   sha256: string;
   beforeSha256: string;
+  treeContent?: string;
+  restoredVersion?: string;
   range?: { start: number; size: number };
   undoUntil?: number;
   result?: { kind?: string; bytes?: number; mtimeMs?: number; created?: boolean };

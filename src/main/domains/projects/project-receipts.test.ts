@@ -217,3 +217,27 @@ test('a failed version comparison is definite and never returns an unwritten ver
   assert.deepEqual(await f.call('operations.status', { clientMutationId }), { state: 'conflict' });
   assert.equal(readFileSync(join(f.folder, 'report.md'), 'utf8'), 'changed');
 });
+
+test('undoing a linked batch accepts only its own verified content restoration', async (t) => {
+  const f = await fixture(t);
+  const path = (file: string) => join(f.folder, file);
+  mkdirSync(path('east'));
+  const original = '[Link](./draft.md)\n';
+  writeFileSync(path('article.md'), original);
+  writeFileSync(path('draft.md'), 'Original draft');
+  writeFileSync(path('east/draft.md'), 'Keep this');
+  const move = (relPath: string, targetName?: string) =>
+    f.call('files.move', { relPath, targetName, targetParentRelDir: 'east', batchId: 'selected' });
+  const undo = (result: Record<string, unknown>) =>
+    f.call('operations.undo', { operationId: result.operationId, expectedAfterVersion: result.sha256 });
+  const one = await move('article.md');
+  const two = await move('draft.md', 'draft (2).md');
+  await undo(two);
+  await undo(one);
+  assert.equal(readFileSync(path('article.md'), 'utf8'), original);
+  assert.equal(readFileSync(path('draft.md'), 'utf8'), 'Original draft');
+  assert.equal(readFileSync(path('east/draft.md'), 'utf8'), 'Keep this');
+  const again = await move('article.md');
+  writeFileSync(path('east/article.md'), 'external change');
+  await assert.rejects(undo(again), /FILE_CONFLICT/);
+});

@@ -54,3 +54,5 @@ For Append to or Move to, review the target path, section and links. The editor 
 Never remove source text after an uncertain transfer or a replayed receipt. Moving a selection does not allow undoing only its destination in file activity. Review a changed snippet before trying to remove it again. A mismatched draft remains pending until the user chooses a version.
 
 Use the command list or configure project shortcuts to duplicate the current Markdown document or create one from clipboard text. Review the destination and contents before confirming.
+
+For linked documents moved together, undo the batch from Recent file activity. The host checks each restored link before continuing in reverse order. If an outside edit blocks a step, keep that edit and review the remaining operations.
