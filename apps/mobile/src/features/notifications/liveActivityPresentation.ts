@@ -56,15 +56,22 @@ export interface LiveActivityInputSnapshot {
   language: MobileLanguage;
   nowMs?: number;
   fallbackStartedAtMs?: number;
-  /** Look up or schedule the selected portrait only, after visibility and priority filtering. */
-  resolveAvatarFile?: (config: EntityAvatarConfig, kind: LiveActivityEntityKind, name: string) => string | undefined;
+  /** Resolve only the selected portrait. Null signals a pending local preset, undefined an immediate fallback. */
+  resolveAvatarFile?: (
+    config: EntityAvatarConfig,
+    kind: LiveActivityEntityKind,
+    name: string,
+  ) => string | null | undefined;
   /** Optional map of custom avatar `assetId` -> App Group cached filename (`live-activity-avatars/<file>`). */
   avatarFilesByAssetId?: Readonly<Record<string, string>>;
   /** Optional map of avatar cache key (`preset:<id>:<tone>` or `image:<assetId>`) -> cached filename. */
   avatarFilesByKey?: Readonly<Record<string, string>>;
 }
 
-export type LiveActivitySnapshot = Omit<LiveActivityPayload, 'cycleId'>;
+export type LiveActivitySnapshot = Omit<LiveActivityPayload, 'cycleId'> & {
+  /** Controller-only hint. Never included in a native payload. */
+  avatarPending?: true;
+};
 
 export function isDisconnectedForLiveActivity(
   connectionState?: ConnectionState,
@@ -117,6 +124,7 @@ interface ResolvedEntityVisual {
   avatarTone: string;
   avatarGlyph: string;
   avatarFileName?: string;
+  avatarPending?: true;
 }
 
 function avatarFromConfig(
@@ -133,6 +141,9 @@ function avatarFromConfig(
       sources.avatarFilesByKey?.[cacheKey] ??
       (config.kind === 'image' ? sources.avatarFilesByAssetId?.[config.assetId.toLowerCase()] : undefined) ??
       sources.resolveAvatarFile?.(config, entityKind, entityName);
+    if (cachedFile === null && config.kind === 'preset') {
+      return { avatarKind: 'initials', avatarTone: tone, avatarGlyph: fallbackGlyph, avatarPending: true };
+    }
     if (cachedFile) {
       return {
         avatarKind: 'image',
@@ -702,6 +713,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
     avatarKind: visual.avatarKind,
     avatarTone: visual.avatarTone,
     avatarGlyph: visual.avatarGlyph,
+    ...(visual.avatarPending ? { avatarPending: true } : {}),
     ...(visual.avatarFileName ? { avatarFileName: visual.avatarFileName } : {}),
     detail: presentation.detail,
     progressMode: presentation.progressMode,

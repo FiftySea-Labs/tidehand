@@ -1,7 +1,8 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { useEffect } from 'react';
+import { Platform } from 'react-native';
 import { cacheLiveActivityAvatarImage, type LiveActivityEntityKind } from '../../modules/tidehand-live-activity';
-import { subscribeEffectiveAppState } from '../context/remote-app/appForegroundState';
+import { getEffectiveAppState, subscribeEffectiveAppState } from '../context/remote-app/appForegroundState';
 import { resolveMobileAvatarImageUri } from '../features/media/avatarCache';
 import {
   buildLiveActivityAvatarCacheKey,
@@ -62,11 +63,14 @@ export function LiveActivitySyncBridge() {
       config: EntityAvatarConfig,
       entityKind: LiveActivityEntityKind,
       entityName: string,
-    ): string | undefined => {
+    ): string | null | undefined => {
       const cacheKey = buildLiveActivityAvatarCacheKey(config);
       if (!cacheKey) return;
       const existing = cachedAvatars.get(cacheKey);
-      if (existing || inflightAvatars.has(cacheKey)) return existing;
+      if (existing) return existing;
+      const pending =
+        config.kind === 'preset' && Platform.OS === 'ios' && getEffectiveAppState() === 'active' ? null : undefined;
+      if (inflightAvatars.has(cacheKey)) return pending;
       const fileName = buildLiveActivityAvatarFileName(config);
       if (!fileName) return;
       const cooldownUntil = failedAvatarUntilMs.get(cacheKey) ?? 0;
@@ -119,6 +123,7 @@ export function LiveActivitySyncBridge() {
           inflightAvatars.delete(cacheKey);
         }
       })();
+      return pending;
     };
 
     const syncNow = () => {
@@ -197,8 +202,10 @@ export function LiveActivitySyncBridge() {
     });
     const unsubAppState = subscribeEffectiveAppState((nextState) => {
       if (nextState === 'active') {
-        controller.sweepOrphanIfIdle();
+        controller.onForeground();
         scheduler.flushNow();
+      } else {
+        controller.flushPendingStart();
       }
     });
     const unsubAvatarDownloaded = subscribeNotificationAvatarImageCached(() => {

@@ -1063,7 +1063,7 @@ test('running heartbeat renews long quiet tasks every 90s without resetting cycl
   ctrl.dispose();
 });
 
-test('sweepOrphanIfIdle clears leftover native notification on foreground resume even after cold-start sweep', () => {
+test('onForeground clears leftover native notification on foreground resume even after cold-start sweep', () => {
   let nativeHasActive = false;
   const fake = createFakeAdapter();
   fake.adapter.hasActiveNotification = () => nativeHasActive;
@@ -1079,12 +1079,12 @@ test('sweepOrphanIfIdle clears leftover native notification on foreground resume
 
   // Foreground resume with no native notification active must NOT spam native end.
   nativeHasActive = false;
-  ctrl.sweepOrphanIfIdle();
+  ctrl.onForeground();
   assert.equal(fake.ended.length, 1);
 
   // Foreground resume when an orphaned native 7042 notification is still present MUST cancel it immediately.
   nativeHasActive = true;
-  ctrl.sweepOrphanIfIdle();
+  ctrl.onForeground();
   assert.equal(fake.ended.length, 2);
   assert.equal(fake.ended[1]!.immediate, true);
 
