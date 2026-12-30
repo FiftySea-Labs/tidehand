@@ -71,7 +71,7 @@ export function MobileProjectStudioViewerStage(props: {
   padShowSplitChat: boolean;
   onToggleSplit: () => void;
   onBack: () => void;
-  onSaveContent: (content: string) => Promise<boolean>;
+  onSaveContent: (content: string, baseSha256: string) => Promise<boolean>;
   onPatchFrontmatter: (
     patch: Record<string, MobileProjectFrontmatterValue | null>,
     targetRelPath?: string,

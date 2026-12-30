@@ -103,7 +103,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mount(create = vi.fn()) {
+async function mount(create = vi.fn(), disk = () => 'saved') {
   const template = {
     id: 'note',
     label: 'Note',
@@ -130,8 +130,8 @@ async function mount(create = vi.fn()) {
           ext: '.md',
           size: 5,
           mtimeMs: 1,
-          sha256: 'abc',
-          content: 'saved',
+          sha256: disk() === 'saved' ? 'abc' : disk(),
+          content: disk(),
           capability: { tier: 'editable', editable: true },
         }),
         'projects.conversations.list': () => ({ conversations: [] }),
@@ -213,6 +213,41 @@ describe('Project editor safeguards', () => {
     } finally {
       await deleteProjectDraft('local', 'docs', 'Old.md');
     }
+  });
+
+  it('refreshes clean main and split files on remote changes without replacing a later edit', async () => {
+    let disk = 'saved';
+    const { root, button, click } = await mount(vi.fn(), () => disk);
+    await click('.create');
+    await click('.open');
+    await vi.waitFor(() => expect(button('.edit')?.textContent).toBe('saved'));
+    button('.project-doc-tab[title="New.md"]').dispatchEvent(new MouseEvent('click', { altKey: true, bubbles: true }));
+    await vi.waitFor(() => expect(root.querySelector('.project-secondary-doc-pane')?.textContent).toContain('saved'));
+    const notify = () =>
+      view!.bridge.emit({
+        runtime: {
+          kind: 'project_fs_changed',
+          projectId: 'docs',
+          relPaths: ['Old.md', 'New.md'],
+          fullRefresh: false,
+          manifestChanged: false,
+          automationsChanged: false,
+          memoryChanged: false,
+        },
+      });
+    disk = 'changed from phone';
+    notify();
+    await flushUi();
+    expect(button('.edit').textContent).toBe(disk);
+    expect(root.querySelector('.project-secondary-doc-pane')?.textContent).toContain(disk);
+    await click('.edit');
+    disk = 'changed from tablet';
+    notify();
+    await flushUi();
+    expect(button('.edit').textContent).toBe('unsaved');
+    expect(root.querySelector('.project-secondary-doc-pane')?.textContent).toContain(disk);
+    expect(root.querySelector('.project-external-conflict-banner')).toBeTruthy();
+    await deleteProjectDraft('local', 'docs', 'Old.md');
   });
 
   it('targets a background tab and cancels a bulk close without losing edits or the split', async () => {

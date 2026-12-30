@@ -1,3 +1,5 @@
+import type { ProjectFsDeltaEvent } from '../../../shared/projects';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { Show } from 'solid-js';
 import { createProjectFileQuery } from './project-file-query';
 import { usePreferences } from '../../i18n/preferences';
@@ -9,12 +11,22 @@ import { preprocessProjectReadingMarkdown } from './project-file-utils';
 export function ProjectSecondaryDocPane(props: {
   projectId: string;
   selection: ProjectActiveSelection;
+  lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
   onFocusInMain: (sel: ProjectActiveSelection) => void;
   onClose: () => void;
 }) {
   const { t, formatError } = usePreferences();
 
   const fileQuery = createProjectFileQuery(() => ({ projectId: props.projectId, relPath: props.selection.relPath }));
+
+  createKeyedEffect(
+    () => props.lastFsDelta,
+    (delta) => {
+      const event = delta?.event;
+      if (event?.projectId !== props.projectId) return;
+      if (event.fullRefresh || event.relPaths.includes(props.selection.relPath)) fileQuery.refresh();
+    },
+  );
 
   const isMd = () => {
     const ext = fileQuery.data()?.ext?.toLowerCase() ?? '';

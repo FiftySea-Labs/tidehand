@@ -316,6 +316,17 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     },
   );
 
+  // Live Preview has its own editable buffer. Advance its content and write
+  // base together only while it still represents the preceding disk version.
+  createKeyedEffect(fileQuery.data, (file, previous) => {
+    if (!file || !previous || file.relPath !== previous.relPath || file.relPath !== props.selection.relPath) return;
+    if (docMode() === 'read' || dirty() || csvDirty() || saving() || externalConflict() || conflictState()) return;
+    if (typeof file.content !== 'string' || editDraft() !== previous.content || editorComposing()) return;
+    if (keptDraftBaseSha256() && keptDraftBaseSha256() !== previous.sha256) return;
+    setEditDraft(file.content);
+    setKeptDraftBaseSha256(file.sha256);
+  });
+
   useProjectFileStageFsSync({
     projectId: () => props.project.id,
     selection: () => props.selection,

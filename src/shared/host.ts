@@ -299,7 +299,9 @@ export interface TideHandBridge {
       hostContextChanged?: boolean;
       language?: 'en' | 'zh-CN';
       behavior?: import('./settings-places').DesktopBehavior;
-      runtime?: import('./model-runtimes').RuntimeStatus;
+      runtime?:
+        | import('./model-runtimes').RuntimeStatus
+        | ({ kind: 'project_fs_changed' } & import('./projects').ProjectFsDeltaEvent);
       appearance?: import('./appearance').AppearanceSnapshot;
       appLock?: import('./app-lock').AppLockState;
     }) => void,

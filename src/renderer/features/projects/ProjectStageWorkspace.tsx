@@ -110,6 +110,7 @@ export function ProjectStageWorkspace(props: {
             <ProjectSecondaryDocPane
               projectId={props.project.id}
               selection={sec()}
+              lastFsDelta={props.lastFsDelta}
               onFocusInMain={(s) => props.onSelectEntry(s)}
               onClose={props.onCloseSecondary}
             />

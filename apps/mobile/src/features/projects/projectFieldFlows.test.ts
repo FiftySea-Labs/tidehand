@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readLocalPage, loadProjectFolder, type DirectoryState } from './projectFolderLoad';
 import { readingBlock } from './projectReadingAnchor';
-import { deleteMobileProjectDraft, saveMobileProjectDraft, loadMobileProjectDraft } from './editor/mobileDraftStore';
+import {
+  refreshedDraftBase,
+  persistMobileProjectEdit,
+  deleteMobileProjectDraft,
+  saveMobileProjectDraft,
+  loadMobileProjectDraft,
+} from './editor/mobileDraftStore';
 
 const folder = { relDir: 'East', entries: [], pinnedEntries: [], truncated: false, aiReadOnlyDir: false };
 const base = { relDir: 'East', online: true, current: () => true, network: async () => folder };
@@ -86,4 +92,51 @@ test('current folder remains usable offline during stalled cache reads, and unre
   assert.deepEqual(states, ['cached']);
   await loadProjectFolder({ ...params, relDir: 'West' });
   assert.equal(states.at(-1), 'unavailable');
+});
+
+test('a slow same-folder refresh never unmounts the last verified listing', async () => {
+  const pending = Promise.withResolvers<typeof folder>();
+  const states: Array<{ directory: unknown; state: DirectoryState }> = [];
+  const request = loadProjectFolder({
+    ...base,
+    lastSeen: folder,
+    network: () => pending.promise,
+    publish: (directory, state) => states.push({ directory, state }),
+  });
+  assert.deepEqual(states, []);
+  pending.resolve(folder);
+  await request;
+  assert.deepEqual(states, [{ directory: folder, state: 'ready' }]);
+});
+
+test('retain only a matching listing on transport loss and purge on denial', async () => {
+  for (const code of ['TRANSPORT_CLOSED', 'ACL_FORBIDDEN']) {
+    const states: Array<{ directory: unknown; state: DirectoryState }> = [];
+    await loadProjectFolder({
+      ...base,
+      lastSeen: folder,
+      network: async () => {
+        throw Object.assign(new Error(code), { code });
+      },
+      publish: (directory, state) => states.push({ directory, state }),
+    });
+    assert.deepEqual(states, [
+      code === 'TRANSPORT_CLOSED' ? { directory: folder, state: 'cached' } : { directory: null, state: 'failed' },
+    ]);
+  }
+});
+
+test('an incoming host edit must not advance the base of a dirty mobile draft', async () => {
+  const first = { content: 'north', sha256: 'first' };
+  const external = { content: 'north, updated', sha256: 'second' };
+  const base = refreshedDraftBase(first, external, 'my edits', false);
+  assert.equal(base.sha256, 'first');
+  const key = ['device-1', 'canal', 'north/report.md'] as const;
+  await persistMobileProjectEdit(...key, 'my edits', external.content, base.sha256);
+  assert.equal((await loadMobileProjectDraft(...key))?.baseSha256, 'first');
+  await persistMobileProjectEdit(...key, external.content, external.content, base.sha256);
+  assert.equal(await loadMobileProjectDraft(...key), null);
+  assert.equal(refreshedDraftBase(first, external, first.content, false), external);
+  assert.equal(refreshedDraftBase(first, external, 'my edits', true), external);
+  assert.equal(refreshedDraftBase(first, external, external.content, false), external);
 });

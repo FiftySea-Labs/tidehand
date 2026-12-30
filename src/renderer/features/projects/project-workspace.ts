@@ -118,7 +118,7 @@ export function createProjectWorkspace(options: {
   tabs: TabState;
   open: (entry: Entry) => void;
   session: (id: string) => void;
-  restore: (entry: Entry) => void;
+  restore: (entry: Entry, secondary?: Entry) => void;
   blocked: () => boolean;
 }) {
   const remote = useRemoteContext();
@@ -261,7 +261,7 @@ export function createProjectWorkspace(options: {
         if (!verified || !current() || !verified.active) return;
         for (const row of verified.tabs) if (row.location) options.tabs.memory.restore(row.relPath, row.location);
         options.tabs.restore(verified.entries, verified.order, verified.active, verified.secondary);
-        options.restore(verified.active);
+        options.restore(verified.active, verified.secondary);
       };
       void load().finally(() => {
         if (alive) ready = true;

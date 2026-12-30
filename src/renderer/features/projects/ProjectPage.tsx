@@ -701,9 +701,9 @@ export function ProjectPage(props: {
     session: setActiveSessionId,
     blocked: () => !!activeSessionId() || fileStageDirty() || topTab() !== 'home' || !!pendingPdfPrompt(),
     open: handleSelectEntry,
-    restore: (entry) => {
+    restore: (entry, secondary) => {
       setSelection(entry);
-      setChatMode('split');
+      setChatMode(secondary ? 'minimized' : 'split');
       props.onCollapseGlobalSidebar?.();
     },
   });
