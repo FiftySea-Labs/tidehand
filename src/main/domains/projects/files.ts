@@ -1,3 +1,4 @@
+import type { PrepareWrite } from './project-receipts';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -605,6 +606,7 @@ export function writeProjectFile(
     excludedSubdirs?: readonly string[];
     dataRoot?: string;
     historySource?: ProjectFileHistorySource;
+    prepareWrite?: PrepareWrite;
     forceNewSnapshot?: boolean;
   },
 ): { relPath: string; sha256: string; bytes: number; mtimeMs: number; content: string } {
@@ -684,6 +686,7 @@ export function writeProjectFile(
     }
   }
 
+  params.prepareWrite?.(relPath, previousContent ?? '', finalContent);
   const result = writeFileAtomicChecked(absPath, finalContent, params.expectedSha256);
   if (previousContent !== undefined && params.dataRoot) {
     captureProjectFileSnapshot({
@@ -712,6 +715,7 @@ export function createProjectEntry(
     parentRelDir?: string;
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
+    prepareWrite?: PrepareWrite;
     templateBody?: string;
     initialContent?: string;
     templateId?: string;
@@ -857,6 +861,7 @@ export function createProjectEntry(
     throw new HostError('FILE_TOO_LARGE', { relPath: canonicalRelPath, bytes: byteLen, maxBytes });
   }
 
+  params.prepareWrite?.(canonicalRelPath, '', content);
   const written = writeFileAtomicChecked(absPath, content, '', canonicalRelPath);
   return { relPath: canonicalRelPath, kind: 'file', sha256: written.sha256 };
 }

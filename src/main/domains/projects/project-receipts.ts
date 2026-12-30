@@ -1,0 +1,175 @@
+import type { Data, Store, Handlers } from '../../../shared/host';
+import { HostError } from '../../../shared/host';
+import type { ProjectRecord } from '../../../shared/projects';
+import { STORE_TABLES, type ProjectWriteReceipt } from '../../../shared/store-tables';
+import { isPathInExcludedSubdir } from '../../policy/project-scope';
+import { text } from '../common';
+import type { ProjectFileHandlersDeps } from './file-handlers';
+import { readProjectFile, writeProjectFile } from './files';
+import { sha256Utf8 } from './manifest';
+
+const table = STORE_TABLES.project_write_receipts;
+const day = 86400000;
+type Access = ReturnType<ProjectFileHandlersDeps['resolveCallerAccess']>;
+type Outcome = { relPath: string; sha256?: string; bytes?: number; mtimeMs?: number; kind?: string; created?: boolean };
+export type PrepareWrite = (path: string, before: string, after: string) => void;
+const rowId = (project: ProjectRecord, access: Access) => JSON.stringify([project.id, access.principalId]);
+const visible = (p: ProjectRecord, a: Access, r: ProjectWriteReceipt) =>
+  !isPathInExcludedSubdir(p.rootPath, r.relPath, a.excludedSubdirs);
+const picked = [
+  'name',
+  'kind',
+  'parentRelDir',
+  'initialContent',
+  'relPath',
+  'content',
+  'expectedSha256',
+  'sectionHeading',
+  'journalDate',
+  'initialTitle',
+  'initialFrontmatter',
+  'createIfMissing',
+  'autoTouchFrontmatter',
+  'insertAt',
+  'exactMarkdown',
+  'templateId',
+  'onExists',
+];
+
+function insertion(before: string, after: string) {
+  const size = after.length - before.length;
+  if (size <= 0) return;
+  let start = 0;
+  while (start < before.length && before[start] === after[start]) start++;
+  if (before.slice(start) !== after.slice(start + size)) return;
+  return { start, size };
+}
+export function clearProjectReceipts(store: Store, projectId: string) {
+  for (const row of store.list(table)) if (row.projectId === projectId) store.remove(table, row.id);
+}
+
+export function projectReceipts(deps: ProjectFileHandlersDeps, changed: (project: ProjectRecord, rel: string) => void) {
+  const { store, nowFn, getProject, resolveCallerAccess } = deps;
+  const load = (p: ProjectRecord, a: Access) => store.get(table, rowId(p, a))?.receipts ?? [];
+  function put(p: ProjectRecord, a: Access, entry: ProjectWriteReceipt) {
+    const rest = load(p, a).filter((r) => r.id !== entry.id && r.at >= nowFn() - 30 * day);
+    if (rest.length >= 4096)
+      throw new HostError('INVALID_FIELD', { field: 'clientMutationId', reason: 'Write receipt capacity reached' });
+    store.put(table, { id: rowId(p, a), projectId: p.id, receipts: [entry, ...rest] });
+  }
+  function perform<T extends Outcome>(
+    p: ProjectRecord,
+    a: Access,
+    input: Data,
+    kind: 'append' | 'create' | 'write',
+    run: (prepare?: PrepareWrite) => T,
+  ) {
+    if (!input.clientMutationId) return run();
+    if (!a.canWrite || p.archived) throw new HostError('FORBIDDEN');
+    const id = text(input.clientMutationId, 'clientMutationId', 128);
+    const hash = sha256Utf8(JSON.stringify([kind, ...picked.map((k) => input[k])]));
+    const old = load(p, a).find((r) => r.id === id);
+    if (old) {
+      if (!visible(p, a, old)) throw new HostError('FILE_NOT_FOUND');
+      if (old.hash !== hash || old.state !== 'committed' || old.at < nowFn() - 30 * day)
+        throw new HostError('FILE_CONFLICT', { field: 'clientMutationId' });
+      return {
+        ...old.result,
+        relPath: old.relPath,
+        sha256: old.sha256,
+        operationId: id,
+        replayed: true,
+        deduplicated: true,
+        undoUntil: old.undoUntil,
+      };
+    }
+    if (kind === 'create' && (input.kind !== 'md' || input.templateId || input.onExists === 'open_or_append'))
+      throw new HostError('INVALID_FIELD', { field: 'kind' });
+    let receipt: ProjectWriteReceipt | undefined;
+    const result = run((relPath, before, after) => {
+      const range = kind === 'append' ? insertion(before, after) : undefined;
+      const at = nowFn();
+      receipt = {
+        id,
+        hash,
+        at,
+        kind,
+        relPath,
+        sha256: sha256Utf8(after),
+        state: 'pending',
+        beforeSha256: sha256Utf8(before),
+        ...(range ? { range, undoUntil: at + 7 * day } : {}),
+      };
+      put(p, a, receipt);
+    });
+    if (!receipt) return result;
+    const { bytes, created, mtimeMs, kind: entryKind } = result;
+    put(p, a, { ...receipt, state: 'committed', result: { bytes, created, mtimeMs, kind: entryKind } });
+    return { ...result, operationId: id, undoUntil: receipt.undoUntil };
+  }
+  function context(input: Data) {
+    const p = getProject(text(input.projectId, 'projectId', 200));
+    const a = resolveCallerAccess(input, p.id);
+    return { p, a, records: load(p, a).filter((r) => visible(p, a, r)) };
+  }
+  const handlers: Handlers = {
+    'projects.operations.status': (input) => {
+      const { records } = context(input);
+      const id = text(input.clientMutationId, 'clientMutationId', 128);
+      const r = records.find((item) => item.id === id);
+      if (!r) return { state: 'unknown' };
+      if (r.at < nowFn() - 30 * day) return { state: 'expired' };
+      return { state: r.state === 'undone' ? 'conflict' : r.state, relPath: r.relPath, sha256: r.sha256 };
+    },
+    'projects.operations.list': (input) => {
+      const { records } = context(input);
+      return {
+        operations: records
+          .filter((r) => r.at >= nowFn() - 7 * day)
+          .slice(0, 50)
+          .map(({ id, kind, state, at, relPath, sha256, undoUntil }) => ({
+            operationId: id,
+            kind,
+            state,
+            at,
+            relPath,
+            sha256,
+            undoUntil,
+          })),
+      };
+    },
+    'projects.operations.undo': (input) => {
+      const { p, a, records } = context(input);
+      if (!a.canWrite || p.archived) throw new HostError('FORBIDDEN');
+      const id = text(input.operationId, 'operationId', 128);
+      const r = records.find((item) => item.id === id);
+      if (
+        !r ||
+        r.kind !== 'append' ||
+        !r.range ||
+        !r.undoUntil ||
+        r.undoUntil < nowFn() ||
+        input.expectedAfterVersion !== r.sha256
+      )
+        throw new HostError('FILE_CONFLICT');
+      if (r.state === 'undone') return { relPath: r.relPath, replayed: true };
+      if (r.state !== 'committed') throw new HostError('FILE_CONFLICT');
+      const file = readProjectFile(p, r.relPath, a);
+      if (file.sha256 !== r.sha256 || typeof file.content !== 'string') throw new HostError('FILE_CONFLICT');
+      const { start, size } = r.range;
+      const content = file.content.slice(0, start) + file.content.slice(start + size);
+      if (sha256Utf8(content) !== r.beforeSha256) throw new HostError('FILE_CONFLICT');
+      const out = writeProjectFile(p, {
+        ...a,
+        relPath: r.relPath,
+        content,
+        expectedSha256: r.sha256,
+        dataRoot: deps.dataRoot,
+      });
+      put(p, a, { ...r, state: 'undone' });
+      changed(p, r.relPath);
+      return { relPath: r.relPath, sha256: out.sha256 };
+    },
+  };
+  return { perform, handlers };
+}

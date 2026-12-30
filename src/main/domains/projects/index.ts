@@ -1,3 +1,4 @@
+import { clearProjectReceipts } from './project-receipts';
 import { createProjectSnippetHandlers, clearProjectSnippets } from './snippets';
 import { randomUUID } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
@@ -720,6 +721,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     deleteProjectFileHistory(options.dataRoot, projectId);
     deleteOwnerFileHistory(store, 'project', projectId);
     removeProjectMemoryProposalsForProject(store, projectId);
+    clearProjectReceipts(store, projectId);
     clearProjectSnippets(store, projectId);
     store.remove(STORE_TABLES.projects, projectId);
     notify();

@@ -120,6 +120,19 @@ export type ChannelOutboundDeliveryRecord = Item & {
  * Complete canonical SQLite store scope -> record type map covering every production
  * `records.scope` table across `src/main/` (enforced by parity test).
  */
+export interface ProjectWriteReceipt {
+  id: string;
+  at: number;
+  kind: 'append' | 'create' | 'write';
+  hash: string;
+  state: 'pending' | 'committed' | 'undone';
+  relPath: string;
+  sha256: string;
+  beforeSha256: string;
+  range?: { start: number; size: number };
+  undoUntil?: number;
+  result?: { kind?: string; bytes?: number; mtimeMs?: number; created?: boolean };
+}
 export interface StoreTableRecordMap {
   app_settings: Item;
   approval_rules: ApprovalRuleRecord;
@@ -224,6 +237,7 @@ export interface StoreTableRecordMap {
   project_automation_consents: ProjectAutomationConsentRecord;
   project_file_index: ProjectFileIndexRecord;
   project_memory_proposals: ProjectMemoryProposalRecord;
+  project_write_receipts: Item & { projectId: string; receipts: ProjectWriteReceipt[] };
   project_snippets: Item & { projectId: string; snippets: ProjectSnippet[] };
   projects: ProjectRecord;
   remote_devices: Item & { deviceId?: string; principalId?: string; status?: string };
@@ -344,6 +358,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'project_automation_consents',
   'project_file_index',
   'project_memory_proposals',
+  'project_write_receipts',
   'project_snippets',
   'projects',
   'remote_devices',

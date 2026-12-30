@@ -334,6 +334,9 @@ const REMOTE_ACTION_SPECS = {
   'projects.spreadsheet.readCell': capRead('projects-v9', { timeoutMs: 15_000 }),
   'projects.spreadsheet.editCell': capWrite('projects-v9', { timeoutMs: 25_000 }),
 
+  'projects.operations.status': capRead('project-write-receipts-v1'),
+  'projects.operations.list': capRead('project-write-receipts-v1'),
+  'projects.operations.undo': capWrite('project-write-receipts-v1'),
   'projects.snippets.list': capRead('project-snippets-v1'),
   'projects.snippets.save': capWrite('project-snippets-v1'),
   'projects.snippets.delete': capWrite('project-snippets-v1'),

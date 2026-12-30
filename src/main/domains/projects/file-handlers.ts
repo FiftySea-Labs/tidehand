@@ -1,3 +1,4 @@
+import { projectReceipts } from './project-receipts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
@@ -143,7 +144,13 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     indexAndEnqueueFile(project, newRelPath);
   }
 
+  const receipts = projectReceipts(deps, (p, path) => {
+    projectWatcher.markInternalWrite(p.id, path);
+    indexAndEnqueueFile(p, path);
+    notify();
+  });
   return {
+    ...receipts.handlers,
     'projects.files.classify': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const rawRelPath = text(input.relPath, 'relPath', 600);
@@ -435,16 +442,19 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         input.expectedSha256 === '' ? '' : optionalText(input.expectedSha256, 'expectedSha256', 128);
       const access = resolveCallerAccess(input, project.id);
       projectWatcher.markInternalWrite(project.id, relPath);
-      const res = writeProjectFile(project, {
-        relPath,
-        content,
-        expectedSha256,
-        autoTouchFrontmatter: input.autoTouchFrontmatter === true,
-        isRemote: access.isRemote,
-        isOwner: access.isOwner,
-        excludedSubdirs: access.excludedSubdirs,
-        dataRoot,
-      });
+      const res = receipts.perform(project, access, input, 'write', (prepareWrite) =>
+        writeProjectFile(project, {
+          relPath,
+          content,
+          expectedSha256,
+          autoTouchFrontmatter: input.autoTouchFrontmatter === true,
+          isRemote: access.isRemote,
+          isOwner: access.isOwner,
+          excludedSubdirs: access.excludedSubdirs,
+          dataRoot,
+          prepareWrite,
+        }),
+      );
       indexAndEnqueueFile(project, res.relPath);
       notify();
       return res;
@@ -452,7 +462,11 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     'projects.files.append': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const relPath = text(input.relPath, 'relPath', 600);
-      const content = text(input.content, 'content', 512_000);
+      const checked = text(input.content, 'content', 512_000);
+      const content =
+        input.exactMarkdown === true && typeof input.content === 'string' && input.content.length <= 512000
+          ? input.content
+          : checked;
       const access = resolveCallerAccess(input, project.id);
       const initialFrontmatter =
         input.initialFrontmatter &&
@@ -460,22 +474,27 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         !Array.isArray(input.initialFrontmatter)
           ? (input.initialFrontmatter as Record<string, ProjectFrontmatterValue>)
           : undefined;
-      const res = appendProjectFile(project, {
-        relPath,
-        content,
-        sectionHeading: optionalText(input.sectionHeading, 'sectionHeading', 200),
-        journalDate: optionalText(input.journalDate, 'journalDate', 32),
-        createIfMissing: input.createIfMissing !== false,
-        initialTitle: optionalText(input.initialTitle, 'initialTitle', 200),
-        initialFrontmatter,
-        clientMutationId: optionalText(input.clientMutationId, 'clientMutationId', 128),
-        principalId: access.principalId,
-        isRemote: access.isRemote,
-        isOwner: access.isOwner,
-        excludedSubdirs: access.excludedSubdirs,
-      });
+      const res = receipts.perform(project, access, input, 'append', (prepareWrite) =>
+        appendProjectFile(project, {
+          relPath,
+          content,
+          sectionHeading: optionalText(input.sectionHeading, 'sectionHeading', 200),
+          journalDate: optionalText(input.journalDate, 'journalDate', 32),
+          createIfMissing: input.createIfMissing !== false,
+          initialTitle: optionalText(input.initialTitle, 'initialTitle', 200),
+          initialFrontmatter,
+          expectedSha256: optionalText(input.expectedSha256, 'expectedSha256', 128),
+          insertAt: input.insertAt === undefined ? undefined : Number(input.insertAt),
+          exactMarkdown: input.exactMarkdown === true,
+          principalId: access.principalId,
+          isRemote: access.isRemote,
+          isOwner: access.isOwner,
+          excludedSubdirs: access.excludedSubdirs,
+          prepareWrite,
+        }),
+      );
       projectWatcher.markInternalWrite(project.id, res.relPath);
-      if (!res.deduplicated) {
+      if (!('deduplicated' in res && res.deduplicated)) {
         indexAndEnqueueFile(project, res.relPath);
         notify();
       }
@@ -499,19 +518,22 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
             )
           : undefined;
       const onExists = input.onExists === 'open_or_append' ? 'open_or_append' : undefined;
-      const res = createProjectEntry(project, {
-        parentRelDir: optionalText(input.parentRelDir, 'parentRelDir', 600),
-        name: templateId ? (optionalText(input.name, 'name', 160) ?? '') : text(input.name, 'name', 160),
-        kind: kindRaw,
-        templateBody: typeof input.templateBody === 'string' ? input.templateBody : undefined,
-        initialContent: typeof input.initialContent === 'string' ? input.initialContent : undefined,
-        ...(templateId ? { templateId } : {}),
-        ...(templateVars ? { templateVars } : {}),
-        ...(onExists ? { onExists } : {}),
-        isRemote: access.isRemote,
-        isOwner: access.isOwner,
-        excludedSubdirs: access.excludedSubdirs,
-      });
+      const res = receipts.perform(project, access, input, 'create', (prepareWrite) =>
+        createProjectEntry(project, {
+          parentRelDir: optionalText(input.parentRelDir, 'parentRelDir', 600),
+          name: templateId ? (optionalText(input.name, 'name', 160) ?? '') : text(input.name, 'name', 160),
+          kind: kindRaw,
+          templateBody: typeof input.templateBody === 'string' ? input.templateBody : undefined,
+          initialContent: typeof input.initialContent === 'string' ? input.initialContent : undefined,
+          ...(templateId ? { templateId } : {}),
+          ...(templateVars ? { templateVars } : {}),
+          ...(onExists ? { onExists } : {}),
+          isRemote: access.isRemote,
+          isOwner: access.isOwner,
+          excludedSubdirs: access.excludedSubdirs,
+          prepareWrite,
+        }),
+      );
       projectWatcher.markInternalWrite(project.id, res.relPath);
       if (res.kind === 'file') {
         indexAndEnqueueFile(project, res.relPath);

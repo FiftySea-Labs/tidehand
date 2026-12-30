@@ -32,3 +32,5 @@ Desktop writers can extract a selection into a new Markdown file. Keep the origi
 When transferring selected text across directories, verify project-relative links in the destination preview. Leave the source intact for incomplete links and review any unresolved references. For templates, honor an explicit project root and retain unsaved body text when a name is taken. Use intersecting directory scopes for search, keep folder references typed as directories, and wait for move results before changing paths.
 
 After moving a file or folder, look for saved conflict copies under the new path. If local storage is full, keep the original recovery data until the move can be verified.
+
+On compatible hosts, check the project write receipt before repeating an interrupted creation, edit or append. Only undo an append if the host still confirms the same file version. If a newer change exists, compare the file instead.
