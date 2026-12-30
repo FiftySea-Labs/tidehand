@@ -360,3 +360,17 @@ test('Flow islands keep a visible zero-step indicator and a minimal entity avata
   assert.doesNotMatch(minimal, /Gauge\(/);
   assert.match(minimal, /TideHandEntityAvatarView/);
 });
+
+test('iOS activities and avatar writes stay independent of the Expo notification permission queue', () => {
+  const activity = readRepoFile('apps/mobile/modules/tidehand-live-activity/ios/TideHandLiveActivityModule.swift');
+  const cache = readRepoFile('apps/mobile/modules/tidehand-push-seal/ios/TideHandPushSealModule.swift');
+  for (const [source, method, queue] of [
+    [activity, 'startOrUpdate', 'activityQueue'],
+    [activity, 'end', 'activityQueue'],
+    [activity, 'cacheAvatarImage', 'imageQueue'],
+    [cache, 'cacheLiveActivityAvatar', 'liveActivityCacheQueue'],
+  ] as const) {
+    const binding = source.split(`AsyncFunction("${method}")`)[1]?.split('\n    }')[1];
+    assert.ok(binding?.startsWith(`.runOnQueue(${queue})`), `${method} must dispatch directly on ${queue}`);
+  }
+});

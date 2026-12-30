@@ -480,6 +480,10 @@ private actor LiveActivityCoordinator {
 #endif
 
 public final class TideHandLiveActivityModule: Module {
+  // Expo's shared async queue can be blocked by notification permission queries.
+  // Assign the queues at the bridge boundary so lifecycle calls stay ordered and responsive.
+  private let activityQueue = DispatchQueue(label: "com.fiftysea.tidehand.live-activity", qos: .userInitiated)
+  private let imageQueue = DispatchQueue(label: "com.fiftysea.tidehand.live-activity-photo", qos: .utility)
   private let coordinatorLock = NSLock()
   private var coordinatorStorage: AnyObject?
   private var nextOpSeq: UInt64 = 0
@@ -569,7 +573,7 @@ public final class TideHandLiveActivityModule: Module {
       }
       #endif
       promise.resolve(false)
-    }
+    }.runOnQueue(activityQueue)
 
     AsyncFunction("end") { (payload: [String: Any]?, promise: Promise) in
       #if canImport(ActivityKit)
@@ -586,18 +590,15 @@ public final class TideHandLiveActivityModule: Module {
       }
       #endif
       promise.resolve(false)
-    }
+    }.runOnQueue(activityQueue)
 
     AsyncFunction("cacheAvatarImage") { (fileName: String, sourceUri: String, promise: Promise) in
       #if canImport(UIKit)
-      DispatchQueue.global(qos: .utility).async {
-        let saved = writeDownscaledAvatarToAppGroup(fileName: fileName, sourceUri: sourceUri)
-        promise.resolve(saved)
-      }
+      promise.resolve(writeDownscaledAvatarToAppGroup(fileName: fileName, sourceUri: sourceUri))
       #else
       promise.resolve(nil)
       #endif
-    }
+    }.runOnQueue(imageQueue)
 
     Function("openPromotionSettings") { () -> Bool in
       return false

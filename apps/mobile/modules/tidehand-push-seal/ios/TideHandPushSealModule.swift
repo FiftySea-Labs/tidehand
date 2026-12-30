@@ -85,11 +85,8 @@ public final class TideHandPushSealModule: Module {
     }
 
     AsyncFunction("cacheLiveActivityAvatar") { (fileName: String, entry: [String: Any], promise: Promise) in
-      self.liveActivityCacheQueue.async {
-        let saved = self.writeLiveActivityAvatar(fileName: fileName, entry: entry)
-        promise.resolve(saved)
-      }
-    }
+      promise.resolve(self.writeLiveActivityAvatar(fileName: fileName, entry: entry))
+    }.runOnQueue(liveActivityCacheQueue)
   }
 
   private func appGroupContainerUrl() -> URL? {
