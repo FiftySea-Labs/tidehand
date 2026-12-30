@@ -1,6 +1,7 @@
 import { snippet as applySnippet } from '@codemirror/autocomplete';
 import type { EditorView } from '@codemirror/view';
 import { projectSnippet } from '@tidehand/composer-kit';
+import { ProjectSnippetLibrary } from './ProjectHostSnippets';
 import { For, Show } from 'solid-js';
 import type { ProjectDocumentTemplate } from '../../../../shared/projects';
 import { usePreferences } from '../../../i18n/preferences';
@@ -11,6 +12,7 @@ import { localizedTemplateLabel } from '../project-entry-navigation';
 import { renderInlineTemplateBody } from './editorHelpers';
 
 export function ProjectSnippetPicker(props: {
+  projectId: string;
   memory?: DocumentMemory;
   editor: () => EditorView | undefined;
   relPath: string;
@@ -68,6 +70,12 @@ export function ProjectSnippetPicker(props: {
         <button type="button" class="project-ghost-btn" onClick={() => insertLocalSnippet('excerpt')}>
           {t('desktop.projects.researchExcerpt')}
         </button>
+        <ProjectSnippetLibrary
+          projectId={props.projectId}
+          relPath={props.relPath}
+          editor={props.editor}
+          close={props.close}
+        />
         <For each={props.memory?.snippets() ?? []}>
           {(item) => (
             <button

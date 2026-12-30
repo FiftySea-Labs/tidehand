@@ -464,6 +464,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         relPath,
         content,
         sectionHeading: optionalText(input.sectionHeading, 'sectionHeading', 200),
+        journalDate: optionalText(input.journalDate, 'journalDate', 32),
         createIfMissing: input.createIfMissing !== false,
         initialTitle: optionalText(input.initialTitle, 'initialTitle', 200),
         initialFrontmatter,

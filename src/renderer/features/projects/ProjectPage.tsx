@@ -310,7 +310,7 @@ export function ProjectPage(props: {
 
   const remote = useRemoteContext();
   createKeyedEffect(
-    () => JSON.stringify([remote.activeHost()?.hostId ?? 'local', props.project.id]),
+    () => [remote.activeHost()?.hostId, remote.activeHost()?.effectiveAcl?.principalId, props.project.id].join('/'),
     () => {
       if (zenMode()) exitZenMode();
       setTopTab('home');
@@ -998,6 +998,7 @@ export function ProjectPage(props: {
                       canManage={props.canManage}
                       dailyJournalEnabled={dailyJournalEnabled()}
                       obsidianNewFileFolder={detail.data()?.obsidianConfig?.newFileFolderPath}
+                      obsidianDailyNotesPathTemplate={detail.data()?.obsidianConfig?.dailyNotesPathTemplate}
                       zenMode={zenMode()}
                       outlineOpen={outlineOpen()}
                       lastFsDelta={lastFsDelta()}

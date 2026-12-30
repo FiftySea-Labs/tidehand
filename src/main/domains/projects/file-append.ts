@@ -24,6 +24,8 @@ import {
 } from '../../policy/project-scope';
 import { resolveSafeProjectPath } from './files';
 import { applyFrontmatterPatch } from './frontmatter';
+import { prepareJournalAppend } from './journal-handlers';
+import { appendToJournalSection } from './journal-section';
 import { sha256Utf8, writeFileAtomicChecked } from './manifest';
 
 const MAX_LOCAL_APPEND_BYTES = 2 * 1024 * 1024;
@@ -122,6 +124,7 @@ export function appendProjectFile(
     relPath: string;
     content: string;
     sectionHeading?: string;
+    journalDate?: string;
     createIfMissing?: boolean;
     initialTitle?: string;
     initialFrontmatter?: Record<string, ProjectFrontmatterValue>;
@@ -195,6 +198,9 @@ export function appendProjectFile(
     throw new HostError('FILE_NOT_FOUND', { relPath });
   }
 
+  const dailySeed = params.journalDate
+    ? prepareJournalAppend(project, relPath, params.journalDate, params.excludedSubdirs ?? [])
+    : undefined;
   let nextContent: string;
   let expectedSha: string;
   if (existed) {
@@ -208,7 +214,10 @@ export function appendProjectFile(
     const prevText = readFileSync(absPath, 'utf8');
     expectedSha = sha256Utf8(prevText);
     const sep = prevText.length === 0 ? '' : prevText.endsWith('\n\n') ? '' : prevText.endsWith('\n') ? '\n' : '\n\n';
-    nextContent = `${prevText}${sep}${block}`;
+    nextContent = dailySeed ? prevText : `${prevText}${sep}${block}`;
+  } else if (dailySeed) {
+    expectedSha = '';
+    nextContent = dailySeed();
   } else {
     expectedSha = '';
     const title =
@@ -224,6 +233,9 @@ export function appendProjectFile(
     }
   }
 
+  if (dailySeed) {
+    nextContent = appendToJournalSection(nextContent, params.sectionHeading, trimmedAppend);
+  }
   const totalBytes = Buffer.byteLength(nextContent, 'utf8');
   if (totalBytes > maxBytes) {
     throw new HostError('FILE_TOO_LARGE', { relPath, bytes: totalBytes, maxBytes });

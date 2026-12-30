@@ -140,6 +140,56 @@ describe('projects-v10: Daily Journal Closure & Obsidian Knowledge Workbench', (
     assert.equal(tasks[1]?.checked, true);
   });
 
+  it('appends selected Markdown to the requested calendar day via the real file handlers and never overwrites an extraction', () => {
+    const env = createFixtureEnv();
+    try {
+      const project = env.projects.createProject({
+        name: 'Daily notes',
+        rootPath: env.projectDir,
+        leadBotId: 'bot_lead',
+        templateId: 'personal-ops-v1',
+        focusMode: 'journal',
+      });
+      const create = env.projects.handlers['projects.files.createEntry'];
+      const input = {
+        projectId: project.id,
+        kind: 'md',
+        name: 'Week.md',
+        parentRelDir: 'Meetings',
+        initialContent: 'First line\nSecond line\n',
+      };
+      create(input);
+      assert.throws(() => create({ ...input, initialContent: 'Must not overwrite' }), { code: 'FILE_ALREADY_EXISTS' });
+      assert.equal(readFileSync(join(env.projectDir, 'Meetings/Week.md'), 'utf8'), input.initialContent);
+      const append = env.projects.handlers['projects.files.append'];
+      const target = {
+        projectId: project.id,
+        journalDate: '2026-12-30',
+        relPath: '01-Daily/2026/2026-12/2026-12-30.md',
+        sectionHeading: '## Highlights',
+        clientMutationId: 'extract-one',
+        content: '> 本周纪要\n> 第二行',
+      };
+      assert.throws(() => append({ ...target, journalDate: '2026-12-29' }), { code: 'INVALID_FIELD' });
+      assert.equal(existsSync(join(env.projectDir, target.relPath)), false);
+      append(target);
+      assert.equal((append(target) as { deduplicated?: boolean }).deduplicated, true);
+      append({ ...target, clientMutationId: 'extract-two', content: '> 另外一行' });
+      const opened = env.projects.handlers['projects.journal.openOrCreate']({
+        projectId: project.id,
+        date: target.journalDate,
+      }) as ProjectJournalOpenResult;
+      assert.equal(opened.created, false);
+      assert.equal(opened.relPath, target.relPath);
+      const text = readFileSync(join(env.projectDir, target.relPath), 'utf8');
+      assert.match(text, /# 2026-12-30\n\n## Highlights\n\n> 本周纪要\n> 第二行\n\n> 另外一行\n\n## Thoughts/);
+      assert.equal(text.match(/## Highlights/g)?.length, 1);
+      assert.equal(text.match(/本周纪要/g)?.length, 1);
+    } finally {
+      env.cleanup();
+    }
+  });
+
   it('supports journal openOrCreate with template, prev/next neighbors, task rollover, unified context, mention linking, and atomic task toggling', async () => {
     const env = createFixtureEnv();
     try {

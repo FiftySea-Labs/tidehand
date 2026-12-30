@@ -334,6 +334,9 @@ const REMOTE_ACTION_SPECS = {
   'projects.spreadsheet.readCell': capRead('projects-v9', { timeoutMs: 15_000 }),
   'projects.spreadsheet.editCell': capWrite('projects-v9', { timeoutMs: 25_000 }),
 
+  'projects.snippets.list': capRead('project-snippets-v1'),
+  'projects.snippets.save': capWrite('project-snippets-v1'),
+  'projects.snippets.delete': capWrite('project-snippets-v1'),
   // Projects Daily Journal Closure & Obsidian Knowledge Workbench (projects-v10)
   'projects.journal.openOrCreate': capWrite('projects-v10', { timeoutMs: 15_000 }),
   'projects.journal.neighbors': capRead('projects-v10', { timeoutMs: 12_000 }),

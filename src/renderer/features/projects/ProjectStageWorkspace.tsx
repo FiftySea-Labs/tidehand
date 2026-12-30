@@ -1,3 +1,4 @@
+import { ProjectSelectionScope } from './editor/ProjectSelectionWorkflows';
 import type { DocumentMemory, DraftActions } from './projectDocumentState';
 import { Show } from 'solid-js';
 import type { ProjectFsDeltaEvent, ProjectManifestV1 } from '../../../shared/projects';
@@ -23,6 +24,7 @@ export function ProjectStageWorkspace(props: {
   canManage: boolean;
   dailyJournalEnabled: boolean;
   obsidianNewFileFolder?: string;
+  obsidianDailyNotesPathTemplate?: string;
   zenMode: boolean;
   outlineOpen: boolean;
   lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
@@ -64,35 +66,37 @@ export function ProjectStageWorkspace(props: {
         onCloseSecondary={props.onCloseSecondary}
       />
       <div style={{ display: 'flex', flex: 1, 'min-width': 0, 'min-height': 0 }}>
-        <ProjectFileStage
-          memory={props.memory}
-          registerDraftActions={props.registerDraftActions}
-          project={props.project}
-          manifest={props.manifest}
-          selection={props.selection}
-          isFullWidth={props.isFullWidth}
-          canWrite={props.canWrite}
-          canManage={props.canManage}
-          dailyJournalEnabled={props.dailyJournalEnabled}
-          obsidianNewFileFolder={props.obsidianNewFileFolder}
-          zenMode={props.zenMode}
-          outlineOpen={props.outlineOpen}
-          onOutlineOpenChange={props.onOutlineOpenChange}
-          onToggleZenMode={props.onToggleZenMode}
-          lastFsDelta={props.lastFsDelta}
-          pdfTargetPage={props.pdfTargetPage}
-          pdfTargetPageSeq={props.pdfTargetPageSeq}
-          lineJump={props.lineJump}
-          onSelectEntry={props.onSelectEntry}
-          onOpenConversation={props.onOpenConversation}
-          onOpenSearchWithQuery={props.onOpenSearchWithQuery}
-          onAskAiSelection={props.onAskAiSelection}
-          onQuoteFileToChat={props.onQuoteFileToChat}
-          onDirtyChange={props.onDirtyChange}
-          onFileMutated={props.onFileMutated}
-          onOpenPdfCitation={props.onOpenPdfCitation}
-          onAskPdfPrompt={props.onAskPdfPrompt}
-        />
+        <ProjectSelectionScope value={props}>
+          <ProjectFileStage
+            memory={props.memory}
+            registerDraftActions={props.registerDraftActions}
+            project={props.project}
+            manifest={props.manifest}
+            selection={props.selection}
+            isFullWidth={props.isFullWidth}
+            canWrite={props.canWrite}
+            canManage={props.canManage}
+            dailyJournalEnabled={props.dailyJournalEnabled}
+            obsidianNewFileFolder={props.obsidianNewFileFolder}
+            zenMode={props.zenMode}
+            outlineOpen={props.outlineOpen}
+            onOutlineOpenChange={props.onOutlineOpenChange}
+            onToggleZenMode={props.onToggleZenMode}
+            lastFsDelta={props.lastFsDelta}
+            pdfTargetPage={props.pdfTargetPage}
+            pdfTargetPageSeq={props.pdfTargetPageSeq}
+            lineJump={props.lineJump}
+            onSelectEntry={props.onSelectEntry}
+            onOpenConversation={props.onOpenConversation}
+            onOpenSearchWithQuery={props.onOpenSearchWithQuery}
+            onAskAiSelection={props.onAskAiSelection}
+            onQuoteFileToChat={props.onQuoteFileToChat}
+            onDirtyChange={props.onDirtyChange}
+            onFileMutated={props.onFileMutated}
+            onOpenPdfCitation={props.onOpenPdfCitation}
+            onAskPdfPrompt={props.onAskPdfPrompt}
+          />
+        </ProjectSelectionScope>
         <Show when={props.secondary}>
           {(sec) => (
             <ProjectSecondaryDocPane

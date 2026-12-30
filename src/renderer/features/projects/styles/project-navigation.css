@@ -133,3 +133,43 @@ button.project-file-path b {
 .project-file-search-bar input::-webkit-search-cancel-button {
   display: none;
 }
+
+.project-snippet-list {
+  display: grid;
+  gap: 4px;
+  overflow-y: auto;
+  max-height: min(45vh, 400px);
+}
+.project-snippet-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project-snippet-preview {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 8px;
+  text-align: start;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.project-snippet-preview:hover {
+  background: var(--quiet);
+}
+.project-snippet-preview > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.project-snippet-preview strong {
+  overflow-wrap: anywhere;
+}

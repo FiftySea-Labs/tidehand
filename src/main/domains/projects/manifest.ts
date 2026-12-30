@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { HostError, type Store } from '../../../shared/host';
 import {
@@ -99,6 +109,28 @@ export function canonicalJson(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`).join(',')}}`;
 }
 
+// Publish the complete draft without replacing a file created after the
+// initial name check. Some removable volumes do not support hard links.
+function publishNewFile(tmpPath: string, filePath: string, relPath: string) {
+  try {
+    try {
+      linkSync(tmpPath, filePath);
+    } catch (error) {
+      if (!['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes((error as NodeJS.ErrnoException).code ?? ''))
+        throw error;
+      copyFileSync(tmpPath, filePath, constants.COPYFILE_EXCL);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new HostError('FILE_ALREADY_EXISTS', { relPath });
+    throw error;
+  }
+  try {
+    unlinkSync(tmpPath);
+  } catch {
+    // The final file was already published successfully.
+  }
+}
+
 /**
  * Atomic UTF-8 write with optional optimistic `expectedSha256` conflict detection so
  * TideHand never blindly overwrites concurrent edits from external editors.
@@ -107,8 +139,10 @@ export function writeFileAtomicChecked(
   filePath: string,
   content: string,
   expectedSha256?: string,
+  createRelPath?: string,
 ): { sha256: string; bytes: number } {
-  if (expectedSha256 !== undefined) {
+  if (createRelPath && existsSync(filePath)) throw new HostError('FILE_ALREADY_EXISTS', { relPath: createRelPath });
+  if (!createRelPath && expectedSha256 !== undefined) {
     const existing = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
     const actualSha = existsSync(filePath) ? sha256Utf8(existing) : '';
     if (actualSha !== expectedSha256) {
@@ -124,7 +158,8 @@ export function writeFileAtomicChecked(
   const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     writeFileSync(tmpPath, content, 'utf8');
-    renameSync(tmpPath, filePath);
+    if (createRelPath) publishNewFile(tmpPath, filePath, createRelPath);
+    else renameSync(tmpPath, filePath);
   } catch (err) {
     try {
       unlinkSync(tmpPath);

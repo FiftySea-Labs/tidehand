@@ -857,7 +857,7 @@ export function createProjectEntry(
     throw new HostError('FILE_TOO_LARGE', { relPath: canonicalRelPath, bytes: byteLen, maxBytes });
   }
 
-  const written = writeFileAtomicChecked(absPath, content);
+  const written = writeFileAtomicChecked(absPath, content, '', canonicalRelPath);
   return { relPath: canonicalRelPath, kind: 'file', sha256: written.sha256 };
 }
 

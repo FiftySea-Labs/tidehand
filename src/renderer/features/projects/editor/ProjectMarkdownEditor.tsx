@@ -1010,6 +1010,7 @@ export function ProjectMarkdownEditor(props: {
       </Show>
 
       <ProjectSnippetPicker
+        projectId={props.projectId}
         memory={props.memory}
         editor={() => view}
         relPath={props.relPath}
@@ -1061,7 +1062,15 @@ export function ProjectMarkdownEditor(props: {
       <Show when={selectionState().text && !props.compact}>
         <div class="project-ai-selection-bar">
           <Show when={!props.readOnly && props.isMarkdown && props.memory}>
-            {(memory) => <ProjectSelectionActions memory={memory()} editor={() => view} text={selectionState().text} />}
+            {(memory) => (
+              <ProjectSelectionActions
+                projectId={props.projectId}
+                relPath={props.relPath}
+                memory={memory()}
+                editor={() => view}
+                text={selectionState().text}
+              />
+            )}
           </Show>
           <span class="project-conv-meta">{t('desktop.projects.aiSelectionHint')}</span>
           <Show when={!props.readOnly}>

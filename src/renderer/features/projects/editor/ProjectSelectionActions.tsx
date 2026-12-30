@@ -1,8 +1,9 @@
+import { ProjectSelectionWorkflows } from './ProjectSelectionWorkflows';
 import { isolateHistory } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
 import { Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
-import { toast } from '../../../ui/toast';
+import { ProjectSnippetSave } from './ProjectHostSnippets';
 import type { DocumentMemory } from '../projectDocumentState';
 
 export function selectionTable(text: string) {
@@ -29,6 +30,8 @@ export function selectionTable(text: string) {
 }
 
 export function ProjectSelectionActions(props: {
+  projectId: string;
+  relPath: string;
   editor: () => EditorView | undefined;
   text: string;
   memory: DocumentMemory;
@@ -40,39 +43,38 @@ export function ProjectSelectionActions(props: {
     const { from, to } = editor.state.selection.main;
     return selectionTable(editor.state.sliceDoc(from, to));
   };
-  function apply(action: 'table' | 'save') {
+  function convertToTable() {
     const editor = props.editor();
     if (!editor || editor.state.readOnly) return;
     const { from, to } = editor.state.selection.main;
     if (to <= from) return;
     const selected = editor.state.sliceDoc(from, to);
-    if (action === 'save') {
-      props.memory.saveSnippet(selected);
-      toast.success(t('desktop.projects.snippetSaved'));
-    } else {
-      const table = selectionTable(selected);
-      if (!table) return;
-      const before = from > editor.state.doc.lineAt(from).from ? '\n' : '';
-      const after = !table.endsWith('\n') && to < editor.state.doc.lineAt(to).to ? '\n' : '';
-      const insert = before + table + after;
-      editor.dispatch({
-        changes: { from, to, insert },
-        selection: { anchor: from + insert.length },
-        annotations: isolateHistory.of('full'),
-      });
-    }
+    const table = selectionTable(selected);
+    if (!table) return;
+    const before = from > editor.state.doc.lineAt(from).from ? '\n' : '';
+    const after = !table.endsWith('\n') && to < editor.state.doc.lineAt(to).to ? '\n' : '';
+    const insert = before + table + after;
+    editor.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+      annotations: isolateHistory.of('full'),
+    });
     editor.focus();
   }
   return (
     <>
+      <ProjectSelectionWorkflows editor={props.editor} projectId={props.projectId} relPath={props.relPath} />
       <Show when={table()}>
-        <button type="button" class="project-ghost-btn" onClick={() => apply('table')}>
+        <button type="button" class="project-ghost-btn" onClick={convertToTable}>
           {t('desktop.projects.selectionTable')}
         </button>
       </Show>
-      <button type="button" class="project-ghost-btn" onClick={() => apply('save')}>
-        {t('desktop.projects.saveSnippet')}
-      </button>
+      <ProjectSnippetSave
+        projectId={props.projectId}
+        relPath={props.relPath}
+        editor={props.editor}
+        memory={props.memory}
+      />
     </>
   );
 }

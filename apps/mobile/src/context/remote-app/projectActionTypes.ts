@@ -1,3 +1,4 @@
+import type { createProjectSnippetActions } from '../../features/projects/projectSnippetClient';
 import type { MobileProjectFileUploadParams, MobileProjectFileUploadResult } from '../../features/media/transferClient';
 import type {
   MobileProjectBacklinkEntry,
@@ -55,6 +56,7 @@ import type {
 } from '../../features/projects/projectV6Client';
 
 export interface ProjectRemoteAppActions {
+  projectSnippets: ReturnType<typeof createProjectSnippetActions>;
   listProjects: () => Promise<MobileProjectSummary[]>;
   getProject: (projectId: string) => Promise<MobileProjectDetail>;
   listProjectDir: (params: {
