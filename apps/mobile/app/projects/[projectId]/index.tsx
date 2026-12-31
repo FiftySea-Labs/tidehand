@@ -97,7 +97,9 @@ type PadRailTab = 'files' | 'history' | 'flows' | 'tasks';
 export default function ProjectDetailScreen() {
   const { projectId } = useLocalSearchParams<{ projectId: string }>();
   // Revoke all local results synchronously, including open sheets and pending requests.
-  const scope = useHostSessionStore((s) => JSON.stringify([s.activeHost?.hostId, s.effectiveAcl, projectId]));
+  const scope = useHostSessionStore((s) =>
+    JSON.stringify([s.demoMode, s.activeHost?.hostId, s.effectiveAcl, projectId]),
+  );
   return <ProjectVisit key={scope} />;
 }
 
@@ -168,6 +170,8 @@ function ProjectVisit() {
     useShallow((s) => ({ flows: s.flows, schedules: s.schedules })),
   );
   const isOnline = connectionState.kind === 'online';
+  // Demo RPC reads are local. A paired host's late disconnect must not hide fixture conversations.
+  const canLoadProject = isOnline || demoMode;
   const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
   const supportsV6 = hostSupportsProjectsV6(hostCapabilities);
   const supportsV3 = hostSupportsProjectsV3(hostCapabilities);
@@ -175,8 +179,8 @@ function ProjectVisit() {
   const supportsV9 = hostCapabilities.has('projects-v9');
   const supportsV10 = hasProjectsV10Capability(hostCapabilities);
   const cacheFence = useMemo(
-    () => resolveProjectCacheFence(activeHost?.hostId, effectiveAcl),
-    [activeHost?.hostId, effectiveAcl],
+    () => (demoMode ? null : resolveProjectCacheFence(activeHost?.hostId, effectiveAcl)),
+    [activeHost?.hostId, effectiveAcl, demoMode],
   );
   const rosterSummary = useMemo(() => projects.find((p) => p.id === projectId) ?? null, [projectId, projects]);
 
@@ -263,7 +267,7 @@ function ProjectVisit() {
   const { refreshMetadata, refreshDir, directoryState } = useProjectStudioLoaders({
     projectId,
     cacheFence,
-    isOnline,
+    isOnline: canLoadProject,
     relDir,
     fileFilter,
     fileSort,
@@ -287,7 +291,7 @@ function ProjectVisit() {
     accessKey: JSON.stringify([activeHostId, effectiveAcl?.principalId, effectiveAcl?.aclVersion]),
     projectId,
     supportsV2,
-    isOnline,
+    isOnline: canLoadProject,
     searchQuery,
     searchProject,
     getProjectPropertiesSummary,
@@ -345,7 +349,7 @@ function ProjectVisit() {
     activeHostId,
     cacheFence,
     detail,
-    isOnline,
+    isOnline: canLoadProject,
     supportsV2,
     language,
     readProjectFile,
@@ -991,7 +995,7 @@ function ProjectVisit() {
           onOpenSettings={openSettingsSheet}
         />
 
-        <MobileProjectOfflineBanner theme={theme} language={language} visible={!isOnline} />
+        <MobileProjectOfflineBanner theme={theme} language={language} visible={!canLoadProject} />
         {draft && draft.projectId === projectId && canWriteOffline(draft, draft.projectId) && (
           <ProjectDraftEditor draft={draft} onClose={() => setDraft(undefined)} />
         )}
