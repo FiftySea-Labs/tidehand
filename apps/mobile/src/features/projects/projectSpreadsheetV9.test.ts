@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createReactHookHarness } from '../../testing/createReactHookHarness';
+import { createReactHookHarness } from '../../__tests__/createReactHookHarness';
 import {
   editRemoteProjectSpreadsheetCell,
   hasProjectsV9Capability,

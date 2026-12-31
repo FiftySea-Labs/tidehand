@@ -1,5 +1,5 @@
 import { startConversationSearch, type SearchSnapshot } from './projectConversationSearch';
-import { createReactHookHarness } from '../../testing/createReactHookHarness';
+import { createReactHookHarness } from '../../__tests__/createReactHookHarness';
 import { useProjectConversationSearch } from './useProjectConversationSearch';
 import assert from 'node:assert/strict';
 import test from 'node:test';
