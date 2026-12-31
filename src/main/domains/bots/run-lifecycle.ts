@@ -4,6 +4,7 @@ import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { buildMirroredSchedulePushTurnContextLines, latestMirroredSchedulePushSeq } from '../bot-channel-mirror';
 import { collectSessionAttachmentIds } from '../delegation-artifacts';
 import { deriveMessageTriggerMeta, isQuietNoUpdateText, type MemoryReadReceipt } from '@tidehand/remote-protocol';
+import { HostError } from '../../../shared/host';
 import type { Item, PreparedRun, PromptPart, Run, SystemSegments, ToolDefinition } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { evaluateRunCapabilities } from '../../capabilities/evaluate-run';
@@ -258,6 +259,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
     const callerPolicy = resolveEffectiveRunPolicy(aclStore, run);
     const effectiveWs = resolveExecutorWorkspace(store, run, callerPolicy, dataRoot);
+    if (session.projectId && run.request.trigger === 'bot_message' && !effectiveWs.workspacePath)
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
     const effectiveWorkspacePath = effectiveWs.workspacePath ?? bot.workspacePath;
     // In a Project-scoped session, `decorateProjectRun` loads PROJECT.md/AGENTS.md; skip BOT sandbox AGENTS.md.
     const liveWorkspaceDoc = effectiveWs.projectId ? undefined : readWorkspaceInstructions(effectiveWorkspacePath);
@@ -763,6 +766,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           : {}),
         ...(selectedHistory.summary ? { fallbackCompactionSummary: selectedHistory.summary } : {}),
         sessionId: session.id,
+        sessionProjectId: session.projectId ?? null,
         handoffSystem,
         userMessageId: ownMessage?.id,
         ...(ownMessage ? { userMessageSeq: Math.max(ownMessage.seq, ...sameRunTrailingSteers.map((m) => m.seq)) } : {}),

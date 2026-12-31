@@ -8,7 +8,7 @@ import {
   isExecutorBoundToProject,
   isPathInExcludedSubdir,
 } from '../../policy/project-scope';
-import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
+import { invalidBotProjectScope, resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import {
   getProjectExcludedSubdirs,
   getProjectGrantMode,
@@ -163,6 +163,7 @@ export function resolveProjectMemoryRunPrivilege(
     ? store.get<ProjectRecord>(STORE_TABLES.projects, preparedProjectId)
     : undefined;
   const active = resolveActiveProjectForRun(store, run);
+  if (invalidBotProjectScope(store, run, active, preparedProjectId)) return undefined;
   if (
     preparedProjectId &&
     (!explicitPrepared ||

@@ -210,6 +210,32 @@ export function resolveActiveProjectForRun(store: Store, run: Run): ProjectRecor
   return findProjectForExecutor(store, 'flow', executorId);
 }
 
+// A session with a stale binding is never an unscoped BOT conversation.
+export function invalidBotProjectScope(
+  store: Store,
+  run: Run,
+  active: ProjectRecord | undefined,
+  preparedId?: string,
+): boolean {
+  if (run.request.executor.kind !== 'bot' || isNativeGroupChatRun(run) || run.request.origin?.ephemeralSubagent)
+    return false;
+  const id = run.request.target?.sessionId;
+  const session =
+    typeof id === 'string'
+      ? store.get<Item & { botId?: string; projectId?: string }>(STORE_TABLES.bot_sessions, id)
+      : undefined;
+  const bound = session?.projectId;
+  if (bound && (bound !== active?.id || (session.botId && session.botId !== run.request.executor.id))) return true;
+  if (
+    preparedId &&
+    session &&
+    run.request.trigger === 'bot_message' &&
+    (preparedId !== bound || preparedId !== active?.id)
+  )
+    return true;
+  return Boolean(run.request.origin?.projectId && !active);
+}
+
 export function resolveExecutorWorkspace(
   store: Store,
   run: Run,
@@ -233,6 +259,7 @@ export function resolveExecutorWorkspace(
   const rawEntityWorkspace =
     typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
   const activeProject = resolveActiveProjectForRun(store, run);
+  if (invalidBotProjectScope(store, run, activeProject)) return { policy: 'ask', allowWorkspaceWrite: false };
   const entityUsesDefaultDir = Boolean(
     isBot &&
       dataRoot &&

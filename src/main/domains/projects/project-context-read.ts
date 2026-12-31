@@ -4,6 +4,7 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import { OWNER_PRINCIPAL_ID, resolveRunPrincipalId, type PrincipalAclPolicy } from '../../remote/acl';
 import { isInteractiveTrustedOwnerRun, isNativeGroupChatRun } from '../trusted-policy';
+import type { Session } from '../bots/types';
 import type { ShellAccessContext, ShellExecutionPreparation } from '../shell-tool';
 import { readProjectText } from './guarded-read';
 import { readScopedProjectMemory, resolveProjectMemoryRunPrivilege } from './memory-tools';
@@ -51,6 +52,41 @@ function parseProjectContextRead(command: string, root: string): ContextRead | u
   return plan.list || plan.fileName ? plan : undefined;
 }
 
+function liveSession(store: Store, execution: Execution) {
+  const id = execution.run.request.target?.sessionId;
+  return typeof id === 'string' ? store.get<Session>(STORE_TABLES.bot_sessions, id) : undefined;
+}
+
+function privateChat(session: Session | undefined) {
+  return (
+    session?.purpose === 'chat' &&
+    session.visibility !== 'shared' &&
+    (session.ownerPrincipalId ?? OWNER_PRINCIPAL_ID) === OWNER_PRINCIPAL_ID
+  );
+}
+
+// A changed binding must not turn a scoped read into a shell command in another project.
+export function assertShellProjectBinding(store: Store, execution: Execution, workspaceId: string | undefined) {
+  const { run, prepared } = execution;
+  if (
+    run.request.trigger !== 'bot_message' ||
+    run.request.executor.kind !== 'bot' ||
+    isNativeGroupChatRun(run) ||
+    run.request.origin?.ephemeralSubagent
+  )
+    return;
+  const session = liveSession(store, execution);
+  const id = prepared.metadata?.projectId;
+  if (!id && !workspaceId && !session?.projectId) return;
+  if (session?.planMode) throw new HostError('PLAN_MODE_READ_ONLY');
+  if (
+    (id && (id !== workspaceId || id !== resolveActiveProjectForRun(store, run)?.id)) ||
+    (session && (session.archived || session.botId !== run.request.executor.id || session.projectId !== workspaceId)) ||
+    (id && !session && run.request.target?.sessionId)
+  )
+    throw new HostError('RESOURCE_OUT_OF_SCOPE');
+}
+
 export function prepareProjectContextRead(
   store: Store,
   execution: Execution,
@@ -72,6 +108,9 @@ export function prepareProjectContextRead(
     resolveRunPrincipalId(run) !== OWNER_PRINCIPAL_ID ||
     request.origin?.groupChatId ||
     request.origin?.unattended ||
+    request.origin?.delegationWakeup ||
+    request.origin?.childRunId ||
+    !privateChat(liveSession(store, execution)) ||
     request.origin?.parentRunId ||
     prep.realCwd !== prep.realWorkspace ||
     request.executor.kind !== 'bot' ||
@@ -97,7 +136,7 @@ export function prepareProjectContextRead(
     return;
   const plan = parseProjectContextRead(prep.command, prep.realWorkspace);
   if (!plan) return;
-  const sessionId = request.target.sessionId;
+
   const tools = new Set([
     ...(prepared.tools ?? []).map((tool) => tool.name),
     ...(Array.isArray(prepared.metadata?.deferredToolNames) ? prepared.metadata.deferredToolNames : []),
@@ -106,17 +145,13 @@ export function prepareProjectContextRead(
 
   return () => {
     if (execution.signal.aborted) throw new HostError('RUN_CANCELLED');
-    const session =
-      typeof sessionId === 'string'
-        ? store.get<{ id: string; projectId?: string; botId: string; archived?: boolean }>(
-            STORE_TABLES.bot_sessions,
-            sessionId,
-          )
-        : undefined;
+    const session = liveSession(store, execution);
     const active = resolveActiveProjectForRun(store, run);
     const priv = resolveProjectMemoryRunPrivilege(store, run, id, policy);
     if (
       !session ||
+      !privateChat(session) ||
+      session.planMode ||
       session.archived ||
       session.botId !== request.executor.id ||
       session.projectId !== id ||

@@ -790,6 +790,10 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
   }
 
   // Keep project protection separate from credential detection, including mixed commands.
+  const writes = new Set(seg.outputRedirections);
+  if (['cp', 'mv', 'ln', 'install', 'rsync', 'tee', 'truncate'].includes(bin)) {
+    for (const destination of extractCopyMoveDestinations(bin, args)) writes.add(destination);
+  }
   const allTargets = [...seg.rawWords, ...seg.inputRedirections, ...seg.outputRedirections];
   for (const target of allTargets) {
     if (!isSensitiveTarget(target)) continue;
@@ -797,9 +801,9 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
     if (isSensitiveCredentialPath(target)) {
       reasons.push('SHELL_CREDENTIAL_PATH');
     } else if (/(?:^|\/)\.tidehand(?:\/|$)/iu.test(path)) {
-      if (seg.outputRedirections.includes(target) && /(?:^|\/)\.tidehand\/project\.json$/iu.test(path)) {
+      if (writes.has(target) && /(?:^|\/)\.tidehand\/project\.json$/iu.test(path)) {
         reasons.push('SHELL_PROJECT_CONFIG_WRITE');
-      } else if (seg.outputRedirections.includes(target) || (bin === 'tee' && args.includes(target))) {
+      } else if (writes.has(target) || (bin === 'mv' && args.includes(target))) {
         reasons.push('SHELL_PROJECT_WRITE');
       } else if (['rm', 'rmdir'].includes(bin) && args.includes(target)) {
         reasons.push('SHELL_PROJECT_DELETE');
@@ -1127,6 +1131,8 @@ function assessShellCommandInternal(
     effectiveCwd = resolveNextCwd(effectiveCwd, seg, inCmdContext);
   }
 
+  const promptEachTime = segments.some((seg) => isFullEnvironmentDumpSegment(seg));
+  if (promptEachTime && (reasons.length || catastrophicReasons.length)) reasons.push('ENV_DUMP_CONFIRM');
   const uniqueCatastrophic = [...new Set(catastrophicReasons)];
   const uniqueReasons = [...new Set([...reasons, ...uniqueCatastrophic])];
   if (uniqueReasons.length > 0) {
@@ -1140,7 +1146,6 @@ function assessShellCommandInternal(
     };
   }
 
-  const promptEachTime = segments.some((seg) => isFullEnvironmentDumpSegment(seg));
   const allReadonly =
     !promptEachTime &&
     segments.every((seg) =>

@@ -46,12 +46,7 @@ import {
 import { executeMcpTool } from './tools/mcp-runner';
 import { MAX_HTML_PREVIEW_BYTES, RENDER_HTML_PREVIEW_SPEC } from './tools/presentation-tools';
 import { createToolReceiptWriter } from '../tools/receipts';
-import {
-  buildRedactedInputPreview,
-  buildRedactedOutputPreview,
-  formatToolStepSummary,
-  unwrapDeferredToolCall,
-} from '../tools/redaction';
+import { buildRedactedInputPreview, buildRedactedOutputPreview, unwrapDeferredToolCall } from '../tools/redaction';
 import { redactOutboundText } from '../diagnostics/redact';
 import { createSecurityStampValidator } from './tools/security-stamps';
 import {
@@ -63,7 +58,7 @@ import {
   startTccStallWatchdog,
 } from './tools/tcc-guard';
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
-import { formatToolStepLabel } from '../tools/step-labels';
+import { createToolStepRecorder, isProjectMemoryCall } from './tools/step-recorder';
 import type { ToolExecutionContext } from '../tools/types';
 import { hasSecretAskUserInput, REDACTED_SECRET_INPUT_PLACEHOLDER } from './ask-user-tool';
 import { ATTACH_FILE_SPEC, executeAttachFile } from './attach-file-tool';
@@ -298,6 +293,7 @@ export function createTools(
     intent: () => void,
     beforeExecute?: () => Promise<void>,
     runSignal?: AbortSignal,
+    onShellRoute?: (memory: boolean) => void,
   ): Promise<unknown> {
     enforceLive(execution);
 
@@ -339,7 +335,7 @@ export function createTools(
         });
       }
       const targetArgs = (parsed.arguments ?? {}) as Data;
-      return perform(execution, key, normalizedTarget, targetArgs, intent, beforeExecute, runSignal);
+      return perform(execution, key, normalizedTarget, targetArgs, intent, beforeExecute, runSignal, onShellRoute);
     }
 
     // Session-level Plan Mode hard read-only guard (consistent across eager and deferred MCP tools)
@@ -441,7 +437,16 @@ export function createTools(
         validateCapabilityTargetPrepared,
         validateMcpTargetPrepared,
         performTarget: (targetExecution, targetKey, targetName, targetInput, targetIntent) =>
-          perform(targetExecution, targetKey, targetName, targetInput, targetIntent, beforeExecute, runSignal),
+          perform(
+            targetExecution,
+            targetKey,
+            targetName,
+            targetInput,
+            targetIntent,
+            beforeExecute,
+            runSignal,
+            onShellRoute,
+          ),
       });
     }
 
@@ -718,7 +723,7 @@ export function createTools(
         runPolicy,
         extras?.dataRoot,
         effectiveVault,
-        shellExecOptions,
+        { ...shellExecOptions, onRoute: onShellRoute },
       );
     }
 
@@ -939,7 +944,11 @@ export function createTools(
     const fingerprint = digest([name, input]);
     const previous = store.get<Receipt>(ledger, key);
     if (previous && previous.fingerprint !== fingerprint) throw new HostError('TOOL_REQUEST_CONFLICT');
+    // Memory reads have a bounded, structured response. Never flatten them into
+    // generic pages or serve a previous authorization via a repeated call ID.
+    const sensitiveRead = isProjectMemoryCall(effectiveName, effectiveInput);
     const pending = active.get(key);
+    if (sensitiveRead && (previous || pending || completed.has(key))) throw new HostError('TOOL_RESULT_UNAVAILABLE');
     const replay = completed.get(key) ?? (pending ? await pending : undefined);
     if (replay) {
       if (replay.ok) return replay.result;
@@ -960,19 +969,15 @@ export function createTools(
       fingerprint,
     });
     const foundMeta = mcp.find(effectiveName);
-    const startedAt = Date.now();
-    const inputPreview = buildRedactedInputPreview(effectiveInput);
-    const baseStep = {
-      id: key,
-      kind: (crossTools.has(effectiveName) ? 'child_run' : 'tool') as 'tool' | 'child_run',
-      name: effectiveName,
-      label: formatToolStepLabel(effectiveName, effectiveInput, foundMeta?.server.name, foundMeta?.tool.name),
-      startedAt,
-      summary: formatToolStepSummary(effectiveName, effectiveInput),
-      ...(inputPreview ? { inputPreview } : {}),
-    };
     receipt.markWaiting();
-    execution.recordStep?.({ ...baseStep, status: 'running' });
+    const { baseStep, startStep } = createToolStepRecorder(
+      execution,
+      key,
+      effectiveName,
+      effectiveInput,
+      foundMeta?.server.name,
+      foundMeta?.tool.name,
+    );
     const scopedSignal =
       callSignal && callSignal !== execution.signal
         ? AbortSignal.any([execution.signal, callSignal])
@@ -1039,6 +1044,7 @@ export function createTools(
             },
             tccBeforeExecute,
             execution.signal,
+            startStep,
           );
         } finally {
           stopTccWatchdog?.();
@@ -1063,25 +1069,19 @@ export function createTools(
           reconcileDirectFlowToolSuccess(scopedExecution, effectiveName, availableNames);
         }
         const secretAskUser = hasSecretAskUserInput(effectiveName, effectiveInput);
-        const result = secretAskUser
-          ? rawResult
-          : toolResultCache.spillIfNeeded(execution.run.id, effectiveName, rawResult, effectiveSpec?.spillEligible);
-        const contextRead =
-          effectiveName === RUN_SHELL_SPEC.name &&
-          (rawResult as Data)?.shellExecuted === false &&
-          (rawResult as Data)?.source === 'project_memory_read';
-        const outputMeta = contextRead
-          ? {
-              name: 'project_memory_read',
-              label: formatToolStepLabel('project_memory_read', {}),
-              summary: undefined,
-              inputPreview: undefined,
-            }
+        startStep();
+        const result =
+          secretAskUser || sensitiveRead
+            ? rawResult
+            : toolResultCache.spillIfNeeded(execution.run.id, effectiveName, rawResult, effectiveSpec?.spillEligible);
+        const outputMeta = sensitiveRead
+          ? {}
           : secretAskUser
             ? { outputPreview: REDACTED_SECRET_INPUT_PLACEHOLDER }
             : buildRedactedOutputPreview(rawResult, result !== rawResult);
         receipt.markConfirmed();
         execution.recordStep?.({ ...baseStep, ...outputMeta, status: 'confirmed', endedAt: Date.now() });
+        if (sensitiveRead) return { ok: true, result };
         return remember(key, { ok: true, result });
       } catch (cause) {
         const normalizedCause =
@@ -1102,7 +1102,8 @@ export function createTools(
         if (intentMarked) {
           markPostIntentToolError(error);
         }
-        const errorDetail = formatToolStepErrorDetail(error);
+        startStep();
+        const errorDetail = sensitiveRead ? undefined : formatToolStepErrorDetail(error);
         if (error.details?.needsVerification === true) {
           receipt.markUnknown(error.code);
           execution.phase(attemptId, 'unknown', { toolCallId: callId, needsVerification: true });

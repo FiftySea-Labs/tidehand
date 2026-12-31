@@ -19,7 +19,7 @@ export function readBoundedUtf8File(
   filePath: string,
   approvedRoot: string,
   limit: number,
-  options?: { includeLimitDetails?: boolean; requireCanonicalPath?: boolean },
+  options?: { includeLimitDetails?: boolean; requireCanonicalPath?: boolean; preserveBOM?: boolean },
 ): { text: string; bytes: number } {
   try {
     const realRoot = realpathSync(approvedRoot);
@@ -55,7 +55,9 @@ export function readBoundedUtf8File(
         throw new HostError('RESOURCE_TOO_LARGE', options?.includeLimitDetails ? { maxBytes: limit } : undefined);
       }
       return {
-        text: new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, length)),
+        text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: options?.preserveBOM }).decode(
+          data.subarray(0, length),
+        ),
         bytes: length,
       };
     } finally {

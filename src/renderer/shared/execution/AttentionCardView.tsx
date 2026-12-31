@@ -1,3 +1,4 @@
+import { formatAttentionDeadline } from '@tidehand/i18n/format';
 import {
   buildFallbackAttentionPresentation,
   extractAttentionPresentation,
@@ -241,16 +242,7 @@ export function AttentionCardView(props: {
         expired(),
     );
 
-  const expiryLabel = () => {
-    const exp = props.item.expiresAt;
-    if (!exp) return '';
-    const diffMs = exp - Date.now();
-    if (diffMs <= 60_000) return translateAny('attention.ui.expiresSoon');
-    const mins = Math.ceil(diffMs / 60_000);
-    if (mins < 60) return translateAny('attention.ui.expiresInMinutes', { minutes: mins });
-    const hours = Math.max(1, Math.round(diffMs / 3_600_000));
-    return translateAny('attention.ui.expiresInHours', { hours });
-  };
+  const expiryLabel = () => formatAttentionDeadline(props.item.expiresAt, translateAny);
 
   async function handleLoadFullPayload() {
     if (loadingFull()) return;

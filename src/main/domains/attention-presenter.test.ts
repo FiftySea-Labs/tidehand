@@ -702,6 +702,8 @@ test('project approval describes protected data separately from credentials and 
     'attention.reason.shellProjectMemory',
     'attention.reason.shellCredentialPath',
   ]);
+  assert.deepEqual(reasons('cp notes.md .tidehand/project.json'), ['attention.reason.shellProjectConfigWrite']);
+  assert.ok(reasons(read + ' && printenv').includes('attention.reason.envDumpConfirm'));
   assert.ok(reasons(read, true).includes('attention.reason.shellNetwork'));
   assert.ok(reasons(read + ' && curl https://example.invalid').includes('attention.reason.shellNetworkIntent'));
 });

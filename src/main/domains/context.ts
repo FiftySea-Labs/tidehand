@@ -28,7 +28,7 @@ import {
   resolveStoreDataRoot,
 } from '../models/metadata-catalog';
 import { defaultSelection } from '../models/settings';
-import { readBoundedFile } from '../platform/safe-fs';
+import { readBoundedFile, readBoundedUtf8File } from '../platform/safe-fs';
 import { redactInlineSecrets } from '../policy/redact';
 import { digest, id } from './common';
 import { localDateString } from './memory-model';
@@ -171,6 +171,7 @@ export function buildWarmCompactionInstruction(instructions?: string): string {
 export function readWorkspaceInstructions(
   workspacePath?: string,
   preferredFileName?: string,
+  options?: { requireCanonicalPath: boolean },
 ): { fileName: string; content: string; realPath: string; digest: string } | undefined {
   if (!workspacePath) return undefined;
   let root: string;
@@ -189,7 +190,12 @@ export function readWorkspaceInstructions(
     const candidate = join(root, fileName);
     if (!existsSync(candidate)) continue;
     try {
-      const content = readBoundedFile(candidate, root, MAX_WORKSPACE_INSTRUCTIONS_CHARS).trim();
+      const content = readBoundedUtf8File(
+        candidate,
+        options?.requireCanonicalPath ? workspacePath : root,
+        MAX_WORKSPACE_INSTRUCTIONS_CHARS,
+        options,
+      ).text.trim();
       if (content) {
         const realPath = realpathSync(candidate);
         return { fileName, content, realPath, digest: digest([fileName, content]) };

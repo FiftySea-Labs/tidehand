@@ -9,11 +9,19 @@ function blocked(): never {
   throw new HostError('SENSITIVE_PATH_BLOCKED');
 }
 
+export function assertBoundProjectRoot(rootPath: string): void {
+  try {
+    if (normalizePathForCompare(realpathSync(rootPath)) !== normalizePathForCompare(resolve(rootPath))) blocked();
+  } catch {
+    blocked();
+  }
+}
+
 // Validate every component, including the metadata directory. A missing component
 // is allowed for new projects, but dangling links must never look like absence.
 export function checkedMemoryDirectory(rootPath: string): string {
-  if (lstatSync(rootPath).isSymbolicLink()) blocked();
-  let path = realpathSync(rootPath);
+  assertBoundProjectRoot(rootPath);
+  let path = rootPath;
   for (const component of [PROJECT_METADATA_DIR, PROJECT_MEMORY_DIR]) {
     path = join(path, component);
     const info = lstatSync(path, { throwIfNoEntry: false });
@@ -37,8 +45,9 @@ export function checkedProjectFile(path: string) {
 // Callers supply a fixed or validated basename under a canonical project root.
 export function readProjectText(rootPath: string, name: string, limit: number, memory = true): string | undefined {
   if (!name || /[\\/]/u.test(name) || (!memory && name !== 'PROJECT.md')) blocked();
-  const directory = memory ? checkedMemoryDirectory(rootPath) : realpathSync(rootPath);
+  if (!memory) assertBoundProjectRoot(rootPath);
+  const directory = memory ? checkedMemoryDirectory(rootPath) : rootPath;
   const path = join(directory, name);
   if (!checkedProjectFile(path)) return undefined;
-  return readBoundedUtf8File(path, directory, limit, { requireCanonicalPath: true }).text;
+  return readBoundedUtf8File(path, directory, limit, { requireCanonicalPath: true, preserveBOM: true }).text;
 }

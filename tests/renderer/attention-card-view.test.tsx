@@ -183,7 +183,9 @@ describe('AttentionCardView', () => {
     expect(onRespond).not.toHaveBeenCalled();
     expect(primaryBtn.textContent).not.toBe(step1Label);
     expect(primaryBtn.textContent).toContain('Allow once');
-    expect(card.textContent).toContain('Respond within 10m');
+    const deadline = new Date(item.expiresAt!);
+    const clock = [deadline.getHours(), deadline.getMinutes()].map((v) => String(v).padStart(2, '0')).join(':');
+    expect(card.textContent).toContain(`Due ${deadline.getMonth() + 1}/${deadline.getDate()} ${clock}`);
 
     // Second click confirms and invokes onRespond('allow').
     primaryBtn.click();

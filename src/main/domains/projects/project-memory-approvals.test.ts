@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -9,8 +9,11 @@ import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { openWorkspace } from '../../storage/sqlite';
 import { createProjectsDomain } from './index';
 import { executeRunShell } from '../shell-tool';
-import { executeProjectMemoryTool, readScopedProjectMemory } from './memory-tools';
-import { readProjectMemoryFile, renderProjectMemoryPromptBlock } from './memory';
+import { readWorkspaceInstructions } from '../context';
+import { resolveProjectSearchRunAccess } from './search-tool';
+import { resolveExecutorWorkspace } from '../../policy/workspace-scope';
+import { executeProjectMemoryTool, readScopedProjectMemory, resolveProjectMemoryRunPrivilege } from './memory-tools';
+import { readProjectMemoryFile, renderProjectMemoryPromptBlock, writeProjectMemoryFile } from './memory';
 
 function fixture(t: TestContext) {
   const tmp = mkdtempSync(join(tmpdir(), 'th-memory-read-'));
@@ -231,4 +234,68 @@ test('direct metadata request honors binding changes and does not expose memory 
   assert.doesNotMatch(JSON.stringify(call()), /project content/);
   store.put(STORE_TABLES.bot_sessions, { ...session, projectId: 'another-project' });
   assert.throws(call, { code: 'TOOL_NOT_AVAILABLE' });
+});
+
+test('shared chats, non-owner sessions and delegation wakeups keep the approval gate', async (t) => {
+  const { invoke, execution, store, session } = fixture(t);
+  for (const patch of [{ visibility: 'shared' }, { ownerPrincipalId: 'guest' }, { purpose: 'schedule' }]) {
+    store.put(STORE_TABLES.bot_sessions, { ...session, ...patch });
+    await assert.rejects(invoke(read), /approval requested/);
+  }
+  store.put(STORE_TABLES.bot_sessions, session);
+  Object.assign(execution.run.request.origin!, { delegationWakeup: true });
+  await assert.rejects(invoke(read), /approval requested/);
+});
+
+test('plan mode or sharing enabled during preflight stops the read', async (t) => {
+  const { invoke, store, session } = fixture(t);
+  await assert.rejects(
+    invoke(read, {}, async () => {
+      store.put(STORE_TABLES.bot_sessions, { ...session, planMode: true });
+    }),
+    { code: 'PLAN_MODE_READ_ONLY' },
+  );
+  store.put(STORE_TABLES.bot_sessions, session);
+  await assert.rejects(
+    invoke(read, {}, async () => {
+      store.put(STORE_TABLES.bot_sessions, { ...session, visibility: 'shared' });
+    }),
+    { code: 'RESOURCE_OUT_OF_SCOPE' },
+  );
+});
+
+test('a lost binding cannot attach a different project or use its memory or search', async (t) => {
+  const { invoke, store, session, execution, project, rootPath } = fixture(t);
+  const other = join(rootPath, '..', 'second');
+  mkdirSync(other);
+  const next = createProjectsDomain(store).createProject({ name: 'Second', rootPath: other, leadBotId: session.botId });
+  store.put(STORE_TABLES.bot_sessions, { ...session, projectId: next.id });
+  await assert.rejects(invoke(read), { code: 'RESOURCE_OUT_OF_SCOPE' });
+  store.put(STORE_TABLES.bot_sessions, session);
+  store.put(STORE_TABLES.projects, { ...project, archived: true });
+  assert.equal(resolveProjectMemoryRunPrivilege(store, execution.run, undefined), undefined);
+  assert.equal(resolveProjectSearchRunAccess(store, execution.run, undefined), undefined);
+  assert.equal(resolveExecutorWorkspace(store, execution.run).workspacePath, undefined);
+});
+
+test('project instructions and index reject replaced ancestors and hard links', (t) => {
+  const { project, rootPath, dir } = fixture(t);
+  renameSync(join(rootPath, 'PROJECT.md'), join(rootPath, 'old.md'));
+  writeFileSync(join(dir, 'topic.md'), 'private');
+  linkSync(join(dir, 'topic.md'), join(rootPath, 'PROJECT.md'));
+  assert.equal(readWorkspaceInstructions(project.rootPath, 'PROJECT.md', { requireCanonicalPath: true }), undefined);
+  const parent = join(rootPath, 'nested');
+  mkdirSync(parent);
+  symlinkSync(rootPath, join(parent, 'alias'), 'dir');
+  assert.throws(() => readProjectMemoryFile(join(parent, 'alias', '.tidehand')), { code: 'SENSITIVE_PATH_BLOCKED' });
+});
+
+test('UTF-8 BOM index bytes and optimistic save use the same file representation', (t) => {
+  const { dir, project } = fixture(t);
+  writeFileSync(join(dir, 'MEMORY.md'), '\uFEFFhello');
+  const file = readProjectMemoryFile(project.rootPath);
+  assert.equal(file.bytes, 8);
+  assert.equal(file.content, '\uFEFFhello');
+  writeProjectMemoryFile(project, { content: 'saved', auth: { isOwnerUiEdit: true }, expectedSha256: file.sha256 });
+  assert.equal(readProjectMemoryFile(project.rootPath).content, 'saved');
 });

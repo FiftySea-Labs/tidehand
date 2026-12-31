@@ -51,7 +51,7 @@ import {
 } from './trusted-policy';
 import type { Vault } from './vault';
 import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
-import { prepareProjectContextRead } from './projects/project-context-read';
+import { assertShellProjectBinding, prepareProjectContextRead } from './projects/project-context-read';
 import { resolveExecutorWorkspace } from './workspace-tools';
 
 export const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
@@ -355,6 +355,7 @@ export function assertShellAccessAndWorkspace(
   }
 
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
+  assertShellProjectBinding(store, execution, ws.projectId);
   if (!ws.workspacePath) {
     throw new HostError('WORKSPACE_NOT_BOUND', {
       currentState: { workspaceBound: false },
@@ -808,7 +809,7 @@ export async function executeRunShell(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
   vault?: Vault,
-  options?: { computerUseEnabled?: boolean; beforeExecute?: () => Promise<void> },
+  options?: { computerUseEnabled?: boolean; beforeExecute?: () => Promise<void>; onRoute?: (memory: boolean) => void },
 ): Promise<Data> {
   const access = assertShellAccessAndWorkspace(store, execution, RUN_SHELL_SPEC.name, principalPolicy, dataRoot);
   const parsed = parseToolArguments(
@@ -838,6 +839,8 @@ export async function executeRunShell(
     !parsed.requireShell && !parsed.allowNetwork && !parsed.vaultEnv?.length
       ? prepareProjectContextRead(store, execution, access, preparation, principalPolicy)
       : undefined;
+  options?.onRoute?.(Boolean(readContext));
+  assertShellProjectBinding(store, execution, access.ws.projectId);
   if (readContext) {
     await options?.beforeExecute?.();
     const live = assertShellAccessAndWorkspace(store, execution, RUN_SHELL_SPEC.name, principalPolicy, dataRoot);
@@ -858,7 +861,10 @@ export async function executeRunShell(
     execution,
     approveShell,
     vault,
-    beforeExecute: options?.beforeExecute,
+    beforeExecute: async () => {
+      await options?.beforeExecute?.();
+      assertShellProjectBinding(store, execution, access.ws.projectId);
+    },
   });
 
   const { plan, realCwd, displayCwd, assessment, requestedVaultEnv } = preparation;
