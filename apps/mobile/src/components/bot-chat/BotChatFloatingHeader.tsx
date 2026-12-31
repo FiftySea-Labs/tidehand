@@ -1,11 +1,7 @@
 import React from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import {
-  formatEntityHeaderTitle,
-  resolveClientConnectionIndicator,
-  type ConnectionState,
-} from '@tidehand/remote-protocol';
+import { formatEntityHeaderTitle, type ConnectionState } from '@tidehand/remote-protocol';
 import { computeBotHeaderRunSummary } from '../../features/bots/bot-chat-helpers';
 import { botChatScreenStyles as styles } from '../../features/bots/botChatScreenStyles';
 import type { MobileBotSummary, MobileConversationItem } from '../../features/bots/botChatStore';
@@ -16,6 +12,7 @@ import { ConnectionDot } from '../ConnectionDot';
 import { LiquidGlassSurface } from '../LiquidGlassSurface';
 import { Reicon } from '../Reicon';
 import { useFloatingHeaderCentering } from '../useFloatingHeaderCentering';
+import { useVisualConnectionIndicator } from '../useVisualConnectionIndicator';
 
 export interface BotChatFloatingHeaderProps {
   readonly topOffset: number;
@@ -63,7 +60,7 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
   const centering = useFloatingHeaderCentering();
 
   const { runningCount, hasAwaiting, hasErr } = computeBotHeaderRunSummary(conversations, isStreaming);
-  const connIndicator = resolveClientConnectionIndicator(connectionState);
+  const connIndicator = useVisualConnectionIndicator(connectionState);
   const headerTitle = formatEntityHeaderTitle(
     bot?.name,
     activeConversation?.title,

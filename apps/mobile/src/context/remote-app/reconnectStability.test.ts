@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { APP_BACKGROUND_KEEP_MS, WorkspaceFrameCache } from '@tidehand/remote-protocol';
+import { isWithinQuietConnectionGrace } from '../../components/useVisualConnectionIndicator';
 import { resolveSessionContextSyncPlan } from '../../features/bots/bot-chat-helpers';
+import { createDurableOutboxStore } from '../../features/bots/durableOutbox';
 import { createMultiHostPool, type HostPoolProfile } from '../../features/hosts/hostPool';
-import { createHostAccessRevisionTracker, detachActiveHostConnection, tryLoadFirstBotSnapshot } from './helpers';
+import { createRemoteStoreRefs, createRemoteStoreSetters } from '../../stores/remoteStoreSetters';
+import { resetAllRemoteStores, useHostSessionStore } from '../../stores/remoteStores';
+import {
+  createHostAccessRevisionTracker,
+  createMobileNetworkTransitionFilter,
+  detachActiveHostConnection,
+  FOREGROUND_QUIET_RECONNECT_MS,
+  resolveEligibleLanUpgradeCandidates,
+  tryLoadFirstBotSnapshot,
+} from './helpers';
+import { createRemoteViewHelpers } from './viewHelpers';
 
 function createMemoryCache(): WorkspaceFrameCache {
   const kv = new Map<string, string>();
@@ -282,4 +294,274 @@ test('AC-M15-9: createMultiHostPool recovers cleanly after background disconnect
   assert.equal(pool.getSnapshot()[0]?.connectionState.kind, 'online');
 
   pool.stopAll();
+});
+
+test('createMobileNetworkTransitionFilter suppresses wake none blips, deduplicates same-kind wakes, forwards real switches, and cancels on dispose', async () => {
+  let nowMs = 10_000;
+  const forwarded: string[] = [];
+  const filter = createMobileNetworkTransitionFilter({
+    initialKind: 'wifi',
+    offlineDebounceMs: 30,
+    wakeDedupeMs: 500,
+    now: () => nowMs,
+    onForward: (kind) => forwarded.push(kind),
+  });
+
+  // 1. Brief wake blip wifi -> none -> wifi suppresses 'none' and deduplicates redundant 'wifi' wake broadcast.
+  filter.noteForegroundWake();
+  assert.equal(filter.handleNetworkKind('none').forwardedImmediately, false);
+  nowMs += 15;
+  assert.equal(filter.handleNetworkKind('wifi').forwardedImmediately, false);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(forwarded, []);
+
+  // 2. Real interface switch during wake dedupe window forwards immediately.
+  filter.noteForegroundWake();
+  assert.equal(filter.handleNetworkKind('cellular').forwardedImmediately, true);
+  assert.deepEqual(forwarded, ['cellular']);
+
+  // 3. Sustained 'none' forwards after debounce, and returning 'wifi' forwards immediately.
+  filter.handleNetworkKind('none');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(forwarded, ['cellular', 'none']);
+  assert.equal(filter.handleNetworkKind('wifi').forwardedImmediately, true);
+  assert.deepEqual(forwarded, ['cellular', 'none', 'wifi']);
+
+  // 4. dispose() cancels a pending 'none' timer so it never fires after unmount.
+  filter.handleNetworkKind('none');
+  filter.dispose();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(forwarded, ['cellular', 'none', 'wifi']);
+});
+
+test('foreground quiet grace arms only for hosts online before background and clears on online, attempt 2, or host_offline', () => {
+  resetAllRemoteStores();
+  const setters = createRemoteStoreSetters();
+  const refs = createRemoteStoreRefs(setters);
+  const kv = new Map<string, string>();
+  const durableOutbox = createDurableOutboxStore({
+    storage: {
+      getItem: (k) => kv.get(k) ?? null,
+      setItem: (k, v) => {
+        kv.set(k, v);
+      },
+      removeItem: (k) => {
+        kv.delete(k);
+      },
+    },
+  });
+
+  const hostId = 'host-quiet-1';
+  let mockState: import('@tidehand/remote-protocol').ConnectionState = {
+    kind: 'online',
+    route: 'relay',
+    connectedAt: 1_000,
+  };
+  const fakePool = {
+    activeHostId: hostId,
+    getSnapshot: () => [
+      {
+        profile: {
+          hostId,
+          alias: 'Mac',
+          hostPubKey: 'pk',
+          relayUrl: 'https://relay.tidehand.app',
+          order: 0,
+        },
+        connectionState: mockState,
+        subscriptionMode: mockState.kind === 'online' ? 'full' : 'disconnected',
+        pendingAttentionCount: 0,
+        pendingAttentions: [],
+      },
+    ],
+    listAggregatedPendingAttention: () => [],
+  } as unknown as ReturnType<typeof createMultiHostPool>;
+
+  const poolRef = { current: fakePool };
+  const viewHelpers = createRemoteViewHelpers({
+    storeSetters: setters,
+    storeRefs: refs,
+    durableOutbox,
+    poolRef,
+    runTargetRef: { current: new Map() },
+    pendingAttentionIdsByHostRef: { current: new Map() },
+  });
+
+  setters.setActiveHost({
+    hostId,
+    hostName: 'Mac',
+    hostPubKey: 'pk',
+    deviceId: 'dev-1',
+    deviceSeedB64u: 'seed',
+    cert: 'cert',
+    relayUrl: 'https://relay.tidehand.app',
+    relayToken: 'tok',
+    pairedAt: 1_000,
+  } as unknown as import('../../transport/secureStore').PairedHostCredential);
+  setters.setHydrationState('live');
+  viewHelpers.syncPoolView();
+
+  // Online before background -> inactive -> active arms quietFallbackRoute='relay' for ~3.5s.
+  const beforeWake = Date.now();
+  viewHelpers.handleAppStateQuietGrace('background');
+  viewHelpers.handleAppStateQuietGrace('inactive');
+  viewHelpers.handleAppStateQuietGrace('active');
+  const armed = useHostSessionStore.getState();
+  assert.equal(armed.quietFallbackRoute, 'relay');
+  assert.ok(armed.quietStartUntil >= beforeWake + FOREGROUND_QUIET_RECONNECT_MS - 100);
+  assert.equal(
+    isWithinQuietConnectionGrace({
+      state: { kind: 'connecting', attempt: 1 },
+      hydrationState: armed.hydrationState,
+      quietStartUntil: armed.quietStartUntil,
+      quietFallbackRoute: armed.quietFallbackRoute,
+    }),
+    true,
+  );
+  assert.equal(
+    isWithinQuietConnectionGrace({
+      state: { kind: 'reconnecting', attempt: 1, nextRetryAt: Date.now() + 1_000 },
+      hydrationState: armed.hydrationState,
+      quietStartUntil: armed.quietStartUntil,
+      quietFallbackRoute: armed.quietFallbackRoute,
+    }),
+    true,
+  );
+  // Live workspace requires quietFallbackRoute; cached workspace preserves cold-start grace without it.
+  assert.equal(
+    isWithinQuietConnectionGrace({
+      state: { kind: 'connecting', attempt: 1 },
+      hydrationState: 'live',
+      quietStartUntil: armed.quietStartUntil,
+      quietFallbackRoute: null,
+    }),
+    false,
+  );
+  assert.equal(
+    isWithinQuietConnectionGrace({
+      state: { kind: 'connecting', attempt: 1 },
+      hydrationState: 'cached',
+      quietStartUntil: armed.quietStartUntil,
+      quietFallbackRoute: null,
+    }),
+    true,
+  );
+
+  // Escalating to reconnecting attempt 2 clears both quietFallbackRoute and quietStartUntil.
+  mockState = { kind: 'reconnecting', attempt: 2, nextRetryAt: Date.now() + 2_000 };
+  viewHelpers.syncPoolView();
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, null);
+  assert.equal(useHostSessionStore.getState().quietStartUntil, 0);
+  assert.equal(
+    isWithinQuietConnectionGrace({
+      state: mockState,
+      hydrationState: 'live',
+      quietStartUntil: useHostSessionStore.getState().quietStartUntil,
+      quietFallbackRoute: useHostSessionStore.getState().quietFallbackRoute,
+    }),
+    false,
+  );
+
+  // Re-arm and confirm connecting attempt 2 clears both quietFallbackRoute and quietStartUntil.
+  mockState = { kind: 'online', route: 'relay', connectedAt: 1_500 };
+  viewHelpers.syncPoolView();
+  viewHelpers.handleAppStateQuietGrace('background');
+  viewHelpers.handleAppStateQuietGrace('active');
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, 'relay');
+  mockState = { kind: 'connecting', attempt: 2 };
+  viewHelpers.syncPoolView();
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, null);
+  assert.equal(useHostSessionStore.getState().quietStartUntil, 0);
+
+  // Re-arm and confirm host_offline clears both quietFallbackRoute and quietStartUntil so manual Retry shows consistently.
+  mockState = { kind: 'online', route: 'lan', connectedAt: 2_000 };
+  viewHelpers.syncPoolView();
+  viewHelpers.handleAppStateQuietGrace('background');
+  viewHelpers.handleAppStateQuietGrace('active');
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, 'lan');
+  mockState = { kind: 'host_offline', reason: 'offline' };
+  viewHelpers.syncPoolView();
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, null);
+  assert.equal(useHostSessionStore.getState().quietStartUntil, 0);
+  assert.equal(
+    isWithinQuietConnectionGrace({
+      state: { kind: 'connecting', attempt: 1 },
+      hydrationState: 'live',
+      quietStartUntil: useHostSessionStore.getState().quietStartUntil,
+      quietFallbackRoute: useHostSessionStore.getState().quietFallbackRoute,
+    }),
+    false,
+  );
+
+  // Offline before backgrounding must NOT arm quietFallbackRoute on foreground wake.
+  viewHelpers.handleAppStateQuietGrace('background');
+  viewHelpers.handleAppStateQuietGrace('active');
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, null);
+
+  // Re-arm and confirm active_settled clears both quietFallbackRoute and quietStartUntil immediately when reused online.
+  mockState = { kind: 'online', route: 'relay', connectedAt: 3_000 };
+  viewHelpers.syncPoolView();
+  viewHelpers.handleAppStateQuietGrace('background');
+  viewHelpers.handleAppStateQuietGrace('active');
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, 'relay');
+  viewHelpers.handleAppStateQuietGrace('active_settled');
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, null);
+  assert.equal(useHostSessionStore.getState().quietStartUntil, 0);
+
+  // Re-arm and confirm syncPoolView returning online clears both fields as well.
+  viewHelpers.handleAppStateQuietGrace('background');
+  viewHelpers.handleAppStateQuietGrace('active');
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, 'relay');
+  viewHelpers.syncPoolView();
+  assert.equal(useHostSessionStore.getState().quietFallbackRoute, null);
+  assert.equal(useHostSessionStore.getState().quietStartUntil, 0);
+
+  resetAllRemoteStores();
+});
+
+test('resolveEligibleLanUpgradeCandidates respects host rate-limit and endpoint backoff caches', () => {
+  assert.equal(
+    resolveEligibleLanUpgradeCandidates({
+      hostId: 'h1',
+      credLanHint: '192.168.1.10:49218',
+      isHostRateLimited: () => true,
+    }),
+    null,
+  );
+
+  assert.deepEqual(
+    resolveEligibleLanUpgradeCandidates({
+      hostId: 'h1',
+      preferredEndpoint: '192.168.1.25:49218',
+      credLanHint: '192.168.1.10:49218',
+      isHostRateLimited: () => true,
+    }),
+    {
+      primaryHint: '192.168.1.25:49218',
+      candidates: ['192.168.1.25:49218', '192.168.1.10:49218'],
+    },
+  );
+
+  assert.deepEqual(
+    resolveEligibleLanUpgradeCandidates({
+      hostId: 'h1',
+      dynamicLanHints: [' 192.168.1.20:49218 ', '192.168.1.21:49218', '192.168.1.20:49218'],
+      profileDynamicLanHint: '192.168.1.22:49218',
+      credLanHint: '192.168.1.21:49218',
+      isEndpointBackedOff: (_hostId, ep) => ep === '192.168.1.20:49218',
+    }),
+    {
+      primaryHint: '192.168.1.21:49218',
+      candidates: ['192.168.1.21:49218', '192.168.1.22:49218'],
+    },
+  );
+
+  assert.equal(
+    resolveEligibleLanUpgradeCandidates({
+      hostId: 'h1',
+      dynamicLanHints: ['192.168.1.20:49218'],
+      isEndpointBackedOff: () => true,
+    }),
+    null,
+  );
 });

@@ -6,6 +6,7 @@ import {
   CONGESTED_MIN_BACKOFF_MS,
   ConnectionRecoveryController,
   DEFAULT_STABLE_ONLINE_RESET_MS,
+  FOREGROUND_LONG_PROBE_TIMEOUT_MS,
   HOST_OFFLINE_BASE_BACKOFF_MS,
   HOST_OFFLINE_MAX_BACKOFF_MS,
   MAX_BACKOFF_MS,
@@ -15,6 +16,7 @@ import {
   RELAY_CLOSE_TOO_MANY_CONNECTIONS,
   RELAY_CLOSE_VERSION_MISMATCH,
   RemoteProtocolError,
+  resolveClientConnectionIndicator,
   SLOW_NETWORK_FLOOR_TTL_MS,
   WORKSPACE_CACHE_TTL_MS,
   WorkspaceFrameCache,
@@ -36,11 +38,25 @@ function createMemoryKv() {
   };
 }
 
-test('AC-M15-1 & AC-M15-2: Wi-Fi <-> 5G rapid switches, <25s foreground probe reuse vs >=25s rebuild, and 3-beat reconciliation', async () => {
+async function awaitWithDeadline<T>(promise: Promise<T>, deadlineMs = 1_500): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('test_deadline_exceeded')), deadlineMs);
+  });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+test('AC-M15-1 & AC-M15-2: Wi-Fi <-> 5G rapid switches, <25s and >=120s foreground probe reuse vs failed probe rebuild, and 3-beat reconciliation', async () => {
   const wall = 1_760_000_000_000;
   let mono = 10_000;
   const connectReasons: string[] = [];
   let probeCalls = 0;
+  let probeAliveNext = true;
+  const probeTimeouts: number[] = [];
   const states: ConnectionState[] = [];
 
   const controller = new ConnectionRecoveryController({
@@ -49,9 +65,10 @@ test('AC-M15-1 & AC-M15-2: Wi-Fi <-> 5G rapid switches, <25s foreground probe re
       return { route: reason === 'network_moved' ? 'relay' : 'lan' };
     },
     disconnect: () => {},
-    probeAlive: async () => {
+    probeAlive: async (timeoutMs) => {
       probeCalls++;
-      return true;
+      if (timeoutMs !== undefined) probeTimeouts.push(timeoutMs);
+      return probeAliveNext;
     },
     onStateChange: (s) => states.push(s),
     now: () => wall,
@@ -75,11 +92,24 @@ test('AC-M15-1 & AC-M15-2: Wi-Fi <-> 5G rapid switches, <25s foreground probe re
   assert.equal(probeCalls, 1);
   assert.equal(connectReasons.length, 1);
 
-  // Away >= 25s -> skips probe and immediately rebuilds.
+  // Away >= 120s -> probes first with FOREGROUND_LONG_PROBE_TIMEOUT_MS and reuses when alive.
   await controller.onAppStateChange('background');
   mono += APP_BACKGROUND_KEEP_MS + 5_000;
   await controller.onAppStateChange('active');
+  assert.equal(probeCalls, 2);
+  assert.equal(probeTimeouts.at(-1), FOREGROUND_LONG_PROBE_TIMEOUT_MS);
+  assert.equal(connectReasons.length, 1);
+  assert.equal(controller.currentState.kind, 'online');
+
+  // Away >= 120s with failed probe -> rebuilds immediately via foreground.
+  probeAliveNext = false;
+  await controller.onAppStateChange('background');
+  mono += APP_BACKGROUND_KEEP_MS + 5_000;
+  await controller.onAppStateChange('active');
+  assert.equal(probeCalls, 3);
+  assert.equal(probeTimeouts.at(-1), FOREGROUND_LONG_PROBE_TIMEOUT_MS);
   assert.equal(connectReasons.at(-1), 'foreground');
+  assert.equal(controller.currentState.kind, 'online');
 
   // 5 consecutive Wi-Fi <-> Cellular switches rebuild immediately without backoff stall.
   for (let i = 0; i < 5; i++) {
@@ -581,6 +611,7 @@ test('AC-M15-9: iOS background -> inactive -> active resume still runs foregroun
   let connectCalls = 0;
   let probeAliveResult = true;
   let probeCalls = 0;
+  let lastProbeTimeoutMs: number | undefined;
   const connectReasons: string[] = [];
 
   const controller = new ConnectionRecoveryController({
@@ -590,8 +621,9 @@ test('AC-M15-9: iOS background -> inactive -> active resume still runs foregroun
       return { route: 'relay' };
     },
     disconnect: () => {},
-    probeAlive: async () => {
+    probeAlive: async (timeoutMs) => {
       probeCalls++;
+      lastProbeTimeoutMs = timeoutMs;
       return probeAliveResult;
     },
     monotonicNow: () => mono,
@@ -637,7 +669,19 @@ test('AC-M15-9: iOS background -> inactive -> active resume still runs foregroun
   mono += 15_000; // Cumulative away time exceeds APP_BACKGROUND_KEEP_MS.
   await controller.onAppStateChange('inactive');
   await controller.onAppStateChange('active');
-  assert.equal(probeCalls, 1, 'cumulative long away time must bypass short-away probe and rebuild directly');
+  assert.equal(probeCalls, 2, 'cumulative long away time must still probe first with short long-away timeout');
+  assert.equal(lastProbeTimeoutMs, FOREGROUND_LONG_PROBE_TIMEOUT_MS);
+  assert.equal(connectCalls, 3, 'alive link after cumulative long away time must be reused');
+  assert.equal(controller.currentState.kind, 'online');
+
+  // Repeat with failed probe after long away -> rebuilds immediately via foreground.
+  probeAliveResult = false;
+  await controller.onAppStateChange('background');
+  mono += APP_BACKGROUND_KEEP_MS + 1_000;
+  await controller.onAppStateChange('inactive');
+  await controller.onAppStateChange('active');
+  assert.equal(probeCalls, 3);
+  assert.equal(lastProbeTimeoutMs, FOREGROUND_LONG_PROBE_TIMEOUT_MS);
   assert.equal(connectCalls, 4);
   assert.equal(connectReasons.at(-1), 'foreground');
   assert.equal(controller.currentState.kind, 'online');
@@ -889,7 +933,7 @@ test('AC-P1-5: computeAdaptiveRelayTimeouts and RecoveryConnectContext pass tier
     random: () => 0,
   });
   ctrl.start();
-  await secondInFlightReady;
+  await awaitWithDeadline(secondInFlightReady, 2_500);
   assert.equal(seenContexts.length, 2);
   assert.deepEqual(seenContexts[0], { attempt: 1, retryIndex: 0 });
   assert.deepEqual(seenContexts[1], { attempt: 2, retryIndex: 1 });
@@ -1029,4 +1073,234 @@ test('AC-2: slow-network timeout floor persists across manual retry, expires aft
     assert.ok(rlState.nextRetryAt - wall >= 15_000, 'RATE_LIMITED details.retryAfterMs must enforce >=15s backoff');
   }
   rateLimitedCtrl.stop();
+});
+
+test('foreground probe-active guards handle mid-probe frozen socket closes and preserve terminal/host_offline transitions', async () => {
+  const mono = 100_000;
+  const wall = 1_760_000_000_000;
+  const connectReasons: string[] = [];
+  const connectAttempts: number[] = [];
+  const states: ConnectionState[] = [];
+  let probeAction: (() => Promise<boolean>) | undefined;
+
+  const ctrl = new ConnectionRecoveryController({
+    connect: async (reason, _signal, ctx) => {
+      connectReasons.push(reason);
+      if (ctx) connectAttempts.push(ctx.attempt);
+      return { route: 'relay' };
+    },
+    disconnect: () => {},
+    probeAlive: async () => (probeAction ? probeAction() : true),
+    onStateChange: (s) => states.push(s),
+    now: () => wall,
+    monotonicNow: () => mono,
+    random: () => 0.5,
+  });
+
+  ctrl.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ctrl.currentState.kind, 'online');
+
+  // 1. Socket closes mid-probe before probe resolves false -> immediate attempt 1 foreground rebuild, no reconnecting backoff.
+  states.length = 0;
+  await ctrl.onAppStateChange('background');
+  probeAction = async () => {
+    ctrl.onTransportClosed(1006, 'eof');
+    return false;
+  };
+  await ctrl.onAppStateChange('active');
+  assert.equal(
+    states.some((s) => s.kind === 'reconnecting'),
+    false,
+    'mid-probe transport close must not enter 1s reconnecting backoff',
+  );
+  assert.equal(connectReasons.at(-1), 'foreground');
+  assert.equal(connectAttempts.at(-1), 1);
+  assert.equal(ctrl.currentState.kind, 'online');
+
+  // 2. Socket closes mid-probe even if probe subsequently resolves true -> droppedDuringProbe forces immediate foreground rebuild.
+  states.length = 0;
+  const countBeforeDroppedTrue = connectReasons.length;
+  await ctrl.onAppStateChange('background');
+  probeAction = async () => {
+    ctrl.onTransportClosed(1006, 'eof');
+    return true;
+  };
+  await ctrl.onAppStateChange('active');
+  assert.equal(connectReasons.length, countBeforeDroppedTrue + 1);
+  assert.equal(connectReasons.at(-1), 'foreground');
+  assert.equal(connectAttempts.at(-1), 1);
+  assert.equal(ctrl.currentState.kind, 'online');
+
+  // 3. host_sleeping mid-probe applies immediately and must not be overwritten by a foreground rebuild.
+  const countBeforeSleep = connectReasons.length;
+  await ctrl.onAppStateChange('background');
+  probeAction = async () => {
+    ctrl.onTransportClosed(1001, 'host_sleeping');
+    return false;
+  };
+  await ctrl.onAppStateChange('active');
+  assert.deepEqual(ctrl.currentState, { kind: 'host_offline', reason: 'sleeping' });
+  assert.equal(connectReasons.length, countBeforeSleep);
+
+  ctrl.stop();
+
+  // 4. DEVICE_REVOKED mid-probe terminates recovery immediately without rebuilding.
+  const revokedReasons: string[] = [];
+  const revokedCtrl = new ConnectionRecoveryController({
+    connect: async (reason) => {
+      revokedReasons.push(reason);
+      return { route: 'relay' };
+    },
+    disconnect: () => {},
+    probeAlive: async () => {
+      revokedCtrl.onTransportClosed(RELAY_CLOSE_DEVICE_REMOVED, 'DEVICE_REVOKED');
+      return false;
+    },
+    now: () => wall,
+    monotonicNow: () => mono,
+  });
+  revokedCtrl.start();
+  await new Promise((r) => setTimeout(r, 10));
+  await revokedCtrl.onAppStateChange('background');
+  await revokedCtrl.onAppStateChange('active');
+  assert.equal(revokedCtrl.currentState.kind, 'revoked');
+  assert.equal(revokedReasons.length, 1);
+  revokedCtrl.stop();
+});
+
+test('background onNetworkChange(none) preserves online socket, probes on same-network return, and rebuilds on interface switch or foreground offline', async () => {
+  const disconnectReasons: string[] = [];
+  const connectReasons: string[] = [];
+  let probeCalls = 0;
+
+  const ctrl = new ConnectionRecoveryController({
+    connect: async (reason) => {
+      connectReasons.push(reason);
+      return { route: 'lan' };
+    },
+    disconnect: (reason) => {
+      disconnectReasons.push(reason);
+    },
+    probeAlive: async () => {
+      probeCalls++;
+      return true;
+    },
+  });
+
+  const readState = (c: ConnectionRecoveryController): ConnectionState => c.currentState;
+  ctrl.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(readState(ctrl).kind, 'online');
+
+  // Transient OS 'none' while backgrounded keeps the socket alive.
+  await ctrl.onAppStateChange('background');
+  await ctrl.onNetworkChange('none');
+  assert.equal(disconnectReasons.length, 0);
+  assert.equal(readState(ctrl).kind, 'online');
+
+  // Same network ('wifi') returns while still backgrounded -> still no disconnect; active probes and reuses.
+  await ctrl.onNetworkChange('wifi');
+  assert.equal(disconnectReasons.length, 0);
+  assert.equal(readState(ctrl).kind, 'online');
+  await ctrl.onAppStateChange('active');
+  assert.equal(probeCalls, 1);
+  assert.equal(connectReasons.length, 1);
+  assert.equal(readState(ctrl).kind, 'online');
+
+  // Waking up while network is still 'none' disconnects the preserved socket and transitions cleanly to network_offline.
+  const disconnectsBeforeWakeOffline = disconnectReasons.length;
+  await ctrl.onAppStateChange('background');
+  await ctrl.onNetworkChange('none');
+  await ctrl.onAppStateChange('active');
+  assert.equal(readState(ctrl).kind, 'network_offline');
+  assert.equal(disconnectReasons.length, disconnectsBeforeWakeOffline + 1);
+  assert.equal(disconnectReasons.at(-1), 'network_offline');
+
+  // Recover online on wifi, then background wifi -> none -> cellular tears down with network_moved and reconnects on active.
+  await ctrl.onNetworkChange('wifi');
+  assert.equal(readState(ctrl).kind, 'online');
+  const disconnectsBeforeMove = disconnectReasons.length;
+  const connectsBeforeMove = connectReasons.length;
+  await ctrl.onAppStateChange('background');
+  await ctrl.onNetworkChange('none');
+  assert.equal(disconnectReasons.length, disconnectsBeforeMove);
+  await ctrl.onNetworkChange('cellular');
+  assert.equal(disconnectReasons.at(-1), 'network_moved');
+  await ctrl.onAppStateChange('active');
+  assert.equal(connectReasons.length, connectsBeforeMove + 1);
+  assert.equal(connectReasons.at(-1), 'foreground');
+  assert.equal(readState(ctrl).kind, 'online');
+
+  ctrl.stop();
+
+  // Mid-probe close during same-kind onNetworkChange('wifi') skips intermediate reconnecting flash and rebuilds via network_moved.
+  const netStates: ConnectionState[] = [];
+  const netReasons: string[] = [];
+  const netCtrl = new ConnectionRecoveryController({
+    connect: async (reason) => {
+      netReasons.push(reason);
+      return { route: 'relay' };
+    },
+    disconnect: () => {},
+    probeAlive: async () => {
+      netCtrl.onTransportClosed(1006, 'eof');
+      return true;
+    },
+    onStateChange: (s) => netStates.push(s),
+  });
+  netCtrl.start();
+  await new Promise((r) => setTimeout(r, 10));
+  netStates.length = 0;
+  await netCtrl.onNetworkChange('wifi');
+  assert.equal(
+    netStates.some((s) => s.kind === 'reconnecting'),
+    false,
+    'mid-probe close during same-kind onNetworkChange must not flash reconnecting',
+  );
+  assert.equal(netReasons.at(-1), 'network_moved');
+  assert.equal(readState(netCtrl).kind, 'online');
+  netCtrl.stop();
+});
+
+test('resolveClientConnectionIndicator honors quietFallbackRoute only on attempt <= 1 connecting/reconnecting states', () => {
+  assert.deepEqual(
+    resolveClientConnectionIndicator({ kind: 'connecting', attempt: 1 }, { quietFallbackRoute: 'lan' }),
+    {
+      status: 'lan',
+      tone: 'success',
+      pulse: false,
+    },
+  );
+  assert.deepEqual(
+    resolveClientConnectionIndicator({ kind: 'connecting', attempt: 1 }, { quietFallbackRoute: 'overlay' }),
+    { status: 'lan', tone: 'success', pulse: false },
+  );
+  assert.deepEqual(
+    resolveClientConnectionIndicator(
+      { kind: 'reconnecting', attempt: 1, nextRetryAt: 1000 },
+      { quietFallbackRoute: 'relay' },
+    ),
+    { status: 'relay', tone: 'info', pulse: false },
+  );
+  assert.deepEqual(
+    resolveClientConnectionIndicator(
+      { kind: 'reconnecting', attempt: 2, nextRetryAt: 2000 },
+      { quietFallbackRoute: 'relay' },
+    ),
+    { status: 'connecting', tone: 'warning', pulse: true },
+  );
+  assert.deepEqual(
+    resolveClientConnectionIndicator({ kind: 'host_offline', reason: 'offline' }, { quietFallbackRoute: 'relay' }),
+    { status: 'disconnected', tone: 'neutral', pulse: false },
+  );
+  assert.deepEqual(resolveClientConnectionIndicator({ kind: 'network_offline' }, { quietFallbackRoute: 'lan' }), {
+    status: 'disconnected',
+    tone: 'neutral',
+    pulse: false,
+  });
+  assert.deepEqual(
+    resolveClientConnectionIndicator({ kind: 'online', route: 'lan', connectedAt: 1 }, { quietFallbackRoute: 'relay' }),
+    { status: 'lan', tone: 'success', pulse: false },
+  );
 });

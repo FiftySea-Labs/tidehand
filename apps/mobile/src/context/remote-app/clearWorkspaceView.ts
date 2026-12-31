@@ -75,6 +75,7 @@ export function resetActiveWorkspaceView(refs: ClearWorkspaceViewRefs, options?:
     hostCapabilities: new Set(),
     hydrationState: 'empty',
     quietStartUntil: 0,
+    quietFallbackRoute: null,
   };
   if (options && 'nextActiveHost' in options) {
     hostPatch.activeHost = options.nextActiveHost ?? null;

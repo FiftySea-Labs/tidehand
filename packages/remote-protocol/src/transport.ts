@@ -63,4 +63,5 @@ export interface TransportLink {
   onFrame(listener: (data: string) => void): () => void;
   onDrain(listener: () => void): () => void;
   onClose(listener: (code: number, reason: string) => void): () => void;
+  setHeartbeatPaused?(paused: boolean): void;
 }

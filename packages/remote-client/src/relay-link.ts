@@ -246,20 +246,48 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
   const standbyHostOnlineListeners = new Set<() => void>();
   const standbyCloseListeners = new Set<(code: number, reason: string) => void>();
   const pendingPongs = new Map<string, () => void>();
-  const pendingProbeWaiters = new Set<() => void>();
+  const pendingProbeWaiters = new Set<(alive: boolean) => void>();
 
   let hostOnline = true;
   let closed = false;
   let standbyMode = false;
+  let heartbeatPaused = false;
   let missedHeartbeats = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let hostOfflineGraceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function flushProbeWaiters(alive: boolean): void {
+    if (pendingProbeWaiters.size === 0) return;
+    const waiters = [...pendingProbeWaiters];
+    pendingProbeWaiters.clear();
+    for (const done of waiters) done(alive);
+  }
 
   function clearHeartbeat(): void {
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = undefined;
     }
+  }
+
+  function startHeartbeat(): void {
+    clearHeartbeat();
+    if (heartbeatPaused || heartbeatIntervalMs <= 0 || closed || ws.readyState !== 1) return;
+    heartbeatTimer = setInterval(() => {
+      if (closed || heartbeatPaused || ws.readyState !== 1) return;
+      if (pongMissLimit > 0 && missedHeartbeats >= pongMissLimit) {
+        ws.close(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'heartbeat_timeout');
+        emitClose(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'heartbeat_timeout');
+        return;
+      }
+      missedHeartbeats++;
+      try {
+        ws.send(RELAY_PING_FRAME);
+      } catch {
+        // Close handler drives recovery.
+      }
+    }, heartbeatIntervalMs);
+    heartbeatTimer.unref?.();
   }
 
   function clearHostOfflineGrace(): void {
@@ -275,6 +303,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
     standbyMode = false;
     clearHeartbeat();
     clearHostOfflineGrace();
+    flushProbeWaiters(false);
     standbyHostOnlineListeners.clear();
     standbyCloseListeners.clear();
     if (ws.readyState === 0 || ws.readyState === 1) {
@@ -288,7 +317,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
     clearHeartbeat();
     clearHostOfflineGrace();
     pendingPongs.clear();
-    pendingProbeWaiters.clear();
+    flushProbeWaiters(false);
     if (standbyMode) {
       standbyMode = false;
       const listeners = [...standbyCloseListeners];
@@ -337,23 +366,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
 
     ws.onopen = () => {
       missedHeartbeats = 0;
-      if (heartbeatIntervalMs > 0) {
-        heartbeatTimer = setInterval(() => {
-          if (closed || ws.readyState !== 1) return;
-          if (pongMissLimit > 0 && missedHeartbeats >= pongMissLimit) {
-            ws.close(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'heartbeat_timeout');
-            emitClose(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'heartbeat_timeout');
-            return;
-          }
-          missedHeartbeats++;
-          try {
-            ws.send(RELAY_PING_FRAME);
-          } catch {
-            // Close handler drives recovery.
-          }
-        }, heartbeatIntervalMs);
-        heartbeatTimer.unref?.();
-      }
+      startHeartbeat();
     };
 
     ws.onerror = (ev) => {
@@ -442,6 +455,8 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
           }
           for (const fn of openListeners) fn();
           resolve();
+        } else if (hostOnline) {
+          flushProbeWaiters(true);
         }
         return;
       }
@@ -454,11 +469,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
             cb();
           }
         }
-        if (pendingProbeWaiters.size > 0) {
-          const waiters = [...pendingProbeWaiters];
-          pendingProbeWaiters.clear();
-          for (const done of waiters) done();
-        }
+        flushProbeWaiters(true);
         return;
       }
 
@@ -477,6 +488,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
           const wasInGrace = Boolean(hostOfflineGraceTimer);
           clearHostOfflineGrace();
           hostOnline = true;
+          flushProbeWaiters(true);
           if (wasInGrace) {
             options.onHostRecovered?.();
           }
@@ -535,6 +547,7 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
       }
 
       if (env.kind === 'forward' && typeof env.ciphertext === 'string') {
+        flushProbeWaiters(true);
         for (const fn of frameListeners) fn(env.ciphertext);
       }
     };
@@ -560,25 +573,35 @@ export async function createRelayTransportLink(options: CreateRelayTransportLink
     async probeAlive(timeoutMs = 2_000): Promise<boolean> {
       if (closed || ws.readyState !== 1) return false;
       return new Promise<boolean>((resolve) => {
-        const done = () => {
+        const done = (alive: boolean) => {
           clearTimeout(timer);
           pendingProbeWaiters.delete(done);
-          resolve(true);
+          resolve(alive);
         };
-        const timer = setTimeout(() => {
-          pendingProbeWaiters.delete(done);
-          resolve(false);
-        }, timeoutMs);
+        const timer = setTimeout(() => done(false), timeoutMs);
         timer.unref?.();
         pendingProbeWaiters.add(done);
         try {
           ws.send(RELAY_PING_FRAME);
         } catch {
-          clearTimeout(timer);
-          pendingProbeWaiters.delete(done);
-          resolve(false);
+          // Send failed on closing socket; treat probe as dead immediately.
+          done(false);
         }
       });
+    },
+    setHeartbeatPaused(paused: boolean) {
+      if (paused) {
+        heartbeatPaused = true;
+        missedHeartbeats = 0;
+        clearHeartbeat();
+        return;
+      }
+      if (!heartbeatPaused) return;
+      heartbeatPaused = false;
+      missedHeartbeats = 0;
+      if (!closed && ws.readyState === 1) {
+        startHeartbeat();
+      }
     },
     close(code = 1000, reason = '') {
       clearHostOfflineGrace();

@@ -1,5 +1,5 @@
 import type React from 'react';
-import type { ConnectionState, EffectiveAclView, RelayEnvironment } from '@tidehand/remote-protocol';
+import type { ConnectionState, EffectiveAclView, RelayEnvironment, TransportMode } from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from '../features/attention/attentionStore';
 import type { MobileBotSummary, MobileChatMessage, MobileConversationItem } from '../features/bots/botChatStore';
 import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
@@ -98,6 +98,7 @@ export interface RemoteStoreSetters {
   setBootReady: StoreStateSetter<boolean>;
   setHydrationState: StoreStateSetter<WorkspaceHydrationState>;
   setQuietStartUntil: StoreStateSetter<number>;
+  setQuietFallbackRoute: StoreStateSetter<TransportMode | null>;
   setLanguageState: StoreStateSetter<MobileLanguage>;
   setRelayEnvState: StoreStateSetter<RelayEnvironment>;
   setConnectionState: StoreStateSetter<ConnectionState>;
@@ -163,6 +164,7 @@ export function createRemoteStoreSetters(): RemoteStoreSetters {
     setBootReady: createPatchSetter(useHostSessionStore, 'bootReady'),
     setHydrationState: createPatchSetter(useHostSessionStore, 'hydrationState'),
     setQuietStartUntil: createPatchSetter(useHostSessionStore, 'quietStartUntil'),
+    setQuietFallbackRoute: createPatchSetter(useHostSessionStore, 'quietFallbackRoute'),
     setLanguageState: createPatchSetter(useHostSessionStore, 'language', (next) => {
       setCurrentMobileLanguage(next);
     }),

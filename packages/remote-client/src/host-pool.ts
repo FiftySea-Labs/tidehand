@@ -33,6 +33,7 @@ export interface HostPoolConnectionHandle {
   route: TransportMode;
   endpoint?: string;
   probeAlive?(timeoutMs?: number): Promise<boolean>;
+  setHeartbeatPaused?(paused: boolean): void;
   promoteToFull(): Promise<void>;
   demoteToPresence(): Promise<void>;
   close(reason?: string): void;
@@ -82,6 +83,7 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
   let activeHostId: string | null = null;
   let staggerTimer: ReturnType<typeof setTimeout> | undefined;
   let secondaryStarted = false;
+  let currentAppState: MobileAppState = 'active';
 
   function clearStandby(hostId: string, reason = 'standby_replaced'): void {
     const existing = standbyHandles.get(hostId);
@@ -144,6 +146,9 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
           throw new Error('TRANSPORT_ABORTED');
         }
         handles.set(latestProfile.hostId, handle);
+        if (currentAppState === 'background') {
+          handle.setHeartbeatPaused?.(true);
+        }
         latestProfile.activeEndpoint = handle.endpoint;
         latestProfile.lastConnectedAt = now();
         if (latestProfile.hostId === activeHostId) {
@@ -252,6 +257,9 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
     clearStandby(hostId, 'route_upgraded');
     const prev = handles.get(hostId);
     handles.set(hostId, nextHandle);
+    if (currentAppState === 'background') {
+      nextHandle.setHeartbeatPaused?.(true);
+    }
     const profile = profiles.get(hostId);
     if (profile) {
       profile.activeEndpoint = nextHandle.endpoint;
@@ -398,6 +406,13 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
   }
 
   async function onAppStateChange(state: MobileAppState): Promise<void> {
+    if (state === 'background' || state === 'active') {
+      currentAppState = state;
+      const paused = state === 'background';
+      for (const handle of handles.values()) {
+        handle.setHeartbeatPaused?.(paused);
+      }
+    }
     if (state === 'active' && activeHostId) {
       const activeCtrl = controllers.get(activeHostId);
       // Kick off secondary host recovery concurrently without letting an offline secondary host

@@ -31,6 +31,7 @@ export interface ConnectedHostSession {
   rpc: RemoteRpcClient;
   ready: SessionReadyInfo;
   probeAlive(timeoutMs?: number): Promise<boolean>;
+  setHeartbeatPaused?(paused: boolean): void;
   close(code?: number, reason?: string): void;
 }
 
@@ -451,6 +452,7 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
 
   // Pipeline encrypted `session.hello` immediately after `e2ee.client.confirm`:
   // WebSocket preserves frame order and the host session runner serializes inbound frames.
+  let sessionClosed = false;
   const rpc = new RemoteRpcClient({
     session,
     link: selectedLink,
@@ -459,6 +461,7 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
     capabilities: options.capabilities ?? ['diff-v1'],
     onRpcTimeout: options.onRpcTimeout,
     onClosed: (code, reason) => {
+      sessionClosed = true;
       if (activeRpc === rpc) activeRpc = undefined;
       options.onClosed?.(code, reason);
     },
@@ -493,12 +496,32 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
       if (isRelayLink(selectedLink)) {
         return selectedLink.probeAlive(timeoutMs);
       }
+      if (isDirectLink(selectedLink)) {
+        if (selectedLink.supportsFastProbe) {
+          return selectedLink.probeAlive(timeoutMs);
+        }
+        const fastWindowMs = Math.min(timeoutMs, 300);
+        const fastOk = await selectedLink.probeAlive(fastWindowMs);
+        if (fastOk) return true;
+        if (sessionClosed) return false;
+        try {
+          await rpc.invoke('remote.hostSummary', {}, Math.max(250, timeoutMs - fastWindowMs));
+          return true;
+        } catch {
+          // Legacy host without LAN pong support failed the fallback RPC liveness probe.
+          return false;
+        }
+      }
       try {
         await rpc.invoke('remote.hostSummary', {}, timeoutMs);
         return true;
       } catch {
+        // Fallback RPC liveness probe failed.
         return false;
       }
+    },
+    setHeartbeatPaused(paused: boolean) {
+      selectedLink.setHeartbeatPaused?.(paused);
     },
     close(code = 1000, reason = 'client_closed') {
       rpc.close(code, reason);

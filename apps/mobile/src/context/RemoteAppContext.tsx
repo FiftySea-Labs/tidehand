@@ -765,6 +765,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     nextBeforeSeqRef,
     setMessagesBySession: storeSetters.setMessagesBySession,
     setPushStatus: storeSetters.setPushStatus,
+    onAppStateQuietGrace: viewHelpers.handleAppStateQuietGrace,
     onForegroundActive: () => foregroundCatchUpRef.current?.(),
     onOpenDeepLink: (deepLink) => {
       const targetRoute = interceptIncomingDeepLink(deepLink);

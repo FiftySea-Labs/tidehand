@@ -1,5 +1,4 @@
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { useAppLock } from '../../../components/AppLockGate';
 import {
   ConnectionDot,
@@ -7,6 +6,7 @@ import {
   mobileConnectionStatusLabel,
 } from '../../../components/ConnectionDot';
 import { Reicon } from '../../../components/Reicon';
+import { useVisualConnectionIndicator } from '../../../components/useVisualConnectionIndicator';
 import { useMobileUpdates } from '../../../context/MobileUpdateContext';
 import { tMobile, translateMobile } from '../../../i18n';
 import { useFlowStore, useHostSessionStore } from '../../../stores/remoteStores';
@@ -108,7 +108,7 @@ export function SettingsHomeList({
   const allowViewUsage = canViewUsageOnHost(hostCapabilities);
   const allowInspectCaps = canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
 
-  const indicator = resolveClientConnectionIndicator(connectionState);
+  const indicator = useVisualConnectionIndicator(connectionState);
   const badgePalette = mobileConnectionBadgeColors(theme, indicator.status);
   const roleLabel = getAclRoleLabel(effectiveAcl, language);
 

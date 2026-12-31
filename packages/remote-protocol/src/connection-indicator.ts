@@ -34,6 +34,10 @@ const INDICATOR_RELAY: ConnectionIndicator = {
   pulse: false,
 };
 
+export interface ResolveClientConnectionIndicatorOptions {
+  readonly quietFallbackRoute?: TransportMode | null;
+}
+
 /**
  * Resolves a client-side remote `ConnectionState` into the unified 4-state
  * visual indicator contract shared by Desktop and Mobile:
@@ -42,12 +46,18 @@ const INDICATOR_RELAY: ConnectionIndicator = {
  * - green (static)  -> LAN / direct overlay connected
  * - blue (static)   -> relay connected
  */
-export function resolveClientConnectionIndicator(state: ConnectionState | null | undefined): ConnectionIndicator {
+export function resolveClientConnectionIndicator(
+  state: ConnectionState | null | undefined,
+  options?: ResolveClientConnectionIndicatorOptions,
+): ConnectionIndicator {
   if (!state) return INDICATOR_DISCONNECTED;
   if (state.kind === 'online') {
     return isDirectTransportMode(state.route) ? INDICATOR_LAN : INDICATOR_RELAY;
   }
   if (state.kind === 'connecting' || state.kind === 'reconnecting') {
+    if (options?.quietFallbackRoute && state.attempt <= 1) {
+      return isDirectTransportMode(options.quietFallbackRoute) ? INDICATOR_LAN : INDICATOR_RELAY;
+    }
     return INDICATOR_CONNECTING;
   }
   return INDICATOR_DISCONNECTED;
