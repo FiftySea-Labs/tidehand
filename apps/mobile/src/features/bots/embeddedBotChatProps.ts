@@ -11,7 +11,7 @@ export interface EmbeddedBotChatViewProps {
   embedded?: boolean;
   projectId?: string;
   extraContextRefs?: readonly StructuredContextRef[];
-  composerCollarSlot?: React.ReactNode;
+  composerCollarSlot?: React.ReactNode | ((focused: boolean) => React.ReactNode);
   quickActionsSlot?: React.ReactNode;
   rolloverNoticeSlot?: React.ReactNode;
   emptyStateSlot?: React.ReactNode;

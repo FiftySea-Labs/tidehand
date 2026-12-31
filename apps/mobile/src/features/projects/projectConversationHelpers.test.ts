@@ -1,3 +1,6 @@
+import { startConversationSearch, type SearchSnapshot } from './projectConversationSearch';
+import { createReactHookHarness } from '../../__tests__/createReactHookHarness';
+import { useProjectConversationSearch } from './useProjectConversationSearch';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createModalTransitionController } from '../ui/modalTransition';
@@ -486,4 +489,126 @@ test('enrichProjectConversationsFromLocalStores preserves host-zeroed running st
   });
   assert.equal(mergedInput[0]?.runtimeSummary?.state, 'awaiting');
   assert.equal(mergedInput[0]?.runtimeSummary?.pendingAttentionCount, 1);
+});
+
+test('stale terminal and unknown streams never promote project sessions to running', () => {
+  const rows = enrichProjectConversationsFromLocalStores(
+    [
+      makeConv({ sessionId: 'a' }),
+      makeConv({ sessionId: 'b', kind: 'group' }),
+      makeConv({ sessionId: 'c', kind: 'group' }),
+      makeConv({ sessionId: 'd' }),
+    ],
+    {
+      activeRunsBySession: { a: { status: 'succeeded' }, d: { status: 'unknown' } },
+      activeRunsByGroupSession: {
+        b: [{ stream: { status: 'partial' } }],
+        c: [{ stream: { status: 'succeeded' } }, { stream: { status: 'running' } }],
+      },
+    },
+  );
+  const view = partitionAndFilterProjectConversations({ conversations: rows, filterTab: 'active', query: '' });
+  assert.equal(view.counts.active, 1);
+  assert.equal(rows[2]?.runtimeSummary?.state, 'running');
+});
+
+test('a running sibling never masks a host-reported group failure', () => {
+  const [group] = enrichProjectConversationsFromLocalStores(
+    [
+      makeConv({
+        kind: 'group',
+        sessionId: 'g',
+        runtimeSummary: {
+          state: 'error',
+          lastError: 'Failed member',
+          lastErrorAt: 700,
+          unreadDone: false,
+          queuedCount: 0,
+          pendingAttentionCount: 0,
+        },
+      }),
+    ],
+    { activeRunsByGroupSession: { g: [{ stream: { status: 'running' } }] } },
+  );
+  assert.equal(group?.runtimeSummary?.lastErrorAt, 700);
+  assert.equal(group?.runtimeSummary?.lastError, 'Failed member');
+  assert.equal(group?.runtimeSummary?.state, 'error');
+  assert.equal(
+    partitionAndFilterProjectConversations({ conversations: [group!], query: '', filterTab: 'attention' }).counts
+      .attention,
+    1,
+  );
+});
+
+test('a same-query refresh clears old snippets immediately and ignores delayed hits after failure', async () => {
+  const hits = [makeConv({ sessionId: 'private', matchedSnippet: 'old text' })];
+  const states: (SearchSnapshot | null)[] = [];
+  const publish = (value: SearchSnapshot | null) => {
+    states.push(value);
+  };
+  const initial = { query: 'text', revision: 0, source: hits, search: async () => hits };
+  const first = startConversationSearch(initial, 'text', publish);
+  await Promise.resolve();
+  assert.equal(states.at(-1)?.rows[0]?.matchedSnippet, 'old text');
+  first?.();
+  let release!: (rows: MobileProjectConversationSummary[]) => void;
+  const stale = {
+    ...initial,
+    search: () =>
+      new Promise<MobileProjectConversationSummary[]>((resolve) => {
+        release = resolve;
+      }),
+  };
+  const cancel = startConversationSearch(stale, 'text', publish);
+  assert.equal(states.at(-1), null);
+  cancel?.();
+  const fresh = {
+    ...initial,
+    source: [],
+    revision: 1,
+    search: async () => {
+      throw new Error('access changed');
+    },
+  };
+  startConversationSearch(fresh, 'text', publish);
+  release(hits);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(states.filter(Boolean).length, 1);
+  assert.equal(states.at(-1), null);
+});
+
+test('twenty streaming updates reuse one search, while a new host list clears old hits', async () => {
+  const harness = createReactHookHarness(useProjectConversationSearch);
+  const source = [makeConv({ sessionId: 'a' }), makeConv({ sessionId: 'b' })];
+  let calls = 0;
+  const search = async () => {
+    calls++;
+    if (calls > 1) throw new Error('ACCESS_CHANGED');
+    return [{ ...source[0]!, matchedSnippet: 'private hit' }];
+  };
+  const props = { source, query: 'hit', debouncedQuery: 'hit', search, revision: 0, active: true };
+  try {
+    harness.render(props);
+    await harness.flush();
+    for (let i = 0; i < 20; i++) {
+      const view = harness.render({
+        ...props,
+        enrich: (rows) =>
+          enrichProjectConversationsFromLocalStores(rows, {
+            activeRunsBySession: { b: { status: 'running' }, ...(i % 2 ? { a: { status: 'running' } } : {}) },
+          }),
+      });
+      assert.equal(view.sourceConversations[0]?.matchedSnippet, 'private hit');
+      assert.equal(view.sourceConversations[0]?.runtimeSummary?.state, i % 2 ? 'running' : undefined);
+    }
+    assert.equal(calls, 1);
+    const changed = harness.render({ ...props, source: [] });
+    assert.deepEqual(changed.sourceConversations, []);
+    await harness.flush();
+    assert.equal(calls, 2);
+    assert.deepEqual(harness.current.sourceConversations, []);
+  } finally {
+    harness.unmount();
+  }
 });

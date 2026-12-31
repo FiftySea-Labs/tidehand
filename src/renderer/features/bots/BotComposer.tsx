@@ -18,6 +18,7 @@ import { ErrorNotice } from '../../ui/live';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { useToastBottomAnchor } from '../../ui/toast';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { useProjectChatDraft } from '../../shared/composer/project-chat-draft';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { clearDraftCropRegion } from '../../shared/execution/annotation-crop-store';
 import { ContextGauge } from './ContextGauge';
@@ -53,7 +54,12 @@ const LONG_PASTE_LINES = 24;
  */
 export function BotComposer(props: BotComposerProps) {
   const { t, language } = usePreferences();
-  const [pastes, setPastes] = createSignal<CollapsedPaste[]>([]);
+  const projectDraft = useProjectChatDraft();
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
+  const [pastes, setPastes] = projectDraft?.pastes ?? createSignal<CollapsedPaste[]>([]);
   const [editingPaste, setEditingPaste] = createSignal<CollapsedPaste>();
   const [attachError, setAttachError] = createSignal<unknown>();
   const [uploading, setUploading] = createSignal(false);
@@ -86,7 +92,7 @@ export function BotComposer(props: BotComposerProps) {
 
   const palette = useBotComposerPalette({
     botId: () => props.bot.id,
-    sessionId: () => props.session?.id,
+    sessionId: () => (projectDraft ? projectDraft.sessionId : props.session?.id),
     projectId: () => props.projectId ?? props.session?.projectId,
     disabled,
     draft: () => props.draft,
@@ -125,7 +131,7 @@ export function BotComposer(props: BotComposerProps) {
     setUploading(true);
     try {
       const base64 = await fileToBase64(file);
-      if (props.bot.id !== botIdAtStart) return;
+      if (disposed || props.bot.id !== botIdAtStart) return;
       const name = file.name || `pasted-${Date.now()}.${file.type.split('/')[1] || 'bin'}`;
       const meta = await invoke<AttachmentMeta>('attachments.stageFromData', {
         botId: botIdAtStart,
@@ -133,10 +139,10 @@ export function BotComposer(props: BotComposerProps) {
         mimeType: file.type || undefined,
         base64,
       });
-      if (props.bot.id !== botIdAtStart) return;
+      if (disposed || props.bot.id !== botIdAtStart) return;
       props.setStagedAttachments((current) => [...current, meta]);
     } catch (err) {
-      if (props.bot.id === botIdAtStart) setAttachError(err);
+      if (!disposed && props.bot.id === botIdAtStart) setAttachError(err);
     } finally {
       setUploading(false);
     }
@@ -148,16 +154,16 @@ export function BotComposer(props: BotComposerProps) {
     setAttachError(undefined);
     try {
       const paths = await invoke<string[]>('files.selectMultiple');
-      if (!paths.length || props.bot.id !== botIdAtStart) return;
+      if (disposed || !paths.length || props.bot.id !== botIdAtStart) return;
       setUploading(true);
       for (const path of paths) {
-        if (props.bot.id !== botIdAtStart) return;
+        if (disposed || props.bot.id !== botIdAtStart) return;
         const meta = await invoke<AttachmentMeta>('attachments.stageFromPath', { botId: botIdAtStart, path });
-        if (props.bot.id !== botIdAtStart) return;
+        if (disposed || props.bot.id !== botIdAtStart) return;
         props.setStagedAttachments((current) => [...current, meta]);
       }
     } catch (err) {
-      if (props.bot.id === botIdAtStart) setAttachError(err);
+      if (!disposed && props.bot.id === botIdAtStart) setAttachError(err);
     } finally {
       setUploading(false);
     }
@@ -251,6 +257,7 @@ export function BotComposer(props: BotComposerProps) {
     let clearedByHandler = false;
 
     const clearExtras = () => {
+      if (disposed) return;
       clearedByHandler = true;
       setPastes([]);
       palette.setTrackedMentions([]);
@@ -266,6 +273,7 @@ export function BotComposer(props: BotComposerProps) {
         pastes().length === 0 && palette.trackedMentions().length === 0 && palette.trayContextRefs().length === 0,
       clearExtras,
       restoreExtras: () => {
+        if (disposed) return;
         if (`${props.bot.id}:${props.session?.id ?? ''}` !== sessionKeyAtSubmit) return;
         if (snapshotPastes.length > 0) setPastes(snapshotPastes);
         if (snapshotTracked.length > 0) palette.setTrackedMentions(snapshotTracked);
@@ -447,7 +455,7 @@ export function BotComposer(props: BotComposerProps) {
 
   // Reset transient per-BOT composer state cleanly when `BotPage` is reused across BOT switches.
   createKeyedEffect(
-    () => props.bot.id,
+    () => (projectDraft ? projectDraft.sessionId : props.bot.id),
     () => {
       setPastes([]);
       setEditingPaste(undefined);

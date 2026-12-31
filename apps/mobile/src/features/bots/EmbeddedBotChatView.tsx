@@ -109,7 +109,7 @@ function BotTranscript(props: EmbeddedBotChatViewProps) {
     embedded = false,
     projectId,
     extraContextRefs,
-    composerCollarSlot,
+    composerCollarSlot: renderCollar,
     quickActionsSlot,
     rolloverNoticeSlot,
     emptyStateSlot,
@@ -216,6 +216,7 @@ function BotTranscript(props: EmbeddedBotChatViewProps) {
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
+  const composerCollarSlot = typeof renderCollar === 'function' ? renderCollar(composerFocused) : renderCollar;
   const [showAttachSheet, setShowAttachSheet] = useState(false);
   const [quotedMessage, setQuotedMessage] = useState<BotChatComposerQuote | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);

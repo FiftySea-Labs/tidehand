@@ -26,4 +26,6 @@
 
 ## Project file navigation
 
+- Use Schedules for project automations on phones and tablets. Only show a cross-folder suggestion when composing with an attached reading focus and a clear change of folder. Remember Stay per conversation and target folder during the visit.
+
 - On phone and tablet, present file types in a single touch picker. Keep the selected type legible in narrow iPad panes by moving sorting into the picker when space is limited. Keep a verified listing mounted during refresh for the same host, identity, access version, project, folder, filter and sort only. Distinguish a filtered miss from an empty directory and from a project search with no results.

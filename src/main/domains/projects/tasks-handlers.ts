@@ -28,7 +28,7 @@ import { integer, optionalText, text } from '../common';
 import { captureProjectFileSnapshot, type ProjectFileHistorySource } from './file-history';
 import { resolveSafeProjectPath } from './files';
 import { invalidateProjectIndexCache, syncProjectIndex } from './indexer-core';
-import { writeFileAtomicChecked } from './manifest';
+import { sha256Utf8, writeFileAtomicChecked } from './manifest';
 import { collectAllTagsForRecord, tagMatchesFilter } from './markdown-extractors';
 
 const TASK_TOGGLE_LINE_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\](\s+.*)$/;
@@ -106,6 +106,7 @@ export function createProjectTasksHandlers(opts: CreateProjectTasksHandlersOptio
           items.push({
             relPath: rec.relPath,
             fileTitle,
+            sourceSha256: rec.sha256,
             lineNumber: task.lineNumber,
             text: task.text,
             checked: task.checked,
@@ -153,13 +154,19 @@ export function createProjectTasksHandlers(opts: CreateProjectTasksHandlersOptio
       }
 
       const raw = readFileSync(safe.absPath, 'utf8');
-      const eol = raw.includes('\r\n') ? '\r\n' : '\n';
-      const lines = raw.split(/\r?\n/);
+      const sha = sha256Utf8(raw);
+      if (input.expectedSha256 !== undefined && input.expectedSha256 !== sha) {
+        invalidateProjectIndexCache(projectId);
+        throw new HostError('FILE_CONFLICT', { relPath: safe.relPath });
+      }
+      const lines = raw.split(/(?<=\n)/);
       const idx = lineNumber - 1;
       if (idx < 0 || idx >= lines.length) {
         throw new HostError('FILE_CONFLICT', { relPath: safe.relPath, reason: 'Task line out of range.' });
       }
-      const match = TASK_TOGGLE_LINE_RE.exec(lines[idx] ?? '');
+      const line = lines[idx]!;
+      const eol = line.match(/\r?\n$/)?.[0] ?? '';
+      const match = TASK_TOGGLE_LINE_RE.exec(line.slice(0, line.length - eol.length));
       if (!match) {
         throw new HostError('FILE_CONFLICT', {
           relPath: safe.relPath,
@@ -175,8 +182,8 @@ export function createProjectTasksHandlers(opts: CreateProjectTasksHandlersOptio
       }
 
       const nextChecked = !currentlyChecked;
-      lines[idx] = `${match[1]}[${nextChecked ? 'x' : ' '}]${match[3]}`;
-      const nextContent = lines.join(eol);
+      lines[idx] = `${match[1]}[${nextChecked ? 'x' : ' '}]${match[3]}${eol}`;
+      const nextContent = lines.join('');
       const origin = input.origin as Data | undefined;
       const historySource: ProjectFileHistorySource =
         origin && (origin.remote === true || origin.clientKind === 'mobile' || typeof origin.transport === 'string')
@@ -195,7 +202,7 @@ export function createProjectTasksHandlers(opts: CreateProjectTasksHandlersOptio
       }
 
       opts.markInternalWrite(projectId, safe.relPath);
-      const written = writeFileAtomicChecked(safe.absPath, nextContent);
+      const written = writeFileAtomicChecked(safe.absPath, nextContent, sha);
       invalidateProjectIndexCache(projectId);
       opts.scheduleDelta(project, [safe.relPath], false);
       return {

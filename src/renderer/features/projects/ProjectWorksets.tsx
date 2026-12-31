@@ -43,21 +43,35 @@ export function ProjectWorksets(props: {
   return (
     <>
       <button
+        hidden={!open() && !dirs.scoped() && !dirs.sets().length && !props.selected?.length}
         type="button"
-        class={['project-filter-pill project-workset-trigger', { 'is-active': dirs.scoped() }]}
+        class="project-workset-trigger project-search-scope"
         ref={button}
-        title={dirs.scopes().join(' • ') || t('desktop.projects.worksets')}
+        title={[t('desktop.projects.worksets'), status(), ...dirs.scopes()]
+          .filter((s, i, all) => all.indexOf(s) === i)
+          .join(' · ')}
+        aria-label={t('desktop.projects.worksets')}
         aria-expanded={open() ? 'true' : 'false'}
         onClick={() => (open() ? close() : setOpen(true))}
       >
         <Icon name="folder" size="xs" />
-        <span>{status()}</span>
-        <Icon name="down" size="xs" />
+        <Show when={dirs.scoped()}>
+          <span>{status()}</span>
+        </Show>
       </button>
-      <Show when={dirs.unavailable() > 0}>
-        <span class="project-conv-meta" role="status">
-          {t('desktop.projects.worksetUnavailable', { count: dirs.unavailable() })}
-        </span>
+      <Show when={dirs.scoped()}>
+        <button
+          type="button"
+          class="project-scope-clear"
+          title={t('desktop.projects.worksetExit')}
+          aria-label={t('desktop.projects.worksetExit')}
+          onClick={() => {
+            dirs.clear();
+            done();
+          }}
+        >
+          <Icon name="close" size="xs" />
+        </button>
       </Show>
       <AnchoredMenuPortal
         open={open()}
@@ -77,6 +91,19 @@ export function ProjectWorksets(props: {
         >
           {t('desktop.projects.worksetExit')}
         </button>
+        <Show when={props.selected?.length}>
+          <button
+            class="project-popover-item"
+            type="button"
+            onClick={() => {
+              dirs.select(props.selected!);
+              done();
+            }}
+          >
+            <Icon name="search" size="xs" />
+            {t('desktop.projects.navScope')}
+          </button>
+        </Show>
         <Show when={members().length && props.selected}>
           <button class="project-popover-item" type="button" onClick={() => edit('')}>
             <Icon name="plus" size="xs" />

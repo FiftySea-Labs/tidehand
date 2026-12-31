@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
-import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
+import { isActiveRunStatus, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { isSupersededSteerRun, type Item, type PreparedRun, type Run, type Store } from '../../../shared/host';
 import {
   PROJECT_HANDOFF_MAX_BYTES,
@@ -37,8 +37,6 @@ import { resolveSessionReadCursor } from '../entity-list-enrichment';
 import { selectLatestGroupRoundFailedRun } from '../inbox-group-and-flow-failures';
 import { isNativeGroupChatRun } from '../trusted-policy';
 import { readProjectManifest } from './manifest';
-
-const TERMINAL_RUN_STATUSES = new Set<string>(['completed', 'failed', 'cancelled', 'interrupted', 'rejected']);
 
 export const DEFAULT_ROLLOVER_IDLE_MS = 8 * 60 * 60 * 1000; // 8 hours
 export const DEFAULT_ROLLOVER_MIN_TURNS = 6;
@@ -592,7 +590,7 @@ export function listProjectConversations(
 
     const sRuns = botRunsBySession.get(session.id) ?? [];
     sRuns.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-    const activeRuns = sRuns.filter((r) => !TERMINAL_RUN_STATUSES.has(r.status));
+    const activeRuns = sRuns.filter((r) => isActiveRunStatus(r.status));
     const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
     const isRunning = activeRuns.length > 0;
     let pendingAttentionCount = 0;
@@ -660,7 +658,7 @@ export function listProjectConversations(
     const title = gSession.title || entityName;
 
     const sRuns = groupRunsBySession.get(gSession.id) ?? [];
-    const activeRuns = sRuns.filter((r) => !TERMINAL_RUN_STATUSES.has(r.status));
+    const activeRuns = sRuns.filter((r) => isActiveRunStatus(r.status));
     const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
     const isRunning = activeRuns.length > 0;
     let pendingAttentionCount = 0;

@@ -5,6 +5,14 @@
 
 ---
 
+## Project reading and conversation status
+
+- Desktop opens and restores project files with chat minimized. The bottom-right button resumes floating chat. Your choice of split, floating or minimized chat applies while switching files. Closing the last document returns to chat. Drag the window from empty header space.
+- In progress includes active runs and conversations awaiting input. Successful and partially successful history does not indicate current activity. Update the serving desktop to correct stale indicators on paired devices.
+- The project rail keeps Files, Chats and Checklist readable at every supported width. Checklist collects Markdown checkboxes and tags. Selecting a task opens its source. Save or resolve outstanding edits before toggling the original checkbox. Older hosts without a source version allow navigation only. Schedules on mobile shows project automations.
+- Select folders to save a Search scope beside file search. Clear it to search the whole project. The scope changes search only.
+- A focused composer may offer a new conversation after eight messages if a previously unseen folder replaces a clear focus (at least two files in one directory and a strict majority of known references). Stay keeps the current file attached and silences that suggestion for this conversation and folder during the visit. Removing the reading reference suppresses the suggestion. Opening a file never sends a message.
+
 ## 1. Problem Statement
 
 On Desktop, the Project Left Rail's `Conversations` tab currently lags behind the BOT `SessionPopover`:
@@ -103,3 +111,15 @@ Existing ACL enforcement (`filterProjectConversations` in `src/main/remote/acl/p
 3. Hovering/focusing a row swaps the timestamp cleanly (`0px` shift) to reveal `···` (and `Stop` when running); clicking `···` or right-clicking the row opens the identical portal menu with Pin, Rename, Read/Unread, Compact, Export Markdown, Save to project note, Save as Flow, Open in BOT/Group, Open referenced file, Archive/Restore (with Undo toast), and Delete (with impact preview/confirmation).
 4. Clicking `+` while already in an empty chat shows the deduplicated hint toast and creates `0` duplicate sessions; redundant empty chats can be cleaned up in one confirmed action.
 5. `pnpm typecheck`, backend & renderer Vitest suites, `pnpm check:i18n`, `pnpm check:terminology`, `pnpm check:theme`, `pnpm check:system-skills`, and `pnpm check:assets` all pass.
+
+### Reading, drafts and access changes
+
+Wait for workspace restore before acknowledging unread messages. Zen mode leaves chat hidden, including when using the layout shortcut. Switching between project tabs, BOTs and groups preserves each conversation's unsent work during the visit. Long pastes, attachments and references belong to their originating conversation. File actions append to existing text or send a single independent request for the selected file. Changing access invalidates old search results and in-flight reads. Save pending companion notes before checking their tasks.
+
+New conversation actions from the composer and the header honor the same navigation checks. A list refresh keeps the selected conversation. Creating a first conversation through a PDF action retains the unsent draft. A failed submission restores the originating draft only when it has not been edited since submission. Queued messages cannot continue under a different host identity or grant.
+
+On phone and tablet, demo projects load sample conversations and files locally even when the paired desktop is offline. The demo does not use the paired host's offline project files.
+
+While the first message is pending, returning from another project tab keeps follow-up messages in the same conversation. If you open the new conversation before its first reply is acknowledged, an untouched composer resumes your original draft. When you have already started another draft there, use **Switch draft** above the composer to move between the two. Switching never sends a message.
+
+If you switch drafts while a send is pending, a failed send makes its unsent content available through **Switch draft** again. A successful send leaves no empty draft to switch to.

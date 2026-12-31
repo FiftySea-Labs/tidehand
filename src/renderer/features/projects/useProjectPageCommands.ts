@@ -304,7 +304,7 @@ export function attachProjectPageShortcutsAndCommands(params: {
           params.toggleRail();
           return;
         }
-        if (e.key === '.' && params.selection()) {
+        if (e.key === '.' && params.topTab() === 'home' && !params.zenMode() && params.selection()) {
           e.preventDefault();
           params.cycleChatMode();
         }

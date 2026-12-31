@@ -1,3 +1,4 @@
+import { projectTopicLabels } from '@tidehand/composer-kit';
 import * as Haptics from 'expo-haptics';
 import { Pressable, Text, View } from 'react-native';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../components/EntityAvatar';
@@ -218,24 +219,35 @@ export function MobileProjectComposerCollar(props: {
       ) : null}
       {nudge ? (
         <View style={styles.nudgeRow}>
-          <Text style={[styles.focusLabel, { color: theme.colors.textSecondary }]} numberOfLines={1}>
-            {tMobile(language, 'mobile.projects.nudgePrefix', { dir: nudge.currentFocusDir ?? '' })}
+          <Text
+            style={{ fontSize: 12, color: theme.colors.textSecondary }}
+            numberOfLines={2}
+            accessibilityLabel={tMobile(language, 'mobile.projects.nudgePrefix', {
+              dir: nudge.currentFocusDir ?? '',
+              target: nudge.newTargetDir ?? '',
+            })}
+          >
+            {tMobile(
+              language,
+              'mobile.projects.nudgePrefix',
+              projectTopicLabels(nudge.currentFocusDir ?? '', nudge.newTargetDir ?? ''),
+            )}
           </Text>
           <View style={styles.nudgeActions}>
-            <Pressable
-              onPress={() => props.onAcceptNudge(nudge.newFileRelPath)}
-              style={[styles.nudgeBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-            >
-              <Text style={[styles.nudgeBtnText, { color: theme.colors.text }]} numberOfLines={1}>
-                {tMobile(language, 'mobile.projects.nudgeNewChat', { dir: nudge.newTargetDir ?? '' })}
-              </Text>
-            </Pressable>
             <Pressable
               onPress={() => props.onDismissNudge(nudge.newFileRelPath)}
               style={[styles.nudgeBtn, { borderColor: theme.colors.border }]}
             >
               <Text style={[styles.nudgeBtnText, { color: theme.colors.muted }]}>
                 {tMobile(language, 'mobile.projects.nudgeStay')}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => props.onAcceptNudge(nudge.newFileRelPath)}
+              style={[styles.nudgeBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+            >
+              <Text style={[styles.nudgeBtnText, { color: theme.colors.text }]} numberOfLines={1}>
+                {tMobile(language, 'mobile.projects.nudgeNewChat')}
               </Text>
             </Pressable>
           </View>

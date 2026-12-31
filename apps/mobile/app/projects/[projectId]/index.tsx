@@ -3,6 +3,7 @@ import { canWriteOffline } from '../../../src/features/projects/projectWriteAcce
 import { ProjectDraftEditor } from '../../../src/features/projects/quick-capture/ProjectDraftEditor';
 import { ProjectSyncAction } from '../../../src/features/projects/quick-capture/OfflineProjectItems';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
+import { useProjectTopic } from '../../../src/features/projects/useProjectTopic';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
@@ -54,7 +55,6 @@ import {
   type MobileProjectBacklinkEntry,
   type MobileProjectChangeSummary,
   type MobileProjectConversationSummary,
-  type MobileProjectCrossTopicNudge,
   type MobileProjectDetail,
   type MobileProjectDirResponse,
   type MobileProjectFileEntry,
@@ -95,6 +95,15 @@ type PhoneTab = 'chat' | 'files' | 'flows' | 'tasks';
 type PadRailTab = 'files' | 'history' | 'flows' | 'tasks';
 
 export default function ProjectDetailScreen() {
+  const { projectId } = useLocalSearchParams<{ projectId: string }>();
+  // Revoke all local results synchronously, including open sheets and pending requests.
+  const scope = useHostSessionStore((s) =>
+    JSON.stringify([s.demoMode, s.activeHost?.hostId, s.effectiveAcl, projectId]),
+  );
+  return <ProjectVisit key={scope} />;
+}
+
+function ProjectVisit() {
   const {
     projectId,
     file: initialFileParam,
@@ -126,7 +135,6 @@ export default function ProjectDetailScreen() {
     getProjectFileThumb,
     analyzeProjectImagesBatch,
     approveProjectAutomation,
-    evaluateProjectCrossTopicNudge,
     startProjectWatch,
     getProjectWordCountSummary,
     listProjectTimeline,
@@ -162,6 +170,8 @@ export default function ProjectDetailScreen() {
     useShallow((s) => ({ flows: s.flows, schedules: s.schedules })),
   );
   const isOnline = connectionState.kind === 'online';
+  // Demo RPC reads are local. A paired host's late disconnect must not hide fixture conversations.
+  const canLoadProject = isOnline || demoMode;
   const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
   const supportsV6 = hostSupportsProjectsV6(hostCapabilities);
   const supportsV3 = hostSupportsProjectsV3(hostCapabilities);
@@ -169,8 +179,8 @@ export default function ProjectDetailScreen() {
   const supportsV9 = hostCapabilities.has('projects-v9');
   const supportsV10 = hasProjectsV10Capability(hostCapabilities);
   const cacheFence = useMemo(
-    () => resolveProjectCacheFence(activeHost?.hostId, effectiveAcl),
-    [activeHost?.hostId, effectiveAcl],
+    () => (demoMode ? null : resolveProjectCacheFence(activeHost?.hostId, effectiveAcl)),
+    [activeHost?.hostId, effectiveAcl, demoMode],
   );
   const rosterSummary = useMemo(() => projects.find((p) => p.id === projectId) ?? null, [projectId, projects]);
 
@@ -210,8 +220,6 @@ export default function ProjectDetailScreen() {
   const [captureSheet, setCaptureSheet] = useState<{ title: string; targetDir: string; text: string } | null>(null);
   const [structuredCapture, setStructuredCapture] = useState<MobileStructuredCaptureState | null>(null);
   const [focusDismissedFor, setFocusDismissedFor] = useState<string | undefined>();
-  const [nudge, setNudge] = useState<MobileProjectCrossTopicNudge | null>(null);
-  const [nudgeDismissedFor, setNudgeDismissedFor] = useState<string | undefined>();
   const [rolledOverHint, setRolledOverHint] = useState<{ sessionId: string; fromSessionId: string } | null>(null);
   const [savingFile, setSavingFile] = useState(false);
   const [loading, setLoading] = useState(() => !rosterSummary);
@@ -237,9 +245,7 @@ export default function ProjectDetailScreen() {
     setOpenedFile(null);
     setRelDir('');
     setRolledOverHint(null);
-    setNudge(null);
     setFocusDismissedFor(undefined);
-    setNudgeDismissedFor(undefined);
     setActiveEntity(rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null);
   }, [initialSessionIdParam, projectId, rosterSummary]);
   useProjectInitialSessionSync({
@@ -261,7 +267,7 @@ export default function ProjectDetailScreen() {
   const { refreshMetadata, refreshDir, directoryState } = useProjectStudioLoaders({
     projectId,
     cacheFence,
-    isOnline,
+    isOnline: canLoadProject,
     relDir,
     fileFilter,
     fileSort,
@@ -285,7 +291,7 @@ export default function ProjectDetailScreen() {
     accessKey: JSON.stringify([activeHostId, effectiveAcl?.principalId, effectiveAcl?.aclVersion]),
     projectId,
     supportsV2,
-    isOnline,
+    isOnline: canLoadProject,
     searchQuery,
     searchProject,
     getProjectPropertiesSummary,
@@ -343,7 +349,7 @@ export default function ProjectDetailScreen() {
     activeHostId,
     cacheFence,
     detail,
-    isOnline,
+    isOnline: canLoadProject,
     supportsV2,
     language,
     readProjectFile,
@@ -382,6 +388,15 @@ export default function ProjectDetailScreen() {
 
   const convActions = useProjectConversationActions({
     projectId,
+    interaction: JSON.stringify([
+      openedFile?.relPath,
+      phoneTab,
+      padRailTab,
+      padShowSplitChat,
+      isFocused,
+      isOnline,
+      focusDismissedFor,
+    ]),
     language,
     allConvs,
     activeEntity,
@@ -395,27 +410,7 @@ export default function ProjectDetailScreen() {
     refreshMetadata,
     refreshDir,
   });
-  const { enrichedConvs, effectiveSessionId, currentConvMeta, handleCreateFreshSession } = convActions;
-
-  // Evaluate cross-directory topic-shift nudge whenever opened file or conversation changes.
-  useEffect(() => {
-    if (!openedFile || !currentConvMeta) return setNudge(null);
-    let cancelled = false;
-    void evaluateProjectCrossTopicNudge({
-      sessionReferencedRelPaths: currentConvMeta.referencedRelPaths,
-      turnCount: Math.floor(currentConvMeta.messageCount / 2),
-      openedFileRelPath: openedFile.relPath,
-    })
-      .then((res) => {
-        if (!cancelled) setNudge(res.shouldNudge ? res : null);
-      })
-      .catch(() => {
-        if (!cancelled) setNudge(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentConvMeta, evaluateProjectCrossTopicNudge, openedFile]);
+  const { effectiveSessionId, currentConvMeta, handleCreateFreshSession } = convActions;
 
   const openedInitialFileRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -673,7 +668,10 @@ export default function ProjectDetailScreen() {
     [language, pendingConsentCount],
   );
 
-  const hasNudge = Boolean(nudge?.shouldNudge && nudgeDismissedFor !== nudge.newFileRelPath);
+  const { nudge, dismissTopic } = useProjectTopic(
+    currentConvMeta,
+    isOnline && canChatInProject ? activeFocusRelPath : undefined,
+  );
 
   const {
     handleOpenProjectLocalPath,
@@ -716,16 +714,15 @@ export default function ProjectDetailScreen() {
       extraContextRefs={extraContextRefs}
       actions={actions}
       activeFocusRelPath={activeFocusRelPath}
-      nudge={hasNudge ? nudge : null}
+      nudge={nudge}
       showRolloverNotice={showRolloverNotice}
       rolloverFromSessionId={rolloverFromSessionId}
       onTriggerAction={handleQuickAction}
       onDismissFocus={setFocusDismissedFor}
-      onAcceptNudge={(newRel) => {
-        setNudgeDismissedFor(newRel);
-        void handleCreateFreshSession();
+      onAcceptNudge={async () => {
+        if (await handleCreateFreshSession()) dismissTopic();
       }}
-      onDismissNudge={setNudgeDismissedFor}
+      onDismissNudge={dismissTopic}
       onViewPreviousRollover={setActiveSessionId}
       onOpenPinnedFile={(relPath) => {
         void openFileRelPath(relPath, false);
@@ -998,7 +995,7 @@ export default function ProjectDetailScreen() {
           onOpenSettings={openSettingsSheet}
         />
 
-        <MobileProjectOfflineBanner theme={theme} language={language} visible={!isOnline} />
+        <MobileProjectOfflineBanner theme={theme} language={language} visible={!canLoadProject} />
         {draft && draft.projectId === projectId && canWriteOffline(draft, draft.projectId) && (
           <ProjectDraftEditor draft={draft} onClose={() => setDraft(undefined)} />
         )}
@@ -1044,7 +1041,8 @@ export default function ProjectDetailScreen() {
                       <MobileProjectConversationsList
                         theme={theme}
                         language={language}
-                        conversations={enrichedConvs}
+                        conversations={allConvs}
+                        enrichConversations={convActions.enrichConversations}
                         boundMembers={boundMembers}
                         activeSessionId={effectiveSessionId}
                         openedFileRelPath={openedFile?.relPath}
@@ -1128,7 +1126,7 @@ export default function ProjectDetailScreen() {
           projects={projects}
           boundMembers={boundMembers}
           activeEntity={activeEntity}
-          allConvs={enrichedConvs}
+          allConvs={allConvs}
           effectiveSessionId={effectiveSessionId}
           openedFile={openedFile}
           switcherOpen={switcherOpen}

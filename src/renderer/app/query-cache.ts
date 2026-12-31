@@ -40,6 +40,11 @@ type KeyListener = (entry: QueryCacheEntry<unknown>) => void;
 type ScopeListener = (hostScope: string) => void;
 
 let activeHostScope = 'local';
+// A queued action must not survive a host switch and return, even when the host ID matches again.
+let accessGeneration = 0;
+export function queryAccessGeneration() {
+  return accessGeneration;
+}
 const scopeListeners = new Set<ScopeListener>();
 const entriesByHost = new Map<string, Map<string, QueryCacheEntry<unknown>>>();
 const keyListeners = new Map<string, Set<KeyListener>>();
@@ -88,6 +93,7 @@ export function getQueryCacheHostScope(): string {
 export function setQueryCacheHostScope(nextHostScope: string): void {
   const normalized = nextHostScope.trim() || 'local';
   if (normalized === activeHostScope) return;
+  accessGeneration++;
   activeHostScope = normalized;
   for (const listener of scopeListeners) {
     listener(activeHostScope);
@@ -196,6 +202,7 @@ export function onClearQueryCacheForHost(listener: (hostId: string) => void): ()
 }
 
 export function clearQueryCacheForHost(hostId: string): void {
+  if (hostId === activeHostScope) accessGeneration++;
   entriesByHost.delete(hostId);
   for (const listener of clearHostListeners) {
     listener(hostId);
@@ -218,6 +225,7 @@ export function onClearAllQueryCache(listener: () => void): () => void {
 }
 
 export function clearAllQueryCache(): void {
+  accessGeneration++;
   entriesByHost.clear();
   activeHostScope = 'local';
   for (const listener of clearAllListeners) {

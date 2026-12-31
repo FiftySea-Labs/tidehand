@@ -4,6 +4,7 @@ import {
   createDirectoryShortcuts,
   DirectoryContext,
 } from '../../src/renderer/features/projects/project-directory-shortcuts';
+import { ProjectWorksets } from '../../src/renderer/features/projects/ProjectWorksets';
 import { ProjectSearchModal } from '../../src/renderer/features/projects/ProjectSearchModal';
 import { ProjectSearchPanel } from '../../src/renderer/features/projects/ProjectSearchPanel';
 import { createPreviewRemoteClientsState } from '../../src/renderer/features/remote/remote-clients-types';
@@ -16,6 +17,48 @@ describe('Desktop worksets and scoped search', () => {
     view?.unmount();
     view = undefined;
     localStorage.clear();
+  });
+
+  it('opens the scope menu on the first multi-selection and clears it without losing the saved folders', async () => {
+    const [folders, choose] = createSignal<string[]>([]);
+    let state!: ReturnType<typeof createDirectoryShortcuts>;
+    function Stage() {
+      state = createDirectoryShortcuts(() => 'docs');
+      return (
+        <DirectoryContext value={state}>
+          <ProjectWorksets selected={folders()} />
+        </DirectoryContext>
+      );
+    }
+    view = renderWithProviders(() => <Stage />, {
+      language: 'en',
+      handlers: { 'projects.files.listDir': ({ relDir } = {}) => ({ relDir, entries: [] }) },
+    });
+    await flushUi();
+    const trigger = view.container.querySelector<HTMLButtonElement>('.project-search-scope')!;
+    expect(trigger.hidden).toBe(true);
+    choose(['East', 'South']);
+    await flushUi();
+    expect(trigger.hidden).toBe(false);
+    trigger.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('.project-worksets')?.textContent).toContain('Save search scope'),
+    );
+    const save = Array.from(document.querySelectorAll<HTMLButtonElement>('.project-worksets button')).find((button) =>
+      button.textContent?.includes('Save search scope'),
+    )!;
+    save.click();
+    await flushUi();
+    const input = document.querySelector<HTMLInputElement>('.project-worksets input')!;
+    input.value = 'Weekly';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(state.scopes()).toEqual(['East', 'South']));
+    view.container.querySelector<HTMLButtonElement>('.project-scope-clear')!.click();
+    await flushUi();
+    expect(state.scoped()).toBe(false);
+    expect(state.sets()).toEqual(['Weekly']);
   });
 
   it('normalizes members, migrates path segments and refuses to search after the last folder becomes inaccessible', async () => {

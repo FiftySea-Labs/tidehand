@@ -53,7 +53,7 @@ export function ProjectSearchPanel(props: {
   return (
     <div class="project-search-panel">
       <div class="project-rail-toolbar">
-        <ProjectSearchModes mode={mode()} onMode={setMode} focus={() => props.focus?.()} />
+        <ProjectSearchModes inRail mode={mode()} onMode={setMode} focus={() => props.focus?.()} />
       </div>
       <div class="project-rail-toolbar">
         <ProjectFileFilter

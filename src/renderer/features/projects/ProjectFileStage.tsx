@@ -4,7 +4,7 @@ import type { ProjectBacklinkEntry, ProjectFrontmatterValue, ProjectPropertiesSu
 import { useProjectFileConflicts } from './editor/useProjectFileConflicts';
 import { createHostQuery } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
-import { createProjectFileQuery } from './project-file-query';
+import { createProjectFileQuery, useProjectPartition } from './project-file-query';
 import { usePreferences } from '../../i18n/preferences';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
@@ -270,6 +270,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
     () =>
       props.selection.kind === 'file' ? { projectId: props.project.id, relPath: props.selection.relPath } : undefined,
     false,
+    { partition: useProjectPartition(() => props.project.id) },
   );
 
   createKeyedEffect(
@@ -411,9 +412,10 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   });
 
   createEffect(
-    () => dirty() || csvDirty() || companionNotes.dirty(),
-    (isDirty) => {
-      props.onDirtyChange?.(isDirty);
+    () => ({ main: dirty() || csvDirty(), notes: companionNotes.dirty(), path: companionNotes.relPath() }),
+    ({ main, notes, path }) => {
+      const isDirty = main || notes;
+      props.onDirtyChange?.(isDirty, notes ? path : undefined);
       return isDirty ? attachUnsavedBeforeUnloadGuard() : undefined;
     },
   );

@@ -195,6 +195,32 @@ button.project-file-path b {
   min-width: 0;
 }
 
+.project-search-scope,
+.project-scope-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  border-radius: 6px;
+  color: var(--muted);
+  padding: 0 3px;
+}
+
+.project-search-scope[hidden] {
+  display: none;
+}
+
+.project-search-scope {
+  max-width: 40%;
+  font-size: 12px;
+}
+
+.project-search-scope:hover,
+.project-scope-clear:hover {
+  background: var(--quiet);
+  color: var(--text);
+}
+
 .project-workset-trigger span {
   overflow: hidden;
   text-overflow: ellipsis;

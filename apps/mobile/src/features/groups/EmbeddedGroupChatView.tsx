@@ -93,7 +93,7 @@ export interface EmbeddedGroupChatViewProps {
   embedded?: boolean;
   projectId?: string;
   extraContextRefs?: readonly StructuredContextRef[];
-  composerCollarSlot?: React.ReactNode;
+  composerCollarSlot?: React.ReactNode | ((focused: boolean) => React.ReactNode);
   quickActionsSlot?: React.ReactNode;
   rolloverNoticeSlot?: React.ReactNode;
   emptyStateSlot?: React.ReactNode;
@@ -114,7 +114,7 @@ function GroupTranscript(props: EmbeddedGroupChatViewProps) {
     embedded = false,
     projectId,
     extraContextRefs,
-    composerCollarSlot,
+    composerCollarSlot: renderCollar,
     quickActionsSlot,
     rolloverNoticeSlot,
     emptyStateSlot,
@@ -191,6 +191,7 @@ function GroupTranscript(props: EmbeddedGroupChatViewProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [composerFocused, setComposerFocused] = useState(false);
+  const composerCollarSlot = typeof renderCollar === 'function' ? renderCollar(composerFocused) : renderCollar;
 
   const listRef = useRef<LegendListRef | null>(null);
   const inputRef = useRef<TextInput | null>(null);

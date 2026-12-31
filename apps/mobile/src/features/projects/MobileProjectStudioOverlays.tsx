@@ -100,6 +100,7 @@ export function MobileProjectStudioOverlays(props: {
   onCloseAudioRecorder?: () => void;
   uploadingFiles?: boolean;
   convActions?: {
+    enrichConversations?: (rows: readonly MobileProjectConversationSummary[]) => MobileProjectConversationSummary[];
     handleSearchProjectConversations?: (query: string) => Promise<MobileProjectConversationSummary[]>;
     handleStopConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
     handleTogglePinConversation?: (conv: MobileProjectConversationSummary, nextPinned: boolean) => Promise<void> | void;
@@ -374,6 +375,7 @@ export function MobileProjectStudioOverlays(props: {
         theme={theme}
         language={language}
         conversations={props.allConvs}
+        enrichConversations={props.convActions?.enrichConversations}
         boundMembers={props.boundMembers}
         activeSessionId={props.effectiveSessionId}
         openedFileRelPath={props.openedFile?.relPath}

@@ -44,7 +44,7 @@ Use Recent file activity in the project switcher to review changes, undo eligibl
 ## Finding a draft on desktop
 
 - Press Cmd+P (Ctrl+P on Windows or Linux) to switch drafts by path, file name or pinyin. Append `:42` to jump to line 42. With an empty query, Enter returns to the previous file. Cmd+Shift+F searches file contents. Select All for conversations and metadata.
-- Select folders with Cmd/Ctrl or Shift, then choose Worksets → Save as workset. Worksets are local to this account, host and project. Each project allows 20 worksets of up to 12 folders. These narrow search only. Choose Whole project to leave a workset. Use the path menu to reveal folders or start a new file there.
+- Select folders with Cmd/Ctrl or Shift, then use the folder button beside search → Save search scope. Scopes are local to this account, host and project. Each project allows 20 scopes of up to 12 folders. These narrow search only. Choose Whole project to clear a scope. Use the path menu to reveal folders or start a new file there.
 - Find project commands with Cmd/Ctrl+K. Customize shortcuts in Settings → Shortcuts. In Sessions, use Search message history for older text and choose the appropriate archive filter. Retry partial results before assuming that a passage is absent.
 
 ## Reusable Markdown

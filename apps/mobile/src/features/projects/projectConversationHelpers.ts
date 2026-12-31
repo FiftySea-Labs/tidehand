@@ -1,6 +1,8 @@
+import { isActiveRunStatus } from '@tidehand/remote-protocol';
 import { formatCronHuman, formatScheduleHuman, type ScheduleSummaryInput, type SupportedLocale } from '@tidehand/i18n';
 import {
   matchesSessionFilter,
+  resolveConversationRuntimeState,
   mergeLocalDraftIntoRuntimeState,
   type ConversationRuntimeState,
   type ConversationRuntimeSummary,
@@ -108,7 +110,11 @@ export function enrichProjectConversationsFromLocalStores(
 
     const botActiveRun = conv.kind === 'bot' ? local.activeRunsBySession?.[conv.sessionId] : undefined;
     const groupActiveRuns = conv.kind === 'group' ? (local.activeRunsByGroupSession?.[conv.sessionId] ?? []) : [];
-    const isLiveRunning = conv.kind === 'bot' ? Boolean(botActiveRun) : groupActiveRuns.length > 0;
+    const live = (entry: LocalActiveRunLike | undefined) => isActiveRunStatus(entry?.status);
+    const isLiveRunning =
+      conv.kind === 'bot'
+        ? Boolean(botActiveRun && live(botActiveRun))
+        : groupActiveRuns.some((entry) => live(entry.stream));
     const baseRuntime: ConversationRuntimeSummary | undefined =
       conv.runtimeSummary ?? botMatch?.runtimeSummary ?? groupMatch?.runtimeSummary;
 
@@ -137,18 +143,17 @@ export function enrichProjectConversationsFromLocalStores(
     const runtimeSummary: ConversationRuntimeSummary | undefined =
       isLiveRunning || localQueuedCount > 0
         ? {
-            state:
-              isLiveAwaiting || baseRuntime?.state === 'awaiting'
-                ? 'awaiting'
-                : isLiveRunning || localQueuedCount > 0
-                  ? 'running'
-                  : (baseRuntime?.state ?? 'idle'),
+            ...baseRuntime,
+            state: resolveConversationRuntimeState({
+              pendingAttentionCount:
+                baseRuntime?.state === 'awaiting' ? Math.max(1, mergedPendingAttention) : mergedPendingAttention,
+              hasRecentError: baseRuntime?.state === 'error',
+              isRunning: true,
+            }),
             queuedCount: mergedQueuedCount,
             pendingAttentionCount: mergedPendingAttention,
             unreadDone: false,
             hasUnreadMessage: baseRuntime?.hasUnreadMessage ?? false,
-            ...(baseRuntime?.contextPercent !== undefined ? { contextPercent: baseRuntime.contextPercent } : {}),
-            ...(baseRuntime?.planMode ? { planMode: true } : {}),
             ...(baseRuntime?.pinned || conv.pinned || botMatch?.pinned || groupMatch?.pinned ? { pinned: true } : {}),
           }
         : baseRuntime;

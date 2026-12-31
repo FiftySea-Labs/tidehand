@@ -198,6 +198,9 @@ export function MobileSlidingSegmentedControl<T extends string>(props: {
                 props.onChange(opt.value);
               }
             }}
+            accessibilityRole="tab"
+            accessibilityLabel={opt.label}
+            accessibilityState={{ selected: active }}
             style={styles.segBtn}
           >
             <Text
@@ -209,6 +212,8 @@ export function MobileSlidingSegmentedControl<T extends string>(props: {
                 },
               ]}
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
             >
               {opt.label}
             </Text>
@@ -363,9 +368,13 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   segLabel: {
+    flexShrink: 1,
     fontSize: 13,
   },
   segDot: {
+    position: 'absolute',
+    top: 1,
+    right: 1,
     width: 6,
     height: 6,
     borderRadius: 3,

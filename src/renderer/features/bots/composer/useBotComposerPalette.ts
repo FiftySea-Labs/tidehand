@@ -18,6 +18,7 @@ import {
   type TrayContextRef,
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
+import { useProjectChatDraft } from '../../../shared/composer/project-chat-draft';
 import { createHostQuery } from '../../../app/host';
 import type { RichComposerHandle } from '../../../shared/composer/RichComposerInput';
 import type { ExecutorSkillsPayload } from '../../settings/capability-types';
@@ -53,13 +54,14 @@ export interface UseBotComposerPaletteParams {
  * tracked inline mention reconciliation, context tray refs, and wire-payload serialization for `BotComposer`.
  */
 export function useBotComposerPalette(params: UseBotComposerPaletteParams) {
+  const projectDraft = useProjectChatDraft();
   const [paletteIndex, setPaletteIndex] = createSignal(0);
   const [paletteDismissedFor, setPaletteDismissedFor] = createSignal<string>();
   const [syntheticSlashOpen, setSyntheticSlashOpen] = createSignal(false);
   const [caretPos, setCaretPos] = createSignal(0);
   const [selEndPos, setSelEndPos] = createSignal(0);
-  const [trackedMentions, setTrackedMentions] = createSignal<TrackedDraftMention[]>([]);
-  const [trayContextRefs, setTrayContextRefs] = createSignal<TrayContextRef[]>([]);
+  const [trackedMentions, setTrackedMentions] = projectDraft?.mentions ?? createSignal<TrackedDraftMention[]>([]);
+  const [trayContextRefs, setTrayContextRefs] = projectDraft?.tray ?? createSignal<TrayContextRef[]>([]);
   const [mentionCategory, setMentionCategory] = createSignal<MentionFilterCategory>('all');
   const [drillDir, setDrillDir] = createSignal<string | undefined>(undefined);
   const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
@@ -162,7 +164,7 @@ export function useBotComposerPalette(params: UseBotComposerPaletteParams) {
   createEffect(
     () => `${params.botId()}:${params.sessionId() ?? ''}`,
     (scopeKey) => {
-      if (scopeKey === lastScopeKey) return;
+      if (projectDraft || scopeKey === lastScopeKey) return;
       lastScopeKey = scopeKey;
       setTrackedMentions([]);
       setTrayContextRefs([]);

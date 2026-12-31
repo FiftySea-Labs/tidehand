@@ -1,3 +1,5 @@
+import { useProjectPartition } from './project-file-query';
+import { chatWithDocuments, readingChatMode } from './project-reading';
 import { projectDraftScope } from './editor/projectDraftStore';
 import { ProjectWorkHistory } from './ProjectWorkHistory';
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
@@ -8,7 +10,7 @@ import {
   type ProjectMemoryProposalRecord,
 } from '../../../shared/projects';
 import { consumeProjectDraft, useProjectDraftVersion } from '../../app/deep-link-intake';
-import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
+import { createHostQuery, desktopBridge, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -32,7 +34,8 @@ import type {
   ProjectTopTab,
 } from './live-types';
 import { createProjectWorkspace } from './project-workspace';
-import { ProjectChatPane, type ProjectChatInsert } from './ProjectChatPane';
+import { createProjectChatVisit } from './project-chat-visit';
+import { ProjectChatPane } from './ProjectChatPane';
 import { ProjectFlowsView } from './ProjectFlowsView';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 import { ProjectLeftRail } from './ProjectLeftRail';
@@ -47,7 +50,7 @@ import {
 } from './ProjectSecondaryLockGate';
 import { ProjectSettingsModal } from './settings/ProjectSettingsModal';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
-import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
+import { createProjectConversation } from './create-project-conversation';
 import {
   attachProjectPageShortcutsAndCommands,
   createNoteFromSearchDesktop,
@@ -86,6 +89,7 @@ export function ProjectPage(props: {
   const [railTab, setRailTab] = createSignal<ProjectLeftRailTab>('files');
   const [selection, setSelection] = createSignal<ProjectActiveSelection>();
   const remote = useRemoteContext();
+  const partition = useProjectPartition(() => props.project.id);
   const projectTabs = useProjectTabs({
     scope: () => [projectDraftScope(remote.activeHost()), props.project.id],
     failed: () => toast.error(t('desktop.projects.recoveryFailed')),
@@ -114,10 +118,19 @@ export function ProjectPage(props: {
         prevOutlineOpen: boolean;
       }
     | undefined;
-  const [externalInsert, setExternalInsert] = createSignal<ProjectChatInsert>();
-  let insertNonce = 0;
-  const quoteEntries = (entries: ProjectActiveSelection[], text?: string) =>
-    setExternalInsert({ nonce: ++insertNonce, entries, text });
+  const visit = createProjectChatVisit(partition);
+  const quoteEntries = (entries: ProjectActiveSelection[], text?: string) => {
+    if (zenMode()) exitZenMode();
+    if (chatMode() === 'minimized') setChatMode('floating');
+    visit().request({
+      entity: activeEntity(),
+      sessionId: activeSessionId(),
+      source: selection()?.relPath,
+      entries,
+      prompt: text,
+    });
+  };
+  const [dirtyCompanion, setDirtyCompanion] = createSignal<string>();
   const [fileStageDirty, setFileStageDirty] = createSignal(false);
   const { memory } = projectTabs;
   const {
@@ -138,23 +151,19 @@ export function ProjectPage(props: {
     lineStart?: number;
     lineEnd?: number;
   }>();
-  const [pendingPdfPrompt, setPendingPdfPrompt] = createSignal<{
-    seq: number;
-    prompt: string;
-    sendImmediately?: boolean;
-  }>();
   let fsDeltaSeq = 0;
   let pdfJumpSeq = 0;
   let lineJumpSeq = 0;
-  let pdfPromptSeq = 0;
-  let creatingConversation = false;
   let switcherBtnRef: HTMLButtonElement | undefined;
 
-  const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
+  const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true, {
+    partition,
+  });
   const pendingProposals = createHostQuery<{ proposals: ProjectMemoryProposalRecord[] }>(
     'projects.memory.proposals.list',
     () => (props.canManage ? { projectId: props.project.id, status: 'pending', limit: 30 } : undefined),
     true,
+    { partition },
   );
 
   useProjectFileWatch(
@@ -298,24 +307,21 @@ export function ProjectPage(props: {
     { skipInitial: false },
   );
 
-  createKeyedEffect(
-    () => [remote.activeHost()?.hostId, remote.activeHost()?.effectiveAcl?.principalId, props.project.id].join('/'),
-    () => {
-      if (zenMode()) exitZenMode();
-      setTopTab('home');
-      setSelection(undefined);
-      projectTabs.reset();
-      setExternalInsert(undefined);
-      setFileStageDirty(false);
-      resetGuard();
-      setChatMode('full');
-      setActiveEntity({ kind: 'bot', id: props.project.leadBotId });
-      setActiveSessionId(undefined);
-      setSettingsOpen(false);
-      bodyQuery = '';
-      setSearchState({ open: false });
-    },
-  );
+  createKeyedEffect(partition, () => {
+    if (zenMode()) exitZenMode();
+    setTopTab('home');
+    setSelection(undefined);
+    projectTabs.reset();
+    visit().cancel();
+    setFileStageDirty(false);
+    resetGuard();
+    setChatMode('full');
+    setActiveEntity({ kind: 'bot', id: props.project.leadBotId });
+    setActiveSessionId(undefined);
+    setSettingsOpen(false);
+    bodyQuery = '';
+    setSearchState({ open: false });
+  });
 
   const projectDraftVersion = useProjectDraftVersion();
   createKeyedEffect(
@@ -325,8 +331,12 @@ export function ProjectPage(props: {
       if (!staged) return;
       setTopTab('home');
       if (chatMode() === 'minimized') setChatMode('split');
-      pdfPromptSeq += 1;
-      setPendingPdfPrompt({ seq: pdfPromptSeq, prompt: staged, sendImmediately: false });
+      visit().request({
+        entity: activeEntity(),
+        sessionId: activeSessionId(),
+        source: selection()?.relPath,
+        prompt: staged,
+      });
     },
     { skipInitial: false },
   );
@@ -367,7 +377,13 @@ export function ProjectPage(props: {
     home: () => setTopTab('home'),
     toggleRail: () => setRailOpen((v) => !v),
     cycleChatMode: () =>
-      setChatMode((cur) => (cur === 'split' ? 'floating' : cur === 'floating' ? 'minimized' : 'split')),
+      setChatMode((cur) =>
+        cur === 'split'
+          ? 'floating'
+          : cur === 'floating'
+            ? 'minimized'
+            : chatWithDocuments('split', Boolean(projectTabs.secondarySelection())),
+      ),
     openTodayJournal: triggerOpenTodayJournal,
     openTasksTags: () => {
       setTopTab('home');
@@ -383,13 +399,13 @@ export function ProjectPage(props: {
 
   function applySelection(next: ProjectActiveSelection | undefined, fromHistory = false) {
     setFileStageDirty(false);
+    setChatMode(readingChatMode(chatMode(), next, selection()));
     setSelection(next);
     setPdfJump(next?.pdfPage ? { page: next.pdfPage, seq: ++pdfJumpSeq } : undefined);
     if (next) {
       projectTabs.recordSelection(next, { fromHistory });
       props.onCollapseGlobalSidebar?.();
-      if (chatMode() === 'full') setChatMode('split');
-    } else setChatMode('full');
+    }
   }
 
   function navigateHistory(delta: -1 | 1) {
@@ -429,7 +445,7 @@ export function ProjectPage(props: {
     if (next && next.relPath === selection()?.relPath && next.kind === selection()?.kind) {
       if (next.pdfPage) setPdfJump({ page: next.pdfPage, seq: ++pdfJumpSeq });
       if (next.lineNumber) setLineJump({ relPath: next.relPath, lineStart: next.lineNumber, seq: ++lineJumpSeq });
-      if (chatMode() === 'full') setChatMode('split');
+      if (chatMode() === 'full') setChatMode(readingChatMode('full', next));
       return;
     }
     runWithUnsavedGuard(() => applySelection(next));
@@ -443,78 +459,25 @@ export function ProjectPage(props: {
     }
   }
 
-  async function handleNewConversation(targetEntity?: ProjectActiveEntity) {
-    if (creatingConversation) return;
-    const entity = targetEntity ?? activeEntity();
-    const switchingEntity = entity.kind !== activeEntity().kind || entity.id !== activeEntity().id;
-
-    creatingConversation = true;
-    try {
-      const res = await invoke<{ conversations?: ProjectConversationSummary[] }>('projects.conversations.list', {
-        projectId: props.project.id,
-        entityId: entity.id,
-        includeArchived: true,
-        limit: 200,
-      });
-      const list = res?.conversations ?? [];
-      if (switchingEntity) {
-        const targetSid = resolveDefaultProjectSessionId(list, entity);
-        const targetConv = targetSid ? list.find((c) => c.sessionId === targetSid) : undefined;
-        setActiveEntity(entity);
-        if (!targetSid) {
-          // Target member has zero active chats yet: clear stale sessionId from previous member
-          // so the chat pane opens cleanly in fresh empty state for the new member.
-          setActiveSessionId(undefined);
-          if (selection() && chatMode() === 'minimized') setChatMode('floating');
-          return;
-        }
-        if (targetConv && isProjectSessionEmptyForCreation(targetConv)) {
-          setActiveSessionId(targetSid);
-          if (selection() && chatMode() === 'minimized') setChatMode('floating');
-          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
-          return;
-        }
-      } else {
-        const currentSid = activeSessionId() ?? resolveDefaultProjectSessionId(list, entity);
-        if (!currentSid) {
-          if (selection() && chatMode() === 'minimized') setChatMode('floating');
-          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
-          return;
-        }
-        const currentConv = list.find((c) => c.sessionId === currentSid);
-        // Only block creation when we positively know the active conversation is empty.
-        // If `currentSid` falls outside the fetched window, allow creating a fresh chat.
-        if (currentConv && isProjectSessionEmptyForCreation(currentConv)) {
-          if (selection() && chatMode() === 'minimized') setChatMode('floating');
-          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
-          return;
-        }
-      }
-
-      const created =
-        entity.kind === 'bot'
-          ? await invoke<{ id?: string; session?: { id: string } }>('conversations.create', {
-              botId: entity.id,
-              projectId: props.project.id,
-            })
-          : await invoke<{ id?: string; session?: { id: string } }>('groupChats.sessions.create', {
-              groupChatId: entity.id,
-              projectId: props.project.id,
-            });
-      const newId = created.session?.id ?? created.id;
-      if (newId) {
-        setActiveSessionId(newId);
-      }
-      if (selection() && chatMode() === 'minimized') {
-        setChatMode('floating');
-      }
-      refreshHostViews();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      creatingConversation = false;
-    }
-  }
+  const handleNewConversation = createProjectConversation({
+    projectId: () => props.project.id,
+    scope: partition,
+    interaction: () =>
+      JSON.stringify([
+        topTab(),
+        zenMode(),
+        chatMode(),
+        selection()?.relPath,
+        projectTabs.secondarySelection()?.relPath,
+      ]),
+    activeEntity,
+    activeSessionId,
+    setActiveEntity,
+    setActiveSessionId,
+    reveal: () => {
+      if (selection() && chatMode() === 'minimized') setChatMode('floating');
+    },
+  });
 
   function handleConversationRemoved(removedSessionId: string, fallbackSessionId: string | undefined) {
     if (activeSessionId() === removedSessionId) {
@@ -528,9 +491,10 @@ export function ProjectPage(props: {
     if (chatMode() === 'minimized') {
       setChatMode(selection() ? 'split' : 'full');
     }
-    pdfPromptSeq += 1;
-    setPendingPdfPrompt({
-      seq: pdfPromptSeq,
+    visit().request({
+      entity: { kind: conv.kind, id: conv.entityId },
+      sessionId: conv.sessionId,
+      source: selection()?.relPath,
       prompt: t('desktop.bots.pleaseDistillTheWorkflowWe'),
       sendImmediately: false,
     });
@@ -641,15 +605,15 @@ export function ProjectPage(props: {
       setFileStageDirty(false);
       props.onCollapseGlobalSidebar?.();
       projectTabs.recordSelection(next);
+      setChatMode(readingChatMode(chatMode(), next, selection()));
       setSelection(next.kind === 'file' && lineStart && lineStart >= 1 ? { ...next, lineNumber: lineStart } : next);
-      if (chatMode() === 'full') setChatMode('split');
       triggerJump();
     };
     if (next.relPath !== selection()?.relPath || next.kind !== selection()?.kind) {
       runWithUnsavedGuard(apply);
     } else {
       setTopTab('home');
-      if (chatMode() === 'full') setChatMode('split');
+      if (chatMode() === 'full') setChatMode(readingChatMode('full', next));
       triggerJump();
     }
   }
@@ -670,14 +634,16 @@ export function ProjectPage(props: {
 
   function handleAskPdfPrompt(params: { prompt: string; sendImmediately?: boolean }) {
     const leadId = (detail.data()?.project ?? props.project).leadBotId;
-    if (activeEntity().kind !== 'bot' || activeEntity().id !== leadId) {
-      setActiveEntity({ kind: 'bot', id: leadId });
+    const sameBot = activeEntity().kind === 'bot' && activeEntity().id === leadId;
+    const entity = { kind: 'bot' as const, id: leadId };
+    const sessionId = sameBot ? activeSessionId() : undefined;
+    if (!sameBot) {
+      setActiveEntity(entity);
+      setActiveSessionId(undefined);
     }
-    if (chatMode() === 'minimized') {
-      setChatMode('split');
-    }
-    pdfPromptSeq += 1;
-    setPendingPdfPrompt({ seq: pdfPromptSeq, prompt: params.prompt, sendImmediately: params.sendImmediately });
+    if (zenMode()) exitZenMode();
+    if (chatMode() === 'minimized') setChatMode('split');
+    visit().request({ entity, sessionId, source: selection()?.relPath, ...params });
   }
 
   const pendingConsents = () =>
@@ -695,14 +661,32 @@ export function ProjectPage(props: {
     selection,
     tabs: projectTabs,
     session: setActiveSessionId,
-    blocked: () => !!activeSessionId() || fileStageDirty() || topTab() !== 'home' || !!pendingPdfPrompt(),
+    blocked: () => !!activeSessionId() || fileStageDirty() || topTab() !== 'home' || !!visit().pending(),
     open: handleSelectEntry,
     restore: (entry, secondary) => {
       setSelection(entry);
-      setChatMode(secondary ? 'minimized' : 'split');
+      setChatMode(secondary ? 'minimized' : readingChatMode('full', entry));
       props.onCollapseGlobalSidebar?.();
     },
   });
+  createKeyedEffect(
+    () => JSON.stringify([topTab(), zenMode(), chatMode(), selection()?.relPath, activeEntity(), activeSessionId()]),
+    () => {
+      const action = visit().pending();
+      if (
+        action &&
+        (topTab() !== 'home' ||
+          zenMode() ||
+          chatMode() === 'minimized' ||
+          action.source !== selection()?.relPath ||
+          action.entity.id !== activeEntity().id ||
+          action.entity.kind !== activeEntity().kind ||
+          action.sessionId !== activeSessionId())
+      )
+        visit().cancel();
+    },
+  );
+  const displayedChatMode = () => chatWithDocuments(chatMode(), Boolean(projectTabs.secondarySelection()));
   const leadBot = () => props.bots.find((b) => b.id === currentProject().leadBotId);
   const allProjects = () => props.projects ?? [props.project];
 
@@ -904,6 +888,7 @@ export function ProjectPage(props: {
                 <ProjectLeftRail
                   memory={memory}
                   dirty={fileStageDirty()}
+                  dirtyCompanion={fileStageDirty() ? dirtyCompanion() : undefined}
                   defaultDir={detail.data()?.obsidianConfig?.newFileFolderPath}
                   onRevealTree={() => {
                     setRailTab('files');
@@ -1008,7 +993,10 @@ export function ProjectPage(props: {
                         quoteEntries([{ kind: 'file', relPath }], `${promptPrefix}\n\n> ${selectedText}`)
                       }
                       onQuoteFileToChat={(relPath) => quoteEntries([{ kind: 'file', relPath }])}
-                      onDirtyChange={setFileStageDirty}
+                      onDirtyChange={(dirty, path) => {
+                        setDirtyCompanion(path);
+                        setFileStageDirty(dirty);
+                      }}
                       onFileMutated={() => setFileRefreshTick((v) => v + 1)}
                       onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
                       onAskPdfPrompt={handleAskPdfPrompt}
@@ -1016,7 +1004,7 @@ export function ProjectPage(props: {
                   )}
                 </Show>
 
-                <Show when={selection() && chatMode() === 'split'}>
+                <Show when={selection() && displayedChatMode() === 'split'}>
                   <div
                     class={['project-split-resizer', { 'is-dragging': resizingTarget() === 'split' }]}
                     onPointerDown={(e) => startPaneResize('split', e)}
@@ -1041,18 +1029,19 @@ export function ProjectPage(props: {
                   activeSessionId={activeSessionId()}
                   onChangeSession={setActiveSessionId}
                   onOpenSettings={() => setSettingsOpen(true)}
-                  onCreateFreshSession={() => void handleNewConversation()}
+                  onCreateFreshSession={() => handleNewConversation()}
                   selection={selection()}
                   actions={detail.data()?.manifest?.actions ?? []}
                   inboxDir={detail.data()?.manifest?.inboxDir ?? ''}
-                  externalInsert={externalInsert()}
+                  visit={visit()}
+                  suspended={!workspace.ready() || zenMode() || topTab() !== 'home'}
                   onOpenTab={setTopTab}
                   onSelectEntry={handleSelectEntry}
                   onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
                   onOpenLocalPath={(rawPath, senderBotId) => handleOpenProjectLocalPath(rawPath, senderBotId)}
                   onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
-                  pendingPrompt={pendingPdfPrompt()}
-                  chatMode={selection() ? chatMode() : 'full'}
+                  chatMode={selection() ? displayedChatMode() : 'full'}
+                  hasSecondary={Boolean(projectTabs.secondarySelection())}
                   onChangeChatMode={setChatMode}
                   splitWidth={splitChatWidth()}
                 />

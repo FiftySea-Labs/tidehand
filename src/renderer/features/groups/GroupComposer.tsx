@@ -22,9 +22,11 @@ import {
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
+import { appendPrompt, useProjectChatDraft } from '../../shared/composer/project-chat-draft';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import { usePreferences } from '../../i18n/preferences';
+import { useChatSendAccess } from '../../shared/composer/chat-send-access';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { Icon } from '../../ui/icons';
 import { useToastBottomAnchor } from '../../ui/toast';
@@ -70,11 +72,13 @@ export function GroupComposer(props: {
   onDraftCleared?: () => void;
 }) {
   const { t, language } = usePreferences();
-  const [draft, setDraft] = createSignal('');
+  const projectDraft = useProjectChatDraft();
+  const access = useChatSendAccess();
+  const [draft, setDraft] = projectDraft?.text ?? createSignal('');
   const [caretPos, setCaretPos] = createSignal(0);
   const [selEndPos, setSelEndPos] = createSignal(0);
-  const [trackedMentions, setTrackedMentions] = createSignal<TrackedDraftMention[]>([]);
-  const [trayContextRefs, setTrayContextRefs] = createSignal<TrayContextRef[]>([]);
+  const [trackedMentions, setTrackedMentions] = projectDraft?.mentions ?? createSignal<TrackedDraftMention[]>([]);
+  const [trayContextRefs, setTrayContextRefs] = projectDraft?.tray ?? createSignal<TrayContextRef[]>([]);
   const [mentionCategory, setMentionCategory] = createSignal<MentionFilterCategory>('all');
   const [drillDir, setDrillDir] = createSignal<string>();
   const [paletteIndex, setPaletteIndex] = createSignal(0);
@@ -146,10 +150,10 @@ export function GroupComposer(props: {
     },
   );
 
-  // Reset draft tracking when switching group chats.
   createKeyedEffect(
     () => props.groupChat.id,
     () => {
+      if (projectDraft) return;
       setTrackedMentions([]);
       setTrayContextRefs([]);
       setDrillDir(undefined);
@@ -344,6 +348,16 @@ export function GroupComposer(props: {
     const wire = serialized.wireText.trim();
     const refs = serialized.contextRefs;
     if (!wire && refs.length === 0) return;
+    if (projectDraft) {
+      // The visit owns rollback even after this composer unmounts.
+      setSyntheticSlashOpen(false);
+      setDismissedTriggerKey(undefined);
+      setCaretPos(0);
+      setSelEndPos(0);
+      void props.onSend(wire, refs.length ? refs : undefined);
+      return;
+    }
+    const accessAtSubmit = access();
     const groupIdAtSubmit = props.groupChat.id;
     const sessionIdAtSubmit = props.sessionId;
     const snapshotDraft = draft();
@@ -358,7 +372,12 @@ export function GroupComposer(props: {
     setSelEndPos(0);
     const result = props.onSend(wire, refs.length ? refs : undefined);
     const restoreIfClean = () => {
-      if (props.groupChat.id !== groupIdAtSubmit || props.sessionId !== sessionIdAtSubmit) return;
+      if (
+        accessAtSubmit !== access() ||
+        props.groupChat.id !== groupIdAtSubmit ||
+        props.sessionId !== sessionIdAtSubmit
+      )
+        return;
       if (draft().trim().length > 0 || trackedMentions().length > 0 || trayContextRefs().length > 0) return;
       setDraft(snapshotDraft);
       if (snapshotTracked.length > 0) setTrackedMentions(snapshotTracked);
@@ -475,7 +494,7 @@ export function GroupComposer(props: {
     () => props.onRegisterDraftSetter,
     (register) => {
       register?.((next: string) => {
-        setDraft(next);
+        setDraft((prev) => (projectDraft ? appendPrompt(prev, next) : next));
         queueMicrotask(() => editorHandle?.focus());
       });
     },

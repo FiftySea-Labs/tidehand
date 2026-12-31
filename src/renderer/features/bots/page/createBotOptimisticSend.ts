@@ -2,6 +2,9 @@ import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import type { ModelSelection, Run } from '../../../../shared/host';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
+import { createFirstSessionQueue } from '../../../shared/composer/first-session';
+import { useChatSendAccess } from '../../../shared/composer/chat-send-access';
+import type { ProjectChatDraft } from '../../../shared/composer/project-chat-draft';
 import { invoke, refreshHostScopes, requestId } from '../../../app/host';
 import { clearManualMarkUnreadSuppression } from '../../../app/unread-suppression';
 import { collectA2uiBlocksFromMessages } from '../../../shared/execution/a2ui';
@@ -35,6 +38,7 @@ export interface CreateBotOptimisticSendOptions {
   botId: () => string;
   sessionId: () => string | undefined;
   projectId?: () => string | undefined;
+  projectDraft?: ProjectChatDraft | null;
   isArchived: () => boolean;
   isBurningAnnotations: () => boolean;
   isRemote: () => boolean;
@@ -68,7 +72,14 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
   const [optimisticRuns, setOptimisticRuns] = createSignal<OptimisticRunStub[]>([]);
   const [sendError, setSendError] = createSignal<unknown>();
   const reconciledIds = createReconciledOptimisticIdTracker();
-  const pendingNewSessionByBot = new Map<string, Promise<string | undefined>>();
+  const access = useChatSendAccess();
+  createEffect(access, (key, previous) => {
+    if (previous === undefined || key === previous) return;
+    setOptimisticMessages([]);
+    setOptimisticRuns([]);
+    setSendError(undefined);
+  });
+  const firstSession = options.projectDraft?.firstSession?.queue ?? createFirstSessionQueue();
   const activeTimers = new Set<ReturnType<typeof setTimeout>>();
   let disposed = false;
 
@@ -136,8 +147,10 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     contextRefs?: StructuredContextRef[],
     sessionModelOverride?: ModelSelection,
     composerControl?: BotComposerSendControl,
+    independent = false,
   ): Promise<boolean> {
-    const extraRefs = options.extraContextRefs?.() ?? [];
+    if (disposed) return false;
+    const extraRefs = independent ? [] : (options.extraContextRefs?.() ?? []);
     const mergedContextRefs: StructuredContextRef[] = [];
     const seenContextRefKeys = new Set<string>();
     for (const ref of [...(contextRefs ?? []), ...extraRefs]) {
@@ -154,25 +167,33 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       return false;
     }
 
+    const accessAtSend = access();
+    const scopedProjectId = options.projectId?.();
+    const sameHost = () => access() === accessAtSend;
     const botIdAtSend = options.botId();
     const sessionIdAtSend = options.sessionId();
+    const pendingKey = JSON.stringify([accessAtSend, scopedProjectId, botIdAtSend]);
     const sessionKeyAtSend = `${botIdAtSend}:${sessionIdAtSend ?? ''}`;
-    const replySnapshot = options.replyTo();
+    const replySnapshot = independent ? undefined : options.replyTo();
     const replyId = replySnapshot?.id;
+    const versionAtSend = options.projectDraft?.version();
     const draftSnapshot = options.draft();
-    const attachmentsSnapshot = options.stagedAttachments();
+    const attachmentsSnapshot = independent ? [] : options.stagedAttachments();
     const annotationsSnapshot = options.stagedAnnotations();
     const surfaceBlocksSnapshot = collectA2uiBlocksFromMessages(transcript());
 
     setSendError(undefined);
     let finalIds = attachmentIds;
     try {
-      finalIds = await options.resolveAttachmentsWithBurnIn(attachmentIds);
+      if (!independent) finalIds = await options.resolveAttachmentsWithBurnIn(attachmentIds);
     } catch {
       options.onAnnotationBurnFailed();
       return false;
     }
 
+    if (disposed || !sameHost() || botIdAtSend !== options.botId() || sessionIdAtSend !== options.sessionId())
+      return false;
+    if (!independent && options.projectDraft?.version() !== versionAtSend) return false;
     const clientReqId = requestId();
     const optimisticEntry = createOptimisticBotMessageEntry({
       botId: botIdAtSend,
@@ -212,41 +233,40 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     } else {
       setOptimisticMessages((prev) => [...prev, directReplyOptimisticEntry]);
     }
-    options.setDraft('');
-    options.setStagedAttachments([]);
-    options.setStagedAnnotations({});
-    options.setReplyTo(undefined);
-    composerControl?.clearExtras();
-    options.onBeforeSendClear?.();
+    options.projectDraft?.firstSession?.start();
+    const restoreProject = independent ? undefined : options.projectDraft?.clearForSend(composerControl?.clearExtras);
+    if (!independent && !restoreProject) {
+      options.setDraft('');
+      options.setStagedAttachments([]);
+      options.setStagedAnnotations({});
+      options.setReplyTo(undefined);
+      composerControl?.clearExtras();
+      options.onBeforeSendClear?.();
+    }
     options.pinToBottom();
 
     // Serialize concurrent sends in a brand-new session (`sessionId === undefined`) so fast follow-up
     // messages share the first send's newly created session rather than splitting into two sessions.
     let effectiveSessionId = sessionIdAtSend;
-    let resolveOwnNewSession: ((sid: string | undefined) => void) | undefined;
-    let ownNewSessionPromise: Promise<string | undefined> | undefined;
-    if (!effectiveSessionId) {
-      const inflight = pendingNewSessionByBot.get(botIdAtSend);
-      if (inflight) {
-        effectiveSessionId = await inflight;
-        if (effectiveSessionId) {
-          setOptimisticMessages((prev) =>
-            prev.map((entry) =>
-              entry.localId === optimisticEntry.localId ? { ...entry, sessionId: effectiveSessionId } : entry,
-            ),
-          );
-        }
+    let finishCreation: ((sessionId?: string) => void) | undefined;
+    while (!effectiveSessionId) {
+      const claim = firstSession.claim(pendingKey);
+      if ('finish' in claim) {
+        finishCreation = claim.finish;
+        break;
       }
-      if (!effectiveSessionId) {
-        ownNewSessionPromise = new Promise<string | undefined>((resolve) => {
-          resolveOwnNewSession = resolve;
-        });
-        pendingNewSessionByBot.set(botIdAtSend, ownNewSessionPromise);
+      effectiveSessionId = await claim.wait;
+      if (!sameHost()) return false;
+      if (!disposed && effectiveSessionId) {
+        setOptimisticMessages((prev) =>
+          prev.map((entry) =>
+            entry.localId === optimisticEntry.localId ? { ...entry, sessionId: effectiveSessionId } : entry,
+          ),
+        );
       }
     }
 
     try {
-      const scopedProjectId = options.projectId?.();
       const result = await invoke<{
         sessionId: string;
         messageId?: string;
@@ -269,7 +289,9 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       });
 
       const resolvedSessionId = result.sessionId || effectiveSessionId;
-      resolveOwnNewSession?.(resolvedSessionId);
+      finishCreation?.(resolvedSessionId);
+      if (!sameHost()) return true;
+      if (!sessionIdAtSend && resolvedSessionId) options.projectDraft?.firstSession?.bind(resolvedSessionId);
       if (disposed) {
         refreshHostScopes(
           result.resolvedAttentionId
@@ -356,7 +378,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       const stillInOriginalView = options.botId() === botIdAtSend && options.sessionId() === sessionIdAtSend;
       if (stillInOriginalView) {
         options.pinToBottom();
-        if (resolvedSessionId) {
+        if (resolvedSessionId && (!independent || resolvedSessionId !== sessionIdAtSend)) {
           options.onSessionResolved?.(
             botIdAtSend,
             resolvedSessionId,
@@ -376,7 +398,9 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       );
       return true;
     } catch (failure) {
-      resolveOwnNewSession?.(undefined);
+      finishCreation?.();
+      if (!sameHost()) return false;
+      restoreProject?.();
       if (disposed) return false;
       setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
       if (optimisticQueuedRunId) {
@@ -384,6 +408,8 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       }
       setSendError(failure);
       if (
+        !independent &&
+        !restoreProject &&
         shouldRollbackComposerDraft({
           sessionKeyAtSend,
           currentSessionKey: `${options.botId()}:${options.sessionId() ?? ''}`,
@@ -399,10 +425,6 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
         composerControl?.restoreExtras();
       }
       return false;
-    } finally {
-      if (ownNewSessionPromise && pendingNewSessionByBot.get(botIdAtSend) === ownNewSessionPromise) {
-        pendingNewSessionByBot.delete(botIdAtSend);
-      }
     }
   }
 
@@ -413,5 +435,15 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     mergeRuns,
     isSettledOptimisticMessage,
     send,
+    // PDF actions have their own source and never consume or restore the user's pending message.
+    sendProjectPrompt: (text: string, source: string) =>
+      send(
+        text,
+        [],
+        [{ kind: 'file', id: source, label: source.split('/').pop() || source }],
+        undefined,
+        undefined,
+        true,
+      ),
   };
 }
