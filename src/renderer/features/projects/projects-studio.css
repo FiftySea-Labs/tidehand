@@ -258,6 +258,14 @@
   padding: 10px 10px 8px;
 }
 
+.project-rail-switch-wrap .project-sliding-tabs.is-full {
+  grid-auto-columns: minmax(max-content, 1fr);
+}
+
+.project-rail-switch-wrap .project-sliding-tabs.is-sm .project-sliding-tab {
+  padding-inline: 3px;
+}
+
 .project-split-resizer {
   position: relative;
   width: 5px;
