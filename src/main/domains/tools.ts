@@ -58,7 +58,8 @@ import {
   startTccStallWatchdog,
 } from './tools/tcc-guard';
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
-import { createToolStepRecorder, isProjectMemoryCall } from './tools/step-recorder';
+import { isProjectMemoryCall, isProjectMemoryResult, isProtectedMemoryOutput } from '../tools/project-memory-privacy';
+import { createToolStepRecorder } from './tools/step-recorder';
 import type { ToolExecutionContext } from '../tools/types';
 import { hasSecretAskUserInput, REDACTED_SECRET_INPUT_PLACEHOLDER } from './ask-user-tool';
 import { ATTACH_FILE_SPEC, executeAttachFile } from './attach-file-tool';
@@ -92,6 +93,7 @@ import {
   TOOL_SEARCH_NAME,
   toolCallSchema,
 } from './tool-registry';
+import { assertLiveProjectScope } from '../policy/workspace-scope';
 import { createToolResultCache, READ_TOOL_RESULT_SPEC } from './tool-result-cache';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC } from './web-search';
@@ -905,6 +907,7 @@ export function createTools(
     if (callSignal?.aborted) {
       throw new HostError('EXECUTION_CANCELLED');
     }
+    assertLiveProjectScope(store, execution.run, execution.prepared);
     const directNames = new Set((execution.prepared.tools ?? []).map((tool) => tool.name));
     const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
       ? (execution.prepared.metadata.deferredToolNames as string[])
@@ -946,11 +949,12 @@ export function createTools(
     if (previous && previous.fingerprint !== fingerprint) throw new HostError('TOOL_REQUEST_CONFLICT');
     // Memory reads have a bounded, structured response. Never flatten them into
     // generic pages or serve a previous authorization via a repeated call ID.
-    const sensitiveRead = isProjectMemoryCall(effectiveName, effectiveInput);
+    let sensitiveRead = isProjectMemoryCall(effectiveName, effectiveInput);
     const pending = active.get(key);
     if (sensitiveRead && (previous || pending || completed.has(key))) throw new HostError('TOOL_RESULT_UNAVAILABLE');
     const replay = completed.get(key) ?? (pending ? await pending : undefined);
     if (replay) {
+      if (replay.ok && isProjectMemoryResult(replay.result)) throw new HostError('TOOL_RESULT_UNAVAILABLE');
       if (replay.ok) return replay.result;
       throw replay.error;
     }
@@ -1068,6 +1072,7 @@ export function createTools(
         if (name !== INVOKE_FLOW_TOOL_DEF.name) {
           reconcileDirectFlowToolSuccess(scopedExecution, effectiveName, availableNames);
         }
+        sensitiveRead ||= isProjectMemoryResult(rawResult);
         const secretAskUser = hasSecretAskUserInput(effectiveName, effectiveInput);
         startStep();
         const result =
@@ -1163,7 +1168,8 @@ export function createTools(
     store.remove(T.schedule_open_item_stage, run.id);
   }
 
-  function spillToolOutput(runId: string, toolName: string, rawText: string): { resultId: string } {
+  function spillToolOutput(runId: string, toolName: string, rawText: string): { resultId: string } | undefined {
+    if (isProtectedMemoryOutput(toolName, rawText)) return undefined;
     return toolResultCache.cacheRawText(runId, toolName, rawText);
   }
 

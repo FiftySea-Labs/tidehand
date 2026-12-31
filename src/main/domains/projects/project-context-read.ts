@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { HostError, type Execution, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
+import { assertLiveProjectScope, resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import { OWNER_PRINCIPAL_ID, resolveRunPrincipalId, type PrincipalAclPolicy } from '../../remote/acl';
 import { isInteractiveTrustedOwnerRun, isNativeGroupChatRun } from '../trusted-policy';
 import type { Session } from '../bots/types';
@@ -75,6 +75,7 @@ export function assertShellProjectBinding(store: Store, execution: Execution, wo
     run.request.origin?.ephemeralSubagent
   )
     return;
+  assertLiveProjectScope(store, run, prepared);
   const session = liveSession(store, execution);
   const id = prepared.metadata?.projectId;
   if (!id && !workspaceId && !session?.projectId) return;
@@ -177,7 +178,6 @@ export function prepareProjectContextRead(
     return {
       ok: true,
       shellExecuted: false,
-      source: 'project_memory_read',
       ...(plan.instructions ? { instructions } : {}),
       ...memory,
     };

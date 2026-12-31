@@ -1,3 +1,4 @@
+import { isProtectedMemoryOutput } from '../tools/project-memory-privacy';
 import type { Data } from '../../shared/host';
 import { DEFAULT_MODEL_CONTEXT_WINDOW } from './metadata-catalog';
 
@@ -68,6 +69,13 @@ function readToolText(raw: unknown): string {
 }
 
 function buildDeterministicToolStub(toolName: string, rawText: string, spillToCache?: ContinuationSpillFn): string {
+  if (isProtectedMemoryOutput(toolName, rawText)) {
+    return JSON.stringify({
+      toolName: 'project_memory_read',
+      compactedInContinuation: true,
+      hint: 'Project memory omitted. Request a fresh scoped read if still authorized.',
+    });
+  }
   const trimmed = rawText.trim();
   // Preserve spill pointer cleanly when the result already overflowed into tool-result-cache.
   if (trimmed.startsWith('{') && trimmed.includes('"overflowTruncated"') && trimmed.includes('"resultId"')) {
@@ -126,6 +134,17 @@ function buildDeterministicToolStub(toolName: string, rawText: string, spillToCa
  */
 export class ContinuationCompactor {
   readonly #lockedStubs = new Map<string, string>();
+  readonly #memoryCalls = new Set<string>();
+
+  protectMemoryCall(...ids: string[]): void {
+    for (const id of ids) this.#memoryCalls.add(id);
+  }
+
+  #stub(callId: string, text: string, names: ReadonlyMap<string, string>): string {
+    const toolName = this.#memoryCalls.has(callId) ? 'project_memory_read' : (names.get(callId) ?? 'tool');
+    return buildDeterministicToolStub(toolName, text, this.#spillToCache);
+  }
+
   readonly #policy: { triggerChars: number; targetChars: number; keepRecentTools: number };
   readonly #spillToCache?: ContinuationSpillFn;
 
@@ -162,8 +181,7 @@ export class ContinuationCompactor {
     for (let i = 0; i < evictableCount && totalChars > this.#policy.targetChars; i += 1) {
       const entry = toolEntries[i]!;
       if (this.#lockedStubs.has(entry.callId)) continue;
-      const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
-      const stub = buildDeterministicToolStub(toolName, entry.text, this.#spillToCache);
+      const stub = this.#stub(entry.callId, entry.text, toolNameByCallId);
       if (stub.length < entry.text.length) {
         this.#lockedStubs.set(entry.callId, stub);
         cloned[entry.idx]!.content = stub;
@@ -202,8 +220,7 @@ export class ContinuationCompactor {
     for (let i = 0; i < evictableCount && totalChars > this.#policy.targetChars; i += 1) {
       const entry = toolEntries[i]!;
       if (this.#lockedStubs.has(entry.callId)) continue;
-      const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
-      const stub = buildDeterministicToolStub(toolName, entry.text, this.#spillToCache);
+      const stub = this.#stub(entry.callId, entry.text, toolNameByCallId);
       if (stub.length < entry.text.length) {
         this.#lockedStubs.set(entry.callId, stub);
         cloned[entry.idx]!.output = stub;
@@ -268,8 +285,7 @@ export class ContinuationCompactor {
     for (let i = 0; i < evictableCount && totalChars > this.#policy.targetChars; i += 1) {
       const entry = toolEntries[i]!;
       if (this.#lockedStubs.has(entry.callId)) continue;
-      const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
-      const stub = buildDeterministicToolStub(toolName, entry.text, this.#spillToCache);
+      const stub = this.#stub(entry.callId, entry.text, toolNameByCallId);
       if (stub.length < entry.text.length) {
         this.#lockedStubs.set(entry.callId, stub);
         const targetBlock = (cloned[entry.msgIdx]!.content as Data[])[entry.blockIdx]!;

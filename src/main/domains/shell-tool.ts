@@ -51,6 +51,7 @@ import {
 } from './trusted-policy';
 import type { Vault } from './vault';
 import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
+import { snapshotProjectDirectories } from './projects/guarded-read';
 import { assertShellProjectBinding, prepareProjectContextRead } from './projects/project-context-read';
 import { resolveExecutorWorkspace } from './workspace-tools';
 
@@ -171,6 +172,7 @@ export interface ShellAccessContext {
 }
 
 export interface ShellExecutionPreparation {
+  assertProjectCurrent?: () => void;
   networkRequested?: boolean;
   command: string;
   realWorkspace: string;
@@ -436,6 +438,8 @@ export async function prepareShellExecution(params: {
   if (headlessChromeMatch) {
     throw new HostError('MACOS_HEADLESS_CHROME_BLOCKED', buildMacosHeadlessChromeBlockedDetails(headlessChromeMatch));
   }
+  const projectRoot = ws.projectId && ws.projectRootPath ? ws.projectRootPath : undefined;
+  const verifyRoot = projectRoot ? snapshotProjectDirectories(projectRoot) : undefined;
   const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, params.cwd, execution.signal);
   if (
     ws.excludedSubdirs &&
@@ -452,6 +456,21 @@ export async function prepareShellExecution(params: {
   const allowedSkillDirs = isOwnerSkillEligible
     ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
     : [];
+  verifyRoot?.();
+  const verifyDirectories = projectRoot ? snapshotProjectDirectories(projectRoot, realCwd) : undefined;
+  const assertProjectCurrent = projectRoot
+    ? () => {
+        assertShellProjectBinding(store, execution, ws.projectId);
+        const current = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
+        if (
+          current.projectId !== ws.projectId ||
+          current.projectRootPath !== projectRoot ||
+          current.policy !== ws.policy
+        )
+          throw new HostError('RESOURCE_OUT_OF_SCOPE');
+        verifyDirectories?.();
+      }
+    : undefined;
   const assessment = assessShellCommand(command, realWorkspace, allowedSkillDirs.length ? allowedSkillDirs : undefined);
   const shellAccess = resolveEffectiveShellAccess(principalPolicy);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
@@ -696,6 +715,7 @@ export async function prepareShellExecution(params: {
     realWorkspace,
     realCwd,
     displayCwd,
+    assertProjectCurrent,
     assessment,
     plan,
     allowNetwork,
@@ -852,6 +872,7 @@ export async function executeRunShell(
       live.isGroupChannel
     )
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    preparation.assertProjectCurrent?.();
     intent();
     return readContext();
   }
@@ -874,6 +895,7 @@ export async function executeRunShell(
   return new Promise<Data>((resolvePromise, rejectPromise) => {
     let child: ReturnType<typeof spawn>;
     try {
+      preparation.assertProjectCurrent?.();
       child = spawn(plan.command, plan.args, {
         cwd: realCwd,
         env,
@@ -883,6 +905,10 @@ export async function executeRunShell(
     } catch (error) {
       scrubInjectedEnv();
       resolvedVaultSecrets.length = 0;
+      if (error instanceof HostError) {
+        rejectPromise(error);
+        return;
+      }
       rejectPromise(
         new HostError('TOOL_EXECUTION_FAILED', {
           reason: error instanceof Error ? error.message.slice(0, 200) : 'Failed to spawn shell process.',

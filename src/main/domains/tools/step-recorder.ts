@@ -3,13 +3,7 @@ import { buildRedactedInputPreview, formatToolStepSummary } from '../../tools/re
 import { formatToolStepLabel } from '../../tools/step-labels';
 import { crossTools } from './types';
 
-export function isProjectMemoryCall(name: string, input: Data): boolean {
-  return (
-    name === 'project_memory_read' ||
-    (name === 'run_shell' &&
-      [input.command, input.cwd].some((value) => typeof value === 'string' && /\.tidehand[\\/]memory\b/iu.test(value)))
-  );
-}
+import { isProjectMemoryCall } from '../../tools/project-memory-privacy';
 
 // Defer the first event until the host selects the actual read or shell route.
 // Never persist a memory command, file name or body in step previews.

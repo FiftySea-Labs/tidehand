@@ -1,3 +1,4 @@
+import { assertLiveProjectScope } from '../policy/workspace-scope';
 import type { createAttention } from '../runtime/attention';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { isSessionInPrivacyIsolatedProject } from '../policy/project-privacy';
@@ -1111,6 +1112,7 @@ export function createDomains(
         return;
       }
       if (run.request.trigger === 'follow_up') followUps.check(run);
+      assertLiveProjectScope(store, run, prepared);
       tools.validatePrepared(run, prepared, context);
       if (run.startedAt) {
         // Mid-run security liveness check: verify executor is not archived/removed from group

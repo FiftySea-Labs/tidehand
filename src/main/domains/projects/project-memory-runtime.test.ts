@@ -39,6 +39,7 @@ test('large project context stays structured and cannot be paged or replayed aft
   writeFileSync(join(rootPath, 'PROJECT.md'), 'Project notes');
   const input = { command: 'cat PROJECT.md && cat .tidehand/memory/topic.md && ls .tidehand/memory/' };
   let result: Data | undefined;
+  const wrapped: Data[] = [];
   let replayError: string | undefined;
   runtime.configure(domains, {
     handlers: {},
@@ -47,6 +48,14 @@ test('large project context stays structured and cannot be paged or replayed aft
       execution.phase(attempt, 'send_intent', {});
       execution.phase(attempt, 'accepted', {});
       result = (await execution.callTool(attempt, 'read', 'run_shell', input)) as Data;
+      for (const alias of [{ arguments: input }, { input }, { arguments: JSON.stringify(input) }, input]) {
+        wrapped.push(
+          (await execution.callTool(attempt, 'wrapped-' + wrapped.length, 'tool_call', {
+            name: 'run_shell',
+            ...alias,
+          })) as Data,
+        );
+      }
       await domains.handlers['projects.archive']({ projectId: project.id });
       try {
         await execution.callTool(attempt, 'read', 'run_shell', input);
@@ -83,7 +92,9 @@ test('large project context stays structured and cannot be paged or replayed aft
   assert.equal(result?.content, body);
   assert.ok(Array.isArray(result?.files));
   assert.equal(result?.resultId, undefined);
-  assert.equal(replayError, 'TOOL_RESULT_UNAVAILABLE');
+  assert.equal(wrapped.length, 4);
+  for (const value of wrapped) assert.deepEqual(value, result);
+  assert.ok(replayError === 'TOOL_RESULT_UNAVAILABLE' || replayError === 'RESOURCE_OUT_OF_SCOPE');
   for (const name of ['runs.get', 'runs.listAllSteps', 'runs.events']) {
     const snapshot = JSON.stringify(await runtime.handlers[name]({ runId }));
     assert.match(snapshot, /project_memory_read/);

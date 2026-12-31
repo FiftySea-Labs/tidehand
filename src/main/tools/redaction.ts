@@ -1,3 +1,4 @@
+import { normalizeToolCallInput } from '../../shared/tool-call-args';
 import type { Data } from '../../shared/host';
 import { redactOutboundText, redactValue } from '../diagnostics/redact';
 import { sanitizeLoneSurrogates } from '../../shared/json-surrogate-sanitizer';
@@ -60,6 +61,12 @@ export function unwrapDeferredToolCall(
     return { effectiveName: name, effectiveInput: input, isWrapper: false };
   }
 
+  if (
+    wrapperKind === TOOL_CALL_WRAPPER &&
+    !('args' in input && input.arguments === undefined && input.input === undefined)
+  ) {
+    input = normalizeToolCallInput(input) as Data;
+  }
   let rawInnerName: unknown;
   if (wrapperKind === TOOL_CALL_WRAPPER) {
     rawInnerName =

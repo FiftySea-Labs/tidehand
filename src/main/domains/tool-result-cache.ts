@@ -1,3 +1,4 @@
+import { isProtectedMemoryOutput, isProjectMemoryResult } from '../tools/project-memory-privacy';
 import { z } from 'zod';
 import { HostError, type Data } from '../../shared/host';
 import { id } from './common';
@@ -288,6 +289,7 @@ export function createToolResultCache() {
   const byRun = new Map<string, Map<string, CachedToolResult>>();
 
   function storeSpillEntry(runId: string, toolName: string, fullText: string): string {
+    if (isProtectedMemoryOutput(toolName, fullText)) throw new HostError('TOOL_RESULT_UNAVAILABLE');
     let bucket = byRun.get(runId);
     if (!bucket) {
       bucket = new Map();
@@ -308,6 +310,7 @@ export function createToolResultCache() {
   }
 
   function spillIfNeeded(runId: string, toolName: string, result: unknown, spillEligible?: boolean): unknown {
+    if (isProjectMemoryResult(result)) return result;
     if (!isSpillEligibleTool(toolName, spillEligible)) return result;
     if (result === null || result === undefined) return result;
 
@@ -393,7 +396,7 @@ export function createToolResultCache() {
       READ_TOOL_RESULT_SPEC.inputSchema,
     );
     const entry = byRun.get(runId)?.get(parsed.resultId);
-    if (!entry) {
+    if (!entry || isProtectedMemoryOutput(entry.toolName, entry.text)) {
       throw new HostError('TOOL_RESULT_NOT_FOUND', {
         resultId: parsed.resultId,
         reason: 'Cached tool result not found or already expired for this run.',

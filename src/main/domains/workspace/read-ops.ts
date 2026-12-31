@@ -3,6 +3,9 @@ import { constants as fsConstants, type Stats } from 'node:fs';
 import { open, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
+import { checkedProjectFile, snapshotProjectDirectories } from '../projects/guarded-read';
+import { assertLiveProjectScope } from '../../policy/workspace-scope';
+import { readBoundedUtf8File } from '../../platform/safe-fs';
 import { isPathInExcludedSubdir } from '../../policy/project-scope';
 import { isWithinWorkspace } from '../../policy/sensitive-paths';
 import { collectActiveManagedSkillDirs } from '../../policy/skill-paths';
@@ -327,6 +330,19 @@ export async function executeReadFile(
       ? execution.prepared.metadata.runOutputDir
       : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+  assertLiveProjectScope(store, execution.run, execution.prepared);
+  const requested = resolve(ws.workspacePath ?? '.', input.path);
+  const projectRoots = [
+    ...(ws.projectRootPath ? [ws.projectRootPath] : []),
+    ...(ws.secondaryWorkspaces ?? []).filter((entry) => entry.kind === 'project').map((entry) => entry.rootPath),
+  ];
+  const projectRoot = projectRoots.find((root) => within(root, requested));
+  const currentRoot = ws.projectRootPath ?? projectRoot;
+  const recheck = currentRoot ? snapshotProjectDirectories(currentRoot) : undefined;
+  const checkScope = () => {
+    assertLiveProjectScope(store, execution.run, execution.prepared);
+    recheck?.();
+  };
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
@@ -486,9 +502,25 @@ export async function executeReadFile(
   ) {
     throwSensitivePathBlocked(realPath);
   }
+  checkScope();
   options?.onIntent?.();
 
+  // Resolve authorization first, then open project instructions through the same
+  // canonical, single-link path used for prompt injection, including line slices.
+  const isInstructions = (path: string) => /^(?:PROJECT|AGENTS|CLAUDE)\.md$/iu.test(basename(path));
+  const instructionRoot = projectRoot ?? projectRoots.find((root) => within(root, realPath));
+  if (instructionRoot && (isInstructions(requested) || isInstructions(realPath))) {
+    if (requested !== realPath || !checkedProjectFile(requested)) throwSensitivePathBlocked(requested);
+    const sliced = input.startLine !== undefined || input.endLine !== undefined;
+    const { text } = readBoundedUtf8File(requested, instructionRoot, sliced ? MAX_SEARCH_FILE_BYTES : MAX_READ_BYTES, {
+      requireCanonicalPath: true,
+    });
+    checkScope();
+    recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
+    return sliced ? sliceBoundedText(text, input.startLine, input.endLine) : { text };
+  }
   if (await isPdfTarget(realPath, execution.signal)) {
+    checkScope();
     const extracted = extractPdfText(realPath);
     const sliced = sliceBoundedText(extracted.text, input.startLine, input.endLine);
     recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
@@ -513,6 +545,7 @@ export async function executeReadFile(
     const content = await readBoundedFileAsync(realPath, matchedRoot.root, MAX_READ_BYTES, {
       signal: execution.signal,
     });
+    checkScope();
     recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
     return {
       text: content,
@@ -523,6 +556,7 @@ export async function executeReadFile(
   const fullText = await readBoundedFileAsync(realPath, matchedRoot.root, MAX_SEARCH_FILE_BYTES, {
     signal: execution.signal,
   });
+  checkScope();
   recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
   return sliceBoundedText(fullText, input.startLine, input.endLine);
 }

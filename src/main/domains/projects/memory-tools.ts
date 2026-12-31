@@ -8,7 +8,11 @@ import {
   isExecutorBoundToProject,
   isPathInExcludedSubdir,
 } from '../../policy/project-scope';
-import { invalidBotProjectScope, resolveActiveProjectForRun } from '../../policy/workspace-scope';
+import {
+  assertLiveProjectScope,
+  invalidBotProjectScope,
+  resolveActiveProjectForRun,
+} from '../../policy/workspace-scope';
 import {
   getProjectExcludedSubdirs,
   getProjectGrantMode,
@@ -244,6 +248,7 @@ export function readScopedProjectMemory(
   if (!request.listOnly && hidden(fileName)) throw new HostError('FILE_NOT_FOUND');
   const target = request.listOnly ? undefined : readProjectMemoryFile(project.rootPath, fileName);
   return {
+    source: 'project_memory_read',
     projectId: project.id,
     projectName: project.name,
     writable,
@@ -265,6 +270,7 @@ export interface ExecuteProjectMemoryToolParams {
 
 export function executeProjectMemoryTool(params: ExecuteProjectMemoryToolParams): unknown {
   const { store, execution, ctx, name, input, intent, controlActions, markProjectInternalWrite } = params;
+  assertLiveProjectScope(store, execution.run, execution.prepared);
   const preparedProjectId =
     typeof execution.prepared.metadata?.projectId === 'string' ? execution.prepared.metadata.projectId : undefined;
   const priv = resolveProjectMemoryRunPrivilege(store, execution.run, preparedProjectId, ctx.principalPolicy);

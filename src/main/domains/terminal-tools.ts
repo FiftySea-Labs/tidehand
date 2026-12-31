@@ -631,6 +631,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
 
     try {
       assertActiveCap(runId, sessionId, keepAliveAfterRun);
+      preparation.assertProjectCurrent?.();
     } catch (capError) {
       scrubInjectedEnv();
       resolvedVaultSecrets.length = 0;

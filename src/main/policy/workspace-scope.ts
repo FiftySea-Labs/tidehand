@@ -1,6 +1,13 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { HostError, type ExecutorPermissionPolicy, type Item, type Run, type Store } from '../../shared/host';
+import {
+  HostError,
+  type PreparedRun,
+  type ExecutorPermissionPolicy,
+  type Item,
+  type Run,
+  type Store,
+} from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
@@ -208,6 +215,30 @@ export function resolveActiveProjectForRun(store: Store, run: Run): ProjectRecor
 
   // 5. Flow run
   return findProjectForExecutor(store, 'flow', executorId);
+}
+
+// A null snapshot means the turn started without a project. Older callers
+// without a snapshot retain the pre-existing workspace checks.
+export function assertLiveProjectScope(store: Store, run: Run, prepared: PreparedRun): void {
+  const meta = prepared.metadata;
+  if (!meta || !Object.hasOwn(meta, 'sessionProjectId') || run.request.executor.kind !== 'bot') return;
+  const sessionId = meta.sessionId ?? run.request.target.sessionId;
+  const session =
+    typeof sessionId === 'string'
+      ? store.get<Item & { botId: string; projectId?: string; archived?: boolean }>(
+          STORE_TABLES.bot_sessions,
+          sessionId,
+        )
+      : undefined;
+  if (
+    !session ||
+    session.archived ||
+    session.botId !== run.request.executor.id ||
+    (session.projectId ?? null) !== meta.sessionProjectId ||
+    (session.projectId && resolveActiveProjectForRun(store, run)?.id !== session.projectId)
+  ) {
+    throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  }
 }
 
 // A session with a stale binding is never an unscoped BOT conversation.

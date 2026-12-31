@@ -8,6 +8,7 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { openWorkspace } from '../../storage/sqlite';
 import { createProjectsDomain } from './index';
+import { executeReadFile } from '../workspace/read-ops';
 import { executeRunShell } from '../shell-tool';
 import { readWorkspaceInstructions } from '../context';
 import { resolveProjectSearchRunAccess } from './search-tool';
@@ -298,4 +299,50 @@ test('UTF-8 BOM index bytes and optimistic save use the same file representation
   assert.equal(file.content, '\uFEFFhello');
   writeProjectMemoryFile(project, { content: 'saved', auth: { isOwnerUiEdit: true }, expectedSha256: file.sha256 });
   assert.equal(readProjectMemoryFile(project.rootPath).content, 'saved');
+});
+
+test('project instruction refresh rejects hard links for full and sliced reads', async (t) => {
+  const { rootPath, dir, store, execution } = fixture(t);
+  const request = (path: string, extra = {}) => executeReadFile(store, execution, [], { path, ...extra });
+  assert.equal((await request('PROJECT.md')).text, 'Test rules');
+  const rule = join(rootPath, 'PROJECT.md');
+  renameSync(rule, rule + '.old');
+  writeFileSync(join(dir, 'linked.md'), 'Hidden');
+  linkSync(join(dir, 'linked.md'), rule);
+  await assert.rejects(request('PROJECT.md'), { code: 'SENSITIVE_PATH_BLOCKED' });
+  await assert.rejects(request(rule, { startLine: 1 }), { code: 'SENSITIVE_PATH_BLOCKED' });
+});
+
+test('an unscoped turn cannot inherit a new project and an active read cannot change folders', async (t) => {
+  const { project, store, execution, session } = fixture(t);
+  Object.assign(execution.prepared.metadata!, { sessionId: session.id, sessionProjectId: null });
+  await assert.rejects(executeReadFile(store, execution, [], { path: 'PROJECT.md' }), {
+    code: 'RESOURCE_OUT_OF_SCOPE',
+  });
+  Object.assign(execution.prepared.metadata!, { sessionProjectId: project.id });
+  assert.equal((await executeReadFile(store, execution, [], { path: 'PROJECT.md' })).text, 'Test rules');
+  store.put(STORE_TABLES.bot_sessions, { ...session, projectId: 'different' });
+  await assert.rejects(executeReadFile(store, execution, [], { path: 'PROJECT.md' }), {
+    code: 'RESOURCE_OUT_OF_SCOPE',
+  });
+});
+
+test('approval cannot authorize a replacement directory at the same path', async (t) => {
+  const { rootPath, store, execution } = fixture(t);
+  let asked = false;
+  await assert.rejects(
+    executeRunShell(
+      store,
+      execution,
+      { command: read, requireShell: true },
+      () => {},
+      async () => {
+        asked = true;
+        renameSync(rootPath, rootPath + '-old');
+        mkdirSync(rootPath);
+      },
+    ),
+    { code: 'SENSITIVE_PATH_BLOCKED' },
+  );
+  assert.equal(asked, true);
 });

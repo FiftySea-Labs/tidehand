@@ -797,7 +797,7 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
   const allTargets = [...seg.rawWords, ...seg.inputRedirections, ...seg.outputRedirections];
   for (const target of allTargets) {
     if (!isSensitiveTarget(target)) continue;
-    const path = target.replace(/\\/g, '/');
+    const path = posix.normalize(target.replace(/\\/g, '/'));
     if (isSensitiveCredentialPath(target)) {
       reasons.push('SHELL_CREDENTIAL_PATH');
     } else if (/(?:^|\/)\.tidehand(?:\/|$)/iu.test(path)) {

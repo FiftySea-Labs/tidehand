@@ -697,6 +697,7 @@ test('project approval describes protected data separately from credentials and 
   assert.deepEqual(reasons(read), ['attention.reason.shellProjectMemory']);
   assert.deepEqual(reasons('echo sample > .tidehand/project.json'), ['attention.reason.shellProjectConfigWrite']);
   assert.deepEqual(reasons('echo sample > .tidehand/memory/MEMORY.md'), ['attention.reason.shellProjectWrite']);
+  assert.deepEqual(reasons('cat .tidehand/memory/../project.json'), ['attention.reason.shellProjectMetadata']);
   assert.deepEqual(reasons('rm .tidehand/project.json'), ['attention.reason.shellProjectDelete']);
   assert.deepEqual(reasons(read + ' && cat .env'), [
     'attention.reason.shellProjectMemory',
