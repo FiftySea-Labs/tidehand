@@ -8,6 +8,7 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot } from './ConnectionDot';
+import { isWithinQuietConnectionGrace } from './useVisualConnectionIndicator';
 
 const REPEATED_CONNECT_ERROR_REASONS = new Set([
   'RELAY_CONNECT_TIMEOUT',
@@ -26,21 +27,24 @@ export function StatusPill(props: {
   const { theme } = useMobileTheme();
   const router = useRouter();
   const { state, language } = props;
-  const { activeHostId, hydrationState, quietStartUntil } = useHostSessionStore(
+  const { activeHostId, hydrationState, quietStartUntil, quietFallbackRoute } = useHostSessionStore(
     useShallow((s) => ({
       activeHostId: s.activeHost?.hostId ?? null,
       hydrationState: s.hydrationState,
       quietStartUntil: s.quietStartUntil,
+      quietFallbackRoute: s.quietFallbackRoute,
     })),
   );
   const hostUpdateEntry = useHostUpdateStore((s) => (activeHostId ? s.byHost[activeHostId] : undefined));
   const isHostRestarting = isHostUpdateRestarting(hostUpdateEntry);
   const [quietTick, setQuietTick] = useState(0);
 
-  const inQuietGrace =
-    hydrationState === 'cached' &&
-    (state.kind === 'connecting' || (state.kind === 'reconnecting' && state.attempt <= 1)) &&
-    quietStartUntil > Date.now();
+  const inQuietGrace = isWithinQuietConnectionGrace({
+    state,
+    hydrationState,
+    quietStartUntil,
+    quietFallbackRoute,
+  });
 
   useEffect(() => {
     if (!inQuietGrace) return;
@@ -48,9 +52,6 @@ export function StatusPill(props: {
     const timer = setTimeout(() => setQuietTick((t) => t + 1), remaining);
     return () => clearTimeout(timer);
   }, [inQuietGrace, quietStartUntil, quietTick]);
-
-  // Stay unobtrusive when healthy online, unpaired, or during brief cached cold-start grace window.
-  if (state.kind === 'online' || state.kind === 'unpaired' || inQuietGrace) return null;
 
   if (
     isHostRestarting &&
@@ -85,6 +86,9 @@ export function StatusPill(props: {
       </View>
     );
   }
+
+  // Stay unobtrusive when healthy online, unpaired, or during brief cold-start / foreground quiet grace window.
+  if (state.kind === 'online' || state.kind === 'unpaired' || inQuietGrace) return null;
 
   let label = translateMobile(language, 'statusConnecting');
   let bg = theme.colors.quiet;

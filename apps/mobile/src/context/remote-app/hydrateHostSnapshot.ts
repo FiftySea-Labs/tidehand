@@ -40,6 +40,7 @@ import { registerHostSealedPush, type PushRegistrationStatus } from '../../featu
 import type { MobileLanguage } from '../../i18n';
 import {
   useAttentionStore,
+  useChatStore,
   useFlowStore,
   useHostSessionStore,
   useRosterStore,
@@ -50,7 +51,12 @@ import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import type { createMobileSecretStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { captureActiveBotRunIds } from './activeRunSyncHelpers';
-import { toCacheableMessages, tryLoadFirstBotSnapshot } from './helpers';
+import {
+  areBotConversationsEqual,
+  resolveOpenBotEtagOptions,
+  toCacheableMessages,
+  tryLoadFirstBotSnapshot,
+} from './helpers';
 import type { HydrateBotActiveRunsOptions } from './hydrateBotActiveRuns';
 import type { HostSummarySnapshot } from './types';
 
@@ -532,10 +538,23 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
 
   for (const target of snapshotTargets) {
     const preOpenBotRunIds = captureActiveBotRunIds(target.botId);
-    const opened = await tryLoadFirstBotSnapshot((id) => chatCtrl.openBot(id, target.sessionId), target.botId);
+    const chatState = useChatStore.getState();
+    const etagOpts = resolveOpenBotEtagOptions({
+      requestedSessionId: target.sessionId,
+      activeSessionId: params.activeBotSessionRef.current.get(target.botId),
+      sessions: chatState.conversationsByBot[target.botId] ?? [],
+      pageEtags: params.pageEtagBySessionRef.current,
+      messagesBySession: chatState.messagesBySession,
+    });
+    const opened = await tryLoadFirstBotSnapshot(
+      (id) => chatCtrl.openBot(id, target.sessionId, 30, etagOpts),
+      target.botId,
+    );
     if (!opened || params.activeHostRef.current?.hostId !== hostId) return;
     const fencedSessions = sharedModelSwitchWriteFence.reconcileConversations(target.botId, opened.sessions, hostId);
-    params.setConversationsByBot((prev) => ({ ...prev, [target.botId]: fencedSessions }));
+    params.setConversationsByBot((prev) =>
+      areBotConversationsEqual(prev[target.botId], fencedSessions) ? prev : { ...prev, [target.botId]: fencedSessions },
+    );
     if (opened.sessions.length > 0) {
       params.runPageCacheWrite(hostId, () =>
         params.workspaceCache.saveBotConversations(hostId, {
@@ -554,7 +573,9 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
         preExistingBotRunIds: preOpenBotRunIds,
       });
     }
-    if (opened.activeSessionId && opened.page) {
+    if (opened.activeSessionId && opened.pageUnchanged) {
+      if (opened.etag) params.pageEtagBySessionRef.current.set(opened.activeSessionId, opened.etag);
+    } else if (opened.activeSessionId && opened.page) {
       const sid = opened.activeSessionId;
       const activeConv = opened.sessions.find((c) => c.id === sid);
       if (opened.page.etag) params.pageEtagBySessionRef.current.set(sid, opened.page.etag);

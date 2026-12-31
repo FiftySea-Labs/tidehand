@@ -1,15 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { useShallow } from 'zustand/react/shallow';
 import type { HostPoolEntryState } from '../features/hosts/hostPool';
 import { translateMobile, type MobileLanguage } from '../i18n';
-import { useAttentionStore } from '../stores/remoteStores';
+import { useAttentionStore, useHostSessionStore } from '../stores/remoteStores';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot, mobileConnectionStatusLabel } from './ConnectionDot';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import { isWithinQuietConnectionGrace } from './useVisualConnectionIndicator';
 
 /**
  * Multi-host Mac switcher bottom sheet (M08 §3).
@@ -29,12 +31,41 @@ export function HostSwitcherModal(props: {
 }) {
   const { theme } = useMobileTheme();
   const unifiedInboxByHost = useAttentionStore((s) => s.unifiedInboxByHost);
+  const { hydrationState, quietStartUntil, quietFallbackRoute } = useHostSessionStore(
+    useShallow((s) => ({
+      hydrationState: s.hydrationState,
+      quietStartUntil: s.quietStartUntil,
+      quietFallbackRoute: s.quietFallbackRoute,
+    })),
+  );
+  const [quietTick, setQuietTick] = useState(0);
   const [editingHostId, setEditingHostId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
+  const activeEntry = props.entries.find((e) => e.profile.hostId === props.activeHostId);
+  const activeInQuietGrace = isWithinQuietConnectionGrace({
+    state: activeEntry?.connectionState,
+    hydrationState,
+    quietStartUntil,
+    quietFallbackRoute,
+  });
+
+  useEffect(() => {
+    if (!props.visible || !activeInQuietGrace) return;
+    const remaining = Math.max(50, quietStartUntil - Date.now() + 20);
+    const timer = setTimeout(() => setQuietTick((t) => t + 1), remaining);
+    return () => clearTimeout(timer);
+  }, [props.visible, activeInQuietGrace, quietStartUntil, quietTick]);
+
+  function resolveEntryIndicator(entry: HostPoolEntryState) {
+    const useQuietFallback =
+      entry.profile.hostId === props.activeHostId && activeInQuietGrace ? quietFallbackRoute : null;
+    return resolveClientConnectionIndicator(entry.connectionState, { quietFallbackRoute: useQuietFallback });
+  }
+
   function statusLabel(entry: HostPoolEntryState): string {
-    const indicator = resolveClientConnectionIndicator(entry.connectionState);
+    const indicator = resolveEntryIndicator(entry);
     if (entry.connectionState.kind === 'host_offline' && entry.connectionState.reason === 'sleeping') {
       return translateMobile(props.language, 'statusHostSleeping');
     }
@@ -119,7 +150,7 @@ export function HostSwitcherModal(props: {
                   }}
                   style={styles.rowMain}
                 >
-                  <ConnectionDot status={resolveClientConnectionIndicator(entry.connectionState).status} size={9} />
+                  <ConnectionDot status={resolveEntryIndicator(entry).status} size={9} />
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text
                       style={{ color: theme.colors.text, fontSize: 15, fontWeight: active ? '600' : '500' }}

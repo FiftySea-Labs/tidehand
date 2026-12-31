@@ -60,6 +60,7 @@ import {
   credToProfile,
   detachActiveHostConnection,
   mapNetworkState,
+  resolveEligibleLanUpgradeCandidates,
   type HostAccessRevisionCache,
   type HostAccessRevisionTracker,
 } from './helpers';
@@ -611,6 +612,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           route: conn.route,
           endpoint: conn.endpoint,
           probeAlive: (timeoutMs) => conn.probeAlive(timeoutMs),
+          setHeartbeatPaused: (paused) => conn.setHeartbeatPaused?.(paused),
           async promoteToFull() {
             currentMode = 'full';
             setEffectiveAcl(conn.ready.effectiveAcl ?? null);
@@ -668,19 +670,24 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         hostId: string,
         preferredEndpoint?: string,
       ) => {
-        if (poolRef.current !== poolInstance) return;
-        if (networkKindRef.current !== 'wifi') return;
+        if (poolRef.current !== poolInstance || networkKindRef.current !== 'wifi') return;
         if (lanUpgradeInFlightRef.current.has(hostId)) return;
         const currentConn = connectionsByHostRef.current.get(hostId);
-        if (currentConn?.route !== 'relay') return;
         const cred = credsByHostRef.current.get(hostId);
-        if (!cred) return;
-        const dynamicLanHints = lanHintsByHostRef.current.get(hostId);
         const entry = poolInstance.getSnapshot().find((e) => e.profile.hostId === hostId);
-        if (!entry) return;
-        const primaryHint =
-          preferredEndpoint?.trim() || dynamicLanHints?.[0] || entry.profile.dynamicLanHint || cred.lanHint;
-        if (!primaryHint) return;
+        if (currentConn?.route !== 'relay' || !cred || !entry) return;
+        const lanDiscovery = lanDiscoveryRef?.current;
+        const eligible = resolveEligibleLanUpgradeCandidates({
+          hostId,
+          preferredEndpoint,
+          dynamicLanHints: lanHintsByHostRef.current.get(hostId),
+          profileDynamicLanHint: entry.profile.dynamicLanHint,
+          credLanHint: cred.lanHint,
+          isHostRateLimited: (id) => lanDiscovery?.isHostRateLimited(id) ?? false,
+          isEndpointBackedOff: (id, ep) => lanDiscovery?.isEndpointBackedOff(id, ep) ?? false,
+        });
+        if (!eligible) return;
+        const { primaryHint, candidates: dynamicLanHints } = eligible;
 
         lanUpgradeInFlightRef.current.add(hostId);
         try {

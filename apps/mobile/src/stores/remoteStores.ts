@@ -8,6 +8,7 @@ import {
   type ConnectionState,
   type EffectiveAclView,
   type RelayEnvironment,
+  type TransportMode,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import { computeMobileInboxUnreadCount } from '../features/inbox/inboxListHelpers';
@@ -405,6 +406,7 @@ export interface HostSessionStoreState {
   demoMode: boolean;
   hydrationState: WorkspaceHydrationState;
   quietStartUntil: number;
+  quietFallbackRoute: TransportMode | null;
   language: MobileLanguage;
   testEntryEnabled: boolean;
   relayEnv: RelayEnvironment;
@@ -430,6 +432,7 @@ export const useHostSessionStore = create<HostSessionStoreState>((set) => ({
   demoMode: false,
   hydrationState: 'empty',
   quietStartUntil: 0,
+  quietFallbackRoute: null,
   language: 'en',
   testEntryEnabled: false,
   relayEnv: 'production',
@@ -1105,6 +1108,7 @@ export function resetAllRemoteStores(): void {
     bootReady: false,
     hydrationState: 'empty',
     quietStartUntil: 0,
+    quietFallbackRoute: null,
     language: 'en',
     testEntryEnabled: false,
     relayEnv: 'production',

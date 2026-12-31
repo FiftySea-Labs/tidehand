@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createHostHandshake,
+  encodeBase64Url,
   RemoteProtocolError,
+  signDeviceCert,
   WorkspaceFrameCache,
   type KeyValueStorage,
+  type RemoteMessage,
   type RemoteRpcClient,
+  type WirePacket,
 } from '@tidehand/remote-protocol';
+import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import {
   classifyRelaySocketError,
+  connectPairedHost,
+  createLanTransportLink,
   createMultiHostPool,
   createRelayTransportLink,
   invokeRemoteMutationSafe,
@@ -48,6 +56,18 @@ function createDeferred<T = void>() {
     resolve = res;
   });
   return { promise, resolve };
+}
+
+async function awaitWithDeadline<T>(promise: Promise<T>, deadlineMs = 1_500): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('test_deadline_exceeded')), deadlineMs);
+  });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 test('RemoteRevisionGate enforces monotonic per-scope revision floors and ignores invalid values', () => {
@@ -471,5 +491,426 @@ test('MultiHostPool.onAppStateChange(active) awaits active host without head-of-
     assert.equal(fgClosedEmitCount, 1, 'Foreground reportHostClosed must emit only once via state transition');
   } finally {
     pool.stopAll();
+  }
+});
+
+function createControlledSocket() {
+  const sent: string[] = [];
+  const closedEvents: Array<{ code?: number; reason?: string }> = [];
+  let readyState = 0;
+  const ws: WebSocketLike = {
+    get readyState() {
+      return readyState;
+    },
+    bufferedAmount: 0,
+    onopen: null,
+    onmessage: null,
+    onerror: null,
+    onclose: null,
+    send(data: string) {
+      sent.push(data);
+    },
+    close(code?: number, reason?: string) {
+      closedEvents.push({ code, reason });
+      readyState = 3;
+      ws.onclose?.({ code: code ?? 1000, reason: reason ?? '' });
+    },
+  };
+  return {
+    ws,
+    sent,
+    closedEvents,
+    open() {
+      readyState = 1;
+      ws.onopen?.();
+    },
+    receive(data: string) {
+      ws.onmessage?.({ data });
+    },
+    drop(code = 1006, reason = 'frozen_wake_eof') {
+      readyState = 3;
+      ws.onclose?.({ code, reason });
+    },
+  };
+}
+
+test('setHeartbeatPaused stops keepalive pings and timeout disconnects on relay and LAN links, and propagates via MultiHostPool', async () => {
+  // 1. Relay link pause/resume.
+  const relaySock = createControlledSocket();
+  const relayClosed: Array<{ code: number; reason: string }> = [];
+  const relayLinkPromise = createRelayTransportLink({
+    relayUrl: 'https://relay.tidehand.app',
+    relayToken: 'tok-hb',
+    hostId: 'host-hb',
+    heartbeatIntervalMs: 20,
+    pongMissLimit: 2,
+    createSocket: () => relaySock.ws,
+  });
+  setTimeout(() => {
+    relaySock.open();
+    relaySock.receive(JSON.stringify({ v: 1, kind: 'registered', payload: { hostOnline: true } }));
+  }, 5);
+  const relayLink = await relayLinkPromise;
+  const relayTimeoutClosed = createDeferred<{ code: number; reason: string }>();
+  relayLink.onClose((code, reason) => {
+    relayClosed.push({ code, reason });
+    relayTimeoutClosed.resolve({ code, reason });
+  });
+
+  relayLink.setHeartbeatPaused?.(true);
+  relaySock.sent.length = 0;
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(relaySock.sent.length, 0, 'paused relay heartbeat must not send pings');
+  assert.equal(relayClosed.length, 0, 'paused relay heartbeat must not trigger heartbeat_timeout');
+
+  relayLink.setHeartbeatPaused?.(false);
+  const relayCloseEvent = await awaitWithDeadline(relayTimeoutClosed.promise);
+  assert.ok(relaySock.sent.length >= 2, 'resumed relay heartbeat must resume pings');
+  assert.equal(relayCloseEvent.code, 4000);
+  assert.equal(relayCloseEvent.reason, 'heartbeat_timeout');
+
+  // 2. LAN link pause/resume (after host advertises pong support).
+  const lanSock = createControlledSocket();
+  const lanClosed: Array<{ code: number; reason: string }> = [];
+  const lanLinkPromise = createLanTransportLink({
+    lanHint: '198.51.100.20:49218',
+    heartbeatIntervalMs: 20,
+    pongMissLimit: 2,
+    createSocket: () => lanSock.ws,
+  });
+  setTimeout(() => lanSock.open(), 5);
+  const lanLink = await lanLinkPromise;
+  const lanTimeoutClosed = createDeferred<{ code: number; reason: string }>();
+  lanLink.onClose((code, reason) => {
+    lanClosed.push({ code, reason });
+    lanTimeoutClosed.resolve({ code, reason });
+  });
+  lanSock.receive('{"kind":"pong"}');
+  assert.equal(lanLink.supportsFastProbe, true);
+
+  lanLink.setHeartbeatPaused(true);
+  lanSock.sent.length = 0;
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(lanSock.sent.length, 0, 'paused LAN heartbeat must not send pings');
+  assert.equal(lanClosed.length, 0, 'paused LAN heartbeat must not trigger lan_heartbeat_timeout');
+
+  lanLink.setHeartbeatPaused(false);
+  const lanCloseEvent = await awaitWithDeadline(lanTimeoutClosed.promise);
+  assert.ok(lanSock.sent.includes('{"kind":"ping"}'), 'resumed LAN heartbeat must resume pings');
+  assert.equal(lanCloseEvent.code, 4000);
+  assert.equal(lanCloseEvent.reason, 'lan_heartbeat_timeout');
+
+  // 3. MultiHostPool forwards setHeartbeatPaused to active and secondary handles.
+  const pauseCalls: Array<{ hostId: string; paused: boolean }> = [];
+  const bothReady = createDeferred();
+  let readyCount = 0;
+  const pool = createMultiHostPool({
+    workspaceCache: new WorkspaceFrameCache(createMemoryKv()),
+    staggerMs: 0,
+    connectHost: async (profile, mode) => {
+      const handle: HostPoolConnectionHandle = {
+        mode,
+        route: 'relay',
+        setHeartbeatPaused(paused) {
+          pauseCalls.push({ hostId: profile.hostId, paused });
+        },
+        promoteToFull: async () => {},
+        demoteToPresence: async () => {},
+        close: () => {},
+      };
+      readyCount++;
+      if (readyCount === 2) bothReady.resolve();
+      return handle;
+    },
+  });
+  try {
+    pool.addHost(makeProfile('host-a', 0));
+    pool.addHost(makeProfile('host-b', 1));
+    pool.start('host-a');
+    await bothReady.promise;
+    await new Promise((r) => setTimeout(r, 10));
+    await pool.onAppStateChange('background');
+    await pool.onAppStateChange('active');
+    assert.deepEqual(
+      pauseCalls
+        .filter((c) => c.paused)
+        .map((c) => c.hostId)
+        .sort(),
+      ['host-a', 'host-b'],
+    );
+    assert.deepEqual(
+      pauseCalls
+        .filter((c) => !c.paused)
+        .map((c) => c.hostId)
+        .sort(),
+      ['host-a', 'host-b'],
+    );
+  } finally {
+    pool.stopAll();
+  }
+
+  // 4. Late-connecting handle and replaceHostHandle while already backgrounded immediately pause heartbeats.
+  const latePauseCalls: Array<{ hostId: string; paused: boolean }> = [];
+  const releaseLateConnect = createDeferred<void>();
+  const lateConnectDone = createDeferred<void>();
+  const bgPool = createMultiHostPool({
+    workspaceCache: new WorkspaceFrameCache(createMemoryKv()),
+    staggerMs: 0,
+    connectHost: async (profile, mode) => {
+      await releaseLateConnect.promise;
+      const handle: HostPoolConnectionHandle = {
+        mode,
+        route: 'relay',
+        setHeartbeatPaused(paused) {
+          latePauseCalls.push({ hostId: profile.hostId, paused });
+        },
+        promoteToFull: async () => {},
+        demoteToPresence: async () => {},
+        close: () => {},
+      };
+      lateConnectDone.resolve();
+      return handle;
+    },
+  });
+  try {
+    bgPool.addHost(makeProfile('host-late', 0));
+    bgPool.start('host-late');
+    await bgPool.onAppStateChange('background');
+    releaseLateConnect.resolve();
+    await lateConnectDone.promise;
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(latePauseCalls, [{ hostId: 'host-late', paused: true }]);
+
+    const upgradedPauseCalls: boolean[] = [];
+    bgPool.replaceHostHandle('host-late', {
+      mode: 'full',
+      route: 'lan',
+      setHeartbeatPaused(paused) {
+        upgradedPauseCalls.push(paused);
+      },
+      promoteToFull: async () => {},
+      demoteToPresence: async () => {},
+      close: () => {},
+    });
+    assert.deepEqual(upgradedPauseCalls, [true]);
+  } finally {
+    bgPool.stopAll();
+  }
+});
+
+test('probeAlive resolves false immediately on socket close for relay and LAN links, and LAN fast ping/pong stays hidden from onFrame', async () => {
+  // Relay immediate close resolution.
+  const relaySock = createControlledSocket();
+  const relayPromise = createRelayTransportLink({
+    relayUrl: 'https://relay.tidehand.app',
+    relayToken: 'tok-probe',
+    hostId: 'host-probe',
+    heartbeatIntervalMs: 0,
+    createSocket: () => relaySock.ws,
+  });
+  setTimeout(() => {
+    relaySock.open();
+    relaySock.receive(JSON.stringify({ v: 1, kind: 'registered', payload: { hostOnline: true } }));
+  }, 5);
+  const relayLink = await relayPromise;
+  const relayStart = Date.now();
+  setTimeout(() => relaySock.drop(1006, 'frozen_wake_eof'), 10);
+  const relayAlive = await relayLink.probeAlive(5_000);
+  assert.equal(relayAlive, false);
+  assert.ok(Date.now() - relayStart < 500, 'relay probeAlive must resolve immediately when socket closes');
+
+  // LAN fast ping/pong probe + hidden pong frame.
+  const lanSock = createControlledSocket();
+  const lanPromise = createLanTransportLink({
+    lanHint: '198.51.100.21:49218',
+    heartbeatIntervalMs: 0,
+    createSocket: () => lanSock.ws,
+  });
+  setTimeout(() => lanSock.open(), 5);
+  const lanLink = await lanPromise;
+  const frames: string[] = [];
+  lanLink.onFrame((f) => frames.push(f));
+  assert.equal(lanLink.supportsFastProbe, false);
+  const fastProbePromise = lanLink.probeAlive(1_000);
+  assert.equal(lanSock.sent.at(-1), '{"kind":"ping"}');
+  lanSock.receive('{"kind":"pong"}');
+  assert.equal(await fastProbePromise, true);
+  assert.equal(lanLink.supportsFastProbe, true);
+  assert.deepEqual(frames, []);
+
+  // LAN immediate close resolution.
+  const lanStart = Date.now();
+  setTimeout(() => lanSock.drop(1006, 'frozen_wake_eof'), 10);
+  const lanAliveAfterDrop = await lanLink.probeAlive(5_000);
+  assert.equal(lanAliveAfterDrop, false);
+  assert.ok(Date.now() - lanStart < 500, 'LAN probeAlive must resolve immediately when socket closes');
+});
+
+test('connectPairedHost direct LAN probeAlive uses fast pong path when supported and falls back to RPC for legacy hosts', async () => {
+  const hostId = 'host-lan-probe';
+  const deviceId = 'dev-lan-probe';
+  const hostSeed = nodeCryptoProvider.randomBytes(32);
+  const hostPubKey = nodeCryptoProvider.ed25519PublicKey(hostSeed);
+  const deviceSeed = nodeCryptoProvider.randomBytes(32);
+  const devicePubKeyB64 = encodeBase64Url(nodeCryptoProvider.ed25519PublicKey(deviceSeed));
+  const cert = signDeviceCert(nodeCryptoProvider, hostSeed, {
+    hostId,
+    deviceId,
+    devicePubKey: devicePubKeyB64,
+    authEpoch: 1,
+    issuedAt: Date.now(),
+  });
+
+  async function openSimulatedLanSession(opts: { replyLanPong: boolean; closeOnPing?: boolean }) {
+    let hostSummaryCalls = 0;
+    const cred = {
+      hostId,
+      hostName: 'LanTestHost',
+      hostPubKey: encodeBase64Url(hostPubKey),
+      deviceId,
+      deviceSeedB64u: encodeBase64Url(deviceSeed),
+      cert,
+      relayUrl: '',
+      relayToken: '',
+      lanHint: '198.51.100.30:49218',
+      pairedAt: Date.now(),
+    };
+
+    const hostHs = createHostHandshake({
+      crypto: nodeCryptoProvider,
+      hostId,
+      hostSeed,
+      hostPubKey,
+      lookupDevice: (id) => (id === deviceId ? { status: 'active', authEpoch: 1 } : { status: 'not_found' }),
+    });
+    let verifyConfirm:
+      | ((
+          msg: Extract<WirePacket, { kind: 'handshake' }>['message'],
+        ) => ReturnType<ReturnType<typeof createHostHandshake>['accept']>['verifyConfirm'] extends (
+          m: infer _M,
+        ) => infer R
+          ? R
+          : never)
+      | undefined;
+    let hostSession: ReturnType<ReturnType<typeof createHostHandshake>['accept']>['verifyConfirm'] extends (
+      m: infer _M,
+    ) => infer R
+      ? R
+      : undefined;
+
+    const sendPacket = (ws: WebSocketLike, pkt: WirePacket) => {
+      queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify(pkt) }));
+    };
+
+    const session = await connectPairedHost({
+      crypto: nodeCryptoProvider,
+      cred,
+      networkKind: 'wifi',
+      forceLanOnly: true,
+      createSocket: () => {
+        let readyState = 0;
+        const ws: WebSocketLike = {
+          get readyState() {
+            return readyState;
+          },
+          bufferedAmount: 0,
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+          onclose: null,
+          send(data: string) {
+            if (data === '{"kind":"ping"}') {
+              if (opts.closeOnPing) {
+                queueMicrotask(() => {
+                  readyState = 3;
+                  ws.onclose?.({ code: 1006, reason: 'eof_on_ping' });
+                });
+              } else if (opts.replyLanPong) {
+                queueMicrotask(() => ws.onmessage?.({ data: '{"kind":"pong"}' }));
+              }
+              return;
+            }
+            const packet = JSON.parse(data) as WirePacket;
+            if (packet.kind === 'handshake') {
+              if (packet.message.kind === 'e2ee.client.init') {
+                const accepted = hostHs.accept(packet.message);
+                verifyConfirm = accepted.verifyConfirm as typeof verifyConfirm;
+                sendPacket(ws, { kind: 'handshake', message: accepted.acceptMessage });
+              } else if (packet.message.kind === 'e2ee.client.confirm' && verifyConfirm) {
+                hostSession = verifyConfirm(packet.message);
+              }
+              return;
+            }
+            if (packet.kind === 'frame' && hostSession) {
+              const dec = hostSession.decrypt(packet.frame);
+              if (dec.message.kind === 'session.hello') {
+                const readyMsg: RemoteMessage = {
+                  kind: 'session.ready',
+                  protocolVersion: dec.message.protocolVersion,
+                  hostId,
+                  hostName: 'LanTestHost',
+                  hostVersion: '0.1.44',
+                  allowlistHash: dec.message.allowlistHash,
+                  allowlistMatched: true,
+                  capabilities: [...dec.message.capabilities, 'no-redundant-ack-v1'],
+                  serverTime: Date.now(),
+                };
+                const frame = hostSession.encrypt('control', readyMsg);
+                sendPacket(ws, { kind: 'frame', frame, msgId: `control:${frame.seq}` });
+              } else if (dec.message.kind === 'rpc.invoke' && dec.message.action === 'remote.hostSummary') {
+                hostSummaryCalls++;
+                const resMsg: RemoteMessage = {
+                  kind: 'rpc.result',
+                  id: dec.message.id,
+                  ok: true,
+                  value: { hostId, activeRuns: 0 },
+                };
+                const frame = hostSession.encrypt('control', resMsg);
+                sendPacket(ws, { kind: 'frame', frame, msgId: `control:${frame.seq}` });
+              }
+            }
+          },
+          close(code = 1000, reason = '') {
+            readyState = 3;
+            ws.onclose?.({ code, reason });
+          },
+        };
+        setTimeout(() => {
+          readyState = 1;
+          ws.onopen?.();
+        }, 5);
+        return ws;
+      },
+    });
+    return { session, getHostSummaryCalls: () => hostSummaryCalls };
+  }
+
+  // 1. Legacy host (ignores LAN ping, answers remote.hostSummary) falls back cleanly.
+  const legacy = await openSimulatedLanSession({ replyLanPong: false });
+  try {
+    const start = Date.now();
+    assert.equal(await awaitWithDeadline(legacy.session.probeAlive(1_000)), true);
+    assert.equal(legacy.getHostSummaryCalls(), 1);
+    assert.ok(Date.now() - start >= 250, 'legacy host should wait for the short fast-ping window before RPC fallback');
+  } finally {
+    legacy.session.close();
+  }
+
+  // 2. Socket closing during fast-ping window skips RPC fallback and returns false immediately.
+  const closing = await openSimulatedLanSession({ replyLanPong: false, closeOnPing: true });
+  const startClose = Date.now();
+  assert.equal(await closing.session.probeAlive(1_000), false);
+  assert.equal(closing.getHostSummaryCalls(), 0);
+  assert.ok(Date.now() - startClose < 250);
+
+  // 3. Modern host answering LAN pong resolves immediately without invoking remote.hostSummary.
+  const modern = await openSimulatedLanSession({ replyLanPong: true });
+  try {
+    const startModern = Date.now();
+    assert.equal(await modern.session.probeAlive(1_000), true);
+    assert.equal(modern.getHostSummaryCalls(), 0);
+    assert.ok(Date.now() - startModern < 200);
+  } finally {
+    modern.session.close();
   }
 });

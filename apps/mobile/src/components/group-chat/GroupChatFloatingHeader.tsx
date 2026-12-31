@@ -1,6 +1,6 @@
 import { Platform, Pressable, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import type { ConnectionState } from '@tidehand/remote-protocol';
 import type { MobileBotSummary } from '../../features/bots/botChatStore';
 import { formatGroupHeaderTitle } from '../../features/groups/group-chat-helpers';
 import type { MobileGroupChat, MobileGroupSession } from '../../features/groups/groupChatStore';
@@ -13,6 +13,7 @@ import { LiquidGlassSurface } from '../LiquidGlassSurface';
 import { MobileChatTopScrim } from '../MobileChatTopScrim';
 import { Reicon } from '../Reicon';
 import { useFloatingHeaderCentering } from '../useFloatingHeaderCentering';
+import { useVisualConnectionIndicator } from '../useVisualConnectionIndicator';
 import { resolveMobileChatTopScrimHeight } from '../../features/bots/mobileChatChromeLayers';
 import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
 
@@ -25,7 +26,7 @@ export interface GroupChatFloatingHeaderProps {
   memberBots: readonly MobileBotSummary[];
   activeSession: MobileGroupSession | undefined;
   sessionsCount: number;
-  connectionState: Parameters<typeof resolveClientConnectionIndicator>[0];
+  connectionState: ConnectionState | null | undefined;
   canCreateSession?: boolean;
   onBackOrToggleSidebar: () => void;
   onOpenSessions: () => void;
@@ -56,6 +57,7 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
     onCreateSession,
     onOpenInspector,
   } = props;
+  const connIndicator = useVisualConnectionIndicator(connectionState ?? undefined);
   const showQuickNew = Boolean(canCreateSession && onCreateSession);
 
   return (
@@ -102,7 +104,7 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
               contentStyle={styles.titlePillContent}
             >
               {groupChat ? <GroupHeaderAvatar groupChat={groupChat} members={memberBots} /> : null}
-              <ConnectionDot status={resolveClientConnectionIndicator(connectionState).status} size={8} />
+              <ConnectionDot status={connIndicator.status} size={8} />
               <Text
                 style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
                 numberOfLines={1}

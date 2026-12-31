@@ -16,11 +16,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DEFAULT_RECENT_SESSIONS_LIMIT, EXPANDED_RECENT_SESSIONS_LIMIT } from '@tidehand/composer-kit';
-import {
-  LEGACY_DEFAULT_SESSION_SENTINEL,
-  resolveClientConnectionIndicator,
-  type UnifiedSessionItemDto,
-} from '@tidehand/remote-protocol';
+import { LEGACY_DEFAULT_SESSION_SENTINEL, type UnifiedSessionItemDto } from '@tidehand/remote-protocol';
 import { formatMobileHostDisplayName } from '../features/hosts/hostDisplayName';
 import { MobileSessionCard } from '../features/sessions/MobileSessionCard';
 import { useMobileSessionsOverview, type MobileSessionsFlatRow } from '../features/sessions/useMobileSessionsOverview';
@@ -28,6 +24,7 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot } from './ConnectionDot';
 import { Reicon, type ReiconName } from './Reicon';
+import { useVisualConnectionIndicator } from './useVisualConnectionIndicator';
 
 const sessionsRowKeyExtractor = (row: MobileSessionsFlatRow) => row.key;
 
@@ -390,7 +387,7 @@ export const TabletSessionsMasterPane = React.memo(function TabletSessionsMaster
     ],
   );
 
-  const indicator = resolveClientConnectionIndicator(connectionState);
+  const indicator = useVisualConnectionIndicator(connectionState);
   const canCreateSession = canWrite && (bots.length > 0 || groupChats.length > 0);
 
   return (

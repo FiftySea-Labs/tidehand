@@ -2,7 +2,7 @@ import type React from 'react';
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
 import * as Network from 'expo-network';
-import type { MobileNetworkKind, RelayEnvironment } from '@tidehand/remote-protocol';
+import type { MobileAppState, MobileNetworkKind, RelayEnvironment } from '@tidehand/remote-protocol';
 import type { MobileChatMessage } from '../../features/bots/botChatStore';
 import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
 import { resetRichContentCacheStats } from '../../features/bots/richContentCache';
@@ -59,7 +59,7 @@ import {
 } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { subscribeEffectiveAppState, subscribeMemoryWarning } from './appForegroundState';
-import { mapAppState, mapNetworkState } from './helpers';
+import { createMobileNetworkTransitionFilter, mapAppState, mapNetworkState } from './helpers';
 import { getSubscribedBotSessionsSnapshot } from './hydrateHostSnapshot';
 
 export function useOsAndPushLifecycle(params: {
@@ -86,6 +86,7 @@ export function useOsAndPushLifecycle(params: {
   nextBeforeSeqRef: { current: Record<string, number | undefined> };
   setMessagesBySession: React.Dispatch<React.SetStateAction<Record<string, MobileChatMessage[]>>>;
   setPushStatus: (status: PushRegistrationStatus | null) => void;
+  onAppStateQuietGrace?: (state: MobileAppState | 'active_settled') => void;
   onForegroundActive: () => void;
   onOpenDeepLink: (deepLink: string) => void;
 }): void {
@@ -113,6 +114,7 @@ export function useOsAndPushLifecycle(params: {
     nextBeforeSeqRef,
     setMessagesBySession,
     setPushStatus,
+    onAppStateQuietGrace,
     onForegroundActive,
     onOpenDeepLink,
   } = params;
@@ -146,30 +148,68 @@ export function useOsAndPushLifecycle(params: {
       networkKind: networkKindRef.current,
     });
 
-    void Network.getNetworkStateAsync()
-      .then((state) => {
-        if (!mounted) return;
-        const kind = mapNetworkState(state);
+    let latestMappedState = mapAppState(AppState.currentState);
+    let lanUpgradeTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearLanUpgradeTimer = () => {
+      if (lanUpgradeTimer !== null) {
+        clearTimeout(lanUpgradeTimer);
+        lanUpgradeTimer = null;
+      }
+    };
+
+    const scheduleRelayToLanUpgradeIfEligible = () => {
+      const hostId = activeHostRef.current?.hostId;
+      if (!mounted || latestMappedState !== 'active') return;
+      if (!hostId || networkKindRef.current !== 'wifi') return;
+      if (connectionsByHostRef.current.get(hostId)?.route !== 'relay') return;
+      if (lanDiscovery.isHostRateLimited(hostId)) return;
+      clearLanUpgradeTimer();
+      lanUpgradeTimer = setTimeout(() => {
+        lanUpgradeTimer = null;
+        const activeId = activeHostRef.current?.hostId;
+        if (
+          mounted &&
+          latestMappedState === 'active' &&
+          activeId === hostId &&
+          networkKindRef.current === 'wifi' &&
+          connectionsByHostRef.current.get(hostId)?.route === 'relay'
+        ) {
+          tryUpgradeLanRef.current?.(hostId);
+        }
+      }, 300);
+    };
+
+    const netFilter = createMobileNetworkTransitionFilter({
+      initialKind: networkKindRef.current,
+      offlineDebounceMs: 600,
+      wakeDedupeMs: 500,
+      onForward: (kind) => {
         networkKindRef.current = kind;
         lanDiscovery.setEnvironment({ networkKind: kind });
         void poolRef.current?.onNetworkChange(kind);
-      })
-      .catch(() => {});
+        if (kind === 'wifi') {
+          scheduleRelayToLanUpgradeIfEligible();
+        }
+      },
+    });
+
+    const reconcileNetworkState = async (): Promise<void> => {
+      try {
+        const state = await Network.getNetworkStateAsync();
+        if (!mounted) return;
+        netFilter.handleNetworkKind(mapNetworkState(state));
+      } catch {
+        // Best-effort OS network state query on boot or foreground resume.
+      }
+    };
+
+    void reconcileNetworkState();
 
     const netSub = Network.addNetworkStateListener((state) => {
-      const kind = mapNetworkState(state);
-      networkKindRef.current = kind;
-      lanDiscovery.setEnvironment({ networkKind: kind });
-      void poolRef.current?.onNetworkChange(kind);
-      if (kind === 'wifi' && activeHostRef.current) {
-        setTimeout(() => {
-          if (activeHostRef.current) tryUpgradeLanRef.current?.(activeHostRef.current.hostId);
-        }, 300);
-      }
+      netFilter.handleNetworkKind(mapNetworkState(state));
     });
 
     let appStateSeq = 0;
-    let latestMappedState = mapAppState(AppState.currentState);
     const memoryPressure = createMobileMemoryPressureController({
       getAppState: () => latestMappedState,
       onEvict: () => {
@@ -227,39 +267,66 @@ export function useOsAndPushLifecycle(params: {
       const mapped = mapAppState(next);
       const seq = ++appStateSeq;
       latestMappedState = mapped;
+      onAppStateQuietGrace?.(mapped);
       memoryPressure.onAppStateChange(mapped);
       lanDiscovery.setEnvironment({ appState: mapped });
       if (mapped === 'active') {
+        netFilter.noteForegroundWake();
         clearFormatCaches();
-        const pool = poolRef.current;
-        if (pool) {
-          // Await active-host liveness probe / foreground reconnect before catching up tracked runs
-          // so catch-up RPCs never fire against a stale background socket and fail silently.
-          void pool
-            .onAppStateChange(mapped)
-            .catch(() => {})
-            .finally(() => {
-              if (mounted && seq === appStateSeq && latestMappedState === 'active' && poolRef.current === pool) {
-                onForegroundActive();
-              }
-            });
-        } else {
-          onForegroundActive();
-        }
+        void (async () => {
+          if (networkKindRef.current === 'none') {
+            let wakeNetTimer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                reconcileNetworkState(),
+                new Promise<void>((resolve) => {
+                  wakeNetTimer = setTimeout(resolve, 200);
+                }),
+              ]);
+            } finally {
+              if (wakeNetTimer) clearTimeout(wakeNetTimer);
+            }
+            if (!mounted || seq !== appStateSeq || latestMappedState !== 'active') return;
+          }
+          const pool = poolRef.current;
+          if (pool) {
+            // Await active-host liveness probe / foreground reconnect before catching up tracked runs
+            // so catch-up RPCs never fire against a stale background socket and fail silently.
+            try {
+              await pool.onAppStateChange(mapped);
+            } catch {
+              // Recovery errors are tracked directly by ConnectionRecoveryController state.
+            }
+            if (mounted && seq === appStateSeq && latestMappedState === 'active' && poolRef.current === pool) {
+              onAppStateQuietGrace?.('active_settled');
+              onForegroundActive();
+            }
+          } else {
+            onAppStateQuietGrace?.('active_settled');
+            onForegroundActive();
+          }
+          if (mounted && seq === appStateSeq && latestMappedState === 'active') {
+            scheduleRelayToLanUpgradeIfEligible();
+          }
+        })();
       } else {
-        void metaPersister.flushAll().catch(() => {});
-        void draftStore.flushAll().catch(() => {});
+        if (mapped === 'background') {
+          clearLanUpgradeTimer();
+        }
+        void metaPersister.flushAll().catch(() => {
+          // Best-effort metadata cache flush before suspension.
+        });
+        void draftStore.flushAll().catch(() => {
+          // Best-effort draft flush before suspension.
+        });
         void poolRef.current?.onAppStateChange(mapped);
-      }
-      if (mapped === 'active' && networkKindRef.current === 'wifi' && activeHostRef.current) {
-        setTimeout(() => {
-          if (activeHostRef.current) tryUpgradeLanRef.current?.(activeHostRef.current.hostId);
-        }, 300);
       }
     });
 
     return () => {
       mounted = false;
+      clearLanUpgradeTimer();
+      netFilter.dispose();
       netSub.remove();
       offMemWarning();
       offAppState();

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { HOST_UPDATE_CAPABILITY, resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { HOST_UPDATE_CAPABILITY } from '@tidehand/remote-protocol';
 import {
   ConnectionDot,
   mobileConnectionBadgeColors,
@@ -8,6 +8,7 @@ import {
 } from '../../../components/ConnectionDot';
 import { HostOverviewCard } from '../../../components/HostOverviewCard';
 import { Reicon } from '../../../components/Reicon';
+import { useVisualConnectionIndicator } from '../../../components/useVisualConnectionIndicator';
 import { useRemoteActions } from '../../../context/RemoteAppContext';
 import { tMobile, translateMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
@@ -199,7 +200,7 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
   };
   const allowViewUsage = canViewUsageOnHost(hostCapabilities);
   const allowInspectCaps = canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
-  const indicator = resolveClientConnectionIndicator(connectionState);
+  const indicator = useVisualConnectionIndicator(connectionState);
   const badgeStatus = isHostRestarting && !isOnline ? 'connecting' : indicator.status;
   const badgePalette = mobileConnectionBadgeColors(theme, badgeStatus);
   const hostHealthLine = formatHostHealthSummary(hostSummary, language);

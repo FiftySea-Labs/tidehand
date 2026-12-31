@@ -1,4 +1,5 @@
 import type React from 'react';
+import type { MobileAppState, TransportMode } from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { MobileChatMessage, MobileConversationItem } from '../../features/bots/botChatStore';
 import { type DurableOutboxStore, projectSessionMessagesWithOutbox } from '../../features/bots/durableOutbox';
@@ -7,9 +8,9 @@ import { projectGroupMessages, projectStreamMessages } from '../../features/bots
 import type { MobileGroupMessage, MobileGroupSession } from '../../features/groups/groupChatStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import { dismissDeliveredAttentionNotifications } from '../../features/notifications/notificationRuntime';
-import { useRunStreamStore } from '../../stores/remoteStores';
+import { useHostSessionStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { RemoteStoreRefs, RemoteStoreSetters } from '../../stores/remoteStoreSetters';
-import { areBotConversationsEqual, areGroupSessionsEqual } from './helpers';
+import { areBotConversationsEqual, areGroupSessionsEqual, FOREGROUND_QUIET_RECONNECT_MS } from './helpers';
 import type { QueuedSessionRun, RunTarget } from './types';
 
 export interface RemoteViewHelpersDeps {
@@ -28,6 +29,9 @@ export interface RemoteViewHelpersDeps {
 export function createRemoteViewHelpers(deps: RemoteViewHelpersDeps) {
   const { storeSetters, storeRefs, durableOutbox, poolRef, runTargetRef, pendingAttentionIdsByHostRef } = deps;
   const { activeHostRef } = storeRefs;
+  const lastOnlineRouteByHost = new Map<string, TransportMode>();
+  const onlineAtBackgroundHosts = new Set<string>();
+  let prevNonTransientAppState: 'active' | 'background' = 'active';
 
   const reconcileAttentionNotifications = (hostId: string, list: readonly MobileAttentionItem[]) => {
     const nextPending = new Set<string>();
@@ -95,19 +99,73 @@ export function createRemoteViewHelpers(deps: RemoteViewHelpersDeps) {
     });
   };
 
+  const clearForegroundQuietGrace = () => {
+    if (useHostSessionStore.getState().quietFallbackRoute !== null) {
+      storeSetters.setQuietFallbackRoute(null);
+      storeSetters.setQuietStartUntil(0);
+    }
+  };
+
   const syncPoolView = () => {
     const pool = poolRef.current;
     if (!pool) {
       storeSetters.setHostPoolEntries([]);
       storeSetters.setAllPendingAttentions([]);
       storeSetters.setConnectionState({ kind: 'unpaired' });
+      clearForegroundQuietGrace();
       return;
     }
     const entries = pool.getSnapshot();
     storeSetters.setHostPoolEntries(entries);
     storeSetters.setAllPendingAttentions(pool.listAggregatedPendingAttention('all'));
     const activeEntry = entries.find((e) => e.profile.hostId === pool.activeHostId);
-    storeSetters.setConnectionState(activeEntry?.connectionState ?? { kind: 'unpaired' });
+    const connState = activeEntry?.connectionState ?? { kind: 'unpaired' as const };
+    if (activeEntry && connState.kind === 'online') {
+      lastOnlineRouteByHost.set(activeEntry.profile.hostId, connState.route);
+      clearForegroundQuietGrace();
+    } else if (
+      !(connState.kind === 'connecting' && connState.attempt <= 1) &&
+      !(connState.kind === 'reconnecting' && connState.attempt <= 1)
+    ) {
+      clearForegroundQuietGrace();
+    }
+    storeSetters.setConnectionState(connState);
+  };
+
+  const handleAppStateQuietGrace = (mapped: MobileAppState | 'active_settled') => {
+    if (mapped === 'inactive') return;
+    if (mapped === 'active_settled') {
+      const pool = poolRef.current;
+      const activeEntry = pool?.getSnapshot().find((e) => e.profile.hostId === pool.activeHostId);
+      if (!activeEntry || activeEntry.connectionState.kind === 'online') {
+        clearForegroundQuietGrace();
+      }
+      return;
+    }
+    if (mapped === 'background') {
+      prevNonTransientAppState = 'background';
+      onlineAtBackgroundHosts.clear();
+      for (const entry of poolRef.current?.getSnapshot() ?? []) {
+        if (entry.connectionState.kind === 'online') {
+          onlineAtBackgroundHosts.add(entry.profile.hostId);
+          lastOnlineRouteByHost.set(entry.profile.hostId, entry.connectionState.route);
+        }
+      }
+      return;
+    }
+    if (mapped === 'active' && prevNonTransientAppState === 'background') {
+      prevNonTransientAppState = 'active';
+      const hostId = activeHostRef.current?.hostId;
+      const sessionState = useHostSessionStore.getState();
+      if (hostId && onlineAtBackgroundHosts.has(hostId) && sessionState.hydrationState !== 'empty') {
+        const route = lastOnlineRouteByHost.get(hostId) ?? null;
+        if (route) {
+          storeSetters.setQuietFallbackRoute(route);
+          storeSetters.setQuietStartUntil(Date.now() + FOREGROUND_QUIET_RECONNECT_MS);
+        }
+      }
+      onlineAtBackgroundHosts.clear();
+    }
   };
 
   const registerRunTarget = (runId: string, target: RunTarget) => {
@@ -146,6 +204,7 @@ export function createRemoteViewHelpers(deps: RemoteViewHelpersDeps) {
     setProjectedGroupSessions,
     setProjectedGroupMessages,
     syncPoolView,
+    handleAppStateQuietGrace,
     registerRunTarget,
     clearRunTarget,
     removeQueuedRun,

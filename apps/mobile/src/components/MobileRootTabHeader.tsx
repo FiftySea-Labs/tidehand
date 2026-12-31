@@ -3,7 +3,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
-import { resolveClientConnectionIndicator, resolveInboxNavBadge } from '@tidehand/remote-protocol';
+import { resolveInboxNavBadge } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import { formatMobileHostDisplayName } from '../features/hosts/hostDisplayName';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
@@ -18,6 +18,7 @@ import { ConnectionDot } from './ConnectionDot';
 import { HostSwitcherModal } from './HostSwitcherModal';
 import { MobileWorkspaceToolsButton } from './MobileWorkspaceToolsMenu';
 import { Reicon, type ReiconName } from './Reicon';
+import { useVisualConnectionIndicator } from './useVisualConnectionIndicator';
 
 export { formatMobileHostDisplayName };
 
@@ -150,6 +151,8 @@ export const MobileRootTabHeader = React.memo(function MobileRootTabHeader(props
       ? tMobile(props.language, 'mobile.demo.hostAlias')
       : formatMobileHostDisplayName(activeHost?.hostName);
 
+  const visualIndicator = useVisualConnectionIndicator(connectionState);
+
   return (
     <>
       <View
@@ -175,7 +178,7 @@ export const MobileRootTabHeader = React.memo(function MobileRootTabHeader(props
             testID={`${props.testIDPrefix}.headerHostButton`}
             style={({ pressed }) => [styles.hostEyebrowBtn, pressed ? { backgroundColor: theme.colors.quiet } : null]}
           >
-            <ConnectionDot status={resolveClientConnectionIndicator(connectionState).status} size={7.5} />
+            <ConnectionDot status={visualIndicator.status} size={7.5} />
             <Text style={[styles.hostEyebrowText, { color: theme.colors.textSecondary }]} numberOfLines={1}>
               {hostLabel}
             </Text>

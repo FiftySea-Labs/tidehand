@@ -13,6 +13,7 @@ import type { PairedHostCredential } from '../../transport/secureStore';
 export const LANGUAGE_STORAGE_KEY = 'tidehand.mobile.language.v1';
 export const COLD_START_META_TIMEOUT_MS = 1_500;
 export const QUIET_START_GRACE_MS = 3_500;
+export const FOREGROUND_QUIET_RECONNECT_MS = 3_500;
 
 export function mapNetworkState(state: { isConnected?: boolean | null; type?: string | null }): MobileNetworkKind {
   const type = String(state.type ?? '').toUpperCase();
@@ -26,6 +27,91 @@ export function mapNetworkState(state: { isConnected?: boolean | null; type?: st
     return 'cellular';
   }
   return 'wifi';
+}
+
+/**
+ * Debounces transient OS `'none'` network blips during foreground wake / Android
+ * background restrictions and deduplicates redundant same-kind wake broadcasts
+ * fired alongside `pool.onAppStateChange('active')`.
+ */
+export function createMobileNetworkTransitionFilter(options: {
+  initialKind?: MobileNetworkKind;
+  offlineDebounceMs?: number;
+  wakeDedupeMs?: number;
+  now?: () => number;
+  onForward: (kind: MobileNetworkKind) => void;
+}) {
+  const offlineDebounceMs = options.offlineDebounceMs ?? 600;
+  const wakeDedupeMs = options.wakeDedupeMs ?? 500;
+  const now = options.now ?? Date.now;
+  let lastForwardedKind: MobileNetworkKind | null = options.initialKind ?? null;
+  let pendingOfflineTimer: ReturnType<typeof setTimeout> | null = null;
+  let ignoreSameKindUntil = 0;
+
+  return {
+    noteForegroundWake(): void {
+      ignoreSameKindUntil = now() + wakeDedupeMs;
+    },
+    handleNetworkKind(kind: MobileNetworkKind): { forwardedImmediately: boolean } {
+      if (kind === 'none') {
+        if (pendingOfflineTimer !== null || lastForwardedKind === 'none') {
+          return { forwardedImmediately: false };
+        }
+        pendingOfflineTimer = setTimeout(() => {
+          pendingOfflineTimer = null;
+          lastForwardedKind = 'none';
+          options.onForward('none');
+        }, offlineDebounceMs);
+        return { forwardedImmediately: false };
+      }
+      if (pendingOfflineTimer !== null) {
+        clearTimeout(pendingOfflineTimer);
+        pendingOfflineTimer = null;
+      }
+      if (kind === lastForwardedKind && now() < ignoreSameKindUntil) {
+        return { forwardedImmediately: false };
+      }
+      lastForwardedKind = kind;
+      options.onForward(kind);
+      return { forwardedImmediately: true };
+    },
+    dispose(): void {
+      if (pendingOfflineTimer !== null) {
+        clearTimeout(pendingOfflineTimer);
+        pendingOfflineTimer = null;
+      }
+    },
+  };
+}
+
+/**
+ * Filters Relay -> LAN upgrade candidates against `LanDiscoveryCoordinator`
+ * rate-limit and per-endpoint failure backoff caches.
+ */
+export function resolveEligibleLanUpgradeCandidates(params: {
+  hostId: string;
+  preferredEndpoint?: string;
+  dynamicLanHints?: readonly string[];
+  profileDynamicLanHint?: string;
+  credLanHint?: string;
+  isHostRateLimited?: (hostId: string) => boolean;
+  isEndpointBackedOff?: (hostId: string, endpoint: string) => boolean;
+}): { primaryHint: string; candidates: string[] } | null {
+  const preferred = params.preferredEndpoint?.trim();
+  if (!preferred && params.isHostRateLimited?.(params.hostId)) {
+    return null;
+  }
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (const raw of [preferred, ...(params.dynamicLanHints ?? []), params.profileDynamicLanHint, params.credLanHint]) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed || seen.has(trimmed)) continue;
+    if (params.isEndpointBackedOff?.(params.hostId, trimmed)) continue;
+    seen.add(trimmed);
+    candidates.push(trimmed);
+  }
+  if (candidates.length === 0) return null;
+  return { primaryHint: candidates[0]!, candidates };
 }
 
 export function toCacheableMessages(

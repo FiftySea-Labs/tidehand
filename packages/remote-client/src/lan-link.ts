@@ -10,6 +10,9 @@ const LAN_CLOSE_HEARTBEAT_TIMEOUT = 4000;
 export interface DirectTransportLink extends TransportLink {
   readonly mode: 'lan' | 'overlay';
   readonly endpoint: string;
+  readonly supportsFastProbe: boolean;
+  probeAlive(timeoutMs?: number): Promise<boolean>;
+  setHeartbeatPaused(paused: boolean): void;
 }
 
 export interface CreateLanTransportLinkOptions {
@@ -63,10 +66,19 @@ export async function createLanTransportLink(options: CreateLanTransportLinkOpti
   const frameListeners = new Set<(data: string) => void>();
   const drainListeners = new Set<() => void>();
   const closeListeners = new Set<(code: number, reason: string) => void>();
+  const pendingProbeWaiters = new Set<(alive: boolean) => void>();
   let closed = false;
   let peerSupportsPong = false;
+  let heartbeatPaused = false;
   let missedHeartbeats = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+
+  function flushProbeWaiters(alive: boolean): void {
+    if (pendingProbeWaiters.size === 0) return;
+    const waiters = [...pendingProbeWaiters];
+    pendingProbeWaiters.clear();
+    for (const done of waiters) done(alive);
+  }
 
   function clearHeartbeat(): void {
     if (heartbeatTimer) {
@@ -75,10 +87,33 @@ export async function createLanTransportLink(options: CreateLanTransportLinkOpti
     }
   }
 
+  function startHeartbeat(): void {
+    clearHeartbeat();
+    if (heartbeatPaused || heartbeatIntervalMs <= 0 || closed || ws.readyState !== 1) return;
+    heartbeatTimer = setInterval(() => {
+      if (closed || heartbeatPaused || ws.readyState !== 1) return;
+      if (peerSupportsPong && pongMissLimit > 0 && missedHeartbeats >= pongMissLimit) {
+        ws.close(LAN_CLOSE_HEARTBEAT_TIMEOUT, 'lan_heartbeat_timeout');
+        emitClose(LAN_CLOSE_HEARTBEAT_TIMEOUT, 'lan_heartbeat_timeout');
+        return;
+      }
+      if (peerSupportsPong) {
+        missedHeartbeats++;
+      }
+      try {
+        ws.send(LAN_PING_FRAME);
+      } catch {
+        // Close handler drives recovery.
+      }
+    }, heartbeatIntervalMs);
+    heartbeatTimer.unref?.();
+  }
+
   function emitClose(code: number, reason: string): void {
     if (closed) return;
     closed = true;
     clearHeartbeat();
+    flushProbeWaiters(false);
     for (const fn of closeListeners) fn(code, reason);
   }
 
@@ -113,25 +148,7 @@ export async function createLanTransportLink(options: CreateLanTransportLinkOpti
       clearTimeout(timer);
       cleanupAbort();
       missedHeartbeats = 0;
-      if (heartbeatIntervalMs > 0) {
-        heartbeatTimer = setInterval(() => {
-          if (closed || ws.readyState !== 1) return;
-          if (peerSupportsPong && pongMissLimit > 0 && missedHeartbeats >= pongMissLimit) {
-            ws.close(LAN_CLOSE_HEARTBEAT_TIMEOUT, 'lan_heartbeat_timeout');
-            emitClose(LAN_CLOSE_HEARTBEAT_TIMEOUT, 'lan_heartbeat_timeout');
-            return;
-          }
-          if (peerSupportsPong) {
-            missedHeartbeats++;
-          }
-          try {
-            ws.send(LAN_PING_FRAME);
-          } catch {
-            // Close handler drives recovery.
-          }
-        }, heartbeatIntervalMs);
-        heartbeatTimer.unref?.();
-      }
+      startHeartbeat();
       for (const fn of openListeners) fn();
       resolve();
     };
@@ -163,8 +180,10 @@ export async function createLanTransportLink(options: CreateLanTransportLinkOpti
       missedHeartbeats = 0;
       if (text === LAN_PONG_FRAME) {
         peerSupportsPong = true;
+        flushProbeWaiters(true);
         return;
       }
+      flushProbeWaiters(true);
       for (const fn of frameListeners) fn(text);
     };
   });
@@ -172,6 +191,9 @@ export async function createLanTransportLink(options: CreateLanTransportLinkOpti
   return {
     mode,
     endpoint: options.lanHint,
+    get supportsFastProbe() {
+      return peerSupportsPong;
+    },
     send(_lane: RemoteLane, data: string) {
       if (closed || ws.readyState !== 1) throw new Error('WS_NOT_OPEN');
       ws.send(data);
@@ -181,6 +203,39 @@ export async function createLanTransportLink(options: CreateLanTransportLinkOpti
     },
     bufferedAmount() {
       return ws.bufferedAmount;
+    },
+    async probeAlive(timeoutMs = 2_000): Promise<boolean> {
+      if (closed || ws.readyState !== 1) return false;
+      return new Promise<boolean>((resolve) => {
+        const done = (alive: boolean) => {
+          clearTimeout(timer);
+          pendingProbeWaiters.delete(done);
+          resolve(alive);
+        };
+        const timer = setTimeout(() => done(false), timeoutMs);
+        timer.unref?.();
+        pendingProbeWaiters.add(done);
+        try {
+          ws.send(LAN_PING_FRAME);
+        } catch {
+          // Send failed on closing socket; treat probe as dead immediately.
+          done(false);
+        }
+      });
+    },
+    setHeartbeatPaused(paused: boolean) {
+      if (paused) {
+        heartbeatPaused = true;
+        missedHeartbeats = 0;
+        clearHeartbeat();
+        return;
+      }
+      if (!heartbeatPaused) return;
+      heartbeatPaused = false;
+      missedHeartbeats = 0;
+      if (!closed && ws.readyState === 1) {
+        startHeartbeat();
+      }
     },
     close(code = 1000, reason = '') {
       clearHeartbeat();

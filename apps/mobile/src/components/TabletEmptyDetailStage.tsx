@@ -1,12 +1,13 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { resolveClientConnectionIndicator, type ConnectionState } from '@tidehand/remote-protocol';
+import type { ConnectionState } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ClaspTideMark } from './ClaspTideMark';
 import { ConnectionDot } from './ConnectionDot';
 import { Reicon } from './Reicon';
+import { useVisualConnectionIndicator } from './useVisualConnectionIndicator';
 
 /**
  * Calm TideHand Stone empty detail stage shown on the right pane of `(tabs)/bots` and
@@ -27,6 +28,7 @@ export const TabletEmptyDetailStage = React.memo(function TabletEmptyDetailStage
 }) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
+  const visualIndicator = useVisualConnectionIndicator(props.connectionState);
   const promptKey =
     props.domain === 'sessions'
       ? 'mobile.base.tabletSelectSessionPrompt'
@@ -83,13 +85,7 @@ export const TabletEmptyDetailStage = React.memo(function TabletEmptyDetailStage
             ]}
           >
             <ConnectionDot
-              status={
-                props.connectionState
-                  ? resolveClientConnectionIndicator(props.connectionState).status
-                  : props.isOnline
-                    ? 'lan'
-                    : 'disconnected'
-              }
+              status={props.connectionState ? visualIndicator.status : props.isOnline ? 'lan' : 'disconnected'}
               size={8}
             />
             <Text style={[styles.hostText, { color: theme.colors.textSecondary }]} numberOfLines={1}>

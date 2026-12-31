@@ -10,6 +10,7 @@ export const APP_BACKGROUND_FAST_PROBE_MS = 25_000;
 export const APP_BACKGROUND_KEEP_MS = 120_000;
 export const FOREGROUND_PROBE_TIMEOUT_MS = 2_000;
 export const FOREGROUND_SOFT_PROBE_TIMEOUT_MS = 1_500;
+export const FOREGROUND_LONG_PROBE_TIMEOUT_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
 export const DEFAULT_STABLE_ONLINE_RESET_MS = 10_000;
 export const CONGESTED_MIN_BACKOFF_MS = 5_000;
@@ -138,6 +139,9 @@ export class ConnectionRecoveryController {
   private localDisconnectDepth = 0;
   private stopped = true;
   private inHostOfflineStandby = false;
+  private readonly activeProbes = new Set<number>();
+  private nextProbeId = 0;
+  private lastActiveNetwork: 'wifi' | 'cellular' = 'wifi';
   private onlineSinceMono: number | null = null;
   private slowNetworkFloor = 0;
   private slowNetworkFloorExpiresMono = 0;
@@ -209,6 +213,7 @@ export class ConnectionRecoveryController {
   start(): void {
     this.stopped = false;
     this.inHostOfflineStandby = false;
+    this.activeProbes.clear();
     this.onlineSinceMono = null;
     this.attempt = 0;
     this.clearRetryTimer();
@@ -216,6 +221,7 @@ export class ConnectionRecoveryController {
       this.setState({ kind: 'network_offline' });
       return;
     }
+    this.lastActiveNetwork = this.network;
     void this.runConnect('initial');
   }
 
@@ -256,6 +262,7 @@ export class ConnectionRecoveryController {
   stop(nextState: ConnectionState = { kind: 'unpaired' }): void {
     this.stopped = true;
     this.inHostOfflineStandby = false;
+    this.activeProbes.clear();
     this.onlineSinceMono = null;
     this.clearSlowNetworkFloor();
     this.backgroundedAt = null;
@@ -327,19 +334,31 @@ export class ConnectionRecoveryController {
       this.backgroundDisconnectPending = false;
 
       if (this.network === 'none') {
+        this.inHostOfflineStandby = false;
+        this.onlineSinceMono = null;
+        this.abortInFlightConnect();
+        this.disconnectTransport('network_offline');
         this.setState({ kind: 'network_offline' });
         return;
       }
 
-      if (!hadBgDrop && this.state.kind === 'online' && awayMs < APP_BACKGROUND_KEEP_MS) {
-        const probeEpoch = this.connectEpoch;
-        const probeTimeoutMs =
-          awayMs < APP_BACKGROUND_FAST_PROBE_MS ? FOREGROUND_PROBE_TIMEOUT_MS : FOREGROUND_SOFT_PROBE_TIMEOUT_MS;
-        const alive = this.hooks.probeAlive ? await this.hooks.probeAlive(probeTimeoutMs).catch(() => false) : true;
-        if (alive || !this.shouldRebuildAfterFailedProbe(probeEpoch)) return;
+      if (!hadBgDrop && this.state.kind === 'online') {
+        if (this.hooks.probeAlive) {
+          const probeEpoch = this.connectEpoch;
+          const probeTimeoutMs =
+            awayMs < APP_BACKGROUND_FAST_PROBE_MS
+              ? FOREGROUND_PROBE_TIMEOUT_MS
+              : awayMs < APP_BACKGROUND_KEEP_MS
+                ? FOREGROUND_SOFT_PROBE_TIMEOUT_MS
+                : FOREGROUND_LONG_PROBE_TIMEOUT_MS;
+          const { alive, droppedDuringProbe } = await this.runLivenessProbe(probeTimeoutMs);
+          if ((alive && !droppedDuringProbe) || !this.shouldRebuildAfterFailedProbe(probeEpoch)) return;
+        } else if (awayMs < APP_BACKGROUND_KEEP_MS) {
+          return;
+        }
       }
 
-      // Away >= 120s, dropped in background, or failed ping probe: rebuild immediately.
+      // Dropped in background or failed liveness probe (or >= 120s without probeAlive): rebuild immediately.
       this.clearSlowNetworkFloorIfStable();
       this.inHostOfflineStandby = false;
       this.onlineSinceMono = null;
@@ -357,6 +376,16 @@ export class ConnectionRecoveryController {
     if (this.stopped || this.isTerminalState()) return;
 
     if (next === 'none') {
+      if (this.appState === 'background') {
+        this.clearRetryTimer();
+        this.abortInFlightConnect();
+        if (this.inHostOfflineStandby) {
+          this.inHostOfflineStandby = false;
+          this.backgroundDisconnectPending = true;
+          this.disconnectTransport('background_standby');
+        }
+        return;
+      }
       this.inHostOfflineStandby = false;
       this.onlineSinceMono = null;
       this.clearRetryTimer();
@@ -366,7 +395,15 @@ export class ConnectionRecoveryController {
       return;
     }
 
-    if (prev !== next) {
+    const prevActiveNetwork = this.lastActiveNetwork;
+    this.lastActiveNetwork = next;
+    const sameNetworkAfterBackgroundNone =
+      prev === 'none' &&
+      this.state.kind === 'online' &&
+      !this.backgroundDisconnectPending &&
+      next === prevActiveNetwork;
+
+    if (prev !== next && !sameNetworkAfterBackgroundNone) {
       // Wi-Fi <-> Cellular or Offline -> Online: skip backoff and rebuild immediately on a fresh interface.
       const wasStandby = this.inHostOfflineStandby;
       this.inHostOfflineStandby = false;
@@ -374,7 +411,7 @@ export class ConnectionRecoveryController {
       this.clearSlowNetworkFloor();
       this.clearRetryTimer();
       this.abortInFlightConnect();
-      if (wasStandby || prev === 'wifi' || prev === 'cellular') {
+      if (wasStandby || prev === 'wifi' || prev === 'cellular' || this.state.kind === 'online') {
         this.disconnectTransport('network_moved');
       }
       if (this.appState === 'background') {
@@ -391,10 +428,8 @@ export class ConnectionRecoveryController {
     if (this.appState === 'background') return;
     if (this.state.kind === 'online') {
       const probeEpoch = this.connectEpoch;
-      const alive = this.hooks.probeAlive
-        ? await this.hooks.probeAlive(FOREGROUND_PROBE_TIMEOUT_MS).catch(() => false)
-        : true;
-      if (alive || !this.shouldRebuildAfterFailedProbe(probeEpoch)) return;
+      const { alive, droppedDuringProbe } = await this.runLivenessProbe(FOREGROUND_PROBE_TIMEOUT_MS);
+      if ((alive && !droppedDuringProbe) || !this.shouldRebuildAfterFailedProbe(probeEpoch)) return;
       this.clearSlowNetworkFloorIfStable();
       this.onlineSinceMono = null;
       this.disconnectTransport('network_moved');
@@ -460,7 +495,7 @@ export class ConnectionRecoveryController {
       return;
     }
 
-    if (this.appState === 'background') {
+    if (this.appState === 'background' || this.activeProbes.size > 0) {
       this.backgroundDisconnectPending = true;
       return;
     }
@@ -492,10 +527,28 @@ export class ConnectionRecoveryController {
     return (
       !this.stopped &&
       !this.isTerminalState() &&
+      this.state.kind !== 'host_offline' &&
       this.network !== 'none' &&
       this.appState !== 'background' &&
       this.connectEpoch === probeEpoch
     );
+  }
+
+  private async runLivenessProbe(timeoutMs: number): Promise<{ alive: boolean; droppedDuringProbe: boolean }> {
+    if (!this.hooks.probeAlive) {
+      return { alive: true, droppedDuringProbe: false };
+    }
+    const probeId = ++this.nextProbeId;
+    this.activeProbes.add(probeId);
+    let alive = false;
+    try {
+      alive = await this.hooks.probeAlive(timeoutMs).catch(() => false);
+    } finally {
+      this.activeProbes.delete(probeId);
+    }
+    const droppedDuringProbe = this.backgroundDisconnectPending;
+    this.backgroundDisconnectPending = false;
+    return { alive, droppedDuringProbe };
   }
 
   private async runConnect(reason: 'initial' | 'retry' | 'foreground' | 'network_moved'): Promise<void> {

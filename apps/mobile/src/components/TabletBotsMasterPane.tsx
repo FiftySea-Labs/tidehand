@@ -2,7 +2,6 @@ import { useAvatarList } from './avatar/AvatarVisibility';
 import React, { useCallback } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View, type ListRenderItemInfo } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import type { MobilePinnedDockItem } from '../features/groups/mobileListRedesignHelpers';
 import type { MobileRosterEntry } from '../features/groups/rosterLayout';
 import { formatMobileHostDisplayName } from '../features/hosts/hostDisplayName';
@@ -18,6 +17,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot } from './ConnectionDot';
 import { MobileGroupFilterBar } from './MobileGroupFilterBar';
 import { Reicon } from './Reicon';
+import { useVisualConnectionIndicator } from './useVisualConnectionIndicator';
 
 const masterRowKeyExtractor = (row: BotsRosterFlatRow) => row.key;
 
@@ -177,6 +177,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   );
 
   const avatarList = useAvatarList<BotsRosterFlatRow>(renderRow);
+  const visualIndicator = useVisualConnectionIndicator(connectionState);
 
   return (
     <View
@@ -204,7 +205,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             },
           ]}
         >
-          <ConnectionDot status={resolveClientConnectionIndicator(connectionState).status} size={8} />
+          <ConnectionDot status={visualIndicator.status} size={8} />
           <Text style={[styles.hostLabel, { color: theme.colors.text }]} numberOfLines={1}>
             {formatMobileHostDisplayName(activeHost?.hostName)}
           </Text>
