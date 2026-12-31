@@ -1,4 +1,4 @@
-import { isProtectedMemoryOutput } from '../tools/project-memory-privacy';
+import { isProjectMemoryTool } from '../tools/project-memory-privacy';
 import type { Data } from '../../shared/host';
 import { DEFAULT_MODEL_CONTEXT_WINDOW } from './metadata-catalog';
 
@@ -69,7 +69,7 @@ function readToolText(raw: unknown): string {
 }
 
 function buildDeterministicToolStub(toolName: string, rawText: string, spillToCache?: ContinuationSpillFn): string {
-  if (isProtectedMemoryOutput(toolName, rawText)) {
+  if (isProjectMemoryTool(toolName)) {
     return JSON.stringify({
       toolName: 'project_memory_read',
       compactedInContinuation: true,

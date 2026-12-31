@@ -61,7 +61,7 @@ import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
 import { buildPiProxyFailureLogData, canRetryPreHeaderStep, classifyPiProxyStreamFailure } from './stream-resilience';
 import { isProjectMemoryCall, isProjectMemoryResult } from '../tools/project-memory-privacy';
-import { unwrapDeferredToolCall } from '../tools/redaction';
+import { unwrapExecutableToolCall } from '../tools/redaction';
 import { resolveToolEffectClass } from './tool-effect';
 import {
   buildStepRelaySnapshot,
@@ -399,7 +399,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       const isMutating = input.isMutatingTool
         ? input.isMutatingTool(tool.name, toolInput)
         : resolveToolEffectClass(tool, tool.name, toolInput, input.tools) === 'external_mutation';
-      const unwrapped = unwrapDeferredToolCall(tool.name, toolInput);
+      const unwrapped = unwrapExecutableToolCall(tool.name, toolInput);
       const memoryRead =
         isProjectMemoryResult(result) || isProjectMemoryCall(unwrapped.effectiveName, unwrapped.effectiveInput);
       if (memoryRead) continuationCompactor.protectMemoryCall(id, canonicalId);

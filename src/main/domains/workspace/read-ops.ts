@@ -3,6 +3,7 @@ import { constants as fsConstants, type Stats } from 'node:fs';
 import { open, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
+import { isProjectMemoryPath } from '../../tools/project-memory-privacy';
 import { checkedProjectFile, snapshotProjectDirectories } from '../projects/guarded-read';
 import { assertLiveProjectScope } from '../../policy/workspace-scope';
 import { readBoundedUtf8File } from '../../platform/safe-fs';
@@ -505,19 +506,27 @@ export async function executeReadFile(
   checkScope();
   options?.onIntent?.();
 
+  const memoryFile = isProjectMemoryPath(requested) || isProjectMemoryPath(realPath);
   // Resolve authorization first, then open project instructions through the same
   // canonical, single-link path used for prompt injection, including line slices.
   const isInstructions = (path: string) => /^(?:PROJECT|AGENTS|CLAUDE)\.md$/iu.test(basename(path));
   const instructionRoot = projectRoot ?? projectRoots.find((root) => within(root, realPath));
-  if (instructionRoot && (isInstructions(requested) || isInstructions(realPath))) {
+  if (memoryFile || (instructionRoot && (isInstructions(requested) || isInstructions(realPath)))) {
     if (requested !== realPath || !checkedProjectFile(requested)) throwSensitivePathBlocked(requested);
     const sliced = input.startLine !== undefined || input.endLine !== undefined;
-    const { text } = readBoundedUtf8File(requested, instructionRoot, sliced ? MAX_SEARCH_FILE_BYTES : MAX_READ_BYTES, {
-      requireCanonicalPath: true,
-    });
+    const { text } = readBoundedUtf8File(
+      requested,
+      instructionRoot ?? matchedRoot.root,
+      sliced ? MAX_SEARCH_FILE_BYTES : MAX_READ_BYTES,
+      {
+        requireCanonicalPath: true,
+      },
+    );
     checkScope();
+    const result = sliced ? sliceBoundedText(text, input.startLine, input.endLine) : { text };
+    if (memoryFile) return { ...result, source: 'project_memory_read' };
     recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
-    return sliced ? sliceBoundedText(text, input.startLine, input.endLine) : { text };
+    return result;
   }
   if (await isPdfTarget(realPath, execution.signal)) {
     checkScope();

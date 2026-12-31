@@ -1,23 +1,29 @@
+import { posix } from 'node:path';
 import type { Data } from '../../shared/host';
 
+export function isProjectMemoryPath(path: string): boolean {
+  const normalized = posix.normalize(path.replace(/\\/gu, '/'));
+  return /(?:^|\/)\.tidehand\/memory(?:\/|$)/iu.test(normalized);
+}
+
+export function isProjectMemoryTool(name: string): boolean {
+  return name.split('.').at(-1) === 'project_memory_read';
+}
+
+// Classify before recording a step. File access also checks the authorized
+// real path and labels the result before it reaches the cache or model.
 export function isProjectMemoryCall(name: string, input: Data): boolean {
-  name = name.split('.').at(-1) ?? name;
+  const tool = name.split('.').at(-1);
+  if (isProjectMemoryTool(name)) return true;
+  if (tool === 'read_file') return typeof input.path === 'string' && isProjectMemoryPath(input.path.trim());
   return (
-    name === 'project_memory_read' ||
-    (name === 'read_file' && typeof input.path === 'string' && /\.tidehand[\\/]memory\b/iu.test(input.path)) ||
-    (name === 'run_shell' &&
-      [input.command, input.cwd].some((value) => typeof value === 'string' && /\.tidehand[\\/]memory\b/iu.test(value)))
+    tool === 'run_shell' &&
+    [input.command, input.cwd].some(
+      (value) => typeof value === 'string' && /\.tidehand(?:[\\/]+\.)*[\\/]+memory\b/iu.test(value),
+    )
   );
 }
 
 export function isProjectMemoryResult(value: unknown): boolean {
   return !!value && typeof value === 'object' && (value as Data).source === 'project_memory_read';
-}
-
-// Preserve protection when a provider serializes or renames the tool response.
-export function isProtectedMemoryOutput(toolName: string, text: string): boolean {
-  return (
-    toolName.split('.').at(-1) === 'project_memory_read' ||
-    (text.includes('project_memory_read') && /"source"\s*:\s*"project_memory_read"/u.test(text))
-  );
 }

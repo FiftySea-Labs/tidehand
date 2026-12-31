@@ -23,10 +23,12 @@ test('compaction drops project memory without previews or page handles across al
   ]);
   const chat = make();
   chat.protectMemoryCall('alias');
+  const anthropic = make();
+  anthropic.protectMemoryCall('converted');
   const results = [
     chat.compactChatContinuation([{ role: 'tool', tool_call_id: 'alias', content: text }], names),
     make().compactResponsesContinuation([{ type: 'function_call_output', call_id: 'direct', output: text }], names),
-    make().compactAnthropicContinuation(
+    anthropic.compactAnthropicContinuation(
       [
         {
           role: 'user',
@@ -62,7 +64,27 @@ test('the generic paging cache refuses memory results even with an explicit spil
   assert.throws(() => cache.cacheRawText('run', 'project_memory_read', result.content), {
     code: 'TOOL_RESULT_UNAVAILABLE',
   });
-  assert.throws(() => cache.cacheRawText('run', 'tool_call', JSON.stringify(result)), {
-    code: 'TOOL_RESULT_UNAVAILABLE',
-  });
+  assert.equal(cache.spillIfNeeded('run', 'tool_call', result, true), result);
+});
+
+test('protocol examples in ordinary documents are never treated as tool metadata', () => {
+  const cache = createToolResultCache();
+  const example = JSON.stringify({ source: 'project_memory_read', content: 'sample'.repeat(5000) });
+  for (const text of [example, '# Documentation\n' + example + '\nend']) {
+    const response = cache.spillIfNeeded('run', 'read_file', { text }) as { resultId: string };
+    const page = cache.read('run', { resultId: response.resultId, offset: 25000 });
+    assert.equal(page.content, text.slice(25000));
+    const compactor = new ContinuationCompactor({
+      triggerChars: 100,
+      targetChars: 40,
+      keepRecentTools: 0,
+      spillToCache: (name, raw) => cache.cacheRawText('run', name, raw),
+    });
+    const compacted = compactor.compactChatContinuation(
+      [{ role: 'tool', tool_call_id: 'doc', content: text }],
+      new Map([['doc', 'read_file']]),
+    );
+    const pointer = JSON.parse(String(compacted.items[0]!.content));
+    assert.equal(cache.read('run', { resultId: pointer.resultId, offset: 25000 }).content, text.slice(25000));
+  }
 });

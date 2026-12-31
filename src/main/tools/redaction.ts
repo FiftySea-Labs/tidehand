@@ -40,6 +40,19 @@ export interface UnwrappedDeferredToolCall {
   readonly malformedArguments?: boolean;
 }
 
+// Match host dispatch for executable requests. Diagnostic callers retain
+// the original wrapper, including string arguments, via unwrapDeferredToolCall.
+export function unwrapExecutableToolCall(
+  name: string,
+  input: Data,
+  options?: UnwrapDeferredToolOptions,
+): UnwrappedDeferredToolCall {
+  const outer = name.trim();
+  const normalized =
+    outer === TOOL_CALL_WRAPPER || outer === META_TOOL_CALL_WRAPPER ? (normalizeToolCallInput(input) as Data) : input;
+  return unwrapDeferredToolCall(name, normalized, options);
+}
+
 /**
  * Unwraps deferred `tool_call` and `invoke_flow_tool` wrappers into their logical
  * target tool name and input payload. Guards against self/cross-wrapper loops and
@@ -61,12 +74,6 @@ export function unwrapDeferredToolCall(
     return { effectiveName: name, effectiveInput: input, isWrapper: false };
   }
 
-  if (
-    wrapperKind === TOOL_CALL_WRAPPER &&
-    !('args' in input && input.arguments === undefined && input.input === undefined)
-  ) {
-    input = normalizeToolCallInput(input) as Data;
-  }
   let rawInnerName: unknown;
   if (wrapperKind === TOOL_CALL_WRAPPER) {
     rawInnerName =

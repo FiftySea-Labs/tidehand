@@ -46,7 +46,7 @@ import {
 import { executeMcpTool } from './tools/mcp-runner';
 import { MAX_HTML_PREVIEW_BYTES, RENDER_HTML_PREVIEW_SPEC } from './tools/presentation-tools';
 import { createToolReceiptWriter } from '../tools/receipts';
-import { buildRedactedInputPreview, buildRedactedOutputPreview, unwrapDeferredToolCall } from '../tools/redaction';
+import { buildRedactedInputPreview, buildRedactedOutputPreview, unwrapExecutableToolCall } from '../tools/redaction';
 import { redactOutboundText } from '../diagnostics/redact';
 import { createSecurityStampValidator } from './tools/security-stamps';
 import {
@@ -58,7 +58,7 @@ import {
   startTccStallWatchdog,
 } from './tools/tcc-guard';
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
-import { isProjectMemoryCall, isProjectMemoryResult, isProtectedMemoryOutput } from '../tools/project-memory-privacy';
+import { isProjectMemoryCall, isProjectMemoryResult, isProjectMemoryTool } from '../tools/project-memory-privacy';
 import { createToolStepRecorder } from './tools/step-recorder';
 import type { ToolExecutionContext } from '../tools/types';
 import { hasSecretAskUserInput, REDACTED_SECRET_INPUT_PLACEHOLDER } from './ask-user-tool';
@@ -580,7 +580,7 @@ export function createTools(
         approveRead: approveExternalGroupRead,
         onIntent: intent,
       });
-      if (typeof input.path === 'string') recordBotSessionFileTouch(input.path);
+      if (!isProjectMemoryResult(res) && typeof input.path === 'string') recordBotSessionFileTouch(input.path);
       return res;
     }
     if (name === READ_IMAGE_SPEC.name) {
@@ -931,7 +931,7 @@ export function createTools(
       );
       return typeof matched?.toolName === 'string' && matched.toolName.trim() ? matched.toolName.trim() : undefined;
     };
-    const unwrapped = unwrapDeferredToolCall(name, input, { resolveFlowStepToolName });
+    const unwrapped = unwrapExecutableToolCall(name, input, { resolveFlowStepToolName });
     const effectiveName = normalizeDomainPrefixedToolName(unwrapped.effectiveName, availableNames);
     const effectiveInput = unwrapped.effectiveInput;
     const effectiveSpec = getPreparedToolIndex(execution)?.byName.get(effectiveName);
@@ -1169,7 +1169,7 @@ export function createTools(
   }
 
   function spillToolOutput(runId: string, toolName: string, rawText: string): { resultId: string } | undefined {
-    if (isProtectedMemoryOutput(toolName, rawText)) return undefined;
+    if (isProjectMemoryTool(toolName)) return undefined;
     return toolResultCache.cacheRawText(runId, toolName, rawText);
   }
 
