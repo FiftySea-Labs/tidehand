@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { isAbsolute, normalize, posix, resolve } from 'node:path';
-import { isSensitiveWorkspacePath, isWithinWorkspace } from '../sensitive-paths';
+import { isSensitiveCredentialPath, isSensitiveWorkspacePath, isWithinWorkspace } from '../sensitive-paths';
 import {
   basenameOf,
   CATASTROPHIC_PRIVILEGE_BINS,
@@ -789,12 +789,27 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
     reasons.push(`Nested shell invocation "${bin} -c" requires explicit review`);
   }
 
-  // Inspect all tokens and redirections for sensitive credential paths.
+  // Keep project protection separate from credential detection, including mixed commands.
   const allTargets = [...seg.rawWords, ...seg.inputRedirections, ...seg.outputRedirections];
   for (const target of allTargets) {
-    if (isSensitiveTarget(target)) {
-      reasons.push(`Sensitive credential path referenced: ${target.slice(0, 80)}`);
-      break;
+    if (!isSensitiveTarget(target)) continue;
+    const path = target.replace(/\\/g, '/');
+    if (isSensitiveCredentialPath(target)) {
+      reasons.push('SHELL_CREDENTIAL_PATH');
+    } else if (/(?:^|\/)\.tidehand(?:\/|$)/iu.test(path)) {
+      if (seg.outputRedirections.includes(target) && /(?:^|\/)\.tidehand\/project\.json$/iu.test(path)) {
+        reasons.push('SHELL_PROJECT_CONFIG_WRITE');
+      } else if (seg.outputRedirections.includes(target) || (bin === 'tee' && args.includes(target))) {
+        reasons.push('SHELL_PROJECT_WRITE');
+      } else if (['rm', 'rmdir'].includes(bin) && args.includes(target)) {
+        reasons.push('SHELL_PROJECT_DELETE');
+      } else if (/(?:^|\/)\.tidehand\/memory(?:\/|$)/iu.test(path)) {
+        reasons.push('SHELL_PROJECT_MEMORY');
+      } else {
+        reasons.push('SHELL_PROJECT_METADATA');
+      }
+    } else {
+      reasons.push('SHELL_PROTECTED_WORKSPACE_PATH');
     }
   }
 
@@ -1120,6 +1135,7 @@ function assessShellCommandInternal(
       catastrophic: uniqueCatastrophic.length > 0,
       catastrophicReasons: uniqueCatastrophic,
       reasons: uniqueReasons,
+      hasNetworkIntent: detectShellNetworkIntent(segments),
       segments,
     };
   }

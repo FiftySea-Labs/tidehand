@@ -378,7 +378,13 @@ export function buildAttentionPresentation(
   }
   pushReason(resolveAutoReviewAttentionReason(details));
   const chatTypeRaw = asString(args?.chatType) ?? asString(details.chatType);
-  pushReason(mapAttentionReasonCode(reasonCode, chatTypeRaw));
+  const shellReasons = Array.isArray(details.shellReasons)
+    ? details.shellReasons.filter((r): r is string => typeof r === 'string' && !!r.trim())
+    : [];
+  const hasSpecificReason = shellReasons.some((r) => mapAttentionReasonCode(r));
+  if (!(reasonCode === 'SHELL_DANGEROUS_COMMAND_REVIEW' && hasSpecificReason)) {
+    pushReason(mapAttentionReasonCode(reasonCode, chatTypeRaw));
+  }
 
   // Include explicit non-code prose reasons (e.g., native CLI tool decision rationale)
   if (
@@ -440,11 +446,11 @@ export function buildAttentionPresentation(
     const allowNetwork = args?.allowNetwork === true;
     targetLabel = cwd;
 
-    if (sandboxed === false && reasonCode !== 'SHELL_UNSANDBOXED_REVIEW') {
-      pushReason(mapAttentionReasonCode('SHELL_UNSANDBOXED_REVIEW'));
-    }
-    if (allowNetwork && reasonCode !== 'SHELL_NETWORK_ACCESS_REVIEW') {
+    // Inherited network capability and sandbox state already appear in the preview.
+    if (details.networkRequested === true || reasonCode === 'SHELL_NETWORK_ACCESS_REVIEW') {
       pushReason(mapAttentionReasonCode('SHELL_NETWORK_ACCESS_REVIEW'));
+    } else if (details.hasNetworkIntent === true) {
+      pushReason(mapAttentionReasonCode('SHELL_NETWORK_INTENT'));
     }
     const vaultEnvNames = Array.isArray(details.vaultEnv)
       ? details.vaultEnv.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
@@ -459,12 +465,11 @@ export function buildAttentionPresentation(
         }),
       );
     }
-    if (Array.isArray(details.shellReasons)) {
-      for (const r of details.shellReasons.slice(0, 2)) {
-        if (typeof r === 'string' && r.trim()) {
-          pushReason(mapAttentionReasonCode(r.trim()) ?? literalText(r.trim()));
-        }
-      }
+    let literalCount = 0;
+    for (const reason of shellReasons) {
+      const localized = mapAttentionReasonCode(reason.trim());
+      if (localized) pushReason(localized);
+      else if (literalCount++ < 2) pushReason(literalText(reason.trim()));
     }
 
     preview = {

@@ -182,6 +182,8 @@ describe('AttentionCardView', () => {
 
     expect(onRespond).not.toHaveBeenCalled();
     expect(primaryBtn.textContent).not.toBe(step1Label);
+    expect(primaryBtn.textContent).toContain('Allow once');
+    expect(card.textContent).toContain('Respond within 10m');
 
     // Second click confirms and invokes onRespond('allow').
     primaryBtn.click();

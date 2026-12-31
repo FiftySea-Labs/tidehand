@@ -29,6 +29,31 @@ export function mapAttentionReasonCode(code: string | undefined, chatType?: stri
         'attention.reason.envDumpConfirm',
         'Dumps full process environment variables and may expose injected tokens. Requires explicit confirmation each time.',
       );
+    case 'SHELL_PROJECT_CONFIG_WRITE':
+      return loc(
+        'attention.reason.shellProjectConfigWrite',
+        'This command writes to project.json and may change project settings.',
+      );
+    case 'SHELL_PROJECT_WRITE':
+      return loc('attention.reason.shellProjectWrite', 'This command writes to protected project data.');
+    case 'SHELL_PROJECT_DELETE':
+      return loc('attention.reason.shellProjectDelete', 'This command may delete protected project data.');
+    case 'SHELL_PROJECT_MEMORY':
+      return loc(
+        'attention.reason.shellProjectMemory',
+        'This command accesses protected project memory. Review the full command.',
+      );
+    case 'SHELL_PROJECT_METADATA':
+      return loc(
+        'attention.reason.shellProjectMetadata',
+        'This command accesses protected project files and may modify them.',
+      );
+    case 'SHELL_CREDENTIAL_PATH':
+      return loc('attention.reason.shellCredentialPath', 'This command references a credential path.');
+    case 'SHELL_PROTECTED_WORKSPACE_PATH':
+      return loc('attention.reason.shellProtectedWorkspacePath', 'This command references a protected workspace path.');
+    case 'SHELL_NETWORK_INTENT':
+      return loc('attention.reason.shellNetworkIntent', 'This command may contact a network service.');
     case 'SHELL_NETWORK_ACCESS_REVIEW':
       return loc('attention.reason.shellNetwork', 'Requests external network access during command execution.');
     case 'SHELL_VAULT_ENV_REVIEW':

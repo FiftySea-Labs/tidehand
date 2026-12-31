@@ -67,13 +67,17 @@ export function resolveProjectPromptContext(
   const manifestRes = readProjectManifest(project.rootPath);
   const immutableDirs = manifestRes.data?.immutableDirs ?? readProjectImmutableDirsSync(project.rootPath);
   const preferredInstructions = manifestRes.data?.instructionsFile;
-  const instructionsDoc = readWorkspaceInstructions(project.rootPath, preferredInstructions);
+  const instructionsDoc = params.isNonOwner
+    ? undefined
+    : readWorkspaceInstructions(project.rootPath, preferredInstructions);
   const memoryWritable =
     !params.isNonOwner &&
     !params.isEphemeralSubagent &&
     !params.isGroupChatRun &&
     params.callerBotId === project.leadBotId;
-  const memoryPromptBlock = renderProjectMemoryPromptBlock(project, { writable: memoryWritable });
+  const memoryPromptBlock = params.isNonOwner
+    ? undefined
+    : renderProjectMemoryPromptBlock(project, { writable: memoryWritable });
 
   return {
     project,
@@ -155,7 +159,7 @@ export function decorateProjectRun(
     callerBotId: isBot ? run.request.executor.id : undefined,
     isGroupChatRun,
     isEphemeralSubagent,
-    isNonOwner,
+    isNonOwner: isNonOwner || isExternalGroup,
   });
   if (!ctx) return;
 
@@ -195,6 +199,11 @@ export function decorateProjectRun(
     scopeLines.push(
       `Project folder (primary workspace for this project — save project deliverables and notes here, and refer to it as the project folder rather than the BOT's own workspace): ${ctx.rootPath}`,
     );
+    if (isBot) {
+      scopeLines.push(
+        'Reuse the project instructions and shared memory supplied here. For missing or changed information, use read_file for PROJECT.md and project_memory_read for memory (listOnly: true for file names). Never use the shell to refresh project context.',
+      );
+    }
     if (ctx.extraReadPaths.length > 0) {
       scopeLines.push(`Additional read-only project directories: ${ctx.extraReadPaths.join(', ')}`);
     }

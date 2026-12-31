@@ -51,6 +51,7 @@ import {
 } from './trusted-policy';
 import type { Vault } from './vault';
 import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
+import { prepareProjectContextRead } from './projects/project-context-read';
 import { resolveExecutorWorkspace } from './workspace-tools';
 
 export const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
@@ -118,6 +119,12 @@ export const runShellSchema = z.strictObject({
     .max(MAX_SHELL_TIMEOUT_MS)
     .optional()
     .describe('Timeout ms (1000-600000, def 30000).'),
+  requireShell: z
+    .boolean()
+    .optional()
+    .describe(
+      'Set only when exact terminal output is required. Scoped project memory reads otherwise use project tools without starting a shell.',
+    ),
   allowNetwork: z.boolean().optional().describe('Allow network.'),
   vaultEnv: z.array(z.string()).optional().describe('Vault env keys.'),
 });
@@ -140,6 +147,7 @@ export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 });
 
 export interface ShellApprovalRequest {
+  networkRequested?: boolean;
   command: string;
   cwd: string;
   sandboxed: boolean;
@@ -163,6 +171,7 @@ export interface ShellAccessContext {
 }
 
 export interface ShellExecutionPreparation {
+  networkRequested?: boolean;
   command: string;
   realWorkspace: string;
   realCwd: string;
@@ -690,6 +699,7 @@ export async function prepareShellExecution(params: {
     plan,
     allowNetwork,
     trustedOwnerBypass,
+    networkRequested: params.allowNetwork === true,
     requestedVaultEnv,
     vaultEnvBindings,
     mustApprove,
@@ -715,6 +725,7 @@ export async function authorizeAndResolveShellEnv(params: {
       sandboxed: preparation.plan.sandboxed,
       sandboxEngine: preparation.plan.engine,
       allowNetwork: preparation.allowNetwork,
+      networkRequested: preparation.networkRequested,
       vaultEnv: preparation.requestedVaultEnv,
       assessment: preparation.assessment,
     });
@@ -822,6 +833,25 @@ export async function executeRunShell(
     computerUseEnabled: options?.computerUseEnabled,
     access,
   });
+
+  const readContext =
+    !parsed.requireShell && !parsed.allowNetwork && !parsed.vaultEnv?.length
+      ? prepareProjectContextRead(store, execution, access, preparation, principalPolicy)
+      : undefined;
+  if (readContext) {
+    await options?.beforeExecute?.();
+    const live = assertShellAccessAndWorkspace(store, execution, RUN_SHELL_SPEC.name, principalPolicy, dataRoot);
+    if (
+      live.ws.projectId !== access.ws.projectId ||
+      live.ws.policy !== 'trusted' ||
+      !live.ws.allowWorkspaceWrite ||
+      live.nonOwner ||
+      live.isGroupChannel
+    )
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    intent();
+    return readContext();
+  }
 
   const { env, resolvedVaultSecrets, scrubInjectedEnv } = await authorizeAndResolveShellEnv({
     preparation,

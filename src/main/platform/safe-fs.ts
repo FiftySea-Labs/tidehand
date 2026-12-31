@@ -19,17 +19,26 @@ export function readBoundedUtf8File(
   filePath: string,
   approvedRoot: string,
   limit: number,
-  options?: { includeLimitDetails?: boolean },
+  options?: { includeLimitDetails?: boolean; requireCanonicalPath?: boolean },
 ): { text: string; bytes: number } {
   try {
     const realRoot = realpathSync(approvedRoot);
     const realFile = realpathSync(filePath);
+    if (options?.requireCanonicalPath && (realRoot !== approvedRoot || realFile !== filePath)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
     if (!within(realRoot, realFile)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     const handle = openSync(realFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const file = fstatSync(handle, { bigint: true });
       const named = statSync(realFile, { bigint: true });
-      if (!file.isFile() || file.dev !== named.dev || file.ino !== named.ino || realpathSync(realFile) !== realFile) {
+      if (
+        (options?.requireCanonicalPath && file.nlink !== 1n) ||
+        !file.isFile() ||
+        file.dev !== named.dev ||
+        file.ino !== named.ino ||
+        realpathSync(realFile) !== realFile
+      ) {
         throw new HostError('RESOURCE_CHANGED');
       }
       if (file.size > BigInt(limit)) {

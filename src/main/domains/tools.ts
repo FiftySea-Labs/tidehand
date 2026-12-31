@@ -657,7 +657,7 @@ export function createTools(
                   ? 'ENV_DUMP_CONFIRM'
                   : usesVault
                     ? 'SHELL_VAULT_ENV_REVIEW'
-                    : req.allowNetwork
+                    : req.networkRequested
                       ? 'SHELL_NETWORK_ACCESS_REVIEW'
                       : !req.sandboxed
                         ? 'SHELL_UNSANDBOXED_REVIEW'
@@ -666,6 +666,8 @@ export function createTools(
             sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
             extraDetails: {
               shellRisk: req.assessment.risk,
+              networkRequested: req.networkRequested === true,
+              hasNetworkIntent: req.assessment.hasNetworkIntent === true,
               shellCatastrophic: req.assessment.catastrophic,
               shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
               sandboxed: req.sandboxed,
@@ -1064,9 +1066,20 @@ export function createTools(
         const result = secretAskUser
           ? rawResult
           : toolResultCache.spillIfNeeded(execution.run.id, effectiveName, rawResult, effectiveSpec?.spillEligible);
-        const outputMeta = secretAskUser
-          ? { outputPreview: REDACTED_SECRET_INPUT_PLACEHOLDER }
-          : buildRedactedOutputPreview(rawResult, result !== rawResult);
+        const contextRead =
+          effectiveName === RUN_SHELL_SPEC.name &&
+          (rawResult as Data)?.shellExecuted === false &&
+          (rawResult as Data)?.source === 'project_memory_read';
+        const outputMeta = contextRead
+          ? {
+              name: 'project_memory_read',
+              label: formatToolStepLabel('project_memory_read', {}),
+              summary: undefined,
+              inputPreview: undefined,
+            }
+          : secretAskUser
+            ? { outputPreview: REDACTED_SECRET_INPUT_PLACEHOLDER }
+            : buildRedactedOutputPreview(rawResult, result !== rawResult);
         receipt.markConfirmed();
         execution.recordStep?.({ ...baseStep, ...outputMeta, status: 'confirmed', endedAt: Date.now() });
         return remember(key, { ok: true, result });

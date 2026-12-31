@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { Execution } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
+import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../../remote/acl';
+import { openWorkspace } from '../../storage/sqlite';
+import { createProjectsDomain } from './index';
+import { executeRunShell } from '../shell-tool';
+import { executeProjectMemoryTool, readScopedProjectMemory } from './memory-tools';
+import { readProjectMemoryFile, renderProjectMemoryPromptBlock } from './memory';
+
+function fixture(t: TestContext) {
+  const tmp = mkdtempSync(join(tmpdir(), 'th-memory-read-'));
+  const [dataRoot, rootPath, workspacePath] = ['data', 'project folder', 'bot'].map((part) => join(tmp, part));
+  for (const path of [rootPath, workspacePath, dataRoot]) mkdirSync(path);
+  const store = openWorkspace(dataRoot);
+  t.after(() => {
+    store.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const principalPolicy = createRemoteAclStore(store).resolvePolicy(OWNER_PRINCIPAL_ID);
+  const projects = createProjectsDomain(store, { dataRoot });
+  const botId = 'reader',
+    sessionId = 'session';
+  store.put(STORE_TABLES.bots, {
+    id: botId,
+    name: 'Reader',
+    workspacePath,
+    permissionPolicy: 'trusted',
+    allowShell: true,
+    archived: false,
+  });
+  const project = projects.createProject({ name: 'Fixture', rootPath, leadBotId: botId });
+  const session = {
+    id: sessionId,
+    botId,
+    projectId: project.id,
+    title: 'Fixture',
+    purpose: 'chat',
+    archived: false,
+    createdAt: 100,
+    updatedAt: 100,
+  };
+  store.put(STORE_TABLES.bot_sessions, session);
+  const run = {
+    id: 'demo',
+    lastSeq: 0,
+    status: 'running',
+    createdAt: Date.now(),
+    text: '',
+    steps: [],
+    request: {
+      requestId: 'request',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: botId },
+      target: { sessionId },
+      origin: { source: 'local', principalId: OWNER_PRINCIPAL_ID },
+      input: { text: 'fixture' },
+    },
+  };
+  const execution = {
+    run,
+    prepared: {
+      tools: [{ name: 'project_memory_read' }, { name: 'read_file' }],
+      metadata: { projectId: project.id, workspacePath: project.rootPath },
+    },
+    signal: new AbortController().signal,
+  } as unknown as Execution;
+  const dir = join(rootPath, '.tidehand/memory');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(rootPath, 'PROJECT.md'), 'Test rules');
+  const approve = async () => {
+    throw new Error('approval requested');
+  };
+  const invoke = (command: string, extra = {}, beforeExecute?: () => Promise<void>) =>
+    executeRunShell(store, execution, { command, ...extra }, () => {}, approve, principalPolicy, dataRoot, undefined, {
+      beforeExecute,
+    });
+  return { dir, project, store, session, execution, invoke, rootPath };
+}
+
+const read = 'cat .tidehand/memory/MEMORY.md';
+const list = 'ls -la .tidehand/memory/';
+test('owner project context requests avoid shell approval and return current scoped data', async (t) => {
+  const { invoke, dir, project } = fixture(t);
+  const command =
+    'cd "' +
+    project.rootPath +
+    '" && cat PROJECT.md && echo "########## MEMORY" && ' +
+    read +
+    ' && echo "##### ls memory" && ' +
+    list;
+  writeFileSync(join(dir, 'topic.md'), 'Unrelated body');
+  for (let i = 0; i < 10; i++) {
+    writeFileSync(join(dir, 'MEMORY.md'), 'revision ' + i);
+    const result = await invoke(command);
+    assert.equal(result.shellExecuted, false);
+    assert.equal(result.exitCode, undefined);
+    assert.equal(result.instructions, 'Test rules');
+    assert.equal(result.content, 'revision ' + i);
+    assert.deepEqual(
+      (result.files as { fileName: string }[]).map((f) => f.fileName),
+      ['MEMORY.md', 'topic.md'],
+    );
+    assert.doesNotMatch(JSON.stringify(result), /Unrelated body/);
+  }
+});
+test('memory listing is metadata-only and a missing index is not created', async (t) => {
+  const { invoke, dir } = fixture(t);
+  assert.equal((await invoke(read)).exists, false);
+  writeFileSync(join(dir, 'topic.md'), 'private body');
+  const result = await invoke(list);
+  assert.equal(result.content, undefined);
+  assert.equal((result.files as unknown[]).length, 1);
+  assert.doesNotMatch(JSON.stringify(result), /private body/);
+  assert.equal((await invoke('cat .tidehand/memory/topic.md')).content, 'private body');
+});
+test('a linked memory file is never read or injected', async (t) => {
+  const { invoke, dir, project, rootPath } = fixture(t);
+  symlinkSync(join(rootPath, 'PROJECT.md'), join(dir, 'MEMORY.md'));
+  assert.throws(() => readProjectMemoryFile(rootPath));
+  assert.equal(renderProjectMemoryPromptBlock(project, { writable: true }), undefined);
+  await assert.rejects(invoke(read), (err) => !String(err).includes('approval requested'));
+});
+
+test('mixed commands, exact output, explicit networking and unavailable tools keep approval', async (t) => {
+  const { invoke, execution } = fixture(t);
+  for (const command of [
+    read + ' && echo sample > .tidehand/project.json',
+    read + ' | wc -c',
+    read + ' && pwd',
+    read + '; pwd',
+    read + ' && echo "$PWD"',
+    read + ' && cat .env',
+    read + ' && curl https://example.invalid',
+    'cat .tidehand/project.json',
+    'cat .tidehand/memory/../project.json',
+  ]) {
+    await assert.rejects(invoke(command), /approval requested/, command);
+  }
+  await assert.rejects(invoke(read, { allowNetwork: true }), /approval requested/);
+  await assert.rejects(invoke(read, { requireShell: true }), /approval requested/);
+  const withoutMemory = { ...execution.prepared, tools: [] };
+  Object.assign(execution, { prepared: withoutMemory });
+  await assert.rejects(invoke(read), /approval requested/);
+});
+test('an archived session during preflight cannot receive scoped data', async (t) => {
+  const { invoke, store, session } = fixture(t);
+  await assert.rejects(
+    invoke(read, {}, async () => {
+      store.put(STORE_TABLES.bot_sessions, { ...session, archived: true });
+    }),
+    { code: 'RESOURCE_OUT_OF_SCOPE' },
+  );
+});
+test('the project context reader rejects links on a memory directory and instructions', async (t) => {
+  const { invoke, dir, rootPath, project } = fixture(t);
+  renameSync(dir, dir + '-other');
+  symlinkSync(dir + '-other', dir, 'junction');
+  await assert.rejects(invoke(list), { code: 'SENSITIVE_PATH_BLOCKED' });
+  assert.equal(renderProjectMemoryPromptBlock(project, { writable: true }), undefined);
+  renameSync(join(rootPath, 'PROJECT.md'), join(rootPath, 'other.md'));
+  symlinkSync(join(rootPath, 'other.md'), join(rootPath, 'PROJECT.md'));
+  await assert.rejects(invoke('cat PROJECT.md && ' + read), { code: 'SENSITIVE_PATH_BLOCKED' });
+});
+test('directory-only tool output excludes bodies, excluded topics and protected directories', (t) => {
+  const { project, dir } = fixture(t);
+  writeFileSync(join(dir, 'topic.md'), 'Hidden');
+  writeFileSync(join(dir, 'MEMORY.md'), 'Index');
+  const result = readScopedProjectMemory(project, { listOnly: true }, false, ['.tidehand/memory/topic.md']);
+  assert.deepEqual(
+    result.files?.map((f) => f.fileName),
+    ['MEMORY.md'],
+  );
+  assert.equal(result.content, undefined);
+  assert.throws(
+    () => readScopedProjectMemory(project, { fileName: 'topic.md' }, false, ['.tidehand/memory/topic.md']),
+    { code: 'FILE_NOT_FOUND' },
+  );
+  assert.throws(() => readScopedProjectMemory(project, { listOnly: true }, false, ['.tidehand/memory']), {
+    code: 'TOOL_NOT_AVAILABLE',
+  });
+});
+test('background, non-trusted and shared contexts never get automatic shell conversion', async (t) => {
+  const { invoke, execution, store, session } = fixture(t);
+  const request = execution.run.request;
+  Object.assign(request, { origin: { source: 'remote', principalId: 'member' } });
+  await assert.rejects(invoke(read), /approval requested/);
+  Object.assign(request, { origin: { source: 'local', principalId: OWNER_PRINCIPAL_ID } });
+  Object.assign(request, { trigger: 'schedule' });
+  await assert.rejects(invoke(read), /approval requested/);
+  Object.assign(request, { trigger: 'bot_message', origin: { ...request.origin, ephemeralSubagent: true } });
+  await assert.rejects(invoke(read), /approval requested/);
+  Object.assign(request, { origin: { source: 'local', principalId: OWNER_PRINCIPAL_ID } });
+  const bot = store.get(STORE_TABLES.bots, session.botId)!;
+  for (const permissionPolicy of ['ask', 'workspace_auto']) {
+    store.put(STORE_TABLES.bots, { ...bot, permissionPolicy });
+    await assert.rejects(invoke(read), /approval requested/);
+  }
+});
+
+test('tightening the permission policy while awaiting preflight prevents the read', async (t) => {
+  const { invoke, store, session } = fixture(t);
+  await assert.rejects(
+    invoke(read, {}, async () => {
+      const bot = store.get(STORE_TABLES.bots, session.botId)!;
+      store.put(STORE_TABLES.bots, { ...bot, permissionPolicy: 'ask' });
+    }),
+    { code: 'RESOURCE_OUT_OF_SCOPE' },
+  );
+});
+
+test('direct metadata request honors binding changes and does not expose memory bodies', (t) => {
+  const { execution, store, dir, session } = fixture(t);
+  writeFileSync(join(dir, 'MEMORY.md'), 'project content');
+  const call = () =>
+    executeProjectMemoryTool({
+      execution,
+      store,
+      name: 'project_memory_read',
+      ctx: { principalPolicy: createRemoteAclStore(store).resolvePolicy(OWNER_PRINCIPAL_ID) } as Parameters<
+        typeof executeProjectMemoryTool
+      >[0]['ctx'],
+      intent: () => {},
+      input: { listOnly: true },
+    });
+  assert.match(JSON.stringify(call()), /MEMORY.md/);
+  assert.doesNotMatch(JSON.stringify(call()), /project content/);
+  store.put(STORE_TABLES.bot_sessions, { ...session, projectId: 'another-project' });
+  assert.throws(call, { code: 'TOOL_NOT_AVAILABLE' });
+});
