@@ -222,7 +222,7 @@ test('Android Live Update native delivery, module serialization, FCM terminal cl
   // Foreground resume awaits pool recovery and guards against stale/re-entrant background transitions.
   assert.match(
     osLifecycleSrc,
-    /\.onAppStateChange\(mapped\)[\s\S]*?\.finally\(\(\) => \{\s*if \(mounted && seq === appStateSeq && latestMappedState === 'active' && poolRef\.current === pool\) \{\s*onForegroundActive\(\);/,
+    /await pool\.onAppStateChange\(mapped\);[\s\S]*?if \(mounted && seq === appStateSeq && latestMappedState === 'active' && poolRef\.current === pool\) \{\s*onAppStateQuietGrace\?\.\('active_settled'\);\s*onForegroundActive\(\);/,
   );
 });
 
