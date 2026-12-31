@@ -48,7 +48,7 @@ export function createProjectChatVisit(partition: () => string) {
       },
       hasAlternate(entity: ProjectActiveEntity, sessionId?: string) {
         revision();
-        return alternates.has(draftKey(entity, sessionId));
+        return alternates.get(draftKey(entity, sessionId))?.hasContent() ?? false;
       },
       switchDraft(entity: ProjectActiveEntity, sessionId?: string) {
         const key = draftKey(entity, sessionId);
@@ -56,8 +56,9 @@ export function createProjectChatVisit(partition: () => string) {
         const alternate = alternates.get(key);
         if (!alternate || !current) return;
         conversations.set(key, alternate);
-        if (current.hasContent()) alternates.set(key, current);
-        else alternates.delete(key);
+        // Optimistic clearing is temporary until the send settles. Keep the signal
+        // owner reachable for rollback and hide the switch while the other draft is empty.
+        alternates.set(key, current);
         notify((n) => n + 1);
       },
       draft(entity: ProjectActiveEntity, sessionId?: string) {
@@ -75,7 +76,7 @@ export function createProjectChatVisit(partition: () => string) {
             // Preserve an intentionally edited destination, even if the user cleared it.
             if (!destination || (destination.version() === 0 && !destination.hasContent())) {
               conversations.set(next, promoted);
-            } else if (promoted.hasContent()) {
+            } else {
               alternates.set(next, promoted);
             }
             conversations.delete(key);

@@ -121,3 +121,5 @@ New conversation actions from the composer and the header honor the same navigat
 On phone and tablet, demo projects load sample conversations and files locally even when the paired desktop is offline. The demo does not use the paired host's offline project files.
 
 While the first message is pending, returning from another project tab keeps follow-up messages in the same conversation. If you open the new conversation before its first reply is acknowledged, an untouched composer resumes your original draft. When you have already started another draft there, use **Switch draft** above the composer to move between the two. Switching never sends a message.
+
+If you switch drafts while a send is pending, a failed send makes its unsent content available through **Switch draft** again. A successful send leaves no empty draft to switch to.

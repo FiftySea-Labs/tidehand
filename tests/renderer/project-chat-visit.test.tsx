@@ -652,3 +652,45 @@ it('allows only one waiter to retry first-session creation after failure', async
   expect(calls('conversations.send')).toHaveLength(3);
   expect(calls('conversations.send')[2]).toMatchObject({ sessionId: 'retry-created', text: 'third' });
 });
+
+it.each(['failed', 'succeeded'])('keeps the inactive draft until its send has %s', async (status) => {
+  let finish!: (v: unknown) => void;
+  let decide!: (v: unknown) => void;
+  let reject!: (err: Error) => void;
+  const initial = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const second = new Promise((resolve, fail) => {
+    decide = resolve;
+    reject = fail;
+  });
+  let announced = false;
+  let issued = 0;
+  await mount({
+    'projects.conversations.list': () => ({ conversations: announced ? [rows[0]] : [] }),
+    'conversations.send': () => (++issued === 1 ? initial : second),
+  });
+  await click('.project-tree-row');
+  await click('.quote');
+  await click('.ask');
+  announced = true;
+  refreshHostViews();
+  await flushUi();
+  await select('a');
+  await typeMessage('New notes');
+  finish({ sessionId: 'a' });
+  await flushUi(6);
+  await submit();
+  expect(issued).toBe(2);
+  await click('.project-switch-draft');
+  expect(editor().textContent).toContain('excerpt');
+  if (status === 'failed') reject(new Error('HOST_OFFLINE'));
+  else decide({ sessionId: 'a', messageId: 'msg' });
+  await flushUi(6);
+  expect(editor().textContent).toContain('excerpt');
+  if (status === 'failed') {
+    await click('.project-switch-draft');
+    expect(editor().textContent).toBe('New notes');
+  } else expect(get('.project-switch-draft')).toBeNull();
+  expect(issued).toBe(2);
+});
