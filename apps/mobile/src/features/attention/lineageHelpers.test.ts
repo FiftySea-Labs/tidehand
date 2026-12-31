@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MobileAttentionItem } from './attentionStore';
-import { filterInlineBotAttentions, resolveMobileBotActiveStreamState } from './lineageHelpers';
+import {
+  formatMobileAttentionExpiry,
+  filterInlineBotAttentions,
+  resolveMobileBotActiveStreamState,
+} from './lineageHelpers';
 
 function makeAttention(
   id: string,
@@ -132,4 +136,16 @@ test('resolveMobileBotActiveStreamState keeps hasActionableWaiting false for rea
     inlineAttentions: [actionableAtt],
   });
   assert.equal(stateActionable.hasActionableWaiting, true);
+});
+
+test('approval deadlines show the local cutoff without rounding to a later hour', () => {
+  const deadline = new Date(2026, 11, 31, 23, 7).getTime();
+  assert.equal(
+    formatMobileAttentionExpiry(deadline, (_, p) => String(p?.time)),
+    '23:07',
+  );
+  assert.equal(
+    formatMobileAttentionExpiry(undefined, () => 'unexpected'),
+    '',
+  );
 });

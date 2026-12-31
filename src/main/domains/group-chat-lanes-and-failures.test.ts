@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -59,7 +59,7 @@ test('group chat owner and guest lanes isolate cursors, mark guest transcript ro
       id: 'prj-alpha',
       version: 1,
       name: 'Project Alpha',
-      rootPath: dir,
+      rootPath: realpathSync(dir),
       leadBotId: botA.id,
       memberBotIds: [botA.id],
       groupChatIds: [groupChat.id],
@@ -360,7 +360,7 @@ test('CR security regressions: cross-lane retry forbidden for Owner, guest faile
       id: 'prj-shared',
       version: 1,
       name: 'Project Beta',
-      rootPath: dir,
+      rootPath: realpathSync(dir),
       leadBotId: botA.id,
       memberBotIds: [botA.id],
       groupChatIds: [groupChat.id],

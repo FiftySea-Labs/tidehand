@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import type WebSocket from 'ws';
 import { RelayHub } from '../../../packages/remote-relay/src/hub';
 import type { RelayPeerRecord, RelayPeerStore } from '../../../packages/remote-relay/src/store';
-import type { Execution, Item, Store } from '../../shared/host';
+import type { Data, Execution, Item, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createRemoteGateway, type RemoteDeviceContext } from '../remote/gateway';
 import { formatNominalLocal, getFormatterCacheSize } from '../schedules/calendar';
@@ -173,6 +173,20 @@ test('terminal manager enforces per-run and global exited retention caps without
         signal: new AbortController().signal,
       }) as unknown as Execution;
 
+    // start() may return on the first output before process close. Count only
+    // completed sessions when checking the exited-session retention limits.
+    const waitForExit = async (runId: string, started: Data) => {
+      const final = started.running
+        ? await manager.read({
+            store,
+            execution: makeExec(runId),
+            input: { terminalId: started.terminalId, cursor: started.cursor, waitMs: 1500 },
+          })
+        : started;
+      assert.equal(final.running, false);
+      assert.equal(final.exitCode, 0);
+    };
+
     // Run 3 short-lived commands in run-A -> per-run cap of 2 keeps only the 2 newest.
     const startedIds: string[] = [];
     for (let i = 0; i < 3; i += 1) {
@@ -183,6 +197,7 @@ test('terminal manager enforces per-run and global exited retention caps without
         intent: () => {},
         approveShell: async () => {},
       });
+      await waitForExit('run-A', res);
       startedIds.push(String(res.terminalId));
     }
     const afterRunA = manager.listForUi({ botId: 'bot-1' });
@@ -195,13 +210,14 @@ test('terminal manager enforces per-run and global exited retention caps without
 
     // Run 2 more short-lived commands in run-B -> global cap of 3 bounds total exited across runs.
     for (let i = 0; i < 2; i += 1) {
-      await manager.start({
+      const res = await manager.start({
         store,
         execution: makeExec('run-B'),
         input: { command: `${process.execPath} -e "process.stdout.write('b-${i}')"`, waitMs: 1500 },
         intent: () => {},
         approveShell: async () => {},
       });
+      await waitForExit('run-B', res);
     }
     assert.equal(manager.listForUi({ botId: 'bot-1' }).length, 3);
 

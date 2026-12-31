@@ -1,18 +1,39 @@
+import { join } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Run, type Store } from '../../../shared/host';
 import { PROJECT_MEMORY_INDEX_FILE, type ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { findAllProjectsForExecutor } from '../../policy/project-scope';
-import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
-import { getProjectGrantMode, isProjectReadable, type PrincipalAclPolicy } from '../../remote/acl';
+import {
+  findAllProjectsForExecutor,
+  isExecutorBoundToProject,
+  isPathInExcludedSubdir,
+} from '../../policy/project-scope';
+import {
+  assertLiveProjectScope,
+  invalidBotProjectScope,
+  resolveActiveProjectForRun,
+} from '../../policy/workspace-scope';
+import {
+  getProjectExcludedSubdirs,
+  getProjectGrantMode,
+  isProjectReadable,
+  type PrincipalAclPolicy,
+} from '../../remote/acl';
 import type { ToolExecutionContext } from '../../tools/types';
 import type { ControlActions } from '../control-actions';
 import { defineBuiltinTool, parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
-import { listProjectMemoryFiles, readProjectMemoryFile, writeProjectMemoryFile } from './memory';
+import {
+  listProjectMemoryMetadata,
+  normalizeMemoryFileName,
+  projectMemoryDirPath,
+  readProjectMemoryFile,
+  writeProjectMemoryFile,
+} from './memory';
 import { createProjectMemoryProposal } from './memory-proposals';
 
 export const projectMemoryReadSchema = z.strictObject({
+  listOnly: z.boolean().optional().describe('List accessible memory file metadata without reading any file bodies.'),
   fileName: z
     .string()
     .trim()
@@ -72,7 +93,8 @@ export const projectMemoryProposeSchema = z.strictObject({
 export const PROJECT_MEMORY_READ_SPEC = defineBuiltinTool({
   name: 'project_memory_read',
   domain: 'memory_history',
-  description: 'Read shared project memory (.tidehand/memory/MEMORY.md or a topic .md file) and list available files.',
+  description:
+    'Read shared project memory (.tidehand/memory/MEMORY.md or a topic .md file) and list available files. Use listOnly for a directory listing. Prefer this over shell commands.',
   searchAlias: 'project_memory_read project memory read shared memory',
   schema: projectMemoryReadSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -144,8 +166,29 @@ export function resolveProjectMemoryRunPrivilege(
   const explicitPrepared = preparedProjectId
     ? store.get<ProjectRecord>(STORE_TABLES.projects, preparedProjectId)
     : undefined;
-  const project =
-    explicitPrepared && !explicitPrepared.archived ? explicitPrepared : resolveActiveProjectForRun(store, run);
+  const active = resolveActiveProjectForRun(store, run);
+  if (invalidBotProjectScope(store, run, active, preparedProjectId)) return undefined;
+  if (
+    preparedProjectId &&
+    (!explicitPrepared ||
+      explicitPrepared.archived ||
+      (active ? active.id !== preparedProjectId : !isExecutorBoundToProject(explicitPrepared, 'bot', botId)))
+  )
+    return undefined;
+  if (
+    preparedProjectId &&
+    !isGroupChatRun &&
+    run.request.trigger === 'bot_message' &&
+    typeof run.request.target.sessionId === 'string'
+  ) {
+    const session = store.get<{ id: string; botId: string; projectId?: string; archived?: boolean }>(
+      STORE_TABLES.bot_sessions,
+      run.request.target.sessionId,
+    );
+    if (session && (session.botId !== botId || session.archived || session.projectId !== preparedProjectId))
+      return undefined;
+  }
+  const project = explicitPrepared ?? active;
 
   if (!project || project.archived) {
     // Unscoped Owner 1:1 BOT conversation: expose read-only `project_memory_read` across bound active non-isolated projects.
@@ -192,6 +235,28 @@ export function resolveProjectMemoryRunPrivilege(
   };
 }
 
+export function readScopedProjectMemory(
+  project: ProjectRecord,
+  request: { fileName?: string; listOnly?: boolean; includeFiles?: boolean },
+  writable: boolean,
+  excluded: readonly string[] = [],
+) {
+  const dir = projectMemoryDirPath(project.rootPath);
+  const hidden = (name: string) => isPathInExcludedSubdir(project.rootPath, join(dir, name), excluded);
+  if (hidden('') || (request.fileName && request.listOnly)) throw new HostError('TOOL_NOT_AVAILABLE');
+  const fileName = normalizeMemoryFileName(request.fileName);
+  if (!request.listOnly && hidden(fileName)) throw new HostError('FILE_NOT_FOUND');
+  const target = request.listOnly ? undefined : readProjectMemoryFile(project.rootPath, fileName);
+  return {
+    source: 'project_memory_read',
+    projectId: project.id,
+    projectName: project.name,
+    writable,
+    ...target,
+    ...(request.includeFiles !== false ? { files: listProjectMemoryMetadata(project.rootPath, hidden) } : {}),
+  };
+}
+
 export interface ExecuteProjectMemoryToolParams {
   store: Store;
   execution: Execution;
@@ -205,10 +270,11 @@ export interface ExecuteProjectMemoryToolParams {
 
 export function executeProjectMemoryTool(params: ExecuteProjectMemoryToolParams): unknown {
   const { store, execution, ctx, name, input, intent, controlActions, markProjectInternalWrite } = params;
+  assertLiveProjectScope(store, execution.run, execution.prepared);
   const preparedProjectId =
     typeof execution.prepared.metadata?.projectId === 'string' ? execution.prepared.metadata.projectId : undefined;
   const priv = resolveProjectMemoryRunPrivilege(store, execution.run, preparedProjectId, ctx.principalPolicy);
-  if (!priv || !priv.canRead) {
+  if (!priv?.canRead) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
@@ -237,24 +303,8 @@ export function executeProjectMemoryTool(params: ExecuteProjectMemoryToolParams)
       targetProject = project;
     }
     intent();
-    const target = readProjectMemoryFile(targetProject.rootPath, parsed.fileName);
-    const files = listProjectMemoryFiles(targetProject.rootPath).map((entry) => ({
-      fileName: entry.fileName,
-      bytes: entry.bytes,
-      updatedAt: entry.updatedAt,
-      isIndex: entry.isIndex,
-    }));
-    return {
-      projectId: targetProject.id,
-      projectName: targetProject.name,
-      fileName: target.fileName,
-      exists: target.exists,
-      content: target.content,
-      sha256: target.sha256,
-      bytes: target.bytes,
-      writable: priv.canDirectWrite,
-      files,
-    };
+    const excluded = ctx.principalPolicy ? getProjectExcludedSubdirs(ctx.principalPolicy, targetProject.id) : [];
+    return readScopedProjectMemory(targetProject, parsed, priv.canDirectWrite, excluded);
   }
 
   if (priv.isUnscopedBotSession) {

@@ -3,7 +3,7 @@ import { HostError, type Data, type Execution, type Run, type Store } from '../.
 import type { ProjectRecord, ProjectSearchKind } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { findAllProjectsForExecutor } from '../../policy/project-scope';
-import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
+import { invalidBotProjectScope, resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import {
   getProjectExcludedSubdirs,
   getProjectGrantMode,
@@ -95,8 +95,13 @@ export function resolveProjectSearchRunAccess(
   const explicitPrepared = preparedProjectId
     ? store.get<ProjectRecord>(STORE_TABLES.projects, preparedProjectId)
     : undefined;
-  const activeProject =
-    explicitPrepared && !explicitPrepared.archived ? explicitPrepared : resolveActiveProjectForRun(store, run);
+  const live = resolveActiveProjectForRun(store, run);
+  if (
+    invalidBotProjectScope(store, run, live, preparedProjectId) ||
+    (preparedProjectId && (!explicitPrepared || explicitPrepared.archived))
+  )
+    return undefined;
+  const activeProject = explicitPrepared ?? live;
 
   if (activeProject && !activeProject.archived) {
     if (isNonOwner) {

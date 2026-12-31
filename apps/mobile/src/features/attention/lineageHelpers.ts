@@ -141,17 +141,7 @@ export function resolveMobileAttentionHeaderTitle(params: {
   return params.intentTitle;
 }
 
-export function formatMobileAttentionExpiry(
-  expiresAt: number | undefined,
-  translateAny: (key: string, params?: Record<string, string | number>) => string,
-): string {
-  if (!expiresAt) return '';
-  const diffMs = expiresAt - Date.now();
-  if (diffMs <= 60_000) return translateAny('attention.ui.expiresSoon');
-  const mins = Math.ceil(diffMs / 60_000);
-  if (mins < 60) return translateAny('attention.ui.expiresInMinutes', { minutes: mins });
-  return translateAny('attention.ui.expiresInHours', { hours: Math.max(1, Math.round(diffMs / 3_600_000)) });
-}
+export { formatAttentionDeadline as formatMobileAttentionExpiry } from '@tidehand/i18n/format';
 
 export function resolveMobileAttentionSourceIds(details: Record<string, unknown>): {
   sourceBotId?: string;

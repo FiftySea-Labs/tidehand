@@ -1,3 +1,4 @@
+import { normalizeToolCallInput } from '../../shared/tool-call-args';
 import type { Data } from '../../shared/host';
 import { redactOutboundText, redactValue } from '../diagnostics/redact';
 import { sanitizeLoneSurrogates } from '../../shared/json-surrogate-sanitizer';
@@ -37,6 +38,19 @@ export interface UnwrappedDeferredToolCall {
   readonly effectiveInput: Data;
   readonly isWrapper: boolean;
   readonly malformedArguments?: boolean;
+}
+
+// Match host dispatch for executable requests. Diagnostic callers retain
+// the original wrapper, including string arguments, via unwrapDeferredToolCall.
+export function unwrapExecutableToolCall(
+  name: string,
+  input: Data,
+  options?: UnwrapDeferredToolOptions,
+): UnwrappedDeferredToolCall {
+  const outer = name.trim();
+  const normalized =
+    outer === TOOL_CALL_WRAPPER || outer === META_TOOL_CALL_WRAPPER ? (normalizeToolCallInput(input) as Data) : input;
+  return unwrapDeferredToolCall(name, normalized, options);
 }
 
 /**

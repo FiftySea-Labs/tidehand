@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { isAbsolute, normalize, posix, resolve } from 'node:path';
-import { isSensitiveWorkspacePath, isWithinWorkspace } from '../sensitive-paths';
+import { isSensitiveCredentialPath, isSensitiveWorkspacePath, isWithinWorkspace } from '../sensitive-paths';
 import {
   basenameOf,
   CATASTROPHIC_PRIVILEGE_BINS,
@@ -789,12 +789,31 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
     reasons.push(`Nested shell invocation "${bin} -c" requires explicit review`);
   }
 
-  // Inspect all tokens and redirections for sensitive credential paths.
+  // Keep project protection separate from credential detection, including mixed commands.
+  const writes = new Set(seg.outputRedirections);
+  if (['cp', 'mv', 'ln', 'install', 'rsync', 'tee', 'truncate'].includes(bin)) {
+    for (const destination of extractCopyMoveDestinations(bin, args)) writes.add(destination);
+  }
   const allTargets = [...seg.rawWords, ...seg.inputRedirections, ...seg.outputRedirections];
   for (const target of allTargets) {
-    if (isSensitiveTarget(target)) {
-      reasons.push(`Sensitive credential path referenced: ${target.slice(0, 80)}`);
-      break;
+    if (!isSensitiveTarget(target)) continue;
+    const path = posix.normalize(target.replace(/\\/g, '/'));
+    if (isSensitiveCredentialPath(target)) {
+      reasons.push('SHELL_CREDENTIAL_PATH');
+    } else if (/(?:^|\/)\.tidehand(?:\/|$)/iu.test(path)) {
+      if (writes.has(target) && /(?:^|\/)\.tidehand\/project\.json$/iu.test(path)) {
+        reasons.push('SHELL_PROJECT_CONFIG_WRITE');
+      } else if (writes.has(target) || (bin === 'mv' && args.includes(target))) {
+        reasons.push('SHELL_PROJECT_WRITE');
+      } else if (['rm', 'rmdir'].includes(bin) && args.includes(target)) {
+        reasons.push('SHELL_PROJECT_DELETE');
+      } else if (/(?:^|\/)\.tidehand\/memory(?:\/|$)/iu.test(path)) {
+        reasons.push('SHELL_PROJECT_MEMORY');
+      } else {
+        reasons.push('SHELL_PROJECT_METADATA');
+      }
+    } else {
+      reasons.push('SHELL_PROTECTED_WORKSPACE_PATH');
     }
   }
 
@@ -1112,6 +1131,8 @@ function assessShellCommandInternal(
     effectiveCwd = resolveNextCwd(effectiveCwd, seg, inCmdContext);
   }
 
+  const promptEachTime = segments.some((seg) => isFullEnvironmentDumpSegment(seg));
+  if (promptEachTime && (reasons.length || catastrophicReasons.length)) reasons.push('ENV_DUMP_CONFIRM');
   const uniqueCatastrophic = [...new Set(catastrophicReasons)];
   const uniqueReasons = [...new Set([...reasons, ...uniqueCatastrophic])];
   if (uniqueReasons.length > 0) {
@@ -1120,11 +1141,11 @@ function assessShellCommandInternal(
       catastrophic: uniqueCatastrophic.length > 0,
       catastrophicReasons: uniqueCatastrophic,
       reasons: uniqueReasons,
+      hasNetworkIntent: detectShellNetworkIntent(segments),
       segments,
     };
   }
 
-  const promptEachTime = segments.some((seg) => isFullEnvironmentDumpSegment(seg));
   const allReadonly =
     !promptEachTime &&
     segments.every((seg) =>

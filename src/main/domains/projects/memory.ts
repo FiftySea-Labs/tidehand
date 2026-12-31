@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { HostError } from '../../../shared/host';
 import {
@@ -9,6 +9,7 @@ import {
   type ProjectMemoryFileEntry,
   type ProjectRecord,
 } from '../../../shared/projects';
+import { checkedMemoryDirectory, checkedProjectFile, readProjectText } from './guarded-read';
 import { sha256Utf8, writeFileAtomicChecked } from './manifest';
 
 const MAX_TOPIC_MEMORY_BYTES = 64 * 1024;
@@ -65,36 +66,50 @@ export function assertProjectMemoryWritable(project: ProjectRecord, auth: Projec
   });
 }
 
-export function listProjectMemoryFiles(rootPath: string): ProjectMemoryFileEntry[] {
-  const dir = projectMemoryDirPath(rootPath);
-  if (!existsSync(dir)) return [];
-
-  const entries: ProjectMemoryFileEntry[] = [];
+export function listProjectMemoryMetadata(rootPath: string, excluded?: (name: string) => boolean) {
+  const dir = checkedMemoryDirectory(rootPath);
+  const entries: Pick<ProjectMemoryFileEntry, 'fileName' | 'bytes' | 'updatedAt' | 'isIndex'>[] = [];
+  if (!existsSync(dir)) return entries;
   for (const name of readdirSync(dir)) {
-    if (!SAFE_MEMORY_FILENAME.test(name)) continue;
-    const full = join(dir, name);
+    if (!SAFE_MEMORY_FILENAME.test(name) || excluded?.(name)) continue;
     try {
-      const info = statSync(full);
-      if (!info.isFile()) continue;
-      const content = readFileSync(full, 'utf8');
-      const preview = content.replace(/\s+/g, ' ').trim().slice(0, 180);
-      entries.push({
-        fileName: name,
-        relPath: `${PROJECT_METADATA_DIR}/${PROJECT_MEMORY_DIR}/${name}`,
-        isIndex: name === PROJECT_MEMORY_INDEX_FILE,
-        bytes: Buffer.byteLength(content, 'utf8'),
-        sha256: sha256Utf8(content),
-        updatedAt: Math.round(info.mtimeMs),
-        preview,
-      });
+      const info = checkedProjectFile(join(dir, name));
+      if (info)
+        entries.push({
+          fileName: name,
+          bytes: info.size,
+          updatedAt: Math.round(info.mtimeMs),
+          isIndex: name === PROJECT_MEMORY_INDEX_FILE,
+        });
     } catch {
-      // Skip unreadable or transiently removed memory files.
+      // Unsafe or transient entries are not visible.
     }
   }
-  return entries.sort((a, b) => {
-    if (a.isIndex !== b.isIndex) return a.isIndex ? -1 : 1;
-    return b.updatedAt - a.updatedAt || a.fileName.localeCompare(b.fileName);
-  });
+  if (checkedMemoryDirectory(rootPath) !== dir) throw new HostError('SENSITIVE_PATH_BLOCKED');
+  return entries.sort(
+    (a, b) =>
+      Number(b.isIndex) - Number(a.isIndex) || b.updatedAt - a.updatedAt || a.fileName.localeCompare(b.fileName),
+  );
+}
+
+export function listProjectMemoryFiles(rootPath: string): ProjectMemoryFileEntry[] {
+  const entries: ProjectMemoryFileEntry[] = [];
+  for (const entry of listProjectMemoryMetadata(rootPath)) {
+    try {
+      const file = readProjectMemoryFile(rootPath, entry.fileName);
+      if (!file.exists) continue;
+      entries.push({
+        ...entry,
+        relPath: `${PROJECT_METADATA_DIR}/${PROJECT_MEMORY_DIR}/${entry.fileName}`,
+        bytes: file.bytes,
+        sha256: file.sha256,
+        preview: file.content.replace(/\s+/g, ' ').trim().slice(0, 180),
+      });
+    } catch {
+      // Skip unreadable or transiently removed files.
+    }
+  }
+  return entries;
 }
 
 export function readProjectMemoryFile(
@@ -102,11 +117,10 @@ export function readProjectMemoryFile(
   fileName?: string,
 ): { fileName: string; content: string; sha256: string; bytes: number; exists: boolean } {
   const safeName = normalizeMemoryFileName(fileName);
-  const full = join(projectMemoryDirPath(rootPath), safeName);
-  if (!existsSync(full)) {
+  const content = readProjectText(rootPath, safeName, MAX_TOPIC_MEMORY_BYTES);
+  if (content === undefined) {
     return { fileName: safeName, content: '', sha256: '', bytes: 0, exists: false };
   }
-  const content = readFileSync(full, 'utf8');
   return {
     fileName: safeName,
     content,
@@ -146,10 +160,11 @@ export function writeProjectMemoryFile(
     });
   }
 
-  const dir = projectMemoryDirPath(project.rootPath);
+  const dir = checkedMemoryDirectory(project.rootPath);
+  checkedProjectFile(join(dir, safeName));
   mkdirSync(dir, { recursive: true });
   const nowMs = params.nowMs ?? Date.now();
-  const savedRecently = listProjectMemoryFiles(project.rootPath)
+  const savedRecently = listProjectMemoryMetadata(project.rootPath)
     .filter((entry) => entry.fileName !== safeName && nowMs - entry.updatedAt <= RECENT_WINDOW_MS)
     .map((entry) => entry.fileName);
 
@@ -169,7 +184,7 @@ export function deleteProjectMemoryFile(
 ): { deleted: boolean; fileName: string } {
   assertProjectMemoryWritable(project, auth);
   const safeName = normalizeMemoryFileName(fileName);
-  const full = join(projectMemoryDirPath(project.rootPath), safeName);
+  const full = join(checkedMemoryDirectory(project.rootPath), safeName);
   if (!existsSync(full)) return { deleted: false, fileName: safeName };
   rmSync(full, { force: true });
   return { deleted: true, fileName: safeName };
@@ -183,8 +198,13 @@ export function renderProjectMemoryPromptBlock(
   project: ProjectRecord,
   options: { writable: boolean },
 ): string | undefined {
-  const index = readProjectMemoryFile(project.rootPath, PROJECT_MEMORY_INDEX_FILE);
-  const trimmed = index.content.trim();
+  let trimmed: string;
+  try {
+    trimmed = readProjectMemoryFile(project.rootPath, PROJECT_MEMORY_INDEX_FILE).content.trim();
+  } catch {
+    // Never inject inaccessible memory or block an otherwise valid conversation.
+    return undefined;
+  }
   if (!trimmed) return undefined;
 
   const bounded =

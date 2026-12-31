@@ -181,3 +181,14 @@ export function createFormat(locale: SupportedLocale): AppFormat {
   appFormats.set(locale, format);
   return format;
 }
+
+/** Use a stable local deadline so the card cannot overstate remaining time. */
+export function formatAttentionDeadline(
+  expiresAt: number | undefined,
+  translate: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  if (!expiresAt || !Number.isFinite(expiresAt)) return '';
+  const date = new Date(expiresAt);
+  const time = [date.getHours(), date.getMinutes()].map((value) => String(value).padStart(2, '0')).join(':');
+  return translate('attention.ui.respondBy', { month: date.getMonth() + 1, day: date.getDate(), time });
+}

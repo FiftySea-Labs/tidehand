@@ -14,6 +14,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { translateForShared } from '@tidehand/i18n/shared';
 import type { Data, Models, Run } from '../../shared/host';
+import { assessShellCommand } from '../policy/shell-guard';
 import { createAttention } from '../runtime/attention';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
@@ -666,4 +667,44 @@ test('outbound file approvals use the recipient and file identity independently 
     ),
     false,
   );
+});
+
+test('project approval describes protected data separately from credentials and network capability', () => {
+  const reasons = (command: string, networkRequested = false) => {
+    const risk = assessShellCommand(command);
+    assert.equal(risk.risk, 'dangerous_blocked');
+    const { presentation } = buildAttentionPresentation(
+      {
+        type: 'controlled_shell',
+        toolName: 'run_shell',
+        reason: 'SHELL_DANGEROUS_COMMAND_REVIEW',
+        shellRisk: risk.risk,
+        shellReasons: risk.reasons,
+        networkRequested,
+        hasNetworkIntent: risk.hasNetworkIntent,
+        sandboxed: false,
+      },
+      'approval',
+      { rawInput: { command, allowNetwork: true } },
+    );
+    assert.equal(presentation.capabilities.requireStrongConfirm, true);
+    assert.equal(presentation.capabilities.sessionScope, undefined);
+    assert.equal(presentation.capabilities.permanentRule, undefined);
+    assert.equal(presentation.notification.canQuickApprove, false);
+    return presentation.risk.reasons.map((r) => r.key);
+  };
+  const read = 'cat .tidehand/memory/MEMORY.md && ls -la .tidehand/memory/';
+  assert.deepEqual(reasons(read), ['attention.reason.shellProjectMemory']);
+  assert.deepEqual(reasons('echo sample > .tidehand/project.json'), ['attention.reason.shellProjectConfigWrite']);
+  assert.deepEqual(reasons('echo sample > .tidehand/memory/MEMORY.md'), ['attention.reason.shellProjectWrite']);
+  assert.deepEqual(reasons('cat .tidehand/memory/../project.json'), ['attention.reason.shellProjectMetadata']);
+  assert.deepEqual(reasons('rm .tidehand/project.json'), ['attention.reason.shellProjectDelete']);
+  assert.deepEqual(reasons(read + ' && cat .env'), [
+    'attention.reason.shellProjectMemory',
+    'attention.reason.shellCredentialPath',
+  ]);
+  assert.deepEqual(reasons('cp notes.md .tidehand/project.json'), ['attention.reason.shellProjectConfigWrite']);
+  assert.ok(reasons(read + ' && printenv').includes('attention.reason.envDumpConfirm'));
+  assert.ok(reasons(read, true).includes('attention.reason.shellNetwork'));
+  assert.ok(reasons(read + ' && curl https://example.invalid').includes('attention.reason.shellNetworkIntent'));
 });

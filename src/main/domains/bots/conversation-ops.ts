@@ -99,6 +99,9 @@ export function assertPreparedBotSessionValid(
   prepared: { metadata?: Data },
 ): void {
   if (
+    (prepared.metadata &&
+      Object.hasOwn(prepared.metadata, 'sessionProjectId') &&
+      prepared.metadata.sessionProjectId !== (session.projectId ?? null)) ||
     prepared.metadata?.botVersion !== bot.version ||
     prepared.metadata?.historyEpoch !== bot.historyEpoch ||
     (typeof prepared.metadata?.sessionHistoryEpoch === 'number' &&

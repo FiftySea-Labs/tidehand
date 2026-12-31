@@ -51,6 +51,8 @@ import {
 } from './trusted-policy';
 import type { Vault } from './vault';
 import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
+import { snapshotProjectDirectories } from './projects/guarded-read';
+import { assertShellProjectBinding, prepareProjectContextRead } from './projects/project-context-read';
 import { resolveExecutorWorkspace } from './workspace-tools';
 
 export const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
@@ -118,6 +120,12 @@ export const runShellSchema = z.strictObject({
     .max(MAX_SHELL_TIMEOUT_MS)
     .optional()
     .describe('Timeout ms (1000-600000, def 30000).'),
+  requireShell: z
+    .boolean()
+    .optional()
+    .describe(
+      'Set only when exact terminal output is required. Scoped project memory reads otherwise use project tools without starting a shell.',
+    ),
   allowNetwork: z.boolean().optional().describe('Allow network.'),
   vaultEnv: z.array(z.string()).optional().describe('Vault env keys.'),
 });
@@ -140,6 +148,7 @@ export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 });
 
 export interface ShellApprovalRequest {
+  networkRequested?: boolean;
   command: string;
   cwd: string;
   sandboxed: boolean;
@@ -163,6 +172,8 @@ export interface ShellAccessContext {
 }
 
 export interface ShellExecutionPreparation {
+  assertProjectCurrent?: () => void;
+  networkRequested?: boolean;
   command: string;
   realWorkspace: string;
   realCwd: string;
@@ -346,6 +357,7 @@ export function assertShellAccessAndWorkspace(
   }
 
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
+  assertShellProjectBinding(store, execution, ws.projectId);
   if (!ws.workspacePath) {
     throw new HostError('WORKSPACE_NOT_BOUND', {
       currentState: { workspaceBound: false },
@@ -426,6 +438,8 @@ export async function prepareShellExecution(params: {
   if (headlessChromeMatch) {
     throw new HostError('MACOS_HEADLESS_CHROME_BLOCKED', buildMacosHeadlessChromeBlockedDetails(headlessChromeMatch));
   }
+  const projectRoot = ws.projectId && ws.projectRootPath ? ws.projectRootPath : undefined;
+  const verifyRoot = projectRoot ? snapshotProjectDirectories(projectRoot) : undefined;
   const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, params.cwd, execution.signal);
   if (
     ws.excludedSubdirs &&
@@ -442,6 +456,21 @@ export async function prepareShellExecution(params: {
   const allowedSkillDirs = isOwnerSkillEligible
     ? collectActiveManagedSkillDirs(store, execution.run.request.executor, dataRoot)
     : [];
+  verifyRoot?.();
+  const verifyDirectories = projectRoot ? snapshotProjectDirectories(projectRoot, realCwd) : undefined;
+  const assertProjectCurrent = projectRoot
+    ? () => {
+        assertShellProjectBinding(store, execution, ws.projectId);
+        const current = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
+        if (
+          current.projectId !== ws.projectId ||
+          current.projectRootPath !== projectRoot ||
+          current.policy !== ws.policy
+        )
+          throw new HostError('RESOURCE_OUT_OF_SCOPE');
+        verifyDirectories?.();
+      }
+    : undefined;
   const assessment = assessShellCommand(command, realWorkspace, allowedSkillDirs.length ? allowedSkillDirs : undefined);
   const shellAccess = resolveEffectiveShellAccess(principalPolicy);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
@@ -686,10 +715,12 @@ export async function prepareShellExecution(params: {
     realWorkspace,
     realCwd,
     displayCwd,
+    assertProjectCurrent,
     assessment,
     plan,
     allowNetwork,
     trustedOwnerBypass,
+    networkRequested: params.allowNetwork === true,
     requestedVaultEnv,
     vaultEnvBindings,
     mustApprove,
@@ -715,6 +746,7 @@ export async function authorizeAndResolveShellEnv(params: {
       sandboxed: preparation.plan.sandboxed,
       sandboxEngine: preparation.plan.engine,
       allowNetwork: preparation.allowNetwork,
+      networkRequested: preparation.networkRequested,
       vaultEnv: preparation.requestedVaultEnv,
       assessment: preparation.assessment,
     });
@@ -797,7 +829,7 @@ export async function executeRunShell(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
   vault?: Vault,
-  options?: { computerUseEnabled?: boolean; beforeExecute?: () => Promise<void> },
+  options?: { computerUseEnabled?: boolean; beforeExecute?: () => Promise<void>; onRoute?: (memory: boolean) => void },
 ): Promise<Data> {
   const access = assertShellAccessAndWorkspace(store, execution, RUN_SHELL_SPEC.name, principalPolicy, dataRoot);
   const parsed = parseToolArguments(
@@ -823,12 +855,37 @@ export async function executeRunShell(
     access,
   });
 
+  const readContext =
+    !parsed.requireShell && !parsed.allowNetwork && !parsed.vaultEnv?.length
+      ? prepareProjectContextRead(store, execution, access, preparation, principalPolicy)
+      : undefined;
+  options?.onRoute?.(Boolean(readContext));
+  assertShellProjectBinding(store, execution, access.ws.projectId);
+  if (readContext) {
+    await options?.beforeExecute?.();
+    const live = assertShellAccessAndWorkspace(store, execution, RUN_SHELL_SPEC.name, principalPolicy, dataRoot);
+    if (
+      live.ws.projectId !== access.ws.projectId ||
+      live.ws.policy !== 'trusted' ||
+      !live.ws.allowWorkspaceWrite ||
+      live.nonOwner ||
+      live.isGroupChannel
+    )
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    preparation.assertProjectCurrent?.();
+    intent();
+    return readContext();
+  }
+
   const { env, resolvedVaultSecrets, scrubInjectedEnv } = await authorizeAndResolveShellEnv({
     preparation,
     execution,
     approveShell,
     vault,
-    beforeExecute: options?.beforeExecute,
+    beforeExecute: async () => {
+      await options?.beforeExecute?.();
+      assertShellProjectBinding(store, execution, access.ws.projectId);
+    },
   });
 
   const { plan, realCwd, displayCwd, assessment, requestedVaultEnv } = preparation;
@@ -838,6 +895,7 @@ export async function executeRunShell(
   return new Promise<Data>((resolvePromise, rejectPromise) => {
     let child: ReturnType<typeof spawn>;
     try {
+      preparation.assertProjectCurrent?.();
       child = spawn(plan.command, plan.args, {
         cwd: realCwd,
         env,
@@ -847,6 +905,10 @@ export async function executeRunShell(
     } catch (error) {
       scrubInjectedEnv();
       resolvedVaultSecrets.length = 0;
+      if (error instanceof HostError) {
+        rejectPromise(error);
+        return;
+      }
       rejectPromise(
         new HostError('TOOL_EXECUTION_FAILED', {
           reason: error instanceof Error ? error.message.slice(0, 200) : 'Failed to spawn shell process.',

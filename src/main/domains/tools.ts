@@ -46,12 +46,7 @@ import {
 import { executeMcpTool } from './tools/mcp-runner';
 import { MAX_HTML_PREVIEW_BYTES, RENDER_HTML_PREVIEW_SPEC } from './tools/presentation-tools';
 import { createToolReceiptWriter } from '../tools/receipts';
-import {
-  buildRedactedInputPreview,
-  buildRedactedOutputPreview,
-  formatToolStepSummary,
-  unwrapDeferredToolCall,
-} from '../tools/redaction';
+import { buildRedactedInputPreview, buildRedactedOutputPreview, unwrapExecutableToolCall } from '../tools/redaction';
 import { redactOutboundText } from '../diagnostics/redact';
 import { createSecurityStampValidator } from './tools/security-stamps';
 import {
@@ -63,7 +58,8 @@ import {
   startTccStallWatchdog,
 } from './tools/tcc-guard';
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
-import { formatToolStepLabel } from '../tools/step-labels';
+import { isProjectMemoryCall, isProjectMemoryResult, isProjectMemoryTool } from '../tools/project-memory-privacy';
+import { createToolStepRecorder } from './tools/step-recorder';
 import type { ToolExecutionContext } from '../tools/types';
 import { hasSecretAskUserInput, REDACTED_SECRET_INPUT_PLACEHOLDER } from './ask-user-tool';
 import { ATTACH_FILE_SPEC, executeAttachFile } from './attach-file-tool';
@@ -97,6 +93,7 @@ import {
   TOOL_SEARCH_NAME,
   toolCallSchema,
 } from './tool-registry';
+import { assertLiveProjectScope } from '../policy/workspace-scope';
 import { createToolResultCache, READ_TOOL_RESULT_SPEC } from './tool-result-cache';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC } from './web-search';
@@ -298,6 +295,7 @@ export function createTools(
     intent: () => void,
     beforeExecute?: () => Promise<void>,
     runSignal?: AbortSignal,
+    onShellRoute?: (memory: boolean) => void,
   ): Promise<unknown> {
     enforceLive(execution);
 
@@ -339,7 +337,7 @@ export function createTools(
         });
       }
       const targetArgs = (parsed.arguments ?? {}) as Data;
-      return perform(execution, key, normalizedTarget, targetArgs, intent, beforeExecute, runSignal);
+      return perform(execution, key, normalizedTarget, targetArgs, intent, beforeExecute, runSignal, onShellRoute);
     }
 
     // Session-level Plan Mode hard read-only guard (consistent across eager and deferred MCP tools)
@@ -441,7 +439,16 @@ export function createTools(
         validateCapabilityTargetPrepared,
         validateMcpTargetPrepared,
         performTarget: (targetExecution, targetKey, targetName, targetInput, targetIntent) =>
-          perform(targetExecution, targetKey, targetName, targetInput, targetIntent, beforeExecute, runSignal),
+          perform(
+            targetExecution,
+            targetKey,
+            targetName,
+            targetInput,
+            targetIntent,
+            beforeExecute,
+            runSignal,
+            onShellRoute,
+          ),
       });
     }
 
@@ -573,7 +580,7 @@ export function createTools(
         approveRead: approveExternalGroupRead,
         onIntent: intent,
       });
-      if (typeof input.path === 'string') recordBotSessionFileTouch(input.path);
+      if (!isProjectMemoryResult(res) && typeof input.path === 'string') recordBotSessionFileTouch(input.path);
       return res;
     }
     if (name === READ_IMAGE_SPEC.name) {
@@ -657,7 +664,7 @@ export function createTools(
                   ? 'ENV_DUMP_CONFIRM'
                   : usesVault
                     ? 'SHELL_VAULT_ENV_REVIEW'
-                    : req.allowNetwork
+                    : req.networkRequested
                       ? 'SHELL_NETWORK_ACCESS_REVIEW'
                       : !req.sandboxed
                         ? 'SHELL_UNSANDBOXED_REVIEW'
@@ -666,6 +673,8 @@ export function createTools(
             sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
             extraDetails: {
               shellRisk: req.assessment.risk,
+              networkRequested: req.networkRequested === true,
+              hasNetworkIntent: req.assessment.hasNetworkIntent === true,
               shellCatastrophic: req.assessment.catastrophic,
               shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
               sandboxed: req.sandboxed,
@@ -716,7 +725,7 @@ export function createTools(
         runPolicy,
         extras?.dataRoot,
         effectiveVault,
-        shellExecOptions,
+        { ...shellExecOptions, onRoute: onShellRoute },
       );
     }
 
@@ -898,6 +907,7 @@ export function createTools(
     if (callSignal?.aborted) {
       throw new HostError('EXECUTION_CANCELLED');
     }
+    assertLiveProjectScope(store, execution.run, execution.prepared);
     const directNames = new Set((execution.prepared.tools ?? []).map((tool) => tool.name));
     const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
       ? (execution.prepared.metadata.deferredToolNames as string[])
@@ -921,7 +931,7 @@ export function createTools(
       );
       return typeof matched?.toolName === 'string' && matched.toolName.trim() ? matched.toolName.trim() : undefined;
     };
-    const unwrapped = unwrapDeferredToolCall(name, input, { resolveFlowStepToolName });
+    const unwrapped = unwrapExecutableToolCall(name, input, { resolveFlowStepToolName });
     const effectiveName = normalizeDomainPrefixedToolName(unwrapped.effectiveName, availableNames);
     const effectiveInput = unwrapped.effectiveInput;
     const effectiveSpec = getPreparedToolIndex(execution)?.byName.get(effectiveName);
@@ -937,9 +947,14 @@ export function createTools(
     const fingerprint = digest([name, input]);
     const previous = store.get<Receipt>(ledger, key);
     if (previous && previous.fingerprint !== fingerprint) throw new HostError('TOOL_REQUEST_CONFLICT');
+    // Memory reads have a bounded, structured response. Never flatten them into
+    // generic pages or serve a previous authorization via a repeated call ID.
+    let sensitiveRead = isProjectMemoryCall(effectiveName, effectiveInput);
     const pending = active.get(key);
+    if (sensitiveRead && (previous || pending || completed.has(key))) throw new HostError('TOOL_RESULT_UNAVAILABLE');
     const replay = completed.get(key) ?? (pending ? await pending : undefined);
     if (replay) {
+      if (replay.ok && isProjectMemoryResult(replay.result)) throw new HostError('TOOL_RESULT_UNAVAILABLE');
       if (replay.ok) return replay.result;
       throw replay.error;
     }
@@ -958,19 +973,15 @@ export function createTools(
       fingerprint,
     });
     const foundMeta = mcp.find(effectiveName);
-    const startedAt = Date.now();
-    const inputPreview = buildRedactedInputPreview(effectiveInput);
-    const baseStep = {
-      id: key,
-      kind: (crossTools.has(effectiveName) ? 'child_run' : 'tool') as 'tool' | 'child_run',
-      name: effectiveName,
-      label: formatToolStepLabel(effectiveName, effectiveInput, foundMeta?.server.name, foundMeta?.tool.name),
-      startedAt,
-      summary: formatToolStepSummary(effectiveName, effectiveInput),
-      ...(inputPreview ? { inputPreview } : {}),
-    };
     receipt.markWaiting();
-    execution.recordStep?.({ ...baseStep, status: 'running' });
+    const { baseStep, startStep } = createToolStepRecorder(
+      execution,
+      key,
+      effectiveName,
+      effectiveInput,
+      foundMeta?.server.name,
+      foundMeta?.tool.name,
+    );
     const scopedSignal =
       callSignal && callSignal !== execution.signal
         ? AbortSignal.any([execution.signal, callSignal])
@@ -1037,6 +1048,7 @@ export function createTools(
             },
             tccBeforeExecute,
             execution.signal,
+            startStep,
           );
         } finally {
           stopTccWatchdog?.();
@@ -1060,15 +1072,21 @@ export function createTools(
         if (name !== INVOKE_FLOW_TOOL_DEF.name) {
           reconcileDirectFlowToolSuccess(scopedExecution, effectiveName, availableNames);
         }
+        sensitiveRead ||= isProjectMemoryResult(rawResult);
         const secretAskUser = hasSecretAskUserInput(effectiveName, effectiveInput);
-        const result = secretAskUser
-          ? rawResult
-          : toolResultCache.spillIfNeeded(execution.run.id, effectiveName, rawResult, effectiveSpec?.spillEligible);
-        const outputMeta = secretAskUser
-          ? { outputPreview: REDACTED_SECRET_INPUT_PLACEHOLDER }
-          : buildRedactedOutputPreview(rawResult, result !== rawResult);
+        startStep();
+        const result =
+          secretAskUser || sensitiveRead
+            ? rawResult
+            : toolResultCache.spillIfNeeded(execution.run.id, effectiveName, rawResult, effectiveSpec?.spillEligible);
+        const outputMeta = sensitiveRead
+          ? {}
+          : secretAskUser
+            ? { outputPreview: REDACTED_SECRET_INPUT_PLACEHOLDER }
+            : buildRedactedOutputPreview(rawResult, result !== rawResult);
         receipt.markConfirmed();
         execution.recordStep?.({ ...baseStep, ...outputMeta, status: 'confirmed', endedAt: Date.now() });
+        if (sensitiveRead) return { ok: true, result };
         return remember(key, { ok: true, result });
       } catch (cause) {
         const normalizedCause =
@@ -1089,7 +1107,8 @@ export function createTools(
         if (intentMarked) {
           markPostIntentToolError(error);
         }
-        const errorDetail = formatToolStepErrorDetail(error);
+        startStep();
+        const errorDetail = sensitiveRead ? undefined : formatToolStepErrorDetail(error);
         if (error.details?.needsVerification === true) {
           receipt.markUnknown(error.code);
           execution.phase(attemptId, 'unknown', { toolCallId: callId, needsVerification: true });
@@ -1149,7 +1168,8 @@ export function createTools(
     store.remove(T.schedule_open_item_stage, run.id);
   }
 
-  function spillToolOutput(runId: string, toolName: string, rawText: string): { resultId: string } {
+  function spillToolOutput(runId: string, toolName: string, rawText: string): { resultId: string } | undefined {
+    if (isProjectMemoryTool(toolName)) return undefined;
     return toolResultCache.cacheRawText(runId, toolName, rawText);
   }
 
