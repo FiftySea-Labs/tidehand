@@ -2,6 +2,7 @@ import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import type { ModelSelection, Run } from '../../../../shared/host';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
+import { createFirstSessionQueue } from '../../../shared/composer/first-session';
 import { useChatSendAccess } from '../../../shared/composer/chat-send-access';
 import type { ProjectChatDraft } from '../../../shared/composer/project-chat-draft';
 import { invoke, refreshHostScopes, requestId } from '../../../app/host';
@@ -78,7 +79,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     setOptimisticRuns([]);
     setSendError(undefined);
   });
-  const pendingNewSessionByBot = new Map<string, Promise<string | undefined>>();
+  const firstSession = options.projectDraft?.firstSession?.queue ?? createFirstSessionQueue();
   const activeTimers = new Set<ReturnType<typeof setTimeout>>();
   let disposed = false;
 
@@ -247,28 +248,21 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     // Serialize concurrent sends in a brand-new session (`sessionId === undefined`) so fast follow-up
     // messages share the first send's newly created session rather than splitting into two sessions.
     let effectiveSessionId = sessionIdAtSend;
-    let resolveOwnNewSession: ((sid: string | undefined) => void) | undefined;
-    let ownNewSessionPromise: Promise<string | undefined> | undefined;
-    if (!effectiveSessionId) {
-      const inflight = pendingNewSessionByBot.get(pendingKey);
-      if (inflight) {
-        effectiveSessionId = await inflight;
-        // This message has already been submitted and optimistically cleared. Navigation
-        // must not drop it, but never dispatch a queued request under different access.
-        if (!sameHost()) return false;
-        if (!disposed && effectiveSessionId) {
-          setOptimisticMessages((prev) =>
-            prev.map((entry) =>
-              entry.localId === optimisticEntry.localId ? { ...entry, sessionId: effectiveSessionId } : entry,
-            ),
-          );
-        }
+    let finishCreation: ((sessionId?: string) => void) | undefined;
+    while (!effectiveSessionId) {
+      const claim = firstSession.claim(pendingKey);
+      if ('finish' in claim) {
+        finishCreation = claim.finish;
+        break;
       }
-      if (!effectiveSessionId) {
-        ownNewSessionPromise = new Promise<string | undefined>((resolve) => {
-          resolveOwnNewSession = resolve;
-        });
-        pendingNewSessionByBot.set(pendingKey, ownNewSessionPromise);
+      effectiveSessionId = await claim.wait;
+      if (!sameHost()) return false;
+      if (!disposed && effectiveSessionId) {
+        setOptimisticMessages((prev) =>
+          prev.map((entry) =>
+            entry.localId === optimisticEntry.localId ? { ...entry, sessionId: effectiveSessionId } : entry,
+          ),
+        );
       }
     }
 
@@ -295,7 +289,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       });
 
       const resolvedSessionId = result.sessionId || effectiveSessionId;
-      resolveOwnNewSession?.(resolvedSessionId);
+      finishCreation?.(resolvedSessionId);
       if (!sameHost()) return true;
       if (!sessionIdAtSend && resolvedSessionId) options.projectDraft?.firstSession?.bind(resolvedSessionId);
       if (disposed) {
@@ -404,7 +398,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       );
       return true;
     } catch (failure) {
-      resolveOwnNewSession?.(undefined);
+      finishCreation?.();
       if (!sameHost()) return false;
       restoreProject?.();
       if (disposed) return false;
@@ -431,10 +425,6 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
         composerControl?.restoreExtras();
       }
       return false;
-    } finally {
-      if (ownNewSessionPromise && pendingNewSessionByBot.get(pendingKey) === ownNewSessionPromise) {
-        pendingNewSessionByBot.delete(pendingKey);
-      }
     }
   }
 

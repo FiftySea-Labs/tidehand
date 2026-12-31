@@ -1,3 +1,4 @@
+import type { createFirstSessionQueue } from './first-session';
 import { createContext, createSignal, useContext, type Setter, type Accessor } from 'solid-js';
 import type { TrackedDraftMention, TrayContextRef } from '@tidehand/composer-kit';
 import type { AttachmentMeta } from '../../../shared/host';
@@ -11,7 +12,7 @@ import type { ProjectActiveSelection } from '../../features/projects/live-types'
 export function createProjectChatDraft(
   partition: string,
   sessionId?: string,
-  firstSession?: { start: () => void; bind: (id: string) => void },
+  firstSession?: { start: () => void; bind: (id: string) => void; queue: ReturnType<typeof createFirstSessionQueue> },
 ) {
   let revision = 0;
   function field<T>([read, write]: [Accessor<T>, Setter<T>]): [Accessor<T>, Setter<T>] {
@@ -86,6 +87,17 @@ export function createProjectChatDraft(
     clearForSend,
     firstSession,
     version: () => revision,
+    hasContent: () =>
+      Boolean(
+        text[0]() ||
+          attachments[0]().length ||
+          reply[0]() ||
+          groupReply[0]() ||
+          pastes[0]().length ||
+          mentions[0]().length ||
+          tray[0]().length ||
+          files[0]().length,
+      ),
   };
 }
 export type ProjectChatDraft = ReturnType<typeof createProjectChatDraft>;

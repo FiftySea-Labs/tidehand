@@ -159,6 +159,7 @@ export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
   'desktop.projects.readingFocus': '当前阅读',
   'desktop.projects.nudgePrefix': '之前主要讨论 {dir}，要为 {target} 新开对话吗？',
   'desktop.projects.nudgeNewChat': '新开对话',
+  'desktop.projects.switchDraft': '切换草稿',
   'desktop.projects.nudgeStay': '继续当前',
   'desktop.projects.rolloverNotice': '已承接上一对话的关键交接摘要，无需重复交代背景',
   'desktop.projects.rolloverShort': '承接自上一对话',

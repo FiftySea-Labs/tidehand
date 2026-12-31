@@ -532,3 +532,123 @@ it('also restores a group draft when the reply fails while a different chat is o
   await select('g');
   expect(editor().textContent).toBe('Original group text');
 });
+
+it.each(['untouched', 'edited'])(
+  'keeps the first PDF draft when the announced session is opened early (%s)',
+  async (mode) => {
+    let finish!: (v: unknown) => void;
+    const result = new Promise((resolve) => {
+      finish = resolve;
+    });
+    let visible = false;
+    await mount({
+      'projects.conversations.list': () => ({ conversations: visible ? [rows[0]] : [] }),
+      'conversations.list': () => (visible ? [{ ...rows[0], id: 'a', botId: 'lead', projectId: 'p' }] : []),
+      'conversations.send': () => result,
+    });
+    await click('.project-tree-row');
+    await click('.quote');
+    paste('private draft\n'.repeat(31));
+    await flushUi();
+    await click('.ask');
+    visible = true;
+    refreshHostViews();
+    await flushUi();
+    await select('a');
+    if (mode === 'edited') await typeMessage('Another draft');
+    finish({ sessionId: 'a' });
+    await flushUi(6);
+    if (mode === 'edited') {
+      expect(editor().textContent).toBe('Another draft');
+      expect(get('.staged-chip')).toBeNull();
+      await click('.project-switch-draft');
+    } else expect(get('.project-switch-draft')).toBeNull();
+    expect(editor().textContent).toContain('excerpt');
+    expect(get('.staged-chip')).toBeTruthy();
+    expect(get('.project-collar-chip')).toBeTruthy();
+    await tab('Flows');
+    await tab('Home');
+    expect(editor().textContent).toContain('excerpt');
+    expect(get('.staged-chip')).toBeTruthy();
+    expect(get('.project-collar-chip')).toBeTruthy();
+    if (mode === 'edited') {
+      await typeMessage('Revised original');
+      await click('.project-switch-draft');
+      expect(editor().textContent).toBe('Another draft');
+      expect(get('.staged-chip')).toBeNull();
+      await click('.project-switch-draft');
+      expect(editor().textContent).toBe('Revised original');
+      expect(get('.staged-chip')).toBeTruthy();
+    }
+    expect(calls('conversations.send')).toHaveLength(1);
+  },
+);
+
+it.each(['bot', 'group'])('waits for the first %s session across a round-trip to Flows', async (kind) => {
+  let finish!: (v: unknown) => void;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const action = kind === 'bot' ? 'conversations.send' : 'groupChats.send';
+  const idKey = kind === 'bot' ? 'sessionId' : 'groupSessionId';
+  let n = 0;
+  await mount({
+    'projects.conversations.list': () => ({ conversations: [] }),
+    'conversations.list': () => [],
+    'groupChats.sessions.list': () => [],
+    [action]: () => (++n === 1 ? pending : { [idKey]: 'first-id' }),
+  });
+  if (kind === 'group') {
+    await click('.project-entity-switcher-btn');
+    const team = [...document.querySelectorAll<HTMLButtonElement>('.project-portal-menu button')].find((btn) =>
+      btn.textContent?.includes('Team'),
+    );
+    expect(team).toBeTruthy();
+    team!.click();
+    await flushUi();
+  }
+  await typeMessage('first');
+  await submit();
+  expect(calls(action)).toHaveLength(1);
+  expect(calls(action)[0]?.[idKey]).toBeUndefined();
+  await tab('Flows');
+  await tab('Home');
+  await typeMessage('second');
+  await submit();
+  expect(calls(action)).toHaveLength(1);
+  finish({ [idKey]: 'first-id' });
+  await flushUi(8);
+  expect(calls(action)).toHaveLength(2);
+  expect(calls(action)[1]).toMatchObject({ [idKey]: 'first-id', text: 'second' });
+});
+
+it('allows only one waiter to retry first-session creation after failure', async () => {
+  let fail!: (e: Error) => void;
+  let finish!: (v: unknown) => void;
+  const first = new Promise((_, reject) => {
+    fail = reject;
+  });
+  const retry = new Promise((resolve) => {
+    finish = resolve;
+  });
+  let count = 0;
+  await mount({
+    'projects.conversations.list': () => ({ conversations: [] }),
+    'conversations.list': () => [],
+    'conversations.send': () => (++count === 1 ? first : retry),
+  });
+  for (const text of ['first', 'second', 'third']) {
+    await typeMessage(text);
+    await submit();
+    await tab('Flows');
+    await tab('Home');
+  }
+  expect(calls('conversations.send')).toHaveLength(1);
+  fail(new Error('HOST_OFFLINE'));
+  await flushUi();
+  expect(calls('conversations.send')).toHaveLength(2);
+  finish({ sessionId: 'retry-created' });
+  await flushUi(8);
+  expect(calls('conversations.send')).toHaveLength(3);
+  expect(calls('conversations.send')[2]).toMatchObject({ sessionId: 'retry-created', text: 'third' });
+});

@@ -736,7 +736,8 @@ export function ProjectChatPane(props: {
   function dismissTopic(key: string) {
     props.visit.setDismissals((previous) => new Set(previous).add(key));
   }
-  const hasCollar = () => Boolean(nudge() || activeFocusRelPath() || attachedRefs().length > 0);
+  const hasAlternate = () => props.visit.hasAlternate(props.activeEntity, effectiveSessionId());
+  const hasCollar = () => Boolean(hasAlternate() || nudge() || activeFocusRelPath() || attachedRefs().length > 0);
 
   const rolloverNoticeSlot = () => {
     if (showRolloverNotice()) {
@@ -776,6 +777,15 @@ export function ProjectChatPane(props: {
   const composerCollarSlot = () =>
     hasCollar() ? (
       <div class="project-embedded-collar">
+        <Show when={hasAlternate()}>
+          <button
+            type="button"
+            class="project-ghost-btn project-switch-draft"
+            onClick={() => props.visit.switchDraft(props.activeEntity, effectiveSessionId())}
+          >
+            {t('desktop.projects.switchDraft')}
+          </button>
+        </Show>
         <For each={attachedRefs()}>
           {(ref) => (
             <span class="project-collar-chip">

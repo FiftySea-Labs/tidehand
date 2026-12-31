@@ -159,6 +159,7 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.readingFocus': 'Reading',
   'desktop.projects.nudgePrefix': 'Previously {dir}. Start a new chat for {target}?',
   'desktop.projects.nudgeNewChat': 'New chat',
+  'desktop.projects.switchDraft': 'Switch draft',
   'desktop.projects.nudgeStay': 'Stay here',
   'desktop.projects.rolloverNotice': 'Continued from previous conversation with handoff summary',
   'desktop.projects.rolloverShort': 'Continued from previous conversation',

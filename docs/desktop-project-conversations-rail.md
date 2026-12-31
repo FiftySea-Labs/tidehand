@@ -119,3 +119,5 @@ Wait for workspace restore before acknowledging unread messages. Zen mode leaves
 New conversation actions from the composer and the header honor the same navigation checks. A list refresh keeps the selected conversation. Creating a first conversation through a PDF action retains the unsent draft. A failed submission restores the originating draft only when it has not been edited since submission. Queued messages cannot continue under a different host identity or grant.
 
 On phone and tablet, demo projects load sample conversations and files locally even when the paired desktop is offline. The demo does not use the paired host's offline project files.
+
+While the first message is pending, returning from another project tab keeps follow-up messages in the same conversation. If you open the new conversation before its first reply is acknowledged, an untouched composer resumes your original draft. When you have already started another draft there, use **Switch draft** above the composer to move between the two. Switching never sends a message.

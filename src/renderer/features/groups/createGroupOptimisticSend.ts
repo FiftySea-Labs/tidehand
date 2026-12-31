@@ -1,3 +1,4 @@
+import { createFirstSessionQueue } from '../../shared/composer/first-session';
 import { useChatSendAccess } from '../../shared/composer/chat-send-access';
 import type { ProjectChatDraft } from '../../shared/composer/project-chat-draft';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
@@ -48,7 +49,7 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
 
     setSendError(undefined);
   });
-  const pendingNewSessionByGroup = new Map<string, Promise<string | undefined>>();
+  const firstSession = options.projectDraft?.firstSession?.queue ?? createFirstSessionQueue();
   const activeTimers = new Set<ReturnType<typeof setTimeout>>();
   let disposed = false;
 
@@ -128,26 +129,21 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
 
     // Serialize rapid consecutive sends on a brand-new group session so they share the created session.
     let effectiveSessionId = sessionIdAtSend;
-    let resolveOwnNewSession: ((sid: string | undefined) => void) | undefined;
-    let ownNewSessionPromise: Promise<string | undefined> | undefined;
-    if (!effectiveSessionId) {
-      const inflight = pendingNewSessionByGroup.get(pendingKey);
-      if (inflight) {
-        effectiveSessionId = await inflight;
-        if (!sameHost()) return false;
-        if (!disposed && effectiveSessionId) {
-          setOptimisticMessages((prev) =>
-            prev.map((entry) =>
-              entry.localId === optimisticEntry.localId ? { ...entry, groupSessionId: effectiveSessionId } : entry,
-            ),
-          );
-        }
+    let finishCreation: ((sessionId?: string) => void) | undefined;
+    while (!effectiveSessionId) {
+      const claim = firstSession.claim(pendingKey);
+      if ('finish' in claim) {
+        finishCreation = claim.finish;
+        break;
       }
-      if (!effectiveSessionId) {
-        ownNewSessionPromise = new Promise<string | undefined>((resolve) => {
-          resolveOwnNewSession = resolve;
-        });
-        pendingNewSessionByGroup.set(pendingKey, ownNewSessionPromise);
+      effectiveSessionId = await claim.wait;
+      if (!sameHost()) return false;
+      if (!disposed && effectiveSessionId) {
+        setOptimisticMessages((prev) =>
+          prev.map((entry) =>
+            entry.localId === optimisticEntry.localId ? { ...entry, groupSessionId: effectiveSessionId } : entry,
+          ),
+        );
       }
     }
 
@@ -170,7 +166,7 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
         ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
       });
       const resolvedSessionId = res.groupSessionId || res.sessionId || effectiveSessionId;
-      resolveOwnNewSession?.(resolvedSessionId);
+      finishCreation?.(resolvedSessionId);
       if (!sameHost()) return true;
       if (!sessionIdAtSend && resolvedSessionId) options.projectDraft?.firstSession?.bind(resolvedSessionId);
       if (disposed) {
@@ -224,7 +220,7 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
       refreshHostScopes(GROUP_SEND_REFRESH_SCOPES);
       return true;
     } catch (failure) {
-      resolveOwnNewSession?.(undefined);
+      finishCreation?.();
       if (!sameHost()) return false;
       restoreProject?.();
       if (disposed) return false;
@@ -240,10 +236,6 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
         options.setReplyTo(currentReply);
       }
       return false;
-    } finally {
-      if (ownNewSessionPromise && pendingNewSessionByGroup.get(pendingKey) === ownNewSessionPromise) {
-        pendingNewSessionByGroup.delete(pendingKey);
-      }
     }
   }
 
