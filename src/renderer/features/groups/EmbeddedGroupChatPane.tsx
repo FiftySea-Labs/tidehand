@@ -221,7 +221,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   useForegroundAutoMarkRead({
     kind: 'group',
     entityId: () => props.groupChat.id,
-    sessionId: selectedSessionId,
+    sessionId: () => (props.minimized ? undefined : selectedSessionId()),
     unread: () => resolveSessionUnreadFlag(selectedSession(), selectedSession()?.lastBotMessageAt),
     latestReplyAt: () => resolveSessionLatestReadActivityAt(selectedSession(), selectedSession()?.lastBotMessageAt),
     windowFocused,

@@ -22,6 +22,7 @@ import {
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
+import { useRemoteContext } from '../../app/remote-context';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -146,12 +147,29 @@ export function GroupComposer(props: {
     },
   );
 
-  // Reset draft tracking when switching group chats.
+  const remote = useRemoteContext();
+  const projectDrafts = new Map<string, { text: string; mentions: TrackedDraftMention[]; refs: TrayContextRef[] }>();
+  // Keep unsent text and structured references together when switching project conversations.
   createKeyedEffect(
-    () => props.groupChat.id,
-    () => {
-      setTrackedMentions([]);
-      setTrayContextRefs([]);
+    () =>
+      props.projectId
+        ? JSON.stringify([
+            remote.activeHost()?.hostId,
+            remote.activeHost()?.effectiveAcl,
+            props.projectId,
+            props.groupChat.id,
+            props.sessionId,
+          ])
+        : props.groupChat.id,
+    (key, previous) => {
+      if (props.projectId && previous && (draft() || trayContextRefs().length)) {
+        projectDrafts.set(previous, { text: draft(), mentions: trackedMentions(), refs: trayContextRefs() });
+      }
+      const saved = projectDrafts.get(key);
+      projectDrafts.delete(key);
+      if (props.projectId) setDraft(saved?.text ?? '');
+      setTrackedMentions(saved?.mentions ?? []);
+      setTrayContextRefs(saved?.refs ?? []);
       setDrillDir(undefined);
       setMentionCategory('all');
       triggerActions.reset();

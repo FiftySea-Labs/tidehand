@@ -431,6 +431,7 @@ export function ProjectLeftRail(props: {
               <ProjectTagTaskRail
                 projectId={props.project.id}
                 canWrite={props.canWrite}
+                dirtyPath={props.dirty ? props.selection?.relPath : undefined}
                 refreshTick={props.fileRefreshTick}
                 onOpenSearchWithTag={(tagQ) => props.onOpenSearch(tagQ)}
                 onOpenFileAtLine={(relPath, lineNumber) => props.onSelectEntry({ kind: 'file', relPath, lineNumber })}
@@ -481,21 +482,17 @@ export function ProjectLeftRail(props: {
             }}
           />
         </Show>
-        <Show when={!fileSearch().trim()}>
-          <div class="project-tree-batch">
-            <ProjectWorksets
-              selected={multi
-                .selected()
-                .filter((entry) => entry.kind === 'dir')
-                .map((entry) => entry.relPath)}
-              register={(open) => {
-                openWorksets = open;
-              }}
-              onSelect={() => searchInput?.focus()}
-            />
-          </div>
-        </Show>
         <div class="project-file-search-bar">
+          <ProjectWorksets
+            selected={multi
+              .selected()
+              .filter((entry) => entry.kind === 'dir')
+              .map((entry) => entry.relPath)}
+            register={(open) => {
+              openWorksets = open;
+            }}
+            onSelect={() => searchInput?.focus()}
+          />
           <Icon name="search" size="xs" />
           <input
             type="search"
@@ -543,6 +540,11 @@ export function ProjectLeftRail(props: {
           </Show>
         </div>
 
+        <Show when={shortcuts.unavailable() > 0}>
+          <span class="project-conv-meta" role="status">
+            {t('desktop.projects.worksetUnavailable', { count: shortcuts.unavailable() })}
+          </span>
+        </Show>
         <Show
           when={fileSearch().trim().length > 0}
           fallback={

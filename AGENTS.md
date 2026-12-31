@@ -93,6 +93,8 @@ Apply these defaults to TideHand's frontend. Update this section as additional d
 
 - In Desktop Projects, keep file types in a single anchored selector in both the Files rail and search results. Keep directory rows and expansion stable through background refreshes, including Relay delays. Right-click and keyboard tab menus act on the targeted tab without activating it. Scope bulk close to this window's project tabs and guard unsaved work before changing the set.
 
+- In Desktop Projects, open and restore files with chat minimized. Keep explicit chat layouts during a reading session, preserve drafts, and leave the header whitespace draggable. Use Checklist for document tasks and tags, Schedules for automations and Search scope beside file search. Show topic suggestions only during composition on Desktop and Mobile.
+
 ### 5. Visual Acceptance
 
 - Base acceptance on the browser's actual visual rendering. After implementing a UI change, inspect the rendered interface for alignment, line wrapping, whitespace, and visual obstruction. Computed CSS values alone are insufficient for acceptance.

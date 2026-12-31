@@ -109,3 +109,10 @@ export function matchesSessionFilter(
   if (filter === 'attention') return state === 'awaiting' || state === 'error' || state === 'unread_done';
   return true;
 }
+
+/** Offline snapshots may describe history but cannot attest to current activity. */
+export function offlineProjectSession<T extends { runtimeSummary?: ConversationRuntimeSummary }>(row: T): T {
+  const state = row.runtimeSummary?.state;
+  if (state !== 'running' && state !== 'awaiting') return row;
+  return { ...row, runtimeSummary: undefined };
+}

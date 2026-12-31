@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { loadProjectDraft, projectDraftScope } from './editor/projectDraftStore';
 import type { ProjectPropertiesSummary, ProjectTasksListResult } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
@@ -59,13 +60,18 @@ function buildNestedTagTree(tags: ReadonlyArray<{ tag: string; count: number }>)
 export function ProjectTagTaskRail(props: {
   projectId: string;
   canWrite: boolean;
+  dirtyPath?: string;
   refreshTick: number;
   onOpenSearchWithTag: (tagQuery: string) => void;
   onOpenFileAtLine: (relPath: string, lineNumber: number) => void;
   onMutated: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, formatError } = usePreferences();
   const remote = useRemoteContext();
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
   const [subTab, setSubTab] = createSignal<'tasks' | 'tags'>('tasks');
   const [taskStatus, setTaskStatus] = createSignal<'open' | 'done' | 'all'>('open');
   const [togglingKey, setTogglingKey] = createSignal<string>();
@@ -103,27 +109,41 @@ export function ProjectTagTaskRail(props: {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   };
 
-  async function handleToggleTask(relPath: string, lineNumber: number, checked: boolean) {
-    if (!props.canWrite || togglingKey()) return;
+  async function handleToggleTask(relPath: string, lineNumber: number, checked: boolean, expectedSha256?: string) {
+    if (!props.canWrite || togglingKey() || !expectedSha256) return;
+    const projectId = props.projectId;
+    const scope = projectDraftScope(remote.activeHost());
+    const current = () =>
+      !disposed && projectId === props.projectId && scope === projectDraftScope(remote.activeHost());
     const key = `${props.projectId}:${relPath}:${lineNumber}`;
     setTogglingKey(key);
-    setOptimisticChecked((prev) => ({ ...prev, [key]: !checked }));
     try {
+      const pending = await loadProjectDraft(scope, projectId, relPath);
+      if (!current() || !props.canWrite) return;
+      if (pending || props.dirtyPath === relPath) {
+        toast.info(t('desktop.projects.taskDraft'));
+        return;
+      }
+      setOptimisticChecked((prev) => ({ ...prev, [key]: !checked }));
       await invoke('projects.tasks.toggle', {
         projectId: props.projectId,
         relPath,
         lineNumber,
         expectedChecked: checked,
+        expectedSha256,
       });
+      if (!current()) return;
       tasksQuery.refresh();
       props.onMutated();
     } catch (err) {
+      if (!current()) return;
       setOptimisticChecked((prev) => {
         const next = { ...prev };
         delete next[key];
         return next;
       });
-      toast.error(err instanceof Error ? err.message : String(err));
+      tasksQuery.refresh();
+      toast.error(formatError(err).message);
     } finally {
       setTogglingKey(undefined);
     }
@@ -222,7 +242,32 @@ export function ProjectTagTaskRail(props: {
         <div class="project-rail-scroll">
           <Show
             when={(tasksQuery.data()?.items.length ?? 0) > 0}
-            fallback={<p class="sidebar-empty">{t('desktop.projects.noTasksYet')}</p>}
+            fallback={
+              <div class="sidebar-empty">
+                <Show when={supportsV10()} fallback={t('desktop.projects.tasksUnsupported')}>
+                  <Show when={!tasksQuery.loading()}>
+                    <Show
+                      when={!tasksQuery.error()}
+                      fallback={
+                        <>
+                          {t('desktop.projects.tasksReadError')}
+                          <button type="button" class="text-link" onClick={() => tasksQuery.refresh()}>
+                            {t('common.action.retry')}
+                          </button>
+                        </>
+                      }
+                    >
+                      {t(taskStatus() === 'open' ? 'desktop.projects.tasksNoneOpen' : 'desktop.projects.noTasksYet')}
+                      <Show when={taskStatus() !== 'all'}>
+                        <button type="button" class="text-link" onClick={() => setTaskStatus('all')}>
+                          {t('desktop.projects.tasksAll')}
+                        </button>
+                      </Show>
+                    </Show>
+                  </Show>
+                </Show>
+              </div>
+            }
           >
             <For each={tasksQuery.data()?.items ?? []}>
               {(task) => {
@@ -234,8 +279,13 @@ export function ProjectTagTaskRail(props: {
                     <input
                       type="checkbox"
                       checked={isChecked()}
-                      disabled={!props.canWrite || togglingKey() === key}
-                      onChange={() => void handleToggleTask(task.relPath, task.lineNumber, isChecked())}
+                      disabled={!props.canWrite || Boolean(togglingKey()) || !task.sourceSha256}
+                      title={!task.sourceSha256 ? t('desktop.projects.taskSource') : undefined}
+                      aria-label={task.text}
+                      onChange={(event) => {
+                        event.currentTarget.checked = isChecked();
+                        void handleToggleTask(task.relPath, task.lineNumber, isChecked(), task.sourceSha256);
+                      }}
                     />
                     <button
                       type="button"

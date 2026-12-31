@@ -483,6 +483,7 @@ export interface ProjectJournalNeighborsResult {
 }
 
 export interface ProjectTaskAggregateItem {
+  sourceSha256?: string;
   relPath: string;
   fileTitle: string;
   lineNumber: number;

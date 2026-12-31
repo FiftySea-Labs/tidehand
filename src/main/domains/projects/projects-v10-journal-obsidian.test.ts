@@ -291,14 +291,32 @@ describe('projects-v10: Daily Journal Closure & Obsidian Knowledge Workbench', (
       assert.equal(tasksBefore.overdueCount >= 1, true);
 
       const firstTask = tasksBefore.items.find((t) => t.relPath === '01-Daily/2026/2026-12/2026-12-28.md')!;
+      assert.ok(firstTask.sourceSha256);
       const toggled = env.projects.handlers['projects.tasks.toggle']({
         projectId: created.id,
         relPath: firstTask.relPath,
         lineNumber: firstTask.lineNumber,
+        expectedSha256: firstTask.sourceSha256,
         expectedChecked: false,
       }) as { checked: boolean };
       assert.equal(toggled.checked, true);
       assert.ok(readFileSync(join(env.projectDir, firstTask.relPath), 'utf8').includes('- [x] Carry me over'));
+
+      const file = join(env.projectDir, firstTask.relPath);
+      const replaced = readFileSync(file, 'utf8').replace('- [x] Carry me over', '- [ ] Replacement task');
+      writeFileSync(file, replaced);
+      assert.throws(
+        () =>
+          env.projects.handlers['projects.tasks.toggle']({
+            projectId: created.id,
+            relPath: firstTask.relPath,
+            lineNumber: firstTask.lineNumber,
+            expectedChecked: false,
+            expectedSha256: firstTask.sourceSha256,
+          }),
+        { code: 'FILE_CONFLICT' },
+      );
+      assert.equal(readFileSync(file, 'utf8'), replaced);
 
       // 6. Verify inline nested tag search works (`#work` matches `#work/daily`)
       const searchRes = env.projects.handlers['projects.search']({

@@ -1,6 +1,11 @@
 import { ProjectCaptureDialog, type ProjectCaptureState } from './ProjectCaptureDialog';
 import { useRemoteContext } from '../../app/remote-context';
-import type { StructuredContextRef } from '@tidehand/composer-kit';
+import {
+  projectTopicKey,
+  projectTopicLabels,
+  projectTopicSuggestion,
+  type StructuredContextRef,
+} from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ProjectQuickAction } from '../../../shared/projects';
 import { resolveScenarioPackLabel } from '../../../shared/scenario-packs';
@@ -11,6 +16,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
 import { Avatar } from '../bots/Avatar';
 import { EmbeddedBotChatPane } from '../bots/EmbeddedBotChatPane';
@@ -24,7 +30,6 @@ import type {
   ProjectActiveSelection,
   ProjectChatMode,
   ProjectConversationSummary,
-  ProjectCrossTopicNudge,
   ProjectDetailResponse,
   ProjectRecord,
   ProjectTopTab,
@@ -41,14 +46,6 @@ export interface ProjectChatInsert {
   text?: string;
 }
 
-interface ActiveRunLike {
-  id: string;
-  status: string;
-  request?: {
-    target?: { sessionId?: string; groupSessionId?: string };
-  };
-}
-
 export function ProjectChatPane(props: {
   project: ProjectRecord;
   detail?: ProjectDetailResponse;
@@ -58,7 +55,8 @@ export function ProjectChatPane(props: {
   onChangeEntity: (entity: ProjectActiveEntity) => void;
   activeSessionId?: string;
   onChangeSession: (sessionId: string | undefined) => void;
-  onCreateFreshSession?: () => void;
+  onCreateFreshSession?: () => Promise<string | undefined>;
+  hasSecondary?: boolean;
   selection: ProjectActiveSelection | undefined;
   actions?: readonly ProjectQuickAction[];
   inboxDir?: string;
@@ -97,8 +95,8 @@ export function ProjectChatPane(props: {
   });
   const [attachedRefs, setAttachedRefs] = createSignal<Array<ProjectActiveSelection & { label: string }>>([]);
   const [focusDismissedFor, setFocusDismissedFor] = createSignal<string>();
-  const [nudgeDismissedFor, setNudgeDismissedFor] = createSignal<string>();
-  const [nudge, setNudge] = createSignal<ProjectCrossTopicNudge>();
+  const [dismissedTopics, setDismissedTopics] = createSignal(new Set<string>());
+  const [composing, setComposing] = createSignal(false);
   const [rolledOverHint, setRolledOverHint] = createSignal<{ sessionId: string; fromSessionId: string }>();
   const [floatOffset, setFloatOffset] = createSignal({ x: 0, y: 0 });
   const [draggingFloat, setDraggingFloat] = createSignal(false);
@@ -145,7 +143,7 @@ export function ProjectChatPane(props: {
     },
   );
 
-  createEffect(
+  createKeyedEffect(
     () =>
       [
         remote.activeHost()?.hostId,
@@ -156,6 +154,8 @@ export function ProjectChatPane(props: {
     () => {
       setAttachedRefs([]);
       setCaptureDialog(undefined);
+      setFocusDismissedFor(undefined);
+      setDismissedTopics(new Set<string>());
     },
   );
 
@@ -214,29 +214,38 @@ export function ProjectChatPane(props: {
       resolveDefaultProjectSessionId(projectConversations.data()?.conversations ?? [], props.activeEntity),
   );
 
+  const parkedReferences = new Map<string, ReturnType<typeof attachedRefs>>();
+  createKeyedEffect(
+    () =>
+      JSON.stringify([
+        remote.activeHost()?.hostId,
+        remote.activeHost()?.effectiveAcl,
+        props.project.id,
+        props.activeEntity,
+        effectiveSessionId(),
+      ]),
+    (key, previous) => {
+      if (previous && attachedRefs().length) parkedReferences.set(previous, attachedRefs());
+      setAttachedRefs(parkedReferences.get(key) ?? []);
+      parkedReferences.delete(key);
+    },
+  );
   const currentConvMeta = createMemo(() =>
     projectConversations.data()?.conversations?.find((c) => c.sessionId === effectiveSessionId()),
   );
 
-  // Only query active runs when minimized so the minimized pill can show a live streaming indicator.
-  const minimizedRunsQuery = createHostQuery<ActiveRunLike[] | { runs?: ActiveRunLike[] }>(
-    'runs.list',
-    () => (props.chatMode === 'minimized' && effectiveSessionId() ? {} : undefined),
-    true,
+  createEffect(
+    () => props.chatMode,
+    (mode) => {
+      if (mode === 'minimized') setComposing(false);
+    },
   );
 
-  const isMinimizedStreaming = createMemo(() => {
-    if (props.chatMode !== 'minimized') return false;
-    const sid = effectiveSessionId();
-    if (!sid) return false;
-    const raw = minimizedRunsQuery.data();
-    const list = Array.isArray(raw) ? raw : (raw?.runs ?? []);
-    return list.some(
-      (r) =>
-        (r.status === 'queued' || r.status === 'running' || r.status === 'waiting_input') &&
-        (r.request?.target?.sessionId === sid || r.request?.target?.groupSessionId === sid),
-    );
-  });
+  const minimizedState = () =>
+    !remote.isRemote() || remote.activeHost()?.connectionState?.kind === 'online'
+      ? currentConvMeta()?.runtimeSummary?.state
+      : undefined;
+  const isMinimizedStreaming = () => minimizedState() === 'running';
 
   const rolloverFromSessionId = createMemo(() => {
     const sid = effectiveSessionId();
@@ -257,32 +266,6 @@ export function ProjectChatPane(props: {
 
   const resolveGroupMembers = (gc: GroupChat) =>
     gc.memberBotIds.map((id) => botsById().get(id)).filter((b): b is Bot => Boolean(b));
-
-  // Evaluate cross-directory gentle nudge whenever the opened file changes.
-  createEffect(
-    () => ({ sel: props.selection, conv: currentConvMeta() }),
-    ({ sel, conv }) => {
-      if (sel?.kind !== 'file' || !conv) {
-        setNudge(undefined);
-        return;
-      }
-      let cancelled = false;
-      void invoke<ProjectCrossTopicNudge>('projects.conversations.evaluateNudge', {
-        sessionReferencedRelPaths: conv.referencedRelPaths,
-        turnCount: Math.floor(conv.messageCount / 2),
-        openedFileRelPath: sel.relPath,
-      })
-        .then((res) => {
-          if (!cancelled) setNudge(res.shouldNudge ? res : undefined);
-        })
-        .catch(() => {
-          if (!cancelled) setNudge(undefined);
-        });
-      return () => {
-        cancelled = true;
-      };
-    },
-  );
 
   const activeFocusRelPath = () => {
     const sel = props.selection;
@@ -314,11 +297,10 @@ export function ProjectChatPane(props: {
       : !currentId || (meta !== undefined && isProjectSessionEmptyForCreation(meta));
     if (isEmpty) {
       toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
-      return currentId;
+      return undefined;
     }
     if (props.onCreateFreshSession) {
-      props.onCreateFreshSession();
-      return undefined;
+      return props.onCreateFreshSession();
     }
     creatingSession = true;
     try {
@@ -759,8 +741,21 @@ export function ProjectChatPane(props: {
     return boundGroups().filter((g) => !q || g.name.toLowerCase().includes(q));
   };
 
-  const hasNudge = () => Boolean(nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath);
-  const hasCollar = () => Boolean(hasNudge() || activeFocusRelPath() || attachedRefs().length > 0);
+  const nudge = createMemo(() => {
+    if (!composing() || props.chatMode === 'minimized') return;
+    const conv = currentConvMeta();
+    const suggestion = projectTopicSuggestion(conv, activeFocusRelPath());
+    if (!conv || !suggestion || conv.archived) return;
+    const host = remote.activeHost();
+    if (host && host.connectionState?.kind !== 'online') return;
+    const scope = JSON.stringify([host?.hostId, host?.effectiveAcl, props.project.id, conv.kind, conv.entityId]);
+    const key = projectTopicKey(scope, conv.sessionId, suggestion.newTargetDir);
+    return dismissedTopics().has(key) ? undefined : { ...suggestion, key };
+  });
+  function dismissTopic(key: string) {
+    setDismissedTopics((previous) => new Set(previous).add(key));
+  }
+  const hasCollar = () => Boolean(nudge() || activeFocusRelPath() || attachedRefs().length > 0);
 
   const rolloverNoticeSlot = () => {
     if (showRolloverNotice()) {
@@ -834,27 +829,31 @@ export function ProjectChatPane(props: {
             </span>
           )}
         </Show>
-        <Show when={hasNudge()}>
-          <span class="project-collar-item">
-            <span>{t('desktop.projects.nudgePrefix', { dir: nudge()?.currentFocusDir ?? '' })}</span>
-            <button
-              type="button"
-              class="project-ghost-btn"
-              onClick={() => {
-                setNudgeDismissedFor(nudge()?.newFileRelPath);
-                void createFreshSession();
-              }}
-            >
-              {t('desktop.projects.nudgeNewChat', { dir: nudge()?.newTargetDir ?? '' })}
-            </button>
-            <button
-              type="button"
-              class="project-ghost-btn"
-              onClick={() => setNudgeDismissedFor(nudge()?.newFileRelPath)}
-            >
-              {t('desktop.projects.nudgeStay')}
-            </button>
-          </span>
+        <Show when={nudge()}>
+          {(item) => {
+            const question = () =>
+              t('desktop.projects.nudgePrefix', { dir: item().currentFocusDir, target: item().newTargetDir });
+            return (
+              <span class="project-collar-item project-topic-suggestion">
+                <span title={question()} aria-label={question()}>
+                  {t('desktop.projects.nudgePrefix', projectTopicLabels(item().currentFocusDir, item().newTargetDir))}
+                </span>
+                <button type="button" class="project-ghost-btn" onClick={() => dismissTopic(item().key)}>
+                  {t('desktop.projects.nudgeStay')}
+                </button>
+                <button
+                  type="button"
+                  class="project-ghost-btn"
+                  onClick={async () => {
+                    const key = item().key;
+                    if (await createFreshSession()) dismissTopic(key);
+                  }}
+                >
+                  {t('desktop.projects.nudgeNewChat')}
+                </button>
+              </span>
+            );
+          }}
         </Show>
       </div>
     ) : undefined;
@@ -874,9 +873,8 @@ export function ProjectChatPane(props: {
     ) : undefined;
 
   return (
-    <Show
-      when={props.chatMode !== 'minimized'}
-      fallback={
+    <>
+      <Show when={props.chatMode === 'minimized'}>
         <button
           type="button"
           class={['project-chat-minimized-pill', { 'is-streaming': isMinimizedStreaming() }]}
@@ -893,13 +891,22 @@ export function ProjectChatPane(props: {
             {(bot) => <Avatar bot={bot()} size="sm" />}
           </Show>
           <span>{currentName()}</span>
+          <Show when={minimizedState() === 'awaiting'}>
+            <span class="session-status-pill is-awaiting">{t('common.session.statusAwaiting')}</span>
+          </Show>
+          <Show when={minimizedState() === 'unread_done'}>
+            <span class="session-state-dot is-unread_done" />
+          </Show>
+          <Show when={minimizedState() === 'error'}>
+            <Icon name="alertCircle" size="xs" />
+          </Show>
           <Show when={isMinimizedStreaming()} fallback={<Icon name="expand" size="xs" />}>
             <StreamingIndicator />
           </Show>
         </button>
-      }
-    >
+      </Show>
       <section
+        hidden={props.chatMode === 'minimized'}
         class={[
           'project-chat-pane',
           `is-${props.chatMode}`,
@@ -912,6 +919,14 @@ export function ProjectChatPane(props: {
               ? { width: `${props.splitWidth}px` }
               : undefined
         }
+        onFocusIn={(event) => {
+          if (event.target instanceof HTMLElement && event.target.matches('.rich-composer-editor,textarea'))
+            setComposing(true);
+        }}
+        onFocusOut={(event) => {
+          if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest('.project-topic-suggestion')))
+            setComposing(false);
+        }}
         onDragOver={handleDragOver}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropActive(false);
@@ -1023,14 +1038,16 @@ export function ProjectChatPane(props: {
               <Icon name="squarePen" size="sm" />
             </button>
             <Show when={props.selection}>
-              <button
-                type="button"
-                class="icon-button"
-                title={t(props.chatMode === 'split' ? 'desktop.projects.modeFloating' : 'desktop.projects.modeSplit')}
-                onClick={() => props.onChangeChatMode(props.chatMode === 'split' ? 'floating' : 'split')}
-              >
-                <Icon name={props.chatMode === 'split' ? 'layers' : 'split'} size="sm" />
-              </button>
+              <Show when={!props.hasSecondary}>
+                <button
+                  type="button"
+                  class="icon-button"
+                  title={t(props.chatMode === 'split' ? 'desktop.projects.modeFloating' : 'desktop.projects.modeSplit')}
+                  onClick={() => props.onChangeChatMode(props.chatMode === 'split' ? 'floating' : 'split')}
+                >
+                  <Icon name={props.chatMode === 'split' ? 'layers' : 'split'} size="sm" />
+                </button>
+              </Show>
               <button
                 type="button"
                 class="icon-button"
@@ -1056,7 +1073,10 @@ export function ProjectChatPane(props: {
                   projectId={props.project.id}
                   compactMode={props.chatMode !== 'full'}
                   registerGlobalJump={false}
-                  toastAnchorId={props.chatMode === 'floating' ? '' : 'project-group-composer'}
+                  minimized={props.chatMode === 'minimized'}
+                  toastAnchorId={
+                    props.chatMode === 'floating' || props.chatMode === 'minimized' ? '' : 'project-group-composer'
+                  }
                   extraContextRefs={extraContextRefs}
                   composerCollarSlot={composerCollarSlot()}
                   quickActionsSlot={quickActionsSlot()}
@@ -1085,7 +1105,10 @@ export function ProjectChatPane(props: {
               compactMode={props.chatMode !== 'full'}
               showSpeechCollar={props.chatMode !== 'floating'}
               registerGlobalJump={false}
-              toastAnchorId={props.chatMode === 'floating' ? '' : 'project-bot-composer'}
+              minimized={props.chatMode === 'minimized'}
+              toastAnchorId={
+                props.chatMode === 'floating' || props.chatMode === 'minimized' ? '' : 'project-bot-composer'
+              }
               extraContextRefs={extraContextRefs}
               composerCollarSlot={composerCollarSlot()}
               quickActionsSlot={quickActionsSlot()}
@@ -1122,6 +1145,6 @@ export function ProjectChatPane(props: {
           )}
         </Show>
       </section>
-    </Show>
+    </>
   );
 }

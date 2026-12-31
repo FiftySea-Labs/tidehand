@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { matchesSessionFilter } from '@tidehand/composer-kit';
+import { ACTIVE_RUN_STATUS_LIST, TERMINAL_RUN_STATUS_LIST } from '@tidehand/remote-protocol';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -327,6 +329,73 @@ test('listProjectConversations pre-filters ACL before limit truncation and never
     );
   } finally {
     store.close?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('project list, search and file lookup exclude settled runs even in mixed session history', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-project-activity-'));
+  const store = openWorkspace(dir);
+  try {
+    const project = makeProject(dir);
+    const botId = project.leadBotId;
+    const groupChatId = 'grp-desk';
+    store.put(STORE_TABLES.bots, { id: botId, name: 'Assistant' });
+    store.put(STORE_TABLES.group_chats, { id: groupChatId, name: 'Desk', memberBotIds: [botId] });
+    const cases: [string[], string, boolean?][] = [
+      ...ACTIVE_RUN_STATUS_LIST.map((status): [string[], string] => [
+        [status],
+        status.startsWith('waiting_') ? 'awaiting' : 'running',
+      ]),
+      ...TERMINAL_RUN_STATUS_LIST.map((status): [string[], string] => [
+        [status],
+        ['failed', 'interrupted'].includes(status) ? 'error' : 'idle',
+      ]),
+      [[], 'idle'],
+      [['succeeded'], 'unread_done', true],
+      [['succeeded', 'cancelled'], 'idle'],
+      [['succeeded', 'running'], 'running'],
+    ];
+    const expected = new Map<string, string>();
+    for (const group of [false, true]) {
+      for (const [i, [history, state, unread]] of cases.entries()) {
+        const id = (group ? 'group-' : 'bot-') + i;
+        expected.set(id, state);
+        store.put(group ? STORE_TABLES.group_sessions : STORE_TABLES.bot_sessions, {
+          id,
+          projectId: project.id,
+          title: id + '-' + history.join('-'),
+          purpose: 'chat',
+          ...(group ? { groupChatId, lastBotMessageAt: 500 } : { botId, lastAssistantMessageAt: 500 }),
+          lastReadAt: unread ? 100 : 600,
+          referencedRelPaths: ['Reports/a.md'],
+          createdAt: 100,
+          updatedAt: 600,
+        });
+        for (const [j, status] of history.entries()) {
+          store.put(STORE_TABLES.runs, {
+            id: id + '-' + j,
+            status,
+            createdAt: 710 + j * 10,
+            ...(TERMINAL_RUN_STATUS_LIST.some((s) => s === status) ? { endedAt: 715 + j * 10 } : {}),
+            request: {
+              trigger: group ? 'group_message' : 'bot_message',
+              executor: { kind: 'bot', id: botId },
+              target: group ? { groupChatId, groupSessionId: id } : { sessionId: id },
+            },
+          });
+        }
+      }
+    }
+    for (const filter of [{}, { relPath: 'Reports/a.md' }, { query: '-succeeded' }]) {
+      const rows = listProjectConversations(store, project, filter);
+      assert.equal(rows.length, filter.query ? 8 : 32);
+      for (const row of rows) assert.equal(row.runtimeSummary?.state, expected.get(row.sessionId), row.title);
+      assert.equal(rows.filter((row) => matchesSessionFilter(row, 'active')).length, filter.query ? 2 : 16);
+      assert.equal(rows.filter((row) => matchesSessionFilter(row, 'attention')).length, filter.query ? 2 : 10);
+    }
+  } finally {
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

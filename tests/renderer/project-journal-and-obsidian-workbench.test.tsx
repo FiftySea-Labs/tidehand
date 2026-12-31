@@ -149,6 +149,44 @@ describe('Desktop Projects v10: Daily Journal & Obsidian Workbench', () => {
     expect(onMutated).toHaveBeenCalledTimes(1);
   });
 
+  it('prevents writes against unsaved documents and unversioned checklist results', async () => {
+    const toggle = vi.fn();
+    const task = { relPath: 'A.md', fileTitle: 'A', lineNumber: 1, text: 'Check', checked: false, mtimeMs: 1 };
+    view = renderWithProviders(
+      () => (
+        <ProjectTagTaskRail
+          projectId="prj"
+          canWrite={true}
+          refreshTick={0}
+          dirtyPath="A.md"
+          onOpenSearchWithTag={vi.fn()}
+          onOpenFileAtLine={vi.fn()}
+          onMutated={vi.fn()}
+        />
+      ),
+      {
+        handlers: {
+          'projects.files.propertiesSummary': () => ({ tags: [], properties: [] }),
+          'projects.tasks.list': () => ({
+            totalOpen: 2,
+            items: [
+              { ...task, sourceSha256: 'version' },
+              { ...task, relPath: 'B.md' },
+            ],
+          }),
+          'projects.tasks.toggle': toggle,
+        },
+      },
+    );
+    await flushUi();
+    const boxes = view.container.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+    expect(boxes[1]?.disabled).toBe(true);
+    boxes[0]!.click();
+    await flushUi();
+    expect(boxes[0]!.checked).toBe(false);
+    expect(toggle).not.toHaveBeenCalled();
+  });
+
   it('renders ProjectTagTaskRail with cross-file tasks toggle and nested #tag tree', async () => {
     const toggleCalls: Array<Record<string, unknown>> = [];
     const onOpenSearchWithTag = vi.fn();
@@ -184,6 +222,7 @@ describe('Desktop Projects v10: Daily Journal & Obsidian Workbench', () => {
                 fileTitle: '2026-12-29',
                 lineNumber: 4,
                 text: 'Review notes',
+                sourceSha256: 'source-version',
                 checked: false,
                 dueDate: '2026-12-29',
                 mtimeMs: 1,
@@ -204,7 +243,8 @@ describe('Desktop Projects v10: Daily Journal & Obsidian Workbench', () => {
     expect(checkbox).toBeTruthy();
     checkbox!.click();
     await flushUi();
-    expect(toggleCalls.length).toBe(1);
+    await vi.waitFor(() => expect(toggleCalls.length).toBe(1));
+    expect(toggleCalls[0]?.expectedSha256).toBe('source-version');
 
     const tagsBtn = Array.from(view.container.querySelectorAll('button')).find((b) => b.textContent?.includes('Tags'));
     expect(tagsBtn).toBeTruthy();

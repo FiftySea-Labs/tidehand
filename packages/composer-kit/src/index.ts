@@ -37,3 +37,4 @@ export * from './web-brand-vectors';
 export * from './wire';
 
 export * from './project-editing-snippets';
+export * from './project-topic';

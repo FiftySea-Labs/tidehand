@@ -10,6 +10,7 @@ export function ProjectSearchModes(props: {
   onMode: (mode: ProjectSearchMode) => void;
   focus: () => void;
   disabled?: boolean;
+  inRail?: boolean;
 }) {
   const { t } = usePreferences();
   const dirs = useContext(DirectoryContext);
@@ -37,7 +38,7 @@ export function ProjectSearchModes(props: {
           </button>
         )}
       </For>
-      <Show when={dirs}>
+      <Show when={!props.inRail && dirs && (dirs.scoped() || dirs.sets().length) ? dirs : null}>
         {(context) => (
           <>
             <SelectMenu

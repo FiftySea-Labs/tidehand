@@ -163,7 +163,10 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
 
   useEffect(() => {
     const q = debouncedQuery.trim();
-    if (!q || !props.onSearchConversations) return;
+    if (!q || !props.onSearchConversations) {
+      setServerHits(null);
+      return;
+    }
     const seq = ++searchSeqRef.current;
     let cancelled = false;
     void props
@@ -185,7 +188,9 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
   const showScopeRow = showMemberFilters || Boolean(props.openedFileRelPath);
   const trimmedQuery = query.trim();
   const hasSearchQuery = trimmedQuery.length > 0;
-  const isServerFresh = Boolean(hasSearchQuery && serverHits && serverHits.query === trimmedQuery);
+  const isServerFresh = Boolean(
+    props.onSearchConversations && hasSearchQuery && serverHits && serverHits.query === trimmedQuery,
+  );
 
   const sourceConversations = useMemo(
     () => (isServerFresh && serverHits ? serverHits.rows : props.conversations),

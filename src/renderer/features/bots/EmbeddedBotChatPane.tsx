@@ -1,5 +1,6 @@
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import type { BotSessionDraftSnapshot } from './page/useBotQuickNewSession';
 import type { JSX } from '@solidjs/web';
 import { isFailedDisplayRun, isSupersededSteerRun, type ControlActionRecord, type Run } from '../../../shared/host';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -75,6 +76,7 @@ export interface EmbeddedChatSlots {
   compactMode?: boolean;
   /** Default false when embedded so secondary/project panes never hijack global jump shortcuts. */
   registerGlobalJump?: boolean;
+  minimized?: boolean;
   /** Pass empty string '' (e.g. floating windows) to skip overriding main Toast bottom clearance. */
   toastAnchorId?: string;
   extraContextRefs?: () => StructuredContextRef[];
@@ -296,7 +298,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   useForegroundAutoMarkRead({
     kind: 'bot',
     entityId: () => props.bot.id,
-    sessionId: resolvedSessionId,
+    sessionId: () => (props.minimized ? undefined : resolvedSessionId()),
     unread: () => resolveSessionUnreadFlag(session(), session()?.lastAssistantMessageAt),
     latestReplyAt: () => resolveSessionLatestReadActivityAt(session(), session()?.lastAssistantMessageAt),
     windowFocused,
@@ -475,24 +477,40 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     },
   );
 
-  // Reset per-session ephemeral state when switching BOT or session.
-  createEffect(
-    () => `${props.bot.id}:${resolvedSessionId() ?? ''}`,
-    (key, prev) => {
-      if (prev !== undefined && prev !== key) {
-        setDraft('');
-        setStagedAttachments([]);
-        setStagedAnnotations({});
-        setReplyTo(undefined);
-        setDismissedFailedRunId(null);
-        setOlderMessages([]);
-        setOlderNextBeforeSeq(undefined);
-        setLoadOlderError(undefined);
-        optimisticSend.clearSendError();
-        compactAction.clearError();
+  // Keep unsent project work available when starting a separate topic in this pane.
+  const projectDrafts = new Map<string, BotSessionDraftSnapshot>();
+  const draftKey = () =>
+    JSON.stringify([
+      remote.activeHost()?.hostId,
+      remote.activeHost()?.effectiveAcl,
+      props.projectId,
+      props.bot.id,
+      resolvedSessionId(),
+    ]);
+  createEffect(draftKey, (key, prev) => {
+    if (prev !== undefined && prev !== key) {
+      if (props.projectId && (draft() || stagedAttachments().length || replyTo())) {
+        projectDrafts.set(prev, {
+          draft: draft(),
+          attachments: stagedAttachments(),
+          annotations: stagedAnnotations(),
+          replyTo: replyTo(),
+        });
       }
-    },
-  );
+      const parked = projectDrafts.get(key);
+      projectDrafts.delete(key);
+      setDraft(parked?.draft ?? '');
+      setStagedAttachments(parked?.attachments ?? []);
+      setStagedAnnotations(parked?.annotations ?? {});
+      setReplyTo(parked?.replyTo);
+      setDismissedFailedRunId(null);
+      setOlderMessages([]);
+      setOlderNextBeforeSeq(undefined);
+      setLoadOlderError(undefined);
+      optimisticSend.clearSendError();
+      compactAction.clearError();
+    }
+  });
 
   createEffect(
     () => {

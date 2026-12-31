@@ -1,3 +1,4 @@
+import { isActiveRunStatus } from '@tidehand/remote-protocol';
 import { formatCronHuman, formatScheduleHuman, type ScheduleSummaryInput, type SupportedLocale } from '@tidehand/i18n';
 import {
   matchesSessionFilter,
@@ -108,7 +109,11 @@ export function enrichProjectConversationsFromLocalStores(
 
     const botActiveRun = conv.kind === 'bot' ? local.activeRunsBySession?.[conv.sessionId] : undefined;
     const groupActiveRuns = conv.kind === 'group' ? (local.activeRunsByGroupSession?.[conv.sessionId] ?? []) : [];
-    const isLiveRunning = conv.kind === 'bot' ? Boolean(botActiveRun) : groupActiveRuns.length > 0;
+    const live = (entry: LocalActiveRunLike | undefined) => isActiveRunStatus(entry?.status);
+    const isLiveRunning =
+      conv.kind === 'bot'
+        ? Boolean(botActiveRun && live(botActiveRun))
+        : groupActiveRuns.some((entry) => live(entry.stream));
     const baseRuntime: ConversationRuntimeSummary | undefined =
       conv.runtimeSummary ?? botMatch?.runtimeSummary ?? groupMatch?.runtimeSummary;
 

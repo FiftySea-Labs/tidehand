@@ -487,3 +487,24 @@ test('enrichProjectConversationsFromLocalStores preserves host-zeroed running st
   assert.equal(mergedInput[0]?.runtimeSummary?.state, 'awaiting');
   assert.equal(mergedInput[0]?.runtimeSummary?.pendingAttentionCount, 1);
 });
+
+test('stale terminal and unknown streams never promote project sessions to running', () => {
+  const rows = enrichProjectConversationsFromLocalStores(
+    [
+      makeConv({ sessionId: 'a' }),
+      makeConv({ sessionId: 'b', kind: 'group' }),
+      makeConv({ sessionId: 'c', kind: 'group' }),
+      makeConv({ sessionId: 'd' }),
+    ],
+    {
+      activeRunsBySession: { a: { status: 'succeeded' }, d: { status: 'unknown' } },
+      activeRunsByGroupSession: {
+        b: [{ stream: { status: 'partial' } }],
+        c: [{ stream: { status: 'succeeded' } }, { stream: { status: 'running' } }],
+      },
+    },
+  );
+  const view = partitionAndFilterProjectConversations({ conversations: rows, filterTab: 'active', query: '' });
+  assert.equal(view.counts.active, 1);
+  assert.equal(rows[2]?.runtimeSummary?.state, 'running');
+});

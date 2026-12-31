@@ -1,3 +1,4 @@
+import { chatWithDocuments, readingChatMode } from './project-reading';
 import { projectDraftScope } from './editor/projectDraftStore';
 import { ProjectWorkHistory } from './ProjectWorkHistory';
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
@@ -8,7 +9,7 @@ import {
   type ProjectMemoryProposalRecord,
 } from '../../../shared/projects';
 import { consumeProjectDraft, useProjectDraftVersion } from '../../app/deep-link-intake';
-import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
+import { createHostQuery, desktopBridge, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -47,7 +48,7 @@ import {
 } from './ProjectSecondaryLockGate';
 import { ProjectSettingsModal } from './settings/ProjectSettingsModal';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
-import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
+import { createProjectConversation } from './create-project-conversation';
 import {
   attachProjectPageShortcutsAndCommands,
   createNoteFromSearchDesktop,
@@ -147,7 +148,6 @@ export function ProjectPage(props: {
   let pdfJumpSeq = 0;
   let lineJumpSeq = 0;
   let pdfPromptSeq = 0;
-  let creatingConversation = false;
   let switcherBtnRef: HTMLButtonElement | undefined;
 
   const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
@@ -367,7 +367,13 @@ export function ProjectPage(props: {
     home: () => setTopTab('home'),
     toggleRail: () => setRailOpen((v) => !v),
     cycleChatMode: () =>
-      setChatMode((cur) => (cur === 'split' ? 'floating' : cur === 'floating' ? 'minimized' : 'split')),
+      setChatMode((cur) =>
+        cur === 'split'
+          ? 'floating'
+          : cur === 'floating'
+            ? 'minimized'
+            : chatWithDocuments('split', Boolean(projectTabs.secondarySelection())),
+      ),
     openTodayJournal: triggerOpenTodayJournal,
     openTasksTags: () => {
       setTopTab('home');
@@ -383,13 +389,13 @@ export function ProjectPage(props: {
 
   function applySelection(next: ProjectActiveSelection | undefined, fromHistory = false) {
     setFileStageDirty(false);
+    setChatMode(readingChatMode(chatMode(), next, selection()));
     setSelection(next);
     setPdfJump(next?.pdfPage ? { page: next.pdfPage, seq: ++pdfJumpSeq } : undefined);
     if (next) {
       projectTabs.recordSelection(next, { fromHistory });
       props.onCollapseGlobalSidebar?.();
-      if (chatMode() === 'full') setChatMode('split');
-    } else setChatMode('full');
+    }
   }
 
   function navigateHistory(delta: -1 | 1) {
@@ -429,7 +435,7 @@ export function ProjectPage(props: {
     if (next && next.relPath === selection()?.relPath && next.kind === selection()?.kind) {
       if (next.pdfPage) setPdfJump({ page: next.pdfPage, seq: ++pdfJumpSeq });
       if (next.lineNumber) setLineJump({ relPath: next.relPath, lineStart: next.lineNumber, seq: ++lineJumpSeq });
-      if (chatMode() === 'full') setChatMode('split');
+      if (chatMode() === 'full') setChatMode(readingChatMode('full', next));
       return;
     }
     runWithUnsavedGuard(() => applySelection(next));
@@ -443,78 +449,17 @@ export function ProjectPage(props: {
     }
   }
 
-  async function handleNewConversation(targetEntity?: ProjectActiveEntity) {
-    if (creatingConversation) return;
-    const entity = targetEntity ?? activeEntity();
-    const switchingEntity = entity.kind !== activeEntity().kind || entity.id !== activeEntity().id;
-
-    creatingConversation = true;
-    try {
-      const res = await invoke<{ conversations?: ProjectConversationSummary[] }>('projects.conversations.list', {
-        projectId: props.project.id,
-        entityId: entity.id,
-        includeArchived: true,
-        limit: 200,
-      });
-      const list = res?.conversations ?? [];
-      if (switchingEntity) {
-        const targetSid = resolveDefaultProjectSessionId(list, entity);
-        const targetConv = targetSid ? list.find((c) => c.sessionId === targetSid) : undefined;
-        setActiveEntity(entity);
-        if (!targetSid) {
-          // Target member has zero active chats yet: clear stale sessionId from previous member
-          // so the chat pane opens cleanly in fresh empty state for the new member.
-          setActiveSessionId(undefined);
-          if (selection() && chatMode() === 'minimized') setChatMode('floating');
-          return;
-        }
-        if (targetConv && isProjectSessionEmptyForCreation(targetConv)) {
-          setActiveSessionId(targetSid);
-          if (selection() && chatMode() === 'minimized') setChatMode('floating');
-          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
-          return;
-        }
-      } else {
-        const currentSid = activeSessionId() ?? resolveDefaultProjectSessionId(list, entity);
-        if (!currentSid) {
-          if (selection() && chatMode() === 'minimized') setChatMode('floating');
-          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
-          return;
-        }
-        const currentConv = list.find((c) => c.sessionId === currentSid);
-        // Only block creation when we positively know the active conversation is empty.
-        // If `currentSid` falls outside the fetched window, allow creating a fresh chat.
-        if (currentConv && isProjectSessionEmptyForCreation(currentConv)) {
-          if (selection() && chatMode() === 'minimized') setChatMode('floating');
-          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
-          return;
-        }
-      }
-
-      const created =
-        entity.kind === 'bot'
-          ? await invoke<{ id?: string; session?: { id: string } }>('conversations.create', {
-              botId: entity.id,
-              projectId: props.project.id,
-            })
-          : await invoke<{ id?: string; session?: { id: string } }>('groupChats.sessions.create', {
-              groupChatId: entity.id,
-              projectId: props.project.id,
-            });
-      const newId = created.session?.id ?? created.id;
-      if (newId) {
-        setActiveSessionId(newId);
-      }
-      if (selection() && chatMode() === 'minimized') {
-        setChatMode('floating');
-      }
-      refreshHostViews();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      creatingConversation = false;
-    }
-  }
+  const handleNewConversation = createProjectConversation({
+    projectId: () => props.project.id,
+    scope: () => JSON.stringify([projectDraftScope(remote.activeHost()), remote.activeHost()?.effectiveAcl]),
+    activeEntity,
+    activeSessionId,
+    setActiveEntity,
+    setActiveSessionId,
+    reveal: () => {
+      if (selection() && chatMode() === 'minimized') setChatMode('floating');
+    },
+  });
 
   function handleConversationRemoved(removedSessionId: string, fallbackSessionId: string | undefined) {
     if (activeSessionId() === removedSessionId) {
@@ -641,15 +586,15 @@ export function ProjectPage(props: {
       setFileStageDirty(false);
       props.onCollapseGlobalSidebar?.();
       projectTabs.recordSelection(next);
+      setChatMode(readingChatMode(chatMode(), next, selection()));
       setSelection(next.kind === 'file' && lineStart && lineStart >= 1 ? { ...next, lineNumber: lineStart } : next);
-      if (chatMode() === 'full') setChatMode('split');
       triggerJump();
     };
     if (next.relPath !== selection()?.relPath || next.kind !== selection()?.kind) {
       runWithUnsavedGuard(apply);
     } else {
       setTopTab('home');
-      if (chatMode() === 'full') setChatMode('split');
+      if (chatMode() === 'full') setChatMode(readingChatMode('full', next));
       triggerJump();
     }
   }
@@ -699,10 +644,11 @@ export function ProjectPage(props: {
     open: handleSelectEntry,
     restore: (entry, secondary) => {
       setSelection(entry);
-      setChatMode(secondary ? 'minimized' : 'split');
+      setChatMode(secondary ? 'minimized' : readingChatMode('full', entry));
       props.onCollapseGlobalSidebar?.();
     },
   });
+  const displayedChatMode = () => chatWithDocuments(chatMode(), Boolean(projectTabs.secondarySelection()));
   const leadBot = () => props.bots.find((b) => b.id === currentProject().leadBotId);
   const allProjects = () => props.projects ?? [props.project];
 
@@ -1016,7 +962,7 @@ export function ProjectPage(props: {
                   )}
                 </Show>
 
-                <Show when={selection() && chatMode() === 'split'}>
+                <Show when={selection() && displayedChatMode() === 'split'}>
                   <div
                     class={['project-split-resizer', { 'is-dragging': resizingTarget() === 'split' }]}
                     onPointerDown={(e) => startPaneResize('split', e)}
@@ -1041,7 +987,7 @@ export function ProjectPage(props: {
                   activeSessionId={activeSessionId()}
                   onChangeSession={setActiveSessionId}
                   onOpenSettings={() => setSettingsOpen(true)}
-                  onCreateFreshSession={() => void handleNewConversation()}
+                  onCreateFreshSession={() => handleNewConversation()}
                   selection={selection()}
                   actions={detail.data()?.manifest?.actions ?? []}
                   inboxDir={detail.data()?.manifest?.inboxDir ?? ''}
@@ -1052,7 +998,8 @@ export function ProjectPage(props: {
                   onOpenLocalPath={(rawPath, senderBotId) => handleOpenProjectLocalPath(rawPath, senderBotId)}
                   onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
                   pendingPrompt={pendingPdfPrompt()}
-                  chatMode={selection() ? chatMode() : 'full'}
+                  chatMode={selection() ? displayedChatMode() : 'full'}
+                  hasSecondary={Boolean(projectTabs.secondarySelection())}
                   onChangeChatMode={setChatMode}
                   splitWidth={splitChatWidth()}
                 />

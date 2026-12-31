@@ -1,7 +1,8 @@
-import type { SessionFilterTab } from '@tidehand/composer-kit';
+import { offlineProjectSession, type SessionFilterTab } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { go } from '../../app/navigation';
 import { beginManualMarkUnreadSuppression } from '../../app/unread-suppression';
 import { usePreferences } from '../../i18n/preferences';
@@ -154,11 +155,12 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
     !searchConversations.loading() &&
     Boolean(searchConversations.data()?.conversations);
 
+  const remote = useRemoteContext();
+  const offline = () => remote.isRemote() && remote.activeHost()?.connectionState?.kind !== 'online';
   const effectiveSourceConversations = createMemo(() => {
-    if (isServerSearchFresh()) {
-      return searchConversations.data()!.conversations;
-    }
-    return allConversations.data()?.conversations ?? [];
+    const source = isServerSearchFresh() ? searchConversations : allConversations;
+    const rows = source.data()?.conversations ?? [];
+    return offline() ? rows.map(offlineProjectSession) : rows;
   });
 
   const isSystemExpanded = () => showSystem() || hasQuery();
@@ -176,13 +178,14 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
   );
 
   // Compute global removable empty count from the unfiltered full list so cleanup stays predictable.
-  const globalRemovableEmpty = createMemo(
-    () =>
-      partitionProjectConversations({
-        conversations: allConversations.data()?.conversations ?? [],
-        filterTab: 'all',
-        activeSessionId: props.activeSessionId,
-      }).removableEmpty,
+  const globalRemovableEmpty = createMemo(() =>
+    offline()
+      ? []
+      : partitionProjectConversations({
+          conversations: allConversations.data()?.conversations ?? [],
+          filterTab: 'all',
+          activeSessionId: props.activeSessionId,
+        }).removableEmpty,
   );
 
   const kbFocusedSessionId = createMemo(() => {

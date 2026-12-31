@@ -2,7 +2,7 @@ import { ProjectAdaptiveStage } from '../../../src/features/projects/ProjectAdap
 import { canWriteOffline } from '../../../src/features/projects/projectWriteAccess';
 import { ProjectDraftEditor } from '../../../src/features/projects/quick-capture/ProjectDraftEditor';
 import { ProjectSyncAction } from '../../../src/features/projects/quick-capture/OfflineProjectItems';
-import type { StructuredContextRef } from '@tidehand/composer-kit';
+import { projectTopicKey, projectTopicSuggestion, type StructuredContextRef } from '@tidehand/composer-kit';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
@@ -54,7 +54,6 @@ import {
   type MobileProjectBacklinkEntry,
   type MobileProjectChangeSummary,
   type MobileProjectConversationSummary,
-  type MobileProjectCrossTopicNudge,
   type MobileProjectDetail,
   type MobileProjectDirResponse,
   type MobileProjectFileEntry,
@@ -126,7 +125,6 @@ export default function ProjectDetailScreen() {
     getProjectFileThumb,
     analyzeProjectImagesBatch,
     approveProjectAutomation,
-    evaluateProjectCrossTopicNudge,
     startProjectWatch,
     getProjectWordCountSummary,
     listProjectTimeline,
@@ -210,8 +208,7 @@ export default function ProjectDetailScreen() {
   const [captureSheet, setCaptureSheet] = useState<{ title: string; targetDir: string; text: string } | null>(null);
   const [structuredCapture, setStructuredCapture] = useState<MobileStructuredCaptureState | null>(null);
   const [focusDismissedFor, setFocusDismissedFor] = useState<string | undefined>();
-  const [nudge, setNudge] = useState<MobileProjectCrossTopicNudge | null>(null);
-  const [nudgeDismissedFor, setNudgeDismissedFor] = useState<string | undefined>();
+  const [dismissedTopics, setDismissedTopics] = useState(() => new Set<string>());
   const [rolledOverHint, setRolledOverHint] = useState<{ sessionId: string; fromSessionId: string } | null>(null);
   const [savingFile, setSavingFile] = useState(false);
   const [loading, setLoading] = useState(() => !rosterSummary);
@@ -237,9 +234,8 @@ export default function ProjectDetailScreen() {
     setOpenedFile(null);
     setRelDir('');
     setRolledOverHint(null);
-    setNudge(null);
+    setDismissedTopics(new Set());
     setFocusDismissedFor(undefined);
-    setNudgeDismissedFor(undefined);
     setActiveEntity(rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null);
   }, [initialSessionIdParam, projectId, rosterSummary]);
   useProjectInitialSessionSync({
@@ -396,26 +392,6 @@ export default function ProjectDetailScreen() {
     refreshDir,
   });
   const { enrichedConvs, effectiveSessionId, currentConvMeta, handleCreateFreshSession } = convActions;
-
-  // Evaluate cross-directory topic-shift nudge whenever opened file or conversation changes.
-  useEffect(() => {
-    if (!openedFile || !currentConvMeta) return setNudge(null);
-    let cancelled = false;
-    void evaluateProjectCrossTopicNudge({
-      sessionReferencedRelPaths: currentConvMeta.referencedRelPaths,
-      turnCount: Math.floor(currentConvMeta.messageCount / 2),
-      openedFileRelPath: openedFile.relPath,
-    })
-      .then((res) => {
-        if (!cancelled) setNudge(res.shouldNudge ? res : null);
-      })
-      .catch(() => {
-        if (!cancelled) setNudge(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentConvMeta, evaluateProjectCrossTopicNudge, openedFile]);
 
   const openedInitialFileRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -673,7 +649,21 @@ export default function ProjectDetailScreen() {
     [language, pendingConsentCount],
   );
 
-  const hasNudge = Boolean(nudge?.shouldNudge && nudgeDismissedFor !== nudge.newFileRelPath);
+  const nudge =
+    isOnline && canChatInProject && !currentConvMeta?.archived
+      ? projectTopicSuggestion(currentConvMeta, activeFocusRelPath)
+      : undefined;
+  const topicKey =
+    nudge && effectiveSessionId
+      ? projectTopicKey(
+          JSON.stringify([activeHostId, effectiveAcl?.principalId, effectiveAcl?.aclVersion, projectId, activeEntity]),
+          effectiveSessionId,
+          nudge.newTargetDir,
+        )
+      : undefined;
+  const dismissTopic = () => {
+    if (topicKey) setDismissedTopics((previous) => new Set(previous).add(topicKey));
+  };
 
   const {
     handleOpenProjectLocalPath,
@@ -716,16 +706,15 @@ export default function ProjectDetailScreen() {
       extraContextRefs={extraContextRefs}
       actions={actions}
       activeFocusRelPath={activeFocusRelPath}
-      nudge={hasNudge ? nudge : null}
+      nudge={topicKey && !dismissedTopics.has(topicKey) ? (nudge ?? null) : null}
       showRolloverNotice={showRolloverNotice}
       rolloverFromSessionId={rolloverFromSessionId}
       onTriggerAction={handleQuickAction}
       onDismissFocus={setFocusDismissedFor}
-      onAcceptNudge={(newRel) => {
-        setNudgeDismissedFor(newRel);
-        void handleCreateFreshSession();
+      onAcceptNudge={async () => {
+        if (await handleCreateFreshSession()) dismissTopic();
       }}
-      onDismissNudge={setNudgeDismissedFor}
+      onDismissNudge={dismissTopic}
       onViewPreviousRollover={setActiveSessionId}
       onOpenPinnedFile={(relPath) => {
         void openFileRelPath(relPath, false);

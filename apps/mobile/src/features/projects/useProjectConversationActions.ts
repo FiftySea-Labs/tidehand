@@ -1,5 +1,6 @@
+import { offlineProjectSession } from '@tidehand/composer-kit';
 import type { Href } from 'expo-router';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Alert, Share } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -8,7 +9,7 @@ import { mobileToast } from '../../components/toast';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import { useChatStore, useRunStreamStore } from '../../stores/remoteStores';
+import { useChatStore, useHostSessionStore, useRunStreamStore } from '../../stores/remoteStores';
 import { ACTIVE_RUN_STATUSES } from '../runs/runHistoryStore';
 import type { MobileProjectConversationSummary } from './projectClient';
 import {
@@ -92,16 +93,27 @@ export function useProjectConversationActions(params: {
     })),
   );
 
+  const online = useHostSessionStore((s) => s.connectionState.kind === 'online' || s.demoMode);
   const enrichedConvs = useMemo(
     () =>
-      enrichProjectConversationsFromLocalStores(allConvs, {
-        conversationsByBot,
-        groupSessionsByChat,
-        activeRunsBySession,
-        activeRunsByGroupSession,
-        queuedBySession,
-      }),
-    [activeRunsByGroupSession, activeRunsBySession, allConvs, conversationsByBot, groupSessionsByChat, queuedBySession],
+      !online
+        ? allConvs.map(offlineProjectSession)
+        : enrichProjectConversationsFromLocalStores(allConvs, {
+            conversationsByBot,
+            groupSessionsByChat,
+            activeRunsBySession,
+            activeRunsByGroupSession,
+            queuedBySession,
+          }),
+    [
+      online,
+      activeRunsByGroupSession,
+      activeRunsBySession,
+      allConvs,
+      conversationsByBot,
+      groupSessionsByChat,
+      queuedBySession,
+    ],
   );
 
   const effectiveSessionId = useMemo(
@@ -115,6 +127,13 @@ export function useProjectConversationActions(params: {
   );
 
   const creatingSessionRef = useRef(false);
+  const creationScope = useRef(0);
+  useEffect(
+    () => () => {
+      creationScope.current++;
+    },
+    [projectId, activeEntity?.id, activeEntity?.kind, effectiveSessionId],
+  );
 
   const handleCreateFreshSession = useCallback(async () => {
     if (!activeEntity || creatingSessionRef.current) return;
@@ -153,19 +172,32 @@ export function useProjectConversationActions(params: {
       return;
     }
 
+    const generation = creationScope.current;
+    const origin = useHostSessionStore.getState();
+    const current = () => {
+      const host = useHostSessionStore.getState();
+      return (
+        creationScope.current === generation &&
+        host.activeHost === origin.activeHost &&
+        host.effectiveAcl === origin.effectiveAcl
+      );
+    };
     creatingSessionRef.current = true;
     try {
       const created =
         activeEntity.kind === 'bot'
           ? await createBotConversation(activeEntity.id, undefined, projectId ? { projectId } : undefined)
           : await createGroupSession(activeEntity.id, undefined, projectId ? { projectId } : undefined);
+      if (!current()) return;
       if (created?.id) {
         setActiveSessionId(created.id);
         onFocusChatView();
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       }
       void refreshMetadata();
+      return created?.id;
     } catch (err) {
+      if (!current()) return;
       Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
     } finally {
       creatingSessionRef.current = false;
@@ -510,6 +542,6 @@ export function useProjectConversationActions(params: {
     handleSaveConversationToNote,
     handleOpenInFullPage,
     handleCleanupEmptyConversations,
-    handleSearchProjectConversations,
+    handleSearchProjectConversations: online ? handleSearchProjectConversations : undefined,
   };
 }

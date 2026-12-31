@@ -7,6 +7,10 @@
   background: var(--surface);
 }
 
+.project-chat-pane[hidden] {
+  display: none;
+}
+
 .project-chat-pane.is-full {
   flex: 1;
 }
@@ -35,7 +39,8 @@
 .project-chat-minimized-pill {
   position: fixed;
   right: 24px;
-  bottom: 24px;
+  bottom: 12px;
+  max-width: 210px;
   height: 44px;
   padding: 0 14px 0 8px;
   border-radius: 999px;
@@ -50,6 +55,18 @@
   font-weight: 500;
   cursor: pointer;
   z-index: 60;
+}
+
+.project-chat-minimized-pill > span {
+  max-width: 125px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-shell:has(.project-chat-minimized-pill) .project-editor-statusbar {
+  padding-right: min(32%, 220px);
+  flex-wrap: wrap;
 }
 
 .project-chat-minimized-pill:hover {
@@ -230,6 +247,33 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.project-collar-item {
+  max-width: 100%;
+}
+
+.project-collar-item > span:first-of-type {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-topic-suggestion {
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.project-topic-suggestion > span:first-of-type {
+  flex: 1 1 160px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.project-topic-suggestion > button,
+.project-collar-dismiss {
+  flex: none;
 }
 
 .project-collar-dismiss {

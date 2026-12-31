@@ -555,13 +555,13 @@ export function MobileProjectStudioChatStage(props: {
       </ScrollView>
     ) : null;
 
-  const composerCollarSlot =
-    props.activeFocusRelPath || props.nudge ? (
+  const composerCollarSlot = (focused: boolean) =>
+    props.activeFocusRelPath ? (
       <MobileProjectComposerCollar
         theme={theme}
         language={language}
         activeFocusRelPath={props.activeFocusRelPath}
-        nudge={props.nudge}
+        nudge={focused ? props.nudge : null}
         onDismissFocus={props.onDismissFocus}
         onAcceptNudge={props.onAcceptNudge}
         onDismissNudge={props.onDismissNudge}

@@ -5,6 +5,14 @@
 
 ---
 
+## Project reading and conversation status
+
+- Desktop opens and restores project files with chat minimized. The bottom-right button resumes floating chat. Your choice of split, floating or minimized chat applies while switching files. Closing the last document returns to chat. Drag the window from empty header space.
+- In progress includes active runs and conversations awaiting input. Successful and partially successful history does not indicate current activity. Update the serving desktop to correct stale indicators on paired devices.
+- Checklist collects Markdown checkboxes and tags. Selecting a task opens its source. Save or resolve outstanding edits before toggling the original checkbox. Older hosts without a source version allow navigation only. Schedules on mobile shows project automations.
+- Select folders to save a Search scope beside file search. Clear it to search the whole project. The scope changes search only.
+- A focused composer may offer a new conversation after eight messages if a previously unseen folder replaces a clear focus (at least two files in one directory and a strict majority of known references). Stay keeps the current file attached and silences that suggestion for this conversation and folder during the visit. Removing the reading reference suppresses the suggestion. Opening a file never sends a message.
+
 ## 1. Problem Statement
 
 On Desktop, the Project Left Rail's `Conversations` tab currently lags behind the BOT `SessionPopover`:
