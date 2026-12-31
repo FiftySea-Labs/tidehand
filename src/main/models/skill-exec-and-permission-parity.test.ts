@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -839,7 +839,7 @@ test('CR P0-1..4 & P1-1..4 regressions: uv run $PATH/dest hardening, ln cwd esca
     store.put(STORE_TABLES.projects, {
       id: 'prj-a',
       name: 'Project A',
-      rootPath: projectRoot,
+      rootPath: await realpath(projectRoot),
       leadBotId: 'bot-1',
       memberBotIds: ['bot-1'],
       archived: false,
