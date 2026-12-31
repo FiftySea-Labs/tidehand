@@ -5,11 +5,15 @@ import { buildRemoteHostAclSignature } from '../../app/remote-privilege-gates';
 import type { ProjectFileReadResult } from './live-types';
 
 // A new grant must never join a pending read issued under the previous grant.
-export function createProjectFileQuery(input: () => { projectId: string; relPath: string } | undefined) {
+export function useProjectPartition(project: () => string | undefined) {
   const remote = useRemoteContext();
-  const partition = createMemo(() => {
+  return createMemo(() => {
     const host = remote.activeHost();
-    return host ? JSON.stringify([host.hostId, buildRemoteHostAclSignature(host.effectiveAcl)]) : 'local';
+    return JSON.stringify([host?.hostId ?? 'local', buildRemoteHostAclSignature(host?.effectiveAcl), project()]);
   });
+}
+
+export function createProjectFileQuery(input: () => { projectId: string; relPath: string } | undefined) {
+  const partition = useProjectPartition(() => input()?.projectId);
   return createHostQuery<ProjectFileReadResult>('projects.files.read', input, true, { partition });
 }

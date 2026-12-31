@@ -134,6 +134,7 @@ export function createProjectWorkspace(options: {
       host?.effectiveAcl?.aclVersion ?? 0,
     );
   };
+  const [readyScope, setReadyScope] = createSignal<string>();
   let checkpoint = () => {};
   let cancel = () => {};
   let lastWarning = '';
@@ -170,6 +171,7 @@ export function createProjectWorkspace(options: {
   createKeyedEffect(
     key,
     (scope) => {
+      setReadyScope(undefined);
       if (!scope) return;
       const id = options.id();
       let alive = true,
@@ -264,7 +266,10 @@ export function createProjectWorkspace(options: {
         options.restore(verified.active, verified.secondary);
       };
       void load().finally(() => {
-        if (alive) ready = true;
+        if (alive && scope === key()) {
+          ready = true;
+          setReadyScope(scope);
+        }
       });
       return () => {
         save();
@@ -286,5 +291,5 @@ export function createProjectWorkspace(options: {
       queueMicrotask(() => untrack(() => checkpoint()));
     },
   );
-  return { enabled, clear, toggle, key };
+  return { enabled, clear, toggle, key, ready: () => !!key() && readyScope() === key() };
 }

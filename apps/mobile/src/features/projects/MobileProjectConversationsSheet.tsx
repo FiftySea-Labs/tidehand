@@ -1,3 +1,4 @@
+import { startConversationSearch, type SearchSnapshot } from './projectConversationSearch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -80,9 +81,7 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
   const { theme, language } = props;
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [serverHits, setServerHits] = useState<{ query: string; rows: MobileProjectConversationSummary[] } | null>(
-    null,
-  );
+  const [serverHits, setServerHits] = useState<SearchSnapshot | null>(null);
   const [filterTab, setFilterTab] = useState<SessionFilterTab>('all');
   const [entityFilter, setEntityFilter] = useState<string>('all');
   const [filterCurrentFile, setFilterCurrentFile] = useState(false);
@@ -100,7 +99,7 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
     onAction?: () => void;
   } | null>(null);
   const [searchRefreshTick, setSearchRefreshTick] = useState(0);
-  const searchSeqRef = useRef(0);
+
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearSheetNotice = useCallback(() => {
@@ -161,41 +160,27 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
     return () => clearTimeout(timer);
   }, [query]);
 
-  useEffect(() => {
-    const q = debouncedQuery.trim();
-    if (!q || !props.onSearchConversations) {
-      setServerHits(null);
-      return;
-    }
-    const seq = ++searchSeqRef.current;
-    let cancelled = false;
-    void props
-      .onSearchConversations(q)
-      .then((rows) => {
-        if (!cancelled && seq === searchSeqRef.current) {
-          setServerHits({ query: q, rows });
-        }
-      })
-      .catch(() => {
-        // Gracefully keep local title/member/file matches if host search fails.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [debouncedQuery, props.onSearchConversations, searchRefreshTick]);
-
   const showMemberFilters = (props.boundMembers?.length ?? 0) > 1;
   const showScopeRow = showMemberFilters || Boolean(props.openedFileRelPath);
   const trimmedQuery = query.trim();
   const hasSearchQuery = trimmedQuery.length > 0;
-  const isServerFresh = Boolean(
-    props.onSearchConversations && hasSearchQuery && serverHits && serverHits.query === trimmedQuery,
+  // A result belongs to the exact list revision that issued the request. Even an
+  // identical query after an empty refresh must not resurrect a previous snippet.
+  const searchRequest = useMemo(
+    () => ({
+      source: props.conversations,
+      search: props.onSearchConversations,
+      query: trimmedQuery,
+      revision: searchRefreshTick,
+      active: props.active,
+    }),
+    [props.conversations, props.onSearchConversations, trimmedQuery, searchRefreshTick, props.active],
   );
-
-  const sourceConversations = useMemo(
-    () => (isServerFresh && serverHits ? serverHits.rows : props.conversations),
-    [isServerFresh, props.conversations, serverHits],
+  useEffect(
+    () => startConversationSearch(searchRequest, debouncedQuery, setServerHits),
+    [searchRequest, debouncedQuery],
   );
+  const sourceConversations = serverHits?.request === searchRequest ? serverHits.rows : props.conversations;
 
   const partitioned = useMemo(
     () =>

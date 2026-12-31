@@ -1,3 +1,4 @@
+import { startConversationSearch, type SearchSnapshot } from './projectConversationSearch';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createModalTransitionController } from '../ui/modalTransition';
@@ -507,4 +508,70 @@ test('stale terminal and unknown streams never promote project sessions to runni
   const view = partitionAndFilterProjectConversations({ conversations: rows, filterTab: 'active', query: '' });
   assert.equal(view.counts.active, 1);
   assert.equal(rows[2]?.runtimeSummary?.state, 'running');
+});
+
+test('a running sibling never masks a host-reported group failure', () => {
+  const [group] = enrichProjectConversationsFromLocalStores(
+    [
+      makeConv({
+        kind: 'group',
+        sessionId: 'g',
+        runtimeSummary: {
+          state: 'error',
+          lastError: 'Failed member',
+          lastErrorAt: 700,
+          unreadDone: false,
+          queuedCount: 0,
+          pendingAttentionCount: 0,
+        },
+      }),
+    ],
+    { activeRunsByGroupSession: { g: [{ stream: { status: 'running' } }] } },
+  );
+  assert.equal(group?.runtimeSummary?.lastErrorAt, 700);
+  assert.equal(group?.runtimeSummary?.lastError, 'Failed member');
+  assert.equal(group?.runtimeSummary?.state, 'error');
+  assert.equal(
+    partitionAndFilterProjectConversations({ conversations: [group!], query: '', filterTab: 'attention' }).counts
+      .attention,
+    1,
+  );
+});
+
+test('a same-query refresh clears old snippets immediately and ignores delayed hits after failure', async () => {
+  const hits = [makeConv({ sessionId: 'private', matchedSnippet: 'old text' })];
+  const states: (SearchSnapshot | null)[] = [];
+  const publish = (value: SearchSnapshot | null) => {
+    states.push(value);
+  };
+  const initial = { query: 'text', revision: 0, source: hits, search: async () => hits };
+  const first = startConversationSearch(initial, 'text', publish);
+  await Promise.resolve();
+  assert.equal(states.at(-1)?.rows[0]?.matchedSnippet, 'old text');
+  first?.();
+  let release!: (rows: MobileProjectConversationSummary[]) => void;
+  const stale = {
+    ...initial,
+    search: () =>
+      new Promise<MobileProjectConversationSummary[]>((resolve) => {
+        release = resolve;
+      }),
+  };
+  const cancel = startConversationSearch(stale, 'text', publish);
+  assert.equal(states.at(-1), null);
+  cancel?.();
+  const fresh = {
+    ...initial,
+    source: [],
+    revision: 1,
+    search: async () => {
+      throw new Error('access changed');
+    },
+  };
+  startConversationSearch(fresh, 'text', publish);
+  release(hits);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(states.filter(Boolean).length, 1);
+  assert.equal(states.at(-1), null);
 });

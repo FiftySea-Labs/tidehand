@@ -154,9 +154,11 @@ export function useProjectStudioLoaders(params: {
     setLoading,
   } = params;
 
+  const conversationVersion = useRef(0);
   const refreshMetadata = useCallback(async () => {
     if (!projectId) return;
     const seq = ++metaSeqRef.current;
+    const conversationTicket = ++conversationVersion.current;
     const cache = getSharedProjectOfflineCache();
     if (!isOnline && cache && cacheFence) {
       const cachedDetail = await readLocalPage(cache.readDetail(cacheFence, projectId));
@@ -180,7 +182,7 @@ export function useProjectStudioLoaders(params: {
       ]);
       if (seq !== metaSeqRef.current) return;
       setDetail(det);
-      setAllConvs(convs);
+      if (conversationVersion.current === conversationTicket) setAllConvs(convs);
       setSchedules(sched);
       setChanges(chgs);
       setActiveEntity((prev) => prev ?? { kind: 'bot', id: det.project.leadBotId });
@@ -283,12 +285,14 @@ export function useProjectStudioLoaders(params: {
     const unsubscribe = useSessionsPrefsStore.subscribe((state, previous) => {
       if (state.refreshNonce === previous.refreshNonce) return;
       const ticket = ++seq;
+      const conversationTicket = ++conversationVersion.current;
       const host = useHostSessionStore.getState();
       void listProjectConversations({ projectId, limit: 100, includeArchived: true })
         .then((rows) => {
           const current = useHostSessionStore.getState();
           if (
             ticket === seq &&
+            conversationTicket === conversationVersion.current &&
             host.activeHost === current.activeHost &&
             host.effectiveAcl === current.effectiveAcl &&
             current.connectionState.kind === 'online'

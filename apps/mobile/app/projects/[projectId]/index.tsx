@@ -2,7 +2,8 @@ import { ProjectAdaptiveStage } from '../../../src/features/projects/ProjectAdap
 import { canWriteOffline } from '../../../src/features/projects/projectWriteAccess';
 import { ProjectDraftEditor } from '../../../src/features/projects/quick-capture/ProjectDraftEditor';
 import { ProjectSyncAction } from '../../../src/features/projects/quick-capture/OfflineProjectItems';
-import { projectTopicKey, projectTopicSuggestion, type StructuredContextRef } from '@tidehand/composer-kit';
+import type { StructuredContextRef } from '@tidehand/composer-kit';
+import { useProjectTopic } from '../../../src/features/projects/useProjectTopic';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
@@ -94,6 +95,13 @@ type PhoneTab = 'chat' | 'files' | 'flows' | 'tasks';
 type PadRailTab = 'files' | 'history' | 'flows' | 'tasks';
 
 export default function ProjectDetailScreen() {
+  const { projectId } = useLocalSearchParams<{ projectId: string }>();
+  // Revoke all local results synchronously, including open sheets and pending requests.
+  const scope = useHostSessionStore((s) => JSON.stringify([s.activeHost?.hostId, s.effectiveAcl, projectId]));
+  return <ProjectVisit key={scope} />;
+}
+
+function ProjectVisit() {
   const {
     projectId,
     file: initialFileParam,
@@ -208,7 +216,6 @@ export default function ProjectDetailScreen() {
   const [captureSheet, setCaptureSheet] = useState<{ title: string; targetDir: string; text: string } | null>(null);
   const [structuredCapture, setStructuredCapture] = useState<MobileStructuredCaptureState | null>(null);
   const [focusDismissedFor, setFocusDismissedFor] = useState<string | undefined>();
-  const [dismissedTopics, setDismissedTopics] = useState(() => new Set<string>());
   const [rolledOverHint, setRolledOverHint] = useState<{ sessionId: string; fromSessionId: string } | null>(null);
   const [savingFile, setSavingFile] = useState(false);
   const [loading, setLoading] = useState(() => !rosterSummary);
@@ -234,7 +241,6 @@ export default function ProjectDetailScreen() {
     setOpenedFile(null);
     setRelDir('');
     setRolledOverHint(null);
-    setDismissedTopics(new Set());
     setFocusDismissedFor(undefined);
     setActiveEntity(rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null);
   }, [initialSessionIdParam, projectId, rosterSummary]);
@@ -378,6 +384,15 @@ export default function ProjectDetailScreen() {
 
   const convActions = useProjectConversationActions({
     projectId,
+    interaction: JSON.stringify([
+      openedFile?.relPath,
+      phoneTab,
+      padRailTab,
+      padShowSplitChat,
+      isFocused,
+      isOnline,
+      focusDismissedFor,
+    ]),
     language,
     allConvs,
     activeEntity,
@@ -649,21 +664,10 @@ export default function ProjectDetailScreen() {
     [language, pendingConsentCount],
   );
 
-  const nudge =
-    isOnline && canChatInProject && !currentConvMeta?.archived
-      ? projectTopicSuggestion(currentConvMeta, activeFocusRelPath)
-      : undefined;
-  const topicKey =
-    nudge && effectiveSessionId
-      ? projectTopicKey(
-          JSON.stringify([activeHostId, effectiveAcl?.principalId, effectiveAcl?.aclVersion, projectId, activeEntity]),
-          effectiveSessionId,
-          nudge.newTargetDir,
-        )
-      : undefined;
-  const dismissTopic = () => {
-    if (topicKey) setDismissedTopics((previous) => new Set(previous).add(topicKey));
-  };
+  const { nudge, dismissTopic } = useProjectTopic(
+    currentConvMeta,
+    isOnline && canChatInProject ? activeFocusRelPath : undefined,
+  );
 
   const {
     handleOpenProjectLocalPath,
@@ -706,7 +710,7 @@ export default function ProjectDetailScreen() {
       extraContextRefs={extraContextRefs}
       actions={actions}
       activeFocusRelPath={activeFocusRelPath}
-      nudge={topicKey && !dismissedTopics.has(topicKey) ? (nudge ?? null) : null}
+      nudge={nudge}
       showRolloverNotice={showRolloverNotice}
       rolloverFromSessionId={rolloverFromSessionId}
       onTriggerAction={handleQuickAction}

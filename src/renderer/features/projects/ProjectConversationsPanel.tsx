@@ -2,6 +2,7 @@ import { offlineProjectSession, type SessionFilterTab } from '@tidehand/composer
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { useProjectPartition } from './project-file-query';
 import { useRemoteContext } from '../../app/remote-context';
 import { go } from '../../app/navigation';
 import { beginManualMarkUnreadSuppression } from '../../app/unread-suppression';
@@ -85,20 +86,21 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
     },
   );
 
-  // Reset per-project UI filters cleanly only when switching to a different project ID.
-  createKeyedEffect(
-    () => props.project.id,
-    () => {
-      setQuery('');
-      setDebouncedQuery('');
-      setFilterTab('all');
-      setEntityFilter('all');
-      setFilterCurrentFile(false);
-      setShowSystem(false);
-      setMenuSessionId(undefined);
-      setKbIdx(-1);
-    },
-  );
+  const partition = useProjectPartition(() => props.project.id);
+  // A new access partition must not inherit open menus or search snippets.
+  createKeyedEffect(partition, () => {
+    setQuery('');
+    setDebouncedQuery('');
+    setFilterTab('all');
+    setEntityFilter('all');
+    setFilterCurrentFile(false);
+    setShowSystem(false);
+    setMenuSessionId(undefined);
+    setRenaming(undefined);
+    setDeleting(undefined);
+    setCleanupConfirmOpen(false);
+    setKbIdx(-1);
+  });
 
   // Automatically turn off current-file filter if no file is open.
   createEffect(
@@ -116,6 +118,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
       limit: 200,
     }),
     true,
+    { partition },
   );
 
   const searchConversations = createHostQuery<{ conversations: ProjectConversationSummary[] }>(
@@ -130,6 +133,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
           }
         : undefined,
     true,
+    { partition },
   );
 
   const boundEntities = createMemo(() => {
@@ -153,6 +157,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
     hasQuery() &&
     debouncedQuery() === query().trim() &&
     !searchConversations.loading() &&
+    !searchConversations.error() &&
     Boolean(searchConversations.data()?.conversations);
 
   const remote = useRemoteContext();

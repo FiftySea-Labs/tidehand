@@ -22,7 +22,7 @@ import {
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { useRemoteContext } from '../../app/remote-context';
+import { appendPrompt, useProjectChatDraft } from '../../shared/composer/project-chat-draft';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -71,11 +71,12 @@ export function GroupComposer(props: {
   onDraftCleared?: () => void;
 }) {
   const { t, language } = usePreferences();
-  const [draft, setDraft] = createSignal('');
+  const projectDraft = useProjectChatDraft();
+  const [draft, setDraft] = projectDraft?.text ?? createSignal('');
   const [caretPos, setCaretPos] = createSignal(0);
   const [selEndPos, setSelEndPos] = createSignal(0);
-  const [trackedMentions, setTrackedMentions] = createSignal<TrackedDraftMention[]>([]);
-  const [trayContextRefs, setTrayContextRefs] = createSignal<TrayContextRef[]>([]);
+  const [trackedMentions, setTrackedMentions] = projectDraft?.mentions ?? createSignal<TrackedDraftMention[]>([]);
+  const [trayContextRefs, setTrayContextRefs] = projectDraft?.tray ?? createSignal<TrayContextRef[]>([]);
   const [mentionCategory, setMentionCategory] = createSignal<MentionFilterCategory>('all');
   const [drillDir, setDrillDir] = createSignal<string>();
   const [paletteIndex, setPaletteIndex] = createSignal(0);
@@ -147,29 +148,12 @@ export function GroupComposer(props: {
     },
   );
 
-  const remote = useRemoteContext();
-  const projectDrafts = new Map<string, { text: string; mentions: TrackedDraftMention[]; refs: TrayContextRef[] }>();
-  // Keep unsent text and structured references together when switching project conversations.
   createKeyedEffect(
-    () =>
-      props.projectId
-        ? JSON.stringify([
-            remote.activeHost()?.hostId,
-            remote.activeHost()?.effectiveAcl,
-            props.projectId,
-            props.groupChat.id,
-            props.sessionId,
-          ])
-        : props.groupChat.id,
-    (key, previous) => {
-      if (props.projectId && previous && (draft() || trayContextRefs().length)) {
-        projectDrafts.set(previous, { text: draft(), mentions: trackedMentions(), refs: trayContextRefs() });
-      }
-      const saved = projectDrafts.get(key);
-      projectDrafts.delete(key);
-      if (props.projectId) setDraft(saved?.text ?? '');
-      setTrackedMentions(saved?.mentions ?? []);
-      setTrayContextRefs(saved?.refs ?? []);
+    () => props.groupChat.id,
+    () => {
+      if (projectDraft) return;
+      setTrackedMentions([]);
+      setTrayContextRefs([]);
       setDrillDir(undefined);
       setMentionCategory('all');
       triggerActions.reset();
@@ -493,7 +477,7 @@ export function GroupComposer(props: {
     () => props.onRegisterDraftSetter,
     (register) => {
       register?.((next: string) => {
-        setDraft(next);
+        setDraft((prev) => (projectDraft ? appendPrompt(prev, next) : next));
         queueMicrotask(() => editorHandle?.focus());
       });
     },

@@ -1,3 +1,4 @@
+import { createKeyedEffect } from '../../ui/reactivity';
 import { onCleanup } from 'solid-js';
 import { invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -8,6 +9,7 @@ import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from
 export function createProjectConversation(page: {
   projectId: () => string;
   scope: () => string;
+  interaction: () => string;
   activeEntity: () => ProjectActiveEntity;
   activeSessionId: () => string | undefined;
   setActiveEntity: (entity: ProjectActiveEntity) => void;
@@ -21,10 +23,18 @@ export function createProjectConversation(page: {
     disposed = true;
   });
   const key = () => JSON.stringify([page.scope(), page.projectId(), page.activeEntity(), page.activeSessionId()]);
+  let generation = 0;
+  createKeyedEffect(
+    () => JSON.stringify([key(), page.interaction()]),
+    () => {
+      generation++;
+    },
+  );
   return async (target?: ProjectActiveEntity) => {
     if (pending || disposed) return;
     const origin = key();
-    const current = () => !disposed && origin === key();
+    const ticket = generation;
+    const current = () => !disposed && ticket === generation && origin === key();
     const projectId = page.projectId();
     const entity = target ?? page.activeEntity();
     const switching = entity.kind !== page.activeEntity().kind || entity.id !== page.activeEntity().id;

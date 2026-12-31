@@ -29,7 +29,7 @@ export interface ProjectFileStageProps {
   onOpenSearchWithQuery?: (query: string) => void;
   onAskAiSelection?: (payload: { relPath: string; selectedText: string; promptPrefix: string }) => void;
   onQuoteFileToChat?: (relPath: string) => void;
-  onDirtyChange?: (isDirty: boolean) => void;
+  onDirtyChange?: (dirty: boolean, companion?: string) => void;
   onFileMutated: () => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onAskPdfPrompt?: (params: { prompt: string; sendImmediately?: boolean }) => void;

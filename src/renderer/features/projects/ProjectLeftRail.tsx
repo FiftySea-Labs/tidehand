@@ -52,6 +52,7 @@ function extractDroppedLocalPaths(files: FileList | null): string[] {
 export function ProjectLeftRail(props: {
   memory?: DocumentMemory;
   dirty?: boolean;
+  dirtyCompanion?: string;
   project: ProjectRecord;
   manifest?: ProjectManifestV1;
   bots: readonly Bot[];
@@ -431,6 +432,7 @@ export function ProjectLeftRail(props: {
               <ProjectTagTaskRail
                 projectId={props.project.id}
                 canWrite={props.canWrite}
+                dirtyCompanion={props.dirtyCompanion}
                 dirtyPath={props.dirty ? props.selection?.relPath : undefined}
                 refreshTick={props.fileRefreshTick}
                 onOpenSearchWithTag={(tagQ) => props.onOpenSearch(tagQ)}

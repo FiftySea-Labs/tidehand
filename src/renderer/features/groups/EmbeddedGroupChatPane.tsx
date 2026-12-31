@@ -2,6 +2,7 @@ import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { AttachmentMeta, Run } from '../../../shared/host';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews, requestId } from '../../app/host';
+import { useProjectChatDraft } from '../../shared/composer/project-chat-draft';
 import { useRemoteContext } from '../../app/remote-context';
 import {
   resolveSessionLatestReadActivityAt,
@@ -72,10 +73,13 @@ export interface EmbeddedGroupChatPaneProps extends EmbeddedChatSlots {
 export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   const { language, t, format } = usePreferences();
   const remote = useRemoteContext();
+  const projectDraft = useProjectChatDraft();
+  const queryOptions = projectDraft ? { partition: () => projectDraft.partition } : undefined;
   const sessions = createHostQuery<GroupSession[]>(
     'groupChats.sessions.list',
     () => ({ groupChatId: props.groupChat.id, includeArchived: true }),
     true,
+    queryOptions,
   );
   const activeGroupSessions = createMemo(() => (sessions.data() ?? []).filter((s) => !s.archived));
   const selectedSessionId = createMemo(() =>
@@ -92,6 +96,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
         ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 80 }
         : undefined,
     true,
+    queryOptions,
   );
   const runs = createHostQuery<Run[]>(
     'runs.list',
@@ -100,7 +105,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
         ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40 }
         : undefined,
     true,
-    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'] },
+    { ...queryOptions, scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'] },
   );
   const { remoteLiveByRun } = createRemoteGroupRunOverlay({
     groupChatId: () => props.groupChat.id,
@@ -110,7 +115,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   });
 
   const action = createHostAction();
-  const [replyTo, setReplyTo] = createSignal<GroupMessage>();
+  const [replyTo, setReplyTo] = projectDraft?.groupReply ?? createSignal<GroupMessage>();
   const [copiedId, setCopiedId] = createSignal<string>();
   const [shareMenuMsgId, setShareMenuMsgId] = createSignal<string>();
   const [expandedUserIds, setExpandedUserIds] = createSignal<Record<string, boolean>>({});
@@ -230,7 +235,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   createEffect(
     () => `${props.groupChat.id}:${selectedSessionId() ?? ''}`,
     (_, prev) => {
-      if (prev !== undefined) {
+      if (!projectDraft && prev !== undefined) {
         setReplyTo(undefined);
         optimisticSend.clearSendError();
       }

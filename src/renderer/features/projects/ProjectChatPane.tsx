@@ -1,3 +1,5 @@
+import { ProjectDraftContext, type ProjectChatDraft } from '../../shared/composer/project-chat-draft';
+import type { ProjectChatVisit } from './project-chat-visit';
 import { ProjectCaptureDialog, type ProjectCaptureState } from './ProjectCaptureDialog';
 import { useRemoteContext } from '../../app/remote-context';
 import {
@@ -40,12 +42,6 @@ import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from
 
 const SAFE_FM_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
-export interface ProjectChatInsert {
-  nonce: number;
-  entries: readonly ProjectActiveSelection[];
-  text?: string;
-}
-
 export function ProjectChatPane(props: {
   project: ProjectRecord;
   detail?: ProjectDetailResponse;
@@ -55,24 +51,24 @@ export function ProjectChatPane(props: {
   onChangeEntity: (entity: ProjectActiveEntity) => void;
   activeSessionId?: string;
   onChangeSession: (sessionId: string | undefined) => void;
-  onCreateFreshSession?: () => Promise<string | undefined>;
+  onCreateFreshSession: () => Promise<string | undefined>;
   hasSecondary?: boolean;
   selection: ProjectActiveSelection | undefined;
   actions?: readonly ProjectQuickAction[];
   inboxDir?: string;
-  externalInsert?: ProjectChatInsert;
+  visit: ProjectChatVisit;
+  suspended: boolean;
   onOpenTab?: (tab: ProjectTopTab) => void;
   onSelectEntry?: (sel: ProjectActiveSelection) => void;
   onOpenSettings?: () => void;
   onFilesMutated?: () => void;
   onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  pendingPrompt?: { seq: number; prompt: string; sendImmediately?: boolean };
   chatMode: ProjectChatMode;
   onChangeChatMode: (mode: ProjectChatMode) => void;
   splitWidth?: number;
 }) {
-  const { t, language } = usePreferences();
+  const { t, language, formatError } = usePreferences();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [switcherQuery, setSwitcherQuery] = createSignal('');
   const remote = useRemoteContext();
@@ -93,24 +89,29 @@ export function ProjectChatPane(props: {
         !(qa.kind === 'a2ui_form' && ((qa.fields && qa.fields.length > 0) || Boolean(qa.templateId))),
     );
   });
-  const [attachedRefs, setAttachedRefs] = createSignal<Array<ProjectActiveSelection & { label: string }>>([]);
-  const [focusDismissedFor, setFocusDismissedFor] = createSignal<string>();
-  const [dismissedTopics, setDismissedTopics] = createSignal(new Set<string>());
   const [composing, setComposing] = createSignal(false);
   const [rolledOverHint, setRolledOverHint] = createSignal<{ sessionId: string; fromSessionId: string }>();
   const [floatOffset, setFloatOffset] = createSignal({ x: 0, y: 0 });
   const [draggingFloat, setDraggingFloat] = createSignal(false);
   const [dropActive, setDropActive] = createSignal(false);
-  let draftSetter: ((value: string) => void) | undefined;
-  let promptSender: ((value: string) => void) | undefined;
+  const [receiver, setReceiver] = createSignal<{
+    draft: ProjectChatDraft;
+    insert?: (value: string) => void;
+    send?: (value: string, source: string) => void;
+  }>();
+  function register(
+    target: ProjectChatDraft,
+    handlers: { insert?: (value: string) => void; send?: (value: string, source: string) => void },
+  ) {
+    setReceiver((prev) => ({ ...(prev?.draft === target ? prev : { draft: target }), ...handlers }));
+  }
   let emptyStateChecker: (() => boolean) | undefined;
-  let handledPromptSeq = 0;
-  let handledInsertNonce = 0;
   let stopDragListeners: (() => void) | undefined;
 
   const onProjectNewConvKeyDown = (event: KeyboardEvent) => {
     if (
       document.body.dataset.shortcutRecording !== 'true' &&
+      !props.suspended &&
       props.chatMode !== 'minimized' &&
       matchesAppShortcut(event, 'newConversation') &&
       !document.querySelector('dialog[open]')
@@ -126,60 +127,11 @@ export function ProjectChatPane(props: {
     document.removeEventListener('keydown', onProjectNewConvKeyDown);
   });
 
-  // Deliver contextual prompts from ProjectPdfReader (Ask Lead BOT / Extract table with AI).
-  createEffect(
-    () => props.pendingPrompt,
-    (req) => {
-      if (!req || req.seq <= handledPromptSeq) return;
-      handledPromptSeq = req.seq;
-      const deliver = () => {
-        if (req.sendImmediately && promptSender) {
-          promptSender(req.prompt);
-        } else {
-          draftSetter?.(req.prompt);
-        }
-      };
-      queueMicrotask(deliver);
-    },
-  );
-
   createKeyedEffect(
-    () =>
-      [
-        remote.activeHost()?.hostId,
-        remote.activeHost()?.effectiveAcl?.principalId,
-        props.project.id,
-        canEditProjectFiles(),
-      ].join('/'),
+    () => props.visit.scope,
     () => {
-      setAttachedRefs([]);
       setCaptureDialog(undefined);
-      setFocusDismissedFor(undefined);
-      setDismissedTopics(new Set<string>());
-    },
-  );
-
-  // Handle external inserts (editor selection AI actions or "@ Mention in chat").
-  createEffect(
-    () => props.externalInsert,
-    (ins) => {
-      if (!ins || ins.nonce <= handledInsertNonce) return;
-      handledInsertNonce = ins.nonce;
-      if (ins.entries.length) {
-        setAttachedRefs((prev) => {
-          const refs = new Map(prev.map((item) => [item.relPath, item]));
-          for (const { kind, relPath } of ins.entries)
-            refs.set(relPath, { kind, relPath, label: relPath.split('/').pop() || relPath });
-          return [...refs.values()];
-        });
-      }
-      if (ins.text) {
-        const text = ins.text;
-        queueMicrotask(() => draftSetter?.(text));
-      }
-      if (props.chatMode === 'minimized') {
-        props.onChangeChatMode('floating');
-      }
+      setComposing(false);
     },
   );
 
@@ -204,8 +156,9 @@ export function ProjectChatPane(props: {
 
   const projectConversations = createHostQuery<{ conversations: ProjectConversationSummary[] }>(
     'projects.conversations.list',
-    () => ({ projectId: props.project.id, entityId: props.activeEntity.id, includeArchived: true, limit: 60 }),
+    () => ({ projectId: props.project.id, entityId: props.activeEntity.id, includeArchived: true, limit: 200 }),
     true,
+    { partition: () => props.visit.scope },
   );
 
   const effectiveSessionId = createMemo(
@@ -214,22 +167,67 @@ export function ProjectChatPane(props: {
       resolveDefaultProjectSessionId(projectConversations.data()?.conversations ?? [], props.activeEntity),
   );
 
-  const parkedReferences = new Map<string, ReturnType<typeof attachedRefs>>();
-  createKeyedEffect(
-    () =>
-      JSON.stringify([
-        remote.activeHost()?.hostId,
-        remote.activeHost()?.effectiveAcl,
-        props.project.id,
-        props.activeEntity,
-        effectiveSessionId(),
-      ]),
-    (key, previous) => {
-      if (previous && attachedRefs().length) parkedReferences.set(previous, attachedRefs());
-      setAttachedRefs(parkedReferences.get(key) ?? []);
-      parkedReferences.delete(key);
+  const draft = createMemo(() => props.visit.draft(props.activeEntity, effectiveSessionId()));
+  const attachedRefs = () => draft().files[0]();
+  const setAttachedRefs = (
+    value:
+      | ReturnType<typeof attachedRefs>
+      | ((prev: ReturnType<typeof attachedRefs>) => ReturnType<typeof attachedRefs>),
+  ) => draft().files[1](value);
+  function insertPrompt(prompt: string, groupId?: string) {
+    props.visit.request({
+      entity: groupId ? { kind: 'group', id: groupId } : props.activeEntity,
+      sessionId: groupId ? undefined : props.activeSessionId,
+      source: props.selection?.relPath,
+      prompt,
+    });
+  }
+  // Consume before invoking the editor. Neither a refresh nor a new pane may replay a request.
+  createEffect(
+    () => ({
+      action: props.visit.pending(),
+      target: draft(),
+      dest: receiver(),
+      entity: props.activeEntity,
+      file: props.selection?.relPath,
+      sid: props.activeSessionId,
+      visible: !props.suspended && props.chatMode !== 'minimized',
+      ready: !!props.activeSessionId || !!projectConversations.data(),
+      failed: projectConversations.error(),
+    }),
+    ({ action, target, dest, entity, file, sid, visible, ready, failed }) => {
+      if (
+        !action ||
+        !visible ||
+        action.source !== file ||
+        action.entity.kind !== entity.kind ||
+        action.entity.id !== entity.id ||
+        action.sessionId !== sid
+      )
+        return;
+      if (failed && !ready) {
+        if (props.visit.consume(action)) toast.error(formatError(failed).message);
+        return;
+      }
+      if (!ready || (action.prompt && (dest?.draft !== target || !(action.sendImmediately ? dest.send : dest.insert))))
+        return;
+      if (!props.visit.consume(action)) return;
+      if (action.sendImmediately) {
+        if (action.prompt && file) dest?.send?.(action.prompt, file);
+        return;
+      }
+      if (action.entries?.length) {
+        target.files[1]((prev) => {
+          const refs = new Map(prev.map((item) => [item.relPath, item]));
+          for (const { kind, relPath } of action.entries ?? [])
+            refs.set(relPath, { kind, relPath, label: relPath.split('/').pop() || relPath });
+          return [...refs.values()];
+        });
+      }
+      if (action.prompt) dest?.insert?.(action.prompt);
     },
   );
+
   const currentConvMeta = createMemo(() =>
     projectConversations.data()?.conversations?.find((c) => c.sessionId === effectiveSessionId()),
   );
@@ -270,7 +268,7 @@ export function ProjectChatPane(props: {
   const activeFocusRelPath = () => {
     const sel = props.selection;
     if (sel?.kind !== 'file') return undefined;
-    if (focusDismissedFor() === sel.relPath) return undefined;
+    if (draft().dismissedFile[0]() === sel.relPath) return undefined;
     return sel.relPath;
   };
 
@@ -286,10 +284,7 @@ export function ProjectChatPane(props: {
     return [...map.values()];
   };
 
-  let creatingSession = false;
-
   async function createFreshSession(): Promise<string | undefined> {
-    if (creatingSession) return undefined;
     const currentId = effectiveSessionId();
     const meta = currentConvMeta();
     const isEmpty = emptyStateChecker
@@ -299,39 +294,7 @@ export function ProjectChatPane(props: {
       toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
       return undefined;
     }
-    if (props.onCreateFreshSession) {
-      return props.onCreateFreshSession();
-    }
-    creatingSession = true;
-    try {
-      if (props.activeEntity.kind === 'bot') {
-        const res = await invoke<{ id?: string; session?: { id: string } }>('conversations.create', {
-          botId: props.activeEntity.id,
-          projectId: props.project.id,
-        });
-        const id = res.session?.id ?? res.id;
-        if (id) {
-          props.onChangeSession(id);
-          projectConversations.refresh();
-        }
-        return id;
-      }
-      const res = await invoke<{ id?: string; session?: { id: string } }>('groupChats.sessions.create', {
-        groupChatId: props.activeEntity.id,
-        projectId: props.project.id,
-      });
-      const id = res.session?.id ?? res.id;
-      if (id) {
-        props.onChangeSession(id);
-        projectConversations.refresh();
-      }
-      return id;
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-      return undefined;
-    } finally {
-      creatingSession = false;
-    }
+    return props.onCreateFreshSession();
   }
 
   function handleSessionResolved(
@@ -350,7 +313,7 @@ export function ProjectChatPane(props: {
 
   function triggerQuickAction(qa: ProjectQuickAction) {
     if (qa.kind === 'prompt_bot' && qa.promptTemplate) {
-      draftSetter?.(qa.promptTemplate);
+      insertPrompt(qa.promptTemplate);
       return;
     }
     if (qa.kind === 'dispatch_group') {
@@ -362,13 +325,13 @@ export function ProjectChatPane(props: {
         props.onChangeSession(undefined);
       }
       if (qa.promptTemplate) {
-        queueMicrotask(() => draftSetter?.(qa.promptTemplate!));
+        insertPrompt(qa.promptTemplate, boundGroup?.id);
       }
       return;
     }
     if (qa.kind === 'a2ui_form' && (!qa.fields || qa.fields.length === 0)) {
       if (qa.promptTemplate) {
-        draftSetter?.(qa.promptTemplate);
+        insertPrompt(qa.promptTemplate);
       }
       return;
     }
@@ -750,10 +713,10 @@ export function ProjectChatPane(props: {
     if (host && host.connectionState?.kind !== 'online') return;
     const scope = JSON.stringify([host?.hostId, host?.effectiveAcl, props.project.id, conv.kind, conv.entityId]);
     const key = projectTopicKey(scope, conv.sessionId, suggestion.newTargetDir);
-    return dismissedTopics().has(key) ? undefined : { ...suggestion, key };
+    return props.visit.dismissals().has(key) ? undefined : { ...suggestion, key };
   });
   function dismissTopic(key: string) {
-    setDismissedTopics((previous) => new Set(previous).add(key));
+    props.visit.setDismissals((previous) => new Set(previous).add(key));
   }
   const hasCollar = () => Boolean(nudge() || activeFocusRelPath() || attachedRefs().length > 0);
 
@@ -822,7 +785,7 @@ export function ProjectChatPane(props: {
                 type="button"
                 class="project-collar-dismiss"
                 aria-label={t('desktop.base.close')}
-                onClick={() => setFocusDismissedFor(rel())}
+                onClick={() => draft().dismissedFile[1](rel())}
               >
                 <Icon name="close" size="xs" />
               </button>
@@ -1061,75 +1024,82 @@ export function ProjectChatPane(props: {
           </div>
         </div>
 
-        <Show
-          when={currentBot()}
-          fallback={
-            <Show when={currentGroup()}>
-              {(gc) => (
-                <EmbeddedGroupChatPane
-                  groupChat={gc()}
-                  sessionId={effectiveSessionId()}
-                  allBots={props.bots}
-                  projectId={props.project.id}
-                  compactMode={props.chatMode !== 'full'}
-                  registerGlobalJump={false}
-                  minimized={props.chatMode === 'minimized'}
-                  toastAnchorId={
-                    props.chatMode === 'floating' || props.chatMode === 'minimized' ? '' : 'project-group-composer'
-                  }
-                  extraContextRefs={extraContextRefs}
-                  composerCollarSlot={composerCollarSlot()}
-                  quickActionsSlot={quickActionsSlot()}
-                  rolloverNoticeSlot={rolloverNoticeSlot()}
-                  onSelectSession={(sid) => props.onChangeSession(sid)}
-                  onSessionResolved={handleSessionResolved}
-                  onOpenLocalPath={props.onOpenLocalPath}
-                  onOpenPdfCitation={props.onOpenPdfCitation}
-                  onRegisterDraftSetter={(setter) => {
-                    draftSetter = setter;
-                  }}
-                  onRegisterEmptyStateCheck={(checker) => {
-                    emptyStateChecker = checker;
-                  }}
-                />
-              )}
-            </Show>
-          }
-        >
-          {(bot) => (
-            <EmbeddedBotChatPane
-              bot={bot()}
-              botsById={botsById()}
-              sessionId={effectiveSessionId()}
-              projectId={props.project.id}
-              compactMode={props.chatMode !== 'full'}
-              showSpeechCollar={props.chatMode !== 'floating'}
-              registerGlobalJump={false}
-              minimized={props.chatMode === 'minimized'}
-              toastAnchorId={
-                props.chatMode === 'floating' || props.chatMode === 'minimized' ? '' : 'project-bot-composer'
-              }
-              extraContextRefs={extraContextRefs}
-              composerCollarSlot={composerCollarSlot()}
-              quickActionsSlot={quickActionsSlot()}
-              rolloverNoticeSlot={rolloverNoticeSlot()}
-              onSelectSession={(sid) => props.onChangeSession(sid)}
-              onSessionResolved={handleSessionResolved}
-              onOpenLocalPath={props.onOpenLocalPath}
-              onOpenPdfCitation={props.onOpenPdfCitation}
-              onRegisterDraftSetter={(setter) => {
-                draftSetter = setter;
-              }}
-              onRegisterPromptSender={(sender) => {
-                promptSender = sender;
-              }}
-              onRegisterEmptyStateCheck={(checker) => {
-                emptyStateChecker = checker;
-              }}
-            />
+        <Show when={draft()} keyed>
+          {(target) => (
+            <ProjectDraftContext value={target}>
+              <Show
+                when={currentBot()}
+                fallback={
+                  <Show when={currentGroup()}>
+                    {(gc) => (
+                      <EmbeddedGroupChatPane
+                        groupChat={gc()}
+                        sessionId={target.sessionId}
+                        allBots={props.bots}
+                        projectId={props.project.id}
+                        compactMode={props.chatMode !== 'full'}
+                        registerGlobalJump={false}
+                        minimized={props.suspended || props.chatMode === 'minimized'}
+                        toastAnchorId={
+                          props.chatMode === 'floating' || props.chatMode === 'minimized'
+                            ? ''
+                            : 'project-group-composer'
+                        }
+                        extraContextRefs={extraContextRefs}
+                        composerCollarSlot={composerCollarSlot()}
+                        quickActionsSlot={quickActionsSlot()}
+                        rolloverNoticeSlot={rolloverNoticeSlot()}
+                        onSelectSession={(sid) => props.onChangeSession(sid)}
+                        onSessionResolved={handleSessionResolved}
+                        onOpenLocalPath={props.onOpenLocalPath}
+                        onOpenPdfCitation={props.onOpenPdfCitation}
+                        onRegisterDraftSetter={(setter) => {
+                          register(target, { insert: setter });
+                        }}
+                        onRegisterEmptyStateCheck={(checker) => {
+                          emptyStateChecker = checker;
+                        }}
+                      />
+                    )}
+                  </Show>
+                }
+              >
+                {(bot) => (
+                  <EmbeddedBotChatPane
+                    bot={bot()}
+                    botsById={botsById()}
+                    sessionId={target.sessionId}
+                    projectId={props.project.id}
+                    compactMode={props.chatMode !== 'full'}
+                    showSpeechCollar={props.chatMode !== 'floating'}
+                    registerGlobalJump={false}
+                    minimized={props.suspended || props.chatMode === 'minimized'}
+                    toastAnchorId={
+                      props.chatMode === 'floating' || props.chatMode === 'minimized' ? '' : 'project-bot-composer'
+                    }
+                    extraContextRefs={extraContextRefs}
+                    composerCollarSlot={composerCollarSlot()}
+                    quickActionsSlot={quickActionsSlot()}
+                    rolloverNoticeSlot={rolloverNoticeSlot()}
+                    onSelectSession={(sid) => props.onChangeSession(sid)}
+                    onSessionResolved={handleSessionResolved}
+                    onOpenLocalPath={props.onOpenLocalPath}
+                    onOpenPdfCitation={props.onOpenPdfCitation}
+                    onRegisterDraftSetter={(setter) => {
+                      register(target, { insert: setter });
+                    }}
+                    onRegisterPromptSender={(sender) => {
+                      register(target, { send: sender });
+                    }}
+                    onRegisterEmptyStateCheck={(checker) => {
+                      emptyStateChecker = checker;
+                    }}
+                  />
+                )}
+              </Show>
+            </ProjectDraftContext>
           )}
         </Show>
-
         <Show when={captureDialog()}>
           {(dlg) => (
             <ProjectCaptureDialog

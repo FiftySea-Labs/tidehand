@@ -27,6 +27,7 @@ import {
  */
 export function useProjectConversationActions(params: {
   projectId?: string;
+  interaction?: string;
   language: MobileLanguage;
   allConvs: readonly MobileProjectConversationSummary[];
   activeEntity: { kind: 'bot' | 'group'; id: string } | null;
@@ -132,7 +133,7 @@ export function useProjectConversationActions(params: {
     () => () => {
       creationScope.current++;
     },
-    [projectId, activeEntity?.id, activeEntity?.kind, effectiveSessionId],
+    [projectId, activeEntity?.id, activeEntity?.kind, effectiveSessionId, params.interaction],
   );
 
   const handleCreateFreshSession = useCallback(async () => {

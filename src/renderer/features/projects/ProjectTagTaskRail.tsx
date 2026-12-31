@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { useProjectPartition } from './project-file-query';
 import { loadProjectDraft, projectDraftScope } from './editor/projectDraftStore';
 import type { ProjectPropertiesSummary, ProjectTasksListResult } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
@@ -61,6 +62,7 @@ export function ProjectTagTaskRail(props: {
   projectId: string;
   canWrite: boolean;
   dirtyPath?: string;
+  dirtyCompanion?: string;
   refreshTick: number;
   onOpenSearchWithTag: (tagQuery: string) => void;
   onOpenFileAtLine: (relPath: string, lineNumber: number) => void;
@@ -78,12 +80,14 @@ export function ProjectTagTaskRail(props: {
   const [optimisticChecked, setOptimisticChecked] = createSignal<Record<string, boolean>>({});
   const [collapsedTags, setCollapsedTags] = createSignal<Record<string, boolean>>({});
 
+  const partition = useProjectPartition(() => props.projectId);
   const supportsV10 = () => !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('projects-v10'));
 
   const propsSummaryQuery = createHostQuery<ProjectPropertiesSummary>(
     'projects.files.propertiesSummary',
     () => ({ projectId: props.projectId, _tick: props.refreshTick }),
     true,
+    { partition },
   );
 
   const tasksQuery = createHostQuery<ProjectTasksListResult>(
@@ -93,6 +97,7 @@ export function ProjectTagTaskRail(props: {
         ? { projectId: props.projectId, status: taskStatus(), limit: 150, _tick: props.refreshTick }
         : undefined,
     true,
+    { partition },
   );
 
   // Clear stale optimistic checkbox overrides whenever project switches or authoritative list refreshes.
@@ -113,14 +118,18 @@ export function ProjectTagTaskRail(props: {
     if (!props.canWrite || togglingKey() || !expectedSha256) return;
     const projectId = props.projectId;
     const scope = projectDraftScope(remote.activeHost());
+    const access = partition();
     const current = () =>
-      !disposed && projectId === props.projectId && scope === projectDraftScope(remote.activeHost());
+      !disposed &&
+      access === partition() &&
+      projectId === props.projectId &&
+      scope === projectDraftScope(remote.activeHost());
     const key = `${props.projectId}:${relPath}:${lineNumber}`;
     setTogglingKey(key);
     try {
       const pending = await loadProjectDraft(scope, projectId, relPath);
       if (!current() || !props.canWrite) return;
-      if (pending || props.dirtyPath === relPath) {
+      if (pending || props.dirtyPath === relPath || props.dirtyCompanion === relPath) {
         toast.info(t('desktop.projects.taskDraft'));
         return;
       }

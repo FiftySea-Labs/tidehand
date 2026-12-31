@@ -1,6 +1,6 @@
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
-import type { BotSessionDraftSnapshot } from './page/useBotQuickNewSession';
+import { appendPrompt, useProjectChatDraft } from '../../shared/composer/project-chat-draft';
 import type { JSX } from '@solidjs/web';
 import { isFailedDisplayRun, isSupersededSteerRun, type ControlActionRecord, type Run } from '../../../shared/host';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -107,7 +107,7 @@ export interface EmbeddedBotChatPaneProps extends EmbeddedChatSlots {
   onSideQuestion?: (quote?: string) => void;
   onNotice?: (text: string) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
-  onRegisterPromptSender?: (sender: (text: string) => void) => void;
+  onRegisterPromptSender?: (sender: (text: string, source: string) => void) => void;
   onRegisterEmptyStateCheck?: (checker: () => boolean) => void;
 }
 
@@ -119,11 +119,14 @@ export interface EmbeddedBotChatPaneProps extends EmbeddedChatSlots {
 export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   const { t, language } = usePreferences();
   const remote = useRemoteContext();
-  const [draft, setDraft] = createSignal('');
-  const [stagedAttachments, setStagedAttachments] = createSignal<AttachmentMeta[]>([]);
-  const [stagedAnnotations, setStagedAnnotations] = createSignal<Record<string, ImageAnnotationItem[]>>({});
+  const projectDraft = useProjectChatDraft();
+  const queryOptions = projectDraft ? { partition: () => projectDraft.partition } : undefined;
+  const [draft, setDraft] = projectDraft?.text ?? createSignal('');
+  const [stagedAttachments, setStagedAttachments] = projectDraft?.attachments ?? createSignal<AttachmentMeta[]>([]);
+  const [stagedAnnotations, setStagedAnnotations] =
+    projectDraft?.annotations ?? createSignal<Record<string, ImageAnnotationItem[]>>({});
   const [burningAnnotations, setBurningAnnotations] = createSignal(false);
-  const [replyTo, setReplyTo] = createSignal<ConversationMessage>();
+  const [replyTo, setReplyTo] = projectDraft?.reply ?? createSignal<ConversationMessage>();
   const [dismissedFailedRunId, setDismissedFailedRunId] = createSignal<string | null>(null);
   const [compactingSessionId, setCompactingSessionId] = createSignal<string>();
   const [localPreview, setLocalPreview] = createSignal<{ attachment: AttachmentMeta; annotate?: boolean }>();
@@ -158,6 +161,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     'conversations.list',
     () => (props.sessions === undefined ? { botId: props.bot.id, includeArchived: true } : undefined),
     true,
+    queryOptions,
   );
   const ownModelsQuery = createHostQuery<ModelDirectory>(
     'models.list',
@@ -193,6 +197,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     'conversations.page',
     () => (resolvedSessionId() ? { botId: props.bot.id, sessionId: resolvedSessionId(), limit: 50 } : undefined),
     true,
+    queryOptions,
   );
   const ownRunsQuery = createHostQuery<Run[]>(
     'runs.list',
@@ -206,19 +211,21 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
           }
         : undefined,
     true,
-    { scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'] },
+    { ...queryOptions, scopes: ['runs', 'runs:step', 'run_events', 'run_attempts', 'inbox_triage'] },
   );
   const turnChanges = createHostQuery<TurnChangeSetSummary[]>(
     'turnChanges.list',
     () => (resolvedSessionId() ? { botId: props.bot.id, sessionId: resolvedSessionId() } : undefined),
     true,
+    queryOptions,
   );
   const controlActions = createHostQuery<ControlActionRecord[]>(
     'controlActions.list',
     () => (resolvedSessionId() ? { botId: props.bot.id, sessionId: resolvedSessionId() } : undefined),
     true,
+    queryOptions,
   );
-  const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
+  const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true, queryOptions);
 
   const rawRuns = createMemo(() => [...(props.runs ?? ownRunsQuery.data() ?? [])]);
   const { remoteLiveByRun } = createRemoteBotRunOverlay({
@@ -247,6 +254,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     botId: () => props.bot.id,
     sessionId: resolvedSessionId,
     projectId: () => props.projectId,
+    accessKey: () => JSON.stringify([remote.activeHost()?.hostId, remote.activeHost()?.effectiveAcl]),
     isArchived: () => Boolean(props.bot.archived || session()?.archived),
     isBurningAnnotations: burningAnnotations,
     isRemote: () => remote.isRemote(),
@@ -447,7 +455,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     () => props.onRegisterDraftSetter,
     (register) => {
       register?.((next: string) => {
-        setDraft(next);
+        setDraft((prev) => (projectDraft ? appendPrompt(prev, next) : next));
         queueMicrotask(() => inputEl?.focus());
       });
     },
@@ -457,9 +465,9 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   createEffect(
     () => props.onRegisterPromptSender,
     (register) => {
-      register?.((text: string) => {
-        if (!text.trim()) return;
-        void optimisticSend.send(text, []);
+      register?.((text: string, source: string) => {
+        if (!text.trim() || props.minimized || !source) return;
+        void optimisticSend.sendProjectPrompt(text, source);
       });
     },
   );
@@ -477,40 +485,24 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     },
   );
 
-  // Keep unsent project work available when starting a separate topic in this pane.
-  const projectDrafts = new Map<string, BotSessionDraftSnapshot>();
-  const draftKey = () =>
-    JSON.stringify([
-      remote.activeHost()?.hostId,
-      remote.activeHost()?.effectiveAcl,
-      props.projectId,
-      props.bot.id,
-      resolvedSessionId(),
-    ]);
-  createEffect(draftKey, (key, prev) => {
-    if (prev !== undefined && prev !== key) {
-      if (props.projectId && (draft() || stagedAttachments().length || replyTo())) {
-        projectDrafts.set(prev, {
-          draft: draft(),
-          attachments: stagedAttachments(),
-          annotations: stagedAnnotations(),
-          replyTo: replyTo(),
-        });
+  // Project composers remount with a visit-owned draft on every session change.
+  createEffect(
+    () => JSON.stringify([props.bot.id, resolvedSessionId()]),
+    (key, prev) => {
+      if (!projectDraft && prev !== undefined && prev !== key) {
+        setDraft('');
+        setStagedAttachments([]);
+        setStagedAnnotations({});
+        setReplyTo(undefined);
+        setDismissedFailedRunId(null);
+        setOlderMessages([]);
+        setOlderNextBeforeSeq(undefined);
+        setLoadOlderError(undefined);
+        optimisticSend.clearSendError();
+        compactAction.clearError();
       }
-      const parked = projectDrafts.get(key);
-      projectDrafts.delete(key);
-      setDraft(parked?.draft ?? '');
-      setStagedAttachments(parked?.attachments ?? []);
-      setStagedAnnotations(parked?.annotations ?? {});
-      setReplyTo(parked?.replyTo);
-      setDismissedFailedRunId(null);
-      setOlderMessages([]);
-      setOlderNextBeforeSeq(undefined);
-      setLoadOlderError(undefined);
-      optimisticSend.clearSendError();
-      compactAction.clearError();
-    }
-  });
+    },
+  );
 
   createEffect(
     () => {

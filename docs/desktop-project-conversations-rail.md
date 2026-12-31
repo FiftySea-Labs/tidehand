@@ -111,3 +111,7 @@ Existing ACL enforcement (`filterProjectConversations` in `src/main/remote/acl/p
 3. Hovering/focusing a row swaps the timestamp cleanly (`0px` shift) to reveal `···` (and `Stop` when running); clicking `···` or right-clicking the row opens the identical portal menu with Pin, Rename, Read/Unread, Compact, Export Markdown, Save to project note, Save as Flow, Open in BOT/Group, Open referenced file, Archive/Restore (with Undo toast), and Delete (with impact preview/confirmation).
 4. Clicking `+` while already in an empty chat shows the deduplicated hint toast and creates `0` duplicate sessions; redundant empty chats can be cleaned up in one confirmed action.
 5. `pnpm typecheck`, backend & renderer Vitest suites, `pnpm check:i18n`, `pnpm check:terminology`, `pnpm check:theme`, `pnpm check:system-skills`, and `pnpm check:assets` all pass.
+
+### Reading, drafts and access changes
+
+Wait for workspace restore before acknowledging unread messages. Zen mode leaves chat hidden, including when using the layout shortcut. Switching between project tabs, BOTs and groups preserves each conversation's unsent work during the visit. Long pastes, attachments and references belong to their originating conversation. File actions append to existing text or send a single independent request for the selected file. Changing access invalidates old search results and in-flight reads. Save pending companion notes before checking their tasks.

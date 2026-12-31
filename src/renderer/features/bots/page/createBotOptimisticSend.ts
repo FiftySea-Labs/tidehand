@@ -2,6 +2,7 @@ import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import type { ModelSelection, Run } from '../../../../shared/host';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
+import { getQueryCacheHostScope } from '../../../app/query-cache';
 import { invoke, refreshHostScopes, requestId } from '../../../app/host';
 import { clearManualMarkUnreadSuppression } from '../../../app/unread-suppression';
 import { collectA2uiBlocksFromMessages } from '../../../shared/execution/a2ui';
@@ -35,6 +36,7 @@ export interface CreateBotOptimisticSendOptions {
   botId: () => string;
   sessionId: () => string | undefined;
   projectId?: () => string | undefined;
+  accessKey?: () => string;
   isArchived: () => boolean;
   isBurningAnnotations: () => boolean;
   isRemote: () => boolean;
@@ -136,8 +138,10 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     contextRefs?: StructuredContextRef[],
     sessionModelOverride?: ModelSelection,
     composerControl?: BotComposerSendControl,
+    independent = false,
   ): Promise<boolean> {
-    const extraRefs = options.extraContextRefs?.() ?? [];
+    if (disposed) return false;
+    const extraRefs = independent ? [] : (options.extraContextRefs?.() ?? []);
     const mergedContextRefs: StructuredContextRef[] = [];
     const seenContextRefKeys = new Set<string>();
     for (const ref of [...(contextRefs ?? []), ...extraRefs]) {
@@ -154,25 +158,31 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       return false;
     }
 
+    const hostAtSend = getQueryCacheHostScope();
+    const accessAtSend = options.accessKey?.();
+    const scopedProjectId = options.projectId?.();
+    const sameHost = () => getQueryCacheHostScope() === hostAtSend && options.accessKey?.() === accessAtSend;
     const botIdAtSend = options.botId();
     const sessionIdAtSend = options.sessionId();
     const sessionKeyAtSend = `${botIdAtSend}:${sessionIdAtSend ?? ''}`;
-    const replySnapshot = options.replyTo();
+    const replySnapshot = independent ? undefined : options.replyTo();
     const replyId = replySnapshot?.id;
     const draftSnapshot = options.draft();
-    const attachmentsSnapshot = options.stagedAttachments();
+    const attachmentsSnapshot = independent ? [] : options.stagedAttachments();
     const annotationsSnapshot = options.stagedAnnotations();
     const surfaceBlocksSnapshot = collectA2uiBlocksFromMessages(transcript());
 
     setSendError(undefined);
     let finalIds = attachmentIds;
     try {
-      finalIds = await options.resolveAttachmentsWithBurnIn(attachmentIds);
+      if (!independent) finalIds = await options.resolveAttachmentsWithBurnIn(attachmentIds);
     } catch {
       options.onAnnotationBurnFailed();
       return false;
     }
 
+    if (disposed || !sameHost() || botIdAtSend !== options.botId() || sessionIdAtSend !== options.sessionId())
+      return false;
     const clientReqId = requestId();
     const optimisticEntry = createOptimisticBotMessageEntry({
       botId: botIdAtSend,
@@ -212,12 +222,14 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     } else {
       setOptimisticMessages((prev) => [...prev, directReplyOptimisticEntry]);
     }
-    options.setDraft('');
-    options.setStagedAttachments([]);
-    options.setStagedAnnotations({});
-    options.setReplyTo(undefined);
-    composerControl?.clearExtras();
-    options.onBeforeSendClear?.();
+    if (!independent) {
+      options.setDraft('');
+      options.setStagedAttachments([]);
+      options.setStagedAnnotations({});
+      options.setReplyTo(undefined);
+      composerControl?.clearExtras();
+      options.onBeforeSendClear?.();
+    }
     options.pinToBottom();
 
     // Serialize concurrent sends in a brand-new session (`sessionId === undefined`) so fast follow-up
@@ -229,7 +241,10 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       const inflight = pendingNewSessionByBot.get(botIdAtSend);
       if (inflight) {
         effectiveSessionId = await inflight;
-        if (effectiveSessionId) {
+        // This message has already been submitted and optimistically cleared. Navigation
+        // must not drop it, but never dispatch a queued request under different access.
+        if (!sameHost()) return false;
+        if (!disposed && effectiveSessionId) {
           setOptimisticMessages((prev) =>
             prev.map((entry) =>
               entry.localId === optimisticEntry.localId ? { ...entry, sessionId: effectiveSessionId } : entry,
@@ -246,7 +261,6 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     }
 
     try {
-      const scopedProjectId = options.projectId?.();
       const result = await invoke<{
         sessionId: string;
         messageId?: string;
@@ -356,7 +370,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       const stillInOriginalView = options.botId() === botIdAtSend && options.sessionId() === sessionIdAtSend;
       if (stillInOriginalView) {
         options.pinToBottom();
-        if (resolvedSessionId) {
+        if (resolvedSessionId && (!independent || resolvedSessionId !== sessionIdAtSend)) {
           options.onSessionResolved?.(
             botIdAtSend,
             resolvedSessionId,
@@ -384,6 +398,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       }
       setSendError(failure);
       if (
+        !independent &&
         shouldRollbackComposerDraft({
           sessionKeyAtSend,
           currentSessionKey: `${options.botId()}:${options.sessionId() ?? ''}`,
@@ -413,5 +428,15 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     mergeRuns,
     isSettledOptimisticMessage,
     send,
+    // PDF actions have their own source and never consume or restore the user's pending message.
+    sendProjectPrompt: (text: string, source: string) =>
+      send(
+        text,
+        [],
+        [{ kind: 'file', id: source, label: source.split('/').pop() || source }],
+        undefined,
+        undefined,
+        true,
+      ),
   };
 }
