@@ -1,4 +1,4 @@
-import { startConversationSearch, type SearchSnapshot } from './projectConversationSearch';
+import { useProjectConversationSearch } from './useProjectConversationSearch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -35,7 +35,9 @@ import {
 export interface MobileProjectConversationsListProps {
   theme: MobileTheme;
   language: MobileLanguage;
+  /** Authoritative list only. Streaming updates are applied after resolving the search. */
   conversations: readonly MobileProjectConversationSummary[];
+  enrichConversations?: (rows: readonly MobileProjectConversationSummary[]) => MobileProjectConversationSummary[];
   boundMembers?: ReadonlyArray<{ kind: 'bot' | 'group'; id: string; name: string }>;
   activeSessionId?: string;
   draftSessionId?: string;
@@ -81,7 +83,6 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
   const { theme, language } = props;
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [serverHits, setServerHits] = useState<SearchSnapshot | null>(null);
   const [filterTab, setFilterTab] = useState<SessionFilterTab>('all');
   const [entityFilter, setEntityFilter] = useState<string>('all');
   const [filterCurrentFile, setFilterCurrentFile] = useState(false);
@@ -128,7 +129,6 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
     if (props.active === false) {
       setQuery('');
       setDebouncedQuery('');
-      setServerHits(null);
       setFilterTab('all');
       setEntityFilter('all');
       setFilterCurrentFile(false);
@@ -153,7 +153,6 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
     const trimmed = query.trim();
     if (!trimmed) {
       setDebouncedQuery('');
-      setServerHits(null);
       return;
     }
     const timer = setTimeout(() => setDebouncedQuery(trimmed), 180);
@@ -164,23 +163,15 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
   const showScopeRow = showMemberFilters || Boolean(props.openedFileRelPath);
   const trimmedQuery = query.trim();
   const hasSearchQuery = trimmedQuery.length > 0;
-  // A result belongs to the exact list revision that issued the request. Even an
-  // identical query after an empty refresh must not resurrect a previous snippet.
-  const searchRequest = useMemo(
-    () => ({
-      source: props.conversations,
-      search: props.onSearchConversations,
-      query: trimmedQuery,
-      revision: searchRefreshTick,
-      active: props.active,
-    }),
-    [props.conversations, props.onSearchConversations, trimmedQuery, searchRefreshTick, props.active],
-  );
-  useEffect(
-    () => startConversationSearch(searchRequest, debouncedQuery, setServerHits),
-    [searchRequest, debouncedQuery],
-  );
-  const sourceConversations = serverHits?.request === searchRequest ? serverHits.rows : props.conversations;
+  const { sourceConversations, allRows } = useProjectConversationSearch({
+    source: props.conversations,
+    query: trimmedQuery,
+    debouncedQuery,
+    search: props.onSearchConversations,
+    active: props.active,
+    revision: searchRefreshTick,
+    enrich: props.enrichConversations,
+  });
 
   const partitioned = useMemo(
     () =>
@@ -209,12 +200,12 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
   const globalRemovableEmpty = useMemo(
     () =>
       partitionAndFilterProjectConversations({
-        conversations: props.conversations,
+        conversations: allRows,
         filterTab: 'all',
         query: '',
         activeSessionId: props.activeSessionId,
       }).removableEmptyConversations,
-    [props.activeSessionId, props.conversations],
+    [props.activeSessionId, allRows],
   );
 
   const primaryList = useMemo(
@@ -914,7 +905,9 @@ export function MobileProjectConversationsSheet(props: {
   visible: boolean;
   theme: MobileTheme;
   language: MobileLanguage;
+  /** Authoritative list only. Streaming updates are applied after resolving the search. */
   conversations: readonly MobileProjectConversationSummary[];
+  enrichConversations?: (rows: readonly MobileProjectConversationSummary[]) => MobileProjectConversationSummary[];
   boundMembers?: ReadonlyArray<{ kind: 'bot' | 'group'; id: string; name: string }>;
   activeSessionId?: string;
   draftSessionId?: string;
@@ -987,6 +980,7 @@ export function MobileProjectConversationsSheet(props: {
         theme={theme}
         language={language}
         conversations={props.conversations}
+        enrichConversations={props.enrichConversations}
         boundMembers={props.boundMembers}
         activeSessionId={props.activeSessionId}
         draftSessionId={props.draftSessionId}

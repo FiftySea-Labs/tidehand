@@ -1,4 +1,6 @@
 import { startConversationSearch, type SearchSnapshot } from './projectConversationSearch';
+import { createReactHookHarness } from '../../testing/createReactHookHarness';
+import { useProjectConversationSearch } from './useProjectConversationSearch';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createModalTransitionController } from '../ui/modalTransition';
@@ -574,4 +576,39 @@ test('a same-query refresh clears old snippets immediately and ignores delayed h
   await Promise.resolve();
   assert.equal(states.filter(Boolean).length, 1);
   assert.equal(states.at(-1), null);
+});
+
+test('twenty streaming updates reuse one search, while a new host list clears old hits', async () => {
+  const harness = createReactHookHarness(useProjectConversationSearch);
+  const source = [makeConv({ sessionId: 'a' }), makeConv({ sessionId: 'b' })];
+  let calls = 0;
+  const search = async () => {
+    calls++;
+    if (calls > 1) throw new Error('ACCESS_CHANGED');
+    return [{ ...source[0]!, matchedSnippet: 'private hit' }];
+  };
+  const props = { source, query: 'hit', debouncedQuery: 'hit', search, revision: 0, active: true };
+  try {
+    harness.render(props);
+    await harness.flush();
+    for (let i = 0; i < 20; i++) {
+      const view = harness.render({
+        ...props,
+        enrich: (rows) =>
+          enrichProjectConversationsFromLocalStores(rows, {
+            activeRunsBySession: { b: { status: 'running' }, ...(i % 2 ? { a: { status: 'running' } } : {}) },
+          }),
+      });
+      assert.equal(view.sourceConversations[0]?.matchedSnippet, 'private hit');
+      assert.equal(view.sourceConversations[0]?.runtimeSummary?.state, i % 2 ? 'running' : undefined);
+    }
+    assert.equal(calls, 1);
+    const changed = harness.render({ ...props, source: [] });
+    assert.deepEqual(changed.sourceConversations, []);
+    await harness.flush();
+    assert.equal(calls, 2);
+    assert.deepEqual(harness.current.sourceConversations, []);
+  } finally {
+    harness.unmount();
+  }
 });

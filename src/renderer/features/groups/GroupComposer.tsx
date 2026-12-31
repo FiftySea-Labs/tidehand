@@ -26,6 +26,7 @@ import { appendPrompt, useProjectChatDraft } from '../../shared/composer/project
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import { usePreferences } from '../../i18n/preferences';
+import { useChatSendAccess } from '../../shared/composer/chat-send-access';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { Icon } from '../../ui/icons';
 import { useToastBottomAnchor } from '../../ui/toast';
@@ -72,6 +73,7 @@ export function GroupComposer(props: {
 }) {
   const { t, language } = usePreferences();
   const projectDraft = useProjectChatDraft();
+  const access = useChatSendAccess();
   const [draft, setDraft] = projectDraft?.text ?? createSignal('');
   const [caretPos, setCaretPos] = createSignal(0);
   const [selEndPos, setSelEndPos] = createSignal(0);
@@ -346,6 +348,16 @@ export function GroupComposer(props: {
     const wire = serialized.wireText.trim();
     const refs = serialized.contextRefs;
     if (!wire && refs.length === 0) return;
+    if (projectDraft) {
+      // The visit owns rollback even after this composer unmounts.
+      setSyntheticSlashOpen(false);
+      setDismissedTriggerKey(undefined);
+      setCaretPos(0);
+      setSelEndPos(0);
+      void props.onSend(wire, refs.length ? refs : undefined);
+      return;
+    }
+    const accessAtSubmit = access();
     const groupIdAtSubmit = props.groupChat.id;
     const sessionIdAtSubmit = props.sessionId;
     const snapshotDraft = draft();
@@ -360,7 +372,12 @@ export function GroupComposer(props: {
     setSelEndPos(0);
     const result = props.onSend(wire, refs.length ? refs : undefined);
     const restoreIfClean = () => {
-      if (props.groupChat.id !== groupIdAtSubmit || props.sessionId !== sessionIdAtSubmit) return;
+      if (
+        accessAtSubmit !== access() ||
+        props.groupChat.id !== groupIdAtSubmit ||
+        props.sessionId !== sessionIdAtSubmit
+      )
+        return;
       if (draft().trim().length > 0 || trackedMentions().length > 0 || trayContextRefs().length > 0) return;
       setDraft(snapshotDraft);
       if (snapshotTracked.length > 0) setTrackedMentions(snapshotTracked);

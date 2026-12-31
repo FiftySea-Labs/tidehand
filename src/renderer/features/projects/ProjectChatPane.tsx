@@ -164,7 +164,26 @@ export function ProjectChatPane(props: {
   const effectiveSessionId = createMemo(
     () =>
       props.activeSessionId ??
-      resolveDefaultProjectSessionId(projectConversations.data()?.conversations ?? [], props.activeEntity),
+      props.visit.defaultSession(
+        props.activeEntity,
+        resolveDefaultProjectSessionId(projectConversations.data()?.conversations ?? [], props.activeEntity),
+      ),
+  );
+
+  // Pin the initial selection after restore. Refreshes must not navigate away from a draft.
+  createEffect(
+    () => ({
+      selected: props.activeSessionId,
+      sid: effectiveSessionId(),
+      entity: props.activeEntity,
+      visit: props.visit,
+      blocked: props.suspended || !!props.visit.pending(),
+    }),
+    ({ selected, sid, entity, visit, blocked }) => {
+      if (!sid || blocked) return;
+      if (!selected) props.onChangeSession(sid);
+      else visit.finishSelecting(entity, selected);
+    },
   );
 
   const draft = createMemo(() => props.visit.draft(props.activeEntity, effectiveSessionId()));
@@ -307,7 +326,6 @@ export function ProjectChatPane(props: {
     if (sessionId !== props.activeSessionId) {
       props.onChangeSession(sessionId);
     }
-    setAttachedRefs([]);
     projectConversations.refresh();
   }
 
@@ -1050,6 +1068,7 @@ export function ProjectChatPane(props: {
                         quickActionsSlot={quickActionsSlot()}
                         rolloverNoticeSlot={rolloverNoticeSlot()}
                         onSelectSession={(sid) => props.onChangeSession(sid)}
+                        onProjectNewConversation={() => void createFreshSession()}
                         onSessionResolved={handleSessionResolved}
                         onOpenLocalPath={props.onOpenLocalPath}
                         onOpenPdfCitation={props.onOpenPdfCitation}
@@ -1082,6 +1101,7 @@ export function ProjectChatPane(props: {
                     quickActionsSlot={quickActionsSlot()}
                     rolloverNoticeSlot={rolloverNoticeSlot()}
                     onSelectSession={(sid) => props.onChangeSession(sid)}
+                    onProjectNewConversation={() => void createFreshSession()}
                     onSessionResolved={handleSessionResolved}
                     onOpenLocalPath={props.onOpenLocalPath}
                     onOpenPdfCitation={props.onOpenPdfCitation}

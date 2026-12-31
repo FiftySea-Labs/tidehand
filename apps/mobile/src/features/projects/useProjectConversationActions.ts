@@ -95,32 +95,29 @@ export function useProjectConversationActions(params: {
   );
 
   const online = useHostSessionStore((s) => s.connectionState.kind === 'online' || s.demoMode);
-  const enrichedConvs = useMemo(
-    () =>
+  const enrichConversations = useCallback(
+    (source: readonly MobileProjectConversationSummary[]) =>
       !online
-        ? allConvs.map(offlineProjectSession)
-        : enrichProjectConversationsFromLocalStores(allConvs, {
+        ? source.map(offlineProjectSession)
+        : enrichProjectConversationsFromLocalStores(source, {
             conversationsByBot,
             groupSessionsByChat,
             activeRunsBySession,
             activeRunsByGroupSession,
             queuedBySession,
           }),
-    [
-      online,
-      activeRunsByGroupSession,
-      activeRunsBySession,
-      allConvs,
-      conversationsByBot,
-      groupSessionsByChat,
-      queuedBySession,
-    ],
+    [online, activeRunsByGroupSession, activeRunsBySession, conversationsByBot, groupSessionsByChat, queuedBySession],
   );
+  const enrichedConvs = useMemo(() => enrichConversations(allConvs), [allConvs, enrichConversations]);
 
   const effectiveSessionId = useMemo(
     () => activeSessionId ?? resolveDefaultProjectSessionId(enrichedConvs, activeEntity),
     [activeEntity, activeSessionId, enrichedConvs],
   );
+
+  useEffect(() => {
+    if (!activeSessionId && effectiveSessionId) setActiveSessionId(effectiveSessionId);
+  }, [activeSessionId, effectiveSessionId, setActiveSessionId]);
 
   const currentConvMeta = useMemo(
     () => enrichedConvs.find((c) => c.sessionId === effectiveSessionId),
@@ -494,18 +491,11 @@ export function useProjectConversationActions(params: {
   const handleSearchProjectConversations = useCallback(
     async (searchQuery: string): Promise<MobileProjectConversationSummary[]> => {
       if (!projectId || !searchQuery.trim()) return [];
-      const rows = await listProjectConversations({
+      return listProjectConversations({
         projectId,
         query: searchQuery.trim(),
         includeArchived: true,
         limit: 120,
-      });
-      return enrichProjectConversationsFromLocalStores(rows, {
-        conversationsByBot: useChatStore.getState().conversationsByBot,
-        groupSessionsByChat: useChatStore.getState().groupSessionsByChat,
-        activeRunsBySession: useRunStreamStore.getState().activeRunsBySession,
-        activeRunsByGroupSession: useRunStreamStore.getState().activeRunsByGroupSession,
-        queuedBySession: useChatStore.getState().queuedBySession,
       });
     },
     [listProjectConversations, projectId],
@@ -527,6 +517,7 @@ export function useProjectConversationActions(params: {
   );
 
   return {
+    enrichConversations,
     enrichedConvs,
     effectiveSessionId,
     currentConvMeta,

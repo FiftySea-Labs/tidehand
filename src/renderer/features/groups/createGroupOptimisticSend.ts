@@ -1,3 +1,5 @@
+import { useChatSendAccess } from '../../shared/composer/chat-send-access';
+import type { ProjectChatDraft } from '../../shared/composer/project-chat-draft';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import { invoke, refreshHostScopes, requestId } from '../../app/host';
@@ -19,6 +21,7 @@ export interface CreateGroupOptimisticSendOptions {
   groupChatId: () => string;
   sessionId: () => string | undefined;
   projectId?: () => string | undefined;
+  projectDraft?: ProjectChatDraft | null;
   displayName: () => string;
   language: () => 'en' | 'zh-CN';
   persistedTranscript: () => readonly GroupMessage[];
@@ -38,6 +41,13 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
   const [optimisticMessages, setOptimisticMessages] = createSignal<OptimisticGroupMessageEntry[]>([]);
   const [sendError, setSendError] = createSignal<unknown>();
   const reconciledIds = createReconciledOptimisticIdTracker();
+  const access = useChatSendAccess();
+  createEffect(access, (key, previous) => {
+    if (previous === undefined || key === previous) return;
+    setOptimisticMessages([]);
+
+    setSendError(undefined);
+  });
   const pendingNewSessionByGroup = new Map<string, Promise<string | undefined>>();
   const activeTimers = new Set<ReturnType<typeof setTimeout>>();
   let disposed = false;
@@ -80,6 +90,10 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
   }
 
   async function sendMessage(wireText: string, contextRefs?: StructuredContextRef[]): Promise<boolean> {
+    if (disposed) return false;
+    const accessAtSend = access();
+    const scopedProjectId = options.projectId?.();
+    const sameHost = () => access() === accessAtSend;
     const extraRefs = options.extraContextRefs?.() ?? [];
     const mergedContextRefs: StructuredContextRef[] = [];
     const seenKeys = new Set<string>();
@@ -91,6 +105,7 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
     }
     const groupChatIdAtSend = options.groupChatId();
     const sessionIdAtSend = options.sessionId();
+    const pendingKey = JSON.stringify([accessAtSend, scopedProjectId, groupChatIdAtSend]);
     const currentReply = options.replyTo();
     const clientReqId = requestId();
     const optimisticEntry = createOptimisticGroupMessageEntry({
@@ -105,7 +120,9 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
     });
 
     setSendError(undefined);
-    options.setReplyTo(undefined);
+    options.projectDraft?.firstSession?.start();
+    const restoreProject = options.projectDraft?.clearForSend();
+    if (!restoreProject) options.setReplyTo(undefined);
     setOptimisticMessages((prev) => [...prev, optimisticEntry]);
     options.pinToBottom();
 
@@ -114,10 +131,11 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
     let resolveOwnNewSession: ((sid: string | undefined) => void) | undefined;
     let ownNewSessionPromise: Promise<string | undefined> | undefined;
     if (!effectiveSessionId) {
-      const inflight = pendingNewSessionByGroup.get(groupChatIdAtSend);
+      const inflight = pendingNewSessionByGroup.get(pendingKey);
       if (inflight) {
         effectiveSessionId = await inflight;
-        if (effectiveSessionId) {
+        if (!sameHost()) return false;
+        if (!disposed && effectiveSessionId) {
           setOptimisticMessages((prev) =>
             prev.map((entry) =>
               entry.localId === optimisticEntry.localId ? { ...entry, groupSessionId: effectiveSessionId } : entry,
@@ -129,12 +147,11 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
         ownNewSessionPromise = new Promise<string | undefined>((resolve) => {
           resolveOwnNewSession = resolve;
         });
-        pendingNewSessionByGroup.set(groupChatIdAtSend, ownNewSessionPromise);
+        pendingNewSessionByGroup.set(pendingKey, ownNewSessionPromise);
       }
     }
 
     try {
-      const scopedProjectId = options.projectId?.();
       const res = await invoke<{
         groupSessionId: string;
         sessionId?: string;
@@ -154,6 +171,8 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
       });
       const resolvedSessionId = res.groupSessionId || res.sessionId || effectiveSessionId;
       resolveOwnNewSession?.(resolvedSessionId);
+      if (!sameHost()) return true;
+      if (!sessionIdAtSend && resolvedSessionId) options.projectDraft?.firstSession?.bind(resolvedSessionId);
       if (disposed) {
         refreshHostScopes(GROUP_SEND_REFRESH_SCOPES);
         return true;
@@ -206,10 +225,13 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
       return true;
     } catch (failure) {
       resolveOwnNewSession?.(undefined);
+      if (!sameHost()) return false;
+      restoreProject?.();
       if (disposed) return false;
       setOptimisticMessages((prev) => prev.filter((entry) => entry.localId !== optimisticEntry.localId));
       setSendError(failure);
       if (
+        !restoreProject &&
         options.groupChatId() === groupChatIdAtSend &&
         options.sessionId() === sessionIdAtSend &&
         !options.replyTo() &&
@@ -219,8 +241,8 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
       }
       return false;
     } finally {
-      if (ownNewSessionPromise && pendingNewSessionByGroup.get(groupChatIdAtSend) === ownNewSessionPromise) {
-        pendingNewSessionByGroup.delete(groupChatIdAtSend);
+      if (ownNewSessionPromise && pendingNewSessionByGroup.get(pendingKey) === ownNewSessionPromise) {
+        pendingNewSessionByGroup.delete(pendingKey);
       }
     }
   }

@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSignal } from 'solid-js';
+import { refreshHostViews } from '../../src/renderer/app/host';
+import { EmbeddedGroupChatPane } from '../../src/renderer/features/groups/EmbeddedGroupChatPane';
 import { ProjectPage } from '../../src/renderer/features/projects/ProjectPage';
 import type { ProjectStageWorkspace } from '../../src/renderer/features/projects/ProjectStageWorkspace';
 import { workspaceKey } from '../../src/renderer/features/projects/project-workspace';
@@ -311,7 +313,9 @@ it('never lets a delayed new conversation override a later minimize or file chan
   const response = new Promise((resolve) => {
     done = resolve;
   });
+  let list = rows;
   await mount({
+    'projects.conversations.list': () => ({ conversations: list }),
     'conversations.create': () => response,
     'conversations.page': () => ({
       items: [{ id: 'm1', role: 'user', sessionId: 'a', text: 'Hello', botId: 'lead', createdAt: 1 }],
@@ -327,6 +331,204 @@ it('never lets a delayed new conversation override a later minimize or file chan
   await click('.switch');
   done({ id: 'new-id' });
   await flushUi();
+  list = [{ ...rows[0]!, sessionId: 'new-id', title: 'Late chat', updatedAt: 1000 }, ...rows];
+  refreshHostViews();
+  await flushUi();
   expect(get('.project-chat-minimized-pill')).toBeTruthy();
   expect(calls('conversations.page').some((c) => c?.sessionId === 'new-id')).toBe(false);
+});
+
+async function typeMessage(text: string) {
+  const input = editor();
+  input.textContent = text;
+  input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+  await flushUi();
+}
+async function submit() {
+  const form = get('form.composer');
+  if (form) form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  else editor().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await flushUi();
+}
+
+it('keeps every part of the provisional draft when a PDF creates the first conversation', async () => {
+  await mount({ 'projects.conversations.list': () => ({ conversations: [] }), 'conversations.list': () => [] });
+  await click('.project-tree-row');
+  await click('.quote');
+  paste('draft line\n'.repeat(31));
+  await flushUi();
+  expect(get('.project-collar-chip')).toBeTruthy();
+  await click('.ask');
+  expect(calls('conversations.send')).toMatchObject([
+    { botId: 'lead', projectId: 'p', text: 'Inspect PDF', contextRefs: [{ kind: 'file', id: 'B/Book.pdf' }] },
+  ]);
+  expect(editor().textContent).toContain('excerpt');
+  expect(get('.staged-chip')).toBeTruthy();
+  expect(get('.project-collar-chip')).toBeTruthy();
+  await tab('Flows');
+  await tab('Home');
+  expect(editor().textContent).toContain('excerpt');
+  expect(get('.staged-chip')).toBeTruthy();
+  expect(get('.project-collar-chip')).toBeTruthy();
+  expect(calls('conversations.send')).toHaveLength(1);
+});
+
+it.each(['untouched', 'edited', 'erased'])(
+  'restores only an untouched draft after failure on a different page (%s)',
+  async (mode) => {
+    let fail!: (reason: Error) => void;
+    const result = new Promise((_, reject) => {
+      fail = reject;
+    });
+    await mount({ 'conversations.send': () => result });
+    await typeMessage('A original');
+    paste('draft line\n'.repeat(31));
+    await flushUi();
+    await submit();
+    expect(calls('conversations.send')).toHaveLength(1);
+    if (mode !== 'untouched') await typeMessage('A replacement');
+    if (mode === 'erased') await typeMessage('');
+    await select('b');
+    await typeMessage('B original');
+    fail(new Error('HOST_OFFLINE'));
+    await flushUi();
+    expect(editor().textContent).toBe('B original');
+    expect(get('.staged-chip')).toBeNull();
+    await select('a');
+    expect(editor().textContent).toBe(mode === 'untouched' ? 'A original' : mode === 'edited' ? 'A replacement' : '');
+    expect(Boolean(get('.staged-chip'))).toBe(mode === 'untouched');
+  },
+);
+
+it.each(['bot', 'group'])('ignores a late %s slash creation after selecting another chat', async (kind) => {
+  let finish!: (v: unknown) => void;
+  const result = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const action = kind === 'bot' ? 'conversations.create' : 'groupChats.sessions.create';
+  await mount({
+    [action]: () => result,
+    'conversations.page': () => ({
+      items: [{ id: 'm1', role: 'user', sessionId: 'a', text: 'Message', botId: 'lead', createdAt: 1 }],
+    }),
+    'groupChats.messages.page': () => ({
+      items: [
+        {
+          id: 'gm1',
+          groupChatId: 'team',
+          groupSessionId: 'g',
+          text: 'Group message',
+          sender: { kind: 'user' },
+          createdAt: 1,
+        },
+      ],
+    }),
+  });
+  if (kind === 'group') await select('g');
+  await typeMessage('/new');
+  await submit();
+  expect(calls(action)).toHaveLength(1);
+  await select(kind === 'bot' ? 'g' : 'b');
+  await typeMessage('Keep this draft');
+  finish({ id: 'late-created' });
+  await flushUi(6);
+  expect(editor().textContent).toBe('Keep this draft');
+  expect(
+    [...calls('conversations.page'), ...calls('groupChats.messages.page')].some(
+      (c) => c?.groupSessionId === 'late-created' || c?.sessionId === 'late-created',
+    ),
+  ).toBe(false);
+});
+
+it.each(['unchanged', 'identity', 'grant'])(
+  'checks group send access again after first-session creation (%s)',
+  async (change) => {
+    const [owner, setOwner] = createSignal('Alice');
+    const [version, setVersion] = createSignal(1);
+    const host = createPreviewRemoteClientsState('multi').hosts[0]!;
+    let finish!: (v: unknown) => void;
+    const first = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const payloads: string[] = [];
+    view = renderWithProviders(
+      () => (
+        <div class="project-chat-pane">
+          <EmbeddedGroupChatPane projectId="p" groupChat={group} allBots={[bot]} />
+        </div>
+      ),
+      {
+        get remoteHost() {
+          return {
+            ...host,
+            effectiveAcl: { ...host.effectiveAcl!, isOwner: true, principalId: owner(), aclVersion: version() },
+          };
+        },
+        handlers: {
+          'groupChats.sessions.list': () => [],
+          'groupChats.messages.page': () => ({ items: [] }),
+          'groupChats.send': () => {
+            payloads.push(owner());
+            return payloads.length === 1 ? first : { groupSessionId: 'accepted' };
+          },
+          'runs.list': () => [],
+          'attention.list': () => [],
+        },
+      },
+    );
+    await flushUi();
+    await typeMessage('first');
+    await submit();
+    await typeMessage('second');
+    await submit();
+    expect(payloads).toEqual(['Alice']);
+    if (change === 'identity') setOwner('Bob');
+    if (change === 'grant') setVersion(2);
+    await flushUi();
+    finish({ groupSessionId: 'accepted' });
+    await flushUi(6);
+    expect(payloads).toEqual(change === 'unchanged' ? ['Alice', 'Alice'] : ['Alice']);
+    if (change === 'unchanged') expect(calls('groupChats.send')[1]?.groupSessionId).toBe('accepted');
+  },
+);
+it('preserves a first PDF draft when a host list refresh precedes the send receipt', async () => {
+  let finish!: (v: unknown) => void;
+  const result = new Promise((resolve) => {
+    finish = resolve;
+  });
+  let visible = false;
+  await mount({
+    'projects.conversations.list': () => ({ conversations: visible ? [rows[0]] : [] }),
+    'conversations.send': () => result,
+  });
+  await click('.project-tree-row');
+  await click('.quote');
+  await click('.ask');
+  visible = true;
+  refreshHostViews();
+  await flushUi();
+  finish({ sessionId: 'a' });
+  await flushUi();
+  expect(editor().textContent).toContain('excerpt');
+  expect(get('.project-collar-chip')).toBeTruthy();
+  expect(calls('conversations.send')).toHaveLength(1);
+});
+
+it('also restores a group draft when the reply fails while a different chat is open', async () => {
+  let fail!: (reason: Error) => void;
+  const result = new Promise((_, reject) => {
+    fail = reject;
+  });
+  await mount({ 'groupChats.send': () => result });
+  await select('g');
+  await typeMessage('Original group text');
+  await submit();
+  expect(calls('groupChats.send')).toHaveLength(1);
+  await select('a');
+  await typeMessage('Keep the BOT draft');
+  fail(new Error('HOST_OFFLINE'));
+  await flushUi();
+  expect(editor().textContent).toBe('Keep the BOT draft');
+  await select('g');
+  expect(editor().textContent).toBe('Original group text');
 });

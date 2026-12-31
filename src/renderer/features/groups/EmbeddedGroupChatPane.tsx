@@ -187,6 +187,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     groupChatId: () => props.groupChat.id,
     sessionId: selectedSessionId,
     projectId: () => props.projectId,
+    projectDraft,
     displayName: () => t('common.turnNav.you'),
     language,
     persistedTranscript,
@@ -381,6 +382,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
 
   function createSession() {
     if (props.groupChat.archived) return;
+    if (props.onProjectNewConversation) return props.onProjectNewConversation();
     if (isCurrentSessionEmptyForCreation()) {
       toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
       return;

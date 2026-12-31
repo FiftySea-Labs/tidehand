@@ -77,6 +77,7 @@ export interface EmbeddedChatSlots {
   /** Default false when embedded so secondary/project panes never hijack global jump shortcuts. */
   registerGlobalJump?: boolean;
   minimized?: boolean;
+  onProjectNewConversation?: () => void;
   /** Pass empty string '' (e.g. floating windows) to skip overriding main Toast bottom clearance. */
   toastAnchorId?: string;
   extraContextRefs?: () => StructuredContextRef[];
@@ -254,7 +255,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     botId: () => props.bot.id,
     sessionId: resolvedSessionId,
     projectId: () => props.projectId,
-    accessKey: () => JSON.stringify([remote.activeHost()?.hostId, remote.activeHost()?.effectiveAcl]),
+    projectDraft,
     isArchived: () => Boolean(props.bot.archived || session()?.archived),
     isBurningAnnotations: burningAnnotations,
     isRemote: () => remote.isRemote(),
@@ -944,6 +945,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
             }
           }}
           onNewConversation={() => {
+            if (props.onProjectNewConversation) return props.onProjectNewConversation();
             if (isCurrentSessionEmptyForCreation()) {
               toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
               return;

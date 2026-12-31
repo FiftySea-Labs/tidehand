@@ -115,3 +115,5 @@ Existing ACL enforcement (`filterProjectConversations` in `src/main/remote/acl/p
 ### Reading, drafts and access changes
 
 Wait for workspace restore before acknowledging unread messages. Zen mode leaves chat hidden, including when using the layout shortcut. Switching between project tabs, BOTs and groups preserves each conversation's unsent work during the visit. Long pastes, attachments and references belong to their originating conversation. File actions append to existing text or send a single independent request for the selected file. Changing access invalidates old search results and in-flight reads. Save pending companion notes before checking their tasks.
+
+New conversation actions from the composer and the header honor the same navigation checks. A list refresh keeps the selected conversation. Creating a first conversation through a PDF action retains the unsent draft. A failed submission restores the originating draft only when it has not been edited since submission. Queued messages cannot continue under a different host identity or grant.

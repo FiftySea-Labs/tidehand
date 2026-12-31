@@ -406,7 +406,7 @@ function ProjectVisit() {
     refreshMetadata,
     refreshDir,
   });
-  const { enrichedConvs, effectiveSessionId, currentConvMeta, handleCreateFreshSession } = convActions;
+  const { effectiveSessionId, currentConvMeta, handleCreateFreshSession } = convActions;
 
   const openedInitialFileRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -1037,7 +1037,8 @@ function ProjectVisit() {
                       <MobileProjectConversationsList
                         theme={theme}
                         language={language}
-                        conversations={enrichedConvs}
+                        conversations={allConvs}
+                        enrichConversations={convActions.enrichConversations}
                         boundMembers={boundMembers}
                         activeSessionId={effectiveSessionId}
                         openedFileRelPath={openedFile?.relPath}
@@ -1121,7 +1122,7 @@ function ProjectVisit() {
           projects={projects}
           boundMembers={boundMembers}
           activeEntity={activeEntity}
-          allConvs={enrichedConvs}
+          allConvs={allConvs}
           effectiveSessionId={effectiveSessionId}
           openedFile={openedFile}
           switcherOpen={switcherOpen}
