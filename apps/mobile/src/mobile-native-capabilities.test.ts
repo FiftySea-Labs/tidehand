@@ -93,8 +93,9 @@ test('locationPreferences manages in-memory session city grants and clears them 
   resetLocationPreferencesForTests();
 });
 
-test('prepareNativeShareBatch allocates collision-free UUID directories for duplicate shared filenames and intercepts iOS dataUrl deep links', () => {
-  assert.equal(interceptIncomingDeepLink('tidehand://dataUrl=TideHandShareKey#media'), '/incoming-share');
+test('prepareNativeShareBatch allocates collision-free UUID directories for duplicate shared filenames and avoids double-opening iOS dataUrl deep links', () => {
+  assert.equal(interceptIncomingDeepLink('tidehand://dataUrl=TideHandShareKey#media'), '');
+  assert.equal(interceptIncomingDeepLink('tidehand://dataUrl=TideHandShareKey#media', { initial: true }), '/');
 
   const prepared = prepareNativeShareBatch({
     cacheRoot: 'file:///var/mobile/Caches',

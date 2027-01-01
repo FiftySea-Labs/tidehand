@@ -30,6 +30,7 @@ export interface IncomingShareBatch {
 }
 
 let currentBatch: IncomingShareBatch | null = null;
+let incomingShareScreenMountCount = 0;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -40,6 +41,29 @@ function notify(): void {
       // Ignore subscriber errors.
     }
   }
+}
+
+/**
+ * Tracks whether `/incoming-share` is currently mounted on the navigation stack
+ * so incoming share deliveries reuse the active screen instead of stacking duplicates.
+ */
+export function markIncomingShareScreenMounted(): () => void {
+  incomingShareScreenMountCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    incomingShareScreenMountCount = Math.max(0, incomingShareScreenMountCount - 1);
+  };
+}
+
+export function isIncomingShareScreenActive(): boolean {
+  return incomingShareScreenMountCount > 0;
+}
+
+/** Test-only reset helper for screen-active refcount. */
+export function resetIncomingShareScreenActiveForTests(): void {
+  incomingShareScreenMountCount = 0;
 }
 
 export function generateShareUuid(): string {
@@ -143,9 +167,48 @@ export function formatIncomingShareText(batch: Pick<IncomingShareBatch, 'text' |
   return parts.join('\n');
 }
 
-export function setIncomingShareBatch(batch: IncomingShareBatch | null): void {
+/**
+ * Replaces the active incoming share batch and returns any previously held
+ * unclaimed batch so callers can safely delete superseded temp directories.
+ */
+export function setIncomingShareBatch(batch: IncomingShareBatch | null): IncomingShareBatch | null {
+  const previous =
+    currentBatch && currentBatch.id !== batch?.id && !currentBatch.destinationBotId ? currentBatch : null;
   currentBatch = batch;
   notify();
+  return previous;
+}
+
+/**
+ * Removes a single shared file from an unclaimed batch. When removing the last
+ * file leaves neither text nor URL behind, clears the batch and sets `emptied: true`.
+ */
+export function removeIncomingShareFile(
+  batchId: string,
+  fileId: string,
+): { batch: IncomingShareBatch | null; removedFile: IncomingShareFile | null; emptied: boolean } {
+  if (!currentBatch || currentBatch.id !== batchId || currentBatch.destinationBotId) {
+    return { batch: currentBatch, removedFile: null, emptied: false };
+  }
+  const idx = currentBatch.files.findIndex((file) => file.id === fileId);
+  if (idx < 0) {
+    return { batch: currentBatch, removedFile: null, emptied: false };
+  }
+  const removedFile = currentBatch.files[idx]!;
+  const nextFiles = currentBatch.files.filter((file) => file.id !== fileId);
+  const hasTextOrUrl = Boolean(currentBatch.text?.trim() || currentBatch.url?.trim());
+  if (nextFiles.length === 0 && !hasTextOrUrl) {
+    currentBatch = null;
+    notify();
+    return { batch: null, removedFile, emptied: true };
+  }
+  const nextBatch: IncomingShareBatch = {
+    ...currentBatch,
+    files: nextFiles,
+  };
+  currentBatch = nextBatch;
+  notify();
+  return { batch: nextBatch, removedFile, emptied: false };
 }
 
 export function ingestIncomingShareUri(uri: string, now = Date.now): IncomingShareBatch | null {
