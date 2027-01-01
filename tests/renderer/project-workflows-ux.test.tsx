@@ -924,4 +924,50 @@ describe('Desktop project workflows UX (Wave 2)', () => {
     const searchInput = document.body.querySelector<HTMLInputElement>('.project-search-input-row input')!;
     expect(searchInput.value).toBe('');
   });
+
+  it('ProjectReading hideWhenDisabled stays hidden for empty enabled list and shows resume items without toggle when positions exist', async () => {
+    view = renderWithProviders(
+      () => (
+        <div data-testid="landing-reading-empty">
+          <ProjectReading projectId="prj-1" hideWhenDisabled onOpen={() => {}} />
+        </div>
+      ),
+      {
+        handlers: {
+          'projects.reading.list': () => ({ enabled: true, positions: [] }),
+        },
+      },
+    );
+    await flushUi(4);
+    expect(view.container.querySelector('[data-testid="landing-reading-empty"]')!.textContent?.trim()).toBe('');
+
+    view.unmount();
+    view = renderWithProviders(
+      () => (
+        <div data-testid="landing-reading-active">
+          <ProjectReading projectId="prj-1" hideWhenDisabled onOpen={() => {}} />
+        </div>
+      ),
+      {
+        handlers: {
+          'projects.reading.list': () => ({
+            enabled: true,
+            positions: [
+              {
+                relPath: 'docs/plan.md',
+                sha256: 'abc123',
+                line: 42,
+                updatedAt: '2027-01-01T12:00:00.000Z',
+              },
+            ],
+          }),
+        },
+      },
+    );
+    await flushUi(4);
+    const activeContainer = view.container.querySelector('[data-testid="landing-reading-active"]')!;
+    expect(activeContainer.textContent).toContain('docs/plan.md');
+    expect(activeContainer.textContent).not.toContain('Disable and clear');
+    expect(activeContainer.textContent).not.toContain('Enable cross-device reading sync');
+  });
 });

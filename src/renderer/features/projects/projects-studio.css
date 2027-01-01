@@ -818,7 +818,7 @@
 }
 
 .project-metric-cell.is-clickable.is-active {
-  background: var(--hover);
+  background: var(--selected);
   border-color: transparent;
   box-shadow: none;
 }

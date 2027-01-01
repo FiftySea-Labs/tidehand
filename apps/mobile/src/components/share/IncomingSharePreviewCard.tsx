@@ -38,7 +38,7 @@ export const IncomingSharePreviewCard = React.memo(function IncomingSharePreview
   useEffect(() => {
     setExpanded(false);
     setMeasuredLineCount(null);
-  }, [batch.id]);
+  }, [batch.id, previewText]);
 
   const hasCjk = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(previewText);
   const heuristicExpandable = previewText.length > (hasCjk ? 60 : 110) || previewText.split('\n').length >= 4;
@@ -186,7 +186,7 @@ export const IncomingSharePreviewCard = React.memo(function IncomingSharePreview
                   .replace(/\s+/g, '');
                 const truncated =
                   lines.length > 3 ||
-                  lastLine.endsWith('…') ||
+                  (lines.length >= 3 && lastLine.endsWith('…') && !previewText.trimEnd().endsWith('…')) ||
                   (renderedLen > 0 && normalizedRendered.length + 2 < normalizedFull.length);
                 setMeasuredLineCount(truncated ? 4 : lines.length);
               }

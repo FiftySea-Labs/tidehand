@@ -127,7 +127,7 @@ test('desktop and mobile project editor & share QA regressions remain guarded', 
     'utf8',
   );
   assert.ok(
-    detailHeaderSrc.includes("activeFocusRelPath.split('/').pop()"),
+    detailHeaderSrc.includes("activeFocusRelPath.replace(/\\/+$/, '').split('/').pop()"),
     'MobileProjectDetailHeader readingFocus collar must show compact filename',
   );
 

@@ -242,6 +242,7 @@ export function MobileEditorFormattingDock(props: {
             disabled={!props.canUndo}
             onPress={props.onUndo}
             hitSlop={4}
+            accessibilityRole="button"
             accessibilityLabel={t('mobile.projects.fmtUndo')}
             testID="projectEditor.undo"
             style={[styles.iconBtn, { opacity: props.canUndo ? 1 : 0.35 }]}
@@ -252,6 +253,7 @@ export function MobileEditorFormattingDock(props: {
             disabled={!props.canRedo}
             onPress={props.onRedo}
             hitSlop={4}
+            accessibilityRole="button"
             accessibilityLabel={t('mobile.projects.fmtRedo')}
             testID="projectEditor.redo"
             style={[styles.iconBtn, { opacity: props.canRedo ? 1 : 0.35 }]}
@@ -262,6 +264,7 @@ export function MobileEditorFormattingDock(props: {
             <Pressable
               onPress={() => Keyboard.dismiss()}
               hitSlop={4}
+              accessibilityRole="button"
               accessibilityLabel={t('common.action.close')}
               testID="projectEditor.dismissKeyboard"
               style={styles.iconBtn}

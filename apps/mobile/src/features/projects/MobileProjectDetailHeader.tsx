@@ -211,7 +211,7 @@ export function MobileProjectComposerCollar(props: {
           <Reicon name="fileText" color={theme.colors.muted} size={13} boxSize={16} />
           <Text style={[styles.focusLabel, { color: theme.colors.muted }]} numberOfLines={1}>
             {tMobile(language, 'mobile.projects.readingFocus')}:{' '}
-            {activeFocusRelPath.split('/').pop() || activeFocusRelPath}
+            {activeFocusRelPath.replace(/\/+$/, '').split('/').pop() || activeFocusRelPath}
           </Text>
           <Pressable hitSlop={8} onPress={() => props.onDismissFocus(activeFocusRelPath)}>
             <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
