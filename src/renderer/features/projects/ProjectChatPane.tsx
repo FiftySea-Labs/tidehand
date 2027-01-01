@@ -12,10 +12,8 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import type { ProjectQuickAction } from '../../../shared/projects';
 import { resolveScenarioPackLabel } from '../../../shared/scenario-packs';
 import { createHostQuery, invoke } from '../../app/host';
-import { go } from '../../app/navigation';
 import { matchesAppShortcut } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
-import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { createKeyedEffect } from '../../ui/reactivity';
@@ -36,6 +34,8 @@ import type {
   ProjectRecord,
   ProjectTopTab,
 } from './live-types';
+import { ProjectChatHeaderBar } from './ProjectChatHeaderBar';
+import { resolveExpandedProjectChatMode } from './project-reading';
 import { ProjectStudioLanding } from './ProjectStudioLanding';
 import { expandLocalDateTemplate, formatLocalTimeHm, formatLocalYmd } from './project-date-utils';
 import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
@@ -53,6 +53,7 @@ export function ProjectChatPane(props: {
   onChangeSession: (sessionId: string | undefined) => void;
   onCreateFreshSession: () => Promise<string | undefined>;
   hasSecondary?: boolean;
+  outlineOpen?: boolean;
   selection: ProjectActiveSelection | undefined;
   actions?: readonly ProjectQuickAction[];
   inboxDir?: string;
@@ -65,12 +66,10 @@ export function ProjectChatPane(props: {
   onOpenLocalPath?: (path: string, senderBotId?: string) => Promise<boolean> | boolean;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   chatMode: ProjectChatMode;
-  onChangeChatMode: (mode: ProjectChatMode) => void;
+  onChangeChatMode: (mode: ProjectChatMode, persistPref?: boolean) => void;
   splitWidth?: number;
 }) {
   const { t, language, formatError } = usePreferences();
-  const [switcherOpen, setSwitcherOpen] = createSignal(false);
-  const [switcherQuery, setSwitcherQuery] = createSignal('');
   const remote = useRemoteContext();
   const [creatingDocument, setCreatingDocument] = createSignal(false);
   let submittingTemplate = false;
@@ -135,7 +134,6 @@ export function ProjectChatPane(props: {
     },
   );
 
-  let switcherBtnRef: HTMLButtonElement | undefined;
   const botsById = createMemo(() => new Map(props.bots.map((b) => [b.id, b])));
   const leadBot = createMemo(() => props.bots.find((b) => b.id === props.project.leadBotId));
   const boundBots = createMemo(() => {
@@ -236,10 +234,13 @@ export function ProjectChatPane(props: {
         return;
       }
       if (action.entries?.length) {
+        const fallbackRootLabel = props.detail?.folderLabel || props.project.name || '.';
         target.files[1]((prev) => {
           const refs = new Map(prev.map((item) => [item.relPath, item]));
-          for (const { kind, relPath } of action.entries ?? [])
-            refs.set(relPath, { kind, relPath, label: relPath.split('/').pop() || relPath });
+          for (const { kind, relPath } of action.entries ?? []) {
+            const label = relPath.split('/').filter(Boolean).pop() || relPath || fallbackRootLabel;
+            refs.set(relPath, { kind, relPath, label });
+          }
           return [...refs.values()];
         });
       }
@@ -668,7 +669,8 @@ export function ProjectChatPane(props: {
     const startX = e.clientX;
     const startY = e.clientY;
     const base = floatOffset();
-    const maxLeft = -Math.max(0, window.innerWidth - 468);
+    const railShift = props.outlineOpen ? 244 : 0;
+    const maxLeft = -Math.max(0, window.innerWidth - 468 - railShift);
     const maxTop = -Math.max(0, window.innerHeight - 630);
     const onMove = (ev: PointerEvent) => {
       setFloatOffset({
@@ -712,15 +714,6 @@ export function ProjectChatPane(props: {
         : [...prev, { kind: dropped.kind, relPath: rel, label: dropped.name || rel }],
     );
   }
-
-  const filteredBots = () => {
-    const q = switcherQuery().trim().toLowerCase();
-    return boundBots().filter((b) => !q || b.name.toLowerCase().includes(q));
-  };
-  const filteredGroups = () => {
-    const q = switcherQuery().trim().toLowerCase();
-    return boundGroups().filter((g) => !q || g.name.toLowerCase().includes(q));
-  };
 
   const nudge = createMemo(() => {
     if (!composing() || props.chatMode === 'minimized') return;
@@ -804,10 +797,10 @@ export function ProjectChatPane(props: {
         </For>
         <Show when={activeFocusRelPath()}>
           {(rel) => (
-            <span class="project-collar-item">
+            <span class="project-collar-item project-collar-focus-single" title={rel()}>
               <Icon name="file" size="xs" />
-              <span>
-                {t('desktop.projects.readingFocus')}: {rel()}
+              <span class="project-collar-focus-text">
+                {t('desktop.projects.readingFocus')}: {rel().split('/').pop() ?? rel()}
               </span>
               <button
                 type="button"
@@ -869,7 +862,7 @@ export function ProjectChatPane(props: {
         <button
           type="button"
           class={['project-chat-minimized-pill', { 'is-streaming': isMinimizedStreaming() }]}
-          onClick={() => props.onChangeChatMode('floating')}
+          onClick={() => props.onChangeChatMode(resolveExpandedProjectChatMode(Boolean(props.hasSecondary)))}
         >
           <Show
             when={currentBot()}
@@ -901,7 +894,11 @@ export function ProjectChatPane(props: {
         class={[
           'project-chat-pane',
           `is-${props.chatMode}`,
-          { 'is-dragging': draggingFloat(), 'is-drop-active': dropActive() },
+          {
+            'is-dragging': draggingFloat(),
+            'is-drop-active': dropActive(),
+            'is-avoiding-rail': props.chatMode === 'floating' && Boolean(props.outlineOpen),
+          },
         ]}
         style={
           props.chatMode === 'floating'
@@ -924,133 +921,25 @@ export function ProjectChatPane(props: {
         }}
         onDrop={handleDrop}
       >
-        <div class="project-chat-topbar" onPointerDown={startFloatingDrag}>
-          <div class="project-entity-cluster">
-            <button
-              type="button"
-              class="project-avatar-btn"
-              title={t('desktop.projects.editEntityInfo')}
-              onClick={() => {
-                if (props.activeEntity.kind === 'bot') go(`bots/${props.activeEntity.id}`);
-                else go(`groups/${props.activeEntity.id}`);
-              }}
-            >
-              <Show
-                when={currentBot()}
-                fallback={
-                  <Show when={currentGroup()}>
-                    {(gc) => <GroupAvatar members={resolveGroupMembers(gc())} size="small" />}
-                  </Show>
-                }
-              >
-                {(bot) => <Avatar bot={bot()} size="sm" />}
-              </Show>
-            </button>
-
-            <button
-              ref={switcherBtnRef}
-              type="button"
-              class="project-entity-switcher-btn"
-              aria-expanded={switcherOpen() ? 'true' : 'false'}
-              aria-haspopup="dialog"
-              title={t('desktop.projects.switchEntity')}
-              onClick={() => setSwitcherOpen((v) => !v)}
-            >
-              <span class="project-tree-name">{currentName()}</span>
-              <Icon name="down" size="xs" />
-            </button>
-
-            <AnchoredMenuPortal
-              open={switcherOpen()}
-              anchorEl={switcherBtnRef}
-              align="start"
-              minWidth={248}
-              role="dialog"
-              class="project-portal-menu"
-              onClose={() => setSwitcherOpen(false)}
-            >
-              <div class="project-conv-search" style={{ padding: '4px 4px 6px' }}>
-                <input
-                  type="search"
-                  value={switcherQuery()}
-                  placeholder={t('desktop.projects.switchEntity')}
-                  onInput={(e) => setSwitcherQuery(e.currentTarget.value)}
-                />
-              </div>
-              <For each={filteredBots()}>
-                {(bot) => (
-                  <button
-                    type="button"
-                    class={[
-                      'project-popover-item',
-                      { 'is-selected': props.activeEntity.kind === 'bot' && props.activeEntity.id === bot.id },
-                    ]}
-                    onClick={() => {
-                      setSwitcherOpen(false);
-                      props.onChangeEntity({ kind: 'bot', id: bot.id });
-                      props.onChangeSession(undefined);
-                    }}
-                  >
-                    <Avatar bot={bot} size="sm" />
-                    <span class="project-tree-name">{bot.name}</span>
-                  </button>
-                )}
-              </For>
-              <For each={filteredGroups()}>
-                {(gc) => (
-                  <button
-                    type="button"
-                    class={[
-                      'project-popover-item',
-                      { 'is-selected': props.activeEntity.kind === 'group' && props.activeEntity.id === gc.id },
-                    ]}
-                    onClick={() => {
-                      setSwitcherOpen(false);
-                      props.onChangeEntity({ kind: 'group', id: gc.id });
-                      props.onChangeSession(undefined);
-                    }}
-                  >
-                    <GroupAvatar members={resolveGroupMembers(gc)} size="small" />
-                    <span class="project-tree-name">{gc.name}</span>
-                  </button>
-                )}
-              </For>
-            </AnchoredMenuPortal>
-          </div>
-
-          <div class="project-file-actions">
-            <button
-              type="button"
-              class="icon-button"
-              title={t('desktop.projects.newConversation')}
-              aria-label={t('desktop.projects.newConversation')}
-              onClick={() => void createFreshSession()}
-            >
-              <Icon name="squarePen" size="sm" />
-            </button>
-            <Show when={props.selection}>
-              <Show when={!props.hasSecondary}>
-                <button
-                  type="button"
-                  class="icon-button"
-                  title={t(props.chatMode === 'split' ? 'desktop.projects.modeFloating' : 'desktop.projects.modeSplit')}
-                  onClick={() => props.onChangeChatMode(props.chatMode === 'split' ? 'floating' : 'split')}
-                >
-                  <Icon name={props.chatMode === 'split' ? 'layers' : 'split'} size="sm" />
-                </button>
-              </Show>
-              <button
-                type="button"
-                class="icon-button"
-                title={t('desktop.projects.modeMinimize')}
-                aria-label={t('desktop.projects.modeMinimize')}
-                onClick={() => props.onChangeChatMode('minimized')}
-              >
-                <Icon name="down" size="sm" />
-              </button>
-            </Show>
-          </div>
-        </div>
+        <ProjectChatHeaderBar
+          activeEntity={props.activeEntity}
+          currentBot={currentBot()}
+          currentGroup={currentGroup()}
+          currentName={currentName()}
+          boundBots={boundBots()}
+          boundGroups={boundGroups()}
+          resolveGroupMembers={resolveGroupMembers}
+          conversations={projectConversations.data()?.conversations ?? []}
+          effectiveSessionId={effectiveSessionId()}
+          selection={props.selection}
+          hasSecondary={props.hasSecondary}
+          chatMode={props.chatMode}
+          onStartFloatingDrag={startFloatingDrag}
+          onChangeEntity={props.onChangeEntity}
+          onChangeSession={props.onChangeSession}
+          onCreateFreshSession={() => void createFreshSession()}
+          onChangeChatMode={props.onChangeChatMode}
+        />
 
         <Show when={draft()} keyed>
           {(target) => (

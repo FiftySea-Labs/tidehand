@@ -12,6 +12,7 @@ import { Action, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { LiveForm } from '../../ui/live';
 import { createKeyedEffect } from '../../ui/reactivity';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
 import { exportBotSessionMarkdown } from '../bots/page/bot-page-actions';
 import type { Bot } from '../bots/live-types';
@@ -179,6 +180,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
       localQuery: hasQuery() && !isServerSearchFresh() ? query() : undefined,
       activeSessionId: props.activeSessionId,
       showSystemExpanded: isSystemExpanded(),
+      hideRedundantEmpty: !hasQuery(),
     }),
   );
 
@@ -698,10 +700,10 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
           aria-label={t('desktop.projects.newConversation')}
           onClick={handleNewClick}
         >
-          <Icon name="plus" size="sm" />
+          <Icon name="squarePen" size="sm" />
         </button>
 
-        <Show when={globalRemovableEmpty().length >= 2}>
+        <Show when={globalRemovableEmpty().length >= 1}>
           <button
             ref={railMoreBtnRef}
             type="button"
@@ -764,24 +766,42 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
       <Show when={showSecondaryFilterRow()}>
         <div class="project-conv-scope-bar">
           <Show when={boundEntities().length > 1}>
-            <button
-              type="button"
-              class={['project-filter-pill', { 'is-active': entityFilter() === 'all' }]}
-              onClick={() => setEntityFilter('all')}
+            <Show
+              when={boundEntities().length > 2}
+              fallback={
+                <>
+                  <button
+                    type="button"
+                    class={['project-filter-pill', { 'is-active': entityFilter() === 'all' }]}
+                    onClick={() => setEntityFilter('all')}
+                  >
+                    {t('desktop.projects.allMembers')}
+                  </button>
+                  <For each={boundEntities()}>
+                    {(chip) => (
+                      <button
+                        type="button"
+                        class={['project-filter-pill', { 'is-active': entityFilter() === chip.id }]}
+                        onClick={() => setEntityFilter(chip.id)}
+                      >
+                        {chip.name}
+                      </button>
+                    )}
+                  </For>
+                </>
+              }
             >
-              {t('desktop.projects.allMembers')}
-            </button>
-            <For each={boundEntities()}>
-              {(chip) => (
-                <button
-                  type="button"
-                  class={['project-filter-pill', { 'is-active': entityFilter() === chip.id }]}
-                  onClick={() => setEntityFilter(chip.id)}
-                >
-                  {chip.name}
-                </button>
-              )}
-            </For>
+              <SelectMenu
+                variant="compact"
+                value={entityFilter()}
+                options={[
+                  { value: 'all', label: t('desktop.projects.allMembers') },
+                  ...boundEntities().map((e) => ({ value: e.id, label: e.name })),
+                ]}
+                onChange={setEntityFilter}
+                ariaLabel={t('desktop.projects.allMembers')}
+              />
+            </Show>
           </Show>
           <Show when={props.openedFileRelPath}>
             {(relPath) => (

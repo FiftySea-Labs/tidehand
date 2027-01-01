@@ -6,6 +6,7 @@ import { toast } from '../../ui/toast';
 import type { ProjectEditorMode } from './editor/ProjectMarkdownEditor';
 import { appendClippedPdfQuoteToNotes, formatClippedPdfQuoteMarkdown } from './editor/projectReadingActions';
 import type { ProjectFileReadResult } from './live-types';
+import { useProjectPartition } from './project-file-query';
 import { IMAGE_EXTS } from './project-file-utils';
 
 /**
@@ -16,6 +17,7 @@ export function useProjectCompanionNotes(params: {
   projectId: () => string;
   file: () => ProjectFileReadResult | undefined;
   canWrite: () => boolean;
+  autoSaveEnabled?: () => boolean;
   pdfPageAnchor: () => number;
   onEnsurePdfSplit: () => void;
   onSavingChange: (saving: boolean) => void;
@@ -23,10 +25,12 @@ export function useProjectCompanionNotes(params: {
   onRefreshParentFile: () => void;
 }) {
   const { t } = usePreferences();
+  const partition = useProjectPartition(params.projectId);
   const [notesDraft, setNotesDraft] = createSignal('');
   const [notesEditing, setNotesEditing] = createSignal(false);
   const [notesMode, setNotesMode] = createSignal<ProjectEditorMode>('live_preview');
   const [notesDirty, setNotesDirty] = createSignal(false);
+  const [notesComposing, setNotesComposing] = createSignal(false);
   const [localOverlay, setLocalOverlay] = createSignal<{ relPath: string; content: string; sha256?: string }>();
   let writeChain: Promise<unknown> = Promise.resolve();
 
@@ -50,41 +54,49 @@ export function useProjectCompanionNotes(params: {
   const companionNotesQuery = createHostQuery<ProjectFileReadResult>(
     'projects.files.read',
     () => {
-      const f = params.file();
       const rel = companionNotesRelPath();
-      const overlay = localOverlay();
-      const existsOnDisk = Boolean(f?.capability.companionNotesRelPath) || Boolean(overlay && overlay.relPath === rel);
-      if (!existsOnDisk || !rel) return undefined;
+      if (!rel) return undefined;
       return { projectId: params.projectId(), relPath: rel };
     },
     false,
+    { partition },
   );
 
   const effectiveContent = createMemo(() => {
     const rel = companionNotesRelPath();
     const overlay = localOverlay();
     if (overlay && overlay.relPath === rel) return overlay.content;
-    return companionNotesQuery.data()?.content;
+    const loaded = companionNotesQuery.data();
+    if (loaded && (!loaded.relPath || loaded.relPath === rel)) return loaded.content;
+    return undefined;
   });
 
   const effectiveSha256 = createMemo(() => {
     const rel = companionNotesRelPath();
     const overlay = localOverlay();
     if (overlay && overlay.relPath === rel && overlay.sha256) return overlay.sha256;
-    return companionNotesQuery.data()?.sha256 ?? '';
+    const loaded = companionNotesQuery.data();
+    if (loaded && (!loaded.relPath || loaded.relPath === rel)) return loaded.sha256 ?? '';
+    return '';
   });
 
   const exists = createMemo(() => {
     const f = params.file();
     const rel = companionNotesRelPath();
     const overlay = localOverlay();
-    return Boolean(f?.capability.companionNotesRelPath) || Boolean(overlay && overlay.relPath === rel);
+    const loaded = companionNotesQuery.data();
+    return (
+      Boolean(f?.capability.companionNotesRelPath) ||
+      Boolean(overlay && overlay.relPath === rel) ||
+      Boolean(loaded && (!loaded.relPath || loaded.relPath === rel) && typeof loaded.content === 'string')
+    );
   });
 
   function resetForSelection() {
     setNotesEditing(false);
     setNotesMode('live_preview');
     setNotesDirty(false);
+    setNotesComposing(false);
     setLocalOverlay(undefined);
   }
 
@@ -97,7 +109,7 @@ export function useProjectCompanionNotes(params: {
       const suffix = t('desktop.projects.pdfNotesHeadingSuffix');
       const existing = effectiveContent();
       setNotesDraft(existing ?? `# ${stem} ${suffix}\n\n- [p.${params.pdfPageAnchor()}] `);
-      setNotesDirty(existing === undefined);
+      setNotesDirty(false);
       setNotesEditing(true);
     }
   }
@@ -105,12 +117,31 @@ export function useProjectCompanionNotes(params: {
   function cancelEdit() {
     setNotesEditing(false);
     setNotesDirty(false);
+    setNotesComposing(false);
   }
 
   function changeDraft(val: string) {
     setNotesDraft(val);
     setNotesDirty(val !== (effectiveContent() ?? ''));
   }
+
+  createEffect(
+    () => ({
+      auto: params.autoSaveEnabled ? params.autoSaveEnabled() : false,
+      editing: notesEditing(),
+      dirty: notesDirty(),
+      composing: notesComposing(),
+      draft: notesDraft(),
+      canWrite: params.canWrite(),
+    }),
+    (s) => {
+      if (!s.auto || !s.editing || !s.dirty || s.composing || !s.canWrite) return;
+      const timer = window.setTimeout(() => {
+        void save({ exitEdit: false, silent: true });
+      }, 1500);
+      return () => window.clearTimeout(timer);
+    },
+  );
 
   function save(opts?: { exitEdit?: boolean; silent?: boolean }): Promise<boolean> {
     const targetProjectId = params.projectId();
@@ -280,6 +311,7 @@ export function useProjectCompanionNotes(params: {
     mode: notesMode,
     dirty: notesDirty,
     setDirty: setNotesDirty,
+    setComposing: setNotesComposing,
     refresh,
     resetForSelection,
     startEdit,
@@ -301,6 +333,7 @@ export type ProjectCompanionNotesController = ReturnType<typeof useProjectCompan
 export function useProjectPdfViewState(params: {
   selectionKey: () => string;
   file: () => ProjectFileReadResult | undefined;
+  companionNotesExists?: () => boolean;
   targetPage: () => number | undefined;
   targetPageSeq: () => number | undefined;
   onOpenExternalCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
@@ -310,6 +343,7 @@ export function useProjectPdfViewState(params: {
   const [pageJumpSeq, setPageJumpSeq] = createSignal<number>(0);
   const [totalPages, setTotalPages] = createSignal<number>(0);
   let pickedFor: string | undefined;
+  let userChangedViewFor: string | undefined;
   let lastSelectionKey = untrack(params.selectionKey);
   let lastConsumedExternalSeq = 0;
 
@@ -325,6 +359,7 @@ export function useProjectPdfViewState(params: {
       if (switched) {
         lastSelectionKey = selKey;
         pickedFor = undefined;
+        userChangedViewFor = undefined;
         setTotalPages(0);
         if (!page || seq <= 0 || seq === lastConsumedExternalSeq) {
           setPageAnchor(1);
@@ -340,14 +375,20 @@ export function useProjectPdfViewState(params: {
     },
   );
 
-  // Pick smart default PDF view once per opened PDF: Split when notes exist, Source when clean PDF.
+  // Pick smart default PDF view once per opened PDF: Split when notes exist (including async probe), Source when clean PDF.
   createEffect(
-    () => params.file(),
-    (f) => {
+    () => ({ f: params.file(), probedExists: Boolean(params.companionNotesExists?.()) }),
+    ({ f, probedExists }) => {
       if (f?.ext.toLowerCase() !== '.pdf') return;
-      if (pickedFor === f.relPath) return;
-      pickedFor = f.relPath;
-      setPdfView(f.capability.companionNotesRelPath ? 'split' : 'source');
+      const hasNotes = Boolean(f.capability.companionNotesRelPath) || probedExists;
+      if (pickedFor !== f.relPath) {
+        pickedFor = f.relPath;
+        setPdfView(hasNotes ? 'split' : 'source');
+        return;
+      }
+      if (hasNotes && userChangedViewFor !== f.relPath && untrack(pdfView) === 'source') {
+        setPdfView('split');
+      }
     },
   );
 
@@ -368,7 +409,10 @@ export function useProjectPdfViewState(params: {
 
   return {
     view: pdfView,
-    setView: setPdfView,
+    setView: (next: 'source' | 'split' | 'notes') => {
+      userChangedViewFor = params.file()?.relPath;
+      setPdfView(next);
+    },
     pageAnchor,
     setPageAnchor,
     pageJumpSeq,

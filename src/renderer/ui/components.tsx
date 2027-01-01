@@ -222,6 +222,9 @@ export function Modal(
   const opener = document.activeElement;
   onSettled(() => dialog.showModal());
 
+  let notifiedClose = false;
+  const isDialogOpen = () => Boolean(dialog && (dialog.open || dialog.hasAttribute('open')));
+
   function clearCloseTimer() {
     if (closeTimer !== undefined) {
       clearTimeout(closeTimer);
@@ -229,10 +232,15 @@ export function Modal(
     }
   }
 
+  function closeNativeDialog() {
+    dialog.close();
+    if (!notifiedClose) restoreFocus();
+  }
+
   function finalizeClose() {
     clearCloseTimer();
-    if (dialog.open) {
-      dialog.close();
+    if (isDialogOpen()) {
+      closeNativeDialog();
     } else {
       restoreFocus();
     }
@@ -240,25 +248,65 @@ export function Modal(
 
   function requestClose() {
     if (props.preventDismiss || closing()) return;
-    if (!dialog.open) {
+    if (!isDialogOpen()) {
       restoreFocus();
       return;
     }
     setClosing(true);
     if (!canAnimateDialogExit(dialog)) {
-      dialog.close();
+      closeNativeDialog();
       return;
     }
     closeTimer = setTimeout(finalizeClose, MODAL_EXIT_FALLBACK_MS);
   }
 
   function restoreFocus() {
+    if (notifiedClose) return;
+    notifiedClose = true;
     clearCloseTimer();
     props.onClose();
     if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
   }
 
   onCleanup(clearCloseTimer);
+
+  createEffect(
+    () => !props.preventDismiss,
+    (dismissible) => {
+      if (!dismissible || typeof window === 'undefined') return;
+      const onWindowKeyDown = (event: KeyboardEvent) => {
+        if (
+          event.key !== 'Escape' ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          event.defaultPrevented ||
+          closing() ||
+          !isDialogOpen()
+        ) {
+          return;
+        }
+        const allOpenDialogs = document.querySelectorAll('dialog[open]');
+        if (allOpenDialogs.length > 0 && allOpenDialogs[allOpenDialogs.length - 1] !== dialog) return;
+        if (
+          document.querySelector(
+            '.anchored-menu-portal:not([data-state="exiting"]), .select-menu-popover:not([data-state="exiting"]), .select-menu-portal:not([data-state="exiting"])',
+          )
+        ) {
+          return;
+        }
+        const inlineDismissBtn = dialog.querySelector<HTMLButtonElement>('[data-escape-dismiss="true"]');
+        if (inlineDismissBtn) {
+          event.preventDefault();
+          inlineDismissBtn.click();
+          return;
+        }
+        event.preventDefault();
+        requestClose();
+      };
+      window.addEventListener('keydown', onWindowKeyDown);
+      return () => window.removeEventListener('keydown', onWindowKeyDown);
+    },
+  );
 
   return (
     <dialog

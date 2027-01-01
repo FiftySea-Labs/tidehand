@@ -151,6 +151,23 @@ describe('project-conversations helpers', () => {
       ['old-empty-1', 'old-empty-3'],
     );
 
+    const hiddenEmptyTab = partitionProjectConversations({
+      conversations: list,
+      filterTab: 'all',
+      activeSessionId: 'old-empty-2',
+      hideRedundantEmpty: true,
+      nowMs: now,
+    });
+    const visibleIds = hiddenEmptyTab.recencyGroups.flatMap((g) => g.items.map((c) => c.sessionId));
+    assert.equal(hiddenEmptyTab.counts.all, 4);
+    assert.equal(visibleIds.includes('old-empty-2'), true);
+    assert.equal(visibleIds.includes('old-empty-1'), false);
+    assert.equal(visibleIds.includes('old-empty-3'), false);
+    assert.deepEqual(
+      hiddenEmptyTab.removableEmpty.map((c) => c.sessionId),
+      ['old-empty-1', 'old-empty-3'],
+    );
+
     const fileScoped = partitionProjectConversations({
       conversations: list,
       filterTab: 'all',

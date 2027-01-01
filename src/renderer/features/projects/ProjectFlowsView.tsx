@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
@@ -23,6 +24,24 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
   const [createOpen, setCreateOpen] = createSignal(false);
   const [newFlowName, setNewFlowName] = createSignal('');
   const [newFlowGoal, setNewFlowGoal] = createSignal('');
+  const [moreMenuFlow, setMoreMenuFlow] = createSignal<{ id: string; anchor: HTMLElement }>();
+
+  function formatFlowStatus(status: string): { label: string; dotClass: string } {
+    const s = status.toLowerCase();
+    if (s === 'succeeded' || s === 'completed') {
+      return { label: t('desktop.projects.flowStatusSucceeded'), dotClass: 'is-ok' };
+    }
+    if (s === 'running') {
+      return { label: t('desktop.projects.flowStatusRunning'), dotClass: 'is-running' };
+    }
+    if (s.startsWith('waiting') || s === 'paused') {
+      return { label: t('desktop.projects.flowStatusWaiting'), dotClass: 'is-quiet' };
+    }
+    if (s === 'failed' || s === 'error') {
+      return { label: t('desktop.projects.flowStatusFailed'), dotClass: 'is-fail' };
+    }
+    return { label: status, dotClass: 'is-quiet' };
+  }
 
   const runsQuery = createHostQuery<FlowRunLite[] | { runs?: FlowRunLite[] }>('runs.list', () => ({}), false);
 
@@ -72,6 +91,7 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
   }
 
   async function handleUnlinkFlow(flowId: string) {
+    setMoreMenuFlow(undefined);
     try {
       await invoke('projects.unlinkEntity', {
         projectId: props.project.id,
@@ -79,6 +99,20 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
         entityId: flowId,
       });
       refreshHostViews();
+      toast.info(t('desktop.projects.unlinkFlow'), {
+        duration: 5000,
+        action: {
+          label: t('common.action.undo'),
+          accent: true,
+          onClick: () => {
+            void invoke('projects.linkEntity', {
+              projectId: props.project.id,
+              entityKind: 'flow',
+              entityId: flowId,
+            }).then(() => refreshHostViews());
+          },
+        },
+      });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -178,7 +212,20 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
                   <div style={{ 'min-width': 0 }}>
                     <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
                       <span style={{ 'font-weight': 600, 'font-size': '14px' }}>{flow.name}</span>
-                      <Show when={latestRun()}>{(run) => <span class="project-tree-tag">{run().status}</span>}</Show>
+                      <Show when={latestRun()}>
+                        {(run) => {
+                          const meta = () => formatFlowStatus(run().status);
+                          return (
+                            <span
+                              class="project-tree-tag"
+                              style={{ display: 'inline-flex', 'align-items': 'center', gap: '5px' }}
+                            >
+                              <span class={['project-health-dot', meta().dotClass]} />
+                              <span>{meta().label}</span>
+                            </span>
+                          );
+                        }}
+                      </Show>
                     </div>
                     <div class="project-conv-meta">{flow.goal || flow.id}</div>
                   </div>
@@ -195,11 +242,16 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
                       <button
                         type="button"
                         class="icon-button"
-                        title={t('desktop.projects.unlinkFlow')}
-                        aria-label={t('desktop.projects.unlinkFlow')}
-                        onClick={() => void handleUnlinkFlow(flow.id)}
+                        title={t('common.action.moreActions')}
+                        aria-label={t('common.action.moreActions')}
+                        aria-haspopup="menu"
+                        aria-expanded={moreMenuFlow()?.id === flow.id ? 'true' : 'false'}
+                        onClick={(e) => {
+                          const anchor = e.currentTarget;
+                          setMoreMenuFlow((cur) => (cur?.id === flow.id ? undefined : { id: flow.id, anchor }));
+                        }}
                       >
-                        <Icon name="close" size="xs" />
+                        <Icon name="more" size="xs" />
                       </button>
                     </Show>
                   </div>
@@ -208,6 +260,28 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
             }}
           </For>
         </Show>
+        <AnchoredMenuPortal
+          open={Boolean(moreMenuFlow())}
+          anchorEl={moreMenuFlow()?.anchor}
+          align="end"
+          minWidth={164}
+          class="project-portal-menu"
+          onClose={() => setMoreMenuFlow(undefined)}
+        >
+          <Show when={moreMenuFlow()}>
+            {(target) => (
+              <button
+                type="button"
+                role="menuitem"
+                class="project-popover-item"
+                onClick={() => void handleUnlinkFlow(target().id)}
+              >
+                <Icon name="close" size="sm" />
+                <span>{t('desktop.projects.unlinkFlow')}</span>
+              </button>
+            )}
+          </Show>
+        </AnchoredMenuPortal>
       </div>
 
       <Show when={createOpen()}>
@@ -216,14 +290,14 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
             <Field
               label={t('desktop.projects.colName')}
               value={newFlowName()}
-              placeholder="Weekly Portfolio Review"
+              placeholder={t('desktop.projects.flowPlaceholderName')}
               onInput={setNewFlowName}
               required
             />
             <Field
               label={t('desktop.projects.flowGoalLabel')}
               value={newFlowGoal()}
-              placeholder="Summarize weekly changes across 02-Targets and 05-Journal"
+              placeholder={t('desktop.projects.flowPlaceholderGoal')}
               onInput={setNewFlowGoal}
             />
             <div class="project-modal-actions">

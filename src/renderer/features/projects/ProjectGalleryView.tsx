@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { ProjectFileEntry } from '../../../shared/projects';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -26,6 +26,7 @@ export function ProjectGalleryView(props: {
   const [thumbs, setThumbs] = createSignal<Record<string, string>>({});
   const [analyzingPath, setAnalyzingPath] = createSignal<string>();
   const [selectMode, setSelectMode] = createSignal(false);
+  const [mediaFilter, setMediaFilter] = createSignal<'images' | 'all'>('images');
   const [selectedPaths, setSelectedPaths] = createSignal<string[]>([]);
   const [batchProgress, setBatchProgress] = createSignal<{ done: number; total: number }>();
   let batchCancelRequested = false;
@@ -38,6 +39,14 @@ export function ProjectGalleryView(props: {
     props.entries.filter((e) => e.kind === 'file' && IMAGE_EXTS.has(e.ext.toLowerCase())),
   );
 
+  const hasMixedEntries = createMemo(() => imageEntries().length > 0 && imageEntries().length < props.entries.length);
+
+  const displayedEntries = createMemo(() => {
+    if (selectMode()) return imageEntries();
+    if (hasMixedEntries() && mediaFilter() === 'images') return imageEntries();
+    return props.entries;
+  });
+
   createEffect(
     () => ({
       projectId: props.projectId,
@@ -46,9 +55,13 @@ export function ProjectGalleryView(props: {
     ({ projectId, imageRelPaths }) => {
       const validSet = new Set(imageRelPaths);
       setSelectedPaths((prev) => prev.filter((p) => validSet.has(p)));
-      if (imageRelPaths.length === 0) return;
+      if (imageRelPaths.length === 0) {
+        setSelectMode(false);
+        return;
+      }
       let cancelled = false;
-      const missing = imageRelPaths.filter((rel) => !thumbs()[rel]);
+      const currentThumbs = untrack(thumbs);
+      const missing = imageRelPaths.filter((rel) => !currentThumbs[rel]);
       if (missing.length === 0) return;
 
       void Promise.all(
@@ -181,23 +194,44 @@ export function ProjectGalleryView(props: {
 
   return (
     <div class="project-folder-gallery-wrap">
-      <Show when={props.canWrite && imageEntries().length > 0}>
+      <Show when={selectMode() || hasMixedEntries() || (props.canWrite && imageEntries().length > 0)}>
         <div class="project-gallery-batch-bar">
-          <button
-            type="button"
-            class={['project-ghost-btn', { 'is-active': selectMode() }]}
-            disabled={Boolean(batchProgress())}
-            onClick={() => {
-              const next = !selectMode();
-              setSelectMode(next);
-              if (!next) setSelectedPaths([]);
-            }}
-          >
-            <Icon name={selectMode() ? 'check' : 'layers'} size="xs" />
-            <span>
-              {t(selectMode() ? 'desktop.projects.gallerySelectDone' : 'desktop.projects.gallerySelectToggle')}
-            </span>
-          </button>
+          <Show when={hasMixedEntries() && !selectMode()}>
+            <div class="project-filter-pills">
+              <button
+                type="button"
+                class={['project-filter-pill', { 'is-active': mediaFilter() === 'images' }]}
+                onClick={() => setMediaFilter('images')}
+              >
+                {t('desktop.projects.galleryFilterImages', { count: imageEntries().length })}
+              </button>
+              <button
+                type="button"
+                class={['project-filter-pill', { 'is-active': mediaFilter() === 'all' }]}
+                onClick={() => setMediaFilter('all')}
+              >
+                {t('desktop.projects.galleryFilterAll', { count: props.entries.length })}
+              </button>
+            </div>
+          </Show>
+
+          <Show when={props.canWrite && imageEntries().length > 0}>
+            <button
+              type="button"
+              class={['project-ghost-btn', { 'is-active': selectMode() }]}
+              disabled={Boolean(batchProgress())}
+              onClick={() => {
+                const next = !selectMode();
+                setSelectMode(next);
+                if (!next) setSelectedPaths([]);
+              }}
+            >
+              <Icon name={selectMode() ? 'check' : 'layers'} size="xs" />
+              <span>
+                {t(selectMode() ? 'desktop.projects.gallerySelectDone' : 'desktop.projects.gallerySelectToggle')}
+              </span>
+            </button>
+          </Show>
 
           <Show when={selectMode()}>
             <span class="project-gallery-batch-count">
@@ -248,7 +282,7 @@ export function ProjectGalleryView(props: {
       </Show>
 
       <div class="project-folder-gallery">
-        <For each={props.entries}>
+        <For each={displayedEntries()}>
           {(entry) => {
             const isImage = () => entry.kind === 'file' && IMAGE_EXTS.has(entry.ext.toLowerCase());
             const thumbSrc = () => thumbs()[entry.relPath];

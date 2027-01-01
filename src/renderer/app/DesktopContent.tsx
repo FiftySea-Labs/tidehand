@@ -10,6 +10,11 @@ import { closeSubagentDrilldown } from '../shared/execution/subagent-drilldown-s
 import { ErrorNotice, Loading } from '../ui/live';
 import { Action, Empty } from '../ui/components';
 import { usePreferences } from '../i18n/preferences';
+import {
+  isProjectRecentlyDeletedInSession,
+  lastActiveProjectStorageKey,
+  reconcileRecentlyDeletedProjects,
+} from '../features/projects/project-reading';
 import { registerRoutePreloader, go, type SettingsPage } from './navigation';
 import { parseSessionsRoute } from '../features/sessions/sessions-routing';
 import { Icon } from '../ui/icons';
@@ -151,6 +156,63 @@ export function DesktopContent(props: {
   };
   const remote = useRemoteContext();
   const { t } = usePreferences();
+  const lastActiveStorageKey = () => lastActiveProjectStorageKey(remote.activeHost());
+
+  createEffect(
+    () => ({
+      activeId: project()?.id,
+      loading: Boolean(props.projectsQuery?.loading()),
+      storageKey: lastActiveStorageKey(),
+      liveIds: new Set(props.projects.map((p) => p.id)),
+    }),
+    ({ activeId, loading, storageKey, liveIds }) => {
+      if (!loading) reconcileRecentlyDeletedProjects(liveIds);
+      if (!activeId || loading || isProjectRecentlyDeletedInSession(activeId)) return;
+      try {
+        window.localStorage.setItem(storageKey, activeId);
+      } catch {
+        // Ignore storage errors.
+      }
+    },
+  );
+
+  createEffect(
+    () => ({
+      isBareProjectsRoute: props.page === 'projects' && !props.parts[1],
+      loading: Boolean(props.projectsQuery?.loading()),
+      hasError: Boolean(props.projectsQuery?.error()),
+      list: props.projects,
+      storageKey: lastActiveStorageKey(),
+      offlineRestricted: Boolean(
+        remote.activeHost() &&
+          remote.activeHost()?.connectionState.kind !== 'online' &&
+          !remote.activeHost()?.effectiveAcl?.isOwner,
+      ),
+    }),
+    ({ isBareProjectsRoute, loading, hasError, list, storageKey, offlineRestricted }) => {
+      if (!isBareProjectsRoute || loading || hasError || offlineRestricted) return;
+      const activeProjects = list.filter((item) => !item.archived && !isProjectRecentlyDeletedInSession(item.id));
+      let savedId: string | null = null;
+      try {
+        savedId = window.localStorage.getItem(storageKey);
+      } catch {
+        savedId = null;
+      }
+      const matchedSaved = savedId ? activeProjects.find((item) => item.id === savedId) : undefined;
+      if (savedId && !matchedSaved) {
+        try {
+          window.localStorage.removeItem(storageKey);
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+      const target = matchedSaved ?? activeProjects[0];
+      if (target) {
+        go(`projects/${encodeURIComponent(target.id)}`, { replace: true });
+      }
+    },
+  );
+
   let lastDrilldownScopeKey: string | undefined;
   createEffect(
     () => `${remote.activeHost()?.hostId ?? 'local'}|${props.page}|${props.parts.join('/')}`,

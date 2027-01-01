@@ -506,15 +506,53 @@
   font-weight: 600;
 }
 
-.project-create-folder-row {
+.project-create-form {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  flex-direction: column;
+  max-height: min(74vh, 620px);
+  min-height: 0;
+  gap: 0;
 }
 
-.project-create-folder-row > :first-child {
+.project-create-scroll-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  padding-right: 4px;
+  padding-bottom: 8px;
+}
+
+.project-create-identity-row,
+.project-create-folder-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.project-create-text-input {
   flex: 1;
   min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--field-line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  outline: none;
+}
+
+.project-create-text-input:focus {
+  border-color: var(--field-line-focus);
+}
+
+.project-create-sticky-footer {
+  flex-shrink: 0;
+  padding-top: 12px;
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
 }
 
 .project-modal-actions {
@@ -526,6 +564,7 @@
 }
 
 .sidebar-project-row:hover .project-tree-more,
-.sidebar-project-row:focus-within .project-tree-more {
+.sidebar-project-row:focus-within .project-tree-more,
+.sidebar-project-row.is-menu-open .project-tree-more {
   opacity: 1;
 }

@@ -74,7 +74,7 @@ export function ProjectFolderView(props: {
   }
 
   return (
-    <div class="project-doc-measure">
+    <div class="project-folder-list-stage">
       <div class="project-folder-filter-bar">
         <input
           type="search"

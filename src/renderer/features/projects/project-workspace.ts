@@ -118,6 +118,7 @@ export function createProjectWorkspace(options: {
   tabs: TabState;
   open: (entry: Entry) => void;
   session: (id: string) => void;
+  openSettings?: () => void;
   restore: (entry: Entry, secondary?: Entry) => void;
   blocked: () => boolean;
 }) {
@@ -194,9 +195,10 @@ export function createProjectWorkspace(options: {
       const applyHash = () => {
         const target = consumeProjectHashParams(id);
         if (!target) return;
-        // A rejected file target must stop even an already pending restore.
-        // A click can resume normal history after Clear, but never after a host mismatch.
-        interrupt();
+        // Only interrupt saved-tab restoration when the deep link overrides the active file/session/host.
+        // Pure `?settings=1` must open Project Settings while keeping the project's saved workspace tabs intact.
+        const overridesWorkspace = Boolean(target.file || target.sessionId || target.hostId !== undefined);
+        if (overridesWorkspace) interrupt();
         if (target.hostId !== undefined && target.file) startIndependentDraftWindow();
         rejectedTarget = target.hostId !== undefined && target.hostId !== (remote.activeHost()?.hostId ?? 'local');
         if (rejectedTarget) {
@@ -205,6 +207,7 @@ export function createProjectWorkspace(options: {
         }
         if (target.file) options.open({ kind: 'file', relPath: target.file });
         if (target.sessionId) options.session(target.sessionId);
+        if (target.openSettings) options.openSettings?.();
       };
       applyHash();
       let disabled = false;

@@ -101,14 +101,7 @@ export function ProjectConversationRow(props: {
             <Show
               when={props.runtimeState !== 'idle'}
               fallback={
-                <Show
-                  when={props.conv.purpose === 'schedule'}
-                  fallback={
-                    <Show when={props.current}>
-                      <span class="session-current-dot" aria-hidden="true" />
-                    </Show>
-                  }
-                >
+                <Show when={props.conv.purpose === 'schedule'}>
                   <span class="session-row-leading-icon">
                     <Icon name="clock" size="xs" />
                   </span>

@@ -45,7 +45,7 @@ export function ProjectStageWorkspace(props: {
   onOpenConversation: (conv: ProjectConversationSummary) => void;
   onOpenSearchWithQuery: (q: string) => void;
   onAskAiSelection: (payload: { relPath: string; selectedText: string; promptPrefix: string }) => void;
-  onQuoteFileToChat: (relPath: string) => void;
+  onQuoteFileToChat: (relPath: string, kind?: 'file' | 'dir') => void;
   onDirtyChange: (dirty: boolean, companion?: string) => void;
   onFileMutated: () => void;
   onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;

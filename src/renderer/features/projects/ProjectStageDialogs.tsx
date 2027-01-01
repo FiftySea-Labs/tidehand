@@ -1,14 +1,16 @@
-import { Match, Show, Switch } from 'solid-js';
+import { For, Match, Show, Switch } from 'solid-js';
 import type { ProjectManifestV1, ProjectWordCountSummary } from '../../../shared/projects';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
-import { Modal } from '../../ui/components';
+import { Action, Modal } from '../../ui/components';
+import { Icon } from '../../ui/icons';
 import type { ProjectActiveSelection, ProjectFileEntry, ProjectFolderViewMode } from './live-types';
 import { ProjectConflictModal } from './ProjectConflictModal';
 import { ProjectFolderCalendarView } from './ProjectFolderCalendarView';
 import { ProjectFolderTableView } from './ProjectFolderTableView';
 import { ProjectFolderView } from './ProjectFolderView';
 import { ProjectGalleryView } from './ProjectGalleryView';
+import { ProjectHoverPreviewCard, type WikiLinkHoverPreviewState } from './ProjectHoverPreviewCard';
 
 export function ProjectFolderStageBody(props: {
   hostId?: string;
@@ -37,10 +39,10 @@ export function ProjectFolderStageBody(props: {
   };
 
   return (
-    <>
+    <div class="project-folder-stage-wide">
       <Show when={summary()?.fileCount ? summary() : undefined}>
         {(s) => (
-          <div class="project-doc-measure project-word-summary-strip">
+          <div class="project-word-summary-strip">
             <div class="project-word-summary-row">
               <span class="project-word-num">
                 {t('desktop.projects.wordCountSummary', {
@@ -89,39 +91,39 @@ export function ProjectFolderStageBody(props: {
           />
         </Match>
         <Match when={props.folderMode === 'gallery'}>
-          <div class="project-doc-measure">
-            <ProjectGalleryView
-              projectId={props.projectId}
-              entries={[...props.entries]}
-              canWrite={props.canWrite}
-              onSelectEntry={props.onSelectEntry}
-              onMutated={props.onMutated}
-            />
-          </div>
+          <ProjectGalleryView
+            projectId={props.projectId}
+            entries={[...props.entries]}
+            canWrite={props.canWrite}
+            onSelectEntry={props.onSelectEntry}
+            onMutated={props.onMutated}
+          />
         </Match>
         <Match when={props.folderMode === 'table'}>
-          <div class="project-doc-measure">
-            <ProjectFolderTableView
-              projectId={props.projectId}
-              entries={[...props.entries]}
-              canWrite={props.canWrite}
-              canManage={props.canManage}
-              onSelectEntry={props.onSelectEntry}
-              onMutated={props.onMutated}
-            />
-          </div>
+          <ProjectFolderTableView
+            projectId={props.projectId}
+            entries={[...props.entries]}
+            canWrite={props.canWrite}
+            canManage={props.canManage}
+            onSelectEntry={props.onSelectEntry}
+            onMutated={props.onMutated}
+          />
         </Match>
         <Match when={true}>
           <ProjectFolderView entries={[...props.entries]} mode="list" onSelectEntry={props.onSelectEntry} />
         </Match>
       </Switch>
-    </>
+    </div>
   );
 }
 
 export function ProjectStageDialogs(props: {
   relPath: string;
   saving: boolean;
+  hoverPreview?: WikiLinkHoverPreviewState;
+  onOpenHoverPreview?: (relPath: string) => void;
+  onKeepHoverOpen?: () => void;
+  onDismissHover?: () => void;
   lightboxImage?: { url: string; alt: string };
   onCloseLightbox: () => void;
   conflictState?: { diskContent: string; diskSha256: string; localContent: string };
@@ -134,6 +136,14 @@ export function ProjectStageDialogs(props: {
 
   return (
     <>
+      <Show when={props.onOpenHoverPreview && props.onKeepHoverOpen && props.onDismissHover}>
+        <ProjectHoverPreviewCard
+          preview={props.hoverPreview}
+          onOpen={(relPath) => props.onOpenHoverPreview?.(relPath)}
+          onKeepOpen={() => props.onKeepHoverOpen?.()}
+          onDismiss={() => props.onDismissHover?.()}
+        />
+      </Show>
       <Show when={props.lightboxImage}>
         {(img) => (
           <Modal title={img().alt || t('desktop.projects.imagePreview')} onClose={props.onCloseLightbox}>
@@ -159,5 +169,48 @@ export function ProjectStageDialogs(props: {
         )}
       </Show>
     </>
+  );
+}
+
+export function ProjectAmbiguousFileModal(props: {
+  pick?: {
+    queryName: string;
+    candidates: Array<{ relativePath: string; displayPath: string }>;
+    lineStart?: number;
+    lineEnd?: number;
+  };
+  onSelect: (relativePath: string, lineStart?: number, lineEnd?: number) => void;
+  onClose: () => void;
+}) {
+  const { t } = usePreferences();
+  return (
+    <Show when={props.pick} keyed>
+      {(pick) => (
+        <Modal
+          title={t('desktop.bots.filesChooseMatchTitle')}
+          class="workspace-preview-candidates-modal"
+          onClose={props.onClose}
+        >
+          <p class="muted">{t('desktop.bots.filesChooseMatchHint', { name: pick.queryName })}</p>
+          <div class="workspace-preview-candidates-list">
+            <For each={pick.candidates}>
+              {(cand) => (
+                <button
+                  type="button"
+                  class="workspace-preview-candidate-btn"
+                  onClick={() => props.onSelect(cand.relativePath, pick.lineStart, pick.lineEnd)}
+                >
+                  <Icon name="fileGeneric" size="sm" />
+                  <span>{cand.displayPath}</span>
+                </button>
+              )}
+            </For>
+          </div>
+          <div class="dialog-footer-actions">
+            <Action onClick={props.onClose}>{t('desktop.base.close')}</Action>
+          </div>
+        </Modal>
+      )}
+    </Show>
   );
 }

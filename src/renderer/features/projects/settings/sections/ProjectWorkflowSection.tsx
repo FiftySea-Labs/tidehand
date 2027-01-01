@@ -114,6 +114,25 @@ export function ProjectWorkflowSection(props: {
   const extraPaths = createMemo(() => props.project.extraReadPaths ?? []);
   const docTemplates = createMemo(() => props.detail?.manifest?.documentTemplates ?? []);
 
+  const resolvedDailyPreview = createMemo(() => {
+    const raw =
+      dailyPathDraft().trim() ||
+      props.detail?.obsidianConfig?.dailyNotesPathTemplate ||
+      DEFAULT_PROJECT_DAILY_NOTE_PATH_TEMPLATE;
+    const now = new Date();
+    const yyyy = String(now.getFullYear());
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const iso = `${yyyy}-${mm}-${dd}`;
+    return raw
+      .replaceAll('{{YYYY}}', yyyy)
+      .replaceAll('{{YYYY-MM}}', `${yyyy}-${mm}`)
+      .replaceAll('{{YYYY-MM-DD}}', iso)
+      .replaceAll('{{date}}', iso)
+      .replaceAll('{{MM}}', mm)
+      .replaceAll('{{DD}}', dd);
+  });
+
   const authoringDirty = () =>
     props.access.canEditWorkflow &&
     (dailyEnabledDraft() !== isProjectDailyNoteEnabled(props.detail?.manifest?.dailyNote) ||
@@ -441,19 +460,23 @@ export function ProjectWorkflowSection(props: {
             onChange={handleToggleDailyEnabled}
           />
           <Show when={dailyEnabledDraft()}>
-            <div class="ps-field-grid">
-              <label class="ps-field-label">
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px', width: '100%' }}>
+              <label class="ps-field-label" style={{ width: '100%' }}>
                 <span>{t('desktop.projects.settingsDailyNotePath')}</span>
                 <input
                   type="text"
                   class="project-settings-input"
+                  style={{ width: '100%' }}
                   placeholder="01-Daily/{{YYYY}}/{{YYYY-MM-DD}}.md"
                   value={dailyPathDraft()}
                   disabled={!props.access.canEditWorkflow}
                   onInput={(e) => setDailyPathDraft(e.currentTarget.value)}
                 />
+                <span class="ps-row-desc ps-row-mono" style={{ 'margin-top': '2px' }}>
+                  {t('desktop.projects.settingsDailyPreviewLabel', { path: resolvedDailyPreview() })}
+                </span>
               </label>
-              <label class="ps-field-label">
+              <label class="ps-field-label" style={{ 'max-width': '280px' }}>
                 <span>{t('desktop.projects.settingsDailyNoteTitle')}</span>
                 <input
                   type="text"

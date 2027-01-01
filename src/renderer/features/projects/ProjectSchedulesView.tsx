@@ -6,8 +6,11 @@ import { usePreferences } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
+import type { Bot } from '../bots/live-types';
 import type { ProjectRecord, ProjectScheduleItem, ProjectSchedulesSummary } from './live-types';
+import { ProjectDirectoryPicker } from './settings/ProjectDirectoryPicker';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 
 function formatNextAt(ts?: number): string {
@@ -16,20 +19,56 @@ function formatNextAt(ts?: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function ProjectSchedulesView(props: { project: ProjectRecord; canManage: boolean }) {
+export function ProjectSchedulesView(props: { project: ProjectRecord; bots?: readonly Bot[]; canManage: boolean }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const [filter, setFilter] = createSignal<'all' | 'failed' | 'schedule' | 'watcher'>('all');
   const [expandedConsentKey, setExpandedConsentKey] = createSignal<string>();
+  const [dismissedConsentKeys, setDismissedConsentKeys] = createSignal<ReadonlySet<string>>(new Set());
   const [hoveredDotKey, setHoveredDotKey] = createSignal<string>();
   const [createOpen, setCreateOpen] = createSignal<'schedule' | 'watcher' | undefined>();
   const [newName, setNewName] = createSignal('');
+  const [freqPreset, setFreqPreset] = createSignal<'daily' | 'weekdays' | 'weekly' | 'custom'>('weekdays');
+  const [runTime, setRunTime] = createSignal('09:00');
   const [newCron, setNewCron] = createSignal('0 9 * * 1-5');
-  const [newRelDir, setNewRelDir] = createSignal('04-Research');
+  const [executorBotId, setExecutorBotId] = createSignal(props.project.leadBotId);
+  const [newRelDir, setNewRelDir] = createSignal('');
+  const [dirPickerOpen, setDirPickerOpen] = createSignal(false);
   const [newGlob, setNewGlob] = createSignal('**/*.pdf');
   const [newPrompt, setNewPrompt] = createSignal('');
   const [inspectItem, setInspectItem] = createSignal<ProjectScheduleItem>();
   const [showArchived, setShowArchived] = createSignal(false);
+
+  const boundBots = createMemo(() => {
+    const ids = new Set([props.project.leadBotId, ...(props.project.memberBotIds ?? [])]);
+    return (props.bots ?? []).filter((b) => ids.has(b.id) && !b.archived);
+  });
+
+  const activeExecutorBotId = createMemo(() => {
+    const cur = executorBotId();
+    const list = boundBots();
+    if (list.some((b) => b.id === cur)) return cur;
+    if (list.some((b) => b.id === props.project.leadBotId)) return props.project.leadBotId;
+    return list[0]?.id ?? props.project.leadBotId;
+  });
+
+  function openCreateModal(kind: 'schedule' | 'watcher') {
+    setExecutorBotId(props.project.leadBotId);
+    setDirPickerOpen(false);
+    setCreateOpen(kind);
+  }
+
+  function resolveCronFromPreset(): string {
+    if (freqPreset() === 'custom') return newCron().trim() || '0 9 * * 1-5';
+    const [hhRaw = '9', mmRaw = '0'] = runTime().split(':');
+    const hhParsed = Number.parseInt(hhRaw, 10);
+    const mmParsed = Number.parseInt(mmRaw, 10);
+    const hh = Math.max(0, Math.min(23, Number.isFinite(hhParsed) ? hhParsed : 9));
+    const mm = Math.max(0, Math.min(59, Number.isFinite(mmParsed) ? mmParsed : 0));
+    if (freqPreset() === 'daily') return `${mm} ${hh} * * *`;
+    if (freqPreset() === 'weekly') return `${mm} ${hh} * * 1`;
+    return `${mm} ${hh} * * 1-5`;
+  }
 
   const summary = createHostQuery<ProjectSchedulesSummary>(
     'projects.schedules.list',
@@ -118,17 +157,18 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     e.preventDefault();
     const kind = createOpen();
     if (!kind || !newName().trim() || !newPrompt().trim()) return;
+    const targetBot = activeExecutorBotId();
     try {
       if (kind === 'schedule') {
         const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
         await invoke('schedules.save', {
           name: newName().trim(),
           mode: 'bot',
-          targetId: props.project.leadBotId,
+          targetId: targetBot,
           projectId: props.project.id,
-          owner: { kind: 'bot', id: props.project.leadBotId },
+          owner: { kind: 'bot', id: targetBot },
           frequency: 'cron',
-          cronExpr: newCron().trim(),
+          cronExpr: resolveCronFromPreset(),
           timeZone,
           instruction: newPrompt().trim(),
           enabled: true,
@@ -136,7 +176,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
       } else {
         await invoke('watchers.save', {
           name: newName().trim(),
-          botId: props.project.leadBotId,
+          botId: targetBot,
           projectId: props.project.id,
           kind: 'file_added',
           relativePath: newRelDir().trim(),
@@ -146,6 +186,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
         });
       }
       setCreateOpen(undefined);
+      setDirPickerOpen(false);
       setNewName('');
       setNewPrompt('');
       summary.refresh();
@@ -212,15 +253,23 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
         </div>
 
         {/* L3 SHA-256 Automation Consent Decision Card with collapsible rule inspection */}
-        <Show when={(summary.data()?.pendingConsents?.length ?? 0) > 0}>
+        <Show
+          when={(summary.data()?.pendingConsents ?? []).filter((c) => !dismissedConsentKeys().has(c.key)).length > 0}
+        >
           <div class="project-consent-card">
             <div style={{ 'font-weight': 600, 'font-size': '14px' }}>{t('desktop.projects.pendingConsentTitle')}</div>
             <div class="project-conv-meta" style={{ 'white-space': 'normal' }}>
               {t('desktop.projects.pendingConsentDesc')}
             </div>
-            <For each={summary.data()?.pendingConsents ?? []}>
+            <For each={(summary.data()?.pendingConsents ?? []).filter((c) => !dismissedConsentKeys().has(c.key))}>
               {(item) => {
                 const isExpanded = () => expandedConsentKey() === item.key;
+                const kindLabel = () =>
+                  item.kind === 'watcher'
+                    ? t('desktop.projects.schedulesFilterWatcher')
+                    : t('desktop.projects.schedulesFilterSchedule');
+                const specObj = () =>
+                  item.spec && typeof item.spec === 'object' ? (item.spec as unknown as Record<string, unknown>) : {};
                 return (
                   <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
                     <div
@@ -234,7 +283,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                       <div>
                         <strong>{item.name}</strong>
                         <div class="project-conv-meta">
-                          {item.kind} · {item.sha256.slice(0, 12)}
+                          {kindLabel()} · {item.sha256.slice(0, 8)}
                         </div>
                       </div>
                       <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
@@ -247,6 +296,13 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                           <span>
                             {t(isExpanded() ? 'desktop.projects.hideRuleSpec' : 'desktop.projects.inspectRuleSpec')}
                           </span>
+                        </button>
+                        <button
+                          type="button"
+                          class="project-ghost-btn"
+                          onClick={() => setDismissedConsentKeys((prev) => new Set([...prev, item.key]))}
+                        >
+                          {t('desktop.projects.consentDismiss')}
                         </button>
                         <Show when={props.canManage}>
                           <button
@@ -261,7 +317,48 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                       </div>
                     </div>
                     <Collapse open={isExpanded()}>
-                      <pre class="project-consent-spec">{JSON.stringify(item.spec, null, 2)}</pre>
+                      <div class="project-l2-card" style={{ padding: '10px 12px', 'font-size': '12.5px' }}>
+                        <Show when={typeof specObj().relativePath === 'string'}>
+                          <div>
+                            <span class="project-conv-meta">{t('desktop.projects.watcherDirLabel')}: </span>
+                            <code>{String(specObj().relativePath)}</code>
+                          </div>
+                        </Show>
+                        <Show when={typeof specObj().glob === 'string'}>
+                          <div>
+                            <span class="project-conv-meta">{t('desktop.projects.watcherGlobLabel')}: </span>
+                            <code>{String(specObj().glob)}</code>
+                          </div>
+                        </Show>
+                        <Show when={typeof specObj().cronExpr === 'string'}>
+                          <div>
+                            <span class="project-conv-meta">{t('desktop.projects.schedFreqCustom')}: </span>
+                            <code>{String(specObj().cronExpr)}</code>
+                          </div>
+                        </Show>
+                        <For
+                          each={Object.entries(specObj()).filter(
+                            ([k, v]) =>
+                              !['relativePath', 'glob', 'cronExpr', 'instruction', 'kind'].includes(k) &&
+                              v !== undefined &&
+                              v !== null &&
+                              v !== '',
+                          )}
+                        >
+                          {([k, v]) => (
+                            <div>
+                              <span class="project-conv-meta">{k}: </span>
+                              <code>{typeof v === 'object' ? JSON.stringify(v) : String(v)}</code>
+                            </div>
+                          )}
+                        </For>
+                        <Show when={typeof specObj().instruction === 'string'}>
+                          <div style={{ 'margin-top': '4px' }}>
+                            <span class="project-conv-meta">{t('desktop.projects.automationPromptLabel')}: </span>
+                            <span>{String(specObj().instruction)}</span>
+                          </div>
+                        </Show>
+                      </div>
                     </Collapse>
                   </div>
                 );
@@ -289,12 +386,12 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
           <Show when={props.canManage}>
             <div style={{ display: 'flex', gap: '6px' }}>
               <Show when={!remote.isRemote()}>
-                <button type="button" class="project-ghost-btn" onClick={() => setCreateOpen('watcher')}>
+                <button type="button" class="project-ghost-btn" onClick={() => openCreateModal('watcher')}>
                   <Icon name="plus" size="xs" />
                   <span>{t('desktop.projects.newWatcher')}</span>
                 </button>
               </Show>
-              <button type="button" class="project-neutral-cta" onClick={() => setCreateOpen('schedule')}>
+              <button type="button" class="project-neutral-cta" onClick={() => openCreateModal('schedule')}>
                 <Icon name="plus" size="xs" />
                 <span>{t('desktop.projects.newSchedule')}</span>
               </button>
@@ -356,7 +453,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                   <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-shrink': 0 }}>
                     <div
                       class="project-health-dots"
-                      aria-label="Recent 7 runs"
+                      aria-label={t('desktop.projects.schedRecentRunsAria')}
                       onClick={(e) => {
                         e.stopPropagation();
                         setInspectItem(item);
@@ -396,7 +493,22 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                         }}
                       </For>
                     </div>
-                    <Show when={isSchedule()}>
+                    <Show
+                      when={isSchedule()}
+                      fallback={
+                        <button
+                          type="button"
+                          class="project-ghost-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setInspectItem(item);
+                          }}
+                        >
+                          <Icon name="eye" size="xs" />
+                          <span>{t('desktop.projects.inspectRuleSpec')}</span>
+                        </button>
+                      }
+                    >
                       <button
                         type="button"
                         class="project-ghost-btn"
@@ -489,37 +601,119 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
         {(kind) => (
           <Modal
             title={t(kind() === 'schedule' ? 'desktop.projects.newSchedule' : 'desktop.projects.newWatcher')}
-            onClose={() => setCreateOpen(undefined)}
+            onClose={() => {
+              setCreateOpen(undefined);
+              setDirPickerOpen(false);
+            }}
           >
             <form class="form" onSubmit={(e) => void submitCreateAutomation(e)}>
               <Field
                 label={t('desktop.projects.colName')}
                 value={newName()}
-                placeholder={kind() === 'schedule' ? 'Daily Pre-market Brief' : 'Digest New Research PDFs'}
+                placeholder={t(
+                  kind() === 'schedule'
+                    ? 'desktop.projects.schedPlaceholderName'
+                    : 'desktop.projects.watcherPlaceholderName',
+                )}
                 onInput={setNewName}
                 required
               />
+
+              <Show when={boundBots().length > 1}>
+                <div class="field">
+                  <span class="field-label">{t('desktop.projects.schedExecutorBotLabel')}</span>
+                  <SelectMenu
+                    value={activeExecutorBotId()}
+                    options={boundBots().map((b) => ({ value: b.id, label: b.name }))}
+                    onChange={setExecutorBotId}
+                    ariaLabel={t('desktop.projects.schedExecutorBotLabel')}
+                  />
+                </div>
+              </Show>
+
               <Show
                 when={kind() === 'schedule'}
                 fallback={
-                  <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '8px' }}>
-                    <Field
-                      label={t('desktop.projects.watcherDirLabel')}
-                      value={newRelDir()}
-                      placeholder="04-Research"
-                      onInput={setNewRelDir}
-                      required
-                    />
-                    <Field
-                      label={t('desktop.projects.watcherGlobLabel')}
-                      value={newGlob()}
-                      placeholder="**/*.pdf"
-                      onInput={setNewGlob}
-                    />
+                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+                    <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '8px' }}>
+                      <div class="field">
+                        <span class="field-label">{t('desktop.projects.watcherDirLabel')}</span>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <input
+                            type="text"
+                            class="project-create-text-input"
+                            value={newRelDir()}
+                            placeholder={t('desktop.projects.settingsInboxDirRoot')}
+                            onInput={(e) => setNewRelDir(e.currentTarget.value)}
+                          />
+                          <button type="button" class="project-ghost-btn" onClick={() => setDirPickerOpen((v) => !v)}>
+                            <Icon name="folder" size="xs" />
+                          </button>
+                        </div>
+                      </div>
+                      <Field
+                        label={t('desktop.projects.watcherGlobLabel')}
+                        value={newGlob()}
+                        placeholder="**/*.pdf"
+                        onInput={setNewGlob}
+                      />
+                    </div>
+                    <Show when={dirPickerOpen()}>
+                      <ProjectDirectoryPicker
+                        projectId={props.project.id}
+                        mode="single"
+                        selected={newRelDir()}
+                        allowRoot={true}
+                        onSelectSingle={(dir) => {
+                          setNewRelDir(dir ?? '');
+                          setDirPickerOpen(false);
+                        }}
+                        onClose={() => setDirPickerOpen(false)}
+                      />
+                    </Show>
                   </div>
                 }
               >
-                <Field label="Cron" value={newCron()} placeholder="0 9 * * 1-5" onInput={setNewCron} required />
+                <div class="field" style={{ 'margin-top': '10px' }}>
+                  <div class="project-filter-pills" style={{ 'margin-bottom': '6px' }}>
+                    {(
+                      [
+                        ['weekdays', 'desktop.projects.schedFreqWeekdays'],
+                        ['daily', 'desktop.projects.schedFreqDaily'],
+                        ['weekly', 'desktop.projects.schedFreqWeekly'],
+                        ['custom', 'desktop.projects.schedFreqCustom'],
+                      ] as const
+                    ).map(([id, key]) => (
+                      <button
+                        type="button"
+                        class={['project-filter-pill', { 'is-active': freqPreset() === id }]}
+                        onClick={() => setFreqPreset(id)}
+                      >
+                        {t(key)}
+                      </button>
+                    ))}
+                  </div>
+                  <Show
+                    when={freqPreset() === 'custom'}
+                    fallback={
+                      <Field
+                        type="time"
+                        label={t('desktop.projects.schedTimeLabel')}
+                        value={runTime()}
+                        onInput={setRunTime}
+                        required
+                      />
+                    }
+                  >
+                    <Field
+                      label={t('desktop.projects.schedFreqCustom')}
+                      value={newCron()}
+                      placeholder="0 9 * * 1-5"
+                      onInput={setNewCron}
+                      required
+                    />
+                  </Show>
+                </div>
               </Show>
               <label class="field">
                 <span class="field-label">{t('desktop.projects.automationPromptLabel')}</span>
@@ -549,7 +743,25 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
             <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
               <div class="project-l2-card">
                 <div class="project-conv-meta">
-                  {item().kind} · {item().targetName} · {item().rhythmLabel} · {item().lastStatus}
+                  {t(
+                    item().kind === 'watcher'
+                      ? 'desktop.projects.schedulesFilterWatcher'
+                      : 'desktop.projects.schedulesFilterSchedule',
+                  )}
+                  {' · '}
+                  {item().targetName}
+                  {' · '}
+                  {item().rhythmLabel}
+                  <Show when={item().lastStatus}>
+                    {' · '}
+                    {item().lastStatus === 'ok'
+                      ? t('desktop.projects.flowStatusSucceeded')
+                      : item().lastStatus === 'fail'
+                        ? t('desktop.projects.flowStatusFailed')
+                        : item().lastStatus === 'running'
+                          ? t('desktop.projects.flowStatusRunning')
+                          : item().lastStatus}
+                  </Show>
                 </div>
                 <Show when={item().lastSummary}>
                   <p style={{ margin: '8px 0 0', 'font-size': '13px' }}>{item().lastSummary}</p>

@@ -67,6 +67,7 @@ const SESSIONS_NAV_TARGET_RE =
   /^sessions\/(?:(?:bot|group)\/[A-Za-z0-9._:-]{1,128}\/[A-Za-z0-9._:-]{1,128}|project\/[A-Za-z0-9._:-]{1,128}\/(?:bot|group)\/[A-Za-z0-9._:-]{1,128}\/[A-Za-z0-9._:-]{1,128})$/;
 const PROJECT_FILE_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?file=(.+)$/;
 const PROJECT_SESSION_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:-]{1,128})\?sessionId=([A-Za-z0-9._:%-]{1,160})$/;
+const PROJECT_SETTINGS_NAV_TARGET_RE = /^projects\/([A-Za-z0-9._:%-]{1,160})\?settings=1$/;
 const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
 /**
  * Validates and normalizes an internal desktop navigation target received from
@@ -100,6 +101,12 @@ export function normalizeDesktopNavigationTarget(raw: string): string | undefine
   const projectSessionMatch = PROJECT_SESSION_NAV_TARGET_RE.exec(normalized);
   if (projectSessionMatch) {
     const [, projectId] = projectSessionMatch;
+    if (projectId && projectId !== '.' && projectId !== '..') return normalized;
+    return undefined;
+  }
+  const projectSettingsMatch = PROJECT_SETTINGS_NAV_TARGET_RE.exec(normalized);
+  if (projectSettingsMatch) {
+    const [, projectId] = projectSettingsMatch;
     if (projectId && projectId !== '.' && projectId !== '..') return normalized;
     return undefined;
   }
@@ -146,23 +153,40 @@ async function preloadRouteBounded(path: string, timeoutMs = 150): Promise<void>
   }
 }
 
-export function go(path: string) {
+export function go(path: string, options?: { replace?: boolean }) {
   const nextHash = href(path);
+  const applyLocation = () => {
+    if (options?.replace && typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${window.location.pathname}${window.location.search}${nextHash}`,
+      );
+    } else {
+      window.location.hash = nextHash;
+    }
+    notifyRouteSubscribers();
+  };
   if (typeof window !== 'undefined' && isCrossRouteTransition(window.location.hash, path)) {
     runMainStageTransition(async () => {
       await preloadRouteBounded(path);
-      window.location.hash = nextHash;
-      notifyRouteSubscribers();
+      applyLocation();
       flush();
     });
     return;
   }
-  window.location.hash = nextHash;
-  notifyRouteSubscribers();
+  applyLocation();
 }
 
 export function createRoute() {
-  const readRoute = () => (location.hash.slice(1).split('?')[0] ?? '').split('/').filter(Boolean);
+  const decodeSeg = (seg: string) => {
+    try {
+      return decodeURIComponent(seg);
+    } catch {
+      return seg;
+    }
+  };
+  const readRoute = () => (location.hash.slice(1).split('?')[0] ?? '').split('/').filter(Boolean).map(decodeSeg);
   const [parts, setParts] = createSignal(readRoute());
   const update = () => {
     const next = readRoute();

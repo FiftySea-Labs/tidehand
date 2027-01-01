@@ -10,6 +10,7 @@ import type { ProjectFileReadResult } from '../live-types';
 import {
   extractOutlineHeadings,
   isAudioFile,
+  parseCsvContent,
   preprocessProjectReadingMarkdown,
   serializeCsv,
   VIDEO_EXTS,
@@ -17,7 +18,7 @@ import {
   type OutlineHeading,
 } from '../project-file-utils';
 import type { WikiLinkHoverPreviewState } from '../ProjectHoverPreviewCard';
-import { loadProjectDraft } from './projectDraftStore';
+import { loadProjectDraft, saveProjectDraft } from './projectDraftStore';
 import { runProjectFileExportAction } from './projectExportActions';
 import {
   createProjectConflictCopyFile,
@@ -114,6 +115,148 @@ export async function runProjectSaveCsvEdit(params: {
   } catch (err) {
     params.onError((err as { code?: string })?.code === 'FILE_CONFLICT', String(err));
     return false;
+  } finally {
+    params.setSaving(false);
+  }
+}
+
+export function switchProjectCsvStageMode(params: {
+  raw: boolean;
+  file?: ProjectFileReadResult;
+  csvDirty: boolean;
+  textDirty: boolean;
+  csvHeaders: string[];
+  csvRows: string[][];
+  editDraft: string;
+  setRawCsvMode: (v: boolean) => void;
+  setDocMode: (m: DocStageMode) => void;
+  setCsvDirty: (v: boolean) => void;
+  setCsvHeaders: (h: string[]) => void;
+  setCsvRows: (r: string[][]) => void;
+  handleDraftChange: (text: string) => void;
+  startSourceEdit: () => void;
+  exitEditToRead: (opts?: { clearDraft?: boolean }) => void;
+  saveTruncatedTextFirst: () => Promise<boolean>;
+  onDirtyChange?: (dirty: boolean) => void;
+}): void {
+  const f = params.file;
+  if (params.raw) {
+    if (params.csvDirty && !f?.csvPreview?.truncated) {
+      const synced = serializeCsv(params.csvHeaders, params.csvRows);
+      params.setRawCsvMode(true);
+      params.setDocMode('source');
+      params.setCsvDirty(false);
+      params.handleDraftChange(synced);
+      params.onDirtyChange?.(synced !== (f?.content ?? ''));
+      return;
+    }
+    params.setRawCsvMode(true);
+    params.startSourceEdit();
+    return;
+  }
+  if (params.textDirty) {
+    if (f?.csvPreview?.truncated) {
+      void params.saveTruncatedTextFirst().then((ok) => {
+        if (ok) params.setRawCsvMode(false);
+      });
+      return;
+    }
+    const parsed = parseCsvContent(params.editDraft);
+    params.setCsvHeaders(parsed.headers);
+    params.setCsvRows(parsed.rows);
+    params.setCsvDirty(true);
+    params.exitEditToRead({ clearDraft: true });
+    params.setRawCsvMode(false);
+    params.onDirtyChange?.(true);
+    return;
+  }
+  params.setRawCsvMode(false);
+  params.exitEditToRead({ clearDraft: true });
+}
+
+export async function runProjectSaveTextEdit(params: {
+  file?: ProjectFileReadResult;
+  saving: boolean;
+  canEdit: boolean;
+  hasBlockingConflict: boolean;
+  overrideSha256?: string;
+  exitToRead?: boolean;
+  silent?: boolean;
+  projectId: string;
+  draftScope: () => string;
+  currentProjectId: () => string;
+  currentFileRelPath: () => string | undefined;
+  editDraft: () => string;
+  keptDraftBaseSha256?: string;
+  isMarkdown: boolean;
+  setSaving: (v: boolean) => void;
+  setConflictState: (s: { diskContent: string; diskSha256: string; localContent: string } | undefined) => void;
+  setExternalConflict: (s: undefined) => void;
+  setKeptDraftBaseSha256: (sha: string | undefined) => void;
+  setEditDraft: (val: string) => void;
+  setDirty: (v: boolean) => void;
+  setDocMode: (m: DocStageMode) => void;
+  clearLocalDraft: (relPath: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRefreshAll: () => void;
+  onConflictError: (errorCode?: string) => void;
+  onSavedToast: () => void;
+}): Promise<boolean> {
+  const f = params.file;
+  if (!f || params.saving || !params.canEdit || params.hasBlockingConflict) return false;
+  const targetProjectId = params.projectId;
+  const targetIdentity = params.draftScope();
+  const targetRelPath = f.relPath;
+  const submittedDraft = params.editDraft();
+  params.setSaving(true);
+  try {
+    const result = await saveProjectTextFileWithConflict({
+      projectId: targetProjectId,
+      relPath: targetRelPath,
+      content: submittedDraft,
+      expectedSha256: params.overrideSha256 ?? params.keptDraftBaseSha256 ?? f.sha256,
+      autoTouchFrontmatter: params.isMarkdown,
+    });
+    if (
+      targetIdentity !== params.draftScope() ||
+      params.currentProjectId() !== targetProjectId ||
+      params.currentFileRelPath() !== targetRelPath
+    ) {
+      return false;
+    }
+    if (!result.ok) {
+      if (result.conflict) {
+        params.setConflictState({ ...result.conflict, localContent: params.editDraft() });
+      } else {
+        params.onConflictError(result.error);
+      }
+      return false;
+    }
+    if (result.sha256) params.setKeptDraftBaseSha256(result.sha256);
+    params.setExternalConflict(undefined);
+    params.setConflictState(undefined);
+    const userTypedDuringSave = params.editDraft() !== submittedDraft;
+    if (!userTypedDuringSave) {
+      if (typeof result.content === 'string') params.setEditDraft(result.content);
+      params.setDirty(false);
+      params.onDirtyChange?.(false);
+      params.clearLocalDraft(targetRelPath);
+      if (params.exitToRead) {
+        params.setDocMode('read');
+        params.setKeptDraftBaseSha256(undefined);
+      }
+    } else {
+      void saveProjectDraft({
+        hostId: params.draftScope(),
+        projectId: targetProjectId,
+        relPath: targetRelPath,
+        draft: params.editDraft(),
+        baseSha256: result.sha256 ?? params.keptDraftBaseSha256 ?? f.sha256 ?? '',
+      });
+    }
+    params.onRefreshAll();
+    if (!params.silent) params.onSavedToast();
+    return !userTypedDuringSave;
   } finally {
     params.setSaving(false);
   }

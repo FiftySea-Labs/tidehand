@@ -130,7 +130,7 @@ describe('Scenario Packs, Sandboxed Plugin Viewer, and Trusted LAN renderer UI',
       },
     );
     await flushUi();
-    view.container.querySelector<HTMLButtonElement>('.project-create-folder-row button')!.click();
+    view.container.querySelector<HTMLButtonElement>('.project-create-folder-track button')!.click();
     await flushUi();
     view.container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await flushUi();

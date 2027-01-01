@@ -176,7 +176,7 @@ describe('Desktop PDF reader & companion notes UX', () => {
     await flushUi(3);
     expect(view.container.querySelector('.project-pdf-notes-pane.is-full')).not.toBeNull();
     expect(view.container.querySelector('.project-pdf-reader')).toBeNull();
-    expect(view.container.querySelector('.project-pdf-notes-mode-tabs')).not.toBeNull();
+    expect(view.container.querySelector('.project-pdf-notes-pane .project-mode-pill')).not.toBeNull();
   });
 
   it('renders calm actionable empty state in Notes-only mode without duplicate header actions', async () => {
@@ -338,11 +338,15 @@ describe('Desktop PDF reader & companion notes UX', () => {
     const pageInput = view.container.querySelector<HTMLInputElement>('.project-pdf-page-input');
     expect(pageInput?.value).toBe('5');
 
-    // 2. Switch to Notes tab (empty), then simulate AI writing `handbook.notes.md` via FS delta -> exits empty state.
-    const notesTab = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>('.project-pdf-stage-header button'),
-    ).find((b) => b.textContent?.trim() === 'Notes');
-    notesTab!.click();
+    // 2. Switch to Notes view via the compact mode pill in the unified single-row file header (zero duplicate inner .project-pdf-stage-header),
+    // then simulate AI writing `handbook.notes.md` via FS delta -> exits empty state.
+    expect(view.container.querySelector('.project-pdf-stage-header')).toBeNull();
+    view.container.querySelector<HTMLButtonElement>('.project-file-toolbar .project-mode-pill')!.click();
+    await flushUi(2);
+    const notesOpt = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.project-mode-menu button')).find(
+      (b) => b.textContent?.trim() === 'Notes',
+    );
+    notesOpt!.click();
     await flushUi(3);
     expect(view.container.querySelector('.project-pdf-notes-empty')).not.toBeNull();
 
@@ -410,15 +414,18 @@ describe('Desktop PDF reader & companion notes UX', () => {
     // Leading `---` after frontmatter must NOT be double-stripped (Key Section remains visible).
     expect(view.container.textContent).toContain('Key Section');
 
-    // Enter edit mode -> click `+ Insert [p.2]` once -> exit -> re-enter edit mode: must NOT insert a second `[p.2]`.
-    const livePreviewTab = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>('.project-pdf-notes-mode-tabs button'),
-    ).find((b) => b.textContent?.trim() === 'Live Preview');
-    livePreviewTab!.click();
-    await flushUi(4);
+    // Enter edit mode via compact mode pill -> click `+ Insert [p.2]` once -> exit -> re-enter edit mode: must NOT insert a second `[p.2]`.
+    const selectNotesMode = async (label: string) => {
+      view!.container.querySelector<HTMLButtonElement>('.project-pdf-notes-pane .project-mode-pill')!.click();
+      await flushUi(2);
+      const opt = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.project-mode-menu button')).find(
+        (b) => b.textContent?.trim() === label,
+      );
+      opt!.click();
+      await flushUi(4);
+    };
 
-    // Full-mode edit header provides a Cancel button.
-    expect(view.container.querySelector('button[title="Cancel"]')).not.toBeNull();
+    await selectNotesMode('Live Preview');
 
     const insertBtn = view.container.querySelector<HTMLButtonElement>('.project-pdf-insert-anchor-btn');
     insertBtn!.click();
@@ -427,13 +434,8 @@ describe('Desktop PDF reader & companion notes UX', () => {
     expect((afterFirstInsert.match(/\[p\.2\]/g) ?? []).length).toBe(1);
 
     // Exit to Read and re-enter Live Preview -> draft must remain unchanged (no duplicate insert).
-    const readTab = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>('.project-pdf-notes-mode-tabs button'),
-    ).find((b) => b.textContent?.trim() === 'Read');
-    readTab!.click();
-    await flushUi(3);
-    livePreviewTab!.click();
-    await flushUi(4);
+    await selectNotesMode('Read');
+    await selectNotesMode('Live Preview');
     expect(draft()).toBe(afterFirstInsert);
   });
 });

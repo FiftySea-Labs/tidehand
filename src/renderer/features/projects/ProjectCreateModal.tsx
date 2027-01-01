@@ -10,23 +10,16 @@ import {
 import { go } from '../../app/navigation';
 import { createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Field } from '../../ui/components';
+import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SwitchField } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
 import type { ProjectRecord } from './live-types';
-import {
-  PROJECT_ICON_CHOICES,
-  PROJECT_TONES,
-  projectToneCssVars,
-  resolveProjectIcon,
-  resolveProjectTone,
-  type ProjectIconName,
-  type ProjectTone,
-} from './project-identity';
-import { ProjectIdentityBadge } from './ProjectIdentityBadge';
+import { resolveProjectIcon, resolveProjectTone, type ProjectIconName, type ProjectTone } from './project-identity';
+import { ProjectIdentityPopover } from './settings/ProjectIdentityPopover';
+import './settings/project-settings.css';
 
 const CREATE_RECOMMENDED_BOT_VALUE = '__create_recommended_bot__';
 
@@ -311,180 +304,164 @@ export function ProjectCreateModal(props: {
   }
 
   return (
-    <form class="form" onSubmit={(e) => void handleSubmit(e)}>
-      <div class="project-create-folder-row">
-        <Field
-          label={t('desktop.projects.createFolderLabel')}
-          value={rootPath()}
-          placeholder="/Users/you/Documents/Project"
-          onInput={setRootPath}
-          required
-        />
-        <Action icon="folder" onClick={() => void pickFolder()}>
-          {t('desktop.projects.createChooseFolder')}
-        </Action>
-      </div>
-
-      <div style={{ display: 'flex', 'align-items': 'flex-end', gap: '12px' }}>
-        <ProjectIdentityBadge projectId="new" icon={icon()} color={tone()} size="lg" />
-        <div style={{ flex: 1, 'min-width': 0 }}>
-          <Field
-            label={t('desktop.projects.createNameLabel')}
-            value={name()}
-            placeholder={t('desktop.projects.createNameLabel')}
-            onInput={setName}
-            required
-          />
-        </div>
-      </div>
-
-      <div class="field" style={projectToneCssVars(tone())}>
-        <span class="field-label">{t('desktop.projects.identitySection')}</span>
-        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-          <div class="project-tone-row">
-            <For each={PROJECT_TONES}>
-              {(item) => (
-                <button
-                  type="button"
-                  aria-label={item}
-                  class={['project-tone-swatch', { 'is-selected': tone() === item }]}
-                  style={{ '--swatch-color': `var(--tone-${item}-swatch)` }}
-                  onClick={() => {
-                    setTone(item);
-                    setUserCustomizedIdentity(true);
-                  }}
-                />
-              )}
-            </For>
-          </div>
-          <div class="project-icon-grid">
-            <For each={PROJECT_ICON_CHOICES}>
-              {(iconName) => (
-                <button
-                  type="button"
-                  aria-label={iconName}
-                  class={['project-icon-choice', { 'is-selected': icon() === iconName }]}
-                  onClick={() => {
-                    setIcon(iconName);
-                    setUserCustomizedIdentity(true);
-                  }}
-                >
-                  <Icon name={iconName} size="sm" />
-                </button>
-              )}
-            </For>
+    <form class="form project-create-form" onSubmit={(e) => void handleSubmit(e)}>
+      <div class="project-create-scroll-body">
+        <div class="field">
+          <span class="field-label">{t('desktop.projects.createNameLabel')}</span>
+          <div class="project-create-identity-row">
+            <ProjectIdentityPopover
+              projectId="new"
+              icon={icon()}
+              color={tone()}
+              editable={!saving()}
+              onSelectTone={(nextTone) => {
+                setTone(nextTone);
+                setUserCustomizedIdentity(true);
+              }}
+              onSelectIcon={(nextIcon) => {
+                setIcon(nextIcon);
+                setUserCustomizedIdentity(true);
+              }}
+            />
+            <input
+              type="text"
+              class="project-create-text-input"
+              aria-label={t('desktop.projects.createNameLabel')}
+              value={name()}
+              placeholder={t('desktop.projects.createNameLabel')}
+              onInput={(e) => setName(e.currentTarget.value)}
+              required
+            />
           </div>
         </div>
-      </div>
 
-      <div class="field">
-        <span class="field-label">{t('desktop.projects.createStarterLabel')}</span>
-        <Show when={allPacks().length > 2}>
-          <div class="project-pack-filter-row" role="tablist">
-            <For each={PACK_CATEGORY_FILTERS}>
-              {(cat) => (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={categoryFilter() === cat.id ? 'true' : 'false'}
-                  class={['project-pack-filter-pill', { 'is-active': categoryFilter() === cat.id }]}
-                  onClick={() => selectCategory(cat.id)}
-                >
-                  {t(cat.labelKey)}
-                </button>
-              )}
-            </For>
+        <div class="field">
+          <span class="field-label">{t('desktop.projects.createFolderLabel')}</span>
+          <div class="project-create-folder-track">
+            <input
+              type="text"
+              class="project-create-text-input"
+              aria-label={t('desktop.projects.createFolderLabel')}
+              value={rootPath()}
+              placeholder="/Users/you/Documents/Project"
+              onInput={(e) => setRootPath(e.currentTarget.value)}
+              required
+            />
+            <Action icon="folder" onClick={() => void pickFolder()}>
+              {t('desktop.projects.createChooseFolder')}
+            </Action>
           </div>
-        </Show>
-        <div class="project-starter-grid" role="radiogroup" aria-label={t('desktop.projects.createStarterLabel')}>
-          <For each={visiblePacks()}>
-            {(pack) => (
-              <button
-                type="button"
-                role="radio"
-                aria-checked={selectedPackId() === pack.id ? 'true' : 'false'}
-                class={['project-starter-card', { 'is-selected': selectedPackId() === pack.id }]}
-                onClick={() => choosePack(pack)}
-              >
-                <span class="project-starter-head">
-                  <Icon name={resolveProjectIcon(pack.icon, pack.id)} size="sm" />
-                  <span>{packTitle(pack)}</span>
-                </span>
-                <span class="project-starter-desc">{packDesc(pack)}</span>
-              </button>
-            )}
-          </For>
         </div>
-        <Show when={(selectedPack().focusModes?.length ?? 0) > 1}>
-          <div class="project-pack-filter-row" role="radiogroup" style={{ 'margin-top': '8px' }}>
-            <For each={selectedPack().focusModes ?? []}>
-              {(mode) => (
+
+        <div class="field">
+          <span class="field-label">{t('desktop.projects.createStarterLabel')}</span>
+          <Show when={allPacks().length > 2}>
+            <div class="project-pack-filter-row" role="tablist">
+              <For each={PACK_CATEGORY_FILTERS}>
+                {(cat) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={categoryFilter() === cat.id ? 'true' : 'false'}
+                    class={['project-pack-filter-pill', { 'is-active': categoryFilter() === cat.id }]}
+                    onClick={() => selectCategory(cat.id)}
+                  >
+                    {t(cat.labelKey)}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          <div class="project-starter-grid" role="radiogroup" aria-label={t('desktop.projects.createStarterLabel')}>
+            <For each={visiblePacks()}>
+              {(pack) => (
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={selectedFocusMode() === mode.id ? 'true' : 'false'}
-                  class={['project-pack-filter-pill', { 'is-active': selectedFocusMode() === mode.id }]}
-                  title={resolveScenarioPackLabel(language(), mode.descriptionKey, mode.description)}
-                  onClick={() => {
-                    setSelectedFocusMode(mode.id);
-                    setPrivacyIsolated(mode.privacyIsolated === true);
-                  }}
+                  aria-checked={selectedPackId() === pack.id ? 'true' : 'false'}
+                  class={['project-starter-card', { 'is-selected': selectedPackId() === pack.id }]}
+                  onClick={() => choosePack(pack)}
                 >
-                  {resolveScenarioPackLabel(language(), mode.labelKey, mode.label)}
+                  <span class="project-starter-head">
+                    <Icon name={resolveProjectIcon(pack.icon, pack.id)} size="sm" />
+                    <span>{packTitle(pack)}</span>
+                  </span>
+                  <span class="project-starter-desc">{packDesc(pack)}</span>
                 </button>
               )}
             </For>
           </div>
+          <Show when={(selectedPack().focusModes?.length ?? 0) > 1}>
+            <div class="project-pack-filter-row" role="radiogroup" style={{ 'margin-top': '8px' }}>
+              <For each={selectedPack().focusModes ?? []}>
+                {(mode) => (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedFocusMode() === mode.id ? 'true' : 'false'}
+                    class={['project-pack-filter-pill', { 'is-active': selectedFocusMode() === mode.id }]}
+                    title={resolveScenarioPackLabel(language(), mode.descriptionKey, mode.description)}
+                    onClick={() => {
+                      setSelectedFocusMode(mode.id);
+                      setPrivacyIsolated(mode.privacyIsolated === true);
+                    }}
+                  >
+                    {resolveScenarioPackLabel(language(), mode.labelKey, mode.label)}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          <Show when={packPreviewParts().length > 0}>
+            <div class="project-pack-preview-rail">{packPreviewParts().join(' · ')}</div>
+          </Show>
+        </div>
+
+        <div class="field">
+          <span class="field-label">{t('desktop.projects.createLeadBotLabel')}</span>
+          <SelectMenu
+            value={selectedBot()}
+            options={botOptions()}
+            onChange={setLeadBotId}
+            ariaLabel={t('desktop.projects.createLeadBotLabel')}
+          />
+          <Show when={!supportsDedicatedBot() && (selectedPack().recommendedBot || !activeBots().length)}>
+            <span class="field-hint">{t('desktop.projects.packLegacyBot')}</span>
+          </Show>
+        </div>
+
+        <div class="field">
+          <SwitchField
+            label={t('desktop.projects.privacyIsolatedLabel')}
+            description={t('desktop.projects.privacyIsolatedDesc')}
+            checked={privacyIsolated()}
+            disabled={saving()}
+            onChange={setPrivacyIsolated}
+          />
+        </div>
+
+        <Show when={existingProject()?.folder === rootPath().trim() && existingProject()} keyed>
+          {(project) => (
+            <div class="project-modal-actions">
+              <span>{t('desktop.projects.duplicateRoot', { name: project.name })}</span>
+              <Action
+                onClick={() => {
+                  props.onCancel();
+                  go(`projects/${encodeURIComponent(project.id)}`);
+                }}
+              >
+                {t('desktop.projects.openBoundProject')}
+              </Action>
+              <Action onClick={() => void pickFolder()}>{t('desktop.projects.changeRoot')}</Action>
+            </div>
+          )}
         </Show>
-        <Show when={packPreviewParts().length > 0}>
-          <div class="project-pack-preview-rail">{packPreviewParts().join(' · ')}</div>
+        <Show when={error()}>
+          <p class="form-error">{error()}</p>
         </Show>
       </div>
 
-      <div class="field">
-        <span class="field-label">{t('desktop.projects.createLeadBotLabel')}</span>
-        <SelectMenu
-          value={selectedBot()}
-          options={botOptions()}
-          onChange={setLeadBotId}
-          ariaLabel={t('desktop.projects.createLeadBotLabel')}
-        />
-        <Show when={!supportsDedicatedBot() && (selectedPack().recommendedBot || !activeBots().length)}>
-          <span class="field-hint">{t('desktop.projects.packLegacyBot')}</span>
-        </Show>
-      </div>
-
-      <div class="field">
-        <SwitchField
-          label={t('desktop.projects.privacyIsolatedLabel')}
-          description={t('desktop.projects.privacyIsolatedDesc')}
-          checked={privacyIsolated()}
-          disabled={saving()}
-          onChange={setPrivacyIsolated}
-        />
-      </div>
-
-      <Show when={existingProject()?.folder === rootPath().trim() && existingProject()} keyed>
-        {(project) => (
-          <div class="project-modal-actions">
-            <span>{t('desktop.projects.duplicateRoot', { name: project.name })}</span>
-            <Action
-              onClick={() => {
-                props.onCancel();
-                go(`projects/${encodeURIComponent(project.id)}`);
-              }}
-            >
-              {t('desktop.projects.openBoundProject')}
-            </Action>
-            <Action onClick={() => void pickFolder()}>{t('desktop.projects.changeRoot')}</Action>
-          </div>
-        )}
-      </Show>
-      <Show when={error()}>
-        <p class="form-error">{error()}</p>
-      </Show>
-
-      <div class="project-modal-actions">
+      <div class="project-modal-actions project-create-sticky-footer">
         <Action onClick={props.onCancel}>{t('desktop.projects.cancelEdit')}</Action>
         <button type="submit" class="project-neutral-cta" disabled={saving() || !selectedBot()}>
           {saving() ? t('desktop.projects.saving') : t('desktop.projects.createSubmit')}

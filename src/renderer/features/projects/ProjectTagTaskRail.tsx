@@ -76,6 +76,7 @@ export function ProjectTagTaskRail(props: {
   });
   const [subTab, setSubTab] = createSignal<'tasks' | 'tags'>('tasks');
   const [taskStatus, setTaskStatus] = createSignal<'open' | 'done' | 'all'>('open');
+  const [taskQuery, setTaskQuery] = createSignal('');
   const [togglingKey, setTogglingKey] = createSignal<string>();
   const [optimisticChecked, setOptimisticChecked] = createSignal<Record<string, boolean>>({});
   const [collapsedTags, setCollapsedTags] = createSignal<Record<string, boolean>>({});
@@ -109,6 +110,17 @@ export function ProjectTagTaskRail(props: {
   );
 
   const tagTree = createMemo(() => buildNestedTagTree(propsSummaryQuery.data()?.tags ?? []));
+  const filteredTasks = createMemo(() => {
+    const raw = tasksQuery.data()?.items ?? [];
+    const q = taskQuery().trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter(
+      (item) =>
+        item.text.toLowerCase().includes(q) ||
+        (item.fileTitle ?? '').toLowerCase().includes(q) ||
+        item.relPath.toLowerCase().includes(q),
+    );
+  });
   const todayIso = () => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -212,9 +224,9 @@ export function ProjectTagTaskRail(props: {
             onClick={() => setSubTab('tags')}
           >
             {t('desktop.projects.railTags')}
-            <Show when={(propsSummaryQuery.data()?.tags.length ?? 0) > 0}>
+            <Show when={(propsSummaryQuery.data()?.tags?.length ?? 0) > 0}>
               {' '}
-              ({propsSummaryQuery.data()?.tags.length})
+              ({propsSummaryQuery.data()?.tags?.length})
             </Show>
           </button>
         </div>
@@ -230,6 +242,21 @@ export function ProjectTagTaskRail(props: {
           </div>
         }
       >
+        <div class="project-file-search-bar" style={{ margin: '0 10px 8px' }}>
+          <Icon name="search" size="xs" />
+          <input
+            type="search"
+            value={taskQuery()}
+            placeholder={t('desktop.projects.tasksFilterPlaceholder')}
+            onInput={(e) => setTaskQuery(e.currentTarget.value)}
+          />
+          <Show when={taskQuery().trim().length > 0}>
+            <button type="button" class="project-search-clear-btn" onClick={() => setTaskQuery('')}>
+              <Icon name="close" size="xs" />
+            </button>
+          </Show>
+        </div>
+
         <div class="project-tasks-status-row">
           {(['open', 'done', 'all'] as const).map((st) => (
             <button
@@ -250,7 +277,7 @@ export function ProjectTagTaskRail(props: {
 
         <div class="project-rail-scroll">
           <Show
-            when={(tasksQuery.data()?.items.length ?? 0) > 0}
+            when={filteredTasks().length > 0}
             fallback={
               <div class="sidebar-empty">
                 <Show when={supportsV10()} fallback={t('desktop.projects.tasksUnsupported')}>
@@ -266,8 +293,10 @@ export function ProjectTagTaskRail(props: {
                         </>
                       }
                     >
-                      {t(taskStatus() === 'open' ? 'desktop.projects.tasksNoneOpen' : 'desktop.projects.noTasksYet')}
-                      <Show when={taskStatus() !== 'all'}>
+                      {taskQuery().trim()
+                        ? t('desktop.projects.searchNoResults')
+                        : t(taskStatus() === 'open' ? 'desktop.projects.tasksNoneOpen' : 'desktop.projects.noTasksYet')}
+                      <Show when={!taskQuery().trim() && taskStatus() !== 'all'}>
                         <button type="button" class="text-link" onClick={() => setTaskStatus('all')}>
                           {t('desktop.projects.tasksAll')}
                         </button>
@@ -278,7 +307,7 @@ export function ProjectTagTaskRail(props: {
               </div>
             }
           >
-            <For each={tasksQuery.data()?.items ?? []}>
+            <For each={filteredTasks()}>
               {(task) => {
                 const key = `${props.projectId}:${task.relPath}:${task.lineNumber}`;
                 const isChecked = () => optimisticChecked()[key] ?? task.checked;
@@ -303,10 +332,10 @@ export function ProjectTagTaskRail(props: {
                     >
                       <span class="project-task-text">{task.text}</span>
                       <span class="project-task-meta">
-                        <span>{task.fileTitle}</span>
+                        <span class="project-task-file">{task.fileTitle}</span>
                         <Show when={task.dueDate}>
                           <span>·</span>
-                          <span class={overdue() ? 'is-overdue-date' : ''}>{task.dueDate}</span>
+                          <span class={['project-task-due', { 'is-overdue-date': overdue() }]}>{task.dueDate}</span>
                         </Show>
                       </span>
                     </button>

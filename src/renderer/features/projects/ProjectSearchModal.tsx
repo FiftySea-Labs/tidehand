@@ -7,7 +7,7 @@ import { projectRecentFiles } from './project-recent-files';
 import { Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import type { ProjectActiveSelection, ProjectListDirResponse } from './live-types';
-import { isInside, newEntryDirectory, noteTarget, validDirectory } from './project-entry-navigation';
+import { isInside, newEntryDirectory, noteTarget, parentDir, validDirectory } from './project-entry-navigation';
 import { createProjectSearchController, createProjectSearchKeyboard } from './project-search-controller';
 
 export function ProjectSearchModal(props: {
@@ -209,6 +209,15 @@ export function ProjectSearchModal(props: {
             }}
             onInput={(e) => updateQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
+              if (e.key === 'Tab' && !composing() && !creating()) {
+                e.preventDefault();
+                const order: ProjectSearchMode[] = ['quick', 'body', 'all'];
+                const curIdx = order.indexOf(mode());
+                const next = order[(curIdx + (e.shiftKey ? order.length - 1 : 1)) % order.length]!;
+                setMode(next);
+                if (next === 'body') props.onBodyQuery?.(query());
+                return;
+              }
               if (!composing() && !creating() && e.currentTarget.value.trim() === query().trim()) keyboard.onKeyDown(e);
             }}
           />
@@ -274,14 +283,32 @@ export function ProjectSearchModal(props: {
           <Show when={recent().length}>
             <div class="project-rail-section-label">{t('desktop.projects.navRecent')}</div>
             <For each={recent()}>
-              {(entry, i) => (
-                <button type="button" class={rowClass(i())} onClick={() => open(entry)}>
-                  <span class="project-search-hit-top">
-                    <Icon name={entry.kind === 'dir' ? 'folder' : 'file'} size="sm" />
-                    {entry.relPath}
-                  </span>
-                </button>
-              )}
+              {(entry, i) => {
+                const base = () => entry.relPath.split('/').pop() || entry.relPath;
+                const dir = () => parentDir(entry.relPath);
+                return (
+                  <button type="button" class={rowClass(i())} onClick={() => open(entry)}>
+                    <span class="project-search-hit-top" style={{ width: '100%' }}>
+                      <Icon name={entry.kind === 'dir' ? 'folder' : 'file'} size="sm" />
+                      <span class="project-search-hit-title">{base()}</span>
+                      <Show when={dir()}>
+                        <span
+                          class="project-conv-meta"
+                          style={{
+                            'margin-left': 'auto',
+                            'max-width': '45%',
+                            overflow: 'hidden',
+                            'text-overflow': 'ellipsis',
+                            'white-space': 'nowrap',
+                          }}
+                        >
+                          {dir()}
+                        </span>
+                      </Show>
+                    </span>
+                  </button>
+                );
+              }}
             </For>
           </Show>
           <Show when={files().length}>
@@ -289,33 +316,52 @@ export function ProjectSearchModal(props: {
               {t('desktop.projects.searchFilesHeading', { count: files().length })}
             </div>
             <For each={files()}>
-              {(hit, i) => (
-                <button
-                  type="button"
-                  class={rowClass(i())}
-                  disabled={creating()}
-                  onClick={() =>
-                    void search.open(hit, (relPath, lineNumber, pdfPage) =>
-                      open({ kind: 'file', relPath, lineNumber, pdfPage }),
-                    )
-                  }
-                >
-                  <div class="project-search-hit-top">
-                    <Icon name={hit.ext === '.pdf' ? 'filePdf' : hit.ext === '.csv' ? 'fileSheet' : 'file'} size="sm" />
-                    <span class="project-search-hit-title">{hit.title}</span>
-                    <span class="project-conv-meta">{hit.relPath}</span>
-                    <Show when={hit.page}>
-                      <span class="project-tree-tag">p.{hit.page}</span>
+              {(hit, i) => {
+                const dir = () => parentDir(hit.relPath);
+                return (
+                  <button
+                    type="button"
+                    class={rowClass(i())}
+                    disabled={creating()}
+                    onClick={() =>
+                      void search.open(hit, (relPath, lineNumber, pdfPage) =>
+                        open({ kind: 'file', relPath, lineNumber, pdfPage }),
+                      )
+                    }
+                  >
+                    <div class="project-search-hit-top" style={{ width: '100%' }}>
+                      <Icon
+                        name={hit.ext === '.pdf' ? 'filePdf' : hit.ext === '.csv' ? 'fileSheet' : 'file'}
+                        size="sm"
+                      />
+                      <span class="project-search-hit-title">{hit.title || hit.relPath.split('/').pop()}</span>
+                      <Show when={dir()}>
+                        <span
+                          class="project-conv-meta"
+                          style={{
+                            'margin-left': 'auto',
+                            'max-width': '45%',
+                            overflow: 'hidden',
+                            'text-overflow': 'ellipsis',
+                            'white-space': 'nowrap',
+                          }}
+                        >
+                          {dir()}
+                        </span>
+                      </Show>
+                      <Show when={hit.page}>
+                        <span class="project-tree-tag">p.{hit.page}</span>
+                      </Show>
+                      <Show when={hit.lineNumber && !hit.page}>
+                        <span class="project-tree-tag">L{hit.lineNumber}</span>
+                      </Show>
+                    </div>
+                    <Show when={hit.snippet}>
+                      <div class="project-search-hit-snippet">{hit.snippet}</div>
                     </Show>
-                    <Show when={hit.lineNumber && !hit.page}>
-                      <span class="project-tree-tag">L{hit.lineNumber}</span>
-                    </Show>
-                  </div>
-                  <Show when={hit.snippet}>
-                    <div class="project-search-hit-snippet">{hit.snippet}</div>
-                  </Show>
-                </button>
-              )}
+                  </button>
+                );
+              }}
             </For>
           </Show>
           <For each={directories()}>

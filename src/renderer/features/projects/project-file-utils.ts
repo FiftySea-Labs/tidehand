@@ -184,3 +184,51 @@ export function serializeCsv(headers: string[], rows: string[][]): string {
   const escapeCell = (cell: string) => (/[",\n\r]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell);
   return `${[headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n')}\n`;
 }
+
+export function parseCsvContent(raw: string): { headers: string[]; rows: string[][] } {
+  const clean = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  const records: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i += 1;
+      row.push(cell);
+      records.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    records.push(row);
+  }
+  while (records.length > 0 && records[records.length - 1]!.length === 1 && records[records.length - 1]![0] === '') {
+    records.pop();
+  }
+  const [headers = [], ...rows] = records;
+  const width = Math.max(headers.length, ...rows.map((r) => r.length), 0);
+  const normHeaders = width === 0 ? [] : Array.from({ length: width }, (_, idx) => headers[idx] ?? `Column ${idx + 1}`);
+  const normRows = rows.map((r) => Array.from({ length: normHeaders.length }, (_, idx) => r[idx] ?? ''));
+  return { headers: normHeaders, rows: normRows };
+}

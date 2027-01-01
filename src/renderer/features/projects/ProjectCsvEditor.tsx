@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { toast } from '../../ui/toast';
 
 const CSV_PAGE_SIZE = 200;
 
@@ -18,6 +19,7 @@ export function ProjectCsvEditor(props: {
   const [sortCol, setSortCol] = createSignal<number>();
   const [sortAsc, setSortAsc] = createSignal(true);
   const [page, setPage] = createSignal(0);
+  let editRev = 0;
 
   const indexedRows = createMemo(() => {
     const q = filterText().trim().toLowerCase();
@@ -59,20 +61,54 @@ export function ProjectCsvEditor(props: {
   }
 
   function addColumn() {
-    const nextName = `Column ${props.headers.length + 1}`;
+    editRev += 1;
+    const nextName = t('desktop.projects.csvNewColumnDefault', { index: props.headers.length + 1 });
     props.onUpdateHeaders([...props.headers, nextName]);
     props.onUpdateRows(props.rows.map((r) => [...r, '']));
   }
 
   function removeColumn(colIdx: number) {
     if (props.headers.length <= 1) return;
+    const prevHeaders = [...props.headers];
+    const prevRows = props.rows.map((r) => [...r]);
+    const removedName = prevHeaders[colIdx] ?? `#${colIdx + 1}`;
+    const revAtDelete = ++editRev;
     props.onUpdateHeaders(props.headers.filter((_, i) => i !== colIdx));
     props.onUpdateRows(props.rows.map((r) => r.filter((_, i) => i !== colIdx)));
     if (sortCol() === colIdx) setSortCol(undefined);
+    toast.info(t('desktop.projects.csvColRemovedToast', { name: removedName }), {
+      id: 'project-csv-undo',
+      duration: 5000,
+      action: {
+        label: t('common.action.undo'),
+        accent: true,
+        onClick: () => {
+          if (editRev !== revAtDelete) return;
+          editRev += 1;
+          props.onUpdateHeaders(prevHeaders);
+          props.onUpdateRows(prevRows);
+        },
+      },
+    });
   }
 
   function removeRow(originalIdx: number) {
+    const prevRows = props.rows.map((r) => [...r]);
+    const revAtDelete = ++editRev;
     props.onUpdateRows(props.rows.filter((_, i) => i !== originalIdx));
+    toast.info(t('desktop.projects.csvRowRemovedToast'), {
+      id: 'project-csv-undo',
+      duration: 5000,
+      action: {
+        label: t('common.action.undo'),
+        accent: true,
+        onClick: () => {
+          if (editRev !== revAtDelete) return;
+          editRev += 1;
+          props.onUpdateRows(prevRows);
+        },
+      },
+    });
   }
 
   return (
@@ -117,11 +153,6 @@ export function ProjectCsvEditor(props: {
             <span>{t('desktop.projects.addColumn')}</span>
           </button>
         </Show>
-        <Show when={props.onSwitchToRawSource}>
-          <button type="button" class="project-ghost-btn" onClick={() => props.onSwitchToRawSource?.()}>
-            {t('desktop.projects.modeSource')}
-          </button>
-        </Show>
       </div>
 
       <div class="project-csv-wrap">
@@ -137,6 +168,7 @@ export function ProjectCsvEditor(props: {
                           class="project-csv-header-input"
                           value={h}
                           onInput={(e) => {
+                            editRev += 1;
                             const val = e.currentTarget.value;
                             props.onUpdateHeaders(props.headers.map((col, i) => (i === cIdx() ? val : col)));
                           }}
@@ -153,11 +185,12 @@ export function ProjectCsvEditor(props: {
                       <Show when={props.canWrite && !props.truncated && props.headers.length > 1}>
                         <button
                           type="button"
-                          class="project-csv-col-btn"
+                          class="project-csv-col-btn project-csv-col-del"
                           title={t('desktop.projects.removeColumn')}
+                          aria-label={t('desktop.projects.removeColumn')}
                           onClick={() => removeColumn(cIdx())}
                         >
-                          ×
+                          <Icon name="close" size="xs" />
                         </button>
                       </Show>
                     </div>
@@ -182,6 +215,7 @@ export function ProjectCsvEditor(props: {
                           value={item.row[cIdx()] ?? ''}
                           readonly={!props.canWrite || Boolean(props.truncated)}
                           onInput={(e) => {
+                            editRev += 1;
                             const val = e.currentTarget.value;
                             props.onUpdateRows(
                               props.rows.map((r, i) => {
@@ -201,11 +235,12 @@ export function ProjectCsvEditor(props: {
                     <td>
                       <button
                         type="button"
-                        class="project-csv-col-btn"
+                        class="project-csv-col-btn project-csv-col-del"
                         title={t('desktop.projects.removeRow')}
+                        aria-label={t('desktop.projects.removeRow')}
                         onClick={() => removeRow(item.idx)}
                       >
-                        ×
+                        <Icon name="close" size="xs" />
                       </button>
                     </td>
                   </Show>
@@ -220,22 +255,24 @@ export function ProjectCsvEditor(props: {
         <div class="project-csv-pager">
           <button
             type="button"
-            class="project-ghost-btn"
+            class="icon-button"
             disabled={page() === 0}
+            aria-label={t('desktop.projects.navBack')}
             onClick={() => setPage((p) => Math.max(0, p - 1))}
           >
-            ←
+            <Icon name="prev" size="xs" />
           </button>
           <span class="project-conv-meta">
             {page() + 1} / {totalPages()}
           </span>
           <button
             type="button"
-            class="project-ghost-btn"
+            class="icon-button"
             disabled={page() + 1 >= totalPages()}
+            aria-label={t('desktop.projects.navForward')}
             onClick={() => setPage((p) => Math.min(totalPages() - 1, p + 1))}
           >
-            →
+            <Icon name="next" size="xs" />
           </button>
         </div>
       </Show>

@@ -6,6 +6,7 @@ import {
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import {
@@ -49,6 +50,7 @@ export function ProjectPdfNotesPane(props: {
   file: ProjectFileReadResult;
   canWrite: boolean;
   saving: boolean;
+  autoSaveEnabled?: boolean;
   pdfPageAnchor: number;
   companionNotesRelPath?: string;
   companionNotesExists: boolean;
@@ -61,6 +63,7 @@ export function ProjectPdfNotesPane(props: {
   onFinishNotesEdit: () => void;
   onCancelNotesEdit: () => void;
   onChangeNotesDraft: (next: string) => void;
+  onNotesComposingChange?: (composing: boolean) => void;
   onSaveCompanionNotes: (exitEdit?: boolean) => void;
   onToggleNotesCheckbox: (index: number) => Promise<boolean> | boolean;
   onCompanionCitationClick: (cite: { fileName?: string; page: number; endPage?: number }) => void;
@@ -74,6 +77,8 @@ export function ProjectPdfNotesPane(props: {
 }) {
   const { t } = usePreferences();
   const [outlineOpen, setOutlineOpen] = createSignal(false);
+  const [modeMenuOpen, setModeMenuOpen] = createSignal(false);
+  let modeBtnRef: HTMLButtonElement | undefined;
   const [scrollLine, setScrollLine] = createSignal<number>();
   const [scrollLineSeq, setScrollLineSeq] = createSignal(0);
   const [insertSnippet, setInsertSnippet] = createSignal<{ seq: number; text: string }>();
@@ -296,116 +301,125 @@ export function ProjectPdfNotesPane(props: {
           </Show>
 
           <Show when={props.canWrite && (hasContent() || props.notesEditing)}>
-            <Show
-              when={props.variant === 'full' && (hasContent() || props.notesEditing)}
-              fallback={
-                <Show
-                  when={props.notesEditing}
-                  fallback={
+            <Show when={props.notesEditing}>
+              <button
+                type="button"
+                class="project-ghost-btn project-pdf-insert-anchor-btn"
+                title={t('desktop.projects.pdfInsertPageAnchor', { page: props.pdfPageAnchor })}
+                onClick={handleInsertPageAnchor}
+              >
+                <Icon name="plus" size="xs" />
+                <span>{`p.${props.pdfPageAnchor}`}</span>
+              </button>
+              <Show
+                when={props.autoSaveEnabled}
+                fallback={
+                  <Show when={props.notesDirty || props.saving}>
                     <button
                       type="button"
-                      class="project-ghost-btn"
-                      style={{ 'flex-shrink': 0, 'white-space': 'nowrap' }}
-                      onClick={() => props.onStartNotesEdit('live_preview')}
-                    >
-                      <Icon name="edit" size="xs" />
-                      <span>
-                        {t(hasContent() ? 'desktop.projects.editFile' : 'desktop.projects.pdfNotesStartWriting')}
-                      </span>
-                    </button>
-                  }
-                >
-                  <button
-                    type="button"
-                    class="project-ghost-btn project-pdf-insert-anchor-btn"
-                    title={t('desktop.projects.pdfInsertPageAnchor', { page: props.pdfPageAnchor })}
-                    onClick={handleInsertPageAnchor}
-                  >
-                    <Icon name="plus" size="xs" />
-                    <span>{`p.${props.pdfPageAnchor}`}</span>
-                  </button>
-                  <Show when={props.notesDirty}>
-                    <button
-                      type="button"
-                      class="project-ghost-btn"
-                      disabled={props.saving}
+                      class="project-neutral-cta"
+                      disabled={props.saving || !props.notesDirty}
                       onClick={() => props.onSaveCompanionNotes(false)}
                     >
                       {props.saving ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
                     </button>
                   </Show>
-                  <button
-                    type="button"
-                    class="project-neutral-cta"
-                    disabled={props.saving}
-                    onClick={props.onFinishNotesEdit}
-                  >
-                    {t('desktop.projects.pdfNotesDone')}
-                  </button>
-                  <button
-                    type="button"
-                    class="icon-button"
-                    title={t('desktop.projects.cancelEdit')}
-                    onClick={props.onCancelNotesEdit}
-                  >
-                    <Icon name="close" size="xs" />
-                  </button>
-                </Show>
-              }
-            >
-              <Show when={props.notesEditing}>
-                <button
-                  type="button"
-                  class="project-ghost-btn project-pdf-insert-anchor-btn"
-                  title={t('desktop.projects.pdfInsertPageAnchor', { page: props.pdfPageAnchor })}
-                  onClick={handleInsertPageAnchor}
+                }
+              >
+                <span
+                  class={[
+                    'project-autosave-status',
+                    { 'is-saving': props.saving, 'is-dirty': props.notesDirty && !props.saving },
+                  ]}
                 >
-                  <Icon name="plus" size="xs" />
-                  <span>{t('desktop.projects.pdfInsertPageAnchor', { page: props.pdfPageAnchor })}</span>
-                </button>
-              </Show>
-              <div class="project-tabs project-pdf-notes-mode-tabs">
-                <button
-                  type="button"
-                  class={['project-tab-btn', { 'is-active': !props.notesEditing }]}
-                  onClick={props.onFinishNotesEdit}
-                >
-                  {t('desktop.projects.modeRead')}
-                </button>
-                <button
-                  type="button"
-                  class={['project-tab-btn', { 'is-active': props.notesEditing && props.notesMode === 'live_preview' }]}
-                  onClick={() => props.onStartNotesEdit('live_preview')}
-                >
-                  {t('desktop.projects.modeLivePreview')}
-                </button>
-                <button
-                  type="button"
-                  class={['project-tab-btn', { 'is-active': props.notesEditing && props.notesMode === 'source' }]}
-                  onClick={() => props.onStartNotesEdit('source')}
-                >
-                  {t('desktop.projects.modeSource')}
-                </button>
-              </div>
-              <Show when={props.notesEditing}>
-                <button
-                  type="button"
-                  class="project-neutral-cta"
-                  disabled={props.saving || !props.notesDirty}
-                  onClick={() => props.onSaveCompanionNotes(false)}
-                >
-                  {props.saving ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
-                </button>
-                <button
-                  type="button"
-                  class="icon-button"
-                  title={t('desktop.projects.cancelEdit')}
-                  onClick={props.onCancelNotesEdit}
-                >
-                  <Icon name="close" size="xs" />
-                </button>
+                  <span class="project-autosave-dot" aria-hidden="true" />
+                  <span>
+                    {props.saving
+                      ? t('desktop.projects.autoSaveSaving')
+                      : props.notesDirty
+                        ? t('desktop.projects.autoSavePending')
+                        : t('desktop.projects.autoSaveSaved')}
+                  </span>
+                </span>
               </Show>
             </Show>
+
+            <button
+              ref={modeBtnRef}
+              type="button"
+              class={['project-mode-pill', { 'is-open': modeMenuOpen() }]}
+              aria-haspopup="menu"
+              aria-expanded={modeMenuOpen() ? 'true' : 'false'}
+              onClick={() => setModeMenuOpen((v) => !v)}
+            >
+              <Icon name={!props.notesEditing ? 'eye' : props.notesMode === 'source' ? 'fileCode' : 'edit'} size="xs" />
+              <span>
+                {!props.notesEditing
+                  ? t('desktop.projects.modeRead')
+                  : props.notesMode === 'source'
+                    ? t('desktop.projects.modeSource')
+                    : t('desktop.projects.modeLivePreview')}
+              </span>
+              <Icon name="down" size="xs" />
+            </button>
+
+            <AnchoredMenuPortal
+              open={modeMenuOpen()}
+              anchorEl={modeBtnRef}
+              align="end"
+              minWidth={164}
+              class="project-portal-menu project-mode-menu"
+              onClose={() => setModeMenuOpen(false)}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                class={[
+                  'project-popover-item',
+                  { 'is-selected': props.notesEditing && props.notesMode === 'live_preview' },
+                ]}
+                onClick={() => {
+                  setModeMenuOpen(false);
+                  props.onStartNotesEdit('live_preview');
+                }}
+              >
+                <Icon name="edit" size="sm" />
+                <span class="project-tree-name">{t('desktop.projects.modeLivePreview')}</span>
+                <Show when={props.notesEditing && props.notesMode === 'live_preview'}>
+                  <Icon name="check" size="xs" />
+                </Show>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class={['project-popover-item', { 'is-selected': !props.notesEditing }]}
+                onClick={() => {
+                  setModeMenuOpen(false);
+                  props.onFinishNotesEdit();
+                }}
+              >
+                <Icon name="eye" size="sm" />
+                <span class="project-tree-name">{t('desktop.projects.modeRead')}</span>
+                <Show when={!props.notesEditing}>
+                  <Icon name="check" size="xs" />
+                </Show>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class={['project-popover-item', { 'is-selected': props.notesEditing && props.notesMode === 'source' }]}
+                onClick={() => {
+                  setModeMenuOpen(false);
+                  props.onStartNotesEdit('source');
+                }}
+              >
+                <Icon name="fileCode" size="sm" />
+                <span class="project-tree-name">{t('desktop.projects.modeSource')}</span>
+                <Show when={props.notesEditing && props.notesMode === 'source'}>
+                  <Icon name="check" size="xs" />
+                </Show>
+              </button>
+            </AnchoredMenuPortal>
           </Show>
         </div>
       </header>
@@ -496,6 +510,7 @@ export function ProjectPdfNotesPane(props: {
                 insertSnippet={insertSnippet()}
                 onInsertSnippetConsumed={(seq) => setInsertSnippet((cur) => (cur?.seq === seq ? undefined : cur))}
                 onChange={props.onChangeNotesDraft}
+                onComposingChange={props.onNotesComposingChange}
                 onSave={() => props.onSaveCompanionNotes(false)}
                 onOpenLink={props.onOpenLink}
                 onAskAiSelection={
