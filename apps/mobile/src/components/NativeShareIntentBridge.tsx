@@ -17,7 +17,7 @@ import {
 } from '../features/share/nativeShareBridge';
 import { cleanupIncomingShareBatchFiles } from '../features/share/shareFileCleanup';
 import { useHostSessionStore } from '../stores/remoteStores';
-import { useAppLockLocked } from './AppLockGate';
+import { useAppLockVeilVisible } from './AppLockGate';
 
 /**
  * Leaf navigation gate mounted ONLY while a newly ingested share batch is
@@ -31,7 +31,7 @@ const PendingShareNavigator = memo(function PendingShareNavigator(props: {
   const router = useRouter();
   const pathname = usePathname();
   const bootReady = useHostSessionStore((s) => s.bootReady);
-  const appLocked = useAppLockLocked();
+  const appLockVeilVisible = useAppLockVeilVisible();
   const settledRef = useRef(false);
 
   useEffect(() => {
@@ -50,7 +50,7 @@ const PendingShareNavigator = memo(function PendingShareNavigator(props: {
     const action = resolveNativeShareNavigationAction({
       hasPendingBatch: true,
       bootReady,
-      appLocked,
+      appLocked: appLockVeilVisible,
       pathname,
       isIncomingShareActive: isIncomingShareScreenActive(),
     });
@@ -62,7 +62,7 @@ const PendingShareNavigator = memo(function PendingShareNavigator(props: {
       router.navigate('/incoming-share');
     }
     onSettled(batchId);
-  }, [appLocked, batchId, bootReady, onSettled, pathname, router]);
+  }, [appLockVeilVisible, batchId, bootReady, onSettled, pathname, router]);
 
   return null;
 });
