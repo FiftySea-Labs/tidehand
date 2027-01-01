@@ -3,6 +3,7 @@ import { MIN_SUPPORTED_MOBILE_VERSION } from '@tidehand/remote-protocol';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEventLoopDelayMonitor } from './event-loop-monitor';
+import { createSleepBlockerController } from './host/sleep-blocker';
 import { buildHostTrayStatus } from './host/tray-status';
 import {
   dispatchLocalRuntimeRunEvent,
@@ -10,6 +11,7 @@ import {
   type LocalRuntimeRunEvent,
 } from './host/local-run-event';
 import { HostError } from '../../shared/host';
+import { resolveSleepPreventionMode } from '../../shared/settings-places';
 import type { Data, Domains, HostChangeDetail, Item, Models, Runs, Store } from '../../shared/host';
 import { createDiagnosticsService, type DiagnosticsDesktopHooks } from '../diagnostics';
 import { createDesktopTelemetryService, type CrashReporterSyncPayload } from '../telemetry';
@@ -531,34 +533,13 @@ export function createCoreHost(
   const countUpdateBlockingRuns = () => countRunsByStatuses(store, UPDATE_BLOCKING_RUN_STATUSES);
   const countExecutingRuns = () => countRunsByStatuses(store, EXECUTING_RUN_STATUSES);
 
-  let runPowerBlockerId: number | undefined;
-  const releaseRunPowerBlocker = () => {
-    if (runPowerBlockerId === undefined || !platform.powerBlocker) return;
-    try {
-      if (platform.powerBlocker.isStarted(runPowerBlockerId)) {
-        platform.powerBlocker.stop(runPowerBlockerId);
-      }
-    } catch {
-      // Ignore power blocker errors in headless/test runs.
-    }
-    runPowerBlockerId = undefined;
-  };
-  const reconcileRunPowerBlocker = () => {
-    if (!platform.powerBlocker) return;
-    const preventSleep = settings?.getBehavior().preventSleepDuringRuns ?? true;
-    const shouldHold = !closed && awake && preventSleep && countExecutingRuns() > 0;
-    if (shouldHold) {
-      try {
-        if (runPowerBlockerId === undefined || !platform.powerBlocker.isStarted(runPowerBlockerId)) {
-          runPowerBlockerId = platform.powerBlocker.start('prevent-app-suspension');
-        }
-      } catch {
-        // Ignore power blocker errors in headless/test runs.
-      }
-    } else {
-      releaseRunPowerBlocker();
-    }
-  };
+  const sleepBlocker = createSleepBlockerController({
+    powerBlocker: platform.powerBlocker,
+    getMode: () => resolveSleepPreventionMode(settings?.getBehavior()),
+    isAwake: () => awake,
+    isClosed: () => closed,
+    countExecutingRuns,
+  });
 
   const defaultRelayEnvUrl =
     adapters.remoteOptions?.defaultRelayUrl?.trim() ||
@@ -755,10 +736,18 @@ export function createCoreHost(
       });
     }
     remoteEventBus.emitScheduleRunChanged(run, event.type);
-    if (event.type === 'preparing' || event.type === 'started' || event.type === 'settled') {
-      updates.noteRunActivity();
+    if (
+      event.type === 'preparing' ||
+      event.type === 'started' ||
+      event.type === 'waiting' ||
+      event.type === 'resumed' ||
+      event.type === 'settled'
+    ) {
+      if (event.type === 'preparing' || event.type === 'started' || event.type === 'settled') {
+        updates.noteRunActivity();
+      }
       remoteService.reconcilePowerBlocker();
-      reconcileRunPowerBlocker();
+      sleepBlocker.reconcile();
     }
   });
 
@@ -876,7 +865,7 @@ export function createCoreHost(
   settings = createCoreSettings(root, store, () => awake, navigate, {
     loginItem: adapters.loginItem,
     onBehaviorChange(behavior) {
-      reconcileRunPowerBlocker();
+      sleepBlocker.reconcile();
       domains.onBackgroundPreCompactionSettingChanged?.(behavior.backgroundPreCompaction === true);
       domains.onAiAutoReviewSettingChanged?.(behavior.aiAutoReviewEnabled === true);
       domains.bindRuntimePorts?.({
@@ -1044,7 +1033,7 @@ export function createCoreHost(
     awakeEpoch++;
     if (recoveryTimer) clearTimeout(recoveryTimer);
     hostLog.info('Host pausing');
-    releaseRunPowerBlocker();
+    sleepBlocker.release();
     scheduler.pause();
     runtime.pause();
     void channels.close();
@@ -1097,7 +1086,7 @@ export function createCoreHost(
     pendingNotificationCount = 0;
     if (!updatesBridge.isSchedulerPausedForUpdate()) scheduler.resume();
     runtime.resume();
-    reconcileRunPowerBlocker();
+    sleepBlocker.reconcile();
     if (alsoResumeNetwork && !networkResumed) resumeNetwork();
     void domains.startComputerUseIfEnabled?.();
     onChange();
@@ -1158,7 +1147,7 @@ export function createCoreHost(
         shutdownAbort.abort(new Error('host_shutdown'));
         if (updateTimer) clearTimeout(updateTimer);
         retentionPruner.stop();
-        releaseRunPowerBlocker();
+        sleepBlocker.release();
         updatesBridge.dispose();
         remotePush.close();
         await remoteService.close();

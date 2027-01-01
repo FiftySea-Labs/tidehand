@@ -65,6 +65,7 @@ try {
   assert.equal(settingsBefore.ok, true);
   assert.equal(settingsBefore.value.behavior.keepRunningInBackground, true);
   assert.equal(settingsBefore.value.behavior.preventSleepDuringRuns, true);
+  assert.equal(settingsBefore.value.behavior.sleepPreventionMode, 'during_runs');
 
   const updatesBefore = await page.evaluate(() => window.tidehand.invoke('updates.getState', {}));
   assert.equal(updatesBefore.ok, true);

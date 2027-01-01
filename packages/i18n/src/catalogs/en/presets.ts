@@ -15,7 +15,8 @@ export const enPresets = defineMessages('presets', {
   'presets.settingsPlace.general.title': 'General',
   'presets.settingsPlace.general.summary':
     'Interface language, desktop background/sleep behavior, and launch at login.',
-  'presets.settingsPlace.general.keywords': 'general,language,chinese,english,background,sleep,login,startup,tray',
+  'presets.settingsPlace.general.keywords':
+    'general,language,chinese,english,background,sleep,awake,keep awake,always,login,startup,tray',
   'presets.settingsPlace.appearance.title': 'Appearance',
   'presets.settingsPlace.appearance.summary':
     'Light/Dark/Auto mode, theme presets, custom themes, accent color, Clasp Tide app icon, font size, layout density, contrast, reduced motion, fonts, chat width/style, and sidebar vibrancy.',

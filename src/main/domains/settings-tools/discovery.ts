@@ -118,7 +118,8 @@ export function buildSectionDiscovery(
       defaults: DEFAULT_DESKTOP_BEHAVIOR,
       allowed: {
         keepRunningInBackground: 'boolean',
-        preventSleepDuringRuns: 'boolean',
+        sleepPreventionMode: 'off | during_runs | always',
+        preventSleepDuringRuns: 'boolean (legacy alias for sleepPreventionMode)',
         backgroundPreCompaction: 'boolean',
         idleSessionAutoArchive: 'boolean',
       },

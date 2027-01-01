@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type ControlActionRecord, type Data, type Execution, type Models } from '../../shared/host';
 import {
+  applySleepPreventionPatch,
   DEFAULT_DESKTOP_BEHAVIOR,
   DEFAULT_DESKTOP_NOTIFICATIONS,
   type DesktopBehavior,
@@ -69,7 +70,8 @@ function createMockDesktopSettingsState() {
     },
     updateBehavior(patch: Partial<DesktopBehavior>, expectedVersion?: number) {
       checkVersion(expectedVersion);
-      behavior = { ...behavior, ...patch };
+      const sleepState = applySleepPreventionPatch(behavior, patch);
+      behavior = { ...behavior, ...patch, ...sleepState };
       version += 1;
       return snapshot();
     },
@@ -979,6 +981,83 @@ test('app_capabilities exposes targets and open_settings_link validates precisio
         (a) => a.kind === 'settings_link' && a.settingsPath === 'settings/models?focus=conn-ds&action=focus_credential',
       ),
     );
+  } finally {
+    await harness.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('desktop_behavior supports sleepPreventionMode discovery, updates, validation, and Undo restore', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-settings-sleep-mode-'));
+  let discovered: Data | undefined;
+  let invalidError = '';
+  let conflictError = '';
+
+  const harness = makeHarness(dir, async (execution: Execution) => {
+    const attemptId = execution.attempt({ source: 'test' });
+    discovered = (await execution.callTool(attemptId, 'd1', TOOL_CALL_NAME, {
+      name: 'app_capabilities',
+      arguments: { scope: 'control', section: 'desktop_behavior' },
+    })) as Data;
+    try {
+      await execution.callTool(attemptId, 'u-bad', TOOL_CALL_NAME, {
+        name: 'app_settings_update',
+        arguments: { section: 'desktop_behavior', patch: { sleepPreventionMode: 'never' } },
+      });
+    } catch (err) {
+      invalidError = err instanceof Error ? err.message : String(err);
+    }
+    try {
+      await execution.callTool(attemptId, 'u-conflict', TOOL_CALL_NAME, {
+        name: 'app_settings_update',
+        arguments: {
+          section: 'desktop_behavior',
+          patch: { sleepPreventionMode: 'off', preventSleepDuringRuns: true },
+        },
+      });
+    } catch (err) {
+      conflictError = err instanceof Error ? err.message : String(err);
+    }
+    await execution.callTool(attemptId, 'u-always', TOOL_CALL_NAME, {
+      name: 'app_settings_update',
+      arguments: { section: 'desktop_behavior', patch: { sleepPreventionMode: 'always' } },
+    });
+    return { text: 'Updated sleep prevention mode' };
+  });
+
+  try {
+    const bot = harness.domains.handlers['bots.save']({
+      name: 'SleepBot',
+      role: 'Assistant',
+      permissionPolicy: 'trusted',
+    }) as { id: string };
+    const sent = harness.domains.handlers['conversations.send']({
+      botId: bot.id,
+      requestId: 'req-sleep-mode-1',
+      text: 'Always prevent computer sleep',
+    }) as { runId: string; sessionId: string };
+    const settled = await waitForRunSettled(harness.runtime, sent.runId);
+    assert.equal(settled.status, 'succeeded', `Run failed: ${settled.error}`);
+
+    const allowed = discovered?.allowed as Record<string, string> | undefined;
+    assert.equal(allowed?.sleepPreventionMode, 'off | during_runs | always');
+    assert.match(invalidError, /INVALID_FIELD/);
+    assert.match(conflictError, /INVALID_FIELD/);
+
+    assert.equal(harness.desktopState.snapshot().behavior.sleepPreventionMode, 'always');
+    assert.equal(harness.desktopState.snapshot().behavior.preventSleepDuringRuns, true);
+
+    const actions = harness.domains.handlers['controlActions.list']({
+      botId: bot.id,
+      sessionId: sent.sessionId,
+    }) as ControlActionRecord[];
+    const behaviorAction = actions.find((a) => a.kind === 'app_settings_update' && a.targetId === 'desktop_behavior');
+    assert.ok(behaviorAction, 'Expected control action for desktop_behavior update');
+
+    // Undo restores previous 'during_runs' mode cleanly.
+    harness.domains.handlers['controlActions.undo']({ actionId: behaviorAction.id });
+    assert.equal(harness.desktopState.snapshot().behavior.sleepPreventionMode, 'during_runs');
+    assert.equal(harness.desktopState.snapshot().behavior.preventSleepDuringRuns, true);
   } finally {
     await harness.cleanup();
     rmSync(dir, { recursive: true, force: true });

@@ -59,10 +59,15 @@ const entries = defineSettingsSearch([
     placeId: 'general',
     anchorId: 'general.preventSleepDuringRuns',
     fallbackAnchorId: 'general.lifecycle',
-    titleKey: 'desktop.settingsGeneral.preventSystemSleepDuringActive',
+    titleKey: 'desktop.settingsGeneral.preventSystemSleep',
     sectionKey: 'desktop.settingsGeneral.desktopLifecycle',
-    descriptionKey: 'desktop.settingsGeneral.allowsTheDisplayToDim',
+    descriptionKey: 'desktop.settingsGeneral.sleepPreventionSearchDesc',
     synonymKeys: ['desktop.search.synonyms.background'],
+    options: [
+      { value: 'off', labelKey: 'desktop.settingsGeneral.sleepPreventionOff' },
+      { value: 'during_runs', labelKey: 'desktop.settingsGeneral.sleepPreventionDuringRuns' },
+      { value: 'always', labelKey: 'desktop.settingsGeneral.sleepPreventionAlways' },
+    ],
     isVisible: (ctx) => ctx.isDesktop,
   },
   {

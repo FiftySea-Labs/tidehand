@@ -178,13 +178,6 @@ export function ContextGauge(props: {
         invoke('settings.updateBehavior', {
           expectedVersion: current.version,
           behavior: {
-            keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
-            preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
-            remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
-            sshEnabled: current.behavior?.sshEnabled ?? true,
-            statusIslandEnabled: current.behavior?.statusIslandEnabled ?? true,
-            statusIslandQuietOnFocusedRoute: current.behavior?.statusIslandQuietOnFocusedRoute ?? true,
-            idleSessionAutoArchive: current.behavior?.idleSessionAutoArchive ?? true,
             backgroundPreCompaction,
           },
         }),

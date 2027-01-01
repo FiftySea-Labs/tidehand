@@ -44,6 +44,12 @@ test('bilingual settings search matches across en and zh-CN regardless of active
   // Option label search ("珊瑚" -> Accent Color / App Icon)
   const optionHits = searchSettingDocuments(zhDocs, '珊瑚');
   assert.ok(optionHits.some((hit) => hit.doc.entry.placeId === 'appearance'));
+
+  // Sleep prevention mode option & bilingual synonym search
+  const sleepZhHits = searchSettingDocuments(zhDocs, '始终防休眠');
+  assert.ok(sleepZhHits.some((hit) => hit.doc.entry.id === 'general.preventSleepDuringRuns'));
+  const sleepEnHits = searchSettingDocuments(enDocs, 'always awake');
+  assert.ok(sleepEnHits.some((hit) => hit.doc.entry.id === 'general.preventSleepDuringRuns'));
 });
 
 test('CJK word segmentation splits compound queries cleanly', () => {

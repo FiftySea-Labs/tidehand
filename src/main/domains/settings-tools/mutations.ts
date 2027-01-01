@@ -3,7 +3,10 @@ import { isRunInPrivacyIsolatedProject } from '../../policy/project-privacy';
 import {
   ALLOWED_SHORTCUT_IDS,
   findSettingsPlace,
+  hasContradictorySleepPreventionPatch,
+  isSleepPreventionMode,
   resolveSettingsPlaceText,
+  SLEEP_PREVENTION_MODES,
   type DesktopBehavior,
   type DesktopNotificationPreferences,
 } from '../../../shared/settings-places';
@@ -603,6 +606,7 @@ export async function executeAppSettingsUpdate(deps: ExecuteSettingsToolDeps): P
     }
     const allowedKeys = new Set([
       'keepRunningInBackground',
+      'sleepPreventionMode',
       'preventSleepDuringRuns',
       'backgroundPreCompaction',
       'idleSessionAutoArchive',
@@ -610,10 +614,29 @@ export async function executeAppSettingsUpdate(deps: ExecuteSettingsToolDeps): P
     const cleanPatch: Partial<DesktopBehavior> = {};
     for (const [key, val] of Object.entries(patch)) {
       if (!allowedKeys.has(key)) throw new HostError('INVALID_FIELD', { field: `patch.${key}` });
+      if (key === 'sleepPreventionMode') {
+        if (!isSleepPreventionMode(val)) {
+          throw new HostError('INVALID_FIELD', {
+            field: 'patch.sleepPreventionMode',
+            reason: `Expected one of: ${SLEEP_PREVENTION_MODES.join(', ')}.`,
+          });
+        }
+        cleanPatch.sleepPreventionMode = val;
+        continue;
+      }
       if (typeof val !== 'boolean') {
         throw new HostError('INVALID_FIELD', { field: `patch.${key}`, reason: 'Expected boolean.' });
       }
-      cleanPatch[key as keyof DesktopBehavior] = val;
+      if (key === 'keepRunningInBackground') cleanPatch.keepRunningInBackground = val;
+      else if (key === 'preventSleepDuringRuns') cleanPatch.preventSleepDuringRuns = val;
+      else if (key === 'backgroundPreCompaction') cleanPatch.backgroundPreCompaction = val;
+      else if (key === 'idleSessionAutoArchive') cleanPatch.idleSessionAutoArchive = val;
+    }
+    if (hasContradictorySleepPreventionPatch(cleanPatch)) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'patch.sleepPreventionMode',
+        reason: 'sleepPreventionMode conflicts with preventSleepDuringRuns.',
+      });
     }
     const before = bridge.getDesktopSettings();
     if (shouldRequireToolApproval({ approvalTier: 'L2_confirm', trustedAutoApprove })) {

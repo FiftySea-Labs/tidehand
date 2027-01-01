@@ -1,4 +1,5 @@
 import { HostError, type Data, type Item, type Store } from '../../../shared/host';
+import type { DesktopBehavior } from '../../../shared/settings-places';
 import type { createBotGroups } from '../bot-groups';
 import { restoreBotLifecycleControlAction } from '../bot-lifecycle-tools';
 import type { Bots } from '../bots';
@@ -103,7 +104,7 @@ export function createControlActionRestorerHooks(deps: ControlRestorerDeps): Con
       if (section === 'desktop_behavior' && settingsBridge.updateBehavior) {
         const prev = beforeSnapshot.behavior;
         if (!prev || typeof prev !== 'object') throw new HostError('CONTROL_ACTION_STALE');
-        settingsBridge.updateBehavior(prev as Record<string, boolean>, expectedVersion);
+        settingsBridge.updateBehavior(prev as Partial<DesktopBehavior>, expectedVersion);
         return;
       }
       throw new HostError('CONTROL_ACTION_UNSUPPORTED');
