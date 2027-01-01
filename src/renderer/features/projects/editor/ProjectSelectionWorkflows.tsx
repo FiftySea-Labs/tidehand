@@ -36,7 +36,18 @@ type Scope = {
 };
 export const ProjectSelectionScope = createContext<Scope | null>(null);
 
-type Source = { projectId: string; relPath: string; editor: () => EditorView | undefined };
+type Source = {
+  projectId: string;
+  relPath: string;
+  editor: () => EditorView | undefined;
+  headless?: boolean;
+  register?: (handlers?: {
+    canExtract: () => boolean;
+    canAppendDaily: () => boolean;
+    extract: () => void;
+    appendDaily: () => void;
+  }) => void;
+};
 type Request = {
   snapshot: NonNullable<ReturnType<typeof captureSelection>>;
   journal?: NonNullable<ReturnType<typeof dailySelectionTarget>>;
@@ -101,15 +112,28 @@ export function ProjectSelectionWorkflows(props: Source) {
       mutationId: crypto.randomUUID(),
     });
   };
+  const canAppendDaily = () =>
+    Boolean(allowed() && scope.dailyJournalEnabled && journal() && journal()?.relPath !== props.relPath);
+  onSettled(() => {
+    props.register?.({
+      canExtract: () => Boolean(allowed()),
+      canAppendDaily,
+      extract: () => open(false),
+      appendDaily: () => open(true),
+    });
+    return () => props.register?.(undefined);
+  });
   return (
     <Show when={allowed()}>
-      <button type="button" class="project-ghost-btn" onClick={() => open(false)}>
-        {t('desktop.projects.selectionExtract')}
-      </button>
-      <Show when={scope.dailyJournalEnabled && journal() && journal()?.relPath !== props.relPath}>
-        <button type="button" class="project-ghost-btn" onClick={() => open(true)}>
-          {t('desktop.projects.selectionAppend')}
+      <Show when={!props.headless}>
+        <button type="button" class="project-ghost-btn" onClick={() => open(false)}>
+          {t('desktop.projects.selectionExtract')}
         </button>
+        <Show when={canAppendDaily()}>
+          <button type="button" class="project-ghost-btn" onClick={() => open(true)}>
+            {t('desktop.projects.selectionAppend')}
+          </button>
+        </Show>
       </Show>
       <Show when={request()}>
         {(req) => (

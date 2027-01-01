@@ -162,6 +162,8 @@ export function useProjectTabs(recovery?: { scope: () => [string, string]; faile
     move,
     canGoBack: () => historyIndex() > 0,
     canGoForward: () => historyIndex() < history().length - 1,
+    prevEntry: () => (historyIndex() > 0 ? history()[historyIndex() - 1] : undefined),
+    nextEntry: () => (historyIndex() < history().length - 1 ? history()[historyIndex() + 1] : undefined),
     reset,
     recordSelection,
     closeTab,

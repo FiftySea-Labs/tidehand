@@ -6,10 +6,11 @@ import type { ProjectDocumentTemplate, ProjectManifestV1 } from '../../../shared
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
-import { AnchoredMenuPortal, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { ProjectFileFilter } from './ProjectFileFilter';
 import { createProjectTree, INTERNAL_DRAG_MIME } from './project-tree';
-import { ProjectTreeRows } from './ProjectTreeRows';
+import { ProjectPinnedSection } from './ProjectPinnedSection';
+import { type ProjectEntryMenuTarget, ProjectTreeRows } from './ProjectTreeRows';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
@@ -89,11 +90,7 @@ export function ProjectLeftRail(props: {
   const remote = useRemoteContext();
   const [filter, setFilter] = createSignal<ProjectFileFilterKind>('all');
   const [sort, setSort] = createSignal<ProjectFileSortMode>('name');
-  const [entryMenu, setEntryMenu] = createSignal<{
-    entry: ProjectFileEntry;
-    anchorEl?: HTMLElement;
-    anchorPoint?: AnchorPoint;
-  }>();
+  const [entryMenu, setEntryMenu] = createSignal<ProjectEntryMenuTarget>();
   const [createMenuOpen, setCreateMenuOpen] = createSignal(false);
   let createBtnRef: HTMLButtonElement | undefined;
   const [nameDialog, setNameDialog] = createSignal<ProjectEntryDialogState>();
@@ -309,6 +306,24 @@ export function ProjectLeftRail(props: {
       requestAnimationFrame(() => openWorksets?.());
       return;
     }
+    if (detail.action === 'rename') {
+      if (!detail.path || !props.canWrite) return;
+      const name = detail.path.split('/').pop() || detail.path;
+      const kind = detail.kind ?? (props.selection?.relPath === detail.path ? props.selection.kind : 'file');
+      const targetEntry: ProjectFileEntry = {
+        name,
+        relPath: detail.path,
+        kind,
+        ext: kind === 'file' && name.includes('.') ? `.${name.split('.').pop()!.toLowerCase()}` : '',
+        size: 0,
+        mtimeMs: 0,
+        tier: kind === 'file' ? 'editable' : 'view_only',
+        editable: kind === 'file',
+        aiReadOnly: false,
+      };
+      guarded(() => setNameDialog({ mode: 'rename', entry: targetEntry, value: name }));
+      return;
+    }
     if (detail.action !== 'reveal') {
       const template = detail.templateId
         ? props.manifest?.documentTemplates?.find((t) => t.id === detail.templateId)
@@ -464,13 +479,6 @@ export function ProjectLeftRail(props: {
           </Show>
         }
       >
-        <Show when={Boolean(props.selection)}>
-          <button type="button" class="project-rail-back-chat" onClick={() => props.onSelectEntry(undefined)}>
-            <Icon name="chat" size="sm" />
-            <span>{t('desktop.projects.backToChat')}</span>
-          </button>
-        </Show>
-
         <Show when={multi.items().length}>
           <ProjectTreeSelection
             entries={multi.selected()}
@@ -587,16 +595,6 @@ export function ProjectLeftRail(props: {
                       <Icon name="up" size="xs" />
                     </button>
                   </Show>
-                  <Show when={props.dailyJournalEnabled && props.onOpenTodayJournal}>
-                    <button
-                      type="button"
-                      class="icon-button"
-                      title={t('desktop.projects.openTodayJournalTooltip')}
-                      onClick={() => props.onOpenTodayJournal?.()}
-                    >
-                      <Icon name="calendar" size="xs" />
-                    </button>
-                  </Show>
                   <button
                     type="button"
                     class={['icon-button', { 'is-sorted': sort() === 'recent' }]}
@@ -658,6 +656,8 @@ export function ProjectLeftRail(props: {
 
               <div
                 class={['project-rail-scroll', 'project-tree-scroll', { 'is-drop-target': dropTargetDir() === '' }]}
+                role="tree"
+                aria-label={t('desktop.projects.railFiles')}
                 onDragOver={(e) => {
                   if (!props.canWrite) return;
                   e.preventDefault();
@@ -668,54 +668,29 @@ export function ProjectLeftRail(props: {
                 }}
                 onDrop={(e) => void handleDropOnDir(e, '')}
               >
-                <For each={shortcuts.pinned()}>
-                  {(dir) => (
-                    <div
-                      class="project-tree-row"
-                      title={dir}
-                      onClick={() => props.onSelectEntry({ kind: 'dir', relPath: dir })}
-                    >
-                      <Icon name="folder" size="xs" />
-                      <span class="project-tree-name">{dir}</span>
-                      <button
-                        type="button"
-                        class="project-tree-more"
-                        title={t('desktop.projects.navUnpinDir')}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          shortcuts.toggle(dir);
-                        }}
-                      >
-                        <Icon name="pin" size="xs" filled />
-                      </button>
-                    </div>
-                  )}
-                </For>
-                <Show when={(root()?.pinnedEntries?.length ?? 0) > 0}>
-                  <div class="project-rail-pinned-group">
-                    <div class="project-rail-section-label">{t('desktop.projects.pinnedFiles')}</div>
-                    <For each={root()?.pinnedEntries ?? []} keyed={(entry) => entry.relPath}>
-                      {(item) => {
-                        const parentHint = () =>
-                          item().relPath.includes('/')
-                            ? item().relPath.slice(0, item().relPath.lastIndexOf('/')).split('/').pop()
-                            : undefined;
-                        return (
-                          <div
-                            class={['project-tree-row', { 'is-selected': props.selection?.relPath === item().relPath }]}
-                            title={item().relPath}
-                            onClick={() => props.onSelectEntry({ kind: 'file', relPath: item().relPath })}
-                          >
-                            <Icon name="pin" size="xs" filled />
-                            <span class="project-tree-name">{item().name}</span>
-                            <Show when={parentHint()}>
-                              <span class="project-tree-tag">{parentHint()}</span>
-                            </Show>
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </div>
+                <ProjectPinnedSection
+                  pinnedDirs={shortcuts.pinned()}
+                  pinnedFiles={root()?.pinnedEntries ?? []}
+                  immutableDirs={props.manifest?.immutableDirs}
+                  tree={tree}
+                  filtered={filter() !== 'all'}
+                  canWrite={props.canWrite}
+                  canManage={props.canManage}
+                  selectedPath={props.selection?.relPath}
+                  menuPath={
+                    entryMenu() ? `${entryMenu()!.fromPinned ? 'pinned:' : ''}${entryMenu()!.entry.relPath}` : undefined
+                  }
+                  dropTarget={dropTargetDir()}
+                  onDropTarget={setDropTargetDir}
+                  onDrop={handleDropOnDir}
+                  onMenu={setEntryMenu}
+                  onOpen={(entry) => {
+                    if (entry.kind === 'dir') shortcuts.remember(entry.relPath);
+                    props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath });
+                  }}
+                />
+                <Show when={shortcuts.pinned().length + (root()?.pinnedEntries?.length ?? 0) > 0}>
+                  <div class="project-rail-section-label">{t('desktop.projects.projectFilesSection')}</div>
                 </Show>
 
                 <ProjectTreeRows
@@ -728,7 +703,7 @@ export function ProjectLeftRail(props: {
                   dropTarget={dropTargetDir()}
                   onDropTarget={setDropTargetDir}
                   onDrop={handleDropOnDir}
-                  menuPath={entryMenu()?.entry.relPath}
+                  menuPath={entryMenu() && !entryMenu()!.fromPinned ? entryMenu()!.entry.relPath : undefined}
                   onMenu={setEntryMenu}
                   onOpen={(entry) => {
                     if (entry.kind === 'dir') shortcuts.remember(entry.relPath);
@@ -844,8 +819,42 @@ export function ProjectLeftRail(props: {
         <Show when={entryMenu()}>
           {(menu) => {
             const entry = () => menu().entry;
+            const isFilePinned = () =>
+              Boolean(entry().pinned) || Boolean(root()?.pinnedEntries?.some((p) => p.relPath === entry().relPath));
             return (
               <>
+                <Show when={entry().kind === 'dir'}>
+                  <button
+                    type="button"
+                    class="project-popover-item"
+                    onClick={() => {
+                      const relPath = entry().relPath;
+                      setEntryMenu(undefined);
+                      shortcuts.remember(relPath);
+                      props.onSelectEntry({ kind: 'dir', relPath });
+                    }}
+                  >
+                    <Icon name="grid" size="sm" />
+                    <span>{t('desktop.projects.openFolderView')}</span>
+                  </button>
+                </Show>
+                <Show when={menu().fromPinned}>
+                  <button
+                    type="button"
+                    class="project-popover-item"
+                    onClick={() => {
+                      const relPath = entry().relPath;
+                      setEntryMenu(undefined);
+                      setFileSearch('');
+                      setFilter('all');
+                      setReveal(relPath);
+                      tree.reveal(relPath);
+                    }}
+                  >
+                    <Icon name="search" size="sm" />
+                    <span>{t('desktop.projects.navReveal')}</span>
+                  </button>
+                </Show>
                 <Show when={props.onQuoteFilesToChat}>
                   <button
                     type="button"
@@ -946,7 +955,7 @@ export function ProjectLeftRail(props: {
                     onClick={() => void handleTogglePin(entry().relPath)}
                   >
                     <Icon name="pin" size="sm" />
-                    <span>{t(entry().pinned ? 'desktop.projects.unpinFile' : 'desktop.projects.pinFile')}</span>
+                    <span>{t(isFilePinned() ? 'desktop.projects.unpinFile' : 'desktop.projects.pinFile')}</span>
                   </button>
                 </Show>
                 <Show when={props.canWrite && (props.canManage !== false || !entry().aiReadOnly)}>

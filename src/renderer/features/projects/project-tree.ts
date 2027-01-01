@@ -31,27 +31,56 @@ export function isTransientDirectoryError(error: unknown) {
   return error instanceof HostFailure && TRANSIENT_READ_ERRORS.has(error.code);
 }
 
-// Each open directory owns its pending read. A late response cannot recreate
-// a collapsed branch, overwrite a newer request or cross a permission change.
+// Separates the shared directory listing cache (`branches`) from independent
+// expansion ownership for the main file tree (`mainOpen`) and pinned folders (`pinnedOpen`).
 export function createProjectTree(query: () => Query, revision: () => number) {
   const [snapshot, publish] = createSignal(new Map<string, Listing>());
+  const [mainExpandedSet, setMainExpandedSet] = createSignal<Set<string>>(new Set());
+  const [pinnedExpandedSet, setPinnedExpandedSet] = createSignal<Set<string>>(new Set());
   const branches = new Map<string, Listing>();
+  const mainOpen = new Set<string>();
+  const pinnedOpen = new Set<string>();
   const pendingRefresh = new WeakSet<Listing>();
   let current: Query | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+
   const listing = (path: string) => snapshot().get(path);
-  const stale = createMemo(() => [...snapshot()].some(([, state]) => state.failed && state.data));
+  const isMainExpanded = (path: string) => mainExpandedSet().has(path);
+  const isPinnedExpanded = (path: string) => pinnedExpandedSet().has(path);
+  const stale = createMemo(() =>
+    [...snapshot()].some(([dir, state]) => isHeld(dir) && Boolean(state.failed && state.data)),
+  );
   const expanded = createMemo(() =>
-    Object.fromEntries(
-      [...snapshot()].filter(([path]) => !!path).map(([path, row]) => [path, row.data?.entries ?? []]),
-    ),
+    Object.fromEntries([...mainExpandedSet()].map((path) => [path, snapshot().get(path)?.data?.entries ?? []])),
   );
 
-  function prune(path: string) {
-    for (const dir of branches.keys()) {
-      if (!path || isInside(dir, path)) branches.delete(dir);
+  function isHeld(dir: string): boolean {
+    return dir === '' || mainOpen.has(dir) || pinnedOpen.has(dir);
+  }
+
+  function syncExpansionSignals() {
+    setMainExpandedSet(new Set(mainOpen));
+    setPinnedExpandedSet(new Set(pinnedOpen));
+  }
+
+  function gcCache() {
+    for (const dir of [...branches.keys()]) {
+      if (!isHeld(dir)) branches.delete(dir);
     }
+  }
+
+  function pruneSet(target: Set<string>, path: string) {
+    for (const dir of [...target]) {
+      if (!path || isInside(dir, path)) target.delete(dir);
+    }
+  }
+
+  function pruneAll(path: string) {
+    pruneSet(mainOpen, path);
+    pruneSet(pinnedOpen, path);
+    syncExpansionSignals();
+    gcCache();
   }
 
   async function read(path: string, retain = true, replace = false) {
@@ -65,7 +94,7 @@ export function createProjectTree(query: () => Query, revision: () => number) {
     const previous = retain ? prior?.data : undefined;
     const request: Listing = { data: previous, loading: true };
     branches.set(path, request);
-    const valid = () => !disposed && branches.get(path) === request && query().scope === scope;
+    const valid = () => !disposed && branches.get(path) === request && query().scope === scope && isHeld(path);
     try {
       const next = await invoke<ProjectListDirResponse>('projects.files.listDir', {
         projectId,
@@ -76,19 +105,32 @@ export function createProjectTree(query: () => Query, revision: () => number) {
       if (!valid()) return;
       if (!next.truncated) {
         const visible = new Set(next.entries.filter((entry) => entry.kind === 'dir').map((entry) => entry.relPath));
-        for (const dir of branches.keys()) {
-          if (dir && parentDir(dir) === path && !visible.has(dir)) prune(dir);
+        let prunedAny = false;
+        for (const dir of [...mainOpen, ...pinnedOpen]) {
+          if (dir && parentDir(dir) === path && !visible.has(dir)) {
+            pruneSet(mainOpen, dir);
+            pruneSet(pinnedOpen, dir);
+            prunedAny = true;
+          }
+        }
+        if (prunedAny) {
+          syncExpansionSignals();
+          gcCache();
         }
       }
       branches.set(path, { data: stabilizeQueryData(previous, next) });
     } catch (error) {
       if (!valid()) return;
       const purge = !isTransientDirectoryError(error);
-      if (purge) prune(path);
+      if (purge && path) {
+        for (const dir of [...mainOpen]) if (dir !== path && isInside(dir, path)) mainOpen.delete(dir);
+        for (const dir of [...pinnedOpen]) if (dir !== path && isInside(dir, path)) pinnedOpen.delete(dir);
+        syncExpansionSignals();
+        gcCache();
+      }
       branches.set(path, { failed: true, data: purge ? undefined : previous });
     }
-    // Coalesce a burst into one trailing read without starving the visible list.
-    if (pendingRefresh.has(request)) void read(path);
+    if (pendingRefresh.has(request) && isHeld(path)) void read(path);
     publish(new Map(branches));
   }
 
@@ -96,7 +138,10 @@ export function createProjectTree(query: () => Query, revision: () => number) {
     clearTimeout(timer);
     timer = undefined;
     if (!branches.has('')) branches.set('', {});
-    for (const dir of branches.keys()) void read(dir, retain, replace);
+    gcCache();
+    for (const dir of new Set(['', ...mainOpen, ...pinnedOpen])) {
+      void read(dir, retain, replace);
+    }
     publish(new Map(branches));
   }
 
@@ -104,7 +149,12 @@ export function createProjectTree(query: () => Query, revision: () => number) {
   createEffect(queryKey, () => {
     const next = untrack(query);
     const changed = current?.scope !== next.scope;
-    if (changed) branches.clear();
+    if (changed) {
+      branches.clear();
+      mainOpen.clear();
+      pinnedOpen.clear();
+      syncExpansionSignals();
+    }
     const retain = !changed && next.filter === current?.filter;
     const replace = !retain || next.sort !== current?.sort;
     current = next;
@@ -125,32 +175,99 @@ export function createProjectTree(query: () => Query, revision: () => number) {
   });
 
   function retry(path: string) {
+    if (!isHeld(path)) return;
     void read(path);
     publish(new Map(branches));
   }
+
   function toggle(path: string) {
-    if (branches.has(path)) prune(path);
-    else void read(path);
-    publish(new Map(branches));
-  }
-  function collapse() {
-    for (const path of branches.keys()) if (path) branches.delete(path);
-    publish(new Map(branches));
-  }
-  function moved(from: string, to?: string) {
-    const paths = [...branches.keys()].filter((dir) => isInside(dir, from));
-    prune(from);
-    for (const dir of remapDirectoryList(paths, from, to)) branches.set(dir, {});
-    publish(new Map(branches));
-  }
-  function reveal(path: string) {
-    // The filter reset and this request may occur in the same UI event.
-    const dirs = [];
-    for (let dir = parentDir(path); dir; dir = parentDir(dir)) dirs.unshift(dir);
-    for (const dir of dirs) {
-      if (!branches.has(dir) || branches.get(dir)?.failed) void read(dir);
+    if (mainOpen.has(path)) {
+      pruneSet(mainOpen, path);
+      syncExpansionSignals();
+      gcCache();
+    } else {
+      mainOpen.add(path);
+      syncExpansionSignals();
+      if (!branches.has(path) || branches.get(path)?.failed) void read(path);
     }
     publish(new Map(branches));
   }
-  return { listing, expanded, retry, toggle, collapse, moved, reveal, stale, refresh: () => refresh() };
+
+  function togglePinned(path: string) {
+    if (pinnedOpen.has(path)) {
+      pruneSet(pinnedOpen, path);
+      syncExpansionSignals();
+      gcCache();
+    } else {
+      pinnedOpen.add(path);
+      syncExpansionSignals();
+      if (!branches.has(path) || branches.get(path)?.failed) void read(path);
+    }
+    publish(new Map(branches));
+  }
+
+  function syncPinnedRoots(roots: readonly string[]) {
+    let changed = false;
+    for (const dir of [...pinnedOpen]) {
+      if (!roots.some((root) => isInside(dir, root))) {
+        pinnedOpen.delete(dir);
+        changed = true;
+      }
+    }
+    if (changed) {
+      syncExpansionSignals();
+      gcCache();
+      publish(new Map(branches));
+    }
+  }
+
+  function collapse() {
+    mainOpen.clear();
+    syncExpansionSignals();
+    gcCache();
+    publish(new Map(branches));
+  }
+
+  function moved(from: string, to?: string) {
+    const prevMain = [...mainOpen].filter((dir) => isInside(dir, from));
+    const prevPinned = [...pinnedOpen].filter((dir) => isInside(dir, from));
+    pruneAll(from);
+    for (const dir of remapDirectoryList(prevMain, from, to)) mainOpen.add(dir);
+    for (const dir of remapDirectoryList(prevPinned, from, to)) pinnedOpen.add(dir);
+    syncExpansionSignals();
+    for (const dir of new Set([...mainOpen, ...pinnedOpen])) {
+      if (!branches.has(dir)) {
+        branches.set(dir, {});
+        void read(dir);
+      }
+    }
+    publish(new Map(branches));
+  }
+
+  function reveal(path: string) {
+    const dirs: string[] = [];
+    for (let dir = parentDir(path); dir; dir = parentDir(dir)) dirs.unshift(dir);
+    for (const dir of dirs) {
+      mainOpen.add(dir);
+      if (!branches.has(dir) || branches.get(dir)?.failed) void read(dir);
+    }
+    syncExpansionSignals();
+    publish(new Map(branches));
+  }
+
+  return {
+    listing,
+    isMainExpanded,
+    isPinnedExpanded,
+    expanded,
+    retry,
+    toggle,
+    togglePinned,
+    syncPinnedRoots,
+    collapse,
+    moved,
+    reveal,
+    stale,
+    refresh: () => refresh(),
+  };
 }

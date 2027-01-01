@@ -662,14 +662,6 @@
   background: var(--surface);
 }
 
-.project-ai-custom-form {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  margin-top: 4px;
-}
-
 .project-lightbox-stage {
   display: flex;
   justify-content: center;
@@ -682,17 +674,6 @@
   max-height: 75vh;
   border-radius: 10px;
   object-fit: contain;
-}
-
-.project-ai-selection-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: var(--surface-l2);
-  border: 1px solid var(--field-line);
 }
 
 /* Structured YAML Frontmatter Properties Panel (L1 frameless left-rail) */

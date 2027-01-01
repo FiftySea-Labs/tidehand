@@ -1,9 +1,11 @@
-import { ProjectFormattingBar } from './ProjectFormattingBar';
+import { ProjectDocContextMenu } from './ProjectDocContextMenu';
+import { ProjectEditorFormattingToolbar } from './ProjectEditorFormattingToolbar';
 import { writingFieldExtension } from './snippet-fields';
 import { createWritingSlash } from './writing-slash';
 import '../styles/project-writing.css';
-import { ProjectSelectionActions } from './ProjectSelectionActions';
+import { ProjectSelectionActions, type RegisteredSelectionWorkflows } from './ProjectSelectionActions';
 import { ProjectSnippetPicker } from './ProjectSnippetPicker';
+import { AnchoredMenuPortal, type AnchorPoint } from '../../../ui/AnchoredMenuPortal';
 import { mountDocumentMemory } from './document-view-memory';
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
@@ -17,7 +19,6 @@ import { GFM } from '@lezer/markdown';
 import {
   computeMarkdownDocumentStats,
   convertHtmlToMarkdown,
-  extractDocumentOutline,
   hasMeaningfulRichHtml,
   insertCodeBlock,
   insertMarkdownLink,
@@ -31,7 +32,7 @@ import {
   type MarkdownTextEdit,
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
-import type { ProjectDocumentTemplate, ProjectPropertiesSummary } from '../../../../shared/projects';
+import type { ProjectDocumentTemplate } from '../../../../shared/projects';
 import { invoke } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
@@ -39,13 +40,21 @@ import { Icon } from '../../../ui/icons';
 import { toast } from '../../../ui/toast';
 import { createInlineAiDiffExtension, setInlineAiDiffEffect, type InlineAiDiffPayload } from './inlineAiDiffExtension';
 import {
-  computeFrontmatterEndPos,
+  allowFrontmatterMutation,
+  computeHiddenFrontmatterEndPos,
   createMarkdownLivePreviewExtension,
   createTideHandCmTheme,
   createWikiLinkCompletionSource,
+  frontmatterFoldGuardExtension,
 } from './livePreviewExtension';
 import { resolveProjectMarkdownImageUrl } from './projectAssetUrlCache';
-import { resolveProjectEmbedNote } from './editorHelpers';
+import {
+  queryProjectCompletionFiles,
+  queryProjectCompletionHeadings,
+  queryProjectCompletionTags,
+  resolveProjectEmbedNote,
+  uploadProjectEditorAssetsToMarkdown,
+} from './editorHelpers';
 import { createSlashCommandCompletionSource } from './slashCommandExtension';
 import { createInlineTagCompletionSource, createInlineTagHighlightExtension } from './tagCompletionExtension';
 
@@ -65,6 +74,7 @@ export function ProjectMarkdownEditor(props: {
   value: string;
   mode: ProjectEditorMode;
   isMarkdown: boolean;
+  foldFrontmatter?: boolean;
   readOnly?: boolean;
   compact?: boolean;
   scrollToLine?: number;
@@ -82,6 +92,8 @@ export function ProjectMarkdownEditor(props: {
   documentTemplates?: readonly ProjectDocumentTemplate[];
   onToggleOutline?: () => void;
   outlineOpen?: boolean;
+  onSwitchToRead?: () => void;
+  onOpenExtractedFile?: (relPath: string) => void;
   onAskAiSelection?: (action: ProjectEditorSelectionAction) => void;
   onAssetSaved?: () => void;
   onOpenImageLightbox?: (url: string, alt: string) => void;
@@ -89,7 +101,7 @@ export function ProjectMarkdownEditor(props: {
   onScrollRatio?: (ratio: number) => void;
   syncScrollRatio?: number;
 }) {
-  const { t, language, remoteChatContentEnabled } = usePreferences();
+  const { t, language, remoteChatContentEnabled, formatError } = usePreferences();
   const remote = useRemoteContext();
   const writing = createWritingSlash(props);
   let hostEl: HTMLDivElement | undefined;
@@ -108,7 +120,12 @@ export function ProjectMarkdownEditor(props: {
   const [customRewriteOpen, setCustomRewriteOpen] = createSignal(false);
   const [customInstruction, setCustomInstruction] = createSignal('');
   const [insertAiPos, setInsertAiPos] = createSignal<number | undefined>();
+  const [aiAnchorPoint, setAiAnchorPoint] = createSignal<AnchorPoint>();
   const [templatePickerPos, setTemplatePickerPos] = createSignal<number | undefined>();
+  const [snippetAnchorEl, setSnippetAnchorEl] = createSignal<HTMLElement>();
+  const [snippetAnchorPoint, setSnippetAnchorPoint] = createSignal<AnchorPoint>();
+  const [contextMenuPoint, setContextMenuPoint] = createSignal<AnchorPoint>();
+  const [workflows, setWorkflows] = createSignal<RegisteredSelectionWorkflows>();
   const [activeAiRequestId, setActiveAiRequestId] = createSignal<string>();
   const [lastAiRewriteParams, setLastAiRewriteParams] = createSignal<{
     from: number;
@@ -127,50 +144,12 @@ export function ProjectMarkdownEditor(props: {
 
   const docStats = createMemo(() => (props.isMarkdown ? computeMarkdownDocumentStats(props.value) : null));
 
-  const queryProjectFiles = async (q: string) => {
-    try {
-      const res = await invoke<{ files: Array<{ relPath: string; title: string; name: string }> }>('projects.search', {
-        projectId: props.projectId,
-        query: q,
-        limit: 16,
-      });
-      return res.files ?? [];
-    } catch {
-      return [];
-    }
-  };
-
-  const queryProjectTags = async () => {
-    try {
-      const res = await invoke<ProjectPropertiesSummary>('projects.files.propertiesSummary', {
-        projectId: props.projectId,
-      });
-      return res.tags ?? [];
-    } catch {
-      return [];
-    }
-  };
-
+  const queryProjectFiles = (q: string) => queryProjectCompletionFiles(props.projectId, q);
+  const queryProjectTags = () => queryProjectCompletionTags(props.projectId);
   const resolveEmbedNote = (target: string, heading?: string) =>
     resolveProjectEmbedNote(props.projectId, target, heading);
-
-  const queryFileHeadings = async (fileTarget: string) => {
-    try {
-      let content = '';
-      if (!fileTarget) {
-        content = view?.state.doc.toString() ?? props.value;
-      } else {
-        const res = await invoke<{ content?: string }>('projects.files.read', {
-          projectId: props.projectId,
-          relPath: fileTarget.endsWith('.md') || fileTarget.endsWith('.markdown') ? fileTarget : `${fileTarget}.md`,
-        });
-        content = res.content ?? '';
-      }
-      return extractDocumentOutline(content).map((h) => ({ text: h.text, slug: h.slug }));
-    } catch {
-      return [];
-    }
-  };
+  const queryFileHeadings = (fileTarget: string) =>
+    queryProjectCompletionHeadings(props.projectId, fileTarget, () => view?.state.doc.toString() ?? props.value);
 
   const imageResolver = {
     resolveProjectImage: (rawHref: string) =>
@@ -184,7 +163,7 @@ export function ProjectMarkdownEditor(props: {
     onOpenImageLightbox: (url: string, alt: string) => props.onOpenImageLightbox?.(url, alt),
   };
 
-  function buildModeExtension(mode: ProjectEditorMode, isMd: boolean) {
+  function buildModeExtension(mode: ProjectEditorMode, isMd: boolean, foldFm?: boolean) {
     if (isMd && mode === 'live_preview') {
       return [
         createMarkdownLivePreviewExtension({
@@ -204,6 +183,9 @@ export function ProjectMarkdownEditor(props: {
         }),
         createInlineTagHighlightExtension(props.onFilterByTag),
       ];
+    }
+    if (isMd && foldFm) {
+      return [frontmatterFoldGuardExtension];
     }
     return [];
   }
@@ -253,6 +235,32 @@ export function ProjectMarkdownEditor(props: {
     applyPureEdit(insertMathBlock(view.state.doc.toString(), from, to));
   }
 
+  function resolvePosAnchorPoint(pos?: number): AnchorPoint | undefined {
+    if (!view) return undefined;
+    const target = pos ?? view.state.selection.main.to;
+    try {
+      const coords = view.coordsAtPos(Math.max(0, Math.min(target, view.state.doc.length)));
+      if (coords && (coords.left !== 0 || coords.bottom !== 0)) {
+        return { x: Math.round(coords.left), y: Math.round(coords.bottom + 6) };
+      }
+    } catch {
+      // Ignore layout measurement fallback in headless environments.
+    }
+    return undefined;
+  }
+
+  function openFloatingAiPrompt(pos?: number) {
+    if (props.readOnly || !view) return;
+    const main = view.state.selection.main;
+    if (pos !== undefined || main.empty) {
+      setInsertAiPos(pos ?? main.head);
+    } else {
+      setInsertAiPos(undefined);
+    }
+    setAiAnchorPoint(resolvePosAnchorPoint(pos ?? main.to));
+    setCustomRewriteOpen(true);
+  }
+
   function insertSnippet(snippet: string) {
     if (!view || props.readOnly) return;
     const { from, to } = view.state.selection.main;
@@ -265,36 +273,13 @@ export function ProjectMarkdownEditor(props: {
 
   async function handleAssetFilesUpload(files: readonly File[]) {
     if (!view || props.readOnly) return;
-    const supported = files.filter((f) => f.type.startsWith('image/') || f.name.toLowerCase().endsWith('.pdf'));
-    if (supported.length === 0) return;
     const startDocKey = currentDocKey();
-    const targetProjectId = props.projectId;
-    const targetRelPath = props.relPath;
-
-    const snippets: string[] = [];
-    for (const file of supported) {
-      try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result ?? ''));
-          reader.onerror = () => reject(new Error('Failed to read asset file'));
-          reader.readAsDataURL(file);
-        });
-        const res = await invoke<{ relPath: string; markdownRelPath: string }>('projects.files.saveAsset', {
-          projectId: targetProjectId,
-          currentRelPath: targetRelPath,
-          fileName: file.name || `paste-${Date.now()}.png`,
-          dataBase64: dataUrl,
-        });
-        const alt = file.name ? file.name.replace(/\.[^.]+$/, '') : 'image';
-        const snippet = file.name.toLowerCase().endsWith('.pdf')
-          ? `[${file.name}](${res.markdownRelPath})`
-          : `![${alt}](${res.markdownRelPath})`;
-        snippets.push(snippet);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
-    }
+    const snippets = await uploadProjectEditorAssetsToMarkdown({
+      projectId: props.projectId,
+      currentRelPath: props.relPath,
+      files,
+      onError: (msg) => toast.error(msg),
+    });
 
     if (snippets.length > 0 && view && mountedDocKey === startDocKey) {
       const joined = snippets.join('\n');
@@ -452,19 +437,17 @@ export function ProjectMarkdownEditor(props: {
       });
   }
 
-  function createEditorStateForDoc(docText: string, mode: ProjectEditorMode, isMd: boolean, readOnly: boolean) {
+  function createEditorStateForDoc(
+    docText: string,
+    mode: ProjectEditorMode,
+    isMd: boolean,
+    readOnly: boolean,
+    foldFm?: boolean,
+  ) {
     let initialAnchor = 0;
-    if (isMd && mode === 'live_preview') {
-      const fmEnd = computeFrontmatterEndPos(docText.slice(0, 16_384));
-      if (fmEnd > 0) {
-        const afterBreak =
-          docText.slice(fmEnd, fmEnd + 2) === '\r\n'
-            ? fmEnd + 2
-            : docText.slice(fmEnd, fmEnd + 1) === '\n'
-              ? fmEnd + 1
-              : fmEnd;
-        initialAnchor = Math.min(docText.length, afterBreak);
-      }
+    if (isMd && (mode === 'live_preview' || foldFm)) {
+      const tempDoc = EditorState.create({ doc: docText }).doc;
+      initialAnchor = computeHiddenFrontmatterEndPos(tempDoc);
     }
 
     return EditorState.create({
@@ -492,11 +475,12 @@ export function ProjectMarkdownEditor(props: {
                       kind === 'meeting' ? t('desktop.projects.meetingSnippet') : t('desktop.projects.excerptSnippet'),
                     onPickImage: () => imageInputEl?.click(),
                     onInsertTemplate: (pos) => {
+                      setSnippetAnchorEl(undefined);
+                      setSnippetAnchorPoint(resolvePosAnchorPoint(pos));
                       setTemplatePickerPos(pos);
                     },
                     onInlineAi: (pos) => {
-                      setInsertAiPos(pos);
-                      setCustomRewriteOpen(true);
+                      openFloatingAiPrompt(pos);
                     },
                     getDetail: writing.detail,
                   }),
@@ -509,7 +493,7 @@ export function ProjectMarkdownEditor(props: {
           : []),
         createTideHandCmTheme(),
         cmPlaceholder(t('desktop.projects.editorPlaceholder')),
-        modeCompartment.of(buildModeExtension(mode, isMd)),
+        modeCompartment.of(buildModeExtension(mode, isMd, foldFm)),
         readOnlyCompartment.of(EditorState.readOnly.of(readOnly)),
         aiDiffExt.extension,
         keymap.of([
@@ -541,8 +525,22 @@ export function ProjectMarkdownEditor(props: {
             key: 'Mod-e',
             preventDefault: true,
             run: () => {
-              if (props.isMarkdown && !props.readOnly) runToggleInline('`', 'code');
-              return true;
+              if (props.isMarkdown && props.onSwitchToRead) {
+                props.onSwitchToRead();
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: 'Mod-Shift-e',
+            preventDefault: true,
+            run: () => {
+              if (props.isMarkdown && !props.readOnly) {
+                runToggleInline('`', 'code');
+                return true;
+              }
+              return false;
             },
           },
           {
@@ -559,6 +557,33 @@ export function ProjectMarkdownEditor(props: {
             run: () => {
               if (props.isMarkdown && !props.readOnly) runInsertLink();
               return true;
+            },
+          },
+          {
+            key: 'Mod-j',
+            preventDefault: true,
+            run: () => {
+              if (!props.readOnly) {
+                openFloatingAiPrompt();
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: 'Mod-Shift-l',
+            preventDefault: true,
+            run: (v) => {
+              const main = v.state.selection.main;
+              const selected = main.to > main.from ? v.state.doc.sliceString(main.from, main.to).trim() : '';
+              if (selected && props.onAskAiSelection) {
+                props.onAskAiSelection({
+                  selectedText: selected,
+                  promptPrefix: t('desktop.projects.aiAskSelectionPrompt'),
+                });
+                return true;
+              }
+              return false;
             },
           },
           {
@@ -605,9 +630,7 @@ export function ProjectMarkdownEditor(props: {
             setCursorPos({ line: lineInfo.number, col: main.head - lineInfo.from + 1 });
             const text = main.to > main.from ? update.state.doc.sliceString(main.from, main.to).trim() : '';
             setSelectionState(
-              text.length >= 1 && text.length <= MAX_INLINE_AI_SELECTION
-                ? { from: main.from, to: main.to, text }
-                : { from: main.from, to: main.to, text: '' },
+              text.length >= 1 ? { from: main.from, to: main.to, text } : { from: main.from, to: main.to, text: '' },
             );
           }
         }),
@@ -679,6 +702,29 @@ export function ProjectMarkdownEditor(props: {
             props.onComposingChange?.(false);
             return false;
           },
+          contextmenu: (event, v) => {
+            if (props.compact) return false;
+            event.preventDefault();
+            let pos: number | null = null;
+            try {
+              pos = v.posAtCoords({ x: event.clientX, y: event.clientY });
+            } catch {
+              pos = null;
+            }
+            const main = v.state.selection.main;
+            if (pos !== null && (main.empty || pos < main.from || pos > main.to)) {
+              v.dispatch({ selection: { anchor: pos } });
+            }
+            const cur = v.state.selection.main;
+            const selected = cur.to > cur.from ? v.state.doc.sliceString(cur.from, cur.to).trim() : '';
+            setSelectionState(
+              selected.length >= 1
+                ? { from: cur.from, to: cur.to, text: selected }
+                : { from: cur.from, to: cur.to, text: '' },
+            );
+            setContextMenuPoint({ x: event.clientX, y: event.clientY });
+            return true;
+          },
           scroll: (_event, v) => {
             if (!props.onScrollRatio) return false;
             if (ignoreNextScrollSync) {
@@ -704,7 +750,13 @@ export function ProjectMarkdownEditor(props: {
       if (!hostEl) return;
       mountedDocKey = currentDocKey();
       lastEmittedValue = props.value;
-      const state = createEditorStateForDoc(props.value, props.mode, props.isMarkdown, Boolean(props.readOnly));
+      const state = createEditorStateForDoc(
+        props.value,
+        props.mode,
+        props.isMarkdown,
+        Boolean(props.readOnly),
+        props.foldFrontmatter,
+      );
       view = new EditorView({ state, parent: hostEl });
       stopRemembering = mountDocumentMemory(props.relPath, view, props);
       loadCodeLanguageAsync(mountedDocKey, props.relPath, props.isMarkdown);
@@ -749,10 +801,14 @@ export function ProjectMarkdownEditor(props: {
       setSelectionState({ from: 0, to: 0, text: '' });
       setCustomRewriteOpen(false);
       setInsertAiPos(undefined);
+      setAiAnchorPoint(undefined);
       setTemplatePickerPos(undefined);
+      setContextMenuPoint(undefined);
       props.onComposingChange?.(false);
       discardInlineAiDiff();
-      view.setState(createEditorStateForDoc(props.value, props.mode, isMd, Boolean(props.readOnly)));
+      view.setState(
+        createEditorStateForDoc(props.value, props.mode, isMd, Boolean(props.readOnly), props.foldFrontmatter),
+      );
       stopRemembering = mountDocumentMemory(relPath, view, props);
       loadCodeLanguageAsync(docKey, relPath, isMd);
     },
@@ -760,11 +816,11 @@ export function ProjectMarkdownEditor(props: {
 
   // Sync mode switches (Live Preview <-> Source) cleanly without dropping undo history.
   createEffect(
-    () => ({ mode: props.mode, isMd: props.isMarkdown }),
-    ({ mode, isMd }) => {
+    () => ({ mode: props.mode, isMd: props.isMarkdown, foldFm: props.foldFrontmatter }),
+    ({ mode, isMd, foldFm }) => {
       if (!view) return;
       view.dispatch({
-        effects: modeCompartment.reconfigure(buildModeExtension(mode, isMd)),
+        effects: modeCompartment.reconfigure(buildModeExtension(mode, isMd, foldFm)),
       });
     },
   );
@@ -792,6 +848,7 @@ export function ProjectMarkdownEditor(props: {
       try {
         view.dispatch({
           changes: { from: 0, to: cur.length, insert: nextVal },
+          annotations: allowFrontmatterMutation.of(true),
         });
       } finally {
         syncingExternal = false;
@@ -855,7 +912,13 @@ export function ProjectMarkdownEditor(props: {
   );
 
   return (
-    <div class={['project-cm-shell', { 'is-compact': Boolean(props.compact) }]}>
+    <div
+      class={[
+        'project-cm-shell',
+        props.mode === 'live_preview' && props.isMarkdown ? 'is-live-preview' : 'is-source-mode',
+        { 'is-compact': Boolean(props.compact) },
+      ]}
+    >
       <input
         ref={imageInputEl}
         type="file"
@@ -872,124 +935,28 @@ export function ProjectMarkdownEditor(props: {
       />
 
       <Show when={props.isMarkdown && !props.readOnly}>
-        <ProjectFormattingBar>
-          <button type="button" class="project-md-tool-btn" title="H1" onClick={() => runToggleHeading(1)}>
-            H1
-          </button>
-          <button type="button" class="project-md-tool-btn" title="H2" onClick={() => runToggleHeading(2)}>
-            H2
-          </button>
-          <button type="button" class="project-md-tool-btn" title="H3" onClick={() => runToggleHeading(3)}>
-            H3
-          </button>
-          <span class="project-md-tool-sep" />
-          <button type="button" class="project-md-tool-btn" title="Bold (⌘B)" onClick={() => runToggleInline('**')}>
-            <strong>B</strong>
-          </button>
-          <button type="button" class="project-md-tool-btn" title="Italic (⌘I)" onClick={() => runToggleInline('*')}>
-            <em>I</em>
-          </button>
-          <button
-            type="button"
-            class="project-md-tool-btn"
-            title="Strikethrough (⌘⇧X)"
-            onClick={() => runToggleInline('~~')}
-          >
-            <s>S</s>
-          </button>
-          <button
-            type="button"
-            class="project-md-tool-btn"
-            title="Inline code (⌘E)"
-            onClick={() => runToggleInline('`', 'code')}
-          >
-            {'</>'}
-          </button>
-          <button type="button" class="project-md-tool-btn" title="Link (⌘K)" onClick={runInsertLink}>
-            <Icon name="link" size="xs" />
-          </button>
-          <span class="project-md-tool-sep" />
-          <button type="button" class="project-md-tool-btn" title="Bullet list" onClick={() => runToggleList('bullet')}>
-            •
-          </button>
-          <button
-            type="button"
-            class="project-md-tool-btn"
-            title="Numbered list"
-            onClick={() => runToggleList('ordered')}
-          >
-            1.
-          </button>
-          <button type="button" class="project-md-tool-btn" title="Checklist" onClick={() => runToggleList('task')}>
-            ☑
-          </button>
-          <button type="button" class="project-md-tool-btn" title="Quote" onClick={() => runToggleList('quote')}>
-            ”
-          </button>
-          <Show when={!props.compact}>
-            <span class="project-md-tool-sep" />
-            <button type="button" class="project-md-tool-btn" title="Code block" onClick={runInsertCodeBlock}>
-              {'{}'}
-            </button>
-            <button type="button" class="project-md-tool-btn" title="Math block ($$)" onClick={runInsertMathBlock}>
-              ∑
-            </button>
-            <button
-              type="button"
-              class="project-md-tool-btn"
-              title="Table"
-              onClick={() => insertSnippet('\n| Column 1 | Column 2 |\n| :--- | :--- |\n|  |  |\n')}
-            >
-              <Icon name="fileSheet" size="xs" />
-            </button>
-            <button
-              type="button"
-              class="project-md-tool-btn"
-              title={t('desktop.projects.insertImage')}
-              onClick={() => imageInputEl?.click()}
-            >
-              <Icon name="image" size="xs" />
-            </button>
-            <button
-              type="button"
-              class="project-md-tool-btn"
-              title={t('desktop.projects.insertSnippet')}
-              onClick={() =>
-                setTemplatePickerPos((current) => (current === undefined ? view?.state.selection.main.head : undefined))
-              }
-            >
-              <Icon name="plus" size="xs" />
-            </button>
-            <button type="button" class="project-md-tool-btn" title="Wiki-link" onClick={() => insertSnippet('[[')}>
-              {'[[]]'}
-            </button>
-          </Show>
-          <span class="project-md-tool-sep" />
-          <button type="button" class="project-md-tool-btn" title="Undo (⌘Z)" onClick={() => view && undo(view)}>
-            ↶
-          </button>
-          <button type="button" class="project-md-tool-btn" title="Redo (⌘⇧Z)" onClick={() => view && redo(view)}>
-            ↷
-          </button>
-          <button
-            type="button"
-            class="project-md-tool-btn"
-            title={t('desktop.projects.findInDoc')}
-            onClick={() => view && openSearchPanel(view)}
-          >
-            <Icon name="search" size="xs" />
-          </button>
-          <Show when={props.onToggleOutline}>
-            <button
-              type="button"
-              class={['project-md-tool-btn', { 'is-active': Boolean(props.outlineOpen) }]}
-              title={t('desktop.projects.outlineToc')}
-              onClick={() => props.onToggleOutline?.()}
-            >
-              <Icon name="list" size="xs" />
-            </button>
-          </Show>
-        </ProjectFormattingBar>
+        <ProjectEditorFormattingToolbar
+          compact={props.compact}
+          onToggleHeading={(level) => runToggleHeading(level)}
+          onToggleInline={(marker, placeholder) => runToggleInline(marker, placeholder)}
+          onToggleList={(kind) => runToggleList(kind)}
+          onInsertLink={runInsertLink}
+          onInsertCodeBlock={runInsertCodeBlock}
+          onInsertMathBlock={runInsertMathBlock}
+          onInsertTable={() => insertSnippet('\n| Column 1 | Column 2 |\n| :--- | :--- |\n|  |  |\n')}
+          onInsertImage={() => imageInputEl?.click()}
+          onInsertWikiLink={() => insertSnippet('[[')}
+          onInsertCallout={() => insertSnippet('\n> [!NOTE] \n> \n')}
+          onInsertHr={() => insertSnippet('\n---\n')}
+          onOpenSnippets={(anchorEl) => {
+            setSnippetAnchorEl(anchorEl);
+            setSnippetAnchorPoint(undefined);
+            setTemplatePickerPos((cur) => (cur === undefined ? (view?.state.selection.main.head ?? 0) : undefined));
+          }}
+          onUndo={() => view && undo(view)}
+          onRedo={() => view && redo(view)}
+          onFindInDoc={() => view && openSearchPanel(view)}
+        />
       </Show>
 
       <writing.Prompt />
@@ -1002,140 +969,178 @@ export function ProjectMarkdownEditor(props: {
         readOnly={props.readOnly}
         documentTemplates={props.documentTemplates}
         position={templatePickerPos()}
-        close={() => setTemplatePickerPos(undefined)}
+        anchorEl={snippetAnchorEl() ?? hostEl}
+        anchorPoint={snippetAnchorPoint()}
+        close={() => {
+          setTemplatePickerPos(undefined);
+          setSnippetAnchorEl(undefined);
+          setSnippetAnchorPoint(undefined);
+        }}
       />
-      <Show when={insertAiPos() !== undefined && !selectionState().text && !props.readOnly}>
-        <div class="project-ai-selection-bar">
-          <form
-            class="project-ai-custom-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void triggerInlineAiRewrite(customInstruction());
-            }}
-          >
-            <Icon name="sparkles" size="xs" />
-            <input
-              type="text"
-              class="project-property-input"
-              placeholder={t('desktop.projects.slashAiPlaceholder')}
-              value={customInstruction()}
-              onInput={(e) => setCustomInstruction(e.currentTarget.value)}
-              autofocus
-            />
-            <button
-              type="submit"
-              class="project-neutral-cta"
-              style={{ height: '24px', padding: '0 10px', 'font-size': '11.5px' }}
-              disabled={!customInstruction().trim()}
-            >
-              {t('desktop.projects.aiInlineApply')}
-            </button>
-            <button
-              type="button"
-              class="icon-button"
-              onClick={() => {
-                setInsertAiPos(undefined);
-                setCustomRewriteOpen(false);
-              }}
-            >
-              <Icon name="close" size="xs" />
-            </button>
-          </form>
-        </div>
+
+      <Show when={!props.readOnly && props.isMarkdown}>
+        <ProjectSelectionActions
+          projectId={props.projectId}
+          relPath={props.relPath}
+          memory={props.memory}
+          editor={() => view}
+          text={selectionState().text}
+          headless={true}
+          register={setWorkflows}
+        />
       </Show>
 
-      <Show when={selectionState().text && !props.compact}>
-        <div class="project-ai-selection-bar">
-          <Show when={!props.readOnly && props.isMarkdown && props.memory}>
-            {(memory) => (
-              <ProjectSelectionActions
-                projectId={props.projectId}
-                relPath={props.relPath}
-                memory={memory()}
-                editor={() => view}
-                text={selectionState().text}
-              />
+      <AnchoredMenuPortal
+        open={customRewriteOpen() && !props.readOnly}
+        anchorEl={hostEl}
+        anchorPoint={aiAnchorPoint()}
+        role="dialog"
+        align="start"
+        minWidth={336}
+        class="project-portal-menu project-ai-floating-popover"
+        onClose={() => {
+          setInsertAiPos(undefined);
+          setCustomRewriteOpen(false);
+        }}
+      >
+        <form
+          class="project-ai-floating-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void triggerInlineAiRewrite(customInstruction());
+          }}
+        >
+          <Icon name="sparkles" size="xs" />
+          <input
+            type="text"
+            class="project-property-input"
+            placeholder={t(
+              insertAiPos() !== undefined && !selectionState().text
+                ? 'desktop.projects.slashAiPlaceholder'
+                : 'desktop.projects.aiInlineCustomPlaceholder',
             )}
-          </Show>
-          <span class="project-conv-meta">{t('desktop.projects.aiSelectionHint')}</span>
-          <Show when={!props.readOnly}>
-            <button
-              type="button"
-              class="project-ghost-btn"
-              onClick={() => void triggerInlineAiRewrite(t('desktop.projects.aiInlinePolishInstruction'))}
-            >
-              <Icon name="sparkles" size="xs" />
-              <span>{t('desktop.projects.aiInlinePolish')}</span>
-            </button>
-            <button
-              type="button"
-              class="project-ghost-btn"
-              onClick={() => void triggerInlineAiRewrite(t('desktop.projects.aiInlineConciseInstruction'))}
-            >
-              <span>{t('desktop.projects.aiInlineConcise')}</span>
-            </button>
-            <button type="button" class="project-ghost-btn" onClick={() => setCustomRewriteOpen((v) => !v)}>
-              <span>{t('desktop.projects.aiInlineCustom')}</span>
-            </button>
-          </Show>
-          <Show when={props.onAskAiSelection}>
-            <button
-              type="button"
-              class="project-ghost-btn"
-              onClick={() =>
-                props.onAskAiSelection?.({
-                  selectedText: selectionState().text,
-                  promptPrefix: t('desktop.projects.aiAskSelectionPrompt'),
-                })
-              }
-            >
-              <span>{t('desktop.projects.aiAskSelection')}</span>
-            </button>
-            <button
-              type="button"
-              class="project-ghost-btn"
-              onClick={() =>
-                props.onAskAiSelection?.({
-                  selectedText: selectionState().text,
-                  promptPrefix: t('desktop.projects.aiFactCheckSelectionPrompt'),
-                })
-              }
-            >
-              <span>{t('desktop.projects.aiFactCheckSelection')}</span>
-            </button>
-          </Show>
-          <Show when={customRewriteOpen() && !props.readOnly}>
-            <form
-              class="project-ai-custom-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void triggerInlineAiRewrite(customInstruction());
-              }}
-            >
-              <input
-                type="text"
-                class="project-property-input"
-                placeholder={t('desktop.projects.aiInlineCustomPlaceholder')}
-                value={customInstruction()}
-                onInput={(e) => setCustomInstruction(e.currentTarget.value)}
-                autofocus
-              />
-              <button
-                type="submit"
-                class="project-neutral-cta"
-                style={{ height: '24px', padding: '0 10px', 'font-size': '11.5px' }}
-                disabled={!customInstruction().trim()}
-              >
-                {t('desktop.projects.aiInlineApply')}
-              </button>
-            </form>
-          </Show>
-        </div>
+            value={customInstruction()}
+            onInput={(e) => setCustomInstruction(e.currentTarget.value)}
+            autofocus
+          />
+          <button
+            type="submit"
+            class="project-neutral-cta"
+            style={{ height: '26px', padding: '0 10px', 'font-size': '12px' }}
+            disabled={!customInstruction().trim()}
+          >
+            {t('desktop.projects.aiInlineApply')}
+          </button>
+        </form>
+      </AnchoredMenuPortal>
+
+      <Show when={!props.compact}>
+        <ProjectDocContextMenu
+          open={Boolean(contextMenuPoint())}
+          anchorPoint={contextMenuPoint()}
+          projectId={props.projectId}
+          relPath={props.relPath}
+          selectedText={selectionState().text}
+          fullMarkdownText={props.value}
+          isEditableStage={!props.readOnly}
+          isMarkdown={props.isMarkdown}
+          canWrite={!props.readOnly}
+          onClose={() => setContextMenuPoint(undefined)}
+          onAskAiSelection={props.onAskAiSelection}
+          onInlineAiPolish={
+            !props.readOnly
+              ? () => void triggerInlineAiRewrite(t('desktop.projects.aiInlinePolishInstruction'))
+              : undefined
+          }
+          onInlineAiConcise={
+            !props.readOnly
+              ? () => void triggerInlineAiRewrite(t('desktop.projects.aiInlineConciseInstruction'))
+              : undefined
+          }
+          onInlineAiCustom={
+            !props.readOnly
+              ? (pt) => {
+                  setAiAnchorPoint(pt ?? resolvePosAnchorPoint());
+                  if (!selectionState().text && view) setInsertAiPos(view.state.selection.main.head);
+                  else setInsertAiPos(undefined);
+                  setCustomRewriteOpen(true);
+                }
+              : undefined
+          }
+          onToggleInlineFormat={
+            !props.readOnly && props.isMarkdown
+              ? (marker) => runToggleInline(marker, marker === '`' ? 'code' : 'text')
+              : undefined
+          }
+          onInsertLink={!props.readOnly && props.isMarkdown ? runInsertLink : undefined}
+          onInsertTable={
+            !props.readOnly && props.isMarkdown
+              ? () => insertSnippet('\n| Column 1 | Column 2 |\n| :--- | :--- |\n|  |  |\n')
+              : undefined
+          }
+          onInsertCodeBlock={!props.readOnly && props.isMarkdown ? runInsertCodeBlock : undefined}
+          onInsertImage={!props.readOnly && props.isMarkdown ? () => imageInputEl?.click() : undefined}
+          onOpenSnippets={
+            !props.readOnly && props.isMarkdown
+              ? (pt) => {
+                  setSnippetAnchorEl(undefined);
+                  setSnippetAnchorPoint(pt ?? resolvePosAnchorPoint());
+                  setTemplatePickerPos(view?.state.selection.main.head ?? 0);
+                }
+              : undefined
+          }
+          onSwitchToRead={props.isMarkdown ? props.onSwitchToRead : undefined}
+          onCutSelection={
+            !props.readOnly && selectionState().text
+              ? () => {
+                  if (!view || props.readOnly) return;
+                  const startDocKey = currentDocKey();
+                  const { from, to } = view.state.selection.main;
+                  if (to <= from) return;
+                  const slice = view.state.doc.sliceString(from, to);
+                  if (!navigator.clipboard?.writeText) return;
+                  void navigator.clipboard
+                    .writeText(slice)
+                    .then(() => {
+                      if (!view || props.readOnly || mountedDocKey !== startDocKey) return;
+                      const cur = view.state.selection.main;
+                      if (cur.from !== from || cur.to !== to || view.state.doc.sliceString(from, to) !== slice) return;
+                      view.dispatch({ changes: { from, to, insert: '' } });
+                      view.focus();
+                    })
+                    .catch((err) => toast.error(formatError(err).message));
+                }
+              : undefined
+          }
+          onPasteAtCursor={
+            !props.readOnly
+              ? () => {
+                  if (!navigator.clipboard?.readText) return;
+                  const startDocKey = currentDocKey();
+                  void navigator.clipboard
+                    .readText()
+                    .then((clip) => {
+                      if (!view || !clip || props.readOnly || mountedDocKey !== startDocKey) return;
+                      const { from, to } = view.state.selection.main;
+                      view.dispatch({
+                        changes: { from, to, insert: clip },
+                        selection: { anchor: from + clip.length },
+                      });
+                      view.focus();
+                    })
+                    .catch((err) => toast.error(formatError(err).message));
+                }
+              : undefined
+          }
+          workflows={workflows()}
+          onFileMutated={props.onAssetSaved}
+          onOpenExtractedFile={props.onOpenExtractedFile}
+        />
       </Show>
 
       <div ref={hostEl} class="project-cm-host" />
 
-      <Show when={!props.compact && (docStats() || props.onToggleAutoSave)}>
+      <Show when={!props.compact && (docStats() || props.mode === 'source' || !props.isMarkdown)}>
         <div class="project-editor-statusbar">
           <div class="project-editor-status-left">
             <Show when={docStats()}>
@@ -1152,28 +1157,14 @@ export function ProjectMarkdownEditor(props: {
               )}
             </Show>
             <Show when={props.mode === 'source' || !props.isMarkdown}>
-              <span>·</span>
+              <Show when={docStats()}>
+                <span>·</span>
+              </Show>
               <span>
                 Ln {cursorPos().line}, Col {cursorPos().col}
               </span>
             </Show>
           </div>
-          <Show when={props.onToggleAutoSave && !props.readOnly}>
-            <label class="project-autosave-toggle">
-              <input
-                type="checkbox"
-                checked={Boolean(props.autoSaveEnabled)}
-                onChange={(e) => props.onToggleAutoSave?.(e.currentTarget.checked)}
-              />
-              <span>
-                {props.autoSaveStatus === 'saving'
-                  ? t('desktop.projects.autoSaveSaving')
-                  : props.autoSaveStatus === 'paused'
-                    ? t('desktop.projects.autoSavePaused')
-                    : t('desktop.projects.autoSaveLabel')}
-              </span>
-            </label>
-          </Show>
         </div>
       </Show>
     </div>

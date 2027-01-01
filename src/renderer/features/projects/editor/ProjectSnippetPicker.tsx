@@ -1,17 +1,17 @@
-import type { createWritingSlash } from './writing-slash';
-import { fillProjectSnippet, snippetContext } from '@tidehand/remote-protocol';
-import { insertWritingModule } from './snippet-fields';
 import type { EditorView } from '@codemirror/view';
 import { builtinWritingModule } from '@tidehand/composer-kit';
-import { ProjectSnippetLibrary } from './ProjectHostSnippets';
-import { For, Show } from 'solid-js';
+import { fillProjectSnippet, snippetContext } from '@tidehand/remote-protocol';
+import { createSignal, For, Show } from 'solid-js';
 import type { ProjectDocumentTemplate } from '../../../../shared/projects';
 import { usePreferences } from '../../../i18n/preferences';
+import { AnchoredMenuPortal, type AnchorPoint } from '../../../ui/AnchoredMenuPortal';
 import { Icon } from '../../../ui/icons';
-
-import type { DocumentMemory } from '../projectDocumentState';
 import { localizedTemplateLabel } from '../project-entry-navigation';
+import type { DocumentMemory } from '../projectDocumentState';
 import { renderInlineTemplateBody } from './editorHelpers';
+import { ProjectSnippetLibrary } from './ProjectHostSnippets';
+import { insertWritingModule } from './snippet-fields';
+import type { createWritingSlash } from './writing-slash';
 
 export function ProjectSnippetPicker(props: {
   projectId: string;
@@ -22,10 +22,14 @@ export function ProjectSnippetPicker(props: {
   readOnly?: boolean;
   documentTemplates?: readonly ProjectDocumentTemplate[];
   position?: number;
+  anchorEl?: HTMLElement;
+  anchorPoint?: AnchorPoint;
   close: () => void;
 }) {
   const { t } = usePreferences();
+  const [openLibraryFn, setOpenLibraryFn] = createSignal<(() => void) | undefined>();
   const templatePickerPos = () => props.position;
+
   function insertTemplateAtCursor(tpl: ProjectDocumentTemplate) {
     const pos = templatePickerPos();
     props.close();
@@ -66,27 +70,54 @@ export function ProjectSnippetPicker(props: {
   }
 
   return (
-    <Show when={templatePickerPos() !== undefined && !props.readOnly}>
-      <div class="project-ai-selection-bar">
-        <button type="button" class="project-ghost-btn" onClick={() => insertLocalSnippet('meeting')}>
-          {t('desktop.projects.meetingNotes')}
+    <>
+      <ProjectSnippetLibrary
+        memory={props.memory}
+        projectId={props.projectId}
+        relPath={props.relPath}
+        editor={props.editor}
+        close={props.close}
+        headless={true}
+        register={(fn) => setOpenLibraryFn(() => fn)}
+      />
+      <AnchoredMenuPortal
+        open={templatePickerPos() !== undefined && !props.readOnly}
+        anchorEl={props.anchorEl}
+        anchorPoint={props.anchorPoint}
+        align="start"
+        minWidth={224}
+        class="project-portal-menu project-snippet-popover"
+        onClose={props.close}
+      >
+        <button type="button" class="project-popover-item" onClick={() => insertLocalSnippet('meeting')}>
+          <Icon name="file" size="sm" />
+          <span>{t('desktop.projects.meetingNotes')}</span>
         </button>
-        <button type="button" class="project-ghost-btn" onClick={() => insertLocalSnippet('excerpt')}>
-          {t('desktop.projects.researchExcerpt')}
+        <button type="button" class="project-popover-item" onClick={() => insertLocalSnippet('excerpt')}>
+          <Icon name="file" size="sm" />
+          <span>{t('desktop.projects.researchExcerpt')}</span>
         </button>
-        <ProjectSnippetLibrary
-          memory={props.memory}
-          projectId={props.projectId}
-          relPath={props.relPath}
-          editor={props.editor}
-          close={props.close}
-        />
+        <Show when={openLibraryFn()}>
+          {(openLib) => (
+            <button
+              type="button"
+              class="project-popover-item"
+              onClick={() => {
+                props.close();
+                openLib()();
+              }}
+            >
+              <Icon name="library" size="sm" />
+              <span>{t('desktop.projects.snippetLibrary')}</span>
+            </button>
+          )}
+        </Show>
         <For each={props.memory?.modules() ?? []}>
           {(item) => (
             <button
               type="button"
               title={item.text.slice(0, 160)}
-              class="project-ghost-btn"
+              class="project-popover-item"
               onClick={() => {
                 const view = props.editor();
                 if (view) {
@@ -95,31 +126,32 @@ export function ProjectSnippetPicker(props: {
                 }
               }}
             >
-              {item.name.slice(0, 22)}
+              <Icon name="star" size="sm" />
+              <span class="project-tree-name">{item.name.slice(0, 28)}</span>
             </button>
           )}
         </For>
-        <For each={props.documentTemplates ?? []}>
-          {(tpl) => (
-            <button
-              type="button"
-              class="project-ghost-btn"
-              title={
-                !renderInlineTemplateBody(tpl, new Date(), 'Title')
-                  ? t('desktop.projects.templateOnly')
-                  : t('desktop.projects.slashTemplate')
-              }
-              onClick={() => insertTemplateAtCursor(tpl)}
-            >
-              <Icon name="sparkles" size="xs" />
-              <span>{localizedTemplateLabel(t, tpl)}</span>
-            </button>
-          )}
-        </For>
-        <button type="button" class="icon-button" onClick={props.close}>
-          <Icon name="close" size="xs" />
-        </button>
-      </div>
-    </Show>
+        <Show when={(props.documentTemplates?.length ?? 0) > 0}>
+          <div class="project-popover-divider" />
+          <For each={props.documentTemplates ?? []}>
+            {(tpl) => (
+              <button
+                type="button"
+                class="project-popover-item"
+                title={
+                  !renderInlineTemplateBody(tpl, new Date(), 'Title')
+                    ? t('desktop.projects.templateOnly')
+                    : t('desktop.projects.slashTemplate')
+                }
+                onClick={() => insertTemplateAtCursor(tpl)}
+              >
+                <Icon name="sparkles" size="sm" />
+                <span class="project-tree-name">{localizedTemplateLabel(t, tpl)}</span>
+              </button>
+            )}
+          </For>
+        </Show>
+      </AnchoredMenuPortal>
+    </>
   );
 }

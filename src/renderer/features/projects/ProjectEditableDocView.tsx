@@ -1,5 +1,5 @@
 import { computeMarkdownDocumentStats } from '@tidehand/composer-kit';
-import { createMemo, createSignal, Match, Show, Switch } from 'solid-js';
+import { createMemo, createSignal, Match, onCleanup, Show, Switch } from 'solid-js';
 import type { PluginCatalogItem } from '../../../shared/plugins';
 import type {
   ProjectBacklinkEntry,
@@ -13,12 +13,14 @@ import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
+import type { AnchorPoint } from '../../ui/AnchoredMenuPortal';
 import { toast } from '../../ui/toast';
+import { ProjectDocContextMenu } from './editor/ProjectDocContextMenu';
 import { ProjectMarkdownEditor, type ProjectEditorSelectionAction } from './editor/ProjectMarkdownEditor';
 import type { ProjectFileReadResult } from './live-types';
 import { preprocessProjectReadingMarkdown, type DocStageMode } from './project-file-utils';
 import { ProjectDailyNavBar } from './ProjectDailyNavBar';
-import { ProjectBacklinksSection, ProjectHtmlStageView } from './ProjectFileStagePanels';
+import { ProjectHtmlStageView } from './ProjectFileStagePanels';
 import { ProjectFrontmatterPanel } from './ProjectFrontmatterPanel';
 
 function formatBytesCompact(size: number): string {
@@ -52,6 +54,7 @@ export function ProjectEditableDocView(props: {
   effectiveFrontmatter?: Record<string, ProjectFrontmatterValue>;
   schema?: ProjectDirectoryPropertySchema;
   summary?: ProjectPropertiesSummary;
+  forceAddPropertySeq?: number;
   scrollLine?: number;
   scrollLineSeq: number;
   autoSaveEnabled: boolean;
@@ -79,12 +82,75 @@ export function ProjectEditableDocView(props: {
   onComposingChange: (composing: boolean) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onAskAiSelection?: (action: ProjectEditorSelectionAction) => void;
+  onQuoteWholeFile?: () => void;
+  onSwitchToEdit?: () => void;
+  onSwitchToSource?: () => void;
+  onSwitchToRead?: () => void;
   onAssetSaved: () => void;
   onPluginChanged?: () => void;
 }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const [installingViewer, setInstallingViewer] = createSignal(false);
+  const [readMenuState, setReadMenuState] = createSignal<{ point: AnchorPoint; selectedText: string }>();
+
+  const onReadShortcutKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+    const inField =
+      activeTag === 'INPUT' ||
+      activeTag === 'TEXTAREA' ||
+      Boolean((document.activeElement as HTMLElement | null)?.closest('.cm-editor, [contenteditable="true"], dialog'));
+
+    if (
+      event.shiftKey &&
+      event.key.toLowerCase() === 'l' &&
+      !inField &&
+      (props.docMode === 'read' || props.docMode === 'split') &&
+      props.onAskAiSelection
+    ) {
+      const selected = window.getSelection()?.toString()?.trim() ?? '';
+      if (selected) {
+        event.preventDefault();
+        props.onAskAiSelection({
+          selectedText: selected,
+          promptPrefix: t('desktop.projects.aiAskSelectionPrompt'),
+        });
+      }
+      return;
+    }
+
+    if (
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'e' &&
+      !inField &&
+      props.isMarkdownFile &&
+      props.canEditCurrentFile
+    ) {
+      if (props.docMode === 'read' && props.onSwitchToEdit) {
+        event.preventDefault();
+        props.onSwitchToEdit();
+      } else if (props.docMode !== 'read' && props.onSwitchToRead) {
+        event.preventDefault();
+        props.onSwitchToRead();
+      }
+    }
+  };
+  window.addEventListener('keydown', onReadShortcutKeyDown);
+  onCleanup(() => window.removeEventListener('keydown', onReadShortcutKeyDown));
+
+  function handleReadingContextMenu(event: MouseEvent) {
+    if (props.isHtmlFile && props.docMode === 'read') return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('a[href^="http"], input, button, textarea')) return;
+    event.preventDefault();
+    const selectedText = window.getSelection()?.toString()?.trim() ?? '';
+    setReadMenuState({
+      point: { x: event.clientX, y: event.clientY },
+      selectedText,
+    });
+  }
 
   const shouldProbeViewerCatalog = () =>
     props.docMode === 'read' &&
@@ -144,14 +210,17 @@ export function ProjectEditableDocView(props: {
           onMutated={props.onAssetSaved}
         />
       </Show>
-      <Show when={props.isMarkdownFile}>
+      <Show when={props.isMarkdownFile && props.docMode !== 'source'}>
         <ProjectFrontmatterPanel
+          docKey={`${props.projectId}:${props.file.relPath}`}
           frontmatter={props.effectiveFrontmatter}
           schema={props.schema}
           summary={props.summary}
           canWrite={props.canEditCurrentFile}
+          forceAddSeq={props.forceAddPropertySeq}
           onPatchFrontmatter={props.onPatchFrontmatter}
           onFilterByTag={props.onFilterByTag}
+          onEditRawYaml={props.canEditCurrentFile ? props.onSwitchToSource : undefined}
         />
       </Show>
 
@@ -192,6 +261,8 @@ export function ProjectEditableDocView(props: {
                 onSave={props.onSave}
                 onOpenLink={props.onOpenLink}
                 onAskAiSelection={props.onAskAiSelection}
+                onSwitchToRead={props.onSwitchToRead}
+                onOpenExtractedFile={props.onSelectBacklink}
                 onAssetSaved={props.onAssetSaved}
                 onComposingChange={props.onComposingChange}
               />
@@ -215,7 +286,12 @@ export function ProjectEditableDocView(props: {
         </Match>
 
         <Match when={props.docMode === 'read'}>
-          <div ref={props.setReadingContainerRef} onClick={(e) => props.onReadingInteraction(e)}>
+          <div
+            ref={props.setReadingContainerRef}
+            class="project-read-prose-stage"
+            onClick={(e) => props.onReadingInteraction(e)}
+            onContextMenu={handleReadingContextMenu}
+          >
             <Show
               when={props.isMarkdownFile}
               fallback={
@@ -294,6 +370,7 @@ export function ProjectEditableDocView(props: {
                 value={props.editDraft}
                 mode="source"
                 isMarkdown={true}
+                foldFrontmatter={true}
                 readOnly={!props.canEditCurrentFile}
                 scrollToLine={props.scrollLine}
                 scrollToLineSeq={props.scrollLineSeq}
@@ -307,6 +384,8 @@ export function ProjectEditableDocView(props: {
                 documentTemplates={props.documentTemplates}
                 onToggleOutline={props.onToggleOutline}
                 outlineOpen={props.outlineOpen}
+                onSwitchToRead={props.onSwitchToRead}
+                onOpenExtractedFile={props.onSelectBacklink}
                 onAskAiSelection={props.onAskAiSelection}
                 onAssetSaved={props.onAssetSaved}
                 onOpenImageLightbox={props.onOpenImageLightbox}
@@ -320,6 +399,7 @@ export function ProjectEditableDocView(props: {
               class="project-split-pane is-preview"
               onScroll={(e) => props.onSplitPreviewScroll(e.currentTarget)}
               onClick={(e) => props.onReadingInteraction(e)}
+              onContextMenu={handleReadingContextMenu}
             >
               <MarkdownContent
                 text={props.splitPreviewText || preprocessProjectReadingMarkdown(props.editDraft, props.file.relPath)}
@@ -355,6 +435,8 @@ export function ProjectEditableDocView(props: {
             documentTemplates={props.documentTemplates}
             onToggleOutline={props.isMarkdownFile ? props.onToggleOutline : undefined}
             outlineOpen={props.outlineOpen}
+            onSwitchToRead={props.onSwitchToRead}
+            onOpenExtractedFile={props.onSelectBacklink}
             onAskAiSelection={props.onAskAiSelection}
             onAssetSaved={props.onAssetSaved}
             onOpenImageLightbox={props.onOpenImageLightbox}
@@ -363,14 +445,27 @@ export function ProjectEditableDocView(props: {
         </Match>
       </Switch>
 
-      <Show when={props.isMarkdownFile}>
-        <ProjectBacklinksSection
-          open={props.backlinksOpen}
-          onToggle={props.onToggleBacklinks}
-          backlinks={props.backlinks}
-          onSelectFile={props.onSelectBacklink}
-        />
-      </Show>
+      <ProjectDocContextMenu
+        open={Boolean(readMenuState())}
+        anchorPoint={readMenuState()?.point}
+        projectId={props.projectId}
+        relPath={props.file.relPath}
+        selectedText={readMenuState()?.selectedText ?? ''}
+        fullMarkdownText={props.docMode === 'read' ? (props.file.content ?? '') : props.editDraft}
+        isEditableStage={false}
+        isMarkdown={props.isMarkdownFile}
+        canWrite={props.canEditCurrentFile}
+        onClose={() => setReadMenuState(undefined)}
+        onAskAiSelection={props.onAskAiSelection}
+        onQuoteWholeFile={props.onQuoteWholeFile}
+        onSwitchToEdit={
+          props.docMode === 'read' && props.canEditCurrentFile && props.isMarkdownFile
+            ? props.onSwitchToEdit
+            : undefined
+        }
+        onFileMutated={props.onAssetSaved}
+        onOpenExtractedFile={props.onSelectBacklink}
+      />
     </>
   );
 }

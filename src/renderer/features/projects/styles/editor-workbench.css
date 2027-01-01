@@ -1,0 +1,603 @@
+/* TideHand Desktop Project Editor & File Tree UX Polish — strict semantic tokens only */
+
+/* 1. Left File Tree & Unified Pinned Section */
+.project-rail-section-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-rail-section-toggle:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.project-rail-section-chevron,
+.project-tree-toggle {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.project-rail-section-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.project-rail-section-chevron.is-expanded,
+.project-tree-toggle.is-expanded {
+  transform: rotate(90deg);
+}
+
+.project-rail-pinned-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 2px;
+}
+
+.project-tree-scroll .project-tree-children {
+  margin-left: 0;
+  box-shadow: none;
+  position: relative;
+}
+
+.project-tree-scroll .project-tree-children::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 4px;
+  left: var(--tree-guide-x, 16px);
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+
+.project-tree-scroll .project-tree-row {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  padding-right: 6px;
+  gap: 5px;
+  min-height: 30px;
+}
+
+/* 2. Top Document Tab Bar — Symmetric History, Zero-Shift Close/Dirty Tail & Overflow Fades */
+.project-tabs-history-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.project-tabs-strip[data-fade-left="true"]:not([data-fade-right="true"]) {
+  mask-image: linear-gradient(to right, transparent 0, var(--surface) 18px, var(--surface) 100%);
+}
+
+.project-tabs-strip[data-fade-right="true"]:not([data-fade-left="true"]) {
+  mask-image: linear-gradient(to right, var(--surface) 0, var(--surface) calc(100% - 18px), transparent 100%);
+}
+
+.project-tabs-strip[data-fade-left="true"][data-fade-right="true"] {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    var(--surface) 18px,
+    var(--surface) calc(100% - 18px),
+    transparent 100%
+  );
+}
+
+.project-doc-tab-tail {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.project-doc-tab .project-doc-tab-close {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 5px;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition:
+    opacity var(--motion-instant) var(--ease-out),
+    background var(--motion-instant) var(--ease-out);
+}
+
+.project-doc-tab.is-active:not(.is-dirty) .project-doc-tab-close {
+  opacity: 0.6;
+}
+
+.project-doc-tab:is(:hover, :focus-within) .project-doc-tab-close {
+  opacity: 1;
+}
+
+.project-doc-tab .project-doc-tab-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.project-doc-tab.is-dirty .project-dirty-dot {
+  position: absolute;
+  pointer-events: none;
+  transition: opacity var(--motion-instant) var(--ease-out);
+}
+
+.project-doc-tab.is-dirty:is(:hover, :focus-within) .project-dirty-dot {
+  opacity: 0;
+}
+
+/* 3. Single-Row 40px File Header, Hierarchical Breadcrumb & Mode Pill */
+.project-file-stage > .project-file-toolbar {
+  min-height: 40px;
+  height: 40px;
+  padding: 0 14px;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+
+.project-file-stage > .project-file-toolbar .project-file-crumb {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+
+.project-file-stage > .project-file-toolbar .project-file-actions {
+  flex: 0 0 auto;
+  max-width: none;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.project-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.project-crumb-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 148px;
+  flex: 0 1 auto;
+}
+
+.project-crumb-seg > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-crumb-seg:hover,
+.project-crumb-seg.is-open {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.project-crumb-sep {
+  color: var(--text-disabled);
+  font-size: 12px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.project-crumb-leaf {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  min-width: 72px;
+  flex: 0 1 auto;
+}
+
+.project-crumb-leaf:hover,
+.project-crumb-leaf.is-open {
+  background: var(--hover);
+}
+
+.project-crumb-leaf > .icon {
+  color: var(--muted);
+}
+
+.project-crumb-leaf > b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-breadcrumb-siblings {
+  max-height: min(38vh, 280px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.project-popover-item.is-muted-head {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.project-autosave-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.project-autosave-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--status-success);
+  flex-shrink: 0;
+}
+
+.project-autosave-status.is-dirty .project-autosave-dot,
+.project-autosave-status.is-saving .project-autosave-dot {
+  background: var(--accent);
+}
+
+.project-autosave-status.is-paused .project-autosave-dot {
+  background: var(--status-warning);
+}
+
+@container (max-width: 620px) {
+  .project-autosave-status > span:last-child {
+    display: none;
+  }
+}
+
+.project-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--quiet);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-out);
+}
+
+.project-mode-pill:hover,
+.project-mode-pill.is-open {
+  background: var(--hover);
+}
+
+.project-mode-pill > .icon:last-child {
+  color: var(--muted);
+}
+
+.project-menu-section-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.project-menu-kbd {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 4. Context Menu Quick Format Row & Floating AI Popover */
+.project-ctx-format-strip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+}
+
+.project-ctx-format-btn {
+  flex: 1;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.project-ctx-format-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.project-ai-floating-popover {
+  padding: 6px 8px;
+}
+
+.project-ai-floating-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+/* 5. Collapsed Frontmatter Pill & Hover-Only Property Delete Icons */
+.project-properties-panel.is-collapsed {
+  border-left: 0;
+  padding: 0;
+  margin-bottom: 14px;
+}
+
+.project-properties-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--surface-l2);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.project-properties-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.project-properties-pill-label {
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.project-properties-pill-sep {
+  color: var(--text-disabled);
+  flex-shrink: 0;
+}
+
+.project-properties-pill-scalar {
+  color: var(--text);
+  font-weight: 500;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-properties-pill-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.project-properties-mini-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--quiet);
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.project-property-del,
+.project-tag-chip-remove {
+  opacity: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: opacity var(--motion-instant) var(--ease-out);
+}
+
+.project-property-row:is(:hover, :focus-within) .project-property-del,
+.project-tag-chip:is(:hover, :focus-within) .project-tag-chip-remove {
+  opacity: 1;
+}
+
+.project-property-del:hover,
+.project-tag-chip-remove:hover {
+  color: var(--text);
+}
+
+/* 6. Sticky Borderless Formatting Strip & Calm Editorial Writing Typography */
+.project-cm-shell > .project-md-format {
+  position: sticky;
+  top: -20px;
+  z-index: 12;
+  margin: -6px 0 8px;
+  padding: 5px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--surface);
+}
+
+.project-md-toolbar-tail {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.project-md-tool-btn.is-mono {
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+}
+
+.project-md-tool-btn.is-insert-trigger {
+  gap: 4px;
+  padding: 0 8px;
+  font-weight: 500;
+}
+
+.project-doc-measure:not(.is-split):not(.is-wide):not(.is-pdf-stage) {
+  max-width: 720px;
+}
+
+.project-cm-shell.is-live-preview .cm-content {
+  color: var(--prose-body, var(--text));
+  line-height: 1.78;
+}
+
+.project-cm-shell.is-live-preview .cm-lp-h1,
+.project-cm-shell.is-live-preview .cm-lp-h2,
+.project-cm-shell.is-live-preview .cm-lp-h3,
+.project-cm-shell.is-live-preview .cm-lp-h4,
+.project-cm-shell.is-live-preview .cm-lp-strong {
+  color: var(--text);
+}
+
+.project-cm-shell.is-live-preview .cm-lp-h1 {
+  font-size: 1.44em;
+  letter-spacing: -0.02em;
+  padding-top: 12px;
+  padding-bottom: 4px;
+}
+
+.project-cm-shell.is-live-preview .cm-lp-h2 {
+  font-size: 1.24em;
+  letter-spacing: -0.015em;
+  padding-top: 10px;
+  padding-bottom: 3px;
+}
+
+.project-cm-shell.is-live-preview .cm-lp-h3 {
+  font-size: 1.12em;
+  letter-spacing: -0.01em;
+  padding-top: 8px;
+  padding-bottom: 2px;
+}
+
+.project-cm-shell.is-source-mode .cm-scroller {
+  font-family: var(--font-mono), var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.76;
+}
+
+.project-cm-shell.is-source-mode .cm-activeLine {
+  background-color: color-mix(in srgb, var(--surface-l2) 72%, transparent);
+}
+
+/* 7. Frameless Book-Spread Split Mode & Single-Layer Scrolling */
+.project-file-body.is-split-stage {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 14px 22px 16px;
+}
+
+.project-file-body.is-split-stage > .project-doc-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.project-file-body.is-split-stage .project-doc-measure.is-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.project-file-body.is-split-stage .project-split-view {
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+
+.project-file-body.is-split-stage .project-split-pane.is-editor {
+  max-height: none;
+  min-height: 0;
+  padding-right: 18px;
+}
+
+.project-file-body.is-split-stage .project-split-pane.is-editor .project-cm-shell > .project-md-format {
+  position: static;
+  margin-top: 0;
+}
+
+.project-file-body.is-split-stage .project-md-toolbar {
+  gap: 2px;
+}
+
+.project-file-body.is-split-stage .project-md-tool-btn {
+  min-width: 24px;
+  padding: 0 5px;
+}
+
+.project-file-body.is-split-stage .project-split-pane.is-preview:not(.is-html-preview) {
+  max-height: none;
+  min-height: 0;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 6px 56px 22px;
+}
+
+/* 8. Safe Bottom Clearance for Floating Assistant Capsule */
+.project-file-body:not(.is-split-stage):not(.is-pdf-stage) {
+  padding-bottom: 68px;
+}
+
+.project-shell:has(.project-chat-minimized-pill) .project-read-word-footer {
+  padding-right: min(32%, 184px);
+}

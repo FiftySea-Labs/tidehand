@@ -1,5 +1,4 @@
 import { For, Show } from 'solid-js';
-import type { ProjectBacklinkEntry } from '../../../shared/projects';
 import { usePreferences } from '../../i18n/preferences';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { Icon } from '../../ui/icons';
@@ -42,44 +41,6 @@ export function ProjectExternalConflictBanner(props: {
         <pre class="project-external-conflict-diff">
           <code>{props.diffText}</code>
         </pre>
-      </Show>
-    </div>
-  );
-}
-
-export function ProjectBacklinksSection(props: {
-  open: boolean;
-  onToggle: () => void;
-  backlinks: readonly ProjectBacklinkEntry[];
-  onSelectFile: (relPath: string) => void;
-}) {
-  const { t } = usePreferences();
-
-  return (
-    <div class="project-backlinks-section">
-      <button type="button" class="project-properties-toggle" onClick={props.onToggle}>
-        <Icon name={props.open ? 'down' : 'next'} size="xs" />
-        <span>{t('desktop.projects.backlinksTitle', { count: props.backlinks.length })}</span>
-      </button>
-      <Show when={props.open}>
-        <Show
-          when={props.backlinks.length > 0}
-          fallback={<p class="project-conv-meta">{t('desktop.projects.noBacklinks')}</p>}
-        >
-          <div class="project-backlinks-list">
-            <For each={props.backlinks}>
-              {(bl) => (
-                <button type="button" class="project-backlink-row" onClick={() => props.onSelectFile(bl.relPath)}>
-                  <strong>{bl.title}</strong>
-                  <span class="project-conv-meta">{bl.relPath}</span>
-                  <Show when={bl.snippet}>
-                    <span class="project-conv-meta">{bl.snippet}</span>
-                  </Show>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
       </Show>
     </div>
   );

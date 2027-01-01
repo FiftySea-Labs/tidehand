@@ -68,6 +68,7 @@ import './projects-motion.css';
 import './projects-studio.css';
 import './projects-writing-calendar.css';
 import './projects-workbench.css';
+import './styles/editor-workbench.css';
 
 export function ProjectPage(props: {
   project: ProjectListItem;
@@ -293,7 +294,7 @@ export function ProjectPage(props: {
     if (settingsOpen() || switcherOpen() || searchState().open || pendingSwitchAction()) return true;
     return Boolean(
       document.querySelector(
-        'dialog[open], .dialog, .anchored-menu-portal, .select-menu-popover, .cm-search, .cm-tooltip-autocomplete, .cm-ai-diff-card, .project-ai-selection-bar, .project-ai-custom-form',
+        'dialog[open], .dialog, .anchored-menu-portal, .select-menu-popover, .cm-search, .cm-tooltip-autocomplete, .cm-ai-diff-card',
       ),
     );
   }
@@ -958,6 +959,8 @@ export function ProjectPage(props: {
                       activeDirty={fileStageDirty()}
                       canGoBack={projectTabs.canGoBack()}
                       canGoForward={projectTabs.canGoForward()}
+                      prevEntry={projectTabs.prevEntry()}
+                      nextEntry={projectTabs.nextEntry()}
                       isFullWidth={chatMode() !== 'split' && !projectTabs.secondarySelection()}
                       canWrite={canWrite()}
                       canManage={props.canManage}

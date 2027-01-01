@@ -1,21 +1,31 @@
 import type { ProjectFsDeltaEvent } from '../../../shared/projects';
 import { createKeyedEffect } from '../../ui/reactivity';
-import { Show } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
 import { createProjectFileQuery } from './project-file-query';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
+import type { AnchorPoint } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
+import { ProjectDocContextMenu } from './editor/ProjectDocContextMenu';
+import type { ProjectEditorSelectionAction } from './editor/ProjectMarkdownEditor';
 import type { ProjectActiveSelection } from './live-types';
 import { preprocessProjectReadingMarkdown } from './project-file-utils';
 
 export function ProjectSecondaryDocPane(props: {
   projectId: string;
   selection: ProjectActiveSelection;
+  canWrite?: boolean;
+  canManage?: boolean;
   lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
   onFocusInMain: (sel: ProjectActiveSelection) => void;
   onClose: () => void;
+  onAskAiSelection?: (payload: { relPath: string; selectedText: string; promptPrefix: string }) => void;
+  onQuoteFileToChat?: (relPath: string) => void;
+  onFileMutated?: () => void;
+  onOpenExtractedFile?: (relPath: string) => void;
 }) {
   const { t, formatError } = usePreferences();
+  const [menuState, setMenuState] = createSignal<{ point: AnchorPoint; selectedText: string }>();
 
   const fileQuery = createProjectFileQuery(() => ({ projectId: props.projectId, relPath: props.selection.relPath }));
 
@@ -34,6 +44,17 @@ export function ProjectSecondaryDocPane(props: {
   };
 
   const fileName = () => props.selection.relPath;
+
+  function handleContextMenu(event: MouseEvent) {
+    if (!fileQuery.data()) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('a[href^="http"], input, button, textarea')) return;
+    event.preventDefault();
+    setMenuState({
+      point: { x: event.clientX, y: event.clientY },
+      selectedText: window.getSelection()?.toString()?.trim() ?? '',
+    });
+  }
 
   return (
     <aside class="project-secondary-doc-pane" aria-label={props.selection.relPath}>
@@ -57,7 +78,7 @@ export function ProjectSecondaryDocPane(props: {
           </button>
         </div>
       </div>
-      <div class="project-file-body">
+      <div class="project-file-body" onContextMenu={handleContextMenu}>
         <Show
           when={fileQuery.data()}
           fallback={
@@ -95,6 +116,33 @@ export function ProjectSecondaryDocPane(props: {
           )}
         </Show>
       </div>
+      <ProjectDocContextMenu
+        open={Boolean(menuState())}
+        anchorPoint={menuState()?.point}
+        projectId={props.projectId}
+        relPath={props.selection.relPath}
+        selectedText={menuState()?.selectedText ?? ''}
+        fullMarkdownText={fileQuery.data()?.content ?? ''}
+        isEditableStage={false}
+        isMarkdown={isMd()}
+        canWrite={Boolean(props.canWrite && (props.canManage !== false || !fileQuery.data()?.capability.aiReadOnly))}
+        onClose={() => setMenuState(undefined)}
+        onAskAiSelection={
+          props.onAskAiSelection
+            ? (act: ProjectEditorSelectionAction) =>
+                props.onAskAiSelection?.({
+                  relPath: props.selection.relPath,
+                  selectedText: act.selectedText,
+                  promptPrefix: act.promptPrefix,
+                })
+            : undefined
+        }
+        onQuoteWholeFile={
+          props.onQuoteFileToChat ? () => props.onQuoteFileToChat?.(props.selection.relPath) : undefined
+        }
+        onFileMutated={props.onFileMutated}
+        onOpenExtractedFile={props.onOpenExtractedFile}
+      />
     </aside>
   );
 }

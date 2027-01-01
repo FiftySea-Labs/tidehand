@@ -278,9 +278,10 @@ export async function clearProjectDraftsForHost(hostId: string): Promise<void> {
 
 export function readProjectAutoSavePref(): boolean {
   try {
-    return localStorage.getItem(AUTO_SAVE_PREF_KEY) === '1';
+    const raw = localStorage.getItem(AUTO_SAVE_PREF_KEY);
+    return raw === null ? true : raw === '1';
   } catch {
-    return false;
+    return true;
   }
 }
 

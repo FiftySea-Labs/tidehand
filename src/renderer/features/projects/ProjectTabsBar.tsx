@@ -1,12 +1,27 @@
-import { createProjectTabMenu } from './ProjectTabMenu';
-import type { TabCloseMode } from './useProjectTabs';
-import { SelectMenu } from '../../ui/SelectMenu';
-import { createEffect, For, Show, onCleanup } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import type { ProjectActiveSelection } from './live-types';
-
 import { tabLabel } from './projectDocumentState';
+import { createProjectTabMenu } from './ProjectTabMenu';
+import { iconForProjectEntry } from './ProjectTreeRows';
+import type { TabCloseMode } from './useProjectTabs';
+
+function entryIcon(sel: ProjectActiveSelection) {
+  if (sel.kind === 'dir') return 'folder' as const;
+  return iconForProjectEntry({
+    name: sel.relPath.split('/').pop() || sel.relPath,
+    relPath: sel.relPath,
+    kind: 'file',
+    ext: '',
+    size: 0,
+    mtimeMs: 0,
+    tier: 'editable',
+    editable: true,
+    aiReadOnly: false,
+  });
+}
 
 export function ProjectTabsBar(props: {
   projectId: string;
@@ -17,6 +32,8 @@ export function ProjectTabsBar(props: {
   activeDirty?: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  prevEntry?: ProjectActiveSelection;
+  nextEntry?: ProjectActiveSelection;
   onBack: () => void;
   onForward: () => void;
   onSelectTab: (sel: ProjectActiveSelection) => void;
@@ -25,16 +42,28 @@ export function ProjectTabsBar(props: {
   onCloseSecondary: () => void;
 }) {
   const menu = createProjectTabMenu(props);
+  const { t } = usePreferences();
+  const [fadeLeft, setFadeLeft] = createSignal(false);
+  const [fadeRight, setFadeRight] = createSignal(false);
   let strip!: HTMLDivElement;
   let openFrame: number | undefined;
+
+  function updateOverflowFades() {
+    if (!strip) return;
+    const maxScroll = strip.scrollWidth - strip.clientWidth;
+    setFadeLeft(strip.scrollLeft > 3);
+    setFadeRight(maxScroll - strip.scrollLeft > 3);
+  }
+
   onCleanup(() => cancelAnimationFrame(openFrame ?? 0));
   createEffect(
-    () => props.active?.relPath,
+    () => [props.active?.relPath, props.tabs.length] as const,
     () => {
       const reveal = () => {
         if (strip && !menu.current()) {
           strip.querySelector('[aria-selected=true]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
         }
+        updateOverflowFades();
       };
       const frame = requestAnimationFrame(reveal);
       const resize = new ResizeObserver(reveal);
@@ -45,7 +74,18 @@ export function ProjectTabsBar(props: {
       };
     },
   );
-  const { t } = usePreferences();
+
+  const backTitle = () => {
+    const prev = props.prevEntry;
+    if (!prev) return t('desktop.projects.navBack');
+    return t('desktop.projects.navBackTo', { name: tabLabel(prev, props.tabs) });
+  };
+
+  const forwardTitle = () => {
+    const next = props.nextEntry;
+    if (!next) return t('desktop.projects.navForward');
+    return t('desktop.projects.navForwardTo', { name: tabLabel(next, props.tabs) });
+  };
 
   return (
     <Show when={props.tabs.length > 0}>
@@ -55,36 +95,47 @@ export function ProjectTabsBar(props: {
             type="button"
             class="icon-button"
             disabled={!props.canGoBack}
-            title={t('desktop.projects.navBack')}
+            title={backTitle()}
+            aria-label={backTitle()}
             onClick={props.onBack}
           >
-            <Icon name="back" size="xs" />
+            <Icon name="prev" size="xs" />
           </button>
           <button
             type="button"
             class="icon-button"
             disabled={!props.canGoForward}
-            title={t('desktop.projects.navForward')}
+            title={forwardTitle()}
+            aria-label={forwardTitle()}
             onClick={props.onForward}
           >
             <Icon name="next" size="xs" />
           </button>
         </div>
 
+        <span class="project-tabs-history-sep" aria-hidden="true" />
+
         <div
           class="project-tabs-strip"
+          data-fade-left={fadeLeft() ? 'true' : undefined}
+          data-fade-right={fadeRight() ? 'true' : undefined}
           ref={strip}
+          onScroll={updateOverflowFades}
           onWheel={(e) => {
             if (e.ctrlKey || e.metaKey || e.shiftKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
             const before = strip.scrollLeft;
             strip.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : 1);
-            if (before !== strip.scrollLeft) e.preventDefault();
+            if (before !== strip.scrollLeft) {
+              e.preventDefault();
+              updateOverflowFades();
+            }
           }}
         >
           <For each={props.tabs}>
             {(tab) => {
               const isActive = () => props.active?.relPath === tab.relPath && props.active?.kind === tab.kind;
               const isSecondary = () => props.secondary?.relPath === tab.relPath && props.secondary?.kind === tab.kind;
+              const showDirtyDot = () => isActive() && Boolean(props.activeDirty);
               return (
                 <div
                   role="tab"
@@ -96,7 +147,6 @@ export function ProjectTabsBar(props: {
                     e.stopPropagation();
                     const anchor = e.currentTarget;
                     const point = { x: e.clientX, y: e.clientY };
-                    // Settle the strip's pending scroll before the portal subscribes to scroll dismissal.
                     cancelAnimationFrame(openFrame ?? 0);
                     openFrame = requestAnimationFrame(() => {
                       if (anchor.isConnected && props.tabs.includes(tab)) menu.open(tab, anchor, point);
@@ -113,11 +163,18 @@ export function ProjectTabsBar(props: {
                     if (!offset) return;
                     e.preventDefault();
                     const index = props.tabs.indexOf(tab);
-                    props.onSelectTab(props.tabs[(index + offset + props.tabs.length) % props.tabs.length]);
+                    props.onSelectTab(props.tabs[(index + offset + props.tabs.length) % props.tabs.length]!);
                     requestAnimationFrame(() => strip.querySelector<HTMLElement>('[aria-selected=true]')?.focus());
                   }}
                   aria-selected={isActive() ? 'true' : 'false'}
-                  class={['project-doc-tab', { 'is-active': isActive(), 'is-secondary': isSecondary() }]}
+                  class={[
+                    'project-doc-tab',
+                    {
+                      'is-active': isActive(),
+                      'is-secondary': isSecondary(),
+                      'is-dirty': showDirtyDot(),
+                    },
+                  ]}
                   title={tab.relPath}
                   onClick={(e) => {
                     if (e.altKey && tab.kind === 'file') {
@@ -133,22 +190,24 @@ export function ProjectTabsBar(props: {
                     }
                   }}
                 >
-                  <Icon name={tab.kind === 'dir' ? 'folder' : 'file'} size="xs" />
+                  <Icon name={entryIcon(tab)} size="xs" />
                   <span class="project-doc-tab-label">{tabLabel(tab, props.tabs)}</span>
-                  <Show when={isActive() && props.activeDirty}>
-                    <span class="project-dirty-dot" />
-                  </Show>
-                  <button
-                    type="button"
-                    class="project-doc-tab-close"
-                    aria-label={t('desktop.projects.closeTab')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onCloseTab(tab.relPath);
-                    }}
-                  >
-                    <Icon name="close" size="xs" />
-                  </button>
+                  <span class="project-doc-tab-tail">
+                    <Show when={showDirtyDot()}>
+                      <span class="project-dirty-dot" />
+                    </Show>
+                    <button
+                      type="button"
+                      class="project-doc-tab-close"
+                      aria-label={t('desktop.projects.closeTab')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onCloseTab(tab.relPath);
+                      }}
+                    >
+                      <Icon name="close" size="xs" />
+                    </button>
+                  </span>
                 </div>
               );
             }}
@@ -188,7 +247,7 @@ export function ProjectTabsBar(props: {
               <Show
                 when={
                   props.active?.kind === 'file' &&
-                  props.tabs.some((t) => t.kind === 'file' && t.relPath !== props.active?.relPath)
+                  props.tabs.some((item) => item.kind === 'file' && item.relPath !== props.active?.relPath)
                 }
               >
                 <button
@@ -209,12 +268,12 @@ export function ProjectTabsBar(props: {
           >
             <button
               type="button"
-              class="project-ghost-btn"
+              class="icon-button is-active"
               title={t('desktop.projects.closeSplitDoc')}
+              aria-label={t('desktop.projects.closeSplitDoc')}
               onClick={props.onCloseSecondary}
             >
-              <Icon name="close" size="xs" />
-              <span>{t('desktop.projects.closeSplitDoc')}</span>
+              <Icon name="split" size="xs" />
             </button>
           </Show>
         </div>
