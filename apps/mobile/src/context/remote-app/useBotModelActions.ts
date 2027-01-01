@@ -1,12 +1,21 @@
 import type React from 'react';
 import { useCallback, useMemo, useRef } from 'react';
+import { MODEL_PICKER_PREFS_CAPABILITY } from '@tidehand/remote-protocol';
 import type {
   createBotChatController,
   MobileBotSummary,
   MobileConversationItem,
   MobileModelCatalog,
+  MobileModelPickerPrefs,
 } from '../../features/bots/botChatStore';
+import {
+  buildLocalModelPickerScopeKey,
+  recordLocalModelPickerRecent,
+  toggleLocalModelPickerFavorite,
+} from '../../features/bots/mobileModelPickerPrefsStore';
+import { toCanonicalPickerSelection } from '../../features/bots/modelPickerModel';
 import { sharedModelSwitchWriteFence } from '../../features/bots/modelSelection';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
 
@@ -129,22 +138,101 @@ export function useBotModelActions(deps: BotModelActionDeps) {
     [activeHostRef, chatCtrlRef, conversationsByBotRef, setConversationsByBot],
   );
 
-  const listModels = useCallback(async (): Promise<MobileModelCatalog> => {
-    const empty: MobileModelCatalog = { connections: [], models: [], routes: [] };
-    const hostId = activeHostRef.current?.hostId;
-    if (!hostId || !chatCtrlRef.current || hostAccessRevisions.isRevoked(hostId)) return empty;
-    const cached = modelCatalogCache.get(hostId);
-    if (cached) return cached;
-    const capturedRevision = hostAccessRevisions.getRevision(hostId);
-    const catalog = await chatCtrlRef.current.listModels();
-    // Discard stale in-flight responses if host switched, disconnected, or was revoked mid-fetch.
-    if (activeHostRef.current?.hostId !== hostId || !hostAccessRevisions.isCurrent(hostId, capturedRevision)) {
-      modelCatalogCache.invalidateHost(hostId);
-      return empty;
-    }
-    modelCatalogCache.set(hostId, catalog, capturedRevision);
-    return catalog;
-  }, [activeHostRef, chatCtrlRef, hostAccessRevisions, modelCatalogCache]);
+  const listModels = useCallback(
+    async (options?: { forceRefresh?: boolean }): Promise<MobileModelCatalog> => {
+      const empty: MobileModelCatalog = { connections: [], models: [], routes: [] };
+      const hostId = activeHostRef.current?.hostId;
+      if (!hostId || !chatCtrlRef.current || hostAccessRevisions.isRevoked(hostId)) return empty;
+      if (!options?.forceRefresh) {
+        const cached = modelCatalogCache.get(hostId);
+        if (cached) return cached;
+      }
+      const capturedRevision = hostAccessRevisions.getRevision(hostId);
+      const catalog = await chatCtrlRef.current.listModels();
+      // Discard stale in-flight responses if host switched, disconnected, or was revoked mid-fetch.
+      if (activeHostRef.current?.hostId !== hostId || !hostAccessRevisions.isCurrent(hostId, capturedRevision)) {
+        modelCatalogCache.invalidateHost(hostId);
+        return empty;
+      }
+      modelCatalogCache.set(hostId, catalog, capturedRevision);
+      return catalog;
+    },
+    [activeHostRef, chatCtrlRef, hostAccessRevisions, modelCatalogCache],
+  );
+
+  const canSyncHostModelPickerPrefs = useCallback((): boolean => {
+    const state = useHostSessionStore.getState();
+    const isOwner = state.demoMode || state.effectiveAcl?.isOwner === true;
+    return isOwner && state.hostCapabilities.has(MODEL_PICKER_PREFS_CAPABILITY);
+  }, []);
+
+  const currentLocalPrefsScopeKey = useCallback((): string => {
+    const state = useHostSessionStore.getState();
+    return buildLocalModelPickerScopeKey({
+      demoMode: state.demoMode,
+      hostId: activeHostRef.current?.hostId,
+      principalId: state.effectiveAcl?.principalId,
+    });
+  }, [activeHostRef]);
+
+  const toggleFavoriteModel = useCallback(
+    async (
+      selection: Record<string, unknown>,
+    ): Promise<{ prefs: MobileModelPickerPrefs; syncedToHost: boolean } | null> => {
+      const canonical = toCanonicalPickerSelection(selection);
+      if (!canonical) return null;
+      const hostId = activeHostRef.current?.hostId;
+      if (canSyncHostModelPickerPrefs() && hostId && chatCtrlRef.current && !hostAccessRevisions.isRevoked(hostId)) {
+        const capturedRevision = hostAccessRevisions.getRevision(hostId);
+        const prefs = await chatCtrlRef.current.toggleFavoriteModel(canonical);
+        if (activeHostRef.current?.hostId === hostId && hostAccessRevisions.isCurrent(hostId, capturedRevision)) {
+          const cached = modelCatalogCache.get(hostId);
+          if (cached) {
+            modelCatalogCache.set(hostId, { ...cached, pickerPrefs: prefs }, capturedRevision);
+          }
+        }
+        return { prefs, syncedToHost: true };
+      }
+      const prefs = toggleLocalModelPickerFavorite(currentLocalPrefsScopeKey(), canonical);
+      return { prefs, syncedToHost: false };
+    },
+    [
+      activeHostRef,
+      canSyncHostModelPickerPrefs,
+      chatCtrlRef,
+      currentLocalPrefsScopeKey,
+      hostAccessRevisions,
+      modelCatalogCache,
+    ],
+  );
+
+  const recordRecentModel = useCallback(
+    async (selection: Record<string, unknown>): Promise<MobileModelPickerPrefs | null> => {
+      const canonical = toCanonicalPickerSelection(selection);
+      if (!canonical) return null;
+      const hostId = activeHostRef.current?.hostId;
+      if (canSyncHostModelPickerPrefs() && hostId && chatCtrlRef.current && !hostAccessRevisions.isRevoked(hostId)) {
+        const capturedRevision = hostAccessRevisions.getRevision(hostId);
+        const prefs = await chatCtrlRef.current.recordRecentModel(canonical);
+        if (activeHostRef.current?.hostId === hostId && hostAccessRevisions.isCurrent(hostId, capturedRevision)) {
+          const cached = modelCatalogCache.get(hostId);
+          if (cached) {
+            modelCatalogCache.set(hostId, { ...cached, pickerPrefs: prefs }, capturedRevision);
+          }
+        }
+        return prefs;
+      }
+      return recordLocalModelPickerRecent(currentLocalPrefsScopeKey(), canonical);
+    },
+    [
+      activeHostRef,
+      canSyncHostModelPickerPrefs,
+      chatCtrlRef,
+      currentLocalPrefsScopeKey,
+      hostAccessRevisions,
+      modelCatalogCache,
+    ],
+  );
 
   const selectBotModel = useCallback(
     async (botId: string, selection: Record<string, unknown>): Promise<boolean> => {
@@ -235,8 +323,10 @@ export function useBotModelActions(deps: BotModelActionDeps) {
     () => ({
       setConversationModelOverride,
       listModels,
+      toggleFavoriteModel,
+      recordRecentModel,
       selectBotModel,
     }),
-    [listModels, selectBotModel, setConversationModelOverride],
+    [listModels, recordRecentModel, selectBotModel, setConversationModelOverride, toggleFavoriteModel],
   );
 }

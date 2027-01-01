@@ -178,8 +178,9 @@ export function FlowRunInputSheet(props: {
               catalog={effectiveCatalog}
               botSelection={modelOverride ?? flow.selection}
               hasOverride={Boolean(modelOverride)}
+              overrideTagLabel={tMobile(props.language, 'mobile.bots.modelPickerStatusRunOverride')}
               excludeOptInEfforts
-              allowClear
+              allowClear={Boolean(modelOverride)}
               clearLabel={tMobile(props.language, 'mobile.flows.followFlowDefault')}
               onClear={() => {
                 setModelOverride(undefined);

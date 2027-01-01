@@ -10,7 +10,12 @@
 
 import { HOST_UPDATE_CAPABILITY } from './host-updates';
 import { SESSIONS_HUB_CAPABILITY } from './sessions-overview';
-import { ATTACHMENT_PREVIEW_CAPABILITY, WORKSPACE_PREVIEW_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from './types';
+import {
+  ATTACHMENT_PREVIEW_CAPABILITY,
+  MODEL_PICKER_PREFS_CAPABILITY,
+  WORKSPACE_PREVIEW_CAPABILITY,
+  WORKSPACE_SKILL_TRUST_CAPABILITY,
+} from './types';
 
 export type ActionAccessTier = 'remote_read' | 'remote_write' | 'remote_capability' | 'local_only';
 export type ActionKind = 'read' | 'write';
@@ -535,6 +540,10 @@ const REMOTE_ACTION_SPECS = {
   'models.oauthStatus': capRead('device-oauth-v1'),
   'models.cancelOAuth': capWrite('device-oauth-v1'),
   'models.commitOAuthConnection': capWrite('device-oauth-v1'),
+
+  // Owner-only synced model picker favorites & recents (model-picker-prefs-v1)
+  'models.toggleFavorite': capWrite(MODEL_PICKER_PREFS_CAPABILITY),
+  'models.recordRecent': capWrite(MODEL_PICKER_PREFS_CAPABILITY),
 
   // Owner-only remote host app update control (host-update-v1)
   'hostUpdates.getState': capRead(HOST_UPDATE_CAPABILITY, { coalescable: true }),

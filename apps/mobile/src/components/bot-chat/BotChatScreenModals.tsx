@@ -402,17 +402,17 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
       {mountModels ? (
         <ModelPickerModal
           visible={showModels}
+          title={isSessionScopedPicker ? undefined : tMobile(language, 'mobile.bots.defaultModel')}
           language={language}
           catalog={modelCatalog}
           botSelection={isSessionScopedPicker ? (activeSessionOverride ?? bot?.selection) : bot?.selection}
           resolvedSelection={isSessionScopedPicker ? resolvedModelSelection : botDefaultSelection}
           activeSelectionKey={isSessionScopedPicker ? selectedModelKey : botDefaultSelection.selectionKey}
-          scopeHint={
-            isSessionScopedPicker
-              ? tMobile(language, 'mobile.bots.sessionModelScopeHint', { defaultModel: botDefaultSelection.label })
-              : undefined
+          defaultSelectionKey={isSessionScopedPicker ? botDefaultSelection.selectionKey : undefined}
+          hasOverride={isSessionScopedPicker ? Boolean(activeSessionOverride) : false}
+          overrideTagLabel={
+            isSessionScopedPicker ? tMobile(language, 'mobile.bots.modelPickerStatusOverride') : undefined
           }
-          hasOverride={isSessionScopedPicker ? Boolean(activeSessionOverride) : Boolean(bot?.selection)}
           allowClear={isSessionScopedPicker && Boolean(activeSessionOverride)}
           clearLabel={
             isSessionScopedPicker

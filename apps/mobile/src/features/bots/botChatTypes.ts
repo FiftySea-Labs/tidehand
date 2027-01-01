@@ -151,6 +151,11 @@ export interface MobileModelPluginCapabilities {
   streamingMode?: 'token' | 'step-committed';
 }
 
+export interface MobileModelPickerPrefs {
+  favorites: Array<Record<string, unknown>>;
+  recent: Array<Record<string, unknown>>;
+}
+
 export interface MobileModelCatalog {
   connections: Array<{
     id: string;
@@ -163,7 +168,10 @@ export interface MobileModelCatalog {
     removed?: boolean;
     disconnected?: boolean;
     status?: string;
+    quota?: unknown;
   }>;
+  /** True when the remote host intentionally scrubbed owner connections under non-owner ACL. */
+  connectionsScrubbed?: boolean;
   models: Array<{
     id: string;
     modelId?: string;
@@ -184,11 +192,15 @@ export interface MobileModelCatalog {
     id: string;
     name: string;
     kind?: string;
+    automatic?: boolean;
+    accountPool?: boolean;
+    removed?: boolean;
     enabled?: boolean;
     available?: boolean;
     connectionIds?: string[];
     candidates?: Array<{ connectionId: string; modelId?: string; enabled?: boolean; effort?: string }>;
   }>;
+  pickerPrefs?: MobileModelPickerPrefs;
   selection?: Record<string, unknown>;
   botSelection?: Record<string, unknown>;
   botInheritsFlow?: boolean;

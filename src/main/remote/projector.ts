@@ -13,6 +13,7 @@ import {
 } from './projector-map-helpers';
 import { projectRemoteControlActionRow } from './control-action-projection';
 import { projectGroupActionResult } from './group-projector';
+import { projectModelPickerPrefsResult, projectModelsListResult } from './projector-models';
 import { projectWorkspacePreviewActionResult } from './projector-workspace';
 
 /**
@@ -841,117 +842,15 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
   }
 
   if (action === 'models.list' && value && typeof value === 'object' && !Array.isArray(value)) {
-    const raw = value as Record<string, unknown>;
-    const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];
-    const activeConnectionIds = new Set<string>();
-    const sanitizePluginCapabilities = (caps: unknown): Record<string, unknown> | undefined => {
-      if (!caps || typeof caps !== 'object' || Array.isArray(caps)) return undefined;
-      const obj = caps as Record<string, unknown>;
-      const out: Record<string, unknown> = {};
-      if (typeof obj.tools === 'boolean') out.tools = obj.tools;
-      if (typeof obj.permissionGate === 'boolean') out.permissionGate = obj.permissionGate;
-      if (typeof obj.sameTurnSteer === 'boolean') out.sameTurnSteer = obj.sameTurnSteer;
-      if (typeof obj.efforts === 'boolean') out.efforts = obj.efforts;
-      if (typeof obj.models === 'boolean') out.models = obj.models;
-      if (obj.streamingMode === 'token' || obj.streamingMode === 'step-committed') {
-        out.streamingMode = obj.streamingMode;
-      }
-      return Object.keys(out).length > 0 ? out : undefined;
-    };
-    const connections = rawConnections.flatMap((conn) => {
-      if (!conn || typeof conn !== 'object') return [];
-      const item = conn as Record<string, unknown>;
-      if (item.removed === true || item.disconnected === true || item.enabled === false) {
-        return [];
-      }
-      if (typeof item.id === 'string' && item.id) {
-        activeConnectionIds.add(item.id);
-      }
-      const pluginCapabilities = sanitizePluginCapabilities(item.pluginCapabilities);
-      return [
-        {
-          id: item.id,
-          name: item.name,
-          kind: item.kind,
-          presetId: item.presetId,
-          protocol: item.protocol,
-          providerKey: item.providerKey,
-          ...(pluginCapabilities ? { pluginCapabilities } : {}),
-          enabled: item.enabled !== false,
-          disconnected: item.disconnected === true,
-          removed: item.removed === true,
-          hasCredential: item.hasCredential === true,
-          status: item.status,
-          configStatus: item.configStatus,
-          authMode: item.authMode,
-          authStatus: item.authStatus,
-          catalogStatus: item.catalogStatus,
-          poolMode: item.poolMode,
-          acceptNewTasks: item.acceptNewTasks,
-          maxConcurrency: item.maxConcurrency,
-          allowPaidOverflow: item.allowPaidOverflow,
-          subscription: item.subscription,
-          reportsQuota: item.reportsQuota,
-          quota: sanitizeGenericValue(item.quota),
-        },
-      ];
-    });
-    // Non-owner M18 ACL responses intentionally scrub `connections` to `[]` after filtering models
-    // against active host connections, so only require `activeConnectionIds` membership when
-    // connections were supplied in the payload.
-    const filterByActiveConnection = rawConnections.length > 0;
-    const filteredModels = Array.isArray(raw.models)
-      ? raw.models.filter((entry) => {
-          if (!entry || typeof entry !== 'object') return false;
-          const m = entry as Record<string, unknown>;
-          if (
-            filterByActiveConnection &&
-            (typeof m.connectionId !== 'string' || !activeConnectionIds.has(m.connectionId))
-          ) {
-            return false;
-          }
-          if (m.disabled === true || m.hidden === true || m.available === false) return false;
-          return true;
-        })
-      : [];
-    const filteredRoutes = Array.isArray(raw.routes)
-      ? raw.routes.filter((entry) => {
-          if (!entry || typeof entry !== 'object') return false;
-          const r = entry as Record<string, unknown>;
-          if (r.enabled === false || r.available === false) return false;
-          if (Array.isArray(r.connectionIds) && r.connectionIds.length > 0) {
-            return r.connectionIds.some((id) => typeof id === 'string' && activeConnectionIds.has(id));
-          }
-          if (Array.isArray(r.targets) && r.targets.length > 0) {
-            return r.targets.some((t) => {
-              if (!t || typeof t !== 'object') return false;
-              const connId = (t as Record<string, unknown>).connectionId;
-              return typeof connId === 'string' && activeConnectionIds.has(connId);
-            });
-          }
-          if (Array.isArray(r.candidates) && r.candidates.length > 0) {
-            return r.candidates.some((c) => {
-              if (!c || typeof c !== 'object') return false;
-              const cand = c as Record<string, unknown>;
-              return (
-                cand.enabled !== false &&
-                typeof cand.connectionId === 'string' &&
-                activeConnectionIds.has(cand.connectionId)
-              );
-            });
-          }
-          return true;
-        })
-      : [];
-    return {
-      connections,
-      ...(raw.connectionsScrubbed === true ? { connectionsScrubbed: true } : {}),
-      models: sanitizeGenericValue(filteredModels),
-      routes: sanitizeGenericValue(filteredRoutes),
-      selection: sanitizeGenericValue(raw.selection),
-      botSelection: sanitizeGenericValue(raw.botSelection),
-      botInheritsFlow: raw.botInheritsFlow,
-    };
+    return projectModelsListResult(value as Record<string, unknown>, sanitizeGenericValue);
+  }
+  if (
+    (action === 'models.toggleFavorite' || action === 'models.recordRecent') &&
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
+    return projectModelPickerPrefsResult(value as Record<string, unknown>);
   }
 
   if (action === 'tools.list' && Array.isArray(value)) {

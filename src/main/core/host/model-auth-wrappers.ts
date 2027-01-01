@@ -17,6 +17,7 @@ export interface HostModelAndAuthDeps {
   domains: Pick<Domains, 'handlers'>;
   platform: Pick<CoreHostPlatformHooks, 'openExternalUrl'>;
   recordModelConfigured: () => void;
+  onModelPrefsChanged?: () => void;
   now?: () => number;
 }
 
@@ -41,6 +42,19 @@ export function createHostModelAndAuthWrappers(deps: HostModelAndAuthDeps): Hand
     'models.disconnect': async (input: Data) => {
       const result = await deps.models.handlers['models.disconnect']!(input);
       deps.models.invalidateColdStartProbe?.();
+      deps.onModelPrefsChanged?.();
+      return result;
+    },
+
+    'models.toggleFavorite': async (input: Data) => {
+      const result = await deps.models.handlers['models.toggleFavorite']!(input);
+      deps.onModelPrefsChanged?.();
+      return result;
+    },
+
+    'models.recordRecent': async (input: Data) => {
+      const result = await deps.models.handlers['models.recordRecent']!(input);
+      deps.onModelPrefsChanged?.();
       return result;
     },
 
@@ -135,6 +149,7 @@ export function createHostModelAndAuthWrappers(deps: HostModelAndAuthDeps): Hand
       const saved = await deps.models.handlers[action]!(input);
       deps.models.invalidateColdStartProbe?.();
       deps.recordModelConfigured();
+      deps.onModelPrefsChanged?.();
       return saved;
     };
   }

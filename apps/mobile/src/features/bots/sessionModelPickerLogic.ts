@@ -35,7 +35,13 @@ export function toMobileSelectionKey(selection: Record<string, unknown> | undefi
     const model = typeof selection.modelId === 'string' ? selection.modelId : '';
     return conn && model ? `direct:${conn}:${model}` : undefined;
   }
-  if (selection.kind === 'providerRoute' || selection.kind === 'modelRoute') {
+  if (selection.kind === 'providerRoute') {
+    const routeId = typeof selection.routeId === 'string' ? selection.routeId : '';
+    const modelKey = typeof selection.modelKey === 'string' ? selection.modelKey.trim() : '';
+    if (routeId && modelKey) return `providerRoute:${routeId}:${modelKey}`;
+    return routeId ? `route:${routeId}` : undefined;
+  }
+  if (selection.kind === 'modelRoute') {
     const routeId = typeof selection.routeId === 'string' ? selection.routeId : '';
     return routeId ? `route:${routeId}` : undefined;
   }

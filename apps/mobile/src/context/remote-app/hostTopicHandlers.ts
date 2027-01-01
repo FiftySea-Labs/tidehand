@@ -240,6 +240,11 @@ export function handleHostStatusTopicEvent(
     return true;
   }
 
+  if (ev.topic === 'host:status' && ev.type === 'models.prefs_changed') {
+    ctx.modelCatalogCache?.invalidateHost(ctx.hostId);
+    return true;
+  }
+
   if (
     ev.topic === 'host:status' &&
     (ev.type === 'sessions.invalidated' || ev.type === 'sidebar.changed') &&

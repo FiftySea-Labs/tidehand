@@ -30,6 +30,7 @@ import type {
   MobileFailedRunSummary,
   MobileHydratedActiveRun,
   MobileModelCatalog,
+  MobileModelPickerPrefs,
 } from './botChatTypes';
 import { normalizeSteerDeliveryResult, type NormalizedSteerDelivery } from './durableOutbox';
 import { parseInlineSpans, type InlineMarkdownSpan } from './inlineMarkdownSpans';
@@ -288,13 +289,39 @@ export function createBotChatController(
 
     async listModels(): Promise<MobileModelCatalog> {
       const raw = await client.invoke<Partial<MobileModelCatalog>>('models.list', {});
+      const rawPrefs = raw?.pickerPrefs;
+      const pickerPrefs: MobileModelPickerPrefs | undefined =
+        rawPrefs && typeof rawPrefs === 'object' && !Array.isArray(rawPrefs)
+          ? {
+              favorites: Array.isArray(rawPrefs.favorites) ? rawPrefs.favorites : [],
+              recent: Array.isArray(rawPrefs.recent) ? rawPrefs.recent : [],
+            }
+          : undefined;
       return {
         connections: Array.isArray(raw?.connections) ? raw.connections : [],
+        ...(raw?.connectionsScrubbed === true ? { connectionsScrubbed: true } : {}),
         models: Array.isArray(raw?.models) ? raw.models : [],
         routes: Array.isArray(raw?.routes) ? raw.routes : [],
+        ...(pickerPrefs ? { pickerPrefs } : {}),
         selection: raw?.selection,
         botSelection: raw?.botSelection,
         botInheritsFlow: raw?.botInheritsFlow,
+      };
+    },
+
+    async toggleFavoriteModel(selection: Record<string, unknown>): Promise<MobileModelPickerPrefs> {
+      const raw = await client.invoke<Partial<MobileModelPickerPrefs>>('models.toggleFavorite', { selection });
+      return {
+        favorites: Array.isArray(raw?.favorites) ? raw.favorites : [],
+        recent: Array.isArray(raw?.recent) ? raw.recent : [],
+      };
+    },
+
+    async recordRecentModel(selection: Record<string, unknown>): Promise<MobileModelPickerPrefs> {
+      const raw = await client.invoke<Partial<MobileModelPickerPrefs>>('models.recordRecent', { selection });
+      return {
+        favorites: Array.isArray(raw?.favorites) ? raw.favorites : [],
+        recent: Array.isArray(raw?.recent) ? raw.recent : [],
       };
     },
 
