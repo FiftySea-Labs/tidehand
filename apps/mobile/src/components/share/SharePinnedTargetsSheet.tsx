@@ -172,9 +172,7 @@ export const SharePinnedTargetsSheet = React.memo(function SharePinnedTargetsShe
                 ) : null}
               </View>
             ) : (
-              <View
-                style={[styles.listBlock, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
+              <View style={[styles.listBlock, { backgroundColor: theme.colors.surfaceL2 }]}>
                 {pinnedItems.map((item, idx) => {
                   const isFirst = idx === 0;
                   const isLast = idx === pinnedItems.length - 1;
@@ -203,7 +201,7 @@ export const SharePinnedTargetsSheet = React.memo(function SharePinnedTargetsShe
                           size="sm"
                         />
                       ) : (
-                        <MobileBotAvatar bot={item.bot} size={28} cutoutColor={theme.colors.surface} />
+                        <MobileBotAvatar bot={item.bot} size={28} cutoutColor={theme.colors.surfaceL2} />
                       )}
 
                       <View style={styles.rowTextWrap}>
@@ -305,12 +303,7 @@ export const SharePinnedTargetsSheet = React.memo(function SharePinnedTargetsShe
                 <Text style={[styles.subLabel, { color: theme.colors.muted }]}>
                   {tMobile(language, 'mobile.projects.shareSectionProjects')}
                 </Text>
-                <View
-                  style={[
-                    styles.listBlock,
-                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                  ]}
-                >
+                <View style={[styles.listBlock, { backgroundColor: theme.colors.surfaceL2 }]}>
                   {filteredProjects.map((project, idx) => {
                     const target: IncomingShareTargetRef = { kind: 'project', id: project.id };
                     const pinned = pinnedKeySet.has(makeShareTargetKey(target));
@@ -364,12 +357,7 @@ export const SharePinnedTargetsSheet = React.memo(function SharePinnedTargetsShe
                 <Text style={[styles.subLabel, { color: theme.colors.muted }]}>
                   {tMobile(language, 'mobile.projects.shareSectionBots')}
                 </Text>
-                <View
-                  style={[
-                    styles.listBlock,
-                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                  ]}
-                >
+                <View style={[styles.listBlock, { backgroundColor: theme.colors.surfaceL2 }]}>
                   {filteredBots.map((bot, idx) => {
                     const target: IncomingShareTargetRef = { kind: 'bot', id: bot.id };
                     const pinned = pinnedKeySet.has(makeShareTargetKey(target));
@@ -389,7 +377,7 @@ export const SharePinnedTargetsSheet = React.memo(function SharePinnedTargetsShe
                           pressed && { backgroundColor: theme.colors.selected },
                         ]}
                       >
-                        <MobileBotAvatar bot={bot} size={28} cutoutColor={theme.colors.surface} />
+                        <MobileBotAvatar bot={bot} size={28} cutoutColor={theme.colors.surfaceL2} />
                         <View style={styles.rowTextWrap}>
                           <Text style={[styles.rowTitle, { color: theme.colors.text }]} numberOfLines={1}>
                             {bot.name}
@@ -515,7 +503,6 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   listBlock: {
-    borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 14,
     borderCurve: 'continuous',
     overflow: 'hidden',

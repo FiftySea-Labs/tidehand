@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useNavigation, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { ConnectionDot } from '../src/components/ConnectionDot';
-import { MobileBotAvatar } from '../src/components/EntityAvatar';
 import { HostSwitcherModal } from '../src/components/HostSwitcherModal';
 import { Reicon } from '../src/components/Reicon';
 import { useAdaptiveLayout } from '../src/components/ResponsiveLayout';
+import { IncomingShareDestinationLists } from '../src/components/share/IncomingShareDestinationLists';
 import { IncomingSharePinnedDock } from '../src/components/share/IncomingSharePinnedDock';
 import { IncomingSharePreviewCard } from '../src/components/share/IncomingSharePreviewCard';
 import { IncomingShareProjectConfirmCard } from '../src/components/share/IncomingShareProjectConfirmCard';
@@ -18,39 +18,32 @@ import { mobileToast } from '../src/components/toast';
 import { useVisualConnectionIndicator } from '../src/components/useVisualConnectionIndicator';
 import { useRemoteActions } from '../src/context/RemoteAppContext';
 import { formatMobileHostDisplayName } from '../src/features/hosts/hostDisplayName';
-import { readLocalFileBytes } from '../src/features/media/nativeFileIo';
-import { MobileProjectIdentityBadge } from '../src/features/projects/MobileProjectPrimitives';
 import {
   canEditProjectRemotely,
   hostSupportsProjects,
   type MobileProjectSummary,
 } from '../src/features/projects/projectClient';
-import { resolveProjectCacheFence } from '../src/features/projects/projectOfflineCache';
-import {
-  getSharedProjectOfflineQueue,
-  rollbackStagedOfflineEntryDir,
-  stageOfflineShareFilesToDocumentDir,
-} from '../src/features/projects/projectOfflineQueueRuntime';
 import { canChatWithBot, formatRemoteErrorMessage } from '../src/features/security/aclPermissions';
 import {
   clearIncomingShareBatch,
-  formatIncomingShareText,
   getIncomingShareBatch,
   markIncomingShareScreenMounted,
   removeIncomingShareFile,
   selectIncomingShareBot,
   subscribeIncomingShare,
-  type IncomingShareBatch,
 } from '../src/features/share/incomingShareStore';
+import { executeIncomingShareProjectDrop } from '../src/features/share/projectShareDrop';
+import { cleanupIncomingShareBatchFiles } from '../src/features/share/shareFileCleanup';
 import {
   bindShareTargetsPrefsStorage,
   clearSharePinnedTargets,
   hydrateShareTargetPreferences,
   importSharePinsFromSidebar,
-  makeShareTargetKey,
+  MAX_SHARE_PINNED_TARGETS_PER_HOST,
   moveShareTargetPin,
   partitionIncomingShareTargets,
   recordRecentShareTarget,
+  removeSharePreferencesForHost,
   toggleShareTargetPin,
   useSharePinnedTargets,
   useShareRecentTargets,
@@ -61,53 +54,6 @@ import { useHostSessionStore, useRosterStore } from '../src/stores/remoteStores'
 import { useMobileTheme } from '../src/theme/ThemeProvider';
 import { getSharedMobilePrefsStorage } from '../src/transport/persistentStorage';
 
-function buildSharedMarkdownDocument(params: { text?: string; url?: string; note?: string; stamp: string }): {
-  fileName: string;
-  content: string;
-} {
-  const lines: string[] = [];
-  const cleanUrl = params.url?.trim();
-  const cleanText = params.text?.trim();
-  const cleanNote = params.note?.trim();
-
-  if (cleanUrl) {
-    lines.push('---');
-    lines.push(`captured_at: ${new Date().toISOString()}`);
-    lines.push(`source_url: ${cleanUrl}`);
-    lines.push('---', '');
-  }
-
-  lines.push(`# Capture ${params.stamp}`, '');
-  if (cleanNote) {
-    lines.push(cleanNote, '');
-  }
-  if (cleanText) {
-    lines.push(cleanText, '');
-  }
-  if (cleanUrl && !cleanText?.includes(cleanUrl)) {
-    lines.push(cleanUrl, '');
-  }
-
-  return {
-    fileName: `capture-${params.stamp}.md`,
-    content: `${lines.join('\n').trimEnd()}\n`,
-  };
-}
-
-async function cleanupShareBatchFiles(batch: IncomingShareBatch | null): Promise<void> {
-  if (!batch?.files.length) return;
-  await Promise.all(
-    batch.files
-      .map((f) => f.isolatedDir)
-      .filter((dir): dir is string => Boolean(dir))
-      .map((dir) =>
-        FileSystem.deleteAsync(dir, { idempotent: true }).catch(() => {
-          // Best-effort cleanup of ephemeral share cache slots.
-        }),
-      ),
-  );
-}
-
 /**
  * Incoming OS share destination chooser.
  * Supports customizable per-host pinned targets (Projects & BOTs), rich media/file
@@ -115,6 +61,7 @@ async function cleanupShareBatchFiles(batch: IncomingShareBatch | null): Promise
  */
 export default function IncomingShareScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
   const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const {
@@ -127,18 +74,27 @@ export default function IncomingShareScreen() {
     renameHost,
     removeHost,
   } = useRemoteActions();
-  const { language, activeHost, hostPoolEntries, effectiveAcl, hostCapabilities, connectionState, demoMode } =
-    useHostSessionStore(
-      useShallow((s) => ({
-        language: s.language,
-        activeHost: s.activeHost,
-        hostPoolEntries: s.hostPoolEntries,
-        effectiveAcl: s.effectiveAcl,
-        hostCapabilities: s.hostCapabilities,
-        connectionState: s.connectionState,
-        demoMode: s.demoMode,
-      })),
-    );
+  const {
+    bootReady,
+    language,
+    activeHost,
+    hostPoolEntries,
+    effectiveAcl,
+    hostCapabilities,
+    connectionState,
+    demoMode,
+  } = useHostSessionStore(
+    useShallow((s) => ({
+      bootReady: s.bootReady,
+      language: s.language,
+      activeHost: s.activeHost,
+      hostPoolEntries: s.hostPoolEntries,
+      effectiveAcl: s.effectiveAcl,
+      hostCapabilities: s.hostCapabilities,
+      connectionState: s.connectionState,
+      demoMode: s.demoMode,
+    })),
+  );
   const { bots, projects, sidebarPrefs } = useRosterStore(
     useShallow((s) => ({
       bots: s.bots,
@@ -149,7 +105,8 @@ export default function IncomingShareScreen() {
   const batch = useSyncExternalStore(subscribeIncomingShare, getIncomingShareBatch, getIncomingShareBatch);
   const visualIndicator = useVisualConnectionIndicator(connectionState);
 
-  const scopeHostId = activeHost?.hostId ?? (demoMode ? '__demo__' : null);
+  // Isolate Demo mode pins/recents from real paired hosts even when `activeHost` remains populated.
+  const scopeHostId = demoMode ? '__demo__' : (activeHost?.hostId ?? null);
   const pinnedRefs = useSharePinnedTargets(scopeHostId);
   const recentRefs = useShareRecentTargets(scopeHostId);
 
@@ -165,12 +122,40 @@ export default function IncomingShareScreen() {
     null,
   );
   const abortControllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const leavingViaHandoffRef = useRef(false);
+
+  const releaseUnclaimedBatch = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    if (leavingViaHandoffRef.current) return;
+    const live = getIncomingShareBatch();
+    if (live && !live.destinationBotId) {
+      const removed = clearIncomingShareBatch(live.id);
+      void cleanupIncomingShareBatchFiles(removed);
+    }
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    leavingViaHandoffRef.current = false;
     bindShareTargetsPrefsStorage(() => getSharedMobilePrefsStorage());
     void hydrateShareTargetPreferences();
-    return markIncomingShareScreenMounted();
-  }, []);
+    const releaseMount = markIncomingShareScreenMounted();
+    return () => {
+      mountedRef.current = false;
+      releaseMount();
+      releaseUnclaimedBatch();
+    };
+  }, [releaseUnclaimedBatch]);
+
+  // Run cleanup on iOS swipe-back and Android system back before screen removal completes.
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('beforeRemove', () => {
+      releaseUnclaimedBatch();
+    });
+    return unsubscribe;
+  }, [navigation, releaseUnclaimedBatch]);
 
   // Reset transient selection whenever a new share batch supersedes in-place or host switches.
   useEffect(() => {
@@ -182,7 +167,7 @@ export default function IncomingShareScreen() {
 
   const isOnline = connectionState.kind === 'online';
   const projectsEnabled = hostSupportsProjects(hostCapabilities);
-  const hasMultiHost = hostPoolEntries.length > 1;
+  const hasMultiHost = !demoMode && hostPoolEntries.length > 1;
 
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots]);
 
@@ -194,6 +179,13 @@ export default function IncomingShareScreen() {
   const writableBots = useMemo(() => bots.filter((bot) => canChatWithBot(effectiveAcl, bot.id)), [bots, effectiveAcl]);
 
   const writableBotIds = useMemo(() => new Set(writableBots.map((bot) => bot.id)), [writableBots]);
+
+  const visibleWritableKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const p of writableProjects) keys.add(`project:${p.id}`);
+    for (const b of writableBots) keys.add(`bot:${b.id}`);
+    return keys;
+  }, [writableBots, writableProjects]);
 
   const partition = useMemo(
     () =>
@@ -208,7 +200,7 @@ export default function IncomingShareScreen() {
   );
 
   const importableSidebarBotCount = useMemo(() => {
-    if (!sidebarPrefs?.pins?.length) return 0;
+    if (demoMode || !sidebarPrefs?.pins?.length) return 0;
     let count = 0;
     const seen = new Set<string>();
     for (const pin of sidebarPrefs.pins) {
@@ -219,32 +211,38 @@ export default function IncomingShareScreen() {
       count += 1;
     }
     return count;
-  }, [partition.pinnedKeySet, sidebarPrefs?.pins, writableBotIds]);
+  }, [demoMode, partition.pinnedKeySet, sidebarPrefs?.pins, writableBotIds]);
 
   const selectedProject = useMemo(
     () => writableProjects.find((p) => p.id === selectedProjectId) ?? null,
     [selectedProjectId, writableProjects],
   );
 
-  const previewText = batch ? formatIncomingShareText(batch) : '';
   const canAskLeadBot = Boolean(selectedProject && canChatWithBot(effectiveAcl, selectedProject.leadBotId));
 
   const leaveScreen = useCallback(() => {
-    if (router.canGoBack()) router.back();
-    else router.replace(activeHost || demoMode ? '/(tabs)/bots' : '/pair');
-  }, [activeHost, demoMode, router]);
+    if (router.canGoBack()) {
+      router.back();
+    } else if (!bootReady) {
+      router.replace('/');
+    } else {
+      router.replace(activeHost || demoMode ? '/(tabs)/bots' : '/pair');
+    }
+  }, [activeHost, bootReady, demoMode, router]);
 
-  function formatDestinationLabel(project: MobileProjectSummary): string {
-    return project.inboxDir
-      ? tMobile(language, 'mobile.projects.destSubdir', { dir: project.inboxDir })
-      : tMobile(language, 'mobile.projects.destRoot');
-  }
+  const formatDestinationLabel = useCallback(
+    (project: MobileProjectSummary): string =>
+      project.inboxDir
+        ? tMobile(language, 'mobile.projects.destSubdir', { dir: project.inboxDir })
+        : tMobile(language, 'mobile.projects.destRoot'),
+    [language],
+  );
 
   async function handleCancel() {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     const removed = clearIncomingShareBatch(batch?.id);
-    await cleanupShareBatchFiles(removed);
+    await cleanupIncomingShareBatchFiles(removed);
     leaveScreen();
   }
 
@@ -257,6 +255,7 @@ export default function IncomingShareScreen() {
       });
     }
     if (emptied) {
+      await cleanupIncomingShareBatchFiles({ ...batch, files: removedFile ? [removedFile] : batch.files });
       leaveScreen();
     }
   }
@@ -269,10 +268,16 @@ export default function IncomingShareScreen() {
           // Ignore haptic failures on unsupported devices.
         });
       }
-      const nowPinned = toggleShareTargetPin(scopeHostId, target);
+      const outcome = toggleShareTargetPin(scopeHostId, target, { visibleKeys: visibleWritableKeys });
+      if (outcome === 'limit_reached') {
+        mobileToast.info(
+          tMobile(language, 'mobile.workspace.sharePinLimitReached', { count: MAX_SHARE_PINNED_TARGETS_PER_HOST }),
+        );
+        return;
+      }
       if (showToast) {
         mobileToast.show(
-          nowPinned
+          outcome === 'pinned'
             ? tMobile(language, 'mobile.workspace.sharePinnedToast', { name })
             : tMobile(language, 'mobile.workspace.shareUnpinnedToast', { name }),
           {
@@ -280,22 +285,22 @@ export default function IncomingShareScreen() {
             action: {
               label: tMobile(language, 'common.action.undo'),
               onPress: () => {
-                toggleShareTargetPin(scopeHostId, target);
+                toggleShareTargetPin(scopeHostId, target, { visibleKeys: visibleWritableKeys });
               },
             },
           },
         );
       }
     },
-    [language, scopeHostId],
+    [language, scopeHostId, visibleWritableKeys],
   );
 
   const handleMovePin = useCallback(
     (target: IncomingShareTargetRef, direction: 'up' | 'down') => {
       if (!scopeHostId) return;
-      moveShareTargetPin(scopeHostId, target, direction);
+      moveShareTargetPin(scopeHostId, target, direction, { visibleKeys: partition.pinnedKeySet });
     },
-    [scopeHostId],
+    [partition.pinnedKeySet, scopeHostId],
   );
 
   const handleClearPins = useCallback(() => {
@@ -315,6 +320,7 @@ export default function IncomingShareScreen() {
     (botId: string) => {
       if (!batch || submitting) return;
       if (selectIncomingShareBot(batch.id, botId)) {
+        leavingViaHandoffRef.current = true;
         if (scopeHostId) {
           recordRecentShareTarget(scopeHostId, { kind: 'bot', id: botId });
         }
@@ -332,205 +338,90 @@ export default function IncomingShareScreen() {
     [submitting],
   );
 
+  const navigateToPairAfterCleanup = useCallback(async () => {
+    const removed = clearIncomingShareBatch(batch?.id);
+    await cleanupIncomingShareBatchFiles(removed);
+    if (!mountedRef.current) return;
+    router.replace('/pair');
+  }, [batch?.id, router]);
+
   async function handleConfirmProjectDrop() {
     if (!batch || !selectedProject || submitting) return;
-
-    const targetRelDir = selectedProject.inboxDir ?? '';
-    const trimmedNote = dropNote.trim();
-    const shouldTriggerLead = askLeadBot && canAskLeadBot;
-    const isAppendDaily = batch.files.length === 0 && selectedProject.dailyNoteEnabled !== false && appendDaily;
-    const now = new Date();
-    const yyyy = String(now.getFullYear());
-    const mm = String(now.getMonth() + 1).padStart(2, '0');
-    const dd = String(now.getDate()).padStart(2, '0');
-    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const rawDailyTpl =
-      selectedProject.dailyNotePathTemplate?.trim() || '01-Daily/{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md';
-    const expandedDaily = rawDailyTpl
-      .replace(/\{\{YYYY-MM-DD\}\}/g, `${yyyy}-${mm}-${dd}`)
-      .replace(/\{\{date\}\}/g, `${yyyy}-${mm}-${dd}`)
-      .replace(/\{\{YYYY-MM\}\}/g, `${yyyy}-${mm}`)
-      .replace(/\{\{YYYY\}\}/g, yyyy)
-      .replace(/\{\{MM\}\}/g, mm)
-      .replace(/\{\{DD\}\}/g, dd)
-      .replace(/^\/+/, '');
-    const dailyRelPath = /\.(md|markdown|txt)$/i.test(expandedDaily) ? expandedDaily : `${expandedDaily}.md`;
-    const appendBody = [trimmedNote, batch.text?.trim(), batch.url?.trim()].filter(Boolean).join('\n\n');
-
-    if (!isOnline) {
-      const queue = getSharedProjectOfflineQueue();
-      const fence = resolveProjectCacheFence(activeHost?.hostId, effectiveAcl);
-      if (!queue || !fence) {
-        mobileToast.info(tMobile(language, 'mobile.projects.shareOfflineHint'));
-        return;
-      }
-      setSubmitting(true);
-      const entryKey = `share-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      let didStageFiles = false;
-      try {
-        if (isAppendDaily) {
-          await queue.enqueue({
-            hostId: fence.hostId,
-            principalId: fence.principalId,
-            aclVersion: fence.aclVersion,
-            projectId: selectedProject.id,
-            projectName: selectedProject.name,
-            kind: 'append_note',
-            relPath: dailyRelPath,
-            sectionHeading: `### ${hhmm}`,
-            content: appendBody || previewText || trimmedNote,
-          });
-        } else {
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
-          const stagedFiles = await stageOfflineShareFilesToDocumentDir({
-            hostId: fence.hostId,
-            entryKey,
-            files: batch.files,
-          });
-          didStageFiles = stagedFiles.length > 0;
-          const doc =
-            stagedFiles.length === 0
-              ? buildSharedMarkdownDocument({ text: batch.text, url: batch.url, note: trimmedNote, stamp })
-              : undefined;
-          const combinedNote = [trimmedNote, previewText].filter(Boolean).join('\n\n').slice(0, 1000);
-          await queue.enqueue({
-            hostId: fence.hostId,
-            principalId: fence.principalId,
-            aclVersion: fence.aclVersion,
-            projectId: selectedProject.id,
-            projectName: selectedProject.name,
-            kind: 'share_drop',
-            parentRelDir: targetRelDir,
-            ...(doc ? { fileName: doc.fileName, content: doc.content } : {}),
-            ...(combinedNote ? { note: combinedNote } : {}),
-            ...(stagedFiles.length > 0 ? { files: stagedFiles } : {}),
-            askLeadBot: shouldTriggerLead,
-            leadBotId: selectedProject.leadBotId,
-          });
-        }
-        if (scopeHostId) {
-          recordRecentShareTarget(scopeHostId, { kind: 'project', id: selectedProject.id });
-        }
-        const removed = clearIncomingShareBatch(batch.id);
-        await cleanupShareBatchFiles(removed);
-        mobileToast.success(tMobile(language, 'mobile.projects.shareQueuedOffline'));
-        if (router.canGoBack()) router.back();
-        else router.replace(`/projects/${encodeURIComponent(selectedProject.id)}` as Href);
-      } catch (err) {
-        if (didStageFiles) {
-          await rollbackStagedOfflineEntryDir(fence.hostId, entryKey);
-        }
-        mobileToast.error(err instanceof Error ? err.message : String(err));
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
 
     setSubmitting(true);
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     try {
-      if (isAppendDaily) {
-        await appendProjectFile({
-          projectId: selectedProject.id,
-          relPath: dailyRelPath,
-          sectionHeading: `### ${hhmm}`,
-          content: appendBody || previewText || trimmedNote,
-          createIfMissing: true,
-          clientMutationId: `share-daily-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-        });
-      } else if (batch.files.length === 0) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
-        const doc = buildSharedMarkdownDocument({
-          text: batch.text,
-          url: batch.url,
-          note: trimmedNote,
-          stamp,
-        });
-        const created = await createProjectEntry({
-          projectId: selectedProject.id,
-          parentRelDir: targetRelDir,
-          name: doc.fileName,
-          kind: 'md',
-          initialContent: doc.content,
-        });
-        if (shouldTriggerLead && created?.relPath) {
-          try {
-            const conv = await createBotConversation(selectedProject.leadBotId, undefined, {
-              projectId: selectedProject.id,
-            });
-            if (conv?.id) {
-              const prompt = trimmedNote
-                ? `Saved \`${created.relPath}\` into this project.\n\nNote: ${trimmedNote}\n\nPlease review and summarize it.`
-                : `Saved \`${created.relPath}\` into this project. Please review and summarize its key takeaways.`;
-              await sendBotMessage(selectedProject.leadBotId, conv.id, prompt, undefined, undefined, undefined, [
-                { kind: 'file', id: created.relPath, label: created.relPath.split('/').pop() ?? created.relPath },
-              ]);
-            }
-          } catch {
-            // File is already saved; best-effort lead BOT follow-up.
-          }
-        }
-      } else {
-        const total = batch.files.length;
-        const combinedNote = [trimmedNote, previewText].filter(Boolean).join('\n\n').slice(0, 1000);
-        for (let i = 0; i < total; i++) {
-          const file = batch.files[i]!;
-          setUploadProgress({ current: i + 1, total, percent: 0 });
-          const bytes = await readLocalFileBytes(file.uri);
-          const isLast = i === total - 1;
-          await uploadProjectFile({
-            projectId: selectedProject.id,
-            name: file.name,
-            mimeType: file.mimeType,
-            bytes,
-            targetRelDir,
-            autoTriggerLeadBot: isLast && shouldTriggerLead,
-            note: isLast && combinedNote ? combinedNote : undefined,
-            signal: controller.signal,
-            onProgress: ({ percent }) => {
-              setUploadProgress({ current: i + 1, total, percent });
-            },
-          });
-        }
+      const outcome = await executeIncomingShareProjectDrop({
+        batch,
+        project: selectedProject,
+        dropNote,
+        appendDaily,
+        askLeadBot,
+        canAskLeadBot,
+        isOnline,
+        hostId: activeHost?.hostId,
+        effectiveAcl,
+        actions: {
+          createProjectEntry,
+          appendProjectFile,
+          uploadProjectFile,
+          createBotConversation,
+          sendBotMessage,
+        },
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (mountedRef.current) setUploadProgress(progress);
+        },
+      });
+
+      if (outcome === 'offline_unavailable') {
+        mobileToast.info(tMobile(language, 'mobile.projects.shareOfflineHint'));
+        return;
       }
 
       if (scopeHostId) {
         recordRecentShareTarget(scopeHostId, { kind: 'project', id: selectedProject.id });
       }
+      leavingViaHandoffRef.current = true;
       const removed = clearIncomingShareBatch(batch.id);
-      await cleanupShareBatchFiles(removed);
+      await cleanupIncomingShareBatchFiles(removed);
       const targetProjectId = selectedProject.id;
       const targetProjectName = selectedProject.name;
-      mobileToast.success(tMobile(language, 'mobile.projects.savedToProject', { name: targetProjectName }), {
-        action: {
-          label: tMobile(language, 'mobile.projects.openProject'),
-          onPress: () => router.push(`/projects/${encodeURIComponent(targetProjectId)}` as Href),
-        },
-      });
+      if (outcome === 'queued_offline') {
+        mobileToast.success(tMobile(language, 'mobile.projects.shareQueuedOffline'));
+      } else {
+        mobileToast.success(tMobile(language, 'mobile.projects.savedToProject', { name: targetProjectName }), {
+          action: {
+            label: tMobile(language, 'mobile.projects.openProject'),
+            onPress: () => router.push(`/projects/${encodeURIComponent(targetProjectId)}` as Href),
+          },
+        });
+      }
+      if (!mountedRef.current) return;
       if (router.canGoBack()) router.back();
       else router.replace(`/projects/${encodeURIComponent(targetProjectId)}` as Href);
     } catch (err) {
       const code = (err as { code?: string })?.code;
-      if (code !== 'TRANSFER_CANCELLED') {
-        mobileToast.error(formatRemoteErrorMessage(err, language));
+      if (code !== 'TRANSFER_CANCELLED' && mountedRef.current) {
+        mobileToast.error(
+          isOnline ? formatRemoteErrorMessage(err, language) : err instanceof Error ? err.message : String(err),
+        );
       }
     } finally {
       abortControllerRef.current = null;
-      setSubmitting(false);
-      setUploadProgress(null);
+      if (mountedRef.current) {
+        setSubmitting(false);
+        setUploadProgress(null);
+      }
     }
   }
 
   const canManagePins = Boolean(scopeHostId && partition.totalWritableCount > 0 && batch && !selectedProject);
+  const canSwitchHost = Boolean(hasMultiHost && activeHost && !selectedProject && !submitting);
   const hostDisplayName = formatMobileHostDisplayName(activeHost?.hostName);
   const hasAnyDestination = Boolean(activeHost || demoMode);
-  const showProjectsSection = partition.isSearching ? partition.projects.length > 0 : partition.projects.length > 0;
-  const showBotsSection = partition.isSearching
-    ? partition.bots.length > 0
-    : partition.bots.length > 0 || (partition.pinnedItems.length === 0 && writableProjects.length === 0);
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} testID="incomingShare.screen">
@@ -551,7 +442,7 @@ export default function IncomingShareScreen() {
           <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>
             {tMobile(language, 'mobile.workspace.shareTitle')}
           </Text>
-          {hasMultiHost && activeHost ? (
+          {canSwitchHost ? (
             <Pressable
               onPress={() => setShowHostSwitcher(true)}
               hitSlop={6}
@@ -631,7 +522,7 @@ export default function IncomingShareScreen() {
             onRemoveFile={(fileId) => void handleRemoveFile(fileId)}
           />
 
-          {!isOnline && hasAnyDestination ? (
+          {bootReady && !isOnline && hasAnyDestination ? (
             <View style={[styles.offlineRail, { borderLeftColor: theme.colors.fieldBorder }]}>
               <Text style={[styles.offlineText, { color: theme.colors.muted }]}>
                 {tMobile(language, 'mobile.projects.shareOfflineHint')}
@@ -639,13 +530,17 @@ export default function IncomingShareScreen() {
             </View>
           ) : null}
 
-          {!hasAnyDestination ? (
+          {!bootReady ? (
+            <View style={styles.bootWrap}>
+              <ActivityIndicator size="small" color={theme.colors.muted} />
+            </View>
+          ) : !hasAnyDestination ? (
             <View style={styles.unpairedWrap}>
               <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
                 {tMobile(language, 'mobile.workspace.pairAndConnectAMac')}
               </Text>
               <Pressable
-                onPress={() => router.replace('/pair')}
+                onPress={() => void navigateToPairAfterCleanup()}
                 accessibilityRole="button"
                 style={({ pressed }) => [
                   styles.pairCta,
@@ -722,193 +617,17 @@ export default function IncomingShareScreen() {
                 />
               ) : null}
 
-              {showProjectsSection ? (
-                <View style={styles.sectionWrap}>
-                  <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>
-                    {tMobile(language, 'mobile.projects.shareSectionProjects')}
-                  </Text>
-                  <View
-                    style={[
-                      styles.listCard,
-                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                    ]}
-                  >
-                    {partition.projects.map((project, idx) => {
-                      const target: IncomingShareTargetRef = { kind: 'project', id: project.id };
-                      const pinned = partition.pinnedKeySet.has(makeShareTargetKey(target));
-                      return (
-                        <View
-                          key={project.id}
-                          style={[
-                            styles.rowOuter,
-                            idx > 0 && {
-                              borderTopWidth: StyleSheet.hairlineWidth,
-                              borderTopColor: theme.colors.border,
-                            },
-                          ]}
-                        >
-                          <Pressable
-                            onPress={() => handleSelectProject(project.id)}
-                            accessibilityRole="button"
-                            testID={`incomingShare.project.${project.id}`}
-                            style={({ pressed }) => [
-                              styles.rowMain,
-                              pressed && { backgroundColor: theme.colors.selected },
-                            ]}
-                          >
-                            <MobileProjectIdentityBadge
-                              theme={theme}
-                              projectId={project.id}
-                              icon={project.icon}
-                              color={project.color}
-                              templateId={project.templateId}
-                              leadBot={botsById.get(project.leadBotId)}
-                              size="md"
-                            />
-                            <View style={styles.rowTextWrap}>
-                              <Text style={[styles.rowTitle, { color: theme.colors.text }]} numberOfLines={1}>
-                                {project.name}
-                              </Text>
-                              <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
-                                {formatDestinationLabel(project)}
-                              </Text>
-                            </View>
-                          </Pressable>
-
-                          <Pressable
-                            onPress={() => handleTogglePin(target, project.name)}
-                            hitSlop={8}
-                            accessibilityRole="button"
-                            accessibilityLabel={
-                              pinned
-                                ? tMobile(language, 'mobile.workspace.shareUnpinAction')
-                                : tMobile(language, 'mobile.workspace.sharePinAction')
-                            }
-                            testID={`incomingShare.pinToggle.project.${project.id}`}
-                            style={({ pressed }) => [styles.rowPinBtn, pressed && { opacity: 0.6 }]}
-                          >
-                            <Reicon
-                              name="pin"
-                              color={pinned ? theme.colors.accent : theme.colors.muted}
-                              size={15}
-                              boxSize={20}
-                              filled={pinned}
-                            />
-                          </Pressable>
-
-                          <Pressable
-                            onPress={() => handleSelectProject(project.id)}
-                            accessibilityElementsHidden
-                            importantForAccessibility="no-hide-descendants"
-                            style={styles.rowChevronWrap}
-                          >
-                            <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
-                          </Pressable>
-                        </View>
-                      );
-                    })}
-                  </View>
-                </View>
-              ) : null}
-
-              {showBotsSection ? (
-                <View style={styles.sectionWrap}>
-                  <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>
-                    {writableProjects.length > 0
-                      ? tMobile(language, 'mobile.projects.shareSectionBots')
-                      : tMobile(language, 'mobile.workspace.chooseDestinationBot')}
-                  </Text>
-
-                  <View
-                    style={[
-                      styles.listCard,
-                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                    ]}
-                  >
-                    {partition.bots.length === 0 ? (
-                      <Text style={[styles.emptyRowText, { color: theme.colors.muted }]}>
-                        {tMobile(language, 'mobile.workspace.noWritableBotsAvailable')}
-                      </Text>
-                    ) : (
-                      partition.bots.map((bot, idx) => {
-                        const target: IncomingShareTargetRef = { kind: 'bot', id: bot.id };
-                        const pinned = partition.pinnedKeySet.has(makeShareTargetKey(target));
-                        const hasSubtitle = Boolean(bot.workspaceLabel && bot.workspaceLabel !== bot.id);
-                        return (
-                          <View
-                            key={bot.id}
-                            style={[
-                              styles.rowOuter,
-                              idx > 0 && {
-                                borderTopWidth: StyleSheet.hairlineWidth,
-                                borderTopColor: theme.colors.border,
-                              },
-                            ]}
-                          >
-                            <Pressable
-                              onPress={() => handleSelectBot(bot.id)}
-                              accessibilityRole="button"
-                              testID={`incomingShare.bot.${bot.id}`}
-                              style={({ pressed }) => [
-                                styles.rowMain,
-                                pressed && { backgroundColor: theme.colors.selected },
-                              ]}
-                            >
-                              <MobileBotAvatar bot={bot} size={40} cutoutColor={theme.colors.surface} />
-                              <View style={styles.rowTextWrap}>
-                                <Text style={[styles.rowTitle, { color: theme.colors.text }]} numberOfLines={1}>
-                                  {bot.name}
-                                </Text>
-                                {hasSubtitle ? (
-                                  <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
-                                    {bot.workspaceLabel}
-                                  </Text>
-                                ) : null}
-                              </View>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() => handleTogglePin(target, bot.name)}
-                              hitSlop={8}
-                              accessibilityRole="button"
-                              accessibilityLabel={
-                                pinned
-                                  ? tMobile(language, 'mobile.workspace.shareUnpinAction')
-                                  : tMobile(language, 'mobile.workspace.sharePinAction')
-                              }
-                              testID={`incomingShare.pinToggle.bot.${bot.id}`}
-                              style={({ pressed }) => [styles.rowPinBtn, pressed && { opacity: 0.6 }]}
-                            >
-                              <Reicon
-                                name="pin"
-                                color={pinned ? theme.colors.accent : theme.colors.muted}
-                                size={15}
-                                boxSize={20}
-                                filled={pinned}
-                              />
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() => handleSelectBot(bot.id)}
-                              accessibilityElementsHidden
-                              importantForAccessibility="no-hide-descendants"
-                              style={styles.rowChevronWrap}
-                            >
-                              <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
-                            </Pressable>
-                          </View>
-                        );
-                      })
-                    )}
-                  </View>
-                </View>
-              ) : null}
-
-              {partition.isSearching && partition.projects.length === 0 && partition.bots.length === 0 ? (
-                <Text style={[styles.emptySearchText, { color: theme.colors.muted }]}>
-                  {tMobile(language, 'mobile.workspace.noMatchingResults')}
-                </Text>
-              ) : null}
+              <IncomingShareDestinationLists
+                partition={partition}
+                hasWritableProjects={writableProjects.length > 0}
+                botsById={botsById}
+                language={language}
+                theme={theme}
+                formatDestinationLabel={formatDestinationLabel}
+                onSelectProject={handleSelectProject}
+                onSelectBot={handleSelectBot}
+                onTogglePin={(target, name) => handleTogglePin(target, name)}
+              />
             </>
           )}
         </ScrollView>
@@ -943,8 +662,11 @@ export default function IncomingShareScreen() {
         onRename={renameHost}
         onRemove={async (hostId) => {
           const empty = await removeHost(hostId);
+          removeSharePreferencesForHost(hostId);
           setShowHostSwitcher(false);
-          if (empty) router.replace('/pair');
+          if (empty) {
+            await navigateToPairAfterCleanup();
+          }
         }}
         onAddNew={() => {
           setShowHostSwitcher(false);
@@ -1027,6 +749,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
   },
+  bootWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 32,
+  },
   emptyText: {
     fontSize: 14,
     textAlign: 'center',
@@ -1074,68 +801,5 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 14,
     paddingVertical: 0,
-  },
-  sectionWrap: {
-    gap: 8,
-  },
-  sectionLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    paddingHorizontal: 2,
-  },
-  listCard: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    borderCurve: 'continuous',
-    overflow: 'hidden',
-  },
-  rowOuter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  rowMain: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingLeft: 14,
-    paddingRight: 6,
-    paddingVertical: 12,
-  },
-  rowTextWrap: {
-    flex: 1,
-    minWidth: 0,
-  },
-  rowTitle: {
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  rowSub: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  rowPinBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 2,
-  },
-  rowChevronWrap: {
-    paddingRight: 12,
-    paddingLeft: 2,
-    height: 40,
-    justifyContent: 'center',
-  },
-  emptyRowText: {
-    fontSize: 13.5,
-    padding: 16,
-  },
-  emptySearchText: {
-    fontSize: 13.5,
-    textAlign: 'center',
-    paddingVertical: 20,
   },
 });

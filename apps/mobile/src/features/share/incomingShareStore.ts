@@ -27,11 +27,40 @@ export interface IncomingShareBatch {
   url?: string;
   files: IncomingShareFile[];
   destinationBotId?: string;
+  /** True when staged during cold-start deep-link interception so NativeShareIntentBridge presents it after bootReady. */
+  deferNavigation?: boolean;
 }
 
 let currentBatch: IncomingShareBatch | null = null;
 let incomingShareScreenMountCount = 0;
+let supersededCleaner: ((batch: IncomingShareBatch) => void) | null = null;
 const listeners = new Set<() => void>();
+
+/**
+ * Registers an optional cleanup callback invoked whenever an unclaimed share batch
+ * is superseded by a newer batch (including via `tidehand://share?...` deep links).
+ */
+export function registerIncomingShareSupersededCleaner(
+  cleaner: ((batch: IncomingShareBatch) => void) | null,
+): () => void {
+  supersededCleaner = cleaner;
+  return () => {
+    if (supersededCleaner === cleaner) {
+      supersededCleaner = null;
+    }
+  };
+}
+
+/**
+ * Derives the parent `tidehand-share-<batchId>/` directory from a per-file
+ * `isolatedDir` (`.../tidehand-share-<batchId>/<fileId>/`) so whole-batch
+ * cleanup removes the empty parent folder too.
+ */
+export function resolveShareBatchRootDir(isolatedDir: string | undefined): string | null {
+  if (!isolatedDir) return null;
+  const match = /^(.*\/tidehand-share-[a-zA-Z0-9-]+\/)[^/]+\/?$/.exec(isolatedDir);
+  return match?.[1] ?? null;
+}
 
 function notify(): void {
   for (const fn of listeners) {
@@ -176,6 +205,13 @@ export function setIncomingShareBatch(batch: IncomingShareBatch | null): Incomin
     currentBatch && currentBatch.id !== batch?.id && !currentBatch.destinationBotId ? currentBatch : null;
   currentBatch = batch;
   notify();
+  if (previous && supersededCleaner) {
+    try {
+      supersededCleaner(previous);
+    } catch {
+      // Ignore best-effort cleanup callback failures.
+    }
+  }
   return previous;
 }
 
@@ -211,13 +247,18 @@ export function removeIncomingShareFile(
   return { batch: nextBatch, removedFile, emptied: false };
 }
 
-export function ingestIncomingShareUri(uri: string, now = Date.now): IncomingShareBatch | null {
+export function ingestIncomingShareUri(
+  uri: string,
+  now = Date.now,
+  options?: { deferNavigation?: boolean },
+): IncomingShareBatch | null {
   const parsed = parseIncomingShareUri(uri, now);
   if (parsed) {
-    currentBatch = parsed;
-    notify();
+    const staged: IncomingShareBatch = options?.deferNavigation ? { ...parsed, deferNavigation: true } : parsed;
+    setIncomingShareBatch(staged);
+    return staged;
   }
-  return parsed;
+  return null;
 }
 
 export function getIncomingShareBatch(): IncomingShareBatch | null {

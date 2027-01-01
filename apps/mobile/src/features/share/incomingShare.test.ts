@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { interceptIncomingDeepLink } from '../../transport/pairIntentStore';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileProjectSummary } from '../projects/projectClient';
-import { interceptIncomingDeepLink } from '../../transport/pairIntentStore';
 import {
   clearIncomingShareBatch,
   getIncomingShareBatch,
+  ingestIncomingShareUri,
   isIncomingShareScreenActive,
   markIncomingShareScreenMounted,
+  registerIncomingShareSupersededCleaner,
   removeIncomingShareFile,
   resetIncomingShareScreenActiveForTests,
+  resolveShareBatchRootDir,
   selectIncomingShareBot,
   setIncomingShareBatch,
   type IncomingShareBatch,
@@ -32,10 +35,11 @@ import {
   moveShareTargetPin,
   partitionIncomingShareTargets,
   recordRecentShareTarget,
+  removeSharePreferencesForHost,
   resetSharePinnedTargetsForTests,
-  setSharePinnedTargets,
   SHARE_PINNED_TARGETS_STORAGE_KEY,
   SHARE_RECENT_TARGETS_STORAGE_KEY,
+  setSharePinnedTargets,
   toggleShareTargetPin,
   type SharePrefsStorageLike,
 } from './sharePinnedTargetsStore';
@@ -82,7 +86,7 @@ function createMemoryStorage(
   return { storage, map };
 }
 
-test('incoming share deep links never double-open `/incoming-share` across cold start, warm start, and re-share', () => {
+test('incoming share deep links never double-open `/incoming-share` across cold start, warm start, empty URIs, and re-share', () => {
   clearIncomingShareBatch();
   resetIncomingShareScreenActiveForTests();
 
@@ -92,7 +96,12 @@ test('incoming share deep links never double-open `/incoming-share` across cold 
   assert.equal(interceptIncomingDeepLink('tidehand://dataUrl=tidehandShareKey#weburl'), '');
   assert.equal(interceptIncomingDeepLink('tidehand://dataUrl=tidehandShareKey#media', { initial: true }), '/');
 
-  // Direct `tidehand://share?...` opens `/incoming-share` once when inactive.
+  // Empty/malformed `tidehand://share` never opens an empty `/incoming-share` screen.
+  assert.equal(interceptIncomingDeepLink('tidehand://share', { initial: false }), '');
+  assert.equal(interceptIncomingDeepLink('tidehand://share', { initial: true }), '/');
+  assert.equal(getIncomingShareBatch(), null);
+
+  // Direct `tidehand://share?...` opens `/incoming-share` once on warm start when inactive.
   assert.equal(interceptIncomingDeepLink('tidehand://share?text=first', { initial: false }), '/incoming-share');
   assert.equal(getIncomingShareBatch()?.text, 'first');
 
@@ -102,9 +111,11 @@ test('incoming share deep links never double-open `/incoming-share` across cold 
   assert.equal(interceptIncomingDeepLink('tidehand://share?text=second', { initial: false }), '');
   assert.equal(getIncomingShareBatch()?.text, 'second');
 
-  // Cold-start `tidehand://share?...` still routes to `/incoming-share`.
-  assert.equal(interceptIncomingDeepLink('tidehand://share?text=cold', { initial: true }), '/incoming-share');
+  // Cold-start `tidehand://share?...` boots `'/'` first with `deferNavigation: true` so
+  // EntryIndex settles before NativeShareIntentBridge presents `/incoming-share`.
+  assert.equal(interceptIncomingDeepLink('tidehand://share?text=cold', { initial: true }), '/');
   assert.equal(getIncomingShareBatch()?.text, 'cold');
+  assert.equal(getIncomingShareBatch()?.deferNavigation, true);
 
   // Idempotent cleanup releases mount refcount cleanly.
   unmount();
@@ -238,8 +249,19 @@ test('resolveNativeShareNavigationAction waits for cold boot & App Lock, stays w
   );
 });
 
-test('setIncomingShareBatch returns superseded unclaimed batch and removeIncomingShareFile removes individual files safely', () => {
+test('setIncomingShareBatch & ingestIncomingShareUri trigger superseded cache cleanup and resolveShareBatchRootDir finds parent directory', () => {
   clearIncomingShareBatch();
+  const cleanedIds: string[] = [];
+  const offCleaner = registerIncomingShareSupersededCleaner((batch) => {
+    cleanedIds.push(batch.id);
+  });
+
+  assert.equal(
+    resolveShareBatchRootDir('file:///cache/tidehand-share-batch-1/file-uuid-1/'),
+    'file:///cache/tidehand-share-batch-1/',
+  );
+  assert.equal(resolveShareBatchRootDir('file:///cache/other/file/'), null);
+
   const batchA: IncomingShareBatch = {
     id: 'batch-a',
     createdAt: 1000,
@@ -248,17 +270,17 @@ test('setIncomingShareBatch returns superseded unclaimed batch and removeIncomin
         id: 'f1',
         name: 'one.png',
         mimeType: 'image/png',
-        uri: 'file:///a/one.png',
+        uri: 'file:///cache/tidehand-share-batch-a/f1/one.png',
         isImage: true,
-        isolatedDir: 'file:///a/',
+        isolatedDir: 'file:///cache/tidehand-share-batch-a/f1/',
       },
       {
         id: 'f2',
         name: 'two.pdf',
         mimeType: 'application/pdf',
-        uri: 'file:///b/two.pdf',
+        uri: 'file:///cache/tidehand-share-batch-a/f2/two.pdf',
         isImage: false,
-        isolatedDir: 'file:///b/',
+        isolatedDir: 'file:///cache/tidehand-share-batch-a/f2/',
       },
     ],
   };
@@ -274,42 +296,59 @@ test('setIncomingShareBatch returns superseded unclaimed batch and removeIncomin
   assert.equal(removed2.removedFile?.id, 'f2');
   assert.equal(getIncomingShareBatch(), null);
 
-  // Superseded unclaimed batch is returned for cache cleanup.
+  // Superseded unclaimed batch is cleaned via registered callback when replaced by `ingestIncomingShareUri`.
   setIncomingShareBatch(batchA);
-  const batchB: IncomingShareBatch = { id: 'batch-b', createdAt: 2000, text: 'new', files: [] };
-  const superseded = setIncomingShareBatch(batchB);
-  assert.equal(superseded?.id, 'batch-a');
+  const uriBatch = ingestIncomingShareUri('tidehand://share?text=from-uri');
+  assert.ok(uriBatch);
+  assert.deepEqual(cleanedIds, ['batch-a']);
 
-  // Claimed batch handed off to a BOT is NOT returned as superseded.
-  selectIncomingShareBot('batch-b', 'bot-1');
+  // Claimed batch handed off to a BOT is NOT returned or cleaned as superseded.
+  selectIncomingShareBot(uriBatch.id, 'bot-1');
   const batchC: IncomingShareBatch = { id: 'batch-c', createdAt: 3000, text: 'later', files: [] };
   assert.equal(setIncomingShareBatch(batchC), null);
+  assert.deepEqual(cleanedIds, ['batch-a']);
+
+  offCleaner();
   clearIncomingShareBatch();
 });
 
-test('sharePinnedTargetsStore persists per-host pins, reorders, imports sidebar BOT pins, and tracks recent targets', async () => {
+test('sharePinnedTargetsStore persists per-host pins, skips hidden stale pins on reorder, enforces 24-item cap accurately, and guards async hydration', async () => {
   resetSharePinnedTargetsForTests();
   const { storage, map } = createMemoryStorage();
   bindShareTargetsPrefsStorage(() => storage);
 
-  assert.equal(toggleShareTargetPin('host-a', { kind: 'project', id: 'proj-inbox' }), true);
-  assert.equal(toggleShareTargetPin('host-a', { kind: 'bot', id: 'bot-reader' }), true);
-  assert.equal(toggleShareTargetPin('host-b', { kind: 'bot', id: 'bot-other' }), true);
+  assert.equal(toggleShareTargetPin('host-a', { kind: 'project', id: 'proj-inbox' }), 'pinned');
+  assert.equal(toggleShareTargetPin('host-a', { kind: 'bot', id: 'bot-reader' }), 'pinned');
+  assert.equal(toggleShareTargetPin('host-b', { kind: 'bot', id: 'bot-other' }), 'pinned');
 
   assert.equal(isShareTargetPinned('host-a', { kind: 'project', id: 'proj-inbox' }), true);
   assert.equal(isShareTargetPinned('host-b', { kind: 'project', id: 'proj-inbox' }), false);
 
-  // Reorder within host-a.
-  assert.equal(moveShareTargetPin('host-a', { kind: 'bot', id: 'bot-reader' }, 'up'), true);
+  // Reorder skips intervening hidden stale pins in a single tap without erasing them.
+  setSharePinnedTargets('host-a', [
+    { kind: 'project', id: 'proj-inbox' },
+    { kind: 'project', id: 'stale-archived' },
+    { kind: 'bot', id: 'bot-reader' },
+  ]);
+  const visible = new Set(['project:proj-inbox', 'bot:bot-reader']);
+  assert.equal(moveShareTargetPin('host-a', { kind: 'bot', id: 'bot-reader' }, 'up', { visibleKeys: visible }), true);
   assert.deepEqual(getSharePinnedTargets('host-a'), [
     { kind: 'bot', id: 'bot-reader' },
     { kind: 'project', id: 'proj-inbox' },
+    { kind: 'project', id: 'stale-archived' },
   ]);
-  // Out-of-bounds moves are no-ops.
-  assert.equal(moveShareTargetPin('host-a', { kind: 'bot', id: 'bot-reader' }, 'up'), false);
-  assert.equal(moveShareTargetPin('host-a', { kind: 'project', id: 'proj-inbox' }, 'down'), false);
+  // Out-of-bounds visible moves return false cleanly even when trailing stale items exist.
+  assert.equal(moveShareTargetPin('host-a', { kind: 'bot', id: 'bot-reader' }, 'up', { visibleKeys: visible }), false);
+  assert.equal(
+    moveShareTargetPin('host-a', { kind: 'project', id: 'proj-inbox' }, 'down', { visibleKeys: visible }),
+    false,
+  );
 
   // Import writable BOT pins from sidebar without duplicating existing pins or importing flows/groups.
+  setSharePinnedTargets('host-a', [
+    { kind: 'bot', id: 'bot-reader' },
+    { kind: 'project', id: 'proj-inbox' },
+  ]);
   const imported = importSharePinsFromSidebar(
     'host-a',
     [
@@ -337,37 +376,72 @@ test('sharePinnedTargetsStore persists per-host pins, reorders, imports sidebar 
     { kind: 'project', id: 'proj-2' },
   ]);
 
-  // Wait a microtask for async persistence, then reload into a fresh store instance.
+  // Verify 24-item cap returns `'limit_reached'` instead of falsely reporting `'pinned'`,
+  // and reclaims hidden stale slots when `visibleKeys` is supplied.
+  const maxList = Array.from({ length: MAX_SHARE_PINNED_TARGETS_PER_HOST }, (_, idx) => ({
+    kind: 'bot' as const,
+    id: `bot-${idx}`,
+  }));
+  setSharePinnedTargets('host-a', maxList);
+  assert.equal(toggleShareTargetPin('host-a', { kind: 'bot', id: 'bot-overflow' }), 'limit_reached');
+  assert.equal(isShareTargetPinned('host-a', { kind: 'bot', id: 'bot-overflow' }), false);
+
+  // When one slot is stale (not in visibleKeys), toggling pins the new target cleanly.
+  const activeVisible = new Set(maxList.slice(1).map((t) => `bot:${t.id}`));
+  activeVisible.add('bot:bot-overflow');
+  assert.equal(
+    toggleShareTargetPin('host-a', { kind: 'bot', id: 'bot-overflow' }, { visibleKeys: activeVisible }),
+    'pinned',
+  );
+  assert.equal(isShareTargetPinned('host-a', { kind: 'bot', id: 'bot-overflow' }), true);
+  assert.equal(isShareTargetPinned('host-a', { kind: 'bot', id: 'bot-0' }), false);
+
+  // Removing a host purges both pinned and recent entries for that host only.
+  removeSharePreferencesForHost('host-b');
+  assert.deepEqual(getSharePinnedTargets('host-b'), []);
+  assert.ok(getSharePinnedTargets('host-a').length > 0);
+
+  // Verify async hydration preserves pre-hydration clears and edits without wiping other hosts.
   await Promise.resolve();
   assert.ok(map.get(SHARE_PINNED_TARGETS_STORAGE_KEY));
   assert.ok(map.get(SHARE_RECENT_TARGETS_STORAGE_KEY));
 
-  const savedSnapshot = Object.fromEntries(map.entries());
+  const savedSnapshot: Record<string, string> = {
+    [SHARE_PINNED_TARGETS_STORAGE_KEY]: JSON.stringify({
+      'host-a': [{ kind: 'bot', id: 'bot-a' }],
+      'host-b': [{ kind: 'project', id: 'proj-b' }],
+    }),
+    [SHARE_RECENT_TARGETS_STORAGE_KEY]: JSON.stringify({
+      'host-a': [{ kind: 'bot', id: 'bot-a' }],
+    }),
+  };
   resetSharePinnedTargetsForTests();
-  const asyncMem = createMemoryStorage(savedSnapshot, false);
-  bindShareTargetsPrefsStorage(() => asyncMem.storage);
-  await hydrateShareTargetPreferences();
-  assert.deepEqual(getSharePinnedTargets('host-a'), [
-    { kind: 'bot', id: 'bot-reader' },
-    { kind: 'project', id: 'proj-inbox' },
-    { kind: 'bot', id: 'bot-writer' },
-  ]);
-  assert.deepEqual(getShareRecentTargets('host-a'), [
-    { kind: 'bot', id: 'bot-1' },
-    { kind: 'project', id: 'proj-2' },
-  ]);
-
-  // Enforce per-host max pin cap and clean clear.
-  const overflow = Array.from({ length: MAX_SHARE_PINNED_TARGETS_PER_HOST + 10 }, (_, idx) => ({
-    kind: 'bot' as const,
-    id: `bot-${idx}`,
+  let resolveRead!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resolveRead = resolve;
+  });
+  const asyncMap = new Map<string, string>(Object.entries(savedSnapshot));
+  bindShareTargetsPrefsStorage(() => ({
+    getItem: async (key) => {
+      await gate;
+      return asyncMap.get(key) ?? null;
+    },
+    setItem: async (key, value) => {
+      asyncMap.set(key, value);
+    },
   }));
-  setSharePinnedTargets('host-a', overflow);
-  assert.equal(getSharePinnedTargets('host-a').length, MAX_SHARE_PINNED_TARGETS_PER_HOST);
-
+  const hydrating = hydrateShareTargetPreferences();
+  // Mutate before async hydration finishes: clear host-a and pin on host-c.
   clearSharePinnedTargets('host-a');
+  toggleShareTargetPin('host-c', { kind: 'bot', id: 'bot-c' });
+  resolveRead();
+  await hydrating;
+
+  // host-a stays cleared (not resurrected), host-b is loaded intact, host-c persists.
   assert.deepEqual(getSharePinnedTargets('host-a'), []);
-  assert.deepEqual(getSharePinnedTargets('host-b'), [{ kind: 'bot', id: 'bot-other' }]);
+  assert.deepEqual(getSharePinnedTargets('host-b'), [{ kind: 'project', id: 'proj-b' }]);
+  assert.deepEqual(getSharePinnedTargets('host-c'), [{ kind: 'bot', id: 'bot-c' }]);
+
   resetSharePinnedTargetsForTests();
 });
 

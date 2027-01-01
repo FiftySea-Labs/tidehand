@@ -31,13 +31,18 @@ export const IncomingSharePreviewCard = React.memo(function IncomingSharePreview
   const { batch, language, theme, disabled = false, onRemoveFile } = props;
   const [expanded, setExpanded] = useState(false);
 
-  useEffect(() => {
-    setExpanded(false);
-  }, [batch.id]);
-
   const previewText = useMemo(() => formatIncomingShareText(batch), [batch]);
   const urlHost = useMemo(() => extractHostLabel(batch.url), [batch.url]);
-  const textExpandable = previewText.length > 110 || previewText.split('\n').length >= 4;
+  const [measuredTruncated, setMeasuredTruncated] = useState(false);
+
+  useEffect(() => {
+    setExpanded(false);
+    setMeasuredTruncated(false);
+  }, [batch.id]);
+
+  const hasCjk = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(previewText);
+  const heuristicExpandable = previewText.length > (hasCjk ? 60 : 110) || previewText.split('\n').length >= 4;
+  const textExpandable = measuredTruncated || heuristicExpandable;
 
   const summaryParts = useMemo(() => {
     const parts: string[] = [];
@@ -158,7 +163,15 @@ export const IncomingSharePreviewCard = React.memo(function IncomingSharePreview
           accessibilityRole={textExpandable ? 'button' : undefined}
           testID="incomingShare.previewText"
         >
-          <Text style={[styles.previewText, { color: theme.colors.text }]} numberOfLines={expanded ? undefined : 3}>
+          <Text
+            style={[styles.previewText, { color: theme.colors.text }]}
+            numberOfLines={expanded ? undefined : 3}
+            onTextLayout={(event) => {
+              if (!expanded && event.nativeEvent.lines.length > 3) {
+                setMeasuredTruncated(true);
+              }
+            }}
+          >
             {previewText}
           </Text>
           {textExpandable ? (

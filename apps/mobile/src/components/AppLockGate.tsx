@@ -32,6 +32,7 @@ function isValidTimeout(raw: unknown): raw is AppLockTimeoutPreset {
 interface AppLockContextValue {
   timeout: AppLockTimeoutPreset;
   locked: boolean;
+  privacyShieldVisible: boolean;
   setTimeoutPreset: (preset: AppLockTimeoutPreset) => void;
   unlock: () => Promise<boolean>;
 }
@@ -127,10 +128,11 @@ export function AppLockProvider(props: { children: React.ReactNode; language?: '
     () => ({
       timeout: lockState.timeout,
       locked: lockState.locked,
+      privacyShieldVisible: lockState.privacyShieldVisible,
       setTimeoutPreset,
       unlock,
     }),
-    [lockState.locked, lockState.timeout, setTimeoutPreset, unlock],
+    [lockState.locked, lockState.privacyShieldVisible, lockState.timeout, setTimeoutPreset, unlock],
   );
 
   const showVeil = lockState.privacyShieldVisible || lockState.locked;
@@ -186,11 +188,12 @@ export function useAppLock(): AppLockContextValue {
 }
 
 /**
- * Safe reader for whether the biometric lock veil is currently active.
+ * Safe reader for whether the biometric lock or privacy veil is currently active.
  * Returns `false` outside `AppLockProvider` so headless tests remain unaffected.
  */
 export function useAppLockLocked(): boolean {
-  return useContext(AppLockContext)?.locked ?? false;
+  const ctx = useContext(AppLockContext);
+  return Boolean(ctx && (ctx.locked || ctx.privacyShieldVisible));
 }
 
 const styles = StyleSheet.create({

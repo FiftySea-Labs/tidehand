@@ -317,9 +317,19 @@ export function interceptIncomingDeepLink(path: string, options?: InterceptDeepL
     return '/pair';
   }
   if (/^tidehand:\/\/\/?share(?:\?|$)/i.test(trimmed)) {
-    ingestIncomingShareUri(trimmed.replace(/^tidehand:\/\/\//i, 'tidehand://'));
+    const parsed = ingestIncomingShareUri(trimmed.replace(/^tidehand:\/\/\//i, 'tidehand://'), undefined, {
+      deferNavigation: Boolean(options?.initial),
+    });
+    if (!parsed) {
+      return options?.initial ? '/' : '';
+    }
+    if (options?.initial) {
+      // Cold start boots `/` (`EntryIndex`) first; `NativeShareIntentBridge` presents
+      // `/incoming-share` once `bootReady` settles and App Lock clears.
+      return '/';
+    }
     const shareActive = options?.isIncomingShareActive ?? isIncomingShareScreenActive();
-    if (!options?.initial && shareActive) {
+    if (shareActive) {
       return '';
     }
     return '/incoming-share';

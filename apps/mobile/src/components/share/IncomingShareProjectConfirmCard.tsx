@@ -129,7 +129,7 @@ export const IncomingShareProjectConfirmCard = React.memo(function IncomingShare
         </View>
       ) : null}
 
-      {canAskLeadBot ? (
+      {canAskLeadBot && !(canAppendDaily && appendDaily) ? (
         <View style={styles.toggleRow}>
           <Text style={[styles.toggleLabel, { color: theme.colors.textSecondary }]}>
             {tMobile(language, 'mobile.projects.shareAskLeadBot')}

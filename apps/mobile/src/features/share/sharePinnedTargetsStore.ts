@@ -23,6 +23,8 @@ export type IncomingSharePinnedItem =
   | { kind: 'project'; id: string; project: MobileProjectSummary }
   | { kind: 'bot'; id: string; bot: MobileBotSummary };
 
+export type SharePinToggleOutcome = 'pinned' | 'unpinned' | 'limit_reached';
+
 export interface SharePrefsStorageLike {
   getItem: (key: string) => Promise<string | null> | string | null;
   getItemSync?: (key: string) => string | null;
@@ -41,6 +43,8 @@ type TargetsByHostMap = Record<string, IncomingShareTargetRef[]>;
 let storageGetter: (() => SharePrefsStorageLike | null) | null = null;
 let pinnedByHost: TargetsByHostMap = {};
 let recentByHost: TargetsByHostMap = {};
+const dirtyPinnedHosts = new Set<string>();
+const dirtyRecentHosts = new Set<string>();
 let hydrated = false;
 let hydratePromise: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -107,14 +111,32 @@ function parseTargetsByHost(raw: string | null | undefined, limit: number): Targ
   }
 }
 
+function mergeHydratedHostMap(
+  loaded: TargetsByHostMap,
+  current: TargetsByHostMap,
+  dirtyHosts: ReadonlySet<string>,
+): TargetsByHostMap {
+  const merged: TargetsByHostMap = { ...loaded };
+  for (const hostId of dirtyHosts) {
+    if (hostId in current && current[hostId]!.length > 0) {
+      merged[hostId] = current[hostId]!;
+    } else {
+      delete merged[hostId];
+    }
+  }
+  return merged;
+}
+
 function readSyncFromStorage(): boolean {
   const storage = storageGetter?.();
   if (!storage?.getItemSync) return false;
   try {
     const rawPinned = storage.getItemSync(SHARE_PINNED_TARGETS_STORAGE_KEY);
     const rawRecent = storage.getItemSync(SHARE_RECENT_TARGETS_STORAGE_KEY);
-    pinnedByHost = parseTargetsByHost(rawPinned, MAX_SHARE_PINNED_TARGETS_PER_HOST);
-    recentByHost = parseTargetsByHost(rawRecent, MAX_SHARE_RECENT_TARGETS_PER_HOST);
+    const loadedPinned = parseTargetsByHost(rawPinned, MAX_SHARE_PINNED_TARGETS_PER_HOST);
+    const loadedRecent = parseTargetsByHost(rawRecent, MAX_SHARE_RECENT_TARGETS_PER_HOST);
+    pinnedByHost = mergeHydratedHostMap(loadedPinned, pinnedByHost, dirtyPinnedHosts);
+    recentByHost = mergeHydratedHostMap(loadedRecent, recentByHost, dirtyRecentHosts);
     return true;
   } catch {
     return false;
@@ -124,6 +146,9 @@ function readSyncFromStorage(): boolean {
 function persistMap(key: string, map: TargetsByHostMap): void {
   const storage = storageGetter?.();
   if (!storage) return;
+  // Wait for async hydration to finish before writing so pre-hydration edits on one host
+  // never overwrite unloaded entries for other hosts.
+  if (!hydrated) return;
   try {
     void Promise.resolve(storage.setItem(key, JSON.stringify(map))).catch(() => {
       // Best-effort local preference persistence.
@@ -142,6 +167,14 @@ export function bindShareTargetsPrefsStorage(getter: () => SharePrefsStorageLike
   storageGetter = getter;
   if (!hydrated && readSyncFromStorage()) {
     hydrated = true;
+    if (dirtyPinnedHosts.size > 0) {
+      dirtyPinnedHosts.clear();
+      persistMap(SHARE_PINNED_TARGETS_STORAGE_KEY, pinnedByHost);
+    }
+    if (dirtyRecentHosts.size > 0) {
+      dirtyRecentHosts.clear();
+      persistMap(SHARE_RECENT_TARGETS_STORAGE_KEY, recentByHost);
+    }
     notify();
   }
 }
@@ -150,6 +183,14 @@ export async function hydrateShareTargetPreferences(): Promise<void> {
   if (hydrated) return;
   if (readSyncFromStorage()) {
     hydrated = true;
+    if (dirtyPinnedHosts.size > 0) {
+      dirtyPinnedHosts.clear();
+      persistMap(SHARE_PINNED_TARGETS_STORAGE_KEY, pinnedByHost);
+    }
+    if (dirtyRecentHosts.size > 0) {
+      dirtyRecentHosts.clear();
+      persistMap(SHARE_RECENT_TARGETS_STORAGE_KEY, recentByHost);
+    }
     notify();
     return;
   }
@@ -167,9 +208,15 @@ export async function hydrateShareTargetPreferences(): Promise<void> {
       ]);
       const loadedPinned = parseTargetsByHost(rawPinned, MAX_SHARE_PINNED_TARGETS_PER_HOST);
       const loadedRecent = parseTargetsByHost(rawRecent, MAX_SHARE_RECENT_TARGETS_PER_HOST);
-      // Preserve any edits made in memory before async hydration finished.
-      pinnedByHost = { ...loadedPinned, ...pinnedByHost };
-      recentByHost = { ...loadedRecent, ...recentByHost };
+      const hadDirtyPinned = dirtyPinnedHosts.size > 0;
+      const hadDirtyRecent = dirtyRecentHosts.size > 0;
+      pinnedByHost = mergeHydratedHostMap(loadedPinned, pinnedByHost, dirtyPinnedHosts);
+      recentByHost = mergeHydratedHostMap(loadedRecent, recentByHost, dirtyRecentHosts);
+      dirtyPinnedHosts.clear();
+      dirtyRecentHosts.clear();
+      hydrated = true;
+      if (hadDirtyPinned) persistMap(SHARE_PINNED_TARGETS_STORAGE_KEY, pinnedByHost);
+      if (hadDirtyRecent) persistMap(SHARE_RECENT_TARGETS_STORAGE_KEY, recentByHost);
     } finally {
       hydrated = true;
       hydratePromise = null;
@@ -210,26 +257,34 @@ export function setSharePinnedTargets(
   if (!cleanHost) return EMPTY_REFS;
   const normalized = dedupeTargetList(targets, MAX_SHARE_PINNED_TARGETS_PER_HOST);
   if (normalized.length === 0) {
-    if (!(cleanHost in pinnedByHost)) return EMPTY_REFS;
     const next = { ...pinnedByHost };
     delete next[cleanHost];
     pinnedByHost = next;
   } else {
     pinnedByHost = { ...pinnedByHost, [cleanHost]: normalized };
   }
-  persistMap(SHARE_PINNED_TARGETS_STORAGE_KEY, pinnedByHost);
+  if (!hydrated) {
+    dirtyPinnedHosts.add(cleanHost);
+  } else {
+    persistMap(SHARE_PINNED_TARGETS_STORAGE_KEY, pinnedByHost);
+  }
   notify();
   return pinnedByHost[cleanHost] ?? EMPTY_REFS;
 }
 
 /**
  * Toggles a Project or BOT in the host's pinned share list.
- * Returns `true` when the target is now pinned, `false` when unpinned.
+ * When at `MAX_SHARE_PINNED_TARGETS_PER_HOST`, prunes hidden stale pins outside
+ * `visibleKeys` (when provided) before reporting `'limit_reached'`.
  */
-export function toggleShareTargetPin(hostId: string | null | undefined, target: IncomingShareTargetRef): boolean {
+export function toggleShareTargetPin(
+  hostId: string | null | undefined,
+  target: IncomingShareTargetRef,
+  options?: { visibleKeys?: ReadonlySet<string> },
+): SharePinToggleOutcome {
   const cleanHost = hostId?.trim();
   const normalized = normalizeTargetRef(target);
-  if (!cleanHost || !normalized) return false;
+  if (!cleanHost || !normalized) return 'unpinned';
   const existing = getSharePinnedTargets(cleanHost);
   const key = makeShareTargetKey(normalized);
   const exists = existing.some((entry) => makeShareTargetKey(entry) === key);
@@ -238,20 +293,29 @@ export function toggleShareTargetPin(hostId: string | null | undefined, target: 
       cleanHost,
       existing.filter((entry) => makeShareTargetKey(entry) !== key),
     );
-    return false;
+    return 'unpinned';
   }
-  setSharePinnedTargets(cleanHost, [...existing, normalized]);
-  return true;
+  let baseList = existing;
+  if (baseList.length >= MAX_SHARE_PINNED_TARGETS_PER_HOST && options?.visibleKeys) {
+    baseList = baseList.filter((entry) => options.visibleKeys!.has(makeShareTargetKey(entry)));
+  }
+  if (baseList.length >= MAX_SHARE_PINNED_TARGETS_PER_HOST) {
+    return 'limit_reached';
+  }
+  const next = setSharePinnedTargets(cleanHost, [...baseList, normalized]);
+  return next.some((entry) => makeShareTargetKey(entry) === key) ? 'pinned' : 'limit_reached';
 }
 
 /**
- * Moves a pinned target up or down by one position within the host's pinned list.
- * Returns `true` when the order changed.
+ * Moves a pinned target up or down by one visible position within the host's pinned list.
+ * When `visibleKeys` is supplied, hops cleanly past any intervening archived/unauthorized
+ * stale entries so a single tap always produces a visible reorder without erasing stale refs.
  */
 export function moveShareTargetPin(
   hostId: string | null | undefined,
   target: IncomingShareTargetRef,
   direction: 'up' | 'down',
+  options?: { visibleKeys?: ReadonlySet<string> },
 ): boolean {
   const cleanHost = hostId?.trim();
   const normalized = normalizeTargetRef(target);
@@ -260,8 +324,17 @@ export function moveShareTargetPin(
   const key = makeShareTargetKey(normalized);
   const idx = existing.findIndex((entry) => makeShareTargetKey(entry) === key);
   if (idx < 0) return false;
-  const nextIdx = direction === 'up' ? idx - 1 : idx + 1;
+
+  const step = direction === 'up' ? -1 : 1;
+  let nextIdx = idx + step;
+  if (options?.visibleKeys) {
+    while (nextIdx >= 0 && nextIdx < existing.length) {
+      if (options.visibleKeys.has(makeShareTargetKey(existing[nextIdx]!))) break;
+      nextIdx += step;
+    }
+  }
   if (nextIdx < 0 || nextIdx >= existing.length) return false;
+
   const [moved] = existing.splice(idx, 1);
   existing.splice(nextIdx, 0, moved!);
   setSharePinnedTargets(cleanHost, existing);
@@ -270,6 +343,38 @@ export function moveShareTargetPin(
 
 export function clearSharePinnedTargets(hostId: string | null | undefined): void {
   setSharePinnedTargets(hostId, []);
+}
+
+/**
+ * Removes all persisted pinned & recent share target preferences for a removed host.
+ */
+export function removeSharePreferencesForHost(hostId: string | null | undefined): void {
+  const cleanHost = hostId?.trim();
+  if (!cleanHost) return;
+  let changed = false;
+  if (cleanHost in pinnedByHost) {
+    const nextPinned = { ...pinnedByHost };
+    delete nextPinned[cleanHost];
+    pinnedByHost = nextPinned;
+    changed = true;
+  }
+  if (cleanHost in recentByHost) {
+    const nextRecent = { ...recentByHost };
+    delete nextRecent[cleanHost];
+    recentByHost = nextRecent;
+    changed = true;
+  }
+  if (!hydrated) {
+    dirtyPinnedHosts.add(cleanHost);
+    dirtyRecentHosts.add(cleanHost);
+    if (changed) notify();
+    return;
+  }
+  if (changed) {
+    persistMap(SHARE_PINNED_TARGETS_STORAGE_KEY, pinnedByHost);
+    persistMap(SHARE_RECENT_TARGETS_STORAGE_KEY, recentByHost);
+    notify();
+  }
 }
 
 /**
@@ -316,7 +421,11 @@ export function recordRecentShareTarget(hostId: string | null | undefined, targe
     MAX_SHARE_RECENT_TARGETS_PER_HOST,
   );
   recentByHost = { ...recentByHost, [cleanHost]: next };
-  persistMap(SHARE_RECENT_TARGETS_STORAGE_KEY, recentByHost);
+  if (!hydrated) {
+    dirtyRecentHosts.add(cleanHost);
+  } else {
+    persistMap(SHARE_RECENT_TARGETS_STORAGE_KEY, recentByHost);
+  }
   notify();
 }
 
@@ -453,6 +562,8 @@ export function resetSharePinnedTargetsForTests(): void {
   storageGetter = null;
   pinnedByHost = {};
   recentByHost = {};
+  dirtyPinnedHosts.clear();
+  dirtyRecentHosts.clear();
   hydrated = false;
   hydratePromise = null;
   notify();

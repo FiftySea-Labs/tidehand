@@ -26,8 +26,15 @@ export const enMobileWorkspace = defineMessages('mobile.workspace', {
   'mobile.workspace.sharePinnedToast': 'Pinned {name}',
   'mobile.workspace.shareUnpinnedToast': 'Unpinned {name}',
   'mobile.workspace.sharePinnedEmpty': 'No pinned destinations yet',
-  'mobile.workspace.shareImportSidebarPins': 'Import pinned BOTs ({count})',
-  'mobile.workspace.shareImportedPinsToast': 'Imported {count} pinned BOTs',
+  'mobile.workspace.shareImportSidebarPins': {
+    one: 'Import pinned BOT ({count})',
+    other: 'Import pinned BOTs ({count})',
+  },
+  'mobile.workspace.shareImportedPinsToast': {
+    one: 'Imported {count} pinned BOT',
+    other: 'Imported {count} pinned BOTs',
+  },
+  'mobile.workspace.sharePinLimitReached': 'Up to {count} pinned destinations',
   'mobile.workspace.shareClearPins': 'Clear',
   'mobile.workspace.shareAllDestinations': 'All destinations',
   'mobile.workspace.shareMoveUp': 'Move up',

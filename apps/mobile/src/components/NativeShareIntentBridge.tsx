@@ -1,13 +1,13 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import * as FileSystem from 'expo-file-system';
 import { usePathname, useRouter } from 'expo-router';
 import { useShareIntent } from 'expo-share-intent';
 import {
   getIncomingShareBatch,
   isIncomingShareScreenActive,
+  registerIncomingShareSupersededCleaner,
   setIncomingShareBatch,
   subscribeIncomingShare,
-  type IncomingShareBatch,
 } from '../features/share/incomingShareStore';
 import {
   computeNativeShareFingerprint,
@@ -15,26 +15,18 @@ import {
   prepareNativeShareBatch,
   resolveNativeShareNavigationAction,
 } from '../features/share/nativeShareBridge';
+import { cleanupIncomingShareBatchFiles } from '../features/share/shareFileCleanup';
 import { useHostSessionStore } from '../stores/remoteStores';
 import { useAppLockLocked } from './AppLockGate';
 
-async function cleanupSupersededBatchFiles(batch: IncomingShareBatch | null): Promise<void> {
-  if (!batch?.files.length) return;
-  const dirs = new Set(batch.files.map((file) => file.isolatedDir).filter((dir): dir is string => Boolean(dir)));
-  await Promise.all(
-    Array.from(dirs).map((dir) =>
-      FileSystem.deleteAsync(dir, { idempotent: true }).catch(() => {
-        // Best-effort cleanup of superseded share cache slots.
-      }),
-    ),
-  );
-}
-
 /**
- * Leaf navigation gate mounted ONLY while a newly ingested native share batch is
+ * Leaf navigation gate mounted ONLY while a newly ingested share batch is
  * awaiting presentation, so idle app usage holds zero `usePathname()` subscriptions.
  */
-const PendingShareNavigator = memo(function PendingShareNavigator(props: { batchId: string; onSettled: () => void }) {
+const PendingShareNavigator = memo(function PendingShareNavigator(props: {
+  batchId: string;
+  onSettled: (settledBatchId: string) => void;
+}) {
   const { batchId, onSettled } = props;
   const router = useRouter();
   const pathname = usePathname();
@@ -49,9 +41,9 @@ const PendingShareNavigator = memo(function PendingShareNavigator(props: { batch
   useEffect(() => {
     if (settledRef.current) return;
     const liveBatch = getIncomingShareBatch();
-    if (!liveBatch || liveBatch.id !== batchId) {
+    if (!liveBatch || liveBatch.id !== batchId || liveBatch.destinationBotId) {
       settledRef.current = true;
-      onSettled();
+      onSettled(batchId);
       return;
     }
 
@@ -69,7 +61,7 @@ const PendingShareNavigator = memo(function PendingShareNavigator(props: { batch
     if (action === 'navigate') {
       router.navigate('/incoming-share');
     }
-    onSettled();
+    onSettled(batchId);
   }, [appLocked, batchId, bootReady, onSettled, pathname, router]);
 
   return null;
@@ -77,9 +69,10 @@ const PendingShareNavigator = memo(function PendingShareNavigator(props: { batch
 
 /**
  * Single authoritative bridge for native OS Share Extension / Android Share Intent
- * deliveries (`expo-share-intent`). Deduplicates rapid foreground/URL re-emissions,
- * copies shared files into collision-free UUID cache slots without mid-copy aborts,
- * updates `incomingShareStore`, and navigates at most once to `/incoming-share`.
+ * deliveries (`expo-share-intent`) and cold-start `tidehand://share?...` batches.
+ * Deduplicates rapid foreground/URL re-emissions, copies shared files into
+ * collision-free UUID cache slots without mid-copy aborts, updates `incomingShareStore`,
+ * and navigates at most once to `/incoming-share`.
  */
 export function NativeShareIntentBridge() {
   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntent({
@@ -92,22 +85,44 @@ export function NativeShareIntentBridge() {
   const resetShareIntentRef = useRef(resetShareIntent);
   resetShareIntentRef.current = resetShareIntent;
 
-  const [pendingNavBatchId, setPendingNavBatchId] = useState<string | null>(null);
+  // Pick up any batch staged during cold-start `redirectSystemPath` (e.g. `tidehand://share?...`).
+  const [pendingNavBatchId, setPendingNavBatchId] = useState<string | null>(() => {
+    const initial = getIncomingShareBatch();
+    return initial && !initial.destinationBotId && initial.deferNavigation ? initial.id : null;
+  });
+
+  const handleNavigationSettled = useCallback((settledBatchId: string) => {
+    setPendingNavBatchId((prev) => (prev === settledBatchId ? null : prev));
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
+    const offCleaner = registerIncomingShareSupersededCleaner((superseded) => {
+      void cleanupIncomingShareBatchFiles(superseded);
+    });
     let hadBatch = Boolean(getIncomingShareBatch());
+    let lastDeferredId: string | null = getIncomingShareBatch()?.deferNavigation
+      ? (getIncomingShareBatch()?.id ?? null)
+      : null;
     const offStore = subscribeIncomingShare(() => {
-      const hasNow = Boolean(getIncomingShareBatch());
+      const live = getIncomingShareBatch();
+      const hasNow = Boolean(live);
       if (hadBatch && !hasNow) {
         // Allow intentional immediate re-share of the exact same text/URL once the user
-        // cancels or finishes handling the previous batch.
+        // cancels, swipes back, or finishes handling the previous batch.
         deduplicatorRef.current.clearCompleted();
+        lastDeferredId = null;
+      }
+      if (live && !live.destinationBotId && live.deferNavigation && live.id !== lastDeferredId) {
+        // Handles async Android `getInitialURL` cold-start `tidehand://share?...` deliveries.
+        lastDeferredId = live.id;
+        setPendingNavBatchId(live.id);
       }
       hadBatch = hasNow;
     });
     return () => {
       mountedRef.current = false;
+      offCleaner();
       offStore();
     };
   }, []);
@@ -146,29 +161,31 @@ export function NativeShareIntentBridge() {
             // Directory may already exist; copyAsync below handles final fallback.
           });
           await FileSystem.copyAsync({ from: item.sourceUri, to: item.targetPath }).catch(() => {
-            // If copying from the App Group container fails, fall back to the original URI.
+            // If copying from the App Group container fails, fall back to the original URI
+            // and clean up the unused target directory.
             const target = prepared.batch.files.find((file) => file.uri === item.targetPath);
             if (target) {
               target.uri = item.sourceUri;
               target.isolatedDir = undefined;
             }
+            void FileSystem.deleteAsync(item.targetDir, { idempotent: true }).catch(() => {
+              // Best-effort cleanup of empty directory after failed copy.
+            });
           });
         }
 
         if (!mountedRef.current) {
-          await cleanupSupersededBatchFiles(prepared.batch);
+          await cleanupIncomingShareBatchFiles(prepared.batch);
           deduplicatorRef.current.abort(fingerprint);
           return;
         }
 
-        const superseded = setIncomingShareBatch(prepared.batch);
+        // `setIncomingShareBatch` invokes the registered superseded cleaner automatically.
+        setIncomingShareBatch(prepared.batch);
         committed = true;
         resetShareIntentRef.current();
         deduplicatorRef.current.finish(fingerprint);
         setPendingNavBatchId(prepared.batch.id);
-        if (superseded) {
-          void cleanupSupersededBatchFiles(superseded);
-        }
       } catch {
         if (!committed) {
           deduplicatorRef.current.abort(fingerprint);
@@ -180,12 +197,5 @@ export function NativeShareIntentBridge() {
   }, [hasShareIntent, shareIntent]);
 
   if (!pendingNavBatchId) return null;
-  return (
-    <PendingShareNavigator
-      batchId={pendingNavBatchId}
-      onSettled={() => {
-        setPendingNavBatchId((prev) => (prev === pendingNavBatchId ? null : prev));
-      }}
-    />
-  );
+  return <PendingShareNavigator batchId={pendingNavBatchId} onSettled={handleNavigationSettled} />;
 }
