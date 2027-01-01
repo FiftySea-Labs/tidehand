@@ -31,12 +31,12 @@ export function resolveQuickCaptureDailyNoteRelPath(nowDate = new Date(), pathTe
   const dd = String(nowDate.getDate()).padStart(2, '0');
   const rawTpl = pathTemplate?.trim() || QUICK_CAPTURE_DAILY_NOTE_REL_PATH;
   const resolved = rawTpl
-    .replace(/\{\{YYYY-MM-DD\}\}/g, `${yyyy}-${mm}-${dd}`)
-    .replace(/\{\{date\}\}/g, `${yyyy}-${mm}-${dd}`)
-    .replace(/\{\{YYYY-MM\}\}/g, `${yyyy}-${mm}`)
-    .replace(/\{\{YYYY\}\}/g, yyyy)
-    .replace(/\{\{MM\}\}/g, mm)
-    .replace(/\{\{DD\}\}/g, dd)
+    .replace(/\{\{\s*YYYY-MM-DD\s*\}\}/g, `${yyyy}-${mm}-${dd}`)
+    .replace(/\{\{\s*date\s*\}\}/g, `${yyyy}-${mm}-${dd}`)
+    .replace(/\{\{\s*YYYY-MM\s*\}\}/g, `${yyyy}-${mm}`)
+    .replace(/\{\{\s*YYYY\s*\}\}/g, yyyy)
+    .replace(/\{\{\s*MM\s*\}\}/g, mm)
+    .replace(/\{\{\s*DD\s*\}\}/g, dd)
     .replace(/^\/+/, '');
   return /\.(md|markdown|txt)$/i.test(resolved) ? resolved : `${resolved}.md`;
 }

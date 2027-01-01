@@ -1,5 +1,5 @@
 import { parsePairUri, type PairUriPayload } from '@tidehand/remote-protocol';
-import { ingestIncomingShareUri } from '../features/share/incomingShareStore';
+import { ingestIncomingShareUri, isIncomingShareScreenActive } from '../features/share/incomingShareStore';
 
 /**
  * Strictly in-memory ephemeral store for incoming `tidehand://pair` and
@@ -289,16 +289,26 @@ function resolveMobileEntityRoute(subPath: string, query: string): string | null
   return null;
 }
 
+export interface InterceptDeepLinkOptions {
+  /** True when invoked for the app's cold-start initial URL (`redirectSystemPath({ initial: true })`). */
+  initial?: boolean;
+  /** Optional override for whether `/incoming-share` is already mounted on the stack. */
+  isIncomingShareActive?: boolean;
+}
+
 /**
  * Pure deep-link interceptor called by `app/+native-intent.ts` and notification tap handlers.
  * - Strips all query secrets from `tidehand://pair?...` and redirects cleanly to `/pair`;
+ * - Defers `tidehand://dataUrl=...` (native share-extension callback URL) to `NativeShareIntentBridge`
+ *   so Expo Router never stacks a duplicate `/incoming-share` route on warm start (returns `''`)
+ *   and boots the regular home stack on cold start (returns `'/'`);
  * - Parses multi-host push deep links `tidehand://host/<hostId>[/<subPath>]`
  *   so the active host switches before opening the target screen (M14 §4);
  * - Resolves host-less `tidehand://...` links via the same route table and falls back
  *   safely to `/` for bare or unrecognized `tidehand://` URIs so Expo Router never shows
  *   its built-in Unmatched Route screen.
  */
-export function interceptIncomingDeepLink(path: string): string {
+export function interceptIncomingDeepLink(path: string, options?: InterceptDeepLinkOptions): string {
   const trimmed = path.trim();
   if (!trimmed) return '/';
 
@@ -307,11 +317,25 @@ export function interceptIncomingDeepLink(path: string): string {
     return '/pair';
   }
   if (/^tidehand:\/\/\/?share(?:\?|$)/i.test(trimmed)) {
-    ingestIncomingShareUri(trimmed.replace(/^tidehand:\/\/\//i, 'tidehand://'));
+    const parsed = ingestIncomingShareUri(trimmed.replace(/^tidehand:\/\/\//i, 'tidehand://'), undefined, {
+      deferNavigation: Boolean(options?.initial),
+    });
+    if (!parsed) {
+      return options?.initial ? '/' : '';
+    }
+    if (options?.initial) {
+      // Cold start boots `/` (`EntryIndex`) first; `NativeShareIntentBridge` presents
+      // `/incoming-share` once `bootReady` settles and App Lock clears.
+      return '/';
+    }
+    const shareActive = options?.isIncomingShareActive ?? isIncomingShareScreenActive();
+    if (shareActive) {
+      return '';
+    }
     return '/incoming-share';
   }
   if (/^tidehand:\/\/\/?dataUrl=/i.test(trimmed)) {
-    return '/incoming-share';
+    return options?.initial ? '/' : '';
   }
 
   const hostScoped = /^tidehand:\/\/\/?host\/([^/?#]+)(?:\/([^?#]*))?(\?[^#]*)?(?:#.*)?$/i.exec(trimmed);

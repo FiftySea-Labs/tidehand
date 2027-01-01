@@ -38,6 +38,11 @@ import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/sc
 import { hydrateUploadFullQualityPreference } from '../src/features/media/uploadImagePreferences';
 import { hydrateLiveActivityPreference } from '../src/features/notifications/liveActivityController';
 import {
+  bindShareTargetsPrefsStorage,
+  hydrateShareTargetPreferences,
+} from '../src/features/share/sharePinnedTargetsStore';
+import { getSharedMobilePrefsStorage } from '../src/transport/persistentStorage';
+import {
   hydrateMobileTelemetry,
   recordMobileFeatureUsed,
   recordMobileOnboardingStep,
@@ -188,6 +193,8 @@ export default function RootLayout() {
     void hydrateScreenshotQuickAttachPreference();
     void hydrateUploadFullQualityPreference();
     void hydrateLiveActivityPreference();
+    bindShareTargetsPrefsStorage(() => getSharedMobilePrefsStorage());
+    void hydrateShareTargetPreferences();
     void ensureLocalReminderNotificationSetup();
     void pruneStalePastedTempFiles();
   }, []);
