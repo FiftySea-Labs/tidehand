@@ -243,11 +243,16 @@ export function isCloudEmbeddingBlockedForProject(
 
 export function isCloudEmbeddingBlockedForSession(
   store: Store,
-  session: { projectId?: string } | undefined,
+  session: { projectId?: string; privacyIsolated?: boolean } | undefined,
   target: Pick<ResolvedEmbeddingTarget, 'isLoopback'>,
 ): boolean {
-  if (!session?.projectId) return false;
-  if (target.isLoopback) return false;
+  if (!session || target.isLoopback) return false;
+  if (session.privacyIsolated === true) {
+    if (!session.projectId) return true;
+    const project = store.get<ProjectRecord>(STORE_TABLES.projects, session.projectId);
+    return project?.allowCloudEmbeddingsOnIsolated !== true;
+  }
+  if (!session.projectId) return false;
   if (!isSessionInPrivacyIsolatedProject(store, session)) return false;
   return isCloudEmbeddingBlockedForProject(store, session.projectId, target);
 }

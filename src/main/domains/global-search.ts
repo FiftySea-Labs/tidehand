@@ -124,6 +124,9 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       };
       const isProjectContentExcluded = (projectId?: string, sessionPrivacyIsolated?: boolean): boolean => {
         if (history && historyProject && historyProject !== projectId) return true;
+        // Orphaned sessions from removed projects stay excluded until explicitly reclaimed on re-import,
+        // regardless of includePrivacyIsolated.
+        if (projectId && !getProjectById(projectId)) return true;
         if (includePrivacyIsolated) return false;
         if (sessionPrivacyIsolated === true) {
           return !(activeProjectId && projectId && activeProjectId === projectId);
@@ -131,10 +134,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
         if (!projectId) return false;
         if (history && nonOwner && policy && !isProjectReadable(getProjectGrantMode(policy, projectId))) return true;
         if (activeProjectId && activeProjectId === projectId) return false;
-        const proj = getProjectById(projectId);
-        // Orphaned sessions from removed projects stay excluded until explicitly reclaimed on re-import.
-        if (!proj) return true;
-        return proj.privacyIsolated === true;
+        return getProjectById(projectId)?.privacyIsolated === true;
       };
       const excludedGroupChatIds = new Set<string>();
       let hasPrivacyIsolatedProjects = false;

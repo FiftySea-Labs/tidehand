@@ -867,6 +867,8 @@ export const enDesktopProjects = defineMessages('desktop', {
     'Archive keeps all conversations, PDF annotations, and sharing grants for 1-click restore. Removing pauses project automations and sharing; keeping .tidehand/ lets you re-import configs and reclaim local history later.',
   'desktop.projects.archiveInstead': 'Archive instead',
   'desktop.projects.confirmRemoveProject': 'Confirm remove',
+  'desktop.projects.archivedBannerNotice':
+    'This project is archived. Restore it to resume automations and return it to your active list.',
   'desktop.projects.xlsxFormulaPlaceholder': 'Enter value or =FORMULA…',
   'desktop.projects.xlsxReadOnlyLegacy': 'Read-only preview — legacy .xls workbooks cannot be edited in place.',
   'desktop.projects.xlsxReadOnlyTooLarge': 'Read-only — workbook exceeds the 25 MB in-place editing limit.',

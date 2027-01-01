@@ -161,41 +161,6 @@ export function executeCreateOrImportProject(
       const postManifest = readProjectManifest(rootPath);
       const secondaryLock =
         explicitSecondaryLock !== undefined ? explicitSecondaryLock : postManifest.data?.secondaryLock === true;
-      if (
-        preExistingManifest.exists &&
-        !preExistingManifest.corruptError &&
-        !preExistingManifest.readOnlyHigherVersion &&
-        (isImportMode || !templateId)
-      ) {
-        patchProjectManifestForUpdate({
-          rootPath,
-          patch: {
-            name,
-            ...(icon !== undefined ? { icon } : {}),
-            ...(color !== undefined ? { color } : {}),
-          },
-          nextName: name,
-          nextIcon: icon ?? preExistingManifest.data?.icon,
-          nextColor: color ?? preExistingManifest.data?.color,
-          hasPrivacyPatch: explicitPrivacyIsolated !== undefined,
-          nextPrivacyIsolated: privacyIsolated,
-          hasSecondaryLockPatch: explicitSecondaryLock !== undefined,
-          nextSecondaryLock: secondaryLock,
-          hasInboxDirPatch: false,
-        });
-      } else if (input.secondaryLock === true) {
-        patchProjectManifestForUpdate({
-          rootPath,
-          patch: { secondaryLock: true },
-          nextName: name,
-          nextIcon: icon,
-          nextColor: color,
-          hasPrivacyPatch: false,
-          hasSecondaryLockPatch: true,
-          nextSecondaryLock: true,
-          hasInboxDirPatch: false,
-        });
-      }
 
       const spec = dedicated as Data;
       const leadBotId =
@@ -263,6 +228,45 @@ export function executeCreateOrImportProject(
       };
 
       store.put<ProjectRecord>(STORE_TABLES.projects, record);
+
+      // Perform manifest sync as the final step inside the transaction so failed BOT/DB steps
+      // never leave an already-existing `.tidehand/project.json` mutated on disk.
+      if (
+        preExistingManifest.exists &&
+        !preExistingManifest.corruptError &&
+        !preExistingManifest.readOnlyHigherVersion &&
+        (isImportMode || !templateId)
+      ) {
+        patchProjectManifestForUpdate({
+          rootPath,
+          patch: {
+            name,
+            ...(icon !== undefined ? { icon } : {}),
+            ...(color !== undefined ? { color } : {}),
+          },
+          nextName: name,
+          nextIcon: icon ?? preExistingManifest.data?.icon,
+          nextColor: color ?? preExistingManifest.data?.color,
+          hasPrivacyPatch: explicitPrivacyIsolated !== undefined,
+          nextPrivacyIsolated: privacyIsolated,
+          hasSecondaryLockPatch: explicitSecondaryLock !== undefined,
+          nextSecondaryLock: secondaryLock,
+          hasInboxDirPatch: false,
+        });
+      } else if (input.secondaryLock === true) {
+        patchProjectManifestForUpdate({
+          rootPath,
+          patch: { secondaryLock: true },
+          nextName: name,
+          nextIcon: icon,
+          nextColor: color,
+          hasPrivacyPatch: false,
+          hasSecondaryLockPatch: true,
+          nextSecondaryLock: true,
+          hasInboxDirPatch: false,
+        });
+      }
+
       return record;
     });
   } catch (error) {

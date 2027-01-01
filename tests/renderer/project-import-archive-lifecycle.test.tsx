@@ -256,4 +256,77 @@ describe('Desktop Project smart import, archive recovery, and remove guidance UI
     const archiveCall = view.bridge.calls.find((c) => c.action === 'projects.archive');
     expect(archiveCall?.input).toEqual({ projectId: 'prj_1', archived: true });
   });
+
+  it('resets privacyIsolated and identity when switching from existing_project to new_folder and disables submit while inspection is in flight', async () => {
+    let pickStep = 0;
+    let resolveSecondInspect: ((v: unknown) => void) | undefined;
+    const view = renderWithProviders(
+      () => <ProjectCreateModal bots={[makeBot()]} onCancel={() => {}} onCreated={() => {}} />,
+      {
+        handlers: {
+          'projects.templates.list': () => ({ templates: [] }),
+          'files.select': () => {
+            pickStep += 1;
+            return pickStep === 1 ? '/tmp/private-existing' : '/tmp/fresh-folder';
+          },
+          'projects.inspectDirectory': (input) => {
+            if (input?.rootPath === '/tmp/private-existing') {
+              return {
+                kind: 'existing_project',
+                rootPath: '/tmp/private-existing',
+                folderLabel: 'private-existing',
+                hasManifest: true,
+                manifestPreview: {
+                  name: 'Secret Diary',
+                  icon: 'book',
+                  color: 'indigo',
+                  privacyIsolated: true,
+                  pinnedFilesCount: 0,
+                  actionsCount: 0,
+                  immutableDirsCount: 0,
+                  dailyNoteEnabled: false,
+                },
+                memoryFileCount: 0,
+                automationsCount: 0,
+              };
+            }
+            return new Promise((resolve) => {
+              resolveSecondInspect = resolve;
+            });
+          },
+        },
+      },
+    );
+    views.push(view);
+    await flushUi();
+
+    const chooseBtn = [...view.container.querySelectorAll('button')].find((b) =>
+      /Choose folder|选择文件夹/i.test(b.textContent ?? ''),
+    ) as HTMLButtonElement;
+    chooseBtn.click();
+    await flushUi();
+
+    // First folder sets privacyIsolated = true
+    const privacyToggle = () => view.container.querySelector('[role="switch"]') as HTMLElement;
+    expect(privacyToggle().getAttribute('aria-checked')).toBe('true');
+
+    // Switch to second folder -> submit must be disabled while inspection is in flight
+    chooseBtn.click();
+    await flushUi();
+    const submitBtn = view.container.querySelector('button[type="submit"]') as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    // Resolve second inspection as new_folder -> privacyIsolated resets to false and submit re-enables
+    resolveSecondInspect?.({
+      kind: 'new_folder',
+      rootPath: '/tmp/fresh-folder',
+      folderLabel: 'fresh-folder',
+      hasManifest: false,
+      memoryFileCount: 0,
+      automationsCount: 0,
+    });
+    await flushUi();
+    expect(privacyToggle().getAttribute('aria-checked')).toBe('false');
+    expect(submitBtn.disabled).toBe(false);
+  });
 });

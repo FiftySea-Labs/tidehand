@@ -86,8 +86,11 @@ export function ProjectCreateModal(props: {
   const [icon, setIcon] = createSignal<ProjectIconName>('folder');
   const [userCustomizedIdentity, setUserCustomizedIdentity] = createSignal(false);
   const [privacyIsolated, setPrivacyIsolated] = createSignal(false);
+  const [privacyUserTouched, setPrivacyUserTouched] = createSignal(false);
   const [reclaimHistory, setReclaimHistory] = createSignal(true);
   const [inspection, setInspection] = createSignal<ProjectDirectoryInspectionResult | undefined>(undefined);
+  const [inspectedRawPath, setInspectedRawPath] = createSignal('');
+  const [inspecting, setInspecting] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [restoring, setRestoring] = createSignal(false);
   const [existingProject, setExistingProject] = createSignal<{ id: string; name: string; folder: string }>();
@@ -101,20 +104,25 @@ export function ProjectCreateModal(props: {
     if (inspectTimer !== undefined) clearTimeout(inspectTimer);
   });
 
-  const isImportMode = createMemo(() => inspection()?.kind === 'existing_project');
+  const matchedInspection = createMemo(() => {
+    const ins = inspection();
+    const cur = rootPath().trim();
+    return ins && cur && inspectedRawPath() === cur ? ins : undefined;
+  });
+  const isImportMode = createMemo(() => matchedInspection()?.kind === 'existing_project');
   const isArchivedHit = createMemo(
     () =>
-      inspection()?.kind === 'archived_bound' ||
+      matchedInspection()?.kind === 'archived_bound' ||
       Boolean(archivedFallback() && archivedFallback()?.folder === rootPath().trim()),
   );
   const isActiveBoundHit = createMemo(
     () =>
-      inspection()?.kind === 'active_bound' ||
+      matchedInspection()?.kind === 'active_bound' ||
       Boolean(existingProject() && existingProject()?.folder === rootPath().trim()),
   );
 
   const archivedTarget = createMemo(() => {
-    const ins = inspection();
+    const ins = matchedInspection();
     if (ins?.kind === 'archived_bound' && ins.boundProject) {
       return {
         id: ins.boundProject.id,
@@ -131,7 +139,7 @@ export function ProjectCreateModal(props: {
   });
 
   const activeBoundTarget = createMemo(() => {
-    const ins = inspection();
+    const ins = matchedInspection();
     if (ins?.kind === 'active_bound' && ins.boundProject) {
       return { id: ins.boundProject.id, name: ins.boundProject.name };
     }
@@ -144,7 +152,7 @@ export function ProjectCreateModal(props: {
 
   createEffect(
     () => {
-      const kind = inspection()?.kind;
+      const kind = matchedInspection()?.kind;
       const hasArchivedFallback = Boolean(archivedFallback() && archivedFallback()?.folder === rootPath().trim());
       const hasPath = Boolean(rootPath().trim());
       if (kind === 'archived_bound' || hasArchivedFallback) return t('desktop.projects.archivedFoundTitle');
@@ -261,7 +269,7 @@ export function ProjectCreateModal(props: {
   });
 
   const importAssetChips = createMemo(() => {
-    const ins = inspection();
+    const ins = matchedInspection();
     if (ins?.kind !== 'existing_project') return [];
     const chips: string[] = [];
     if (ins.resolvedInstructionsFile) {
@@ -280,7 +288,7 @@ export function ProjectCreateModal(props: {
   });
 
   const reclaimSummaryText = createMemo(() => {
-    const rec = inspection()?.reclaimable;
+    const rec = matchedInspection()?.reclaimable;
     if (!rec) return '';
     const parts: string[] = [];
     if (rec.conversationCount > 0) {
@@ -316,6 +324,18 @@ export function ProjectCreateModal(props: {
     }
   }
 
+  function resetDerivedFolderDefaults() {
+    const pack = selectedPack();
+    const mode = activeFocusModeSummary();
+    if (!userCustomizedIdentity()) {
+      setIcon(resolveProjectIcon(pack.icon, pack.id));
+      setTone(resolveProjectTone(pack.color, pack.id));
+    }
+    if (!privacyUserTouched()) {
+      setPrivacyIsolated(mode?.privacyIsolated === true);
+    }
+  }
+
   async function runDirectoryInspection(folder: string) {
     const trimmed = folder.trim();
     const seq = ++inspectSeq;
@@ -323,12 +343,17 @@ export function ProjectCreateModal(props: {
     setArchivedFallback(undefined);
     if (!trimmed || !supportsInspect()) {
       setInspection(undefined);
+      setInspectedRawPath('');
+      setInspecting(false);
+      resetDerivedFolderDefaults();
       return;
     }
+    setInspecting(true);
     try {
       const result = await invoke<ProjectDirectoryInspectionResult>('projects.inspectDirectory', { rootPath: trimmed });
       if (seq !== inspectSeq) return;
       setInspection(result);
+      setInspectedRawPath(trimmed);
       setError(undefined);
       if (result.kind === 'existing_project') {
         const preview = result.manifestPreview;
@@ -341,6 +366,7 @@ export function ProjectCreateModal(props: {
           setTone(resolveProjectTone(preview?.color, preview?.templateId ?? result.folderLabel));
         }
         setPrivacyIsolated(preview?.privacyIsolated === true);
+        setPrivacyUserTouched(false);
         setReclaimHistory(true);
         const prevBotId = result.reclaimable?.previousLeadBotId;
         if (prevBotId && result.reclaimable?.previousLeadBotExists && activeBots().some((b) => b.id === prevBotId)) {
@@ -349,6 +375,7 @@ export function ProjectCreateModal(props: {
           setLeadBotId(activeBots()[0]?.id ?? '');
         }
       } else if (result.kind === 'new_folder') {
+        resetDerivedFolderDefaults();
         if (!nameManuallyEdited() || !name().trim()) {
           setName(result.folderLabel);
         }
@@ -357,6 +384,10 @@ export function ProjectCreateModal(props: {
       if (seq !== inspectSeq) return;
       // Non-fatal: manual submit still validates and surfaces authoritative host errors.
       setInspection(undefined);
+      setInspectedRawPath('');
+      resetDerivedFolderDefaults();
+    } finally {
+      if (seq === inspectSeq) setInspecting(false);
     }
   }
 
@@ -365,13 +396,26 @@ export function ProjectCreateModal(props: {
       clearTimeout(inspectTimer);
       inspectTimer = undefined;
     }
+    // Clear stale folder inspection immediately so debounced edits can never submit previous folder state.
+    setInspection(undefined);
+    setInspectedRawPath('');
+    setExistingProject(undefined);
+    setArchivedFallback(undefined);
+    const trimmed = folder.trim();
+    if (!trimmed || !supportsInspect()) {
+      inspectSeq += 1;
+      setInspecting(false);
+      resetDerivedFolderDefaults();
+      return;
+    }
+    setInspecting(true);
     if (immediate) {
-      void runDirectoryInspection(folder);
+      void runDirectoryInspection(trimmed);
       return;
     }
     inspectTimer = setTimeout(() => {
       inspectTimer = undefined;
-      void runDirectoryInspection(folder);
+      void runDirectoryInspection(trimmed);
     }, 260);
   }
 
@@ -382,6 +426,7 @@ export function ProjectCreateModal(props: {
       setRootPath(picked);
       setNameManuallyEdited(false);
       setUserCustomizedIdentity(false);
+      setPrivacyUserTouched(false);
       const leaf = picked.replace(/\\/g, '/').split('/').filter(Boolean).pop();
       if (leaf) setName(leaf);
       setError(undefined);
@@ -414,6 +459,7 @@ export function ProjectCreateModal(props: {
   let creation: { key: string; id: string } | undefined;
   async function handleSubmit(e: Event) {
     e.preventDefault();
+    if (inspecting()) return;
     if (isArchivedHit()) {
       await restoreArchivedProject();
       return;
@@ -455,13 +501,14 @@ export function ProjectCreateModal(props: {
         };
       }
       const shouldReclaim = importing && reclaimHistory() && Boolean(reclaimSummaryText());
+      const includePrivacyField = Boolean(matchedInspection()) || privacyUserTouched() || privacyIsolated();
       const key = JSON.stringify([
         folder,
         projectName,
         botId,
         importing ? 'import' : pack.id,
         importing ? undefined : selectedFocusMode(),
-        privacyIsolated(),
+        includePrivacyField ? privacyIsolated() : undefined,
         shouldReclaim,
       ]);
       if (creation?.key !== key) creation = { key, id: crypto.randomUUID() };
@@ -479,7 +526,7 @@ export function ProjectCreateModal(props: {
               ...(pack.id !== 'blank' && selectedFocusMode() ? { focusMode: selectedFocusMode() } : {}),
               ...(pack.defaultImmutableDirs.length > 0 ? { immutableDirs: pack.defaultImmutableDirs } : {}),
             }),
-        privacyIsolated: privacyIsolated(),
+        ...(includePrivacyField ? { privacyIsolated: privacyIsolated() } : {}),
       });
       refreshHostViews();
       if (res.reclaimed && res.reclaimed.conversations > 0) {
@@ -602,10 +649,10 @@ export function ProjectCreateModal(props: {
                   <For each={importAssetChips()}>{(chip) => <span class="project-inspect-chip">{chip}</span>}</For>
                 </div>
               </Show>
-              <Show when={inspection()?.manifestCorruptError}>
+              <Show when={matchedInspection()?.manifestCorruptError}>
                 <div class="project-inspect-meta">{t('desktop.projects.importManifestWarning')}</div>
               </Show>
-              <Show when={inspection()?.manifestReadOnlyHigherVersion}>
+              <Show when={matchedInspection()?.manifestReadOnlyHigherVersion}>
                 <div class="project-inspect-meta">{t('desktop.projects.importHigherVersionWarning')}</div>
               </Show>
             </div>
@@ -614,7 +661,7 @@ export function ProjectCreateModal(props: {
           <div class="field">
             <span class="field-label">
               <span>{t('desktop.projects.createNameLabel')}</span>
-              <Show when={isImportMode() && inspection()?.hasManifest}>
+              <Show when={isImportMode() && matchedInspection()?.hasManifest}>
                 <span class="project-inspect-autofill">{t('desktop.projects.importAutoFilledHint')}</span>
               </Show>
             </span>
@@ -737,7 +784,10 @@ export function ProjectCreateModal(props: {
               description={t('desktop.projects.privacyIsolatedDesc')}
               checked={privacyIsolated()}
               disabled={saving()}
-              onChange={setPrivacyIsolated}
+              onChange={(next) => {
+                setPrivacyUserTouched(true);
+                setPrivacyIsolated(next);
+              }}
             />
           </div>
 
@@ -771,7 +821,7 @@ export function ProjectCreateModal(props: {
               <button
                 type="submit"
                 class="project-neutral-cta"
-                disabled={saving() || !selectedBot() || isActiveBoundHit()}
+                disabled={saving() || inspecting() || !selectedBot() || isActiveBoundHit()}
               >
                 {saving()
                   ? t('desktop.projects.saving')

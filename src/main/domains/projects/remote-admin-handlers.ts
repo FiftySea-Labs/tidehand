@@ -20,7 +20,7 @@ import {
 import { OWNER_PRINCIPAL_ID, type RemoteAclStore, type SavePrincipalInput } from '../../remote/acl';
 import { optionalText, text } from '../common';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
-import { countProjectConversationsByIds, findMatchingTombstonesForRoot } from './directory-inspection';
+import type { ProjectRemovalTombstoneRecord } from '../../../shared/projects';
 import { readProjectManifest } from './manifest';
 
 const SENSITIVE_HOST_DIR_SEGMENTS_LOWER: ReadonlySet<string> = new Set([
@@ -274,6 +274,25 @@ export function createProjectRemoteAdminHandlers(deps: {
       const boundMaps = boundProjectsByRealRoot();
       const allowedRoots = getAllowedBrowseRoots(homeReal);
 
+      // Pre-index tombstones & orphaned conversation counts once outside the directory loop (O(1) per entry).
+      const tombstoneRootByProjectId = new Map<string, string>();
+      for (const tomb of store.list<ProjectRemovalTombstoneRecord>(STORE_TABLES.project_removal_tombstones)) {
+        if (tomb.projectId && tomb.normalizedRootPath) {
+          tombstoneRootByProjectId.set(tomb.projectId, tomb.normalizedRootPath);
+        }
+      }
+      const reclaimableConvCountByRoot = new Map<string, number>();
+      if (tombstoneRootByProjectId.size > 0) {
+        for (const sess of store.list<{ id: string; projectId?: string }>(STORE_TABLES.bot_sessions)) {
+          const rootKey = sess.projectId ? tombstoneRootByProjectId.get(sess.projectId) : undefined;
+          if (rootKey) reclaimableConvCountByRoot.set(rootKey, (reclaimableConvCountByRoot.get(rootKey) ?? 0) + 1);
+        }
+        for (const gSess of store.list<{ id: string; projectId?: string }>(STORE_TABLES.group_sessions)) {
+          const rootKey = gSess.projectId ? tombstoneRootByProjectId.get(gSess.projectId) : undefined;
+          if (rootKey) reclaimableConvCountByRoot.set(rootKey, (reclaimableConvCountByRoot.get(rootKey) ?? 0) + 1);
+        }
+      }
+
       const quickNames = ['Documents', 'Desktop', 'Downloads', 'Projects', 'Developer'];
       const quickRoots: Array<{ name: string; path: string }> = [{ name: 'Home', path: homeReal }];
       for (const qn of quickNames) {
@@ -310,12 +329,8 @@ export function createProjectRemoteAdminHandlers(deps: {
         const manifestProbe =
           !alreadyBoundProjectId && !archivedInfo ? readProjectManifest(realChild) : { exists: false };
         const hasTidehandManifest = manifestProbe.exists;
-        const tombstones =
-          !alreadyBoundProjectId && !archivedInfo ? findMatchingTombstonesForRoot(store, realChild) : [];
         const reclaimableConversationCount =
-          tombstones.length > 0
-            ? countProjectConversationsByIds(store, new Set(tombstones.map((t) => t.projectId)))
-            : 0;
+          !alreadyBoundProjectId && !archivedInfo ? (reclaimableConvCountByRoot.get(normChild) ?? 0) : 0;
         const canBind =
           !alreadyBoundProjectId && !archivedInfo && canBindHostDir(realChild, homeReal, deps.dataRoot, dataRootReal);
         entries.push({

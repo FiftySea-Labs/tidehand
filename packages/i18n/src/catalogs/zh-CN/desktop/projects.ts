@@ -849,6 +849,7 @@ export const zhCNDesktopProjects: ExactTranslation<typeof enDesktopProjects> = {
     '归档可随时一键恢复，完整保留对话、PDF 批注与共享权限。移除会停用项目定时任务与共享权限；保留 .tidehand/ 时，后续重新导入同目录可找回配置、历史对话与批注。',
   'desktop.projects.archiveInstead': '改为归档',
   'desktop.projects.confirmRemoveProject': '确认移除',
+  'desktop.projects.archivedBannerNotice': '该项目已归档。恢复后将重新回到活跃列表并恢复日常协作。',
   'desktop.projects.xlsxFormulaPlaceholder': '输入数值、文本或 =公式…',
   'desktop.projects.xlsxReadOnlyLegacy': '只读预览 — 旧版 .xls 工作簿暂不支持原地编辑。',
   'desktop.projects.xlsxReadOnlyTooLarge': '只读 — 工作簿超过 25 MB 原地编辑上限。',

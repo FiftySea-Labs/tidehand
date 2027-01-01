@@ -2,6 +2,7 @@ import type { SessionTitleSource } from '@tidehand/remote-protocol';
 import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import { HostError, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import { removeSessionWorkspaceDocSnapshots } from '../context/workspace-instructions-snapshot';
+import { isSessionVisibleForActiveProject } from '../policy/project-privacy';
 import { getGroupGrantMode, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl';
 import { queryPendingAttentionRecords, queryRunsForGroupChat } from '../storage/indexed-queries';
 import { queryActiveRunsForGroupChat } from '../storage/domain-indexed-queries';
@@ -94,9 +95,16 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
         if (typeof att.runId !== 'string') continue;
         pendingAttentionByRun.set(att.runId, (pendingAttentionByRun.get(att.runId) ?? 0) + 1);
       }
+      const activeProjectId = optionalText(input.activeProjectId, 'activeProjectId', 200);
+      const includePrivacyIsolated = input.includePrivacyIsolated === true;
       return store
         .list<GroupSession>(GROUP_SESSIONS_TABLE)
-        .filter((s) => s.groupChatId === groupChatId && (input.includeArchived === true || !s.archived))
+        .filter(
+          (s) =>
+            s.groupChatId === groupChatId &&
+            (input.includeArchived === true || !s.archived) &&
+            (includePrivacyIsolated || isSessionVisibleForActiveProject(store, s, activeProjectId)),
+        )
         .map((s) => {
           const sRuns = runsBySession.get(s.id) ?? [];
           const activeRuns = sRuns.filter((r) => !terminal.has(r.status));

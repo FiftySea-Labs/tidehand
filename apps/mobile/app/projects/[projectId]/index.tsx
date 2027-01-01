@@ -1028,21 +1028,22 @@ function ProjectVisit() {
             onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
             onSwitchProject={projects.length > 1 ? () => setProjectSwitcherOpen(true) : undefined}
             onOpenTodayJournal={() =>
-              fileEditing.confirmLeaveIfDirty(() => {
-                void runMobileOpenTodayJournal({
-                  projectId,
-                  detail,
-                  supportsV10,
-                  language,
-                  openOrCreateProjectJournal,
-                  createProjectEntry,
-                  refreshDir: treeSync.refreshDirAndTree,
-                  openFileRelPath,
-                  onAfterOpen: () => {
-                    if (!useWideSplit) setPhoneTab('files');
-                  },
-                });
-              })
+              fileEditing.confirmLeaveIfDirty(
+                () =>
+                  void runMobileOpenTodayJournal({
+                    projectId,
+                    detail,
+                    supportsV10,
+                    language,
+                    openOrCreateProjectJournal,
+                    createProjectEntry,
+                    refreshDir: treeSync.refreshDirAndTree,
+                    openFileRelPath,
+                    onAfterOpen: () => {
+                      if (!useWideSplit) setPhoneTab('files');
+                    },
+                  }),
+              )
             }
             onCreateFreshSession={() => void handleCreateFreshSession()}
             onOpenHistory={() => {
@@ -1054,7 +1055,7 @@ function ProjectVisit() {
           />
         ) : null}
 
-        <MobileProjectOfflineBanner theme={theme} language={language} visible={!canLoadProject} />
+        <MobileProjectOfflineBanner theme={theme} language={language} visible={!canLoadProject} detail={detail} />
         {draft && draft.projectId === projectId && canWriteOffline(draft, draft.projectId) && (
           <ProjectDraftEditor draft={draft} onClose={() => setDraft(undefined)} />
         )}

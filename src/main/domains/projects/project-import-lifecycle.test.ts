@@ -9,7 +9,12 @@ import type { ProjectDirectoryInspectionResult, ProjectRecord } from '../../../s
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { createGlobalSearch } from '../global-search';
 import { listBotConversations } from '../bots/list-sessions';
+import { forkBotConversation } from '../bots/conversation-ops';
+import { countUnreadForBotPrincipal, enrichBotsList, enrichGroupChatsList } from '../entity-list-enrichment';
+import { createGroupChatSessionHandlers } from '../group-chat-session-handlers';
+import { isCloudEmbeddingBlockedForSession } from '../semantic-indexer';
 import { BASE_REMOTE_GATEWAY_CAPABILITIES } from '../../remote/gateway-capabilities';
+import { DESKTOP_REMOTE_CAPABILITIES } from '../../remote-client/capabilities';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../../remote/acl';
 import { projectRemoteResult } from '../../remote/projector';
 import { createProjectsDomain } from './index';
@@ -89,6 +94,7 @@ describe('Project smart import, archive recovery, asset reclaim, and privacy har
     const projects = createProjectsDomain(store, { dataRoot });
 
     assert.equal(BASE_REMOTE_GATEWAY_CAPABILITIES.includes(PROJECT_IMPORT_LIFECYCLE_CAPABILITY), true);
+    assert.equal(DESKTOP_REMOTE_CAPABILITIES.has(PROJECT_IMPORT_LIFECYCLE_CAPABILITY), true);
 
     // 1. Fresh folder
     const fresh = projects.handlers['projects.inspectDirectory']!({
@@ -436,5 +442,246 @@ describe('Project smart import, archive recovery, asset reclaim, and privacy har
     await projects.deleteProject({ projectId: pWipe.id, removeMetadataDir: true });
     assert.equal(existsSync(join(wipeDir, '.tidehand')), false);
     assert.equal(store.get(STORE_TABLES.project_removal_tombstones, pWipe.id), undefined);
+  });
+
+  it('enforces CR P0/P1/P2 regressions across entity enrichment, cloud embeddings Fence 8, groupChats.sessions.list, rollback safety, fork guard, worktree collapse, and idempotency', async () => {
+    const dataRoot = makeTempDir('th-cr-data-');
+    const isolatedDir = makeTempDir('th-cr-iso-');
+    const otherDir = makeTempDir('th-cr-other-');
+    const wtDir = join(isolatedDir, '.worktree', 'wt-cr');
+    mkdirSync(join(isolatedDir, '.git', 'worktrees', 'wt-cr'), { recursive: true });
+    mkdirSync(wtDir, { recursive: true });
+    writeFileSync(join(wtDir, '.git'), `gitdir: ${join(isolatedDir, '.git', 'worktrees', 'wt-cr')}\n`, 'utf8');
+
+    const store = createMemoryStore();
+    store.put(STORE_TABLES.bots, { id: 'bot_1', name: 'Diary Bot', archived: false, updatedAt: 100 });
+    store.put(STORE_TABLES.group_chats, {
+      id: 'gc_1',
+      name: 'Private Group',
+      memberBotIds: ['bot_1'],
+      archived: false,
+      updatedAt: 100,
+    });
+
+    const projects = createProjectsDomain(store, { dataRoot });
+    const isoProj = projects.createProject({
+      name: 'Private Diary',
+      rootPath: isolatedDir,
+      leadBotId: 'bot_1',
+      groupChatIds: ['gc_1'],
+      privacyIsolated: true,
+    });
+
+    // Seed unread private bot session & message + unread private group session & message
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-iso',
+      botId: 'bot_1',
+      projectId: isoProj.id,
+      privacyIsolated: true,
+      title: 'Secret Entry',
+      purpose: 'chat',
+      archived: false,
+      lastReadAt: 0,
+      lastAssistantMessageAt: 500,
+      updatedAt: 500,
+      nextSeq: 2,
+      completedSeq: 1,
+    });
+    store.put(STORE_TABLES.messages, {
+      id: 'msg-iso',
+      botId: 'bot_1',
+      sessionId: 'sess-iso',
+      seq: 1,
+      role: 'assistant',
+      text: 'ultra-private-diary-text',
+      createdAt: 500,
+    });
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gsess-iso',
+      groupChatId: 'gc_1',
+      projectId: isoProj.id,
+      privacyIsolated: true,
+      title: 'Secret Group Chat',
+      archived: false,
+      lastReadAt: 0,
+      lastBotMessageAt: 600,
+      updatedAt: 600,
+      nextSeq: 1,
+      completedSeq: 1,
+      botCursors: {},
+    });
+    store.put(STORE_TABLES.group_messages, {
+      id: 'gmsg-iso',
+      groupChatId: 'gc_1',
+      groupSessionId: 'gsess-iso',
+      seq: 1,
+      sender: { kind: 'bot', botId: 'bot_1', displayName: 'Diary Bot' },
+      text: 'ultra-private-group-text',
+      createdAt: 600,
+    });
+
+    // P0-3: groupChats.sessions.list hides privacyIsolated group session unless activeProjectId matches
+    const groupHandlers = createGroupChatSessionHandlers({
+      store,
+      getGroupChat: () => store.get(STORE_TABLES.group_chats, 'gc_1') as never,
+      getActiveGroupChat: () => store.get(STORE_TABLES.group_chats, 'gc_1') as never,
+      getGroupSession: (_gid, sid) => store.get(STORE_TABLES.group_sessions, sid) as never,
+      listSessionMessages: () => [],
+      createSessionRecord: () => {
+        throw new Error('unused');
+      },
+      resolveCallerPolicy: () => undefined,
+      clearTurnContextSession: () => {},
+    });
+    const unscopedGroupSessions = groupHandlers['groupChats.sessions.list']!({ groupChatId: 'gc_1' }) as Array<{
+      id: string;
+    }>;
+    assert.equal(unscopedGroupSessions.length, 0);
+    const scopedGroupSessions = groupHandlers['groupChats.sessions.list']!({
+      groupChatId: 'gc_1',
+      activeProjectId: isoProj.id,
+    }) as Array<{ id: string }>;
+    assert.deepEqual(
+      scopedGroupSessions.map((s) => s.id),
+      ['gsess-iso'],
+    );
+
+    // Delete privacyIsolated project
+    await projects.deleteProject({ projectId: isoProj.id, removeMetadataDir: false });
+
+    // P0-1: enrichBotsList, countUnreadForBotPrincipal, enrichGroupChatsList hide removed isolated sessions
+    assert.equal(countUnreadForBotPrincipal(store, 'bot_1'), 0);
+    const enrichedBots = enrichBotsList(store, [{ id: 'bot_1', updatedAt: 100 }]);
+    assert.equal(enrichedBots[0]?.unreadCount, 0);
+    assert.equal(enrichedBots[0]?.lastMessagePreview, undefined);
+    const enrichedGroups = enrichGroupChatsList(store, [{ id: 'gc_1', updatedAt: 100 }]);
+    assert.equal(enrichedGroups[0]?.unreadCount, 0);
+    assert.equal(enrichedGroups[0]?.lastMessagePreview, undefined);
+
+    // P0-2: Fence 8 cloud embeddings remain blocked after project deletion on non-loopback, allowed on loopback
+    const deletedSess = store.get<{ id: string; projectId?: string; privacyIsolated?: boolean }>(
+      STORE_TABLES.bot_sessions,
+      'sess-iso',
+    );
+    assert.equal(deletedSess?.privacyIsolated, true);
+    assert.equal(isCloudEmbeddingBlockedForSession(store, deletedSess, { isLoopback: false }), true);
+    assert.equal(isCloudEmbeddingBlockedForSession(store, deletedSess, { isLoopback: true }), false);
+
+    // P0-3: groupChats.sessions.list hides orphaned deleted-project group sessions
+    assert.equal((groupHandlers['groupChats.sessions.list']!({ groupChatId: 'gc_1' }) as unknown[]).length, 0);
+
+    // P2-2: search.global hides orphaned deleted-project sessions even with includePrivacyIsolated: true
+    const search = createGlobalSearch(store);
+    const searchHits = search.handlers['search.global']!({
+      query: 'ultra-private-diary-text',
+      includePrivacyIsolated: true,
+    }) as { items: unknown[] };
+    assert.equal(searchHits.items.length, 0);
+
+    // P1-4: forking a privacyIsolated session whose project was removed fails with RESOURCE_OUT_OF_SCOPE
+    assert.throws(
+      () =>
+        forkBotConversation(
+          {
+            store,
+            runs: {} as never,
+            getBot: () => store.get(STORE_TABLES.bots, 'bot_1') as never,
+            getActiveBot: () => store.get(STORE_TABLES.bots, 'bot_1') as never,
+            getSession: (_b, sid) => store.get(STORE_TABLES.bot_sessions, sid) as never,
+            sessionMessages: () => [store.get(STORE_TABLES.messages, 'msg-iso') as never],
+            ensureNoActiveRunForSession: () => {},
+            invalidateSources: () => {},
+          },
+          { botId: 'bot_1', sessionId: 'sess-iso', fromMessageId: 'msg-iso' },
+        ),
+      (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_OUT_OF_SCOPE',
+    );
+
+    // Git worktree collapses to main repo root in inspectDirectory
+    const wtInspect = projects.handlers['projects.inspectDirectory']!({
+      rootPath: wtDir,
+    }) as ProjectDirectoryInspectionResult;
+    assert.equal(wtInspect.kind, 'existing_project');
+    assert.equal(wtInspect.rootPath, isolatedDir);
+    assert.equal(wtInspect.reclaimable?.conversationCount, 2);
+
+    // Cross-directory import cannot reclaim isolatedDir's tombstone
+    const otherImported = projects.handlers['projects.create']!({
+      name: 'Other Project',
+      rootPath: otherDir,
+      leadBotId: 'bot_1',
+      mode: 'import',
+      reclaimHistory: true,
+    }) as { project: ProjectRecord; reclaimed?: { conversations: number } };
+    assert.equal(otherImported.reclaimed, undefined);
+    assert.equal(
+      store.get<{ id: string; projectId?: string }>(STORE_TABLES.bot_sessions, 'sess-iso')?.projectId,
+      isoProj.id,
+    );
+
+    // P1-1: Failed createDedicatedBot during import leaves existing `.tidehand/project.json` untouched on disk
+    const failingProjects = createProjectsDomain(store, {
+      dataRoot,
+      createDedicatedBot: () => {
+        throw new Error('BOT_PROVISION_BOOM');
+      },
+    });
+    assert.throws(() =>
+      failingProjects.handlers['projects.create']!({
+        name: 'Should Not Overwrite Disk',
+        rootPath: isolatedDir,
+        dedicatedBot: { name: 'Bad', role: 'Bad' },
+        mode: 'import',
+        privacyIsolated: false,
+      }),
+    );
+    const manifestIntact = readProjectManifest(isolatedDir);
+    assert.equal(manifestIntact.data?.name, 'Private Diary');
+    assert.equal(manifestIntact.data?.privacyIsolated, true);
+
+    // Corrupt and higher-version manifests report warnings cleanly in inspectDirectory
+    const corruptDir = makeTempDir('th-cr-corrupt-');
+    mkdirSync(join(corruptDir, '.tidehand'), { recursive: true });
+    writeFileSync(join(corruptDir, '.tidehand', 'project.json'), '{bad-json', 'utf8');
+    const corruptRes = projects.handlers['projects.inspectDirectory']!({
+      rootPath: corruptDir,
+    }) as ProjectDirectoryInspectionResult;
+    assert.equal(corruptRes.kind, 'existing_project');
+    assert.ok(corruptRes.manifestCorruptError);
+
+    const higherDir = makeTempDir('th-cr-higher-');
+    mkdirSync(join(higherDir, '.tidehand'), { recursive: true });
+    writeFileSync(
+      join(higherDir, '.tidehand', 'project.json'),
+      JSON.stringify({ schemaVersion: 99, name: 'Future Workspace' }),
+      'utf8',
+    );
+    const higherRes = projects.handlers['projects.inspectDirectory']!({
+      rootPath: higherDir,
+    }) as ProjectDirectoryInspectionResult;
+    assert.equal(higherRes.kind, 'existing_project');
+    assert.equal(higherRes.manifestReadOnlyHigherVersion, true);
+
+    // creationId idempotency returns the same project without double-reclaiming
+    const firstImport = projects.handlers['projects.create']!({
+      creationId: 'idemp-import-1',
+      name: 'Private Diary',
+      rootPath: isolatedDir,
+      leadBotId: 'bot_1',
+      mode: 'import',
+      reclaimHistory: true,
+      privacyIsolated: true,
+    }) as { project: ProjectRecord; reclaimed?: { conversations: number } };
+    const secondImport = projects.handlers['projects.create']!({
+      creationId: 'idemp-import-1',
+      name: 'Private Diary',
+      rootPath: isolatedDir,
+      leadBotId: 'bot_1',
+      mode: 'import',
+      reclaimHistory: true,
+      privacyIsolated: true,
+    }) as { project: ProjectRecord };
+    assert.equal(secondImport.project.id, firstImport.project.id);
+    assert.equal(firstImport.reclaimed?.conversations, 2);
   });
 });

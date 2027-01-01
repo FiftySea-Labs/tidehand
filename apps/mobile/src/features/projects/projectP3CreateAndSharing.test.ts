@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { MOBILE_REMOTE_CAPABILITIES } from '../../transport/connectHost';
 import {
   assertProjectsV3Supported,
   createRemoteHostDir,
@@ -110,6 +111,7 @@ test('listRemoteProjectTemplates preserves scenario pack metadata fields', async
 
 test('project import lifecycle capability gates inspectDirectory, passes import/reclaim payload, and listRemoteProjects includes archived', async () => {
   assert.equal(PROJECT_IMPORT_CAPABILITY, 'project-import-lifecycle-v1');
+  assert.equal((MOBILE_REMOTE_CAPABILITIES as readonly string[]).includes(PROJECT_IMPORT_CAPABILITY), true);
   assert.equal(hostSupportsProjectImportLifecycle(new Set(['projects-v3'])), false);
   assert.equal(hostSupportsProjectImportLifecycle(new Set(['projects-v3', PROJECT_IMPORT_CAPABILITY])), true);
 

@@ -83,6 +83,8 @@ export function MobileProjectCreateSheet(props: {
   const [leadBotId, setLeadBotId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const inspectSeqRef = useRef(0);
+  const nameManuallyEditedRef = useRef(false);
+  const privacyUserTouchedRef = useRef(false);
 
   const isImportMode = inspection?.kind === 'existing_project';
   const isArchivedHit = inspection?.kind === 'archived_bound' && Boolean(inspection.boundProject);
@@ -102,6 +104,8 @@ export function MobileProjectCreateSheet(props: {
   useEffect(() => {
     if (!props.visible) return;
     inspectSeqRef.current += 1;
+    nameManuallyEditedRef.current = false;
+    privacyUserTouchedRef.current = false;
     setStep('folder');
     setSelectedPath('');
     setInspection(null);
@@ -143,6 +147,8 @@ export function MobileProjectCreateSheet(props: {
 
   const handleSelectBindablePath = (path: string, entryHint?: MobileHostDirEntry) => {
     const seq = ++inspectSeqRef.current;
+    nameManuallyEditedRef.current = false;
+    privacyUserTouchedRef.current = false;
     setSelectedPath(path);
     setInspection(null);
     setReclaimHistory(true);
@@ -166,14 +172,16 @@ export function MobileProjectCreateSheet(props: {
           if (res.kind === 'existing_project') {
             const p = res.manifestPreview;
             const suggestedName = p?.name || res.reclaimable?.previousName || res.folderLabel;
-            if (suggestedName) setName(suggestedName);
+            if (suggestedName && !nameManuallyEditedRef.current) setName(suggestedName);
             if (p?.icon && MOBILE_PROJECT_ICONS.includes(p.icon as (typeof MOBILE_PROJECT_ICONS)[number])) {
               setIcon(p.icon);
             }
             if (p?.color && MOBILE_PROJECT_TONES.includes(p.color as (typeof MOBILE_PROJECT_TONES)[number])) {
               setColor(p.color);
             }
-            setPrivacyIsolated(p?.privacyIsolated === true);
+            if (!privacyUserTouchedRef.current) {
+              setPrivacyIsolated(p?.privacyIsolated === true);
+            }
             const prevBotId = res.reclaimable?.previousLeadBotId;
             if (prevBotId && res.reclaimable?.previousLeadBotExists && activeBots.some((b) => b.id === prevBotId)) {
               setLeadBotId(prevBotId);
@@ -210,6 +218,7 @@ export function MobileProjectCreateSheet(props: {
 
   const creation = useRef<{ key: string; id: string } | null>(null);
   const handleSubmit = async () => {
+    if (inspecting) return;
     if (isArchivedHit && inspection?.boundProject) {
       await handleRestoreArchived(inspection.boundProject.id);
       return;
@@ -223,13 +232,14 @@ export function MobileProjectCreateSheet(props: {
           (inspection.reclaimable.conversationCount > 0 || inspection.reclaimable.pdfAnnotationFilesCount > 0),
       );
       const shouldReclaim = isImportMode && reclaimHistory && hasReclaimable;
+      const includePrivacyField = inspection !== null || privacyUserTouchedRef.current || privacyIsolated;
       const key = JSON.stringify([
         selectedPath,
         cleanName,
         leadBotId,
         isImportMode ? 'import' : templateId,
         isImportMode ? undefined : focusMode,
-        privacyIsolated,
+        includePrivacyField ? privacyIsolated : undefined,
         shouldReclaim,
       ]);
       if (creation.current?.key !== key)
@@ -245,7 +255,7 @@ export function MobileProjectCreateSheet(props: {
               templateId,
               ...(templateId !== 'blank' && focusMode ? { focusMode } : {}),
             }),
-        privacyIsolated,
+        ...(includePrivacyField ? { privacyIsolated } : {}),
         icon,
         color,
       });
@@ -332,6 +342,7 @@ export function MobileProjectCreateSheet(props: {
                     <Pressable
                       key={r.path}
                       onPress={() => void loadDirs(r.path)}
+                      testID={`projectCreate.root.${r.name}`}
                       style={[
                         styles.chip,
                         {
@@ -409,6 +420,12 @@ export function MobileProjectCreateSheet(props: {
                 <View style={styles.loadingWrap}>
                   <ActivityIndicator color={c.accent} />
                 </View>
+              ) : (dirState?.entries ?? []).length === 0 ? (
+                <View style={styles.emptyDirWrap}>
+                  <Text style={[styles.meta, { color: c.muted, textAlign: 'center' }]}>
+                    {tMobile(language, 'mobile.projects.noSubfolders')}
+                  </Text>
+                </View>
               ) : (
                 <ScrollView style={styles.list} contentContainerStyle={styles.listPad}>
                   {(dirState?.entries ?? []).map((entry) => {
@@ -443,7 +460,11 @@ export function MobileProjectCreateSheet(props: {
                           },
                         ]}
                       >
-                        <Pressable onPress={() => void loadDirs(entry.path)} style={styles.dirMain}>
+                        <Pressable
+                          onPress={() => void loadDirs(entry.path)}
+                          style={styles.dirMain}
+                          testID={`projectCreate.dir.${entry.name}`}
+                        >
                           <Reicon
                             name={isArchivedEntry ? 'archive' : 'folder'}
                             color={isExistingConfig ? c.text : c.textSecondary}
@@ -533,9 +554,15 @@ export function MobileProjectCreateSheet(props: {
                         <Text style={[styles.meta, { color: c.muted }]}>
                           {[
                             inspection?.resolvedInstructionsFile ?? null,
-                            (inspection?.memoryFileCount ?? 0) > 0 ? `${inspection!.memoryFileCount} MEMORY` : null,
+                            (inspection?.memoryFileCount ?? 0) > 0
+                              ? tMobile(language, 'mobile.projects.importAssetMemories', {
+                                  count: inspection!.memoryFileCount,
+                                })
+                              : null,
                             (inspection?.manifestPreview?.actionsCount ?? 0) > 0
-                              ? `${inspection!.manifestPreview!.actionsCount} actions`
+                              ? tMobile(language, 'mobile.projects.importAssetActions', {
+                                  count: inspection!.manifestPreview!.actionsCount ?? 0,
+                                })
                               : null,
                           ]
                             .filter(Boolean)
@@ -555,7 +582,10 @@ export function MobileProjectCreateSheet(props: {
                       />
                       <TextInput
                         value={name}
-                        onChangeText={setName}
+                        onChangeText={(nextText) => {
+                          nameManuallyEditedRef.current = Boolean(nextText.trim());
+                          setName(nextText);
+                        }}
                         placeholder={tMobile(language, 'mobile.projects.projectName')}
                         placeholderTextColor={c.muted}
                         style={[
@@ -736,6 +766,25 @@ export function MobileProjectCreateSheet(props: {
                       ))}
                     </ScrollView>
 
+                    <View style={[styles.reclaimRow, { borderTopColor: c.border }]}>
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={[styles.rowTitle, { color: c.text }]}>
+                          {tMobile(language, 'mobile.projects.privacyIsolatedLabel')}
+                        </Text>
+                        <Text style={[styles.meta, { color: c.muted }]}>
+                          {tMobile(language, 'mobile.projects.privacyIsolatedDesc')}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={privacyIsolated}
+                        disabled={submitting || inspecting}
+                        onValueChange={(next) => {
+                          privacyUserTouchedRef.current = true;
+                          setPrivacyIsolated(next);
+                        }}
+                      />
+                    </View>
+
                     {hasReclaimableAssets ? (
                       <View style={[styles.reclaimRow, { borderTopColor: c.border }]}>
                         <View style={{ flex: 1, gap: 2 }}>
@@ -758,20 +807,21 @@ export function MobileProjectCreateSheet(props: {
               <View style={[styles.footer, { borderTopColor: c.border }]}>
                 <Pressable
                   disabled={
-                    isArchivedHit ? Boolean(restoringId) : submitting || !name.trim() || !selectedPath || !leadBotId
+                    inspecting ||
+                    (isArchivedHit ? Boolean(restoringId) : submitting || !name.trim() || !selectedPath || !leadBotId)
                   }
                   onPress={() => void handleSubmit()}
                   style={[
                     styles.submitBtn,
                     {
                       backgroundColor: c.ctaNeutral,
-                      opacity: (
-                        isArchivedHit
+                      opacity:
+                        inspecting ||
+                        (isArchivedHit
                           ? Boolean(restoringId)
-                          : submitting || !name.trim() || !selectedPath || !leadBotId
-                      )
-                        ? 0.5
-                        : 1,
+                          : submitting || !name.trim() || !selectedPath || !leadBotId)
+                          ? 0.5
+                          : 1,
                     },
                   ]}
                   testID="projectCreate.submit"
@@ -823,7 +873,7 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 16, fontWeight: '600' },
   scroll: { maxHeight: 500 },
-  bodyWrap: { padding: 16, gap: 10 },
+  bodyWrap: { padding: 16, paddingBottom: 22, gap: 10 },
   footer: {
     paddingHorizontal: 16,
     paddingTop: 10,
@@ -880,8 +930,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  loadingWrap: { padding: 28, alignItems: 'center' },
-  list: { maxHeight: 310 },
+  loadingWrap: { padding: 28, alignItems: 'center', minHeight: 160, justifyContent: 'center' },
+  emptyDirWrap: { minHeight: 160, padding: 24, alignItems: 'center', justifyContent: 'center' },
+  list: { minHeight: 160, maxHeight: 310 },
   listPad: { gap: 8 },
   dirRow: {
     flexDirection: 'row',

@@ -15,7 +15,7 @@ import {
   type ProjectMemoryProposalRecord,
 } from '../../../shared/projects';
 import { consumeProjectDraft, useProjectDraftVersion } from '../../app/deep-link-intake';
-import { createHostQuery, desktopBridge } from '../../app/host';
+import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -675,13 +675,27 @@ export function ProjectPage(props: {
   );
   const displayedChatMode = () => chatWithDocuments(chatMode(), Boolean(projectTabs.secondarySelection()));
   const leadBot = () => props.bots.find((b) => b.id === currentProject().leadBotId);
-  const allProjects = () => props.projects ?? [props.project];
+  const allProjects = () => (props.projects ?? [props.project]).filter((prj) => !prj.archived);
   const filteredSwitcherProjects = () => {
     const q = switcherQuery().trim().toLowerCase();
     return allProjects().filter(
       (prj) => !q || prj.name.toLowerCase().includes(q) || (prj.folderLabel ?? '').toLowerCase().includes(q),
     );
   };
+  const [restoringArchived, setRestoringArchived] = createSignal(false);
+  async function restoreCurrentArchivedProject() {
+    if (restoringArchived()) return;
+    setRestoringArchived(true);
+    try {
+      await invoke('projects.archive', { projectId: currentProject().id, archived: false });
+      refreshHostViews();
+      toast.success(t('desktop.projects.projectRestoredToast', { name: currentProject().name }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRestoringArchived(false);
+    }
+  }
 
   const topTabOptions = createMemo(() => [
     { value: 'home' as const, label: t('desktop.projects.tabHome') },
@@ -886,6 +900,22 @@ export function ProjectPage(props: {
             </button>
           </div>
         </header>
+        <Show when={currentProject().archived}>
+          <div class="project-archived-strip" data-testid="project-archived-banner">
+            <span class="project-inspect-dot is-warn" aria-hidden="true" />
+            <span class="project-archived-strip-text">{t('desktop.projects.archivedBannerNotice')}</span>
+            <Show when={props.canManage !== false}>
+              <button
+                type="button"
+                class="project-ghost-btn"
+                disabled={restoringArchived()}
+                onClick={() => void restoreCurrentArchivedProject()}
+              >
+                {t('desktop.projects.unarchiveProject')}
+              </button>
+            </Show>
+          </div>
+        </Show>
 
         <div class="project-body">
           <Switch>

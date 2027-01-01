@@ -271,7 +271,11 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       return prj;
     })();
     const inheritedProjectId = inheritedProject?.id;
-    const inheritedPrivacyIsolated = inheritedProject?.privacyIsolated === true || source.privacyIsolated === true;
+    const sourceWasIsolated = source.privacyIsolated === true || isProjectPrivacyIsolated(store, source.projectId);
+    if (sourceWasIsolated && !inheritedProjectId) {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    const inheritedPrivacyIsolated = inheritedProject?.privacyIsolated === true || sourceWasIsolated;
 
     const created = store.put<Session>(STORE_TABLES.bot_sessions, {
       id: forkedId,
