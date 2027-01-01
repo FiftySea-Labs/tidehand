@@ -1,6 +1,6 @@
 import { projectTopicLabels } from '@tidehand/composer-kit';
 import * as Haptics from 'expo-haptics';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../components/EntityAvatar';
 import { Reicon } from '../../components/Reicon';
@@ -280,6 +280,11 @@ export function MobileProjectOfflineBanner(props: {
   const [restoredProjectId, setRestoredProjectId] = useState<string | null>(null);
   const project = props.detail?.project;
   const projectId = project?.id;
+  useEffect(() => {
+    if (!project?.archived && restoredProjectId === projectId) {
+      setRestoredProjectId(null);
+    }
+  }, [project?.archived, projectId, restoredProjectId]);
   const isArchived = Boolean(project?.archived) && restoredProjectId !== projectId;
   const canRestore = Boolean(isOnline && (isOwner || project?.remoteGrantMode === 'manage'));
 

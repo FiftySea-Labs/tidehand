@@ -996,7 +996,7 @@ function ProjectVisit() {
   });
 
   const phoneImmersiveDocOpen = !useWideSplit && phoneTab === 'files' && Boolean(openedFile);
-
+  const canSwitchProject = projects.some((p) => !p.archived && p.id !== projectId);
   return (
     <MobileProjectSecondaryLockScreen
       projectId={projectId}
@@ -1026,7 +1026,7 @@ function ProjectVisit() {
             activeGroupMembers={activeGroupMembers}
             activeName={activeName}
             onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
-            onSwitchProject={projects.length > 1 ? () => setProjectSwitcherOpen(true) : undefined}
+            onSwitchProject={canSwitchProject ? () => setProjectSwitcherOpen(true) : undefined}
             onOpenTodayJournal={() =>
               fileEditing.confirmLeaveIfDirty(
                 () =>
