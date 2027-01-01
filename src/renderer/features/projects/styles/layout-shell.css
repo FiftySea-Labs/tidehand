@@ -26,6 +26,23 @@
   -webkit-app-region: drag;
 }
 
+.project-archived-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-l2);
+  font-size: 12.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.project-archived-strip-text {
+  flex: 1;
+  min-width: 0;
+}
+
 .app-shell.is-desktop:not(.has-window-controls).is-zen-mode .project-header {
   padding-left: 84px;
 }

@@ -3,6 +3,7 @@ import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import {
   createRemoteHostDir,
   createRemoteProject,
+  inspectRemoteProjectDirectory,
   listRemoteHostDirs,
   listRemoteProjectSharing,
   listRemoteProjectTemplates,
@@ -296,6 +297,11 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const inspectProjectDirectory = useCallback(
+    async (rootPath: string) => inspectRemoteProjectDirectory(getActiveRpc(), caps(), rootPath),
+    [getActiveRpc],
+  );
+
   const listProjectTemplates = useCallback(
     async () => listRemoteProjectTemplates(getActiveRpc(), caps()),
     [getActiveRpc],
@@ -305,12 +311,15 @@ export function useProjectActions(deps: ProjectActionDeps) {
     async (params: {
       name: string;
       rootPath: string;
+      creationId?: string;
       leadBotId: string;
       templateId?: string;
       focusMode?: string;
       privacyIsolated?: boolean;
       icon?: string;
       color?: string;
+      mode?: 'create' | 'import';
+      reclaimHistory?: boolean;
     }) => {
       const res = await createRemoteProject(getActiveRpc(), caps(), params);
       if (setProjects) {
@@ -890,6 +899,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       getProjectPropertiesSummary,
       listHostDirs,
       createHostDir,
+      inspectProjectDirectory,
       listProjectTemplates,
       createProject,
       listProjectSharing,
@@ -974,6 +984,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       getProjectPropertiesSummary,
       listHostDirs,
       createHostDir,
+      inspectProjectDirectory,
       listProjectTemplates,
       createProject,
       listProjectSharing,

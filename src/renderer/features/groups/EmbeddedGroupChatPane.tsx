@@ -77,7 +77,11 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   const queryOptions = projectDraft ? { partition: () => projectDraft.partition } : undefined;
   const sessions = createHostQuery<GroupSession[]>(
     'groupChats.sessions.list',
-    () => ({ groupChatId: props.groupChat.id, includeArchived: true }),
+    () => ({
+      groupChatId: props.groupChat.id,
+      includeArchived: true,
+      ...(props.projectId ? { activeProjectId: props.projectId } : {}),
+    }),
     true,
     queryOptions,
   );

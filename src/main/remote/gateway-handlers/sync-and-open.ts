@@ -391,7 +391,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
             origin: authoritativeOrigin,
           })
         : skipped(),
-      includeProjects ? safeInvoke('projects.list', { origin: authoritativeOrigin }) : skipped(),
+      includeProjects ? safeInvoke('projects.list', { includeArchived: true, origin: authoritativeOrigin }) : skipped(),
     ]);
 
     const projectedFlows = scopeAndProject('flows.list', flowsRes);

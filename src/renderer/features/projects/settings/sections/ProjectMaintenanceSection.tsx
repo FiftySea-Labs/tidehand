@@ -363,6 +363,15 @@ export function ProjectMaintenanceSection(props: {
       <Show when={deleteConfirmOpen()}>
         <Modal title={t('desktop.projects.deleteProject')} onClose={() => setDeleteConfirmOpen(false)}>
           <p class="ps-confirm-desc">{t('desktop.projects.deleteProjectConfirmDesc', { name: props.project.name })}</p>
+          <Show when={props.access.canArchive && !props.project.archived}>
+            <div class="project-inspect-rail is-archived" style={{ 'margin-bottom': '10px' }}>
+              <div class="project-inspect-title">
+                <span class="project-inspect-dot is-warn" aria-hidden="true" />
+                <span>{t('desktop.projects.removePreferArchiveTitle')}</span>
+              </div>
+              <div class="project-inspect-meta">{t('desktop.projects.removePreferArchiveDesc')}</div>
+            </div>
+          </Show>
           <label class="ps-checkbox-row">
             <input
               type="checkbox"
@@ -372,6 +381,19 @@ export function ProjectMaintenanceSection(props: {
             <span>{t('desktop.projects.removeMetadataDirToggle')}</span>
           </label>
           <div class="project-modal-actions">
+            <Show when={props.access.canArchive && !props.project.archived}>
+              <div style={{ 'margin-right': 'auto' }}>
+                <Action
+                  disabled={deleting()}
+                  onClick={() => {
+                    setDeleteConfirmOpen(false);
+                    void toggleArchive();
+                  }}
+                >
+                  {t('desktop.projects.archiveInstead')}
+                </Action>
+              </div>
+            </Show>
             <Action onClick={() => setDeleteConfirmOpen(false)}>{t('desktop.projects.cancelEdit')}</Action>
             <button
               type="button"
@@ -379,7 +401,7 @@ export function ProjectMaintenanceSection(props: {
               disabled={deleting()}
               onClick={() => void deleteProjectConfirmed()}
             >
-              {deleting() ? t('desktop.projects.saving') : t('desktop.projects.deleteProject')}
+              {deleting() ? t('desktop.projects.saving') : t('desktop.projects.confirmRemoveProject')}
             </button>
           </div>
         </Modal>

@@ -90,11 +90,16 @@ export function createGroupChatStoreHelpers(deps: CreateGroupChatStoreHelpersDep
     },
   ): GroupSession {
     const now = clockNow();
+    const projectPrivacyIsolated = meta?.projectId
+      ? store.get<{ id: string; privacyIsolated?: boolean }>(STORE_TABLES.projects, meta.projectId)?.privacyIsolated ===
+        true
+      : false;
     return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
       id: `gsess_${randomUUID()}`,
       version: 1,
       groupChatId,
       ...(meta?.projectId ? { projectId: meta.projectId } : {}),
+      ...(projectPrivacyIsolated ? { privacyIsolated: true } : {}),
       title,
       ...(meta?.titleSource ? { titleSource: meta.titleSource } : {}),
       ...(meta?.titlePrefix ? { titlePrefix: meta.titlePrefix } : {}),

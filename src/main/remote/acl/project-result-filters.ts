@@ -360,7 +360,11 @@ export function createProjectRpcResultFilters(
             .filter((item): item is Record<string, unknown> => {
               if (!item || typeof item !== 'object') return false;
               const id = (item as { id?: unknown }).id;
-              return typeof id === 'string' && isProjectReadable(getProjectGrantMode(policy, id));
+              if (typeof id !== 'string') return false;
+              const mode = getProjectGrantMode(policy, id);
+              if (!isProjectReadable(mode)) return false;
+              if ((item as { archived?: unknown }).archived === true && mode !== 'manage') return false;
+              return true;
             })
             .map((item) => ({
               ...scopeProjectEntitiesForPolicy(ctx, policy, item),

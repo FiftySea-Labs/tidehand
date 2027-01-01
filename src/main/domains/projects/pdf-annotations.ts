@@ -15,8 +15,10 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -142,7 +144,7 @@ function readAnnotationsSidecar(filePath: string, sha256: string): ProjectPdfAnn
   if (!existsSync(filePath)) return [];
   try {
     const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<PersistedPdfAnnotationsFileV1>;
-    if (!raw || raw.version !== 1 || !Array.isArray(raw.annotations)) return [];
+    if (raw?.version !== 1 || !Array.isArray(raw.annotations)) return [];
     if (raw.sha256 && raw.sha256 !== sha256) return [];
     return raw.annotations.filter(
       (a): a is ProjectPdfAnnotation =>
@@ -432,4 +434,85 @@ export function deleteProjectPdfAnnotation(params: {
     });
   }
   return { relPath, sha256, deleted, annotations: nextList };
+}
+
+const SAFE_SHA256_DIR_RE = /^[a-f0-9]{64}$/i;
+
+function parsedAnnotationsRoot(dataRoot: string, projectId: string): string {
+  return join(dataRoot, 'projects', projectId, 'parsed');
+}
+
+/** Counts PDF files that have at least one persisted highlight/note sidecar under `projectId`. */
+export function countProjectPdfAnnotationFiles(dataRoot: string | undefined, projectId: string): number {
+  if (!dataRoot || !projectId) return 0;
+  const parsedRoot = parsedAnnotationsRoot(dataRoot, projectId);
+  if (!existsSync(parsedRoot)) return 0;
+  let count = 0;
+  try {
+    for (const entry of readdirSync(parsedRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !SAFE_SHA256_DIR_RE.test(entry.name)) continue;
+      const sidecarPath = join(parsedRoot, entry.name, 'annotations.json');
+      if (readAnnotationsSidecar(sidecarPath, entry.name).length > 0) count += 1;
+    }
+  } catch {
+    return count;
+  }
+  return count;
+}
+
+/**
+ * Migrates host-local PDF annotation sidecars from removed project IDs into a newly imported project ID.
+ * Merges by annotation ID if the target already has entries for the same PDF SHA-256 and cleans up moved files.
+ */
+export function rebindProjectPdfAnnotations(
+  dataRoot: string | undefined,
+  oldProjectIds: readonly string[],
+  newProjectId: string,
+  nowMs = Date.now(),
+): number {
+  if (!dataRoot || !newProjectId || oldProjectIds.length === 0) return 0;
+  let migratedFiles = 0;
+  for (const oldId of oldProjectIds) {
+    if (!oldId || oldId === newProjectId) continue;
+    const oldRoot = parsedAnnotationsRoot(dataRoot, oldId);
+    if (!existsSync(oldRoot)) continue;
+    try {
+      for (const entry of readdirSync(oldRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !SAFE_SHA256_DIR_RE.test(entry.name)) continue;
+        const sha256 = entry.name;
+        const srcPath = join(oldRoot, sha256, 'annotations.json');
+        const incoming = readAnnotationsSidecar(srcPath, sha256);
+        if (incoming.length === 0) continue;
+        const dstPath = getPdfAnnotationsSidecarPath(dataRoot, newProjectId, sha256);
+        const existing = readAnnotationsSidecar(dstPath, sha256);
+        const mergedById = new Map<string, ProjectPdfAnnotation>();
+        for (const item of existing) mergedById.set(item.id, item);
+        for (const item of incoming) {
+          if (!mergedById.has(item.id)) mergedById.set(item.id, item);
+        }
+        const merged = [...mergedById.values()].slice(0, MAX_PDF_ANNOTATIONS_PER_FILE);
+        writeAnnotationsSidecarAtomic(dstPath, {
+          version: 1,
+          sha256,
+          updatedAt: nowMs,
+          annotations: merged,
+        });
+        migratedFiles += 1;
+        try {
+          unlinkSync(srcPath);
+          rmdirSync(join(oldRoot, sha256));
+        } catch {
+          // Best-effort cleanup; parsed dir may also hold cached text sidecars.
+        }
+      }
+      try {
+        rmdirSync(oldRoot);
+      } catch {
+        // Non-empty directory; leave untouched.
+      }
+    } catch {
+      // Ignore unreadable legacy sidecar roots without failing project import.
+    }
+  }
+  return migratedFiles;
 }

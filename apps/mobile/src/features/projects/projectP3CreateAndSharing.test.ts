@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { MOBILE_REMOTE_CAPABILITIES } from '../../transport/connectHost';
 import {
   assertProjectsV3Supported,
   createRemoteHostDir,
   createRemoteProject,
+  hostSupportsProjectImportLifecycle,
   hostSupportsProjectsV3,
+  inspectRemoteProjectDirectory,
   listRemoteHostDirs,
   listRemoteProjectSharing,
   listRemoteProjectTemplates,
+  PROJECT_IMPORT_CAPABILITY,
   PROJECTS_V3_CAPABILITY,
   updateRemoteProjectSharing,
 } from './projectV3Client';
+import { listRemoteProjects } from './projectClient';
 
 test('projectV3Client gates on projects-v3 capability and invokes v3 RPCs with exact payloads', async () => {
   assert.equal(PROJECTS_V3_CAPABILITY, 'projects-v3');
@@ -102,4 +107,62 @@ test('listRemoteProjectTemplates preserves scenario pack metadata fields', async
   assert.equal(list[1]?.icon, 'cpu');
   assert.equal(list[1]?.color, 'amber');
   assert.equal(list[1]?.automationsCount, 1);
+});
+
+test('project import lifecycle capability gates inspectDirectory, passes import/reclaim payload, and listRemoteProjects includes archived', async () => {
+  assert.equal(PROJECT_IMPORT_CAPABILITY, 'project-import-lifecycle-v1');
+  assert.equal((MOBILE_REMOTE_CAPABILITIES as readonly string[]).includes(PROJECT_IMPORT_CAPABILITY), true);
+  assert.equal(hostSupportsProjectImportLifecycle(new Set(['projects-v3'])), false);
+  assert.equal(hostSupportsProjectImportLifecycle(new Set(['projects-v3', PROJECT_IMPORT_CAPABILITY])), true);
+
+  const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
+  const fakeRpc = {
+    invoke: async <T>(action: string, params: Record<string, unknown>): Promise<T> => {
+      calls.push({ action, params });
+      if (action === 'projects.inspectDirectory') {
+        return {
+          kind: 'existing_project',
+          rootPath: '/Users/me/Docs/Research',
+          folderLabel: 'Research',
+          hasManifest: true,
+          memoryFileCount: 2,
+          automationsCount: 1,
+        } as unknown as T;
+      }
+      if (action === 'projects.list') {
+        return { projects: [{ id: 'prj_arch', name: 'Old', archived: true }] } as unknown as T;
+      }
+      return {
+        project: { id: 'prj_imported', name: 'Research' },
+        reclaimed: { conversations: 3, pdfAnnotationFiles: 1 },
+      } as unknown as T;
+    },
+  };
+
+  // Legacy host without capability returns null without invoking RPC
+  const legacyRes = await inspectRemoteProjectDirectory(
+    fakeRpc as never,
+    new Set(['projects-v1', 'projects-v3']),
+    '/Users/me/Docs/Research',
+  );
+  assert.equal(legacyRes, null);
+  assert.equal(calls.length, 0);
+
+  const caps = new Set(['projects-v1', 'projects-v3', PROJECT_IMPORT_CAPABILITY]);
+  const inspected = await inspectRemoteProjectDirectory(fakeRpc as never, caps, '/Users/me/Docs/Research');
+  assert.equal(inspected?.kind, 'existing_project');
+
+  const imported = await createRemoteProject(fakeRpc as never, caps, {
+    name: 'Research',
+    rootPath: '/Users/me/Docs/Research',
+    leadBotId: 'bot-1',
+    mode: 'import',
+    reclaimHistory: true,
+    privacyIsolated: true,
+  });
+  assert.equal(imported.reclaimed?.conversations, 3);
+
+  const projects = await listRemoteProjects(fakeRpc as never, caps);
+  assert.equal(projects.length, 1);
+  assert.deepEqual(calls[2], { action: 'projects.list', params: { includeArchived: true } });
 });

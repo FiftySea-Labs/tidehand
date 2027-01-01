@@ -190,7 +190,7 @@ export function MobileProjectStudioOverlays(props: {
         onSelectMember={props.onSelectMember}
         projectSwitcherOpen={props.projectSwitcherOpen}
         onCloseProjectSwitcher={props.onCloseProjectSwitcher}
-        allProjects={props.projects}
+        allProjects={props.projects.filter((p) => !p.archived || p.id === projectId)}
         currentProjectId={projectId}
         onSelectProject={props.onSelectProject}
         captureSheet={props.captureSheet}

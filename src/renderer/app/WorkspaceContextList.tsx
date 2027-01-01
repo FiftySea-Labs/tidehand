@@ -68,6 +68,8 @@ export interface WorkspaceContextListProps {
  * `SessionsSidebar` (for `#/sessions/*`) and the entity `Sidebar` (for BOTs, Flows, Projects).
  */
 export function WorkspaceContextList(props: WorkspaceContextListProps) {
+  const activeProjects = () => props.projects.filter((p) => !p.archived);
+  const archivedProjects = () => props.projects.filter((p) => p.archived);
   return (
     <Show
       when={props.page === 'sessions'}
@@ -79,7 +81,8 @@ export function WorkspaceContextList(props: WorkspaceContextListProps) {
           selectedGroupChat={props.selectedGroupChat}
           selectedFlow={props.selectedFlow}
           selectedProject={props.selectedProject}
-          projects={props.projects}
+          projects={activeProjects()}
+          archivedProjects={archivedProjects()}
           pinnedKeys={props.pinnedKeys}
           waitingKeys={props.waitingKeys}
           attentionMap={props.attentionMap}
@@ -143,7 +146,7 @@ export function WorkspaceContextList(props: WorkspaceContextListProps) {
         }
         bots={props.rawBots}
         groupChats={props.groupChats}
-        projects={props.projects}
+        projects={activeProjects()}
         activeHostId={props.activeHostId}
         remoteHosts={props.remoteHosts}
         canWrite={props.canCreate}

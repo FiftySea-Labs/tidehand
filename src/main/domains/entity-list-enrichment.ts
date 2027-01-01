@@ -67,6 +67,7 @@ export interface EnrichedFlowFields {
 type SessionLike = Item & {
   botId: string;
   projectId?: string;
+  privacyIsolated?: boolean;
   purpose?: string;
   archived?: boolean;
   ownerPrincipalId?: string;
@@ -89,6 +90,7 @@ type MessageLike = Item & {
 type GroupSessionLike = Item & {
   groupChatId: string;
   projectId?: string;
+  privacyIsolated?: boolean;
   archived?: boolean;
   ownerPrincipalId?: string;
   visibility?: 'private' | 'shared';
@@ -105,7 +107,8 @@ function createProjectFenceChecker(store: Store): (projectId: string | undefined
     const cached = cache.get(projectId);
     if (cached !== undefined) return cached;
     const project = store.get<Item & { secondaryLock?: boolean }>(STORE_TABLES.projects, projectId);
-    const fenced = project?.secondaryLock === true || isProjectPrivacyIsolated(store, projectId);
+    // Fence locked, privacy-isolated, and orphaned (removed) project sessions from global entity previews/unreads.
+    const fenced = !project || project.secondaryLock === true || isProjectPrivacyIsolated(store, projectId);
     cache.set(projectId, fenced);
     return fenced;
   };
@@ -329,7 +332,7 @@ export function countUnreadForBotPrincipal(
   const isFencedProject = createProjectFenceChecker(store);
   let unread = 0;
   for (const sess of queryActiveChatBotSessions<SessionLike>(store, new Set([botId]))) {
-    if (isFencedProject(sess.projectId)) continue;
+    if (sess.privacyIsolated === true || isFencedProject(sess.projectId)) continue;
     if (policy && botMode && !canAccessSession(policy, botMode, sess, { store, botId })) continue;
     const readCursor = resolveSessionReadCursor(sess, principalId);
     if (sess.lastAssistantMessageAt && sess.lastAssistantMessageAt > readCursor) {
@@ -358,7 +361,7 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
   const visibleSessions: Array<{ botId: string; sessionId: string }> = [];
 
   for (const sess of queryActiveChatBotSessions<SessionLike>(store, botIdSet)) {
-    if (isFencedProject(sess.projectId)) continue;
+    if (sess.privacyIsolated === true || isFencedProject(sess.projectId)) continue;
     if (policy && !canAccessSession(policy, getBotGrantMode(policy, sess.botId), sess, { store, botId: sess.botId }))
       continue;
     visibleSessions.push({ botId: sess.botId, sessionId: sess.id });
@@ -447,7 +450,7 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
   const visibleSessions: Array<{ groupChatId: string; groupSessionId: string }> = [];
 
   for (const sess of queryActiveGroupSessions<GroupSessionLike>(store, groupIdSet)) {
-    if (isFencedProject(sess.projectId)) continue;
+    if (sess.privacyIsolated === true || isFencedProject(sess.projectId)) continue;
     if (
       policy &&
       !canAccessGroupSession(policy, getGroupGrantMode(policy, sess.groupChatId), sess, {

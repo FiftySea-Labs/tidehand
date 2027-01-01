@@ -13,6 +13,7 @@ import { SESSIONS_HUB_CAPABILITY } from './sessions-overview';
 import {
   ATTACHMENT_PREVIEW_CAPABILITY,
   MODEL_PICKER_PREFS_CAPABILITY,
+  PROJECT_IMPORT_LIFECYCLE_CAPABILITY,
   WORKSPACE_PREVIEW_CAPABILITY,
   WORKSPACE_SKILL_TRUST_CAPABILITY,
 } from './types';
@@ -308,6 +309,7 @@ const REMOTE_ACTION_SPECS = {
   'projects.files.propertiesSummary': capRead('projects-v2'),
 
   // Projects Remote Owner Creation & Scoped Sharing (projects-v3)
+  'projects.inspectDirectory': capRead(PROJECT_IMPORT_LIFECYCLE_CAPABILITY, { timeoutMs: 12_000 }),
   'projects.hostDirs.list': capRead('projects-v3', { timeoutMs: 12_000 }),
   'projects.hostDirs.create': capWrite('projects-v3'),
   'projects.sharing.list': capRead('projects-v3'),

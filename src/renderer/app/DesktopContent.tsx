@@ -272,7 +272,11 @@ export function DesktopContent(props: {
                     <Show when={!props.projectsQuery?.loading() && !props.projectsQuery?.error()}>
                       <Empty
                         icon="folder"
-                        label={props.projects.length ? t('desktop.base.chooseProject') : t('desktop.base.noProjects')}
+                        label={
+                          props.projects.some((p) => !p.archived)
+                            ? t('desktop.base.chooseProject')
+                            : t('desktop.base.noProjects')
+                        }
                       >
                         <Show when={props.canManage !== false}>
                           <Action primary onClick={() => props.onNew('newProject')}>

@@ -1,8 +1,12 @@
 import { projectTopicLabels } from '@tidehand/composer-kit';
 import * as Haptics from 'expo-haptics';
-import { Pressable, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, Pressable, Text, View } from 'react-native';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../components/EntityAvatar';
 import { Reicon } from '../../components/Reicon';
+import { useRemoteActions } from '../../context/RemoteAppContext';
+import { mobileToast } from '../../components/toast';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileGroupChat } from '../groups/groupChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -53,6 +57,9 @@ export function MobileProjectDetailHeader(props: {
       <Pressable
         onPress={props.onBack}
         hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={tMobile(language, 'mobile.onboarding.voyage.previous')}
+        testID="projectDetail.back"
         style={[
           styles.iconBtn,
           compactBtnStyle,
@@ -177,7 +184,9 @@ export function MobileProjectDetailHeader(props: {
         <Pressable
           onPress={props.onOpenSettings}
           hitSlop={8}
+          accessibilityRole="button"
           accessibilityLabel={tMobile(language, 'mobile.projects.settingsTitle')}
+          testID="projectDetail.settings"
           style={[
             styles.iconBtn,
             compactBtnStyle,
@@ -258,15 +267,93 @@ export function MobileProjectComposerCollar(props: {
   );
 }
 
-export function MobileProjectOfflineBanner(props: { theme: MobileTheme; language: MobileLanguage; visible: boolean }) {
-  if (!props.visible) return null;
+export function MobileProjectOfflineBanner(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  visible: boolean;
+  detail?: MobileProjectDetail | null;
+}) {
+  const { archiveProject } = useRemoteActions();
+  const isOnline = useHostSessionStore((s) => s.connectionState.kind === 'online');
+  const isOwner = useHostSessionStore((s) => s.effectiveAcl?.isOwner === true);
+  const [restoring, setRestoring] = useState(false);
+  const [restoredProjectId, setRestoredProjectId] = useState<string | null>(null);
+  const project = props.detail?.project;
+  const projectId = project?.id;
+  useEffect(() => {
+    if (!project?.archived && restoredProjectId === projectId) {
+      setRestoredProjectId(null);
+    }
+  }, [project?.archived, projectId, restoredProjectId]);
+  const isArchived = Boolean(project?.archived) && restoredProjectId !== projectId;
+  const canRestore = Boolean(isOnline && (isOwner || project?.remoteGrantMode === 'manage'));
+
+  if (props.visible) {
+    return (
+      <View style={[styles.offlineBanner, { borderBottomColor: props.theme.colors.border }]}>
+        <View style={[styles.offlineRail, { borderLeftColor: props.theme.colors.fieldBorder }]}>
+          <Text style={[styles.offlineText, { color: props.theme.colors.muted }]}>
+            {tMobile(props.language, 'mobile.projects.offlineReadOnlyBanner')}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+  if (!isArchived) return null;
   return (
-    <View style={[styles.offlineBanner, { borderBottomColor: props.theme.colors.border }]}>
-      <View style={[styles.offlineRail, { borderLeftColor: props.theme.colors.fieldBorder }]}>
-        <Text style={[styles.offlineText, { color: props.theme.colors.muted }]}>
-          {tMobile(props.language, 'mobile.projects.offlineReadOnlyBanner')}
+    <View
+      style={[
+        styles.offlineBanner,
+        {
+          borderBottomColor: props.theme.colors.border,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+        },
+      ]}
+      testID="projectDetail.archivedBanner"
+    >
+      <View style={[styles.offlineRail, { borderLeftColor: props.theme.colors.warning, flex: 1 }]}>
+        <Text style={[styles.offlineText, { color: props.theme.colors.textSecondary }]}>
+          {tMobile(props.language, 'mobile.projects.archivedBannerNotice')}
         </Text>
       </View>
+      {canRestore && projectId ? (
+        <Pressable
+          disabled={restoring}
+          onPress={() => {
+            if (restoring || !projectId) return;
+            setRestoring(true);
+            void archiveProject({ projectId, archived: false })
+              .then(() => {
+                setRestoredProjectId(projectId);
+                mobileToast.success(tMobile(props.language, 'mobile.projects.projectRestoredToast'));
+              })
+              .catch((err) => {
+                Alert.alert(
+                  tMobile(props.language, 'mobile.projects.unarchiveProject'),
+                  err instanceof Error ? err.message : String(err),
+                );
+              })
+              .finally(() => setRestoring(false));
+          }}
+          style={{
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: props.theme.colors.fieldBorder,
+            backgroundColor: props.theme.colors.surfaceL3,
+            opacity: restoring ? 0.5 : 1,
+          }}
+          testID="projectDetail.restoreArchivedBtn"
+        >
+          <Text style={{ fontSize: 12, fontWeight: '600', color: props.theme.colors.text }}>
+            {tMobile(props.language, 'mobile.projects.unarchiveProject')}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

@@ -37,7 +37,6 @@ import {
   canCallerMutateBotMemory,
   getBotGrantMode,
   isOwnerPolicy,
-  OWNER_PRINCIPAL_ID,
   resolveOriginPrincipalId,
   type RemoteAclStore,
 } from '../remote/acl';
@@ -93,6 +92,7 @@ import {
 } from './bots/bot-deletion';
 import {
   assertPreparedBotSessionValid,
+  buildProjectScopeSessionFields,
   commitBotConversationRewind,
   deleteBotConversationMessage,
   editAndResendBotConversation,
@@ -236,24 +236,18 @@ export function createBots(
   ) {
     const bot = active(botId);
     const now = nowMs();
-    const ownerPrincipalId =
-      typeof ownership?.ownerPrincipalId === 'string' && ownership.ownerPrincipalId.trim()
-        ? ownership.ownerPrincipalId.trim()
-        : OWNER_PRINCIPAL_ID;
-    const visibility: 'private' | 'shared' = ownership?.visibility === 'shared' ? 'shared' : 'private';
+    const scopeFields = buildProjectScopeSessionFields(store, ownership);
     const normalizedOverride = normalizeSessionModelOverride(store, bot, ownership?.modelOverride);
     const created = store.put<Session>(T.bot_sessions, {
       id: id(),
       version: 1,
       botId,
-      ...(ownership?.projectId ? { projectId: ownership.projectId } : {}),
+      ...scopeFields,
       title,
       ...(ownership?.titleSource ? { titleSource: ownership.titleSource } : {}),
       ...(ownership?.titlePrefix ? { titlePrefix: ownership.titlePrefix } : {}),
       purpose,
       purposeRef,
-      ownerPrincipalId,
-      visibility,
       ...(ownership?.rolloverFromSessionId ? { rolloverFromSessionId: ownership.rolloverFromSessionId } : {}),
       ...(ownership?.handoffSummary ? { handoffSummary: ownership.handoffSummary } : {}),
       ...(normalizedOverride ? { modelOverride: normalizedOverride, modelOverrideUpdatedAt: now } : {}),
@@ -266,7 +260,7 @@ export function createBots(
     if (purpose === 'chat') {
       idleSessionArchiver.enforceSoftCap(botId, {
         projectId: ownership?.projectId,
-        ownerPrincipalId,
+        ownerPrincipalId: scopeFields.ownerPrincipalId,
         excludeSessionIds: new Set([created.id]),
       });
     }

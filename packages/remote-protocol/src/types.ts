@@ -8,6 +8,9 @@ export const REMOTE_PROTOCOL_VERSION = 1;
 /** projects.create accepts dedicatedBot in the same transaction as project creation. */
 export const PROJECT_DEDICATED_BOT_CAPABILITY = 'project-dedicated-bot-v1';
 
+/** Host & client support smart project directory inspection (`projects.inspectDirectory`), existing-project import mode, archive recovery, and removed-project asset reclaim. */
+export const PROJECT_IMPORT_LIFECYCLE_CAPABILITY = 'project-import-lifecycle-v1';
+
 /** Capability advertised when host & client support owner remote privilege elevation (L1 confirmed). */
 export const REMOTE_PRIVILEGE_ELEVATE_CAPABILITY = 'remote-privilege-elevate-v1';
 

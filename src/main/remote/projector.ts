@@ -948,6 +948,15 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
         hasGit: e.hasGit === true,
         isObsidian: e.isObsidian === true,
         ...(typeof e.alreadyBoundProjectId === 'string' ? { alreadyBoundProjectId: e.alreadyBoundProjectId } : {}),
+        ...(typeof e.archivedProjectId === 'string' ? { archivedProjectId: e.archivedProjectId } : {}),
+        ...(typeof e.archivedProjectName === 'string' ? { archivedProjectName: e.archivedProjectName } : {}),
+        ...(e.hasTidehandManifest === true ? { hasTidehandManifest: true } : {}),
+        ...(typeof e.manifestName === 'string' ? { manifestName: e.manifestName } : {}),
+        ...(typeof e.manifestIcon === 'string' ? { manifestIcon: e.manifestIcon } : {}),
+        ...(typeof e.manifestColor === 'string' ? { manifestColor: e.manifestColor } : {}),
+        ...(typeof e.reclaimableConversationCount === 'number'
+          ? { reclaimableConversationCount: e.reclaimableConversationCount }
+          : {}),
         canBind: e.canBind === true,
       };
     };
@@ -968,6 +977,14 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
         : [],
       entries: Array.isArray(raw.entries) ? raw.entries.map(projectHostDirEntry).filter(Boolean) : [],
     };
+  }
+  if (action === 'projects.inspectDirectory' && value && typeof value === 'object' && !Array.isArray(value)) {
+    // Owner-only directory inspection: preserve canonical rootPath and safe metadata preview verbatim.
+    const raw = value as Record<string, unknown>;
+    const projected = sanitizeGenericValue(raw) as Record<string, unknown>;
+    if (typeof raw.rootPath === 'string') projected.rootPath = raw.rootPath;
+    if (typeof raw.folderLabel === 'string') projected.folderLabel = raw.folderLabel;
+    return projected;
   }
   if (action === 'projects.files.compileExport' && value && typeof value === 'object' && !Array.isArray(value)) {
     const raw = value as Record<string, unknown>;

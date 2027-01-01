@@ -218,7 +218,7 @@ export function App() {
   );
   const liveProjects = createHostQuery<ProjectListResponse>(
     'projects.list',
-    () => (hostScopeReady() ? {} : undefined),
+    () => (hostScopeReady() ? { includeArchived: true } : undefined),
     true,
   );
   const liveAttention = createHostQuery<AttentionItem[]>(
@@ -488,7 +488,8 @@ export function App() {
   const selectedGroupChat = () => (page() === 'groups' ? parts()[1] : undefined);
   const selectedFlow = () => (page() === 'flows' ? parts()[1] : undefined);
   const selectedProject = () => (page() === 'projects' ? parts()[1] : undefined);
-  const activeProjects = createMemo(() => (desktop ? (liveProjects.data()?.projects ?? []) : []));
+  const allProjects = () => (desktop ? (liveProjects.data()?.projects ?? []) : []);
+  const activeProjects = createMemo(() => allProjects().filter((p) => !p.archived));
   const attentionCount = () => {
     if (!desktop) return runs().filter((item) => item.status === 'waiting').length;
     const inboxData = liveInbox.data();
@@ -1003,7 +1004,7 @@ export function App() {
               selectedGroupChat={selectedGroupChat()}
               selectedFlow={selectedFlow()}
               selectedProject={selectedProject()}
-              projects={activeProjects()}
+              projects={allProjects()}
               pinnedKeys={pinnedKeys()}
               waitingKeys={waitingKeys()}
               attentionMap={attentionMap()}
@@ -1096,7 +1097,7 @@ export function App() {
                             groupChats={liveGroupChats.data() ?? []}
                             botGroups={liveBotGroups.data() ?? []}
                             flows={liveFlows.data() ?? []}
-                            projects={activeProjects()}
+                            projects={allProjects()}
                             projectsQuery={liveProjects}
                             loadingBots={liveBots.loading()}
                             loadingFlows={liveFlows.loading()}

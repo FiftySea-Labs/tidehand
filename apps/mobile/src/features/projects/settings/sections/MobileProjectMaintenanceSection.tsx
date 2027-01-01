@@ -122,29 +122,36 @@ export function MobileProjectMaintenanceSection(props: {
   };
 
   const handleDeleteConfirm = () => {
+    const buttons: Array<{ text: string; style?: 'cancel' | 'destructive' | 'default'; onPress?: () => void }> = [
+      { text: tMobile(language, 'mobile.projects.cancel'), style: 'cancel' },
+    ];
+    if (access.canArchive && !project.archived) {
+      buttons.push({
+        text: tMobile(language, 'mobile.projects.archiveInstead'),
+        onPress: () => handleArchive(),
+      });
+    }
+    buttons.push({
+      text: tMobile(language, 'mobile.projects.deleteProjectConfirm'),
+      style: 'destructive',
+      onPress: () => {
+        setBusyAction('delete');
+        void props
+          .onDeleteProject(removeMetadata)
+          .then(() => props.onClose())
+          .catch((err) =>
+            Alert.alert(
+              tMobile(language, 'mobile.projects.deleteProjectTitle'),
+              err instanceof Error ? err.message : String(err),
+            ),
+          )
+          .finally(() => setBusyAction(null));
+      },
+    });
     Alert.alert(
       tMobile(language, 'mobile.projects.deleteProjectTitle'),
-      tMobile(language, 'mobile.projects.deleteProjectDesc', { name: project.name }),
-      [
-        { text: tMobile(language, 'mobile.projects.cancel'), style: 'cancel' },
-        {
-          text: tMobile(language, 'mobile.projects.deleteProjectConfirm'),
-          style: 'destructive',
-          onPress: () => {
-            setBusyAction('delete');
-            void props
-              .onDeleteProject(removeMetadata)
-              .then(() => props.onClose())
-              .catch((err) =>
-                Alert.alert(
-                  tMobile(language, 'mobile.projects.deleteProjectTitle'),
-                  err instanceof Error ? err.message : String(err),
-                ),
-              )
-              .finally(() => setBusyAction(null));
-          },
-        },
-      ],
+      `${tMobile(language, 'mobile.projects.deleteProjectDesc', { name: project.name })}\n\n${tMobile(language, 'mobile.projects.deleteProjectHintArchive')}`,
+      buttons,
     );
   };
 
