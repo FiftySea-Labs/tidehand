@@ -1,5 +1,27 @@
 import { normalizeProjectFolderRelDir } from '@tidehand/composer-kit';
 
+export function sanitizeProjectShareFileStem(rawStem: string, fallback: string): string {
+  return (
+    rawStem
+      .replace(/[\\/:*?"<>|#%\u0000-\u001f]+/g, '_')
+      .replace(/^[\s.]+/, '')
+      .trim()
+      .slice(0, 64) || fallback
+  );
+}
+
+export function buildProjectShareCacheUri(
+  cacheDir: string,
+  rawStem: string,
+  fallback: string,
+  ext: string,
+  nowMs: number = Date.now(),
+): string {
+  const safeStem = sanitizeProjectShareFileStem(rawStem, fallback);
+  const safeExt = ext.replace(/[^a-zA-Z0-9]+/g, '') || 'txt';
+  return `${cacheDir}${encodeURIComponent(`${safeStem}-${nowMs}.${safeExt}`)}`;
+}
+
 export const MAX_AI_INLINE_REWRITE_CHARS = 12_000;
 
 export type MobileProjectSaveResult = { ok: true; content: string; sha256: string } | { ok: false };

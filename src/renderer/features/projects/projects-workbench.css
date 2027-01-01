@@ -93,7 +93,7 @@
 }
 
 .project-doc-tab:hover .project-doc-tab-close,
-.project-doc-tab.is-active .project-doc-tab-close {
+.project-doc-tab.is-active:not(.is-dirty) .project-doc-tab-close {
   opacity: 1;
 }
 

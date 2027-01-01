@@ -79,14 +79,14 @@ export function MobileEditorFormattingDock(props: {
     { cmd: 'h1', glyph: 'h1', label: 'H1' },
     { cmd: 'h2', glyph: 'h2', label: 'H2' },
     { cmd: 'h3', glyph: 'h3', label: 'H3' },
-    { cmd: 'bold', glyph: 'bold', label: 'Bold' },
-    { cmd: 'italic', glyph: 'italic', label: 'Italic' },
-    { cmd: 'code', glyph: 'code', label: 'Code' },
-    { cmd: 'link', glyph: 'link', label: 'Link' },
-    { cmd: 'bullet', glyph: 'bulletList', label: 'Bullet list' },
-    { cmd: 'ordered', glyph: 'orderedList', label: 'Numbered list' },
-    { cmd: 'task', glyph: 'taskList', label: 'Checklist' },
-    { cmd: 'wiki', glyph: 'wikiLink', label: 'Wiki link' },
+    { cmd: 'bold', glyph: 'bold', label: t('mobile.projects.fmtBold') },
+    { cmd: 'italic', glyph: 'italic', label: t('mobile.projects.fmtItalic') },
+    { cmd: 'code', glyph: 'code', label: t('mobile.projects.fmtCode') },
+    { cmd: 'link', glyph: 'link', label: t('mobile.projects.fmtLink') },
+    { cmd: 'bullet', glyph: 'bulletList', label: t('mobile.projects.fmtBulletList') },
+    { cmd: 'ordered', glyph: 'orderedList', label: t('mobile.projects.fmtOrderedList') },
+    { cmd: 'task', glyph: 'taskList', label: t('mobile.projects.fmtChecklist') },
+    { cmd: 'wiki', glyph: 'wikiLink', label: t('mobile.projects.fmtWikiLink') },
   ];
 
   const withinAiLimit = props.selectionLength > 0 && props.selectionLength <= MAX_AI_INLINE_REWRITE_CHARS;
@@ -242,7 +242,8 @@ export function MobileEditorFormattingDock(props: {
             disabled={!props.canUndo}
             onPress={props.onUndo}
             hitSlop={4}
-            accessibilityLabel="Undo"
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.projects.fmtUndo')}
             testID="projectEditor.undo"
             style={[styles.iconBtn, { opacity: props.canUndo ? 1 : 0.35 }]}
           >
@@ -252,7 +253,8 @@ export function MobileEditorFormattingDock(props: {
             disabled={!props.canRedo}
             onPress={props.onRedo}
             hitSlop={4}
-            accessibilityLabel="Redo"
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.projects.fmtRedo')}
             testID="projectEditor.redo"
             style={[styles.iconBtn, { opacity: props.canRedo ? 1 : 0.35 }]}
           >
@@ -262,6 +264,7 @@ export function MobileEditorFormattingDock(props: {
             <Pressable
               onPress={() => Keyboard.dismiss()}
               hitSlop={4}
+              accessibilityRole="button"
               accessibilityLabel={t('common.action.close')}
               testID="projectEditor.dismissKeyboard"
               style={styles.iconBtn}

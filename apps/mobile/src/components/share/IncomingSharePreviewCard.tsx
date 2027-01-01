@@ -33,16 +33,17 @@ export const IncomingSharePreviewCard = React.memo(function IncomingSharePreview
 
   const previewText = useMemo(() => formatIncomingShareText(batch), [batch]);
   const urlHost = useMemo(() => extractHostLabel(batch.url), [batch.url]);
-  const [measuredTruncated, setMeasuredTruncated] = useState(false);
+  const [measuredLineCount, setMeasuredLineCount] = useState<number | null>(null);
 
   useEffect(() => {
     setExpanded(false);
-    setMeasuredTruncated(false);
-  }, [batch.id]);
+    setMeasuredLineCount(null);
+  }, [batch.id, previewText]);
 
   const hasCjk = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(previewText);
   const heuristicExpandable = previewText.length > (hasCjk ? 60 : 110) || previewText.split('\n').length >= 4;
-  const textExpandable = measuredTruncated || heuristicExpandable;
+  // Once native layout measures exact line count, trust it so wide screens (e.g. iPad) never show a no-op "Show more".
+  const textExpandable = expanded || (measuredLineCount !== null ? measuredLineCount > 3 : heuristicExpandable);
 
   const summaryParts = useMemo(() => {
     const parts: string[] = [];
@@ -58,9 +59,14 @@ export const IncomingSharePreviewCard = React.memo(function IncomingSharePreview
     if (otherFileCount > 0) {
       parts.push(tMobile(language, 'mobile.workspace.shareSummaryFiles', { count: otherFileCount }));
     }
-    if (batch.url?.trim()) {
+    const trimmedUrl = batch.url?.trim() ?? '';
+    const trimmedText = batch.text?.trim() ?? '';
+    if (trimmedUrl) {
       parts.push(tMobile(language, 'mobile.workspace.shareSummaryLink'));
-    } else if (batch.text?.trim() && parts.length === 0) {
+      if (trimmedText && trimmedText !== trimmedUrl) {
+        parts.push(tMobile(language, 'mobile.workspace.shareSummaryText'));
+      }
+    } else if (trimmedText && parts.length === 0) {
       parts.push(tMobile(language, 'mobile.workspace.shareSummaryText'));
     }
     return parts;
@@ -167,8 +173,22 @@ export const IncomingSharePreviewCard = React.memo(function IncomingSharePreview
             style={[styles.previewText, { color: theme.colors.text }]}
             numberOfLines={expanded ? undefined : 3}
             onTextLayout={(event) => {
-              if (!expanded && event.nativeEvent.lines.length > 3) {
-                setMeasuredTruncated(true);
+              if (!expanded) {
+                const lines = event.nativeEvent.lines;
+                const lastLine = lines[lines.length - 1]?.text ?? '';
+                const renderedLen = lines.reduce((acc, l) => acc + l.text.length, 0);
+                // Detect truncation even when iOS caps `lines.length` to `numberOfLines` (3):
+                // if combined rendered text is shorter than normalized source text (or ends with ellipsis), it's truncated.
+                const normalizedFull = previewText.replace(/\s+/g, '');
+                const normalizedRendered = lines
+                  .map((l) => l.text)
+                  .join('')
+                  .replace(/\s+/g, '');
+                const truncated =
+                  lines.length > 3 ||
+                  (lines.length >= 3 && lastLine.endsWith('…') && !previewText.trimEnd().endsWith('…')) ||
+                  (renderedLen > 0 && normalizedRendered.length + 2 < normalizedFull.length);
+                setMeasuredLineCount(truncated ? 4 : lines.length);
               }
             }}
           >

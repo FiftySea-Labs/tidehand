@@ -25,6 +25,12 @@
   outline: none;
 }
 
+.project-search-input-row input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
 .project-search-chips {
   display: flex;
   flex-wrap: wrap;

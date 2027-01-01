@@ -9,9 +9,11 @@ import {
   writeMobileProjectAutoSavePref,
 } from './editor/mobileAutoSavePref';
 import {
+  buildProjectShareCacheUri,
   reconcileActiveSliceAfterProgrammaticEdit,
   reconcileInPlaceSaveBaseline,
   resolveExtractedNoteCollision,
+  sanitizeProjectShareFileStem,
   splitMarkdownIntoEditableBlocks,
   suggestExtractedNoteName,
 } from './editor/mobileEditorDomainHelpers';
@@ -460,4 +462,18 @@ test('hardware key command registry declares all 11 project editor commands', ()
   for (const cmd of requiredEditorCommands) {
     assert.ok(declaredNames.has(cmd), `Expected ALL_TIDEHAND_KEY_COMMANDS to declare ${cmd}`);
   }
+});
+
+test('sanitizeProjectShareFileStem and buildProjectShareCacheUri preserve Unicode while neutralizing URI-unsafe chars', () => {
+  assert.equal(sanitizeProjectShareFileStem('移动端改版规划', 'document'), '移动端改版规划');
+  assert.equal(sanitizeProjectShareFileStem('需求#1 进度%2F测试', 'document'), '需求_1 进度_2F测试');
+  assert.equal(sanitizeProjectShareFileStem('#1 会议', 'document'), '_1 会议');
+  assert.equal(sanitizeProjectShareFileStem('  ..draft', 'document'), 'draft');
+  assert.equal(sanitizeProjectShareFileStem('  ...  ', 'document'), 'document');
+  assert.equal(sanitizeProjectShareFileStem('a/b:c*d?e"f<g>h|i', 'document'), 'a_b_c_d_e_f_g_h_i');
+
+  const uri = buildProjectShareCacheUri('file:///tmp/cache/', '需求#1 会议', 'document', 'md', 1700000000000);
+  const parsed = new URL(uri);
+  assert.equal(parsed.hash, '', 'share file URI must never be split by a # fragment');
+  assert.equal(decodeURIComponent(parsed.pathname), '/tmp/cache/需求_1 会议-1700000000000.md');
 });

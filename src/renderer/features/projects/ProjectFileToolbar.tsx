@@ -769,6 +769,7 @@ export function ProjectFileToolbar(props: {
             anchorEl={moreBtnRef}
             align="end"
             minWidth={236}
+            maxHeight={560}
             class="project-portal-menu project-file-more-menu"
             onClose={() => setMoreMenuOpen(false)}
           >

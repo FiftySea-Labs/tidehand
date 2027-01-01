@@ -20,6 +20,8 @@ export function ProjectReading(props: {
   onOpen?: (selection: ProjectActiveSelection) => void;
   onClose?: () => void;
   stage?: HTMLElement;
+  /** When true (e.g. Project Home empty stage), render only active resumable positions and hide enable/disable links. */
+  hideWhenDisabled?: boolean;
 }) {
   const remote = useRemoteContext();
   const { t } = usePreferences();
@@ -96,13 +98,21 @@ export function ProjectReading(props: {
   };
   const cls = () => (props.onClose ? 'project-popover-item' : 'project-rollover-link');
   return (
-    <Show when={supported() && query.data()}>
+    <Show
+      when={
+        supported() &&
+        query.data() &&
+        (!props.hideWhenDisabled || (query.data()?.enabled && (query.data()?.positions?.length ?? 0) > 0))
+      }
+    >
       <Show
         when={query.data()?.enabled}
         fallback={
-          <button type="button" class={cls()} disabled={busy()} onClick={() => void update({ action: 'enable' })}>
-            {t('desktop.projects.handoffOn')}
-          </button>
+          <Show when={!props.hideWhenDisabled}>
+            <button type="button" class={cls()} disabled={busy()} onClick={() => void update({ action: 'enable' })}>
+              {t('desktop.projects.handoffOn')}
+            </button>
+          </Show>
         }
       >
         <Show when={props.file?.sha256 && props.file?.content && /\.(md|markdown|txt)$/i.test(props.file.relPath)}>
@@ -135,9 +145,11 @@ export function ProjectReading(props: {
             </For>
           </div>
         </Show>
-        <button type="button" class={cls()} disabled={busy()} onClick={() => void update({ action: 'disable' })}>
-          {t('desktop.projects.handoffOff')}
-        </button>
+        <Show when={!props.hideWhenDisabled}>
+          <button type="button" class={cls()} disabled={busy()} onClick={() => void update({ action: 'disable' })}>
+            {t('desktop.projects.handoffOff')}
+          </button>
+        </Show>
       </Show>
     </Show>
   );

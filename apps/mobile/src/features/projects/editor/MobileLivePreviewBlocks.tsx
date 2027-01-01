@@ -8,6 +8,7 @@ import {
   TextInput,
   View,
   type NativeSyntheticEvent,
+  type TextInputContentSizeChangeEventData,
   type TextInputSelectionChangeEventData,
 } from 'react-native';
 import { RichMessageContent } from '../../../components/RichMessageContent';
@@ -66,10 +67,18 @@ export function MobileLivePreviewCanvas(props: {
     value.length === 0 ? { start: 0, end: 0 } : null,
   );
   const [localPendingSel, setLocalPendingSel] = useState<{ start: number; end: number } | undefined>(undefined);
+  // Track measured content height keyed by block start offset so iOS Fabric multiline TextInput (`scrollEnabled={false}`)
+  // expands immediately when typing wraps onto a new line without empty-to-non-empty reset races or block-switch flicker.
+  const [measuredBlock, setMeasuredBlock] = useState<{ start: number; height: number } | undefined>(undefined);
   const activeInputRef = useRef<TextInput>(null);
   const selTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSliceRef = useRef(activeSlice);
   activeSliceRef.current = activeSlice;
+
+  const isDocEmpty = value.length === 0;
+  useEffect(() => {
+    if (isDocEmpty) setMeasuredBlock(undefined);
+  }, [isDocEmpty]);
 
   useEffect(
     () => () => {
@@ -219,8 +228,6 @@ export function MobileLivePreviewCanvas(props: {
     return { fontSize: theme.typography.base + 0.5, lineHeight: theme.typography.base + 9.5, color: c.proseBody };
   };
 
-  const isDocEmpty = value.length === 0;
-
   return (
     <ScrollView
       style={styles.scroll}
@@ -275,11 +282,26 @@ export function MobileLivePreviewCanvas(props: {
                     end: baseOffset + sel.end,
                   });
                 }}
+                onContentSizeChange={(e: NativeSyntheticEvent<TextInputContentSizeChangeEventData>) => {
+                  const nextH = Math.ceil(e.nativeEvent.contentSize.height) + 4;
+                  const blockStart = segments.active?.start ?? 0;
+                  if (Number.isFinite(nextH) && nextH > 0) {
+                    setMeasuredBlock((prev) =>
+                      prev && prev.start === blockStart && Math.abs(prev.height - nextH) <= 1
+                        ? prev
+                        : { start: blockStart, height: nextH },
+                    );
+                  }
+                }}
                 textAlignVertical="top"
                 style={[
                   styles.framelessBlockInput,
                   activeTypography(segments.active.kind),
-                  isDocEmpty ? { minHeight: 240 } : null,
+                  isDocEmpty
+                    ? { minHeight: Math.max(240, measuredBlock?.start === 0 ? measuredBlock.height : 0) }
+                    : measuredBlock?.start === segments.active.start
+                      ? { minHeight: measuredBlock.height }
+                      : null,
                 ]}
               />
             </View>

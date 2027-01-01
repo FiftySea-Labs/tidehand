@@ -223,6 +223,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; bots?: rea
           <button
             type="button"
             class={['project-metric-cell is-clickable', { 'is-active': filter() === 'all' }]}
+            aria-pressed={filter() === 'all' ? 'true' : 'false'}
             onClick={() => setFilter('all')}
           >
             <span class="project-metric-label">{t('desktop.projects.schedulesEnabled')}</span>
@@ -231,6 +232,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; bots?: rea
           <button
             type="button"
             class={['project-metric-cell is-clickable', { 'is-active': filter() === 'schedule' }]}
+            aria-pressed={filter() === 'schedule' ? 'true' : 'false'}
             onClick={() => setFilter('schedule')}
           >
             <span class="project-metric-label">{t('desktop.projects.schedulesToday')}</span>
@@ -239,6 +241,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; bots?: rea
           <button
             type="button"
             class={['project-metric-cell is-clickable', { 'is-active': filter() === 'failed' }]}
+            aria-pressed={filter() === 'failed' ? 'true' : 'false'}
             onClick={() => setFilter('failed')}
           >
             <span class="project-metric-label">{t('desktop.projects.schedulesFailed')}</span>

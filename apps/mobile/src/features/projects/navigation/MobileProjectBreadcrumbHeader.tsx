@@ -329,7 +329,7 @@ export function MobileProjectBreadcrumbHeader(props: {
               testID="projectViewer.quoteDoc"
               style={[styles.iconPill, { borderColor: c.border }]}
             >
-              <Reicon name="reply" color={c.textSecondary} size={14} boxSize={18} />
+              <Reicon name="atSign" color={c.textSecondary} size={14} boxSize={18} />
             </Pressable>
           ) : null}
 
