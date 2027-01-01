@@ -160,10 +160,18 @@
   width: 100%;
 }
 .setting-row .choices {
-  flex-shrink: 0;
   padding: 4px;
   border-radius: var(--radius-pill);
   background: var(--quiet);
+}
+.setting-row-choice {
+  flex-wrap: wrap;
+}
+.setting-row-choice > .setting-label {
+  flex: 1 1 240px;
+}
+.setting-row-choice > .choices {
+  flex-shrink: 0;
 }
 .setting-row .choices button:hover:not([aria-pressed="true"]) {
   background: var(--raised);

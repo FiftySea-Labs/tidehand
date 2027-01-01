@@ -61,7 +61,7 @@ const entries = defineSettingsSearch([
     fallbackAnchorId: 'general.lifecycle',
     titleKey: 'desktop.settingsGeneral.preventSystemSleep',
     sectionKey: 'desktop.settingsGeneral.desktopLifecycle',
-    descriptionKey: 'desktop.settingsGeneral.allowsTheDisplayToDim',
+    descriptionKey: 'desktop.settingsGeneral.sleepPreventionSearchDesc',
     synonymKeys: ['desktop.search.synonyms.background'],
     options: [
       { value: 'off', labelKey: 'desktop.settingsGeneral.sleepPreventionOff' },

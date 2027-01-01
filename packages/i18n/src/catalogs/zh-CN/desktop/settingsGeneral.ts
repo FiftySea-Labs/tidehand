@@ -148,6 +148,7 @@ export const zhCNDesktopSettingsGeneral: ExactTranslation<typeof enDesktopSettin
   'desktop.settingsGeneral.sleepPreventionAlways': '始终',
   'desktop.settingsGeneral.sleepPreventionOffDesc': '遵循系统休眠设置，电脑闲置时可正常进入休眠。',
   'desktop.settingsGeneral.sleepPreventionAlwaysDesc': '搭把手运行期间始终阻止系统自动休眠，屏幕仍可正常熄屏锁屏。',
+  'desktop.settingsGeneral.sleepPreventionSearchDesc': '按需选择关闭、仅运行期间或搭把手运行期间始终阻止系统自动休眠。',
   'desktop.settingsGeneral.previousRestartToDidNot':
     '上次重启更新至 {previousFailedVersion} 未生效，可重试或前往发布页手动安装。',
   'desktop.settingsGeneral.primaryAction': '主操作',

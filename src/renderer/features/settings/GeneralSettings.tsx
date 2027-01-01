@@ -390,7 +390,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                   onChange={(checked) => updateBehavior({ keepRunningInBackground: checked })}
                 />
               </div>
-              <div class="setting-row" data-setting-target="general.preventSleepDuringRuns">
+              <div class="setting-row setting-row-choice" data-setting-target="general.preventSleepDuringRuns">
                 <div class="setting-label">
                   <span>{t('desktop.settingsGeneral.preventSystemSleep')}</span>
                   <small class="muted">

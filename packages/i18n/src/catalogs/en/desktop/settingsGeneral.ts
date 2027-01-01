@@ -155,6 +155,8 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.sleepPreventionOffDesc': 'Follows system power settings and allows normal idle sleep.',
   'desktop.settingsGeneral.sleepPreventionAlwaysDesc':
     'Prevents idle system sleep whenever TideHand is running; the display can still dim and lock normally.',
+  'desktop.settingsGeneral.sleepPreventionSearchDesc':
+    'Choose whether to allow normal sleep, prevent sleep during active runs, or always keep the computer awake.',
   'desktop.settingsGeneral.previousRestartToDidNot':
     'Previous restart to {previousFailedVersion} did not apply. Try again or download manually from Releases.',
   'desktop.settingsGeneral.primaryAction': 'Primary action',
