@@ -14,31 +14,6 @@ export const botModalStyles = StyleSheet.create({
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  currentStrip: {
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    gap: 3,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  currentHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  effortBar: {
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  effortPills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  effortChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
   newPill: {
     flexDirection: 'row',
     alignItems: 'center',

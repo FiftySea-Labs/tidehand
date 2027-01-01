@@ -1,3 +1,4 @@
+import { MODEL_PICKER_PREFS_CAPABILITY } from '@tidehand/remote-protocol';
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { quotaRemainingPercentForModel } from '../../../shared/model-routing';
@@ -518,9 +519,15 @@ export function ModelPicker(props: {
 
   const isQuickGroup = () => source() === favoritesKey || source() === recentKey;
 
+  const canSyncPickerPrefs = () => {
+    if (!remote.isRemote()) return true;
+    const host = remote.activeHost();
+    return host?.effectiveAcl?.isOwner === true && Boolean(host.capabilities?.includes(MODEL_PICKER_PREFS_CAPABILITY));
+  };
+
   function pickChoice(choice: Choice) {
     if (!isSelected(choice)) props.onChange(choice.selection);
-    if (!remote.isRemote()) {
+    if (canSyncPickerPrefs()) {
       void invoke('models.recordRecent', { selection: choice.selection }).then(
         () => catalog.refresh(),
         () => {},
@@ -720,7 +727,7 @@ export function ModelPicker(props: {
                           </Show>
                         </span>
                       </button>
-                      <Show when={!remote.isRemote()}>
+                      <Show when={canSyncPickerPrefs()}>
                         <button
                           type="button"
                           class={['picker-star-btn', { 'is-starred': starred(), 'row-secondary': !starred() }]}

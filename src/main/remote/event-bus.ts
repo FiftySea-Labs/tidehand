@@ -800,26 +800,34 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     }
   }
 
-  let sidebarChangedTimer: ReturnType<typeof setTimeout> | undefined;
+  const hostStatusCoalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  function emitSidebarChanged(): void {
-    if (sidebarChangedTimer) return;
-    sidebarChangedTimer = setTimeout(() => {
-      sidebarChangedTimer = undefined;
+  function scheduleHostStatusCoalesced(type: 'sidebar.changed' | 'models.prefs_changed', ownerOnly: boolean): void {
+    if (hostStatusCoalesceTimers.has(type)) return;
+    const timer = setTimeout(() => {
+      hostStatusCoalesceTimers.delete(type);
       const ts = Date.now();
       for (const [deviceId, state] of devices.entries()) {
         if (!state.topics.has('host:status')) continue;
+        if (ownerOnly && options?.aclStore) {
+          const policy = resolvePolicyForDevice(deviceId);
+          if (!policy || !isOwnerPolicy(policy)) continue;
+        }
         deliverToDevice(deviceId, state, {
           kind: 'topic.event',
           topic: 'host:status',
           seq: nextSyntheticSeq(state, 'host:status'),
-          type: 'sidebar.changed',
+          type,
           payload: { ts },
         });
       }
     }, 180);
-    sidebarChangedTimer.unref?.();
+    timer.unref?.();
+    hostStatusCoalesceTimers.set(type, timer);
   }
+
+  const emitSidebarChanged = (): void => scheduleHostStatusCoalesced('sidebar.changed', false);
+  const emitModelPrefsChanged = (): void => scheduleHostStatusCoalesced('models.prefs_changed', true);
 
   function emitFlowsOverview(type: 'flow.run.changed' | 'schedule.changed', payload: Record<string, unknown>): void {
     if (devices.size === 0) return;
@@ -1074,10 +1082,8 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   }
 
   function close(): void {
-    if (sidebarChangedTimer) {
-      clearTimeout(sidebarChangedTimer);
-      sidebarChangedTimer = undefined;
-    }
+    for (const timer of hostStatusCoalesceTimers.values()) clearTimeout(timer);
+    hostStatusCoalesceTimers.clear();
     for (const deviceId of [...devices.keys()]) {
       disconnectDevice(deviceId);
     }
@@ -1160,6 +1166,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitProjectFsChanged,
     emitSessionMutation,
     emitSidebarChanged,
+    emitModelPrefsChanged,
     emitFlowsOverview,
     emitScheduleSelfHealed,
     emitScheduleRunChanged,

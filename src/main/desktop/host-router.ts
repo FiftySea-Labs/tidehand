@@ -434,7 +434,7 @@ export function createHostRouter(options: HostRouterOptions) {
             connections: [],
             models: [],
             routes: [],
-            pickerPrefs: { pinned: [], recent: [] },
+            pickerPrefs: { favorites: [], recent: [] },
             routingCapabilities: { remoteDevices: false, images: false },
             botInheritsFlow: true,
             runtimes: [],

@@ -671,12 +671,14 @@ export function ScheduleEditorModal(props: {
             </Pressable>
           </View>
           <InlineModelPickerContent
+            active={props.visible && subView === 'model'}
             language={props.language}
             catalog={modelCatalog}
             botSelection={modelOverride ?? targetDefaultSelection}
             hasOverride={Boolean(modelOverride)}
+            overrideTagLabel={tMobile(props.language, 'mobile.bots.modelPickerStatusScheduleOverride')}
             excludeOptInEfforts
-            allowClear
+            allowClear={Boolean(modelOverride)}
             clearLabel={tMobile(props.language, 'mobile.flows.followTargetDefault')}
             onClear={() => {
               setModelOverride(undefined);

@@ -44,6 +44,7 @@ import type {
   MobileChatMessage,
   MobileConversationItem,
   MobileModelCatalog,
+  MobileModelPickerPrefs,
 } from '../../features/bots/botChatStore';
 import type {
   MobileChannelSummary,
@@ -447,7 +448,11 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   retryGroupMemberRun: (runId: string) => Promise<void>;
   dismissGroupFailedRun: (groupSessionId: string, botId: string | undefined, runId: string) => Promise<void>;
   getGroupRound: (roundId: string) => Promise<MobileGroupRound | null>;
-  listModels: () => Promise<MobileModelCatalog>;
+  listModels: (options?: { forceRefresh?: boolean }) => Promise<MobileModelCatalog>;
+  toggleFavoriteModel: (
+    selection: Record<string, unknown>,
+  ) => Promise<{ prefs: MobileModelPickerPrefs; syncedToHost: boolean } | null>;
+  recordRecentModel: (selection: Record<string, unknown>) => Promise<MobileModelPickerPrefs | null>;
   selectBotModel: (botId: string, selection: Record<string, unknown>) => Promise<boolean> | Promise<void>;
   listControlActions: (params: {
     botId?: string;

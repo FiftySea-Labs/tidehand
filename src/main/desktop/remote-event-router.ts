@@ -169,6 +169,10 @@ export function mapRemoteTopicEventToRendererDispatch(
     };
   }
 
+  if (event.type === 'models.prefs_changed') {
+    return { scopes: ['model_connections', 'model_routes', 'models', 'model_settings'] };
+  }
+
   if (event.type === 'acl.updated') {
     return { scopes: ['remote_clients', 'bots', 'flows', 'group_chats'] };
   }

@@ -550,8 +550,8 @@ export function useEmbeddedBotChatNavigation(params: {
 
   const handleOpenModelPicker = useCallback(async () => {
     setShowModels(true);
-    const catalog = await listModels().catch(() => ({ connections: [], models: [], routes: [] }));
-    setModelCatalog(catalog);
+    const cached = await listModels().catch(() => ({ connections: [], models: [], routes: [] }));
+    setModelCatalog(cached);
   }, [listModels, setModelCatalog, setShowModels]);
 
   const ensureActiveSessionId = useCallback(

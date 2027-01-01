@@ -129,11 +129,14 @@ export function FlowPermissionSheet(props: {
       />
       <ModelPickerModal
         visible={showModel}
+        title={tMobile(props.language, 'mobile.flows.defaultModel')}
         language={props.language}
         catalog={props.modelCatalog ?? null}
         botSelection={flow.selection}
+        hasOverride={Boolean(flow.selection)}
+        overrideTagLabel={tMobile(props.language, 'mobile.bots.modelPickerStatusCustom')}
         excludeOptInEfforts
-        allowClear
+        allowClear={Boolean(flow.selection)}
         clearLabel={tMobile(props.language, 'mobile.flows.followWorkspaceDefault')}
         onClear={() => void saveModelSelection(null)}
         onSelect={(selection, options) => saveModelSelection(selection, options)}

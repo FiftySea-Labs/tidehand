@@ -1,5 +1,6 @@
 import {
   buildLegacySessionsOverviewFallback,
+  MODEL_PICKER_PREFS_CAPABILITY,
   RemoteProtocolError,
   type FlowStepExecutionState,
   type RemoteMessage,
@@ -43,6 +44,19 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
   const activeTimers = new Set<ReturnType<typeof setTimeout>>();
   const cancelledRuns = new Set<string>();
   const dismissedCache = new Map<string, UnifiedInboxItem>();
+  let demoPickerPrefs: { favorites: Array<Record<string, unknown>>; recent: Array<Record<string, unknown>> } = {
+    favorites: [
+      { kind: 'direct', connectionId: 'demo-conn-anthropic', modelId: 'claude-sonnet-4' },
+      { kind: 'direct', connectionId: 'demo-conn-antigravity', modelId: 'gemini-4-neon' },
+    ],
+    recent: [{ kind: 'direct', connectionId: 'demo-conn-anthropic', modelId: 'claude-sonnet-4' }],
+  };
+  const demoSelectionIdentity = (sel: Record<string, unknown>): string => {
+    if (sel.kind === 'direct') return `direct:${String(sel.connectionId ?? '')}:${String(sel.modelId ?? '')}`;
+    if (sel.kind === 'modelRoute') return `modelRoute:${String(sel.routeId ?? '')}`;
+    if (sel.kind === 'providerRoute') return `providerRoute:${String(sel.routeId ?? '')}:${String(sel.modelKey ?? '')}`;
+    return '';
+  };
 
   function schedule(fn: () => void, delayMs: number): void {
     if (closed) return;
@@ -764,7 +778,94 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
         return [] as T;
       case 'models.list':
       case 'models.catalog':
-        return { connections: [], providers: [], models: [], defaults: {} } as T;
+        return {
+          connections: [
+            { id: 'demo-conn-anthropic', name: 'Anthropic', kind: 'claude', enabled: true },
+            { id: 'demo-conn-antigravity', name: 'Antigravity', kind: 'antigravity', enabled: true },
+            { id: 'demo-conn-openai', name: 'OpenAI', kind: 'codex', enabled: true },
+          ],
+          models: [
+            {
+              id: 'claude-sonnet-4',
+              modelId: 'claude-sonnet-4',
+              name: 'Claude Sonnet 4',
+              connectionId: 'demo-conn-anthropic',
+              efforts: ['low', 'medium', 'high', 'xhigh'],
+              available: true,
+            },
+            {
+              id: 'claude-opus-5',
+              modelId: 'claude-opus-5',
+              name: 'Claude Opus 5',
+              connectionId: 'demo-conn-anthropic',
+              efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+              available: true,
+            },
+            {
+              id: 'gemini-4-neon',
+              modelId: 'gemini-4-neon',
+              name: 'Gemini 4 Neon',
+              connectionId: 'demo-conn-antigravity',
+              efforts: ['low', 'medium', 'high', 'xhigh'],
+              available: true,
+            },
+            {
+              id: 'gpt-5.4',
+              modelId: 'gpt-5.4',
+              name: 'GPT-5.4',
+              connectionId: 'demo-conn-openai',
+              efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+              fast: true,
+              available: true,
+            },
+          ],
+          routes: [
+            {
+              id: 'demo-route-writing',
+              name: tMobile(language, 'mobile.bots.route'),
+              kind: 'modelRoute',
+              enabled: true,
+              candidates: [
+                { connectionId: 'demo-conn-anthropic', modelId: 'claude-sonnet-4', enabled: true },
+                { connectionId: 'demo-conn-antigravity', modelId: 'gemini-4-neon', enabled: true },
+              ],
+            },
+          ],
+          pickerPrefs: {
+            favorites: [...demoPickerPrefs.favorites],
+            recent: [...demoPickerPrefs.recent],
+          },
+          selection: { kind: 'direct', connectionId: 'demo-conn-anthropic', modelId: 'claude-sonnet-4' },
+          botSelection: { kind: 'direct', connectionId: 'demo-conn-anthropic', modelId: 'claude-sonnet-4' },
+        } as T;
+      case 'models.toggleFavorite': {
+        const sel = (rawInput.selection ?? rawInput) as Record<string, unknown>;
+        const targetId = demoSelectionIdentity(sel);
+        if (targetId) {
+          const exists = demoPickerPrefs.favorites.some((item) => demoSelectionIdentity(item) === targetId);
+          demoPickerPrefs = {
+            ...demoPickerPrefs,
+            favorites: exists
+              ? demoPickerPrefs.favorites.filter((item) => demoSelectionIdentity(item) !== targetId)
+              : [sel, ...demoPickerPrefs.favorites].slice(0, 40),
+          };
+        }
+        return { favorites: [...demoPickerPrefs.favorites], recent: [...demoPickerPrefs.recent] } as T;
+      }
+      case 'models.recordRecent': {
+        const sel = (rawInput.selection ?? rawInput) as Record<string, unknown>;
+        const targetId = demoSelectionIdentity(sel);
+        if (targetId) {
+          demoPickerPrefs = {
+            ...demoPickerPrefs,
+            recent: [sel, ...demoPickerPrefs.recent.filter((item) => demoSelectionIdentity(item) !== targetId)].slice(
+              0,
+              8,
+            ),
+          };
+        }
+        return { favorites: [...demoPickerPrefs.favorites], recent: [...demoPickerPrefs.recent] } as T;
+      }
       case 'settings.getOverview':
         return {
           generatedAt: Date.now(),
@@ -876,6 +977,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
     'usage-v1',
     'capabilities-manage-v1',
     'settings-overview-v1',
+    MODEL_PICKER_PREFS_CAPABILITY,
     'flows',
     'schedules',
     'projects-v1',

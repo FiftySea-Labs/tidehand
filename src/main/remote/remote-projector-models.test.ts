@@ -199,3 +199,92 @@ test('models.list projection preserves Magpie supplierLabel and opaqueRoute for 
     ],
   );
 });
+
+test('projectRemoteResult(models.list) projects active owner pickerPrefs and strips dead or scrubbed entries', () => {
+  const projected = projectRemoteResult('models.list', {
+    connections: [
+      { id: 'conn-oa', name: 'OpenAI', kind: 'codex', enabled: true },
+      { id: 'conn-ag', name: 'Antigravity', kind: 'antigravity', enabled: true },
+      { id: 'conn-removed', name: 'Removed', kind: 'pi', enabled: false, removed: true },
+    ],
+    models: [
+      { id: 'gpt-5.4', modelKey: 'openai/gpt-5.4', connectionId: 'conn-oa', available: true },
+      { id: 'gemini-4', modelKey: 'google/gemini-4', connectionId: 'conn-ag', available: true },
+      { id: 'hidden-m', modelKey: 'google/hidden', connectionId: 'conn-ag', available: true, hidden: true },
+      { id: 'dead-m', modelKey: 'pi/dead', connectionId: 'conn-removed', available: true },
+    ],
+    routes: [
+      {
+        id: 'pool-oa',
+        name: 'OpenAI',
+        kind: 'providerRoute',
+        automatic: true,
+        enabled: true,
+        candidates: [{ connectionId: 'conn-oa', enabled: true }],
+      },
+      {
+        id: 'route-writing',
+        name: 'Writing',
+        kind: 'modelRoute',
+        enabled: true,
+        candidates: [{ connectionId: 'conn-ag', modelId: 'gemini-4', enabled: true }],
+      },
+      {
+        id: 'route-hidden-only',
+        name: 'Hidden Only Route',
+        kind: 'modelRoute',
+        enabled: true,
+        candidates: [{ connectionId: 'conn-ag', modelId: 'hidden-m', enabled: true }],
+      },
+    ],
+    pickerPrefs: {
+      favorites: [
+        { kind: 'providerRoute', routeId: 'pool-oa', modelKey: 'openai/gpt-5.4', secretExtra: 'strip-me' },
+        { kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4' },
+        { kind: 'modelRoute', routeId: 'route-writing' },
+        { kind: 'modelRoute', routeId: 'route-hidden-only' },
+        { kind: 'direct', connectionId: 'conn-ag', modelId: 'hidden-m' },
+        { kind: 'direct', connectionId: 'conn-removed', modelId: 'dead-m' },
+        { kind: 'providerRoute', routeId: 'pool-oa', modelKey: 'openai/non-existent' },
+      ],
+      recent: [
+        { kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4' },
+        { kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4' },
+      ],
+    },
+  }) as {
+    pickerPrefs?: { favorites: Array<Record<string, unknown>>; recent: Array<Record<string, unknown>> };
+  };
+
+  deepEqual(projected.pickerPrefs, {
+    favorites: [
+      { kind: 'providerRoute', routeId: 'pool-oa', modelKey: 'openai/gpt-5.4' },
+      { kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4' },
+      { kind: 'modelRoute', routeId: 'route-writing' },
+    ],
+    recent: [{ kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4' }],
+  });
+
+  // Non-owner ACL-scrubbed catalogs must NEVER carry owner pickerPrefs even if present on input.
+  const scrubbed = projectRemoteResult('models.list', {
+    connections: [],
+    connectionsScrubbed: true,
+    models: [{ id: 'gemini-4', modelId: 'gemini-4', name: 'Gemini 4', connectionId: 'conn-ag' }],
+    routes: [],
+    pickerPrefs: {
+      favorites: [{ kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4' }],
+      recent: [],
+    },
+  }) as Record<string, unknown>;
+  equal('pickerPrefs' in scrubbed, false);
+
+  // Direct mutation projection strips unknown fields cleanly.
+  const toggled = projectRemoteResult('models.toggleFavorite', {
+    favorites: [{ kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4', leakedPath: '/Users/dev' }],
+    recent: [{ kind: 'modelRoute', routeId: 'route-writing', secret: 'nope' }],
+  });
+  deepEqual(toggled, {
+    favorites: [{ kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4' }],
+    recent: [{ kind: 'modelRoute', routeId: 'route-writing' }],
+  });
+});

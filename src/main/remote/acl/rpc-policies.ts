@@ -622,6 +622,8 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'models.oauthStatus',
       'models.cancelOAuth',
       'models.commitOAuthConnection',
+      'models.toggleFavorite',
+      'models.recordRecent',
     ],
     OWNER_ONLY_ROLE,
   ),

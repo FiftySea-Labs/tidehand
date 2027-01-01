@@ -950,6 +950,7 @@ export function createCoreHost(
     domains,
     platform,
     recordModelConfigured: () => telemetry.recordOnboardingStep('model_configured'),
+    onModelPrefsChanged: () => remoteEventBus.emitModelPrefsChanged(),
   });
   const localHandlers = createHostLocalHandlers({
     root,

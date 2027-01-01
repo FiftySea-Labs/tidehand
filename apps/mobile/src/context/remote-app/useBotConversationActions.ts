@@ -1110,16 +1110,17 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [chatCtrlRef, removeQueuedRun],
   );
 
-  const { setConversationModelOverride, listModels, selectBotModel } = useBotModelActions({
-    chatCtrlRef,
-    activeHostRef,
-    hostAccessRevisions,
-    modelCatalogCache,
-    botsRef,
-    conversationsByBotRef,
-    setBots,
-    setConversationsByBot,
-  });
+  const { setConversationModelOverride, listModels, toggleFavoriteModel, recordRecentModel, selectBotModel } =
+    useBotModelActions({
+      chatCtrlRef,
+      activeHostRef,
+      hostAccessRevisions,
+      modelCatalogCache,
+      botsRef,
+      conversationsByBotRef,
+      setBots,
+      setConversationsByBot,
+    });
 
   return useMemo(
     () => ({
@@ -1146,6 +1147,8 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       steerOrQueueBotMessage,
       cancelRun,
       listModels,
+      toggleFavoriteModel,
+      recordRecentModel,
       selectBotModel,
     }),
     [
@@ -1172,6 +1175,8 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       steerOrQueueBotMessage,
       cancelRun,
       listModels,
+      toggleFavoriteModel,
+      recordRecentModel,
       selectBotModel,
     ],
   );

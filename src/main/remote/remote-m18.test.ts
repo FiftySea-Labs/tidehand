@@ -7,6 +7,7 @@ import {
   computeAllowlistHash,
   encodeBase64Url,
   isRemoteActionAllowed,
+  MODEL_PICKER_PREFS_CAPABILITY,
   openPushNotification,
   REMOTE_PROTOCOL_VERSION,
   type RemoteMessage,
@@ -37,7 +38,10 @@ function makeMemoryVault(): SecretVault {
   };
 }
 
-function createM18Harness(options?: { modelsList?: () => unknown }) {
+function createM18Harness(options?: {
+  modelsList?: () => unknown;
+  extraHandlers?: Record<string, (input: Data) => unknown>;
+}) {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-m18-'));
   const store = openWorkspace(root);
   const runtime = createRuntime(store);
@@ -59,6 +63,7 @@ function createM18Harness(options?: { modelsList?: () => unknown }) {
         ],
         routes: [{ id: 'r1', name: 'Owner Route' }],
       })),
+    ...(options?.extraHandlers ?? {}),
   };
 
   async function invokeHostAction(action: string, input: Data = {}): Promise<HostResponse> {
@@ -980,6 +985,113 @@ test('AC-M18-A2UI-ACL: non-owner cannot bypass ACL via mixed targets, flow run p
       `run:${momRunId}`,
     );
     assert.equal(syncedMomMsg?.uiBlocks?.[0]?.submittedAction?.name, 'confirm');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('AC-M18-MODEL-PICKER-PREFS: owner syncs pickerPrefs while non-owner is denied mutations and receives zero pickerPrefs or events', async () => {
+  const favorites: Array<Record<string, unknown>> = [
+    { kind: 'direct', connectionId: 'conn-1', modelId: 'claude-sonnet-4' },
+  ];
+  const recent: Array<Record<string, unknown>> = [];
+  const h = createM18Harness({
+    modelsList: () => ({
+      connections: [{ id: 'conn-1', name: 'Anthropic', kind: 'claude', enabled: true }],
+      models: [
+        {
+          id: 'claude-sonnet-4',
+          modelId: 'claude-sonnet-4',
+          name: 'Claude Sonnet 4',
+          connectionId: 'conn-1',
+          available: true,
+        },
+      ],
+      routes: [],
+      pickerPrefs: { favorites: [...favorites], recent: [...recent] },
+    }),
+    extraHandlers: {
+      'models.toggleFavorite': (input: Data) => {
+        const sel = (input.selection ?? input) as Record<string, unknown>;
+        favorites.push(sel);
+        return { favorites: [...favorites], recent: [...recent] };
+      },
+      'models.recordRecent': (input: Data) => {
+        const sel = (input.selection ?? input) as Record<string, unknown>;
+        recent.push(sel);
+        return { favorites: [...favorites], recent: [...recent] };
+      },
+    },
+  });
+  try {
+    const momWithCap: RemoteDeviceContext = {
+      ...h.momPhone,
+      capabilities: new Set([MODEL_PICKER_PREFS_CAPABILITY]),
+    };
+    const ownerWithCap: RemoteDeviceContext = {
+      ...h.ownerDev,
+      capabilities: new Set([MODEL_PICKER_PREFS_CAPABILITY]),
+    };
+    h.store.put(REMOTE_PRINCIPALS_TABLE, {
+      ...h.momPolicy,
+      capabilities: { ...h.momPolicy.capabilities, canSelectBotModel: true },
+    });
+
+    // Non-owner models.list scrubs owner pickerPrefs completely.
+    const momModels = await h.gateway.dispatchInvoke(momWithCap, 'models.list', {});
+    assert.equal(momModels.ok, true);
+    assert.equal('pickerPrefs' in (momModels.value as Record<string, unknown>), false);
+
+    // Non-owner cannot invoke models.toggleFavorite or models.recordRecent.
+    const momToggle = await h.gateway.dispatchInvoke(momWithCap, 'models.toggleFavorite', {
+      selection: { kind: 'direct', connectionId: 'conn-1', modelId: 'claude-sonnet-4' },
+    });
+    assert.equal(momToggle.ok, false);
+    assert.equal(momToggle.error.code, 'ACL_FORBIDDEN');
+
+    const momRecent = await h.gateway.dispatchInvoke(momWithCap, 'models.recordRecent', {
+      selection: { kind: 'direct', connectionId: 'conn-1', modelId: 'claude-sonnet-4' },
+    });
+    assert.equal(momRecent.ok, false);
+    assert.equal(momRecent.error.code, 'ACL_FORBIDDEN');
+
+    // Owner receives pickerPrefs and can invoke both mutations.
+    const ownerModels = await h.gateway.dispatchInvoke(ownerWithCap, 'models.list', {});
+    assert.equal(ownerModels.ok, true);
+    assert.deepEqual((ownerModels.value as { pickerPrefs?: unknown }).pickerPrefs, {
+      favorites: [{ kind: 'direct', connectionId: 'conn-1', modelId: 'claude-sonnet-4' }],
+      recent: [],
+    });
+
+    const ownerToggle = await h.gateway.dispatchInvoke(ownerWithCap, 'models.toggleFavorite', {
+      selection: { kind: 'direct', connectionId: 'conn-1', modelId: 'claude-sonnet-4' },
+    });
+    assert.equal(ownerToggle.ok, true);
+
+    const ownerRecent = await h.gateway.dispatchInvoke(ownerWithCap, 'models.recordRecent', {
+      selection: { kind: 'direct', connectionId: 'conn-1', modelId: 'claude-sonnet-4' },
+    });
+    assert.equal(ownerRecent.ok, true);
+
+    // Owner-only eventBus.emitModelPrefsChanged delivers strictly to owner devices, never to non-owner devices.
+    const ownerEvents: RemoteMessage[] = [];
+    const momEvents: RemoteMessage[] = [];
+    h.gateway.eventBus.registerSink(h.ownerDev.deviceId, (msg) => ownerEvents.push(msg));
+    h.gateway.eventBus.registerSink(h.momPhone.deviceId, (msg) => momEvents.push(msg));
+    h.gateway.eventBus.subscribe(h.ownerDev.deviceId, (msg) => ownerEvents.push(msg), ['host:status']);
+    h.gateway.eventBus.subscribe(h.momPhone.deviceId, (msg) => momEvents.push(msg), ['host:status']);
+    h.gateway.eventBus.emitModelPrefsChanged();
+    // real-wait: wait for the 180ms coalesced host:status flush window in RemoteEventBus
+    await new Promise((r) => setTimeout(r, 240));
+
+    assert.equal(
+      ownerEvents.some((m) => m.kind === 'topic.event' && m.type === 'models.prefs_changed'),
+      true,
+    );
+    assert.equal(
+      momEvents.some((m) => m.kind === 'topic.event' && m.type === 'models.prefs_changed'),
+      false,
+    );
   } finally {
     h.cleanup();
   }

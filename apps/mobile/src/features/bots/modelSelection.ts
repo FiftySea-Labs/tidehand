@@ -367,7 +367,7 @@ export function filterActiveModelCatalog(catalog: MobileModelCatalog | null): Mo
     return true;
   });
   const activeRoutes = (catalog.routes ?? []).filter((r) => {
-    if (r.enabled === false || r.available === false) return false;
+    if (r.enabled === false || r.available === false || r.removed === true) return false;
     if (Array.isArray(r.connectionIds) && r.connectionIds.length > 0) {
       return r.connectionIds.some((id) => activeConnIds.has(id));
     }
@@ -473,33 +473,59 @@ export function resolveEffectiveModelSelection(params: {
 
   if (raw.kind === 'providerRoute' || raw.kind === 'modelRoute') {
     const routeId = typeof raw.routeId === 'string' ? raw.routeId : '';
-    const selectionKey = routeId ? `route:${routeId}` : undefined;
+    const modelKey = typeof raw.modelKey === 'string' && raw.modelKey.trim() ? raw.modelKey.trim() : undefined;
+    const selectionKey =
+      raw.kind === 'providerRoute' && routeId && modelKey
+        ? `providerRoute:${routeId}:${modelKey}`
+        : routeId
+          ? `route:${routeId}`
+          : undefined;
     const matchedRoute = (filtered?.routes ?? []).find((r) => r.id === routeId);
-    const modelKey = typeof raw.modelKey === 'string' ? raw.modelKey : undefined;
     if (matchedRoute) {
       const primaryConnId =
         matchedRoute.candidates?.find((c) => c.enabled !== false && connById.has(c.connectionId))?.connectionId ??
         matchedRoute.connectionIds?.find((id) => connById.has(id));
       const primaryConn = primaryConnId ? connById.get(primaryConnId) : undefined;
       const streamingMode = primaryConn?.pluginCapabilities?.streamingMode;
+      const matchedPoolModel =
+        raw.kind === 'providerRoute' && modelKey
+          ? (filtered?.models ?? []).find(
+              (m) =>
+                m.modelKey === modelKey &&
+                (!m.connectionId ||
+                  matchedRoute.candidates?.some((c) => c.enabled !== false && c.connectionId === m.connectionId) ||
+                  matchedRoute.connectionIds?.includes(m.connectionId)),
+            )
+          : undefined;
+      const poolModelLabel = matchedPoolModel?.label || matchedPoolModel?.name;
+      const isScrubbed = filtered?.connectionsScrubbed === true || (filtered?.connections.length ?? 0) === 0;
+      const poolModelUnavailable =
+        raw.kind === 'providerRoute' && Boolean(modelKey) && Boolean(filtered) && !isScrubbed && !matchedPoolModel;
       return {
         selectionKey,
         selection: raw,
-        label: modelKey ? `${matchedRoute.name} · ${modelKey.split('/').pop() ?? modelKey}` : matchedRoute.name,
-        providerName: tMobile(language, 'mobile.bots.route'),
+        label:
+          raw.kind === 'providerRoute' && modelKey
+            ? poolModelLabel || modelKey.split('/').slice(1).join('/') || modelKey
+            : matchedRoute.name,
+        providerName: raw.kind === 'providerRoute' ? matchedRoute.name : tMobile(language, 'mobile.bots.route'),
         ...(streamingMode ? { streamingMode } : {}),
         ...(primaryConn?.kind === 'acp-plugin' ? { isAcpPlugin: true } : {}),
         ...(primaryConn?.presetId === 'deepseek-harness' ? { isDeepSeekHarness: true } : {}),
         effort,
         fast,
         source,
-        unavailable: false,
+        unavailable: poolModelUnavailable,
       };
     }
     return {
       selectionKey,
       selection: raw,
-      label: modelKey?.split('/').pop() || routeId || tMobile(language, 'mobile.bots.unavailableRoute'),
+      label:
+        modelKey?.split('/').slice(1).join('/') ||
+        modelKey ||
+        routeId ||
+        tMobile(language, 'mobile.bots.unavailableRoute'),
       providerName: tMobile(language, 'mobile.bots.route'),
       effort,
       fast,

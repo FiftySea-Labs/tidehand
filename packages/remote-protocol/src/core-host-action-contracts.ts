@@ -1005,6 +1005,20 @@ export interface CoreHostActionSchemaMap {
       [key: string]: unknown;
     };
   };
+  'models.toggleFavorite': {
+    input: { selection: Record<string, unknown> };
+    output: {
+      favorites: Array<Record<string, unknown>>;
+      recent: Array<Record<string, unknown>>;
+    };
+  };
+  'models.recordRecent': {
+    input: { selection: Record<string, unknown> };
+    output: {
+      favorites: Array<Record<string, unknown>>;
+      recent: Array<Record<string, unknown>>;
+    };
+  };
   'controlActions.list': {
     input: { botId?: string; sessionId?: string; runId?: string };
     output: ControlActionSummaryDto[];
