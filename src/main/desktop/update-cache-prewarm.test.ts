@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { openWorkspace } from '../storage/sqlite';
+import { createUpdateService } from './updater';
 import {
   BASE_VERSION_MARKER_FILE,
   parseManifestArtifactDigest,
@@ -82,7 +84,12 @@ test('prewarmUpdateCacheBaseline performs resumable Range download, verifies SHA
       }
       if (url.endsWith(`/${target.artifactName}`)) {
         sawRangeHeader = String((init?.headers as Record<string, string>)?.range ?? '');
-        const slice = payload.subarray(10);
+        const slice = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const byte of payload.subarray(10)) controller.enqueue(Uint8Array.of(byte));
+            controller.close();
+          },
+        });
         return new Response(slice, {
           status: 206,
           headers: { 'content-range': `bytes 10-${payload.byteLength - 1}/${payload.byteLength}` },
@@ -128,7 +135,7 @@ test('prewarmUpdateCacheBaseline performs resumable Range download, verifies SHA
   }
 });
 
-test('prewarmUpdateCacheBaseline rejects SHA-512 mismatch and skips when a real download is in flight', async () => {
+test('prewarmUpdateCacheBaseline rejects SHA-512 mismatch and honors cancellation before fetch', async () => {
   const cacheDir = mkdtempSync(join(tmpdir(), 'tidehand-prewarm-fail-'));
   try {
     const skipped = await prewarmUpdateCacheBaseline({
@@ -138,13 +145,13 @@ test('prewarmUpdateCacheBaseline rejects SHA-512 mismatch and skips when a real 
       mirrorUrl: 'https://ota.tidehand.app/desktop',
       platform: 'darwin',
       arch: 'arm64',
-      isDownloadInFlight: () => true,
+      signal: AbortSignal.abort(),
       fetchImpl: async () => {
         throw new Error('should not fetch while download in flight');
       },
     });
-    equal(skipped.status, 'skipped');
-    equal(skipped.reason, 'download_in_flight');
+    equal(skipped.status, 'aborted');
+    equal(skipped.reason, 'signal_aborted');
 
     const badFetch: typeof fetch = async (input) => {
       const url = String(input);
@@ -168,6 +175,149 @@ test('prewarmUpdateCacheBaseline rejects SHA-512 mismatch and skips when a real 
     equal(badRes.status, 'skipped');
     equal(badRes.reason, 'sha512_mismatch');
     equal(existsSync(join(cacheDir, 'update.zip')), false);
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test('pre-warm cancels a stalled reader and rejects oversized archives before commit', async () => {
+  for (const overflow of [false, true]) {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'tidehand-prewarm-interrupt-'));
+    const controller = new AbortController();
+    let cancelled = false;
+    try {
+      const result = await prewarmUpdateCacheBaseline({
+        cacheDir,
+        currentVersion: '0.1.38',
+        channel: 'stable',
+        mirrorUrl: 'https://example.invalid',
+        platform: 'darwin',
+        arch: 'arm64',
+        signal: controller.signal,
+        fetchImpl: async (url) => {
+          if (String(url).endsWith('.yml')) {
+            return new Response(
+              'version: 0.1.38\nfiles:\n  - url: TideHand-0.1.38-mac-arm64.zip\n    sha512: BADHASH==\n    size: 5\n',
+            );
+          }
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(stream) {
+                stream.enqueue(Buffer.alloc(overflow ? 6 : 1));
+                if (!overflow) setImmediate(() => controller.abort());
+              },
+              cancel() {
+                cancelled = true;
+              },
+            }),
+          );
+        },
+      });
+      equal(result.status, overflow ? 'skipped' : 'aborted');
+      equal(cancelled, true);
+      if (overflow) equal(result.reason, 'size_exceeded');
+      equal(existsSync(join(cacheDir, 'update.zip')), false);
+      equal(existsSync(join(cacheDir, BASE_VERSION_MARKER_FILE)), false);
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('baseline chunks do not read preferences or workloads and a late blockmap cannot overwrite a new one', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  for (const count of [1, 16, 1024]) {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'tidehand-chunks-'));
+    const hash = createHash('sha512').update(Buffer.alloc(count)).digest('base64');
+    const store = openWorkspace(cacheDir);
+    const read = t.mock.method(store, 'get');
+    let workloads = 0;
+    let work: ReturnType<typeof prewarmUpdateCacheBaseline> | undefined;
+    const updater = createUpdateService({
+      currentVersion: '0.1.45',
+      isPackaged: true,
+      store,
+      getActiveRunCount: () => ++workloads,
+      openExternalUrl: async () => {},
+      prewarmDelayMs: 1,
+      prewarmBaseline: (signal, channel) => {
+        work = prewarmUpdateCacheBaseline({
+          cacheDir,
+          currentVersion: '0.1.45',
+          channel,
+          signal,
+          platform: 'darwin',
+          arch: 'arm64',
+          mirrorUrl: 'https://example.invalid',
+          fetchImpl: async (url) => {
+            if (String(url).endsWith('.yml')) {
+              return new Response(
+                `version: 0.1.45\nfiles:\n  - url: TideHand-0.1.45-mac-arm64.zip\n    sha512: ${hash}\n    size: ${count}\n`,
+              );
+            }
+            if (String(url).endsWith('.blockmap')) {
+              updater.applyNativeEvent('downloading');
+              writeFileSync(join(cacheDir, 'current.blockmap'), 'new');
+              return new Response('old');
+            }
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(stream) {
+                  for (let i = 0; i < count; i++) stream.enqueue(Uint8Array.of(0));
+                  stream.close();
+                },
+              }),
+            );
+          },
+        });
+        return work;
+      },
+    });
+    try {
+      updater.startBackgroundPolling();
+      t.mock.timers.tick(1);
+      ok(work);
+      equal((await work).status, 'prewarmed');
+      equal(read.mock.callCount(), 1);
+      equal(workloads, 0);
+      equal(readFileSync(join(cacheDir, 'current.blockmap'), 'utf8'), 'new');
+    } finally {
+      updater.dispose();
+      store.close();
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('cancellation during verification leaves the complete partial archive available for resumption', async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), 'tidehand-verify-cancel-'));
+  const controller = new AbortController();
+  try {
+    const payload = Buffer.alloc(256 * 1024);
+    const hash = createHash('sha512').update(payload).digest('base64');
+    writeFileSync(join(cacheDir, 'update.zip.prewarm'), payload);
+    const result = await prewarmUpdateCacheBaseline({
+      cacheDir,
+      currentVersion: '0.1.45',
+      channel: 'stable',
+      platform: 'darwin',
+      arch: 'arm64',
+      signal: controller.signal,
+      mirrorUrl: 'https://example.invalid',
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('.yml')) {
+          return new Response(
+            `version: 0.1.45\nfiles:\n  - url: TideHand-0.1.45-mac-arm64.zip\n    sha512: ${hash}\n    size: ${payload.length}\n`,
+          );
+        }
+        setImmediate(() => controller.abort());
+        return new Response(null, { status: 416 });
+      },
+    });
+    equal(result.status, 'aborted');
+    equal(existsSync(join(cacheDir, 'update.zip.prewarm')), true);
+    equal(existsSync(join(cacheDir, 'update.zip')), false);
+    equal(existsSync(join(cacheDir, BASE_VERSION_MARKER_FILE)), false);
   } finally {
     rmSync(cacheDir, { recursive: true, force: true });
   }

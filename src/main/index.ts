@@ -799,10 +799,6 @@ async function startDesktopApp() {
     shutdownTimeoutMs: SHUTDOWN_TIMEOUT_MS,
     previousUpdateOutcome,
     getActiveTerminalCount: () => workbench.getActiveTerminalCount(),
-    isDownloadInFlight: () => {
-      const s = host?.updates.getState().status;
-      return s === 'downloading' || s === 'superseding' || s === 'installing';
-    },
     onLog: (level, message, data) => {
       if (level === 'fatal') mainLog.fatal(message, data);
       else if (level === 'warn') mainLog.warn(message, data);

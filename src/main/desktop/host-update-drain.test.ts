@@ -649,3 +649,76 @@ test('createHostUpdatesBridge avoids mutual recursion between updates.getState a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('pre-warm, tray and idle checks avoid readiness reads and download subscribers share snapshots', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 100_000 });
+  const sent: number[] = [];
+  const dir = makeTempDir('tidehand-progress-');
+  const store = openWorkspace(dir);
+  let reads = 0;
+  const signals: AbortSignal[] = [];
+  const backend = makeFakeBackend({});
+  const bridge = createHostUpdatesBridge({
+    store,
+    currentVersion: '0.1.45',
+    isPackaged: true,
+    getActiveRunCount: () => {
+      reads++;
+      return 0;
+    },
+    getActiveFileTransferCount: () => 0,
+    getActiveRuntimeDownloadCount: () => 0,
+    isBrowserTakeoverActive: () => false,
+    isRemoteInteractiveActive: () => false,
+    updateHooks: { prewarmBaseline: async (signal) => signals.push(signal) },
+    updateBackend: {
+      ...backend,
+      async download(_config, progress) {
+        assert.equal(signals[0]?.aborted, true);
+        const before = reads;
+        for (let i = 1; i <= 100; i++) {
+          progress?.({ percent: i, transferredBytes: i, totalBytes: 100, bytesPerSecond: 100 });
+        }
+        assert.equal(reads, before);
+        t.mock.timers.tick(250);
+        assert.equal(reads, before + 1);
+        t.mock.timers.tick(250);
+        assert.equal(sent.at(-1), 100);
+        progress?.({ percent: 0, transferredBytes: 0, totalBytes: 100, bytesPerSecond: 0, attempt: 2 });
+        assert.equal(sent.at(-1), 0);
+        progress?.({ percent: 1, transferredBytes: 1, totalBytes: 100, bytesPerSecond: 1, attempt: 2 });
+        t.mock.timers.tick(250);
+        t.mock.timers.tick(250);
+        assert.equal(sent.at(-1), 1);
+        return { release: { version: '0.1.46' } };
+      },
+    },
+    pauseScheduler: () => {},
+    resumeScheduler: () => {},
+    emitHostUpdateState: (state) => {
+      if (state.downloadProgress) sent.push(state.downloadProgress.percent);
+    },
+    emitHostRestarting: () => {},
+    onChange: () => {},
+  });
+  try {
+    await bridge.updates.handlers['updates.setPreferences']!({ autoCheck: false, autoInstallOnIdle: false });
+    reads = 0;
+    bridge.updates.startBackgroundPolling();
+    t.mock.timers.tick(60_000);
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0]?.aborted, false);
+    assert.equal((await bridge.updates.maybeInstallOnIdle()).blockReason, 'disabled');
+    assert.equal(bridge.getDownloadedVersion(), undefined);
+    assert.equal(reads, 0);
+    assert.equal((await bridge.updates.downloadAvailableUpdate()).status, 'downloaded');
+    reads = 0;
+    assert.equal(bridge.getDownloadedVersion(), '0.1.46');
+    t.mock.timers.tick(500);
+    assert.equal(reads, 0);
+  } finally {
+    bridge.dispose();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

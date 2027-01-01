@@ -384,9 +384,38 @@ export function queryQueuedRuns(store: Store): Run[] {
   });
 }
 
+// SQLite may otherwise scan every run body for multi-status IN predicates.
+const missingStatusIndex = new WeakSet<DatabaseSync>();
+
+function getRunStatusRow(db: DatabaseSync, sql: string, params: readonly string[]) {
+  if (!missingStatusIndex.has(db)) {
+    try {
+      const indexedSql = sql.replace('FROM records', 'FROM records INDEXED BY idx_records_runs_status_created');
+      return prepareCached(db, indexedSql).get(...params);
+    } catch (error) {
+      if (!(error instanceof Error && error.message.includes('no such index: idx_records_runs_status_created'))) {
+        throw error;
+      }
+      missingStatusIndex.add(db);
+      console.warn('Missing idx_records_runs_status_created, falling back to unindexed run status queries');
+    }
+  }
+  return prepareCached(db, sql).get(...params);
+}
+
 /** Counts runs matching any status in `statuses` without JSON parsing. */
 export function countRunsByStatuses(store: Store, statuses: readonly string[]): number {
   if (statuses.length === 0) return 0;
+  const db = getDb(store);
+  if (db) {
+    const placeholders = statuses.map(() => '?').join(',');
+    const row = getRunStatusRow(
+      db,
+      `SELECT COUNT(*) AS cnt FROM records WHERE scope = 'runs' AND json_extract(body, '$.status') IN (${placeholders})`,
+      statuses,
+    );
+    return Number(row?.cnt ?? 0);
+  }
   return countIndexedRecords(store, {
     scope: STORE_TABLES.runs,
     where: [{ op: 'in', path: 'status', values: statuses }],
@@ -1036,7 +1065,7 @@ export function hasActiveScheduleRun(store: Store, scheduleId: string): boolean 
   const db = getDb(store);
   if (db) {
     const statusList = ACTIVE_RUN_STATUS_LIST.map((s) => `'${s}'`).join(', ');
-    const row = prepareCached(
+    const row = getRunStatusRow(
       db,
       `SELECT 1 FROM records
          WHERE scope = 'runs'
@@ -1044,7 +1073,8 @@ export function hasActiveScheduleRun(store: Store, scheduleId: string): boolean 
            AND json_extract(body, '$.request.trigger') = 'schedule'
            AND json_extract(body, '$.request.origin.scheduleId') = ?
          LIMIT 1`,
-    ).get(scheduleId);
+      [scheduleId],
+    );
     return Boolean(row);
   }
   const activeSet = new Set<string>(ACTIVE_RUN_STATUS_LIST);
@@ -1066,14 +1096,15 @@ export function countActiveOutboundMcpRuns(store: Store, grantId: string): numbe
   const db = getDb(store);
   if (db) {
     const statusList = ACTIVE_RUN_STATUS_LIST.map((s) => `'${s}'`).join(', ');
-    const row = prepareCached(
+    const row = getRunStatusRow(
       db,
       `SELECT COUNT(*) AS cnt FROM records
          WHERE scope = 'runs'
            AND json_extract(body, '$.status') IN (${statusList})
            AND json_extract(body, '$.request.origin.kind') = 'outbound_mcp'
            AND json_extract(body, '$.request.origin.grantId') = ?`,
-    ).get(grantId) as { cnt?: number } | undefined;
+      [grantId],
+    ) as { cnt?: number } | undefined;
     return Number(row?.cnt ?? 0);
   }
   const activeSet = new Set<string>(ACTIVE_RUN_STATUS_LIST);

@@ -32,7 +32,7 @@ export interface HostUpdateServiceOptions {
   isMacApplicationsFolderOk?: () => boolean;
   pauseScheduler?: () => void;
   resumeScheduler?: () => void;
-  onStateBroadcast?: (state: RemoteHostUpdateState) => void;
+  onStateBroadcast?: (state: RemoteHostUpdateState, fromUpdater: boolean) => void;
   onRestartingBroadcast?: (payload: RemoteHostRestartingEventPayload) => void;
   initialOutcome?: RemoteHostUpdateOutcome;
   applyDelayMs?: number;
@@ -127,6 +127,16 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
   let lastBroadcastStatus = '';
   let lastBroadcastPendingPhase = '';
   let lastBroadcastPercent = -1;
+  let lastAttempt = 1;
+  let trailingProgress: UpdateState | undefined;
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearTrailingProgress(): void {
+    if (progressTimer) clearTimeout(progressTimer);
+    progressTimer = undefined;
+    trailingProgress = undefined;
+  }
+
   let disposed = false;
 
   function checkMacSignedOnce(): boolean | undefined {
@@ -245,26 +255,39 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
     };
   }
 
-  function broadcastState(force = false): void {
+  function broadcastState(force = false, base?: UpdateState): void {
     if (disposed || !options.onStateBroadcast) return;
-    const snap = buildState();
+    const snap = buildState(base);
     const pendingPhase = snap.pendingRestart?.phase ?? '';
     const pct = snap.downloadProgress?.percent ?? -1;
     const t = now();
-    const stateTransition = snap.status !== lastBroadcastStatus || pendingPhase !== lastBroadcastPendingPhase;
-    const progressAdvanced =
-      pct >= 0 &&
-      (lastBroadcastPercent < 0 ||
-        pct >= 100 ||
-        Math.abs(pct - lastBroadcastPercent) >= PROGRESS_BROADCAST_MIN_DELTA_PCT) &&
-      t - lastBroadcastAt >= PROGRESS_BROADCAST_MIN_INTERVAL_MS;
-
-    if (!force && !stateTransition && !progressAdvanced) return;
+    const attempt = base?.downloadProgress?.attempt ?? 1;
+    const transition = snap.status !== lastBroadcastStatus || pendingPhase !== lastBroadcastPendingPhase;
+    if (!force && !transition && attempt === lastAttempt) {
+      if (!base?.downloadProgress) return;
+      const remaining = PROGRESS_BROADCAST_MIN_INTERVAL_MS - (t - lastBroadcastAt);
+      const smallDelta = pct < 100 && Math.abs(pct - lastBroadcastPercent) < PROGRESS_BROADCAST_MIN_DELTA_PCT;
+      if (remaining > 0 || smallDelta) {
+        trailingProgress = base;
+        if (!progressTimer) {
+          progressTimer = setTimeout(
+            () => {
+              if (trailingProgress) broadcastState(true, trailingProgress);
+            },
+            remaining > 0 ? remaining : PROGRESS_BROADCAST_MIN_INTERVAL_MS,
+          );
+          progressTimer.unref?.();
+        }
+        return;
+      }
+    }
+    clearTrailingProgress();
+    lastAttempt = attempt;
     lastBroadcastAt = t;
     lastBroadcastStatus = snap.status;
     lastBroadcastPendingPhase = pendingPhase;
     lastBroadcastPercent = pct;
-    options.onStateBroadcast(snap);
+    options.onStateBroadcast(snap, base !== undefined);
   }
 
   function failPendingPlan(errorCode: string): void {
@@ -421,6 +444,10 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
   const unsubscribeUpdater = options.updater.subscribe((next) => {
     if (disposed) return;
     const plan = pendingPlan;
+    if (plan && next.status === 'idle') {
+      failPendingPlan('UPDATE_VERSION_CHANGED');
+      return;
+    }
     if (plan && plan.phase === 'downloading') {
       if (next.status === 'downloaded') {
         const downloadedVersion = next.downloadedRelease?.version ?? next.availableRelease?.version;
@@ -436,7 +463,7 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
         return;
       }
     }
-    broadcastState(false);
+    broadcastState(false, next);
   });
 
   async function handleDownload(): Promise<RemoteHostUpdateState> {
@@ -583,6 +610,7 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
   function dispose(): void {
     disposed = true;
     unsubscribeUpdater();
+    clearTrailingProgress();
     clearDrainTimer();
     clearApplyTimer();
     pendingPlan = null;

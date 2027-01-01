@@ -344,7 +344,8 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('attachments.')) {
     return ['attachments'];
   }
-  if (action.startsWith('settings.') || action.startsWith('updates.')) {
+  if (action.startsWith('updates.')) return ['settings', 'updates'];
+  if (action.startsWith('settings.')) {
     return ['settings'];
   }
   return null;

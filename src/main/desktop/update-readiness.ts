@@ -95,6 +95,16 @@ export function evaluateUpdateReadiness(input: UpdateReadinessInput): UpdateRead
   };
 }
 
+export function getIdleUpdateEligibilityBlocker(
+  input: Pick<IdleAutoInstallInput, 'enabled' | 'status' | 'isInstalling' | 'suppressedByFailure'>,
+): IdleAutoInstallBlockReason | null {
+  if (!input.enabled) return 'disabled';
+  if (input.status !== 'downloaded') return 'not_downloaded';
+  if (input.isInstalling) return 'relaunching';
+  if (input.suppressedByFailure) return 'suppressed_previous_failure';
+  return null;
+}
+
 /**
  * Determines whether an opt-in unattended idle auto-relaunch may proceed right now.
  * Returns `null` when safe to launch, or a deterministic block reason otherwise.
@@ -104,10 +114,8 @@ export function getIdleAutoInstallBlockReason(input: IdleAutoInstallInput): Idle
   const busyQuietPeriodMs = input.busyQuietPeriodMs ?? AUTO_UPDATE_BUSY_QUIET_PERIOD_MS;
   const resumeCooldownMs = input.resumeCooldownMs ?? AUTO_UPDATE_RESUME_COOLDOWN_MS;
 
-  if (!input.enabled) return 'disabled';
-  if (input.status !== 'downloaded') return 'not_downloaded';
-  if (input.isInstalling) return 'relaunching';
-  if (input.suppressedByFailure) return 'suppressed_previous_failure';
+  const blocker = getIdleUpdateEligibilityBlocker(input);
+  if (blocker) return blocker;
   if (input.readiness.reasons.includes('move_to_applications_required')) {
     return 'move_to_applications_required';
   }

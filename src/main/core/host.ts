@@ -689,7 +689,7 @@ export function createCoreHost(
     resumeScheduler: () => void (awake && !closed && scheduler.resume()),
     emitHostUpdateState: (state) => remoteEventBus.emitHostUpdateState(state),
     emitHostRestarting: (payload) => remoteEventBus.emitHostRestarting(payload),
-    onChange,
+    onChange: (progressOnly) => onChange(progressOnly ? { scopes: ['updates'] } : undefined),
   });
   const updates = updatesBridge.updates;
 
@@ -756,6 +756,7 @@ export function createCoreHost(
     }
     remoteEventBus.emitScheduleRunChanged(run, event.type);
     if (event.type === 'preparing' || event.type === 'started' || event.type === 'settled') {
+      updates.noteRunActivity();
       remoteService.reconcilePowerBlocker();
       reconcileRunPowerBlocker();
     }

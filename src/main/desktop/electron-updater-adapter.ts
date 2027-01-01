@@ -55,7 +55,7 @@ export interface UpdateBackend {
     config: UpdateBackendConfig,
     onProgress?: (progress: UpdateDownloadProgress) => void,
   ): Promise<{ release?: UpdateReleaseInfo }>;
-  cancelDownload?(): void;
+  cancelDownload?(invalidateCandidate?: boolean): void;
   prepareInstall?(): Promise<void>;
   quitAndInstall(options?: UpdateQuitAndInstallOptions): void | Promise<void>;
 }
@@ -360,7 +360,30 @@ export async function createElectronUpdaterBackend(
   let activeToken: ElectronUpdaterCancellationToken | undefined;
   let activeProvider: 'mirror' | 'github' | 'custom' = 'github';
   let lastCheckedCurrentVersion = '0.0.0';
-  let downloadCancelled = false;
+  let generation = 0;
+  let artifactGeneration: number | undefined;
+  let checkedChannel: UpdateChannel | undefined;
+  let nativeOperation: Promise<unknown> | undefined;
+
+  // Electron shares its check promise and emits progress without a request ID.
+  // Let cancelled native work settle before configuring another channel.
+  async function runNative<T>(operation: () => Promise<T>, request: number): Promise<T> {
+    while (nativeOperation) {
+      await nativeOperation.catch(() => undefined);
+      if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
+    }
+    if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
+    const pending = operation();
+    nativeOperation = pending;
+    try {
+      const result = await pending;
+      if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
+      return result;
+    } finally {
+      nativeOperation = undefined;
+    }
+  }
+
   let lastRelease: UpdateReleaseInfo | undefined;
   let downloadedFilePath: string | undefined;
   let downloadedFileSize: number | undefined;
@@ -428,6 +451,7 @@ export async function createElectronUpdaterBackend(
     repairedDownloadOnce = true;
     let files: unknown;
     try {
+      artifactGeneration = generation;
       files = await adapter!.downloadUpdate(activeToken);
     } catch (error) {
       cachedArtifactStatus = 'corrupted';
@@ -448,6 +472,7 @@ export async function createElectronUpdaterBackend(
   }
 
   adapter.on('update-downloaded', (raw: unknown) => {
+    if (artifactGeneration !== generation || activeToken?.cancelled) return;
     if (raw && typeof raw === 'object' && 'downloadedFile' in raw) {
       recordDownloadedArtifact((raw as { downloadedFile?: unknown }).downloadedFile);
     }
@@ -507,17 +532,25 @@ export async function createElectronUpdaterBackend(
       if (config.sourceMode === 'disabled') {
         return { available: false };
       }
-      let providerUsed = configureFeed(config, false);
+      const request = generation;
+      checkedChannel = undefined;
+      lastRelease = undefined;
+      let providerUsed = activeProvider;
       let outcome: Awaited<ReturnType<ElectronUpdaterLike['checkForUpdates']>>;
       try {
-        outcome = await adapter!.checkForUpdates();
+        outcome = await runNative(() => {
+          providerUsed = configureFeed(config, false);
+          return adapter!.checkForUpdates();
+        }, request);
       } catch (error) {
+        if (request !== generation) throw error;
         if (providerUsed === 'mirror') {
           // Automatic one-shot failover from R2 mirror to GitHub Releases.
           providerUsed = configureFeed(config, true);
           try {
-            outcome = await adapter!.checkForUpdates();
+            outcome = await runNative(() => adapter!.checkForUpdates(), request);
           } catch (fallbackError) {
+            if (request !== generation) throw fallbackError;
             const classified = classifyDesktopUpdateError(fallbackError);
             if (classified.treatAsNoRelease) {
               activeToken = undefined;
@@ -534,14 +567,18 @@ export async function createElectronUpdaterBackend(
           throw new HostError(classified.code, { summary: sanitizeUpdateErrorSummary(error) });
         }
       }
+      if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
       activeProvider = providerUsed;
       lastCheckedCurrentVersion = currentVersion;
-      if (!outcome || !outcome.updateInfo?.version) {
+      if (!outcome || outcome.isUpdateAvailable === false || !outcome.updateInfo?.version) {
         activeToken = undefined;
         return { available: false };
       }
       const nextVersion = outcome.updateInfo.version.trim().replace(/^v/i, '');
-      if (compareSemver(nextVersion, currentVersion) <= 0) {
+      if (
+        !isDesktopReleaseTagForChannel(nextVersion, config.channel) ||
+        compareSemver(nextVersion, currentVersion) <= 0
+      ) {
         activeToken = undefined;
         return { available: false };
       }
@@ -563,6 +600,8 @@ export async function createElectronUpdaterBackend(
         fetchImpl,
         allowLoopbackHttp: options.allowLoopbackHttp,
       });
+      if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
+      checkedChannel = config.channel;
       const totalSize = resolveArtifactTotalSize(outcome.updateInfo.files, effectivePlatform, effectiveArch);
       lastRelease = {
         version: nextVersion,
@@ -582,12 +621,20 @@ export async function createElectronUpdaterBackend(
       if (config.sourceMode === 'disabled') {
         throw new HostError('UPDATE_DISABLED');
       }
-      downloadCancelled = false;
+      const request = generation;
+      if (!lastRelease || checkedChannel !== config.channel) throw new HostError('UPDATE_NO_AVAILABLE_RELEASE');
+      let receiving = false;
+      const download = () =>
+        runNative(() => {
+          artifactGeneration = request;
+          receiving = true;
+          return adapter!.downloadUpdate(activeToken);
+        }, request);
       let attempt = 1;
       let lastTotalBytes = lastRelease?.totalSize ?? 0;
       const normalizer = createMonotonicProgressNormalizer();
       const handleProgress = (raw: unknown) => {
-        if (!onProgress || !raw || typeof raw !== 'object') return;
+        if (!receiving || request !== generation || !onProgress || !raw || typeof raw !== 'object') return;
         const info = raw as { percent?: number; transferred?: number; total?: number; bytesPerSecond?: number };
         const totalBytes = info.total ?? 0;
         if (totalBytes > 0) lastTotalBytes = totalBytes;
@@ -614,10 +661,10 @@ export async function createElectronUpdaterBackend(
         repairedDownloadOnce = false;
         let files: unknown;
         try {
-          files = await adapter!.downloadUpdate(activeToken);
+          files = await download();
         } catch (primaryErr) {
           const isCancelledErr =
-            downloadCancelled ||
+            request !== generation ||
             Boolean(activeToken?.cancelled) ||
             (primaryErr instanceof Error &&
               (primaryErr.name === 'CancellationError' || primaryErr.message.toLowerCase().includes('cancelled')));
@@ -626,13 +673,19 @@ export async function createElectronUpdaterBackend(
             attempt += 1;
             normalizer.reset();
             onProgress?.({ percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0, attempt });
+            if (request !== generation) throw primaryErr;
+            checkedChannel = undefined;
             activeProvider = configureFeed(config, true);
-            const recheck = await adapter!.checkForUpdates();
+            const recheck = await runNative(() => adapter!.checkForUpdates(), request);
             const recheckVersion = recheck?.updateInfo?.version?.trim().replace(/^v/i, '') ?? '';
-            if (!recheckVersion || compareSemver(recheckVersion, lastCheckedCurrentVersion) <= 0) {
+            if (
+              recheck?.isUpdateAvailable === false ||
+              !isDesktopReleaseTagForChannel(recheckVersion, config.channel) ||
+              compareSemver(recheckVersion, lastCheckedCurrentVersion) <= 0
+            ) {
               throw primaryErr;
             }
-            if (downloadCancelled) {
+            if (request !== generation) {
               throw primaryErr;
             }
             const { owner, repo } = splitGithubRepo(config.githubRepo);
@@ -645,12 +698,14 @@ export async function createElectronUpdaterBackend(
               ...(fallbackSize !== undefined ? { totalSize: fallbackSize } : {}),
             };
             lastTotalBytes = fallbackSize ?? 0;
+            checkedChannel = config.channel;
             activeToken = recheck?.cancellationToken;
-            files = await adapter!.downloadUpdate(activeToken);
+            files = await download();
           } else {
             throw primaryErr;
           }
         }
+        if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
         if (!downloadedFilePath && Array.isArray(files) && typeof files[0] === 'string') {
           recordDownloadedArtifact(files[0]);
         }
@@ -678,8 +733,12 @@ export async function createElectronUpdaterBackend(
       }
     },
 
-    cancelDownload() {
-      downloadCancelled = true;
+    cancelDownload(invalidateCandidate = false) {
+      generation++;
+      if (invalidateCandidate) {
+        checkedChannel = undefined;
+        lastRelease = undefined;
+      }
       try {
         activeToken?.cancel();
       } catch {
