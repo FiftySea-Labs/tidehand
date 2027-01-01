@@ -48,7 +48,7 @@ export function useProjectV6Features(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<unknown>;
 }) {
   const {
     projectId,

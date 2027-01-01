@@ -12,9 +12,10 @@ export function resolvePadProjectGeometry(width: number): PadProjectGeometry {
   const useWideSplit = width >= 900;
   return {
     useWideSplit,
-    padRailWidth: width >= 1200 ? 272 : 244,
-    padChatWidth: width >= 1160 ? 368 : 316,
-    shouldDefaultSplitChat: width >= 1120,
+    padRailWidth: width >= 1200 ? 264 : 238,
+    padChatWidth: width >= 1160 ? 356 : 312,
+    // Align with Desktop: give opened documents full stage width by default; open split chat on demand.
+    shouldDefaultSplitChat: false,
   };
 }
 

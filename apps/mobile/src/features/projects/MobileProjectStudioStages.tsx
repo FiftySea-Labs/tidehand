@@ -4,25 +4,32 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { normalizeLocale } from '@tidehand/i18n';
 import { enSharedCatalog, translateForShared, type SharedStaticKey } from '@tidehand/i18n/shared';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
+import { MobileBotAvatar, MobileGroupAvatar } from '../../components/EntityAvatar';
+import { Reicon } from '../../components/Reicon';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { mobileToast } from '../../components/toast';
 import { useRemoteActions } from '../../context/RemoteAppContext';
+import type { MobileBotSummary } from '../bots/botChatStore';
 import { EmbeddedBotChatView } from '../bots/EmbeddedBotChatView';
 import type { MobileScheduleSummary } from '../flows/flowStore';
+import type { MobileGroupChat } from '../groups/groupChatStore';
 import { EmbeddedGroupChatView } from '../groups/EmbeddedGroupChatView';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import type { MobileTheme } from '../../theme/tokens';
+import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import type { MobileProjectSaveResult } from './editor/mobileEditorDomainHelpers';
 import type { MobilePropertyFieldSchema } from './editor/MobileFrontmatterEditor';
 import { MobileProjectComposerCollar, MobileProjectRolloverNotice } from './MobileProjectDetailHeader';
 import { MobileProjectFileViewer } from './MobileProjectFileViewer';
 import { MobileProjectStudioLanding } from './MobileProjectPrimitives';
 import { MobileProjectTasksView } from './ProjectMobileViews';
+import type { MobileProjectDocTab } from './navigation/useMobileProjectTabs';
 import type {
   MobileProjectBacklinkEntry,
   MobileProjectChangeSummary,
   MobileProjectConversationSummary,
   MobileProjectCrossTopicNudge,
   MobileProjectDetail,
+  MobileProjectDirResponse,
   MobileProjectFileReadResult,
   MobileProjectFrontmatterValue,
   MobileProjectQuickAction,
@@ -39,11 +46,31 @@ import type { ProjectCacheSecurityFence } from './projectOfflineCache';
 export function MobileProjectStudioViewerStage(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  scopeKey?: string;
   activeHostId: string;
   cacheFence: ProjectCacheSecurityFence | null;
   projectId?: string;
   projectName?: string;
   file: MobileProjectFileReadResult;
+  tabs?: readonly MobileProjectDocTab[];
+  canHistoryBack?: boolean;
+  canHistoryForward?: boolean;
+  historyBackName?: string;
+  historyForwardName?: string;
+  onHistoryBack?: () => void;
+  onHistoryForward?: () => void;
+  onSelectTab?: (relPath: string) => void;
+  onCloseTab?: (relPath: string) => void;
+  onOpenFolderView?: (relDir: string) => void;
+  onRevealInTree?: (relPath: string) => void;
+  onCreateInDir?: (relDir: string) => void;
+  onRenameCurrentFile?: () => void;
+  dailyNoteEnabled?: boolean;
+  dailyNotePathTemplate?: string;
+  activeAssistantName?: string;
+  activeBot?: MobileBotSummary;
+  activeGroup?: MobileGroupChat;
+  activeGroupMembers?: readonly MobileBotSummary[];
   transcribeProgress?: {
     relPath: string;
     completedSegments: number;
@@ -71,11 +98,12 @@ export function MobileProjectStudioViewerStage(props: {
   padShowSplitChat: boolean;
   onToggleSplit: () => void;
   onBack: () => void;
-  onSaveContent: (content: string, baseSha256: string) => Promise<boolean>;
+  onSaveContent: (content: string, baseSha256: string) => Promise<boolean | MobileProjectSaveResult>;
+  onRegisterLeaveGuard?: (guard: ((proceed: () => void) => void) | null) => void;
   onPatchFrontmatter: (
     patch: Record<string, MobileProjectFrontmatterValue | null>,
     targetRelPath?: string,
-  ) => Promise<boolean | void>;
+  ) => Promise<boolean | undefined>;
   onPickInsertImage: (source: 'camera' | 'photos') => Promise<string | null>;
   onResolveLocalImage: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onOpenDraftConflict: (localDraft: string) => void;
@@ -124,6 +152,10 @@ export function MobileProjectStudioViewerStage(props: {
     editProjectSpreadsheetCell,
     renderProjectHtml,
     searchProject,
+    listProjectDir,
+    createProjectEntry,
+    appendProjectFile,
+    openOrCreateProjectJournal,
     runProjectAiInlineEdit,
     cancelProjectAiInlineEdit,
   } = useRemoteActions();
@@ -287,143 +319,249 @@ export function MobileProjectStudioViewerStage(props: {
     [activeHostId, cacheFence?.aclVersion, cacheFence?.principalId, downloadProjectFile, projectId],
   );
 
+  const showFloatingChatPill = Boolean(wide && !props.padShowSplitChat && props.canChatInProject);
+
   return (
-    <MobileProjectFileViewer
-      key={file.relPath}
-      theme={theme}
-      language={language}
-      hostId={activeHostId}
-      projectId={projectId}
-      projectName={props.projectName}
-      file={file}
-      transcribeProgress={props.transcribeProgress}
-      schemaFields={props.schemaFields}
-      backlinks={props.backlinks}
-      offlineCached={props.offlineCached}
-      relatedConversations={props.relatedConversations}
-      canEdit={props.canEdit}
-      canInsertImage={props.canEdit && supportsV2}
-      supportsV2={supportsV2}
-      supportsV9={Boolean(props.supportsV9)}
-      isOnline={isOnline}
-      uploadingImage={props.uploadingImage}
-      isOwner={props.isOwner}
-      isFocused={props.isFocused}
-      isWide={wide}
-      saving={props.saving}
-      resetEditSeq={props.resetEditSeq}
-      targetPage={props.pdfJump?.page}
-      targetPageSeq={props.pdfJump?.seq}
-      targetLine={props.lineJump?.relPath === file.relPath ? props.lineJump.lineStart : undefined}
-      targetLineEnd={props.lineJump?.relPath === file.relPath ? props.lineJump.lineEnd : undefined}
-      targetLineSeq={props.lineJump?.relPath === file.relPath ? props.lineJump.seq : undefined}
-      splitToggleLabel={
-        wide
-          ? tMobile(
-              language,
-              props.padShowSplitChat ? 'mobile.projects.hideSplitChat' : 'mobile.projects.showSplitChat',
-            )
-          : undefined
-      }
-      onToggleSplit={wide ? props.onToggleSplit : undefined}
-      onBack={props.onBack}
-      onSaveContent={props.onSaveContent}
-      onPatchFrontmatter={props.onPatchFrontmatter}
-      onPickInsertImage={props.onPickInsertImage}
-      onResolveLocalImage={props.onResolveLocalImage}
-      onOpenDraftConflict={props.onOpenDraftConflict}
-      onDirtyChange={props.onDirtyChange}
-      onToggleTaskCheckbox={props.onToggleTaskCheckbox}
-      onOpenLinkedFile={props.onOpenLinkedFile}
-      onOpenCompanionNotes={props.onOpenCompanionNotes}
-      onDownloadProjectPdf={props.onDownloadProjectPdf}
-      onDownloadProjectMedia={handleDownloadProjectMedia}
-      onLoadPdfInfo={projectId && isOnline ? (rel) => getProjectPdfInfo(projectId, rel) : undefined}
-      pdfAnnotations={pdfAnnotations}
-      onCreatePdfHighlight={projectId && isOnline ? handleCreatePdfHighlight : undefined}
-      onUpdatePdfHighlight={projectId && isOnline ? handleUpdatePdfHighlight : undefined}
-      onDeletePdfHighlight={projectId && isOnline ? handleDeletePdfHighlight : undefined}
-      onOcrPdfPages={
-        projectId && isOnline && props.supportsV7
-          ? async (rel, pages) => {
-              const res = await ocrProjectPdfPages({
-                projectId,
-                relPath: rel,
-                pages,
-                syncCompanionNotes: true,
+    <View style={{ flex: 1, position: 'relative' }}>
+      <MobileProjectFileViewer
+        key={file.relPath}
+        theme={theme}
+        language={language}
+        scopeKey={props.scopeKey}
+        hostId={activeHostId}
+        projectId={projectId}
+        projectName={props.projectName}
+        file={file}
+        tabs={props.tabs}
+        canHistoryBack={props.canHistoryBack}
+        canHistoryForward={props.canHistoryForward}
+        historyBackName={props.historyBackName}
+        historyForwardName={props.historyForwardName}
+        onHistoryBack={props.onHistoryBack}
+        onHistoryForward={props.onHistoryForward}
+        onSelectTab={props.onSelectTab}
+        onCloseTab={props.onCloseTab}
+        onListDir={
+          projectId && isOnline
+            ? (d: string): Promise<MobileProjectDirResponse> => listProjectDir({ projectId, relDir: d })
+            : undefined
+        }
+        onOpenFolderView={props.onOpenFolderView}
+        onRevealInTree={props.onRevealInTree}
+        onCreateInDir={props.onCreateInDir}
+        onRenameCurrentFile={props.onRenameCurrentFile}
+        onQuoteCurrentDocInChat={
+          props.canChatInProject
+            ? () => {
+                onAskAiPrompt(`@${file.relPath} `);
+              }
+            : undefined
+        }
+        padShowSplitChat={props.padShowSplitChat}
+        floatingChatClearance={showFloatingChatPill}
+        dailyNoteEnabled={props.dailyNoteEnabled}
+        onExtractSelectionToNewNote={
+          projectId && isOnline && props.canEdit
+            ? async ({ parentRelDir, fileName, content }) => {
+                const created = await createProjectEntry({
+                  projectId,
+                  parentRelDir,
+                  name: fileName,
+                  kind: 'md',
+                  initialContent: content,
+                });
+                await onRefreshDir();
+                return { relPath: created.relPath };
+              }
+            : undefined
+        }
+        onAppendSelectionToDaily={
+          projectId && isOnline && props.canEdit && props.dailyNoteEnabled
+            ? async (sel) => {
+                const journal = await openOrCreateProjectJournal({ projectId });
+                const quoteBlock = `\n\n> ${sel.trim().replace(/\n/g, '\n> ')} — [[${file.relPath.replace(/\.(md|markdown)$/i, '')}]]`;
+                await appendProjectFile({
+                  projectId,
+                  relPath: journal.relPath,
+                  content: quoteBlock,
+                });
+                await onRefreshDir();
+                mobileToast.success(tMobile(language, 'mobile.quickCapture.savedDailyToast'));
+              }
+            : undefined
+        }
+        onFactCheckSelection={
+          props.canChatInProject
+            ? (sel) => {
+                const quoted = sel.length > 800 ? `${sel.slice(0, 800)}…` : sel;
+                onAskAiPrompt(
+                  `Please fact-check the claims, figures, and consistency in this excerpt from \`${file.relPath}\`:\n> ${quoted.replace(/\n/g, '\n> ')}\n\n`,
+                );
+              }
+            : undefined
+        }
+        transcribeProgress={props.transcribeProgress}
+        schemaFields={props.schemaFields}
+        backlinks={props.backlinks}
+        offlineCached={props.offlineCached}
+        relatedConversations={props.relatedConversations}
+        canEdit={props.canEdit}
+        canInsertImage={props.canEdit && supportsV2}
+        supportsV2={supportsV2}
+        supportsV9={Boolean(props.supportsV9)}
+        isOnline={isOnline}
+        uploadingImage={props.uploadingImage}
+        isOwner={props.isOwner}
+        isFocused={props.isFocused}
+        isWide={wide}
+        saving={props.saving}
+        resetEditSeq={props.resetEditSeq}
+        targetPage={props.pdfJump?.page}
+        targetPageSeq={props.pdfJump?.seq}
+        targetLine={props.lineJump?.relPath === file.relPath ? props.lineJump.lineStart : undefined}
+        targetLineEnd={props.lineJump?.relPath === file.relPath ? props.lineJump.lineEnd : undefined}
+        targetLineSeq={props.lineJump?.relPath === file.relPath ? props.lineJump.seq : undefined}
+        splitToggleLabel={
+          wide
+            ? tMobile(
                 language,
-              });
-              await onRefreshDir();
-              return res;
-            }
-          : undefined
-      }
-      onExtractPdfTableWithAi={
-        props.canChatInProject
-          ? (rel, page) => {
-              const name = rel.split('/').pop() ?? rel;
-              onAskAiPrompt(
-                `Extract all structured tables from [${name} p.${page}] (${rel}, renderPages: [${page}]) into clean Markdown tables.`,
-              );
-            }
-          : undefined
-      }
-      onAskPdfPrompt={props.canChatInProject ? onAskAiPrompt : undefined}
-      onAnalyzeImage={
-        projectId
-          ? async (rel) => {
-              const res = await analyzeProjectImage({ projectId, relPath: rel, language });
-              await onRefreshDir();
-              return res;
-            }
-          : undefined
-      }
-      onTranscribeAudio={
-        projectId
-          ? async (rel) => {
-              const res = await transcribeProjectAudio({ projectId, relPath: rel });
-              await onRefreshDir();
-              return res;
-            }
-          : undefined
-      }
-      onLoadRichPreview={projectId && supportsV2 && isOnline ? handleLoadRichPreview : undefined}
-      onReadSpreadsheetSheet={projectId && props.supportsV9 && isOnline ? handleReadSpreadsheetSheet : undefined}
-      onReadSpreadsheetCell={projectId && props.supportsV9 && isOnline ? handleReadSpreadsheetCell : undefined}
-      onEditSpreadsheetCell={projectId && props.supportsV9 && isOnline ? handleEditSpreadsheetCell : undefined}
-      onRenderHtml={projectId && supportsV2 && isOnline ? handleRenderHtml : undefined}
-      onSearchWikiTargets={
-        projectId && supportsV2 && isOnline
-          ? async (q) => {
-              const res = await searchProject({ projectId, query: q || '.md', limit: 10 });
-              return (res.files ?? []).map((f) => ({ relPath: f.relPath, title: f.title }));
-            }
-          : undefined
-      }
-      onRunAiInlineEdit={
-        projectId && supportsV2 && isOnline ? (p) => runProjectAiInlineEdit({ projectId, ...p, language }) : undefined
-      }
-      onCancelAiInlineEdit={
-        projectId && supportsV2
-          ? async (requestId) => {
-              await cancelProjectAiInlineEdit({ projectId, requestId });
-            }
-          : undefined
-      }
-      onAskAiSelection={
-        props.canChatInProject
-          ? (sel) => {
-              const quoted = sel.length > 800 ? `${sel.slice(0, 800)}…` : sel;
-              onAskAiPrompt(`Regarding this excerpt from \`${file.relPath}\`:\n> ${quoted.replace(/\n/g, '\n> ')}\n\n`);
-            }
-          : undefined
-      }
-      onReadCompanionNotes={props.onReadCompanionNotes}
-      onSaveCompanionNotes={props.onSaveCompanionNotes}
-      onOpenPdfCitation={props.onOpenPdfCitation}
-      onOpenWikiLink={props.onOpenWikiLink}
-      onSelectConversation={props.onSelectConversation}
-    />
+                props.padShowSplitChat ? 'mobile.projects.hideSplitChat' : 'mobile.projects.showSplitChat',
+              )
+            : undefined
+        }
+        onToggleSplit={wide ? props.onToggleSplit : undefined}
+        onBack={props.onBack}
+        onSaveContent={props.onSaveContent}
+        onRegisterLeaveGuard={props.onRegisterLeaveGuard}
+        onPatchFrontmatter={props.onPatchFrontmatter}
+        onPickInsertImage={props.onPickInsertImage}
+        onResolveLocalImage={props.onResolveLocalImage}
+        onOpenDraftConflict={props.onOpenDraftConflict}
+        onDirtyChange={props.onDirtyChange}
+        onToggleTaskCheckbox={props.onToggleTaskCheckbox}
+        onOpenLinkedFile={props.onOpenLinkedFile}
+        onOpenCompanionNotes={props.onOpenCompanionNotes}
+        onDownloadProjectPdf={props.onDownloadProjectPdf}
+        onDownloadProjectMedia={handleDownloadProjectMedia}
+        onLoadPdfInfo={projectId && isOnline ? (rel) => getProjectPdfInfo(projectId, rel) : undefined}
+        pdfAnnotations={pdfAnnotations}
+        onCreatePdfHighlight={projectId && isOnline ? handleCreatePdfHighlight : undefined}
+        onUpdatePdfHighlight={projectId && isOnline ? handleUpdatePdfHighlight : undefined}
+        onDeletePdfHighlight={projectId && isOnline ? handleDeletePdfHighlight : undefined}
+        onOcrPdfPages={
+          projectId && isOnline && props.supportsV7
+            ? async (rel, pages) => {
+                const res = await ocrProjectPdfPages({
+                  projectId,
+                  relPath: rel,
+                  pages,
+                  syncCompanionNotes: true,
+                  language,
+                });
+                await onRefreshDir();
+                return res;
+              }
+            : undefined
+        }
+        onExtractPdfTableWithAi={
+          props.canChatInProject
+            ? (rel, page) => {
+                const name = rel.split('/').pop() ?? rel;
+                onAskAiPrompt(
+                  `Extract all structured tables from [${name} p.${page}] (${rel}, renderPages: [${page}]) into clean Markdown tables.`,
+                );
+              }
+            : undefined
+        }
+        onAskPdfPrompt={props.canChatInProject ? onAskAiPrompt : undefined}
+        onAnalyzeImage={
+          projectId
+            ? async (rel) => {
+                const res = await analyzeProjectImage({ projectId, relPath: rel, language });
+                await onRefreshDir();
+                return res;
+              }
+            : undefined
+        }
+        onTranscribeAudio={
+          projectId
+            ? async (rel) => {
+                const res = await transcribeProjectAudio({ projectId, relPath: rel });
+                await onRefreshDir();
+                return res;
+              }
+            : undefined
+        }
+        onLoadRichPreview={projectId && supportsV2 && isOnline ? handleLoadRichPreview : undefined}
+        onReadSpreadsheetSheet={projectId && props.supportsV9 && isOnline ? handleReadSpreadsheetSheet : undefined}
+        onReadSpreadsheetCell={projectId && props.supportsV9 && isOnline ? handleReadSpreadsheetCell : undefined}
+        onEditSpreadsheetCell={projectId && props.supportsV9 && isOnline ? handleEditSpreadsheetCell : undefined}
+        onRenderHtml={projectId && supportsV2 && isOnline ? handleRenderHtml : undefined}
+        onSearchWikiTargets={
+          projectId && supportsV2 && isOnline
+            ? async (q) => {
+                const res = await searchProject({ projectId, query: q || '.md', limit: 10 });
+                return (res.files ?? []).map((f) => ({ relPath: f.relPath, title: f.title }));
+              }
+            : undefined
+        }
+        onRunAiInlineEdit={
+          projectId && supportsV2 && isOnline ? (p) => runProjectAiInlineEdit({ projectId, ...p, language }) : undefined
+        }
+        onCancelAiInlineEdit={
+          projectId && supportsV2
+            ? async (requestId) => {
+                await cancelProjectAiInlineEdit({ projectId, requestId });
+              }
+            : undefined
+        }
+        onAskAiSelection={
+          props.canChatInProject
+            ? (sel) => {
+                const quoted = sel.length > 800 ? `${sel.slice(0, 800)}…` : sel;
+                onAskAiPrompt(
+                  `Regarding this excerpt from \`${file.relPath}\`:\n> ${quoted.replace(/\n/g, '\n> ')}\n\n`,
+                );
+              }
+            : undefined
+        }
+        onReadCompanionNotes={props.onReadCompanionNotes}
+        onSaveCompanionNotes={props.onSaveCompanionNotes}
+        onOpenPdfCitation={props.onOpenPdfCitation}
+        onOpenWikiLink={props.onOpenWikiLink}
+        onSelectConversation={props.onSelectConversation}
+      />
+      {showFloatingChatPill && props.onToggleSplit ? (
+        <Pressable
+          onPress={props.onToggleSplit}
+          testID="projectViewer.floatingAssistantPill"
+          style={[
+            stageStyles.floatingChatPill,
+            {
+              backgroundColor: theme.colors.surfaceL3,
+              borderColor: theme.colors.border,
+              shadowColor: MOBILE_OVERLAY_COLORS.shadow,
+            },
+          ]}
+        >
+          {props.activeBot ? (
+            <MobileBotAvatar bot={props.activeBot} size={18} />
+          ) : props.activeGroup && (props.activeGroupMembers?.length ?? 0) > 0 ? (
+            <MobileGroupAvatar
+              members={props.activeGroupMembers!}
+              fallbackId={props.activeGroup.id}
+              fallbackName={props.activeGroup.name}
+              size={18}
+            />
+          ) : (
+            <Reicon name="messageSquare" color={theme.colors.accent} size={14} boxSize={18} />
+          )}
+          <Text style={[stageStyles.floatingChatLabel, { color: theme.colors.text }]} numberOfLines={1}>
+            {props.activeAssistantName || tMobile(language, 'mobile.projects.tabChat')}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -619,4 +757,26 @@ const stageStyles = StyleSheet.create({
   chipsRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingVertical: 6 },
   chipBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
   chipText: { fontSize: 12.5, fontWeight: '500' },
+  floatingChatPill: {
+    position: 'absolute',
+    right: 16,
+    bottom: 14,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    maxWidth: 210,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  floatingChatLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
 });

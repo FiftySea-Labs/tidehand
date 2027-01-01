@@ -122,17 +122,17 @@ test('projectMarkdownHelpers strips frontmatter with BOM and preserves code bloc
 });
 
 test('resolvePadProjectGeometry and resolveMobileProjectPermissions handle iPad breakpoints and live view_only downgrade', () => {
-  // iPad landscape vs portrait vs compact phone
+  // iPad landscape vs portrait vs compact phone (documents default to full width until user invokes split chat)
   assert.deepEqual(resolvePadProjectGeometry(1366), {
     useWideSplit: true,
-    padRailWidth: 272,
-    padChatWidth: 368,
-    shouldDefaultSplitChat: true,
+    padRailWidth: 264,
+    padChatWidth: 356,
+    shouldDefaultSplitChat: false,
   });
   assert.deepEqual(resolvePadProjectGeometry(1032), {
     useWideSplit: true,
-    padRailWidth: 244,
-    padChatWidth: 316,
+    padRailWidth: 238,
+    padChatWidth: 312,
     shouldDefaultSplitChat: false,
   });
   assert.equal(resolvePadProjectGeometry(402).useWideSplit, false);

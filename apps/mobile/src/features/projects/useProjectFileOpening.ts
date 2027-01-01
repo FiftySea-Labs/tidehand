@@ -433,8 +433,8 @@ export function useProjectFileOpener(params: {
   } = params;
 
   return useCallback(
-    async (relPath: string, createNotesIfMissing = false, focusNewMarkdown = false) => {
-      if (!projectId) return;
+    async (relPath: string, createNotesIfMissing = false, focusNewMarkdown = false): Promise<boolean> => {
+      if (!projectId) return false;
       const cache = getSharedProjectOfflineCache();
       if (!isOnline) {
         let cachedFile = createNotesIfMissing
@@ -456,10 +456,10 @@ export function useProjectFileOpener(params: {
           setOpenedOffline(true);
           setRelatedConvs([]);
           setBacklinks([]);
-        } else {
-          mobileToast.info(tMobile(language, 'mobile.projects.offlineUnavailable'));
+          return true;
         }
-        return;
+        mobileToast.info(tMobile(language, 'mobile.projects.offlineUnavailable'));
+        return false;
       }
       try {
         if (createNotesIfMissing) {
@@ -493,6 +493,7 @@ export function useProjectFileOpener(params: {
           void cache.saveFile(cacheFence, projectId, f).catch(() => {});
           if (detail?.manifest?.pinnedFiles?.includes(relPath)) cachePinnedProjectFile(cacheFence.hostId, projectId, f);
         }
+        return true;
       } catch (err) {
         const outcome = await resolveProjectFileReadError({
           err,
@@ -512,7 +513,7 @@ export function useProjectFileOpener(params: {
           setOpenedOffline(true);
           setRelatedConvs([]);
           setBacklinks([]);
-          return;
+          return true;
         }
         if (outcome.action === 'clear_and_alert') {
           setOpenedFile(null);
@@ -521,6 +522,7 @@ export function useProjectFileOpener(params: {
           setBacklinks([]);
         }
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
+        return false;
       }
     },
     [

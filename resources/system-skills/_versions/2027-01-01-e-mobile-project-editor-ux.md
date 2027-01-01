@@ -1,0 +1,3 @@
+# Mobile and iPad project editor, expandable file tree and zero-shift selection actions
+
+Document Mobile and iPad unified expandable pinned folders and files, iPad inline expandable file tree, multi-document tabs with `Cmd+[` / `Cmd+]` history, hierarchical breadcrumbs, default full-width document stage with floating assistant pill, default Markdown/HTML auto-save with in-place manual save, Live Preview / Split / Source / Read mode pill, single-line collapsed document properties, keyboard-docked formatting rail, Cross-device reading sync in the document `···` menu, and zero-shift selection actions across Read and Edit modes.

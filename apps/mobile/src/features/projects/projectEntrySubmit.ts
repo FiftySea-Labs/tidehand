@@ -29,7 +29,12 @@ export async function executeMobileProjectEntryDialog(params: {
   }) => Promise<{ relPath: string; kind: 'file' | 'dir' }>;
   renameProjectEntry: (input: { projectId: string; relPath: string; newName: string }) => Promise<unknown>;
   moveProjectEntry: (input: { projectId: string; relPath: string; targetParentRelDir?: string }) => Promise<unknown>;
-}): Promise<{ createdRelPath?: string; createdKind?: 'file' | 'dir' } | null> {
+}): Promise<{
+  createdRelPath?: string;
+  createdKind?: 'file' | 'dir';
+  movedFromRelPath?: string;
+  movedToRelPath?: string;
+} | null> {
   const { projectId, relDir, dialog } = params;
   const val = dialog.value.trim();
   const allowEmpty = dialog.mode === 'move' || (dialog.mode === 'create' && Boolean(dialog.templateId));
@@ -49,9 +54,23 @@ export async function executeMobileProjectEntryDialog(params: {
     return { createdRelPath: res?.relPath, createdKind: res?.kind };
   }
   if (dialog.mode === 'rename') {
-    await params.renameProjectEntry({ projectId, relPath: dialog.entry.relPath, newName: val });
-    return {};
+    const res = (await params.renameProjectEntry({
+      projectId,
+      relPath: dialog.entry.relPath,
+      newName: val,
+    })) as { newRelPath?: string } | undefined;
+    const slash = dialog.entry.relPath.lastIndexOf('/');
+    const parent = slash > 0 ? dialog.entry.relPath.slice(0, slash) : '';
+    const fallbackNew = parent ? `${parent}/${val}` : val;
+    return { movedFromRelPath: dialog.entry.relPath, movedToRelPath: res?.newRelPath || fallbackNew };
   }
-  await params.moveProjectEntry({ projectId, relPath: dialog.entry.relPath, targetParentRelDir: val });
-  return {};
+  const res = (await params.moveProjectEntry({
+    projectId,
+    relPath: dialog.entry.relPath,
+    targetParentRelDir: val,
+  })) as { newRelPath?: string } | undefined;
+  const baseName = dialog.entry.relPath.split('/').pop() || dialog.entry.relPath;
+  const cleanDest = val.replace(/^\/+|\/+$/g, '');
+  const fallbackNew = cleanDest ? `${cleanDest}/${baseName}` : baseName;
+  return { movedFromRelPath: dialog.entry.relPath, movedToRelPath: res?.newRelPath || fallbackNew };
 }

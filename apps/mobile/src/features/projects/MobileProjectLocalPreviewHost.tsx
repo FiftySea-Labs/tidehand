@@ -36,7 +36,7 @@ export function useMobileProjectLocalLinkPreview(params: {
   useWideSplit: boolean;
   language: MobileLanguage;
   confirmLeaveIfDirty: (action: () => void) => void;
-  openFileRelPath: (relPath: string, allowOffline: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, allowOffline: boolean) => Promise<unknown>;
   setOpenedFile: (file: MobileProjectFileReadResult | null) => void;
   setOpenedOffline: (offline: boolean) => void;
   setRelatedConvs: (convs: MobileProjectConversationSummary[]) => void;

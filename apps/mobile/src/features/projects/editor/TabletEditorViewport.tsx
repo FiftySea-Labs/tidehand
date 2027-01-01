@@ -1,7 +1,12 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { ScrollView, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
-export function TabletEditorViewport(props: { value: string; end: number; children: ReactNode }) {
+export function TabletEditorViewport(props: {
+  value: string;
+  end: number;
+  contentContainerStyle?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
   const container = useRef<ScrollView>(null);
   const layout = useRef({ offset: 0, viewport: 0, bottom: 0 });
   const frame = useRef<number | undefined>(undefined);
@@ -25,8 +30,8 @@ export function TabletEditorViewport(props: { value: string; end: number; childr
     <ScrollView
       ref={container}
       style={{ flex: 1, minHeight: 74 }}
-      contentContainerStyle={{ flexGrow: 1 }}
-      keyboardShouldPersistTaps="always"
+      contentContainerStyle={[{ flexGrow: 1 }, props.contentContainerStyle]}
+      keyboardShouldPersistTaps="handled"
       keyboardDismissMode="none"
       onScroll={(e) => {
         layout.current.offset = e.nativeEvent.contentOffset.y;

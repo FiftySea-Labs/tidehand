@@ -37,6 +37,9 @@ export interface MobileTextSelectionRequest {
   allowManageV1?: boolean;
   hasBotAndSession?: boolean;
   canAskAi?: boolean;
+  canFactCheck?: boolean;
+  canExtractNote?: boolean;
+  canAppendDaily?: boolean;
   /** Optional opaque payload echoed back to callbacks (e.g. source message). */
   sourceId?: string;
 }
@@ -49,6 +52,9 @@ export interface MobileTextSelectionSheetProps {
   onQuoteSelection?: (selectedText: string, request: MobileTextSelectionRequest) => void;
   onSideQuestionSelection?: (selectedText: string, request: MobileTextSelectionRequest) => void;
   onAskAiSelection?: (selectedText: string, request: MobileTextSelectionRequest) => void;
+  onFactCheckSelection?: (selectedText: string, request: MobileTextSelectionRequest) => void;
+  onExtractNoteSelection?: (selectedText: string, request: MobileTextSelectionRequest) => void;
+  onAppendDailySelection?: (selectedText: string, request: MobileTextSelectionRequest) => void;
   onNotice?: (text: string) => void;
 }
 
@@ -100,6 +106,9 @@ export const MobileTextSelectionSheet = React.memo(function MobileTextSelectionS
               allowManageV1: retainedRequest.allowManageV1,
               hasBotAndSession: retainedRequest.hasBotAndSession,
               canAskAi: retainedRequest.canAskAi,
+              canFactCheck: retainedRequest.canFactCheck,
+              canExtractNote: retainedRequest.canExtractNote,
+              canAppendDaily: retainedRequest.canAppendDaily,
             },
             props.language,
           )
@@ -164,6 +173,35 @@ export const MobileTextSelectionSheet = React.memo(function MobileTextSelectionS
       if (action === 'ask_ai') {
         props.onClose();
         props.onAskAiSelection?.(excerpt, retainedRequest);
+        return;
+      }
+
+      if (action === 'fact_check') {
+        props.onClose();
+        props.onFactCheckSelection?.(excerpt, retainedRequest);
+        return;
+      }
+
+      if (action === 'extract_note') {
+        props.onClose();
+        props.onExtractNoteSelection?.(excerpt, retainedRequest);
+        return;
+      }
+
+      if (action === 'append_daily') {
+        props.onClose();
+        props.onAppendDailySelection?.(excerpt, retainedRequest);
+        return;
+      }
+
+      if (action === 'copy_markdown') {
+        try {
+          await Clipboard.setStringAsync(excerpt);
+          notify(tMobile(props.language, 'mobile.projects.copiedMarkdownToast'));
+          props.onClose();
+        } catch {
+          // Best-effort clipboard write.
+        }
         return;
       }
 

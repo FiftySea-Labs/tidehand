@@ -34,17 +34,15 @@ import {
 } from './projectFolderViewPrefs';
 import { isProjectImageExt } from './projectMediaClient';
 import { projectMobileViewStyles as styles } from './projectMobileViewStyles';
+import { MobilePadProjectTreePane, MobilePhonePathAndPinnedHeader } from './tree/MobileProjectTreePane';
+import { resolveProjectEntryIcon } from './tree/projectPinnedDirsStore';
+import type { MobileProjectTreeController } from './tree/useMobileProjectTree';
 
 export { MobileProjectFileViewer } from './MobileProjectFileViewer';
 export { MobileProjectTasksView } from './MobileProjectTasksView';
 
 function iconForFile(entry: { kind?: 'file' | 'dir'; ext: string }): ReiconName {
-  if (entry.kind === 'dir') return 'folder';
-  if (entry.ext === '.pdf') return 'filePdf';
-  if (entry.ext === '.csv' || entry.ext === '.tsv') return 'table';
-  if (entry.ext === '.png' || entry.ext === '.jpg' || entry.ext === '.jpeg' || entry.ext === '.webp') return 'image';
-  if (entry.ext === '.ts' || entry.ext === '.js' || entry.ext === '.py' || entry.ext === '.json') return 'fileCode';
-  return 'fileText';
+  return resolveProjectEntryIcon(entry);
 }
 
 function GhostBtn(p: {
@@ -97,6 +95,11 @@ export function MobileProjectFileBrowser(props: {
   projectId?: string;
   hostId?: string;
   fenceKey?: string;
+  useTree?: boolean;
+  tree?: MobileProjectTreeController;
+  pinnedDirs?: readonly string[];
+  rootPinnedFiles?: readonly MobileProjectFileEntry[];
+  immutableDirs?: readonly string[];
   relDir: string;
   dirData: MobileProjectDirResponse | null;
   directoryState?: DirectoryState;
@@ -186,7 +189,6 @@ export function MobileProjectFileBrowser(props: {
   const [filterBarWidth, setFilterBarWidth] = useState(0);
   const compactControls = filterBarWidth > 0 && filterBarWidth < 380;
   const compactSort = filterBarWidth > 0 && filterBarWidth < 284 && Boolean(props.onFilterChange && props.onSortToggle);
-  const parentDir = props.relDir.includes('/') ? props.relDir.slice(0, props.relDir.lastIndexOf('/')) : '';
   const searchQuery = props.searchQuery ?? '';
   const isSearching = searchQuery.trim().length > 0;
   const filter = props.filter ?? 'all';
@@ -253,7 +255,9 @@ export function MobileProjectFileBrowser(props: {
     wordSummary?.targetWords && wordSummary.targetWords > 0
       ? Math.min(100, Math.round((wordSummary.totalWords / wordSummary.targetWords) * 100))
       : undefined;
-  const showPinnedSection = !props.relDir && (dirData?.pinnedEntries?.length ?? 0) > 0;
+  const pinnedFiles = props.rootPinnedFiles ?? dirData?.pinnedEntries ?? [];
+  const pinnedDirs = props.pinnedDirs ?? [];
+  const usePadInlineTree = Boolean(props.useTree && props.tree && !props.relDir && activeMode === 'list');
   const rowStyle = (relPath: string) => [
     styles.browserRow,
     { backgroundColor: props.selectedRelPath === relPath ? c.selected : 'transparent' },
@@ -556,173 +560,183 @@ export function MobileProjectFileBrowser(props: {
             </View>
           ) : null}
 
-          {props.relDir ? (
-            <Pressable
-              onPress={() => {
-                Keyboard.dismiss();
-                props.onNavigateDir(parentDir);
-              }}
-              style={[styles.crumbRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
-            >
-              <Reicon name="back" color={c.text} size={14} boxSize={18} />
-              <Text style={[styles.crumbText, { color: c.text }]} numberOfLines={1}>
-                {props.relDir}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {showPinnedSection ? (
-            <View style={[styles.pinnedSection, { borderBottomColor: c.border }]}>
-              <Text style={[styles.sectionLabel, { color: c.muted }]}>{t('mobile.projects.pinned')}</Text>
-              {dirData?.pinnedEntries.map((entry) => (
-                <Pressable
-                  key={`pin:${entry.relPath}`}
-                  onPress={() => props.onSelectFile(entry)}
-                  style={rowStyle(entry.relPath)}
-                >
-                  <Reicon name="pin" color={c.accent} size={13} boxSize={18} />
-                  <Text style={[styles.rowFileName, { color: c.text, flex: 1, flexShrink: 1 }]} numberOfLines={1}>
-                    {entry.name}
-                  </Text>
-                  {canEdit && props.onEntryMenu && (props.isOwner || !entry.aiReadOnly) ? (
-                    <Pressable
-                      style={styles.compactIconBtn}
-                      accessibilityRole="button"
-                      accessibilityLabel={t('mobile.projects.entryActions', { name: entry.name })}
-                      onPress={(e) => {
-                        e.stopPropagation?.();
-                        props.onEntryMenu?.(entry);
-                      }}
-                    >
-                      <Reicon name="moreHorizontal" color={c.muted} size={14} boxSize={18} />
-                    </Pressable>
-                  ) : null}
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
-          {showPinnedSection && (dirData?.entries?.length ?? 0) > 0 ? (
-            <Text style={[styles.sectionLabel, { color: c.muted }]}>{t('mobile.projects.allFilesSection')}</Text>
-          ) : null}
-
-          {activeMode === 'calendar' && props.projectId && props.onLoadTimeline ? (
-            <MobileProjectCalendarView
+          {usePadInlineTree && dirData ? (
+            <MobilePadProjectTreePane
               theme={theme}
               language={language}
-              hostId={hostScope}
-              projectId={props.projectId}
-              relDir={props.relDir}
-              dailyNotePathTemplate={props.dailyNotePathTemplate}
-              canEdit={canEdit}
-              onLoadTimeline={props.onLoadTimeline}
-              onOpenFile={(relPath) => props.onOpenSearchHit?.(relPath)}
-              onCreateDailyForDate={props.onCreateDailyForDate}
-            />
-          ) : !dirData && props.directoryState ? (
-            props.directoryState === 'loading' ? (
-              <ActivityIndicator style={{ marginTop: 24 }} color={c.muted} />
-            ) : (
-              <View style={{ alignItems: 'center', paddingVertical: 20, gap: 8 }}>
-                <Text style={{ color: c.muted }}>
-                  {t(
-                    props.directoryState === 'unavailable'
-                      ? 'mobile.projects.offlineUnavailable'
-                      : 'mobile.projects.folderLoadFailed',
-                  )}
-                </Text>
-                {props.onRetryDirectory && (
-                  <Pressable accessibilityRole="button" onPress={props.onRetryDirectory} style={{ padding: 12 }}>
-                    <Text style={{ color: c.accent }}>{t('common.action.retry')}</Text>
-                  </Pressable>
-                )}
-              </View>
-            )
-          ) : (dirData?.entries?.length ?? 0) === 0 ? (
-            <Text style={[styles.emptyText, { color: c.muted }]}>
-              {t(filter === 'all' ? 'mobile.projects.emptyFolder' : 'mobile.projects.noFilteredFiles')}
-            </Text>
-          ) : activeMode === 'table' ? (
-            <MobileProjectFolderTable
-              theme={theme}
-              language={language}
-              entries={dirData?.entries ?? []}
-              columns={fmColumns}
+              tree={props.tree!}
+              rootEntries={dirData.entries}
+              pinnedFiles={pinnedFiles}
+              immutableDirs={props.immutableDirs}
+              selectedRelPath={props.selectedRelPath}
               canEdit={canEdit}
               isOwner={props.isOwner}
-              onNavigateDir={props.onNavigateDir}
               onSelectFile={props.onSelectFile}
-              onPatchFrontmatter={props.onPatchFrontmatter}
-            />
-          ) : activeMode === 'gallery' && props.projectId && props.onLoadThumb ? (
-            <MobileProjectGalleryView
-              theme={theme}
-              language={language}
-              projectId={props.projectId}
-              fenceKey={props.fenceKey ?? 'default'}
-              entries={dirData?.entries ?? []}
-              canEdit={canEdit}
-              onLoadThumb={props.onLoadThumb}
-              onSelectFile={props.onSelectFile}
-              onBatchOcrImages={props.onBatchOcrImages}
-              onOpenRelPath={props.onOpenSearchHit}
+              onEntryMenu={props.onEntryMenu}
             />
           ) : (
-            dirData?.entries.map((entry) => {
-              const rowBadges = [
-                entry.aiReadOnly ? t('mobile.projects.aiProtected') : null,
-                entry.hasCompanionNotes ? t('mobile.projects.hasNotes') : null,
-              ].filter((v): v is string => Boolean(v));
-              return (
+            <>
+              {props.useTree && (props.relDir || activeMode !== 'list') ? (
                 <Pressable
-                  key={entry.relPath}
                   onPress={() => {
                     Keyboard.dismiss();
-                    if (entry.kind === 'dir') props.onNavigateDir(entry.relPath);
-                    else props.onSelectFile(entry);
+                    setViewModeOverride({ scopeKey: folderScopeKey, epoch: prefsEpoch, mode: 'list' });
+                    props.onNavigateDir('');
                   }}
-                  style={rowStyle(entry.relPath)}
+                  style={[styles.crumbRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+                  testID="projectTree.backToFullTree"
                 >
-                  <Reicon name={iconForFile(entry)} color={c.textSecondary} size={15} boxSize={20} />
-                  <View style={styles.flexGap2}>
-                    <Text style={[styles.rowFileName, { color: c.text }]} numberOfLines={1}>
-                      {entry.name}
-                    </Text>
-                    {rowBadges.length > 0 || (typeof entry.wordCount === 'number' && entry.wordCount > 0) ? (
-                      <View style={styles.rowBadgeLine}>
-                        {typeof entry.wordCount === 'number' && entry.wordCount > 0 ? (
-                          <Text style={[styles.metaText, { color: c.muted, fontVariant: ['tabular-nums'] }]}>
-                            {t(
-                              entry.wordCount === 1
-                                ? 'mobile.projects.wordCountCompactOne'
-                                : 'mobile.projects.wordCountCompact',
-                              { words: entry.wordCount.toLocaleString() },
-                            )}
-                          </Text>
-                        ) : null}
-                        {rowBadges.map((label) => (
-                          <QuietPill key={label} theme={theme} label={label} />
-                        ))}
-                      </View>
-                    ) : null}
-                  </View>
-                  {canEdit && props.onEntryMenu && (props.isOwner || !entry.aiReadOnly) ? (
-                    <Pressable
-                      style={styles.compactIconBtn}
-                      accessibilityRole="button"
-                      accessibilityLabel={t('mobile.projects.entryActions', { name: entry.name })}
-                      onPress={(e) => {
-                        e.stopPropagation?.();
-                        props.onEntryMenu?.(entry);
-                      }}
-                    >
-                      <Reicon name="moreHorizontal" color={c.muted} size={14} boxSize={18} />
-                    </Pressable>
-                  ) : null}
-                  {entry.kind === 'dir' ? <Reicon name="chevronRight" color={c.muted} size={13} boxSize={16} /> : null}
+                  <Reicon name="chevronLeft" color={c.text} size={14} boxSize={18} />
+                  <Text style={[styles.crumbText, { color: c.text }]} numberOfLines={1}>
+                    {props.relDir
+                      ? `${t('mobile.projects.backToTree')} · ${props.relDir}`
+                      : t('mobile.projects.backToTree')}
+                  </Text>
                 </Pressable>
-              );
-            })
+              ) : (
+                <MobilePhonePathAndPinnedHeader
+                  theme={theme}
+                  language={language}
+                  relDir={props.relDir}
+                  pinnedDirs={pinnedDirs}
+                  pinnedFiles={pinnedFiles}
+                  immutableDirs={props.immutableDirs}
+                  selectedRelPath={props.selectedRelPath}
+                  canEdit={canEdit}
+                  isOwner={props.isOwner}
+                  onNavigateDir={props.onNavigateDir}
+                  onSelectFile={props.onSelectFile}
+                  onEntryMenu={props.onEntryMenu}
+                />
+              )}
+
+              {!props.useTree && pinnedDirs.length + pinnedFiles.length > 0 && (dirData?.entries?.length ?? 0) > 0 ? (
+                <Text style={[styles.sectionLabel, { color: c.muted }]}>{t('mobile.projects.allFilesSection')}</Text>
+              ) : null}
+
+              {activeMode === 'calendar' && props.projectId && props.onLoadTimeline ? (
+                <MobileProjectCalendarView
+                  theme={theme}
+                  language={language}
+                  hostId={hostScope}
+                  projectId={props.projectId}
+                  relDir={props.relDir}
+                  dailyNotePathTemplate={props.dailyNotePathTemplate}
+                  canEdit={canEdit}
+                  onLoadTimeline={props.onLoadTimeline}
+                  onOpenFile={(relPath) => props.onOpenSearchHit?.(relPath)}
+                  onCreateDailyForDate={props.onCreateDailyForDate}
+                />
+              ) : !dirData && props.directoryState ? (
+                props.directoryState === 'loading' ? (
+                  <ActivityIndicator style={{ marginTop: 24 }} color={c.muted} />
+                ) : (
+                  <View style={{ alignItems: 'center', paddingVertical: 20, gap: 8 }}>
+                    <Text style={{ color: c.muted }}>
+                      {t(
+                        props.directoryState === 'unavailable'
+                          ? 'mobile.projects.offlineUnavailable'
+                          : 'mobile.projects.folderLoadFailed',
+                      )}
+                    </Text>
+                    {props.onRetryDirectory && (
+                      <Pressable accessibilityRole="button" onPress={props.onRetryDirectory} style={{ padding: 12 }}>
+                        <Text style={{ color: c.accent }}>{t('common.action.retry')}</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                )
+              ) : (dirData?.entries?.length ?? 0) === 0 ? (
+                <Text style={[styles.emptyText, { color: c.muted }]}>
+                  {t(filter === 'all' ? 'mobile.projects.emptyFolder' : 'mobile.projects.noFilteredFiles')}
+                </Text>
+              ) : activeMode === 'table' ? (
+                <MobileProjectFolderTable
+                  theme={theme}
+                  language={language}
+                  entries={dirData?.entries ?? []}
+                  columns={fmColumns}
+                  canEdit={canEdit}
+                  isOwner={props.isOwner}
+                  onNavigateDir={props.onNavigateDir}
+                  onSelectFile={props.onSelectFile}
+                  onPatchFrontmatter={props.onPatchFrontmatter}
+                />
+              ) : activeMode === 'gallery' && props.projectId && props.onLoadThumb ? (
+                <MobileProjectGalleryView
+                  theme={theme}
+                  language={language}
+                  projectId={props.projectId}
+                  fenceKey={props.fenceKey ?? 'default'}
+                  entries={dirData?.entries ?? []}
+                  canEdit={canEdit}
+                  onLoadThumb={props.onLoadThumb}
+                  onSelectFile={props.onSelectFile}
+                  onBatchOcrImages={props.onBatchOcrImages}
+                  onOpenRelPath={props.onOpenSearchHit}
+                />
+              ) : (
+                dirData?.entries.map((entry) => {
+                  const rowBadges = [
+                    entry.aiReadOnly ? t('mobile.projects.aiProtected') : null,
+                    entry.hasCompanionNotes ? t('mobile.projects.hasNotes') : null,
+                  ].filter((v): v is string => Boolean(v));
+                  return (
+                    <Pressable
+                      key={entry.relPath}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        if (entry.kind === 'dir') props.onNavigateDir(entry.relPath);
+                        else props.onSelectFile(entry);
+                      }}
+                      style={rowStyle(entry.relPath)}
+                    >
+                      <Reicon name={iconForFile(entry)} color={c.textSecondary} size={15} boxSize={20} />
+                      <View style={styles.flexGap2}>
+                        <Text style={[styles.rowFileName, { color: c.text }]} numberOfLines={1}>
+                          {entry.name}
+                        </Text>
+                        {rowBadges.length > 0 || (typeof entry.wordCount === 'number' && entry.wordCount > 0) ? (
+                          <View style={styles.rowBadgeLine}>
+                            {typeof entry.wordCount === 'number' && entry.wordCount > 0 ? (
+                              <Text style={[styles.metaText, { color: c.muted, fontVariant: ['tabular-nums'] }]}>
+                                {t(
+                                  entry.wordCount === 1
+                                    ? 'mobile.projects.wordCountCompactOne'
+                                    : 'mobile.projects.wordCountCompact',
+                                  { words: entry.wordCount.toLocaleString() },
+                                )}
+                              </Text>
+                            ) : null}
+                            {rowBadges.map((label) => (
+                              <QuietPill key={label} theme={theme} label={label} />
+                            ))}
+                          </View>
+                        ) : null}
+                      </View>
+                      {(entry.kind === 'dir' || canEdit) &&
+                      props.onEntryMenu &&
+                      (props.isOwner || !entry.aiReadOnly || entry.kind === 'dir') ? (
+                        <Pressable
+                          style={styles.compactIconBtn}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('mobile.projects.entryActions', { name: entry.name })}
+                          onPress={(e) => {
+                            e.stopPropagation?.();
+                            props.onEntryMenu?.(entry);
+                          }}
+                        >
+                          <Reicon name="moreHorizontal" color={c.muted} size={14} boxSize={18} />
+                        </Pressable>
+                      ) : null}
+                      {entry.kind === 'dir' ? (
+                        <Reicon name="chevronRight" color={c.muted} size={13} boxSize={16} />
+                      ) : null}
+                    </Pressable>
+                  );
+                })
+              )}
+            </>
           )}
         </>
       )}

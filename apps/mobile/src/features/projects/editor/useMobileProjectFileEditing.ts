@@ -10,6 +10,7 @@ import type { MobileProjectDetail, MobileProjectFileReadResult } from '../projec
 import { getSharedProjectOfflineCache, type ProjectCacheSecurityFence } from '../projectOfflineCache';
 import { joinProjectFrontmatter, splitProjectFrontmatter } from '../projectMarkdownHelpers';
 import { deleteMobileProjectDraft, parseMobileDraftFrontmatter } from './mobileDraftStore';
+import type { MobileProjectSaveResult } from './mobileEditorDomainHelpers';
 import type { MobilePropertyFieldSchema } from './MobileFrontmatterEditor';
 
 export const PROJECT_IMAGE_CACHE_SUBDIR = 'tidehand-project-images/';
@@ -92,7 +93,7 @@ export function useMobileProjectFileEditing(params: {
     dataBase64: string;
   }) => Promise<{ relPath: string; markdownRelPath: string; bytes: number }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<unknown>;
 }) {
   const {
     hostId,
@@ -117,13 +118,22 @@ export function useMobileProjectFileEditing(params: {
   const [conflictModal, setConflictModal] = useState<MobileFileConflictState | null>(null);
   const [resetEditSeq, setResetEditSeq] = useState(0);
   const editorDirtyRef = useRef(false);
+  const viewerLeaveGuardRef = useRef<((proceed: () => void) => void) | null>(null);
 
   const setEditorDirty = useCallback((next: boolean) => {
     editorDirtyRef.current = next;
   }, []);
 
+  const registerViewerLeaveGuard = useCallback((guard: ((proceed: () => void) => void) | null) => {
+    viewerLeaveGuardRef.current = guard;
+  }, []);
+
   const confirmLeaveIfDirty = useCallback(
     (proceed: () => void) => {
+      if (viewerLeaveGuardRef.current) {
+        viewerLeaveGuardRef.current(proceed);
+        return;
+      }
       if (!editorDirtyRef.current) {
         proceed();
         return;
@@ -175,8 +185,8 @@ export function useMobileProjectFileEditing(params: {
   keyRef.current = fileKey;
   const savingRef = useRef(false);
   const handleSaveFile = useCallback(
-    async (nextContent: string, overrideSha256?: string): Promise<boolean> => {
-      if (!projectId || !openedFile || savingRef.current || keyRef.current !== fileKey) return false;
+    async (nextContent: string, overrideSha256?: string): Promise<MobileProjectSaveResult> => {
+      if (!projectId || !openedFile || savingRef.current || keyRef.current !== fileKey) return { ok: false };
       savingRef.current = true;
       setSavingFile(true);
       const isMd = openedFile.ext === '.md' || openedFile.ext === '.markdown';
@@ -188,7 +198,9 @@ export function useMobileProjectFileEditing(params: {
           expectedSha256: overrideSha256 ?? openedFile.sha256,
           autoTouchFrontmatter: isMd,
         });
-        if (keyRef.current !== fileKey || result.relPath !== openedFile.relPath || !result.sha256) return false;
+        if (keyRef.current !== fileKey || result.relPath !== openedFile.relPath || !result.sha256) {
+          return { ok: false };
+        }
         const content = isMd && 'content' in result && typeof result.content === 'string' ? result.content : undefined;
         const reloaded: MobileProjectFileReadResult =
           content === undefined
@@ -202,7 +214,7 @@ export function useMobileProjectFileEditing(params: {
                 sha256: result.sha256,
                 focusNewMarkdown: false,
               };
-        if (keyRef.current !== fileKey || reloaded.relPath !== openedFile.relPath) return false;
+        if (keyRef.current !== fileKey || reloaded.relPath !== openedFile.relPath) return { ok: false };
         if (reloaded.sha256 !== result.sha256) {
           setConflictModal({
             relPath: openedFile.relPath,
@@ -210,24 +222,27 @@ export function useMobileProjectFileEditing(params: {
             diskSha256: reloaded.sha256 ?? '',
             localContent: nextContent,
           });
-          return false;
+          return { ok: false };
         }
         void deleteMobileProjectDraft(hostId, projectId, openedFile.relPath, nextContent);
-        editorDirtyRef.current = false;
         setOpenedFile(reloaded);
         setConflictModal(null);
         const cache = getSharedProjectOfflineCache();
         if (cache && cacheFence) {
           void cache.saveFile(cacheFence, projectId, reloaded).catch(() => {});
         }
-        return true;
+        return {
+          ok: true,
+          content: reloaded.content ?? nextContent,
+          sha256: reloaded.sha256 ?? result.sha256,
+        };
       } catch (err) {
-        if (keyRef.current !== fileKey) return false;
+        if (keyRef.current !== fileKey) return { ok: false };
         const code = (err as { code?: string })?.code;
         if (code === 'FILE_CONFLICT') {
           try {
             const latest = await readProjectFile(projectId, openedFile.relPath);
-            if (keyRef.current !== fileKey || latest.relPath !== openedFile.relPath) return false;
+            if (keyRef.current !== fileKey || latest.relPath !== openedFile.relPath) return { ok: false };
             setConflictModal({
               relPath: openedFile.relPath,
               diskContent: latest.content ?? '',
@@ -240,7 +255,7 @@ export function useMobileProjectFileEditing(params: {
         } else {
           Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
         }
-        return false;
+        return { ok: false };
       } finally {
         savingRef.current = false;
         setSavingFile(false);
@@ -390,8 +405,11 @@ export function useMobileProjectFileEditing(params: {
 
   const handleOverwriteConflictDisk = useCallback(() => {
     if (!conflictModal) return;
-    void handleSaveFile(conflictModal.localContent, conflictModal.diskSha256).then((ok) => {
-      if (ok) setResetEditSeq((s) => s + 1);
+    void handleSaveFile(conflictModal.localContent, conflictModal.diskSha256).then((res) => {
+      if (res.ok) {
+        editorDirtyRef.current = false;
+        setResetEditSeq((s) => s + 1);
+      }
     });
   }, [conflictModal, handleSaveFile]);
 
@@ -415,6 +433,7 @@ export function useMobileProjectFileEditing(params: {
     conflictSheetProps,
     resetEditSeq,
     setEditorDirty,
+    registerViewerLeaveGuard,
     confirmLeaveIfDirty,
     handleSaveFile,
     handleOpenDraftConflict,

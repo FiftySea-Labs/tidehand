@@ -104,6 +104,8 @@ export const projectMobileViewStyles = StyleSheet.create({
   neutralCtaText: { fontSize: 12.5, fontWeight: '600' },
   cardL2: { padding: 14, borderRadius: 14, borderWidth: HL, gap: 6 },
   relatedRow: { paddingVertical: 6, gap: 2 },
+  backlinksQuietWrap: { paddingTop: 10, gap: 6 },
+  backlinksTrigger: { ...ROW, gap: 4, alignSelf: 'flex-start', paddingVertical: 4 },
   frontmatterRail: { borderLeftWidth: 1.5, paddingLeft: 10, gap: 6 },
   propHeaderRow: { ...ROW, justifyContent: 'space-between' },
   propRow: { ...ROW, gap: 6 },
