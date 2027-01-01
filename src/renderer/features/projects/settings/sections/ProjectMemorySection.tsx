@@ -307,8 +307,10 @@ export function ProjectMemorySection(props: {
                       <span class="project-conv-meta">
                         {' · '}
                         {botNameMap().get(prop.proposerBotId) ?? prop.proposerBotId}
-                        {' · '}
-                        {prop.operation}
+                        <Show when={prop.operation}>
+                          {' · '}
+                          {prop.operation}
+                        </Show>
                         {prop.sectionHeading ? ` (${prop.sectionHeading})` : ''}
                       </span>
                     </div>

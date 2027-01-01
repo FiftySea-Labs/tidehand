@@ -601,3 +601,160 @@
 .project-shell:has(.project-chat-minimized-pill) .project-read-word-footer {
   padding-right: min(32%, 184px);
 }
+
+/* 9. Wide Folder Multi-Views & Protected Frontmatter Database Columns */
+.project-folder-stage-wide {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+.project-folder-list-stage {
+  width: 100%;
+  max-width: 840px;
+  margin: 0 auto;
+}
+
+.project-frontmatter-table {
+  width: 100%;
+  min-width: max-content;
+}
+
+.project-frontmatter-table th:first-child,
+.project-frontmatter-table td:first-child {
+  min-width: 220px;
+  max-width: 340px;
+}
+
+.project-frontmatter-table th:not(:first-child):not(:last-child),
+.project-frontmatter-table td:not(:first-child):not(:last-child) {
+  min-width: 108px;
+}
+
+.project-frontmatter-table td:has(.project-table-tags) {
+  min-width: 160px;
+}
+
+.project-frontmatter-table th:last-child,
+.project-frontmatter-table td:last-child {
+  min-width: 82px;
+  padding-right: 12px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-frontmatter-table .project-table-name-link {
+  word-break: normal;
+  overflow-wrap: break-word;
+  text-align: left;
+}
+
+.project-frontmatter-table .project-table-tag-chip,
+.project-frontmatter-table .project-tag-chip {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 10. Project Chat Header Session Pill, Floating Avoidance & Checklist Due Dates */
+.project-chat-header-sep {
+  color: var(--text-disabled);
+  font-size: 13px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.project-chat-session-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  max-width: 220px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.project-chat-session-pill:hover,
+.project-chat-session-pill.is-open {
+  background: var(--hover);
+  border-color: var(--field-line);
+}
+
+.project-chat-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.project-chat-session-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 6px;
+}
+
+.project-chat-session-menu-list {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.project-chat-pane.is-floating.is-avoiding-rail {
+  right: 268px;
+}
+
+.project-collar-focus-single {
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.project-collar-focus-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.project-task-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.project-task-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.project-task-due {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hover-only CSV row & column delete controls */
+.project-csv-table .project-csv-col-del {
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.project-csv-table th:hover .project-csv-col-del,
+.project-csv-table th:focus-within .project-csv-col-del,
+.project-csv-table tr:hover .project-csv-col-del,
+.project-csv-table tr:focus-within .project-csv-col-del {
+  opacity: 1;
+}

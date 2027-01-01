@@ -13,6 +13,8 @@ export function ProjectNonEditableStage(props: {
   file: ProjectFileReadResult;
   canWrite: boolean;
   saving: boolean;
+  autoSaveEnabled?: boolean;
+  hidePdfStageHeader?: boolean;
   pdfView: 'source' | 'split' | 'notes';
   onChangePdfView: (mode: 'source' | 'split' | 'notes') => void;
   pdfPageAnchor: number;
@@ -48,6 +50,8 @@ export function ProjectNonEditableStage(props: {
           file={props.file}
           canWrite={props.canWrite}
           saving={props.saving}
+          autoSaveEnabled={props.autoSaveEnabled}
+          hideStageHeader={props.hidePdfStageHeader}
           pdfView={props.pdfView}
           onChangePdfView={props.onChangePdfView}
           pdfPageAnchor={props.pdfPageAnchor}
@@ -65,6 +69,7 @@ export function ProjectNonEditableStage(props: {
           onFinishNotesEdit={() => void props.companionNotes.finishEdit()}
           onCancelNotesEdit={props.companionNotes.cancelEdit}
           onChangeNotesDraft={props.companionNotes.changeDraft}
+          onNotesComposingChange={props.companionNotes.setComposing}
           onSaveCompanionNotes={(exitEdit) => void props.companionNotes.save({ exitEdit })}
           onToggleNotesCheckbox={(idx) => props.companionNotes.toggleCheckboxAt(idx)}
           onClipToNotes={(params) => void props.companionNotes.clipPdfQuote(params)}

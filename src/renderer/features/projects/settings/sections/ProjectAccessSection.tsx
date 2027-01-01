@@ -1,4 +1,4 @@
-import { createSignal, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { HostFailure, invoke, refreshHostViews } from '../../../../app/host';
 import { go } from '../../../../app/navigation';
 import { usePreferences } from '../../../../i18n/preferences';
@@ -15,6 +15,7 @@ export function ProjectAccessSection(props: {
   project: ProjectRecord;
   detail?: ProjectDetailResponse;
   access: ProjectSettingsAccess;
+  onJumpToWorkflow?: () => void;
   onCloseSettings: () => void;
 }) {
   const { t } = usePreferences();
@@ -174,6 +175,39 @@ export function ProjectAccessSection(props: {
               projectVersion={props.project.version}
               enabled={Boolean(props.project.secondaryLock)}
             />
+          </Show>
+        </div>
+
+        <div class="ps-row is-stacked">
+          <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '12px' }}>
+            <div class="ps-row-copy">
+              <span class="ps-row-label">{t('desktop.projects.settingsImmutableDirs')}</span>
+              <span class="ps-row-desc">{t('desktop.projects.settingsImmutableDirsHint')}</span>
+            </div>
+            <Show when={props.onJumpToWorkflow}>
+              <button type="button" class="ps-inline-link" onClick={() => props.onJumpToWorkflow?.()}>
+                <span>{t('desktop.projects.settingsManageInWorkflow')}</span>
+                <Icon name="next" size="xs" />
+              </button>
+            </Show>
+          </div>
+          <Show
+            when={(props.detail?.manifest?.immutableDirs?.length ?? 0) > 0}
+            fallback={<div class="ps-l1-note">{t('desktop.projects.settingsImmutableNone')}</div>}
+          >
+            <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px', 'margin-top': '4px' }}>
+              <For each={props.detail?.manifest?.immutableDirs ?? []}>
+                {(dir) => (
+                  <span
+                    class="project-tree-tag"
+                    style={{ display: 'inline-flex', 'align-items': 'center', gap: '4px' }}
+                  >
+                    <Icon name="shield" size="xs" />
+                    <span>{dir}</span>
+                  </span>
+                )}
+              </For>
+            </div>
           </Show>
         </div>
       </section>

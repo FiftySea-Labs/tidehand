@@ -149,8 +149,8 @@ export function createProjectSearchController(options: {
         const hitMap = new Map<string, SearchHit>();
         const directories = new Set((first.directories ?? []).filter(inScope));
         for (const response of responses) {
-          const byPath = new Map(response.hits.map((item) => [item.relPath, item]));
-          for (const file of response.files) {
+          const byPath = new Map((response.hits ?? []).map((item) => [item.relPath, item]));
+          for (const file of response.files ?? []) {
             if (!inScope(file.relPath)) continue;
             const sibling = byPath.get(file.relPath);
             if (quick && !modern && !projectPathRank(file.relPath, path) && !file.matchedBy?.includes('pinyin'))
@@ -188,7 +188,7 @@ export function createProjectSearchController(options: {
           partial:
             first.partial ||
             !!failure ||
-            (!modern && (searchMode !== 'all' || responses.some((res) => res.files.length >= 30))),
+            (!modern && (searchMode !== 'all' || responses.some((res) => (res.files?.length ?? 0) >= 30))),
           conversations: searchMode === 'all' && !selected?.length && !directory ? first.conversations : [],
         };
         if (searchMode !== 'body' && (!kind || kind === 'all') && !token) {

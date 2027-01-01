@@ -196,6 +196,50 @@ export async function createNoteFromSearchDesktop(params: {
   return true;
 }
 
+export async function resolveProjectPdfByNameDesktop(params: {
+  projectId: string;
+  fileName: string;
+  currentSelection?: ProjectActiveSelection;
+}): Promise<string | undefined> {
+  const cleanTarget = params.fileName.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  const targetLower = cleanTarget.toLowerCase();
+  const targetBase = cleanTarget.split('/').pop()?.toLowerCase() ?? targetLower;
+
+  const curSel = params.currentSelection;
+  if (curSel?.kind === 'file' && curSel.relPath.toLowerCase().endsWith('.pdf')) {
+    const curBase = curSel.relPath.split('/').pop()?.toLowerCase();
+    if (curSel.relPath.toLowerCase() === targetLower || curBase === targetBase) {
+      return curSel.relPath;
+    }
+  }
+
+  const queue: Array<{ relDir: string; depth: number }> = [{ relDir: '', depth: 0 }];
+  const visited = new Set<string>();
+  while (queue.length > 0) {
+    const next = queue.shift()!;
+    if (visited.has(next.relDir)) continue;
+    visited.add(next.relDir);
+    try {
+      const res = await invoke<ProjectListDirResponse>('projects.files.listDir', {
+        projectId: params.projectId,
+        relDir: next.relDir,
+      });
+      for (const entry of res.entries ?? []) {
+        if (entry.kind === 'file' && entry.ext.toLowerCase() === '.pdf') {
+          if (entry.relPath.toLowerCase() === targetLower || entry.name.toLowerCase() === targetBase) {
+            return entry.relPath;
+          }
+        } else if (entry.kind === 'dir' && next.depth < 3) {
+          queue.push({ relDir: entry.relPath, depth: next.depth + 1 });
+        }
+      }
+    } catch {
+      // Ignore unreadable or restricted subdirectories.
+    }
+  }
+  return undefined;
+}
+
 export function attachProjectPageShortcutsAndCommands(params: {
   projectId: () => string;
   topTab: () => ProjectTopTab;

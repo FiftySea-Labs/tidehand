@@ -31,6 +31,8 @@ export function ProjectPdfNotesStage(props: {
   file: ProjectFileReadResult;
   canWrite: boolean;
   saving: boolean;
+  autoSaveEnabled?: boolean;
+  hideStageHeader?: boolean;
   pdfView: 'source' | 'split' | 'notes';
   onChangePdfView: (mode: 'source' | 'split' | 'notes') => void;
   pdfPageAnchor: number;
@@ -48,6 +50,7 @@ export function ProjectPdfNotesStage(props: {
   onFinishNotesEdit: () => void;
   onCancelNotesEdit: () => void;
   onChangeNotesDraft: (next: string) => void;
+  onNotesComposingChange?: (composing: boolean) => void;
   onSaveCompanionNotes: (exitEdit?: boolean) => void;
   onToggleNotesCheckbox: (index: number) => Promise<boolean> | boolean;
   onClipToNotes: (params: { page: number; quote: string }) => void;
@@ -182,25 +185,27 @@ export function ProjectPdfNotesStage(props: {
 
   return (
     <div class="project-pdf-stage">
-      <div class="project-pdf-stage-header">
-        <SlidingSegmentedControl
-          size="sm"
-          options={modeOptions()}
-          value={props.pdfView}
-          onChange={props.onChangePdfView}
-          ariaLabel={props.file.name}
-        />
+      <Show when={!props.hideStageHeader}>
+        <div class="project-pdf-stage-header">
+          <SlidingSegmentedControl
+            size="sm"
+            options={modeOptions()}
+            value={props.pdfView}
+            onChange={props.onChangePdfView}
+            ariaLabel={props.file.name}
+          />
 
-        <div class="project-pdf-stage-meta">
-          <Show when={props.pdfView === 'source' && !props.companionNotesExists && props.onAskPdfPrompt}>
-            <button type="button" class="project-ghost-btn" onClick={handleSummarizePdf}>
-              <Icon name="sparkles" size="xs" />
-              <span>{t('desktop.projects.pdfSummarizeWithAi')}</span>
-            </button>
-          </Show>
-          <span class="project-tier-meta">{formatBytes(props.file.size)}</span>
+          <div class="project-pdf-stage-meta">
+            <Show when={props.pdfView === 'source' && !props.companionNotesExists && props.onAskPdfPrompt}>
+              <button type="button" class="project-ghost-btn" onClick={handleSummarizePdf}>
+                <Icon name="sparkles" size="xs" />
+                <span>{t('desktop.projects.pdfSummarizeWithAi')}</span>
+              </button>
+            </Show>
+            <span class="project-tier-meta">{formatBytes(props.file.size)}</span>
+          </div>
         </div>
-      </div>
+      </Show>
 
       <div
         ref={setStageBodyEl}
@@ -294,6 +299,7 @@ export function ProjectPdfNotesStage(props: {
               file={props.file}
               canWrite={props.canWrite}
               saving={props.saving}
+              autoSaveEnabled={props.autoSaveEnabled}
               pdfPageAnchor={props.pdfPageAnchor}
               companionNotesRelPath={props.companionNotesRelPath}
               companionNotesExists={props.companionNotesExists}
@@ -306,6 +312,7 @@ export function ProjectPdfNotesStage(props: {
               onFinishNotesEdit={props.onFinishNotesEdit}
               onCancelNotesEdit={props.onCancelNotesEdit}
               onChangeNotesDraft={props.onChangeNotesDraft}
+              onNotesComposingChange={props.onNotesComposingChange}
               onSaveCompanionNotes={props.onSaveCompanionNotes}
               onToggleNotesCheckbox={props.onToggleNotesCheckbox}
               onCompanionCitationClick={props.onCompanionCitationClick}

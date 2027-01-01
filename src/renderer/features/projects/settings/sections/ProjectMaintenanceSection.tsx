@@ -3,12 +3,14 @@ import type { EmbeddingStatusSnapshot } from '../../../../../shared/embeddings';
 import type { ProjectPropertiesSummary } from '../../../../../shared/projects';
 import { createHostQuery, invoke, refreshHostViews } from '../../../../app/host';
 import { go } from '../../../../app/navigation';
+import { useRemoteContext } from '../../../../app/remote-context';
 import { usePreferences } from '../../../../i18n/preferences';
 import { Action, Modal } from '../../../../ui/components';
 import { Icon } from '../../../../ui/icons';
 import { toast } from '../../../../ui/toast';
 import { navigateToSetting } from '../../../settings/search/anchor';
 import type { ProjectRecord } from '../../live-types';
+import { markProjectDeletedInSession } from '../../project-reading';
 import type { ProjectSettingsAccess } from '../project-settings-access';
 
 export function ProjectMaintenanceSection(props: {
@@ -17,6 +19,7 @@ export function ProjectMaintenanceSection(props: {
   onCloseSettings: () => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const [rebuilding, setRebuilding] = createSignal(false);
   const [importModalOpen, setImportModalOpen] = createSignal(false);
   const [importJsonText, setImportJsonText] = createSignal('');
@@ -39,21 +42,21 @@ export function ProjectMaintenanceSection(props: {
 
   const semanticBlockedByPrivacy = () => {
     const snap = embeddingStatusQuery.data();
-    if (!snap || snap.settings.mode === 'disabled') return false;
+    if (!snap?.settings || snap.settings.mode === 'disabled') return false;
     if (snap.settings.isLoopback === true) return false;
     return Boolean(props.project.privacyIsolated && !props.project.allowCloudEmbeddingsOnIsolated);
   };
 
   const semanticStatusLabel = () => {
     const snap = embeddingStatusQuery.data();
-    if (!snap || snap.settings.mode === 'disabled') return t('desktop.projects.settingsSemanticOff');
+    if (!snap?.settings || snap.settings.mode === 'disabled') return t('desktop.projects.settingsSemanticOff');
     if (semanticBlockedByPrivacy()) return t('desktop.projects.settingsSemanticFenced');
     return t('desktop.projects.settingsSemanticOn');
   };
 
   const semanticActive = () => {
     const snap = embeddingStatusQuery.data();
-    if (!snap || snap.settings.mode === 'disabled') return false;
+    if (!snap?.settings || snap.settings.mode === 'disabled') return false;
     return !semanticBlockedByPrivacy();
   };
 
@@ -160,9 +163,10 @@ export function ProjectMaintenanceSection(props: {
         projectId: props.project.id,
         removeMetadataDir: removeMetadataDir(),
       });
+      markProjectDeletedInSession(props.project.id, remote.activeHost());
       refreshHostViews();
       props.onCloseSettings();
-      go('bots');
+      go('projects', { replace: true });
       toast.success(t('desktop.projects.deletedSuccess'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));

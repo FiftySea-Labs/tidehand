@@ -1,5 +1,10 @@
 import { useProjectPartition } from './project-file-query';
-import { chatWithDocuments, readingChatMode } from './project-reading';
+import {
+  chatWithDocuments,
+  readingChatMode,
+  resolveExpandedProjectChatMode,
+  writePreferredExpandedChatMode,
+} from './project-reading';
 import { projectDraftScope } from './editor/projectDraftStore';
 import { ProjectWorkHistory } from './ProjectWorkHistory';
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
@@ -10,12 +15,11 @@ import {
   type ProjectMemoryProposalRecord,
 } from '../../../shared/projects';
 import { consumeProjectDraft, useProjectDraftVersion } from '../../app/deep-link-intake';
-import { createHostQuery, desktopBridge, invoke } from '../../app/host';
+import { createHostQuery, desktopBridge } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
-import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
@@ -29,7 +33,6 @@ import type {
   ProjectConversationSummary,
   ProjectDetailResponse,
   ProjectLeftRailTab,
-  ProjectListDirResponse,
   ProjectListItem,
   ProjectTopTab,
 } from './live-types';
@@ -41,6 +44,7 @@ import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 import { ProjectLeftRail } from './ProjectLeftRail';
 import { ProjectSchedulesView } from './ProjectSchedulesView';
 import { ProjectSearchModal } from './ProjectSearchModal';
+import { ProjectAmbiguousFileModal } from './ProjectStageDialogs';
 import { ProjectStageWorkspace } from './ProjectStageWorkspace';
 import {
   clearAllUnlockedProjectsInSession,
@@ -56,6 +60,7 @@ import {
   createNoteFromSearchDesktop,
   openOrCreateTodayJournalDesktop,
   openProjectLocalPathDesktop,
+  resolveProjectPdfByNameDesktop,
 } from './useProjectPageCommands';
 import { createProjectNavigationGuard } from './project-navigation-guard';
 import { useProjectFileWatch } from './useProjectFileWatch';
@@ -103,6 +108,7 @@ export function ProjectPage(props: {
   const [activeSessionId, setActiveSessionId] = createSignal<string>();
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
+  const [switcherQuery, setSwitcherQuery] = createSignal('');
   const [searchState, setSearchState] = createSignal<{
     open: boolean;
     initialQuery?: string;
@@ -111,6 +117,7 @@ export function ProjectPage(props: {
   let bodyQuery = '';
   const [zenMode, setZenMode] = createSignal(false);
   const [outlineOpen, setOutlineOpen] = createSignal(false);
+  let suspendedOutlineForSplit = false;
   let zenSnapshot:
     | {
         prevGlobalSidebarCollapsed: boolean;
@@ -119,10 +126,29 @@ export function ProjectPage(props: {
         prevOutlineOpen: boolean;
       }
     | undefined;
+  function updateChatMode(next: ProjectChatMode, persistPref = false) {
+    if (persistPref && (next === 'split' || next === 'floating')) {
+      writePreferredExpandedChatMode(next);
+    }
+    if (next === 'split' && outlineOpen() && typeof window !== 'undefined' && window.innerWidth < 1400) {
+      suspendedOutlineForSplit = true;
+      setOutlineOpen(false);
+    } else if ((next === 'minimized' || next === 'full' || next === 'floating') && suspendedOutlineForSplit) {
+      suspendedOutlineForSplit = false;
+      setOutlineOpen(true);
+    }
+    setChatMode(next);
+  }
+  function expandChatFromMinimized() {
+    if (chatMode() !== 'minimized') return;
+    updateChatMode(selection() ? resolveExpandedProjectChatMode(Boolean(projectTabs.secondarySelection())) : 'full');
+  }
   const visit = createProjectChatVisit(partition);
   const quoteEntries = (entries: ProjectActiveSelection[], text?: string) => {
     if (zenMode()) exitZenMode();
-    if (chatMode() === 'minimized') setChatMode('floating');
+    if (chatMode() === 'minimized') {
+      updateChatMode(resolveExpandedProjectChatMode(Boolean(projectTabs.secondarySelection())));
+    }
     visit().request({
       entity: activeEntity(),
       sessionId: activeSessionId(),
@@ -331,7 +357,7 @@ export function ProjectPage(props: {
       const staged = consumeProjectDraft(props.project.id, remote.activeHost()?.hostId ?? 'local');
       if (!staged) return;
       setTopTab('home');
-      if (chatMode() === 'minimized') setChatMode('split');
+      expandChatFromMinimized();
       visit().request({
         entity: activeEntity(),
         sessionId: activeSessionId(),
@@ -377,14 +403,16 @@ export function ProjectPage(props: {
     locked: () => isSecondaryLocked(),
     home: () => setTopTab('home'),
     toggleRail: () => setRailOpen((v) => !v),
-    cycleChatMode: () =>
-      setChatMode((cur) =>
-        cur === 'split'
-          ? 'floating'
-          : cur === 'floating'
-            ? 'minimized'
-            : chatWithDocuments('split', Boolean(projectTabs.secondarySelection())),
-      ),
+    cycleChatMode: () => {
+      const cur = chatMode();
+      if (cur === 'minimized') {
+        updateChatMode(resolveExpandedProjectChatMode(Boolean(projectTabs.secondarySelection())));
+      } else if (cur === 'split') {
+        updateChatMode('floating', true);
+      } else {
+        updateChatMode('minimized');
+      }
+    },
     openTodayJournal: triggerOpenTodayJournal,
     openTasksTags: () => {
       setTopTab('home');
@@ -455,9 +483,7 @@ export function ProjectPage(props: {
   function handleSelectConversation(conv: ProjectConversationSummary) {
     setActiveEntity({ kind: conv.kind, id: conv.entityId });
     setActiveSessionId(conv.sessionId);
-    if (selection() && chatMode() === 'minimized') {
-      setChatMode('floating');
-    }
+    if (selection()) expandChatFromMinimized();
   }
 
   const handleNewConversation = createProjectConversation({
@@ -476,7 +502,7 @@ export function ProjectPage(props: {
     setActiveEntity,
     setActiveSessionId,
     reveal: () => {
-      if (selection() && chatMode() === 'minimized') setChatMode('floating');
+      if (selection()) expandChatFromMinimized();
     },
   });
 
@@ -489,9 +515,7 @@ export function ProjectPage(props: {
   function handlePromoteConversationToFlow(conv: ProjectConversationSummary) {
     setActiveEntity({ kind: conv.kind, id: conv.entityId });
     setActiveSessionId(conv.sessionId);
-    if (chatMode() === 'minimized') {
-      setChatMode(selection() ? 'split' : 'full');
-    }
+    expandChatFromMinimized();
     visit().request({
       entity: { kind: conv.kind, id: conv.entityId },
       sessionId: conv.sessionId,
@@ -501,47 +525,8 @@ export function ProjectPage(props: {
     });
   }
 
-  async function resolveProjectPdfByName(fileName: string): Promise<string | undefined> {
-    const cleanTarget = fileName.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-    const targetLower = cleanTarget.toLowerCase();
-    const targetBase = cleanTarget.split('/').pop()?.toLowerCase() ?? targetLower;
-
-    // 1. Check currently selected file first.
-    const curSel = selection();
-    if (curSel?.kind === 'file' && curSel.relPath.toLowerCase().endsWith('.pdf')) {
-      const curBase = curSel.relPath.split('/').pop()?.toLowerCase();
-      if (curSel.relPath.toLowerCase() === targetLower || curBase === targetBase) {
-        return curSel.relPath;
-      }
-    }
-
-    // 2. Breadth-first scan up to depth 3 using `projects.files.listDir` (respects ACL `excludedSubdirs`).
-    const queue: Array<{ relDir: string; depth: number }> = [{ relDir: '', depth: 0 }];
-    const visited = new Set<string>();
-    while (queue.length > 0) {
-      const next = queue.shift()!;
-      if (visited.has(next.relDir)) continue;
-      visited.add(next.relDir);
-      try {
-        const res = await invoke<ProjectListDirResponse>('projects.files.listDir', {
-          projectId: props.project.id,
-          relDir: next.relDir,
-        });
-        for (const entry of res.entries ?? []) {
-          if (entry.kind === 'file' && entry.ext.toLowerCase() === '.pdf') {
-            if (entry.relPath.toLowerCase() === targetLower || entry.name.toLowerCase() === targetBase) {
-              return entry.relPath;
-            }
-          } else if (entry.kind === 'dir' && next.depth < 3) {
-            queue.push({ relDir: entry.relPath, depth: next.depth + 1 });
-          }
-        }
-      } catch {
-        // Ignore unreadable or restricted subdirectories.
-      }
-    }
-    return undefined;
-  }
+  const resolveProjectPdfByName = (fileName: string) =>
+    resolveProjectPdfByNameDesktop({ projectId: props.project.id, fileName, currentSelection: selection() });
 
   async function handleOpenPdfCitation(cite: { fileName?: string; page: number; endPage?: number }) {
     const curSel = selection();
@@ -643,7 +628,7 @@ export function ProjectPage(props: {
       setActiveSessionId(undefined);
     }
     if (zenMode()) exitZenMode();
-    if (chatMode() === 'minimized') setChatMode('split');
+    expandChatFromMinimized();
     visit().request({ entity, sessionId, source: selection()?.relPath, ...params });
   }
 
@@ -662,6 +647,7 @@ export function ProjectPage(props: {
     selection,
     tabs: projectTabs,
     session: setActiveSessionId,
+    openSettings: () => setSettingsOpen(true),
     blocked: () => !!activeSessionId() || fileStageDirty() || topTab() !== 'home' || !!visit().pending(),
     open: handleSelectEntry,
     restore: (entry, secondary) => {
@@ -690,6 +676,12 @@ export function ProjectPage(props: {
   const displayedChatMode = () => chatWithDocuments(chatMode(), Boolean(projectTabs.secondarySelection()));
   const leadBot = () => props.bots.find((b) => b.id === currentProject().leadBotId);
   const allProjects = () => props.projects ?? [props.project];
+  const filteredSwitcherProjects = () => {
+    const q = switcherQuery().trim().toLowerCase();
+    return allProjects().filter(
+      (prj) => !q || prj.name.toLowerCase().includes(q) || (prj.folderLabel ?? '').toLowerCase().includes(q),
+    );
+  };
 
   const topTabOptions = createMemo(() => [
     { value: 'home' as const, label: t('desktop.projects.tabHome') },
@@ -759,17 +751,31 @@ export function ProjectPage(props: {
               open={switcherOpen()}
               anchorEl={switcherBtnRef}
               align="start"
-              minWidth={248}
+              minWidth={264}
               class="project-portal-menu"
-              onClose={() => setSwitcherOpen(false)}
+              onClose={() => {
+                setSwitcherOpen(false);
+                setSwitcherQuery('');
+              }}
             >
-              <For each={allProjects()}>
+              <Show when={allProjects().length > 2}>
+                <div class="project-conv-search" style={{ padding: '4px 4px 6px' }}>
+                  <input
+                    type="search"
+                    value={switcherQuery()}
+                    placeholder={t('desktop.projects.filterProjectsPlaceholder')}
+                    onInput={(e) => setSwitcherQuery(e.currentTarget.value)}
+                  />
+                </div>
+              </Show>
+              <For each={filteredSwitcherProjects()}>
                 {(prj) => (
                   <button
                     type="button"
                     class={['project-popover-item', { 'is-selected': prj.id === props.project.id }]}
                     onClick={() => {
                       setSwitcherOpen(false);
+                      setSwitcherQuery('');
                       if (prj.id !== props.project.id) runWithUnsavedGuard(() => go(`projects/${prj.id}`));
                     }}
                   >
@@ -780,7 +786,12 @@ export function ProjectPage(props: {
                       templateId={prj.templateId}
                       size="sm"
                     />
-                    <span class="project-tree-name">{prj.name}</span>
+                    <span class="project-tree-name" style={{ display: 'flex', 'flex-direction': 'column' }}>
+                      <span>{prj.name}</span>
+                      <Show when={prj.folderLabel && prj.folderLabel !== prj.name}>
+                        <span class="project-conv-meta">{prj.folderLabel}</span>
+                      </Show>
+                    </span>
                     <Show when={prj.id === props.project.id}>
                       <Icon name="check" size="xs" />
                     </Show>
@@ -984,6 +995,7 @@ export function ProjectPage(props: {
                       }}
                       onCloseSecondary={() => projectTabs.setSecondarySelection(undefined)}
                       onOutlineOpenChange={(next) => {
+                        suspendedOutlineForSplit = false;
                         setOutlineOpen(next);
                         if (next && projectTabs.secondarySelection()) {
                           projectTabs.setSecondarySelection(undefined);
@@ -995,7 +1007,7 @@ export function ProjectPage(props: {
                       onAskAiSelection={({ relPath, selectedText, promptPrefix }) =>
                         quoteEntries([{ kind: 'file', relPath }], `${promptPrefix}\n\n> ${selectedText}`)
                       }
-                      onQuoteFileToChat={(relPath) => quoteEntries([{ kind: 'file', relPath }])}
+                      onQuoteFileToChat={(relPath, kind = 'file') => quoteEntries([{ kind, relPath }])}
                       onDirtyChange={(dirty, path) => {
                         setDirtyCompanion(path);
                         setFileStageDirty(dirty);
@@ -1045,7 +1057,8 @@ export function ProjectPage(props: {
                   onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
                   chatMode={selection() ? displayedChatMode() : 'full'}
                   hasSecondary={Boolean(projectTabs.secondarySelection())}
-                  onChangeChatMode={setChatMode}
+                  outlineOpen={outlineOpen()}
+                  onChangeChatMode={(next, persistPref) => updateChatMode(next, persistPref)}
                   splitWidth={splitChatWidth()}
                 />
               </div>
@@ -1063,7 +1076,11 @@ export function ProjectPage(props: {
 
             <Match when={topTab() === 'schedules'}>
               <div class="project-subview-stage">
-                <ProjectSchedulesView project={detail.data()?.project ?? props.project} canManage={props.canManage} />
+                <ProjectSchedulesView
+                  project={detail.data()?.project ?? props.project}
+                  bots={props.bots}
+                  canManage={props.canManage}
+                />
               </div>
             </Match>
           </Switch>
@@ -1138,41 +1155,14 @@ export function ProjectPage(props: {
           />
         </Show>
         <GuardDialog />
-        <Show when={projectAmbiguous()} keyed>
-          {(pick) => (
-            <Modal
-              title={t('desktop.bots.filesChooseMatchTitle')}
-              class="workspace-preview-candidates-modal"
-              onClose={() => setProjectAmbiguous(undefined)}
-            >
-              <p class="muted">{t('desktop.bots.filesChooseMatchHint', { name: pick.queryName })}</p>
-              <div class="workspace-preview-candidates-list">
-                <For each={pick.candidates}>
-                  {(cand) => (
-                    <button
-                      type="button"
-                      class="workspace-preview-candidate-btn"
-                      onClick={() => {
-                        setProjectAmbiguous(undefined);
-                        applyProjectFileJump(
-                          { kind: 'file', relPath: cand.relativePath },
-                          pick.lineStart,
-                          pick.lineEnd,
-                        );
-                      }}
-                    >
-                      <Icon name="fileGeneric" size="sm" />
-                      <span>{cand.displayPath}</span>
-                    </button>
-                  )}
-                </For>
-              </div>
-              <div class="dialog-footer-actions">
-                <Action onClick={() => setProjectAmbiguous(undefined)}>{t('desktop.base.close')}</Action>
-              </div>
-            </Modal>
-          )}
-        </Show>
+        <ProjectAmbiguousFileModal
+          pick={projectAmbiguous()}
+          onSelect={(relativePath, lineStart, lineEnd) => {
+            setProjectAmbiguous(undefined);
+            applyProjectFileJump({ kind: 'file', relPath: relativePath }, lineStart, lineEnd);
+          }}
+          onClose={() => setProjectAmbiguous(undefined)}
+        />
         <ChatLocalFilePreviewHost controller={outsideProjectPreview} />
       </main>
     </ProjectNavigationScope>

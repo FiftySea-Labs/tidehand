@@ -94,7 +94,10 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
     false,
   );
 
-  const members = createMemo(() => (principalsQuery.data() ?? []).filter((p) => p.id !== 'owner'));
+  const members = createMemo(() => {
+    const raw = principalsQuery.data();
+    return (Array.isArray(raw) ? raw : []).filter((p) => p.id !== 'owner');
+  });
 
   function getDraft(principal: PrincipalAclPolicyView): MemberSharingDraft {
     const existing = drafts()[principal.id];

@@ -107,6 +107,7 @@ export function partitionProjectConversations(params: {
   activeSessionId?: string;
   draftSessionId?: string;
   showSystemExpanded?: boolean;
+  hideRedundantEmpty?: boolean;
   nowMs?: number;
 }): PartitionedDesktopProjectConversations {
   const entityFilter = params.entityFilter && params.entityFilter !== 'all' ? params.entityFilter : undefined;
@@ -137,13 +138,6 @@ export function partitionProjectConversations(params: {
     if (matchesSessionFilter({ archived: false, state: st }, 'attention')) attention += 1;
   }
 
-  const counts = {
-    all: activeChats.length,
-    active,
-    attention,
-    archived: archivedAll.length,
-  };
-
   // Identify redundant idle, unpinned, 0-message chat sessions eligible for one-click cleanup.
   // Keep at most one active empty session (or the newest empty session if none is active) when
   // cleaning up so the user never loses the live thread they are currently viewing.
@@ -155,6 +149,13 @@ export function partitionProjectConversations(params: {
       ? params.activeSessionId
       : emptyCandidates[0]?.sessionId) ?? undefined;
   const removableEmpty = emptyCandidates.filter((c) => c.sessionId !== protectedEmptyId);
+
+  const counts = {
+    all: activeChats.length - (params.hideRedundantEmpty ? removableEmpty.length : 0),
+    active,
+    attention,
+    archived: archivedAll.length,
+  };
 
   if (params.filterTab === 'archived') {
     const archivedGroups = groupSessionsByRecency(archivedAll, nowMs);
@@ -179,8 +180,9 @@ export function partitionProjectConversations(params: {
   const pinned = filteredChats
     .filter((c) => c.pinned)
     .sort((a, b) => b.updatedAt - a.updatedAt || a.sessionId.localeCompare(b.sessionId));
+  const removableEmptyIds = params.hideRedundantEmpty ? new Set(removableEmpty.map((c) => c.sessionId)) : undefined;
   const unpinned = filteredChats
-    .filter((c) => !c.pinned)
+    .filter((c) => !c.pinned && !removableEmptyIds?.has(c.sessionId))
     .sort((a, b) => b.updatedAt - a.updatedAt || a.sessionId.localeCompare(b.sessionId));
   const recencyGroups = groupSessionsByRecency(unpinned, nowMs);
   const systemRecords = params.filterTab === 'all' ? systemAll : [];

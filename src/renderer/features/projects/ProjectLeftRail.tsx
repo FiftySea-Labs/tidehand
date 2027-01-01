@@ -2,7 +2,7 @@ import { createProjectDraftActions } from './ProjectDraftMenu';
 import type { DocumentMemory } from './projectDocumentState';
 import { createEffect, createMemo, createSignal, For, Show, onCleanup, onSettled } from 'solid-js';
 import type { TurnChangeSetSummary } from '../../../shared/host';
-import type { ProjectDocumentTemplate, ProjectManifestV1 } from '../../../shared/projects';
+import type { ProjectDocumentTemplate, ProjectManifestV1, ProjectSearchMode } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -24,7 +24,6 @@ import { localizedTemplateLabel, newEntryDirectory, parentDir, isInside } from '
 import { TREE_REQUEST, type TreeRequest, useDirectoryShortcuts } from './project-directory-shortcuts';
 import './styles/project-navigation.css';
 import { ProjectWorksets } from './ProjectWorksets';
-import { formatShortcutDisplay, resolveShortcutChord } from '../../app/shortcuts';
 import { ProjectSearchPanel } from './ProjectSearchPanel';
 import { ProjectTagTaskRail } from './ProjectTagTaskRail';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
@@ -77,7 +76,7 @@ export function ProjectLeftRail(props: {
   onNewConversation: (targetEntity?: ProjectActiveEntity) => void;
   onConversationRemoved: (removedSessionId: string, fallbackSessionId: string | undefined) => void;
   onPromoteToFlow?: (conv: ProjectConversationSummary) => void;
-  onOpenSearch: (initialQuery?: string, mode?: 'quick') => void;
+  onOpenSearch: (initialQuery?: string, mode?: ProjectSearchMode) => void;
   onQuoteFilesToChat?: (entries: ProjectActiveSelection[]) => void;
   dailyJournalEnabled?: boolean;
   onOpenTodayJournal?: () => void;
@@ -520,24 +519,13 @@ export function ProjectLeftRail(props: {
               if (e.key === 'Escape') {
                 e.preventDefault();
                 setFileSearch('');
+              } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && fileSearch().trim()) {
+                e.preventDefault();
+                props.onOpenSearch(fileSearch().trim(), 'body');
               } else if (fileSearch().trim() && fileSearch().trim() === e.currentTarget.value.trim()) keyboard?.(e);
             }}
           />
-          <Show
-            when={fileSearch().trim().length > 0}
-            fallback={
-              <button
-                type="button"
-                class="project-search-clear-btn"
-                title={t('desktop.projects.searchProjectTitle')}
-                onClick={() => props.onOpenSearch(undefined, 'quick')}
-              >
-                <span class="project-rail-kbd">
-                  {formatShortcutDisplay(resolveShortcutChord('projectQuickOpen'), t)}
-                </span>
-              </button>
-            }
-          >
+          <Show when={fileSearch().trim().length > 0}>
             <button
               type="button"
               class="project-search-clear-btn"

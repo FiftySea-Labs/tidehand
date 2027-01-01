@@ -42,7 +42,7 @@
       "realWaits": 0
     },
     "apps/mobile/src/mobile-modal-lifecycle.test.ts": {
-      "sourceReads": 8,
+      "sourceReads": 7,
       "realWaits": 0
     },
     "apps/mobile/src/mobile-native-capabilities.test.ts": {

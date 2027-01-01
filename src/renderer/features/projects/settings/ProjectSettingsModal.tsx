@@ -352,6 +352,9 @@ export function ProjectSettingsModal(props: {
                         project={props.project}
                         detail={props.detail}
                         access={access()}
+                        onJumpToWorkflow={
+                          access().visibleSections.includes('workflow') ? () => setSection('workflow') : undefined
+                        }
                         onCloseSettings={triggerAnimatedClose}
                       />
                     </div>

@@ -18,6 +18,7 @@ import type {
 import { ProjectBreadcrumbBar } from './ProjectBreadcrumbBar';
 import { ProjectCompileExportModal } from './ProjectCompileExportModal';
 import { ProjectFileHistoryModal } from './ProjectFileHistoryModal';
+import { requestTree } from './project-directory-shortcuts';
 import type { DocStageMode } from './project-file-utils';
 import { ProjectReading } from './ProjectReading';
 
@@ -69,11 +70,18 @@ export function ProjectFileToolbar(props: {
   onExportHtml?: () => void;
   onExportPdf?: () => void;
   rawCsvMode: boolean;
+  onSetRawCsvMode?: (raw: boolean) => void;
   onAddCsvRow: () => void;
   onSaveCsvEdit: () => void;
+  isPdfFile?: boolean;
+  pdfView?: 'source' | 'split' | 'notes';
+  pdfNotesDirty?: boolean;
+  pdfHasCompanionNotes?: boolean;
+  onChangePdfView?: (mode: 'source' | 'split' | 'notes') => void;
+  onSummarizePdf?: () => void;
   relatedList: readonly ProjectConversationSummary[];
   onOpenConversation: (conv: ProjectConversationSummary) => void;
-  onQuoteFileToChat?: (relPath: string) => void;
+  onQuoteFileToChat?: (relPath: string, kind?: 'file' | 'dir') => void;
   onFileRestored?: () => void;
 }) {
   const { t } = usePreferences();
@@ -84,10 +92,27 @@ export function ProjectFileToolbar(props: {
     !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes(PROJECT_READING_CAPABILITY));
   const [modeMenuOpen, setModeMenuOpen] = createSignal(false);
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
+  const [folderModeMenuOpen, setFolderModeMenuOpen] = createSignal(false);
+  const [folderMoreOpen, setFolderMoreOpen] = createSignal(false);
+  const [csvModeOpen, setCsvModeOpen] = createSignal(false);
+  const [pdfModeOpen, setPdfModeOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [compileOpen, setCompileOpen] = createSignal(false);
   let modeBtnRef: HTMLButtonElement | undefined;
   let moreBtnRef: HTMLButtonElement | undefined;
+  let folderModeBtnRef: HTMLButtonElement | undefined;
+  let folderMoreBtnRef: HTMLButtonElement | undefined;
+  let csvModeBtnRef: HTMLButtonElement | undefined;
+  let pdfModeBtnRef: HTMLButtonElement | undefined;
+
+  const folderModesMeta = [
+    ['list', 'list', 'desktop.projects.viewList'],
+    ['table', 'fileSheet', 'desktop.projects.viewTable'],
+    ['gallery', 'grid', 'desktop.projects.viewGallery'],
+    ['calendar', 'calendar', 'desktop.projects.viewCalendar'],
+  ] as const;
+
+  const currentFolderModeMeta = () => folderModesMeta.find(([m]) => m === props.folderMode) ?? folderModesMeta[0];
 
   const currentModeMeta = (): { icon: IconName; label: string } => {
     if (props.docMode === 'read') {
@@ -155,25 +180,48 @@ export function ProjectFileToolbar(props: {
 
       <div class="project-file-actions">
         <Show when={props.selection.kind === 'dir'}>
-          <div class="project-tabs">
-            {(
-              [
-                ['list', 'list', 'desktop.projects.viewList'],
-                ['table', 'fileSheet', 'desktop.projects.viewTable'],
-                ['gallery', 'grid', 'desktop.projects.viewGallery'],
-                ['calendar', 'calendar', 'desktop.projects.viewCalendar'],
-              ] as const
-            ).map(([mode, icon, labelKey]) => (
-              <button
-                type="button"
-                class={['project-tab-btn', { 'is-active': props.folderMode === mode }]}
-                onClick={() => props.onChangeFolderMode(mode)}
-              >
-                <Icon name={icon} size="xs" />
-                <span>{t(labelKey)}</span>
-              </button>
-            ))}
-          </div>
+          <button
+            ref={folderModeBtnRef}
+            type="button"
+            class={['project-mode-pill', { 'is-open': folderModeMenuOpen() }]}
+            aria-haspopup="menu"
+            aria-expanded={folderModeMenuOpen() ? 'true' : 'false'}
+            onClick={() => setFolderModeMenuOpen((v) => !v)}
+          >
+            <Icon name={currentFolderModeMeta()[1]} size="xs" />
+            <span>{t(currentFolderModeMeta()[2])}</span>
+            <Icon name="down" size="xs" />
+          </button>
+
+          <AnchoredMenuPortal
+            open={folderModeMenuOpen()}
+            anchorEl={folderModeBtnRef}
+            align="end"
+            minWidth={156}
+            class="project-portal-menu project-mode-menu"
+            onClose={() => setFolderModeMenuOpen(false)}
+          >
+            <For each={folderModesMeta}>
+              {([mode, icon, labelKey]) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  class={['project-popover-item', { 'is-selected': props.folderMode === mode }]}
+                  onClick={() => {
+                    setFolderModeMenuOpen(false);
+                    props.onChangeFolderMode(mode);
+                  }}
+                >
+                  <Icon name={icon} size="sm" />
+                  <span class="project-tree-name">{t(labelKey)}</span>
+                  <Show when={props.folderMode === mode}>
+                    <Icon name="check" size="xs" />
+                  </Show>
+                </button>
+              )}
+            </For>
+          </AnchoredMenuPortal>
+
           <Show when={supportsProjectsV6()}>
             <button
               type="button"
@@ -184,6 +232,78 @@ export function ProjectFileToolbar(props: {
               <Icon name="upload" size="xs" />
               <span>{t('desktop.projects.compileExportBtn')}</span>
             </button>
+          </Show>
+
+          <Show when={props.onQuoteFileToChat}>
+            <button
+              type="button"
+              class="icon-button"
+              title={t('desktop.projects.quoteFolderToChat')}
+              aria-label={t('desktop.projects.quoteFolderToChat')}
+              onClick={() => props.onQuoteFileToChat?.(props.selection.relPath, 'dir')}
+            >
+              <span aria-hidden="true" style={{ 'font-weight': 600, 'font-size': '14px', 'line-height': 1 }}>
+                @
+              </span>
+            </button>
+          </Show>
+
+          <Show when={props.canCreateEntry || !remote.isRemote()}>
+            <button
+              ref={folderMoreBtnRef}
+              type="button"
+              class={['icon-button', { 'is-active': folderMoreOpen() }]}
+              title={t('desktop.projects.folderMoreActions')}
+              aria-label={t('desktop.projects.folderMoreActions')}
+              aria-haspopup="menu"
+              aria-expanded={folderMoreOpen() ? 'true' : 'false'}
+              onClick={() => setFolderMoreOpen((v) => !v)}
+            >
+              <Icon name="more" size="xs" />
+            </button>
+            <AnchoredMenuPortal
+              open={folderMoreOpen()}
+              anchorEl={folderMoreBtnRef}
+              align="end"
+              minWidth={204}
+              class="project-portal-menu"
+              onClose={() => setFolderMoreOpen(false)}
+            >
+              <Show when={props.canCreateEntry}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="project-popover-item"
+                  onClick={() => {
+                    setFolderMoreOpen(false);
+                    requestTree({ action: 'new', projectId: props.projectId, path: props.selection.relPath });
+                  }}
+                >
+                  <Icon name="plus" size="sm" />
+                  <span>{t('desktop.projects.navNewHere')}</span>
+                </button>
+              </Show>
+              <Show when={!remote.isRemote()}>
+                <Show when={props.canCreateEntry}>
+                  <div class="project-popover-divider" />
+                </Show>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="project-popover-item"
+                  onClick={() => {
+                    setFolderMoreOpen(false);
+                    void invoke('projects.files.revealInFinder', {
+                      projectId: props.projectId,
+                      relPath: props.selection.relPath,
+                    }).catch((err) => toast.error(String(err)));
+                  }}
+                >
+                  <Icon name="folder" size="sm" />
+                  <span>{t('desktop.projects.revealInFinder')}</span>
+                </button>
+              </Show>
+            </AnchoredMenuPortal>
           </Show>
         </Show>
 
@@ -223,7 +343,7 @@ export function ProjectFileToolbar(props: {
             </Show>
           </Show>
 
-          <Show when={props.canEditCurrentFile && (!props.file?.csvPreview || props.rawCsvMode)}>
+          <Show when={props.canEditCurrentFile && !props.file?.csvPreview}>
             <Show
               when={props.isMarkdownFile || props.isHtmlFile}
               fallback={
@@ -450,27 +570,145 @@ export function ProjectFileToolbar(props: {
             </AnchoredMenuPortal>
           </Show>
 
-          <Show
-            when={
-              props.file?.csvPreview &&
-              !props.rawCsvMode &&
-              !props.file?.csvPreview?.truncated &&
-              props.canEditCurrentFile
-            }
-          >
-            <button type="button" class="project-ghost-btn" onClick={props.onAddCsvRow}>
-              <Icon name="plus" size="xs" />
-              <span>{t('desktop.projects.addRow')}</span>
+          <Show when={props.isPdfFile && props.pdfView && props.onChangePdfView}>
+            <Show when={props.pdfView === 'source' && !props.pdfHasCompanionNotes && props.onSummarizePdf}>
+              <button type="button" class="project-ghost-btn" onClick={() => props.onSummarizePdf?.()}>
+                <Icon name="sparkles" size="xs" />
+                <span>{t('desktop.projects.pdfSummarizeWithAi')}</span>
+              </button>
+            </Show>
+            <button
+              ref={pdfModeBtnRef}
+              type="button"
+              class={['project-mode-pill', { 'is-open': pdfModeOpen() }]}
+              aria-haspopup="menu"
+              aria-expanded={pdfModeOpen() ? 'true' : 'false'}
+              onClick={() => setPdfModeOpen((v) => !v)}
+            >
+              <Icon
+                name={props.pdfView === 'split' ? 'split' : props.pdfView === 'notes' ? 'file' : 'filePdf'}
+                size="xs"
+              />
+              <span>
+                {t(
+                  props.pdfView === 'split'
+                    ? 'desktop.projects.pdfSplit'
+                    : props.pdfView === 'notes'
+                      ? 'desktop.projects.pdfNotes'
+                      : 'desktop.projects.pdfSource',
+                )}
+              </span>
+              <Show when={props.pdfNotesDirty}>
+                <span class="project-dirty-dot" aria-hidden="true" />
+              </Show>
+              <Icon name="down" size="xs" />
             </button>
-            <Show when={props.csvDirty || props.saving}>
+            <AnchoredMenuPortal
+              open={pdfModeOpen()}
+              anchorEl={pdfModeBtnRef}
+              align="end"
+              minWidth={172}
+              class="project-portal-menu project-mode-menu"
+              onClose={() => setPdfModeOpen(false)}
+            >
+              {(
+                [
+                  ['source', 'filePdf', 'desktop.projects.pdfSource'],
+                  ['split', 'split', 'desktop.projects.pdfSplit'],
+                  ['notes', 'file', 'desktop.projects.pdfNotes'],
+                ] as const
+              ).map(([val, iconName, labelKey]) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  class={['project-popover-item', { 'is-selected': props.pdfView === val }]}
+                  onClick={() => {
+                    setPdfModeOpen(false);
+                    props.onChangePdfView?.(val);
+                  }}
+                >
+                  <Icon name={iconName} size="sm" />
+                  <span class="project-tree-name">{t(labelKey)}</span>
+                  <Show when={props.pdfView === val}>
+                    <Icon name="check" size="xs" />
+                  </Show>
+                </button>
+              ))}
+            </AnchoredMenuPortal>
+          </Show>
+
+          <Show when={Boolean(props.file?.csvPreview) && props.canEditCurrentFile}>
+            <Show when={!props.rawCsvMode && !props.file?.csvPreview?.truncated}>
+              <button type="button" class="project-ghost-btn" onClick={props.onAddCsvRow}>
+                <Icon name="plus" size="xs" />
+                <span>{t('desktop.projects.addRow')}</span>
+              </button>
+            </Show>
+            <Show when={props.rawCsvMode ? props.dirty || props.saving : props.csvDirty || props.saving}>
               <button
                 type="button"
                 class="project-neutral-cta"
-                disabled={props.saving || !props.csvDirty}
-                onClick={props.onSaveCsvEdit}
+                disabled={props.saving || !(props.rawCsvMode ? props.dirty : props.csvDirty)}
+                onClick={() => {
+                  if (props.rawCsvMode) props.onSaveTextEdit(false);
+                  else props.onSaveCsvEdit();
+                }}
               >
                 {props.saving ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
               </button>
+            </Show>
+            <Show when={props.onSetRawCsvMode}>
+              <button
+                ref={csvModeBtnRef}
+                type="button"
+                class={['project-mode-pill', { 'is-open': csvModeOpen() }]}
+                aria-haspopup="menu"
+                aria-expanded={csvModeOpen() ? 'true' : 'false'}
+                onClick={() => setCsvModeOpen((v) => !v)}
+              >
+                <Icon name={props.rawCsvMode ? 'fileCode' : 'fileSheet'} size="xs" />
+                <span>{t(props.rawCsvMode ? 'desktop.projects.modeSource' : 'desktop.projects.csvModeTable')}</span>
+                <Icon name="down" size="xs" />
+              </button>
+              <AnchoredMenuPortal
+                open={csvModeOpen()}
+                anchorEl={csvModeBtnRef}
+                align="end"
+                minWidth={164}
+                class="project-portal-menu project-mode-menu"
+                onClose={() => setCsvModeOpen(false)}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  class={['project-popover-item', { 'is-selected': !props.rawCsvMode }]}
+                  onClick={() => {
+                    setCsvModeOpen(false);
+                    props.onSetRawCsvMode?.(false);
+                  }}
+                >
+                  <Icon name="fileSheet" size="sm" />
+                  <span class="project-tree-name">{t('desktop.projects.csvModeTable')}</span>
+                  <Show when={!props.rawCsvMode}>
+                    <Icon name="check" size="xs" />
+                  </Show>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class={['project-popover-item', { 'is-selected': props.rawCsvMode }]}
+                  onClick={() => {
+                    setCsvModeOpen(false);
+                    props.onSetRawCsvMode?.(true);
+                  }}
+                >
+                  <Icon name="fileCode" size="sm" />
+                  <span class="project-tree-name">{t('desktop.projects.modeSource')}</span>
+                  <Show when={props.rawCsvMode}>
+                    <Icon name="check" size="xs" />
+                  </Show>
+                </button>
+              </AnchoredMenuPortal>
             </Show>
           </Show>
 
@@ -492,9 +730,11 @@ export function ProjectFileToolbar(props: {
               class="icon-button"
               title={t('desktop.projects.mentionInChat')}
               aria-label={t('desktop.projects.mentionInChat')}
-              onClick={() => props.onQuoteFileToChat?.(props.selection.relPath)}
+              onClick={() => props.onQuoteFileToChat?.(props.selection.relPath, 'file')}
             >
-              <Icon name="chat" size="xs" />
+              <span aria-hidden="true" style={{ 'font-weight': 600, 'font-size': '14px', 'line-height': 1 }}>
+                @
+              </span>
             </button>
           </Show>
 

@@ -59,7 +59,12 @@ export function ProjectDirectoryPicker(props: {
             </button>
           </Show>
           <Show when={props.onClose}>
-            <button type="button" class="project-ghost-btn" onClick={() => props.onClose?.()}>
+            <button
+              type="button"
+              class="project-ghost-btn"
+              data-escape-dismiss="true"
+              onClick={() => props.onClose?.()}
+            >
               {t('desktop.projects.sharingPickerDone')}
             </button>
           </Show>

@@ -186,9 +186,19 @@ export function ProjectFolderCalendarView(props: {
     resolveEffectiveProjectCalendarMode(subMode(), data()?.axisKind),
   );
 
+  function formatDateFieldLabel(field: string): string {
+    const lower = field.toLowerCase();
+    if (lower === 'due') return t('desktop.projects.calFieldDue');
+    if (lower === 'date') return t('desktop.projects.calFieldDate');
+    if (lower === 'created') return t('desktop.projects.calFieldCreated');
+    if (lower === 'mtime') return t('desktop.projects.calFieldMtime');
+    if (lower === 'next_review') return t('desktop.projects.calFieldNextReview');
+    return field;
+  }
+
   const fieldOptions = createMemo(() => {
     const fields = data()?.availableDateFields ?? ['date'];
-    return fields.map((f) => ({ value: f, label: f }));
+    return fields.map((f) => ({ value: f, label: formatDateFieldLabel(f) }));
   });
 
   const isDailyNoteDir = createMemo(() => {
@@ -270,7 +280,7 @@ export function ProjectFolderCalendarView(props: {
   ] as const;
 
   return (
-    <div class="project-doc-measure project-calendar-stage">
+    <div class="project-calendar-stage">
       <div class="project-calendar-toolbar">
         <div class="project-calendar-toolbar-left">
           <Show when={effectiveMode() === 'month'}>
@@ -278,15 +288,17 @@ export function ProjectFolderCalendarView(props: {
               type="button"
               class="icon-button"
               title={t('desktop.projects.calendarPrevMonth')}
+              aria-label={t('desktop.projects.calendarPrevMonth')}
               onClick={() => shiftMonth(-1)}
             >
-              <Icon name="back" size="xs" />
+              <Icon name="prev" size="xs" />
             </button>
             <span class="project-calendar-month-label">{monthLabel()}</span>
             <button
               type="button"
               class="icon-button"
               title={t('desktop.projects.calendarNextMonth')}
+              aria-label={t('desktop.projects.calendarNextMonth')}
               onClick={() => shiftMonth(1)}
             >
               <Icon name="next" size="xs" />
@@ -377,7 +389,7 @@ export function ProjectFolderCalendarView(props: {
                             <button
                               type="button"
                               class={['project-calendar-chip', { 'is-overdue': overdue }]}
-                              title={item.relPath}
+                              title={`${item.title}${item.resolvedDate ? ` · ${item.resolvedDate}` : ''} (${item.relPath})`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 props.onSelectEntry({ kind: 'file', relPath: item.relPath });
