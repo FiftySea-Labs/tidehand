@@ -322,7 +322,9 @@ export async function fetchHostSnapshotOrLegacy(params: {
     if (Array.isArray(snapshot.projects)) {
       projectList = snapshot.projects;
     } else if (rpc.hasNegotiatedCapability(PROJECTS_CAPABILITY)) {
-      const projRes = await rpc.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {}).catch(() => null);
+      const projRes = await rpc
+        .invoke<{ projects?: MobileProjectSummary[] }>('projects.list', { includeArchived: true })
+        .catch(() => null);
       if (Array.isArray(projRes?.projects)) projectList = projRes.projects;
     }
     overview = {
@@ -355,7 +357,9 @@ export async function fetchHostSnapshotOrLegacy(params: {
         rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
         rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
         rpc.hasNegotiatedCapability(PROJECTS_CAPABILITY)
-          ? rpc.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {}).catch(() => null)
+          ? rpc
+              .invoke<{ projects?: MobileProjectSummary[] }>('projects.list', { includeArchived: true })
+              .catch(() => null)
           : Promise.resolve(null),
       ]);
     summary = (reconciled?.hostSummary as HostSummarySnapshot | null) ?? null;

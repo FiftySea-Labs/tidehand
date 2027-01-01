@@ -1,8 +1,6 @@
 import { clearProjectReading, createProjectReadingHandlers } from './reading';
-import { ProjectInitialization } from './initialization';
 import { clearProjectReceipts } from './project-receipts';
 import { createProjectSnippetHandlers, clearProjectSnippets } from './snippets';
-import { randomUUID } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { basename } from 'node:path';
 import {
@@ -24,6 +22,7 @@ import {
   type ProjectConfigBundle,
   type ProjectEntityKind,
   type ProjectFsDeltaEvent,
+  type ProjectReclaimSummary,
   type ProjectRecord,
 } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
@@ -51,7 +50,14 @@ import { deleteOwnerFileHistory } from '../session-file-history';
 import { optionalText, text, version } from '../common';
 import { resolveCallerPrincipalId } from '../entity-list-enrichment';
 import { projectBindingPaths } from './binding-paths';
+import { executeCreateOrImportProject } from './create-import';
 import { decorateProjectRun, resolveProjectPromptContext } from './decorate';
+import {
+  inspectProjectDirectory,
+  normalizeProjectRootCompare,
+  recordProjectRemovalTombstone,
+  stampProjectSessionsPrivacy,
+} from './directory-inspection';
 import { createProjectFileHandlers } from './file-handlers';
 import { deleteProjectFileHistory } from './file-history';
 import { resolveSafeProjectPath } from './files';
@@ -111,7 +117,6 @@ import {
 
 export * from './exports';
 
-const MAX_PROJECTS = 100;
 const MAX_PROJECT_NAME_CHARS = 60;
 
 export interface CreateProjectsDomainOptions {
@@ -315,171 +320,26 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     return 'en';
   }
 
+  function createOrImportProject(input: Data): { project: ProjectRecord; reclaimed?: ProjectReclaimSummary } {
+    return executeCreateOrImportProject(
+      {
+        store,
+        dataRoot: options.dataRoot,
+        now: nowFn,
+        list,
+        validateProjectDir,
+        sanitizeExtraReadPaths,
+        resolveEffectiveLocale,
+        assertOwnerDirectOrigin,
+        createDedicatedBot: options.createDedicatedBot,
+        notify,
+      },
+      input,
+    );
+  }
+
   function createProject(input: Data): ProjectRecord {
-    assertOwnerDirectOrigin(input);
-
-    const name = text(input.name, 'name', MAX_PROJECT_NAME_CHARS).replace(/\s+/g, ' ').trim();
-    const rootPath = validateProjectDir(text(input.rootPath, 'rootPath', 4096), 'rootPath');
-
-    const creationId = optionalText(input.creationId, 'creationId', 128);
-    if (creationId) {
-      const existing = list(true).find((p) => p.creationId === creationId);
-      if (existing) {
-        if (existing.rootPath !== rootPath || existing.name !== name)
-          throw new HostError('INVALID_FIELD', { field: 'creationId' });
-        return existing;
-      }
-    }
-    if (list(false).length >= MAX_PROJECTS)
-      throw new HostError('LIMIT_EXCEEDED', { resource: 'projects', limit: MAX_PROJECTS });
-    const duplicate = list(false).find((row) => row.rootPath === rootPath);
-    if (duplicate) {
-      throw new HostError('PROJECT_ROOT_ALREADY_BOUND', {
-        existingProjectId: duplicate.id,
-        existingProjectName: duplicate.name,
-        rootPath,
-      });
-    }
-
-    const dedicated = input.dedicatedBot;
-    const existingLead = dedicated === undefined ? text(input.leadBotId, 'leadBotId', 200) : undefined;
-    if (
-      !existingLead &&
-      (!options.createDedicatedBot || !dedicated || typeof dedicated !== 'object' || Array.isArray(dedicated))
-    ) {
-      throw new HostError('INVALID_FIELD', { field: 'dedicatedBot' });
-    }
-    if (existingLead && !store.get(STORE_TABLES.bots, existingLead)) {
-      throw new HostError('BOT_NOT_FOUND', { botId: existingLead });
-    }
-
-    const extraReadPaths = sanitizeExtraReadPaths(input.extraReadPaths, rootPath);
-    const groupChatIds = [
-      ...new Set(
-        (Array.isArray(input.groupChatIds) ? input.groupChatIds : []).filter(
-          (id): id is string => typeof id === 'string' && id.trim().length > 0,
-        ),
-      ),
-    ];
-    const flowIds = [
-      ...new Set(
-        (Array.isArray(input.flowIds) ? input.flowIds : []).filter(
-          (id): id is string => typeof id === 'string' && id.trim().length > 0,
-        ),
-      ),
-    ];
-
-    const icon = optionalText(input.icon, 'icon', 64);
-    const color = optionalText(input.color, 'color', 32);
-    const rawTemplateId = optionalText(input.templateId, 'templateId', 64);
-    const templateId = rawTemplateId && rawTemplateId !== 'blank' ? rawTemplateId : undefined;
-    const focusMode = optionalText(input.focusMode, 'focusMode', 64);
-    const now = nowFn();
-    const syncEnvFlags = detectProjectSyncEnvironment(rootPath);
-
-    // Non-destructive initialization: preserves all pre-existing user files and manifests,
-    // scaffolding only missing template folders/files when a starter template is chosen.
-    const immutableDirs = Array.isArray(input.immutableDirs)
-      ? input.immutableDirs.filter((d): d is string => typeof d === 'string')
-      : undefined;
-    const explicitPrivacyIsolated = typeof input.privacyIsolated === 'boolean' ? input.privacyIsolated : undefined;
-    const initialization = new ProjectInitialization(rootPath);
-    let created: ProjectRecord;
-    try {
-      created = store.transaction(() => {
-        const scaffolded = scaffoldProjectTemplate({
-          initialization,
-          rootPath,
-          templateId,
-          focusMode,
-          projectName: name,
-          icon,
-          color,
-          immutableDirs,
-          ...(explicitPrivacyIsolated !== undefined ? { privacyIsolated: explicitPrivacyIsolated } : {}),
-        });
-        const privacyIsolated =
-          explicitPrivacyIsolated !== undefined ? explicitPrivacyIsolated : scaffolded.privacyIsolated === true;
-
-        const projectId = `prj_${randomUUID()}`;
-        const selectedPack = templateId ? DEFAULT_SCENARIO_PACK_REGISTRY.get(templateId) : undefined;
-        const locale = resolveEffectiveLocale(input);
-        const materializedFlows = materializeScenarioPackFlows({
-          store,
-          project: { id: projectId, rootPath, flowIds },
-          pack: selectedPack,
-          focusMode: scaffolded.focusMode ?? focusMode,
-          locale,
-          nowMs: now,
-        });
-        const secondaryLock =
-          input.secondaryLock === true || readProjectManifest(rootPath).data?.secondaryLock === true;
-        if (input.secondaryLock === true) {
-          patchProjectManifestForUpdate({
-            rootPath,
-            patch: { secondaryLock: true },
-            nextName: name,
-            nextIcon: icon,
-            nextColor: color,
-            hasPrivacyPatch: false,
-            hasSecondaryLockPatch: true,
-            nextSecondaryLock: true,
-            hasInboxDirPatch: false,
-          });
-        }
-
-        // Wait for validation and folder scaffolding before provisioning the optional BOT.
-        const spec = dedicated as Data;
-        const leadBotId =
-          existingLead ??
-          options.createDedicatedBot!({
-            name: spec.name,
-            role: spec.role,
-            avatar: spec.avatar,
-            permissionPolicy: 'workspace_auto',
-            allowShell: spec.allowShell !== false,
-            allowWebSearch: spec.allowWebSearch === true,
-          });
-        const memberBotIds = [
-          ...new Set(
-            [leadBotId, ...(Array.isArray(input.memberBotIds) ? input.memberBotIds : [])].filter(
-              (id): id is string => typeof id === 'string' && id.trim().length > 0,
-            ),
-          ),
-        ];
-        const record: ProjectRecord = {
-          id: projectId,
-          ...(creationId ? { creationId } : {}),
-          version: 1,
-          name,
-          ...(icon ? { icon } : {}),
-          ...(color ? { color } : {}),
-          rootPath,
-          extraReadPaths,
-          syncEnvFlags,
-          ...(templateId ? { templateId, templateVersion: scaffolded.templateVersion ?? 1 } : {}),
-          leadBotId,
-          memberBotIds,
-          groupChatIds,
-          flowIds: materializedFlows.boundFlowIds,
-          ...(privacyIsolated ? { privacyIsolated: true } : {}),
-          ...(secondaryLock ? { secondaryLock: true } : {}),
-          archived: false,
-          lastActivityAt: now,
-          createdAt: now,
-          updatedAt: now,
-        };
-
-        store.put<ProjectRecord>(STORE_TABLES.projects, record);
-        return record;
-      });
-    } catch (error) {
-      const retained = initialization.rollback();
-      if (retained.length) throw new HostError('PROJECT_INITIALIZATION_INCOMPLETE', { retained });
-      throw error;
-    }
-    notify();
-    return created;
+    return createOrImportProject(input).project;
   }
 
   function updateProject(input: Data): ProjectRecord {
@@ -602,6 +462,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
           confirmKeepExistingShares,
         });
       }
+      if (hasPrivacyPatch && nextPrivacyIsolated !== current.privacyIsolated) {
+        stampProjectSessionsPrivacy(store, projectId, nextPrivacyIsolated === true);
+      }
       if (updated.secondaryLock || updated.privacyIsolated) clearProjectReading(store, projectId);
       store.put<ProjectRecord>(STORE_TABLES.projects, updated);
     });
@@ -683,6 +546,25 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       }
     }
     const now = nowFn();
+    const effectivePrivacyIsolated =
+      current.privacyIsolated === true || readProjectManifest(current.rootPath).data?.privacyIsolated === true;
+    if (effectivePrivacyIsolated) {
+      // Permanently stamp privacyIsolated onto project sessions before removing the project record
+      // so orphaned sessions can never leak back into unscoped BOT lists or global search.
+      stampProjectSessionsPrivacy(store, projectId, true);
+    }
+    if (input.removeMetadataDir !== true) {
+      recordProjectRemovalTombstone(
+        store,
+        {
+          ...current,
+          ...(effectivePrivacyIsolated ? { privacyIsolated: true } : {}),
+        },
+        now,
+      );
+    } else {
+      store.remove(STORE_TABLES.project_removal_tombstones, projectId);
+    }
     for (const sched of store.list<Item & { projectId?: string; deleted?: boolean; version?: number }>(
       STORE_TABLES.schedules,
     )) {
@@ -819,18 +701,39 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         ...(automations.corruptError ? { automationsError: automations.corruptError } : {}),
       };
     },
-    'projects.create': (input) => ({
-      project: createProject(input),
-    }),
+    'projects.inspectDirectory': (input) => {
+      assertOwnerDirectOrigin(input);
+      return inspectProjectDirectory({
+        store,
+        dataRoot: options.dataRoot,
+        validateProjectDir,
+        rawPath: text(input.rootPath ?? input.path, 'rootPath', 4096),
+      });
+    },
+    'projects.create': (input) => createOrImportProject(input),
     'projects.update': (input) => ({ project: updateProject(input) }),
     'projects.archive': (input) => {
       const projectId = text(input.projectId ?? input.id, 'projectId', 200);
       assertProjectManagerDirectOrigin(input, projectId);
       const current = get(projectId);
+      const nextArchived = input.archived !== false;
+      if (!nextArchived && current.archived) {
+        const normRoot = normalizeProjectRootCompare(current.rootPath);
+        const activeConflict = list(false).find(
+          (row) => row.id !== current.id && normalizeProjectRootCompare(row.rootPath) === normRoot,
+        );
+        if (activeConflict) {
+          throw new HostError('PROJECT_ROOT_ALREADY_BOUND', {
+            existingProjectId: activeConflict.id,
+            existingProjectName: activeConflict.name,
+            rootPath: current.rootPath,
+          });
+        }
+      }
       const updated: ProjectRecord = {
         ...current,
         version: current.version + 1,
-        archived: input.archived !== false,
+        archived: nextArchived,
         updatedAt: nowFn(),
       };
       store.put<ProjectRecord>(STORE_TABLES.projects, updated);

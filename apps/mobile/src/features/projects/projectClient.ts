@@ -388,7 +388,7 @@ export async function listRemoteProjects(
   hostCapabilities: MobileCapabilitiesCollection,
 ): Promise<MobileProjectSummary[]> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
-  const res = await active.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {});
+  const res = await active.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', { includeArchived: true });
   return Array.isArray(res?.projects) ? res.projects : [];
 }
 

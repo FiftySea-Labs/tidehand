@@ -221,7 +221,9 @@ export function handleHostStatusTopicEvent(
       ctx.attCtrl ? ctx.attCtrl.sync().catch(() => null) : Promise.resolve(null),
       ctx.rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null),
       ctx.rpc.hasNegotiatedCapability(PROJECTS_CAPABILITY)
-        ? ctx.rpc.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {}).catch(() => null)
+        ? ctx.rpc
+            .invoke<{ projects?: MobileProjectSummary[] }>('projects.list', { includeArchived: true })
+            .catch(() => null)
         : Promise.resolve(null),
     ]).then(([nextBots, nextOverview, nextAtt, nextSummary, nextProjects]) => {
       if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
@@ -263,7 +265,9 @@ export function handleHostStatusTopicEvent(
         : Promise.resolve(null),
       ctx.flowCtrl.listOverview().catch(() => null),
       ctx.rpc.hasNegotiatedCapability(PROJECTS_CAPABILITY)
-        ? ctx.rpc.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {}).catch(() => null)
+        ? ctx.rpc
+            .invoke<{ projects?: MobileProjectSummary[] }>('projects.list', { includeArchived: true })
+            .catch(() => null)
         : Promise.resolve(null),
     ]).then(([nextGroups, nextPrefs, nextBots, nextGroupChats, nextFlowGroups, nextOverview, nextProjects]) => {
       if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;

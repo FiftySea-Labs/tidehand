@@ -1,4 +1,9 @@
-import { RemoteProtocolError, type ProjectConversationMode, type ProjectGrantMode } from '@tidehand/remote-protocol';
+import {
+  PROJECT_IMPORT_LIFECYCLE_CAPABILITY,
+  RemoteProtocolError,
+  type ProjectConversationMode,
+  type ProjectGrantMode,
+} from '@tidehand/remote-protocol';
 import {
   assertProjectsSupported,
   type MobileCapabilitiesCollection,
@@ -7,6 +12,15 @@ import {
 } from './projectClient';
 
 export const PROJECTS_V3_CAPABILITY = 'projects-v3';
+export const PROJECT_IMPORT_CAPABILITY = PROJECT_IMPORT_LIFECYCLE_CAPABILITY;
+
+export function hostSupportsProjectImportLifecycle(capabilities: MobileCapabilitiesCollection): boolean {
+  if (!capabilities) return false;
+  if ('has' in capabilities && typeof capabilities.has === 'function') {
+    return capabilities.has(PROJECT_IMPORT_CAPABILITY);
+  }
+  return (capabilities as readonly string[]).includes(PROJECT_IMPORT_CAPABILITY);
+}
 
 export function hostSupportsProjectsV3(capabilities: MobileCapabilitiesCollection): boolean {
   if (!capabilities) return false;
@@ -33,7 +47,53 @@ export interface MobileHostDirEntry {
   hasGit: boolean;
   isObsidian: boolean;
   alreadyBoundProjectId?: string;
+  archivedProjectId?: string;
+  archivedProjectName?: string;
+  hasTidehandManifest?: boolean;
+  manifestName?: string;
+  manifestIcon?: string;
+  manifestColor?: string;
+  reclaimableConversationCount?: number;
   canBind: boolean;
+}
+
+export interface MobileProjectDirectoryInspection {
+  kind: 'active_bound' | 'archived_bound' | 'existing_project' | 'new_folder';
+  rootPath: string;
+  folderLabel: string;
+  boundProject?: {
+    id: string;
+    name: string;
+    icon?: string;
+    color?: string;
+    archived: boolean;
+    conversationCount?: number;
+    memoryFileCount?: number;
+  };
+  hasManifest: boolean;
+  manifestCorruptError?: string;
+  manifestReadOnlyHigherVersion?: boolean;
+  manifestPreview?: {
+    name?: string;
+    icon?: string;
+    color?: string;
+    templateId?: string;
+    privacyIsolated?: boolean;
+    secondaryLock?: boolean;
+    actionsCount: number;
+  };
+  resolvedInstructionsFile?: string;
+  memoryFileCount: number;
+  automationsCount: number;
+  reclaimable?: {
+    tombstoneIds: string[];
+    previousName: string;
+    previousLeadBotId?: string;
+    previousLeadBotExists?: boolean;
+    conversationCount: number;
+    pdfAnnotationFilesCount: number;
+    removedAt: number;
+  };
 }
 
 export interface MobileHostDirListResult {
@@ -108,20 +168,32 @@ export async function listRemoteProjectTemplates(
   return Array.isArray(res?.templates) ? res.templates : [];
 }
 
+export async function inspectRemoteProjectDirectory(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  rootPath: string,
+): Promise<MobileProjectDirectoryInspection | null> {
+  if (!rpc || !hostSupportsProjectImportLifecycle(hostCapabilities)) return null;
+  return rpc.invoke<MobileProjectDirectoryInspection>('projects.inspectDirectory', { rootPath });
+}
+
 export async function createRemoteProject(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
   params: {
     name: string;
     rootPath: string;
+    creationId?: string;
     leadBotId: string;
     templateId?: string;
     focusMode?: string;
     privacyIsolated?: boolean;
     icon?: string;
     color?: string;
+    mode?: 'create' | 'import';
+    reclaimHistory?: boolean;
   },
-): Promise<{ project: MobileProjectSummary }> {
+): Promise<{ project: MobileProjectSummary; reclaimed?: { conversations: number; pdfAnnotationFiles: number } }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.create', params);
 }

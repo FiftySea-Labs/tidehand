@@ -14,6 +14,7 @@ import './projects-studio.css';
 
 export function SidebarProjectList(props: {
   projects: readonly ProjectListItem[];
+  archivedProjects?: readonly ProjectListItem[];
   bots?: readonly ProjectLeadBotBadgeInfo[];
   selectedProject?: string;
   pinnedKeys?: ReadonlySet<string>;
@@ -23,6 +24,8 @@ export function SidebarProjectList(props: {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const [poppedId, setPoppedId] = createSignal<string>();
+  const [archivedOpen, setArchivedOpen] = createSignal(false);
+  const [restoringId, setRestoringId] = createSignal<string>();
   const [menuTarget, setMenuTarget] = createSignal<{
     item: ProjectListItem;
     isPinned: boolean;
@@ -32,6 +35,7 @@ export function SidebarProjectList(props: {
 
   const pinned = () => props.projects.filter((p) => props.pinnedKeys?.has(`project:${p.id}`));
   const regular = () => props.projects.filter((p) => !props.pinnedKeys?.has(`project:${p.id}`));
+  const archived = () => props.archivedProjects ?? [];
   const findLeadBot = (leadBotId: string) => props.bots?.find((b) => b.id === leadBotId);
   const canManageProject = (item: ProjectListItem) => {
     const mode = item.remoteGrantMode;
@@ -43,6 +47,23 @@ export function SidebarProjectList(props: {
     }
     return true;
   };
+
+  async function restoreProject(item: ProjectListItem) {
+    if (restoringId()) return;
+    setMenuTarget(undefined);
+    setRestoringId(item.id);
+    try {
+      await invoke('projects.archive', { projectId: item.id, archived: false });
+      refreshHostViews();
+      toast.success(t('desktop.projects.projectRestoredToast', { name: item.name }));
+      props.onNavigate();
+      go(`projects/${encodeURIComponent(item.id)}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRestoringId(undefined);
+    }
+  }
 
   async function archiveFromMenu(item: ProjectListItem) {
     setMenuTarget(undefined);
@@ -129,15 +150,77 @@ export function SidebarProjectList(props: {
   };
 
   return (
-    <Show when={props.projects.length > 0} fallback={<p class="sidebar-empty">{t('desktop.base.noProjects')}</p>}>
-      <Show when={pinned().length > 0}>
-        <div class="project-rail-section-label">{t('desktop.projects.pinnedProjectsSection')}</div>
-        <For each={pinned()}>{(item) => renderRow(item, true)}</For>
-        <Show when={regular().length > 0}>
-          <div class="project-rail-section-label">{t('desktop.projects.allProjectsSection')}</div>
+    <>
+      <Show when={props.projects.length > 0} fallback={<p class="sidebar-empty">{t('desktop.base.noProjects')}</p>}>
+        <Show when={pinned().length > 0}>
+          <div class="project-rail-section-label">{t('desktop.projects.pinnedProjectsSection')}</div>
+          <For each={pinned()}>{(item) => renderRow(item, true)}</For>
+          <Show when={regular().length > 0}>
+            <div class="project-rail-section-label">{t('desktop.projects.allProjectsSection')}</div>
+          </Show>
         </Show>
+        <For each={regular()}>{(item) => renderRow(item, false)}</For>
       </Show>
-      <For each={regular()}>{(item) => renderRow(item, false)}</For>
+
+      <Show when={archived().length > 0}>
+        <div class="sidebar-archived-projects" data-testid="sidebar-archived-projects-section">
+          <button
+            type="button"
+            class="sidebar-archived-projects-toggle"
+            aria-expanded={archivedOpen() ? 'true' : 'false'}
+            onClick={() => setArchivedOpen((v) => !v)}
+          >
+            <Icon name={archivedOpen() ? 'down' : 'next'} size="xs" />
+            <span>{t('desktop.projects.archivedProjectsSection')}</span>
+            <span class="sidebar-folder-count">{archived().length}</span>
+          </button>
+          <Show when={archivedOpen()}>
+            <div class="sidebar-archived-projects-list">
+              <For each={archived()}>
+                {(item) => (
+                  <div
+                    class={['sidebar-project-row', 'is-archived', { 'is-selected': props.selectedProject === item.id }]}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenuTarget({ item, isPinned: false, anchorPoint: { x: e.clientX, y: e.clientY } });
+                    }}
+                  >
+                    <a
+                      class="sidebar-archived-project-link"
+                      href={href(`projects/${item.id}`)}
+                      onClick={props.onNavigate}
+                    >
+                      <ProjectIdentityBadge
+                        projectId={item.id}
+                        icon={item.icon}
+                        color={item.color}
+                        templateId={item.templateId}
+                        size="sm"
+                      />
+                      <span class="sidebar-project-meta">
+                        <span class="sidebar-project-name">{item.name}</span>
+                        <Show when={item.folderLabel && item.folderLabel !== item.name}>
+                          <span class="sidebar-project-sub">{item.folderLabel}</span>
+                        </Show>
+                      </span>
+                    </a>
+                    <Show when={canManageProject(item)}>
+                      <button
+                        type="button"
+                        class="sidebar-archived-restore-btn"
+                        disabled={restoringId() === item.id}
+                        onClick={() => void restoreProject(item)}
+                      >
+                        {t('desktop.projects.restoreProjectShort')}
+                      </button>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </Show>
 
       <AnchoredMenuPortal
         open={Boolean(menuTarget())}
@@ -151,7 +234,7 @@ export function SidebarProjectList(props: {
         <Show when={menuTarget()}>
           {(target) => (
             <>
-              <Show when={props.onTogglePin}>
+              <Show when={!target().item.archived && props.onTogglePin}>
                 <button
                   type="button"
                   role="menuitem"
@@ -201,20 +284,35 @@ export function SidebarProjectList(props: {
               </Show>
               <Show when={canManageProject(target().item)}>
                 <div class="project-popover-divider" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="project-popover-item"
-                  onClick={() => void archiveFromMenu(target().item)}
+                <Show
+                  when={target().item.archived}
+                  fallback={
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="project-popover-item"
+                      onClick={() => void archiveFromMenu(target().item)}
+                    >
+                      <Icon name="inbox" size="sm" />
+                      <span>{t('desktop.projects.archiveProject')}</span>
+                    </button>
+                  }
                 >
-                  <Icon name="inbox" size="sm" />
-                  <span>{t('desktop.projects.archiveProject')}</span>
-                </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="project-popover-item"
+                    onClick={() => void restoreProject(target().item)}
+                  >
+                    <Icon name="refresh" size="sm" />
+                    <span>{t('desktop.projects.unarchiveProject')}</span>
+                  </button>
+                </Show>
               </Show>
             </>
           )}
         </Show>
       </AnchoredMenuPortal>
-    </Show>
+    </>
   );
 }

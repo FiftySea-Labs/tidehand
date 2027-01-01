@@ -45,6 +45,7 @@ import type {
 import type {
   MobileHostDirEntry,
   MobileHostDirListResult,
+  MobileProjectDirectoryInspection,
   MobileProjectSharingMember,
   MobileProjectTemplateItem,
 } from '../../features/projects/projectV3Client';
@@ -305,17 +306,21 @@ export interface ProjectRemoteAppActions {
   getProjectPropertiesSummary: (projectId: string) => Promise<MobileProjectPropertiesSummary>;
   listHostDirs: (params?: { path?: string; showHidden?: boolean }) => Promise<MobileHostDirListResult>;
   createHostDir: (params: { parentPath: string; name: string }) => Promise<{ entry: MobileHostDirEntry }>;
+  inspectProjectDirectory: (rootPath: string) => Promise<MobileProjectDirectoryInspection | null>;
   listProjectTemplates: () => Promise<MobileProjectTemplateItem[]>;
   createProject: (params: {
     name: string;
     rootPath: string;
+    creationId?: string;
     leadBotId: string;
     templateId?: string;
     focusMode?: string;
     privacyIsolated?: boolean;
     icon?: string;
     color?: string;
-  }) => Promise<{ project: MobileProjectSummary }>;
+    mode?: 'create' | 'import';
+    reclaimHistory?: boolean;
+  }) => Promise<{ project: MobileProjectSummary; reclaimed?: { conversations: number; pdfAnnotationFiles: number } }>;
   listProjectSharing: (projectId: string) => Promise<{ projectId: string; members: MobileProjectSharingMember[] }>;
   updateProjectSharing: (params: {
     projectId: string;

@@ -1,5 +1,6 @@
 import { STORE_TABLES } from '../../../shared/store-tables';
 import type { ProjectRecord } from '../../../shared/projects';
+import { isProjectPrivacyIsolated } from '../../policy/project-privacy';
 import { isExecutorBoundToProject } from '../../policy/project-scope';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
@@ -63,6 +64,21 @@ export interface ConversationOpsDeps {
   semanticIndexer?: SemanticIndexer;
   maskText?: (text: string) => string;
   now?: () => number;
+}
+
+export function buildProjectScopeSessionFields(
+  store: Store,
+  ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared'; projectId?: string },
+): { ownerPrincipalId: string; visibility: 'private' | 'shared'; projectId?: string; privacyIsolated?: true } {
+  const ownerPrincipalId =
+    typeof ownership?.ownerPrincipalId === 'string' && ownership.ownerPrincipalId.trim()
+      ? ownership.ownerPrincipalId.trim()
+      : OWNER_PRINCIPAL_ID;
+  const visibility: 'private' | 'shared' = ownership?.visibility === 'shared' ? 'shared' : 'private';
+  if (!ownership?.projectId) return { ownerPrincipalId, visibility };
+  return isProjectPrivacyIsolated(store, ownership.projectId)
+    ? { ownerPrincipalId, visibility, projectId: ownership.projectId, privacyIsolated: true }
+    : { ownerPrincipalId, visibility, projectId: ownership.projectId };
 }
 
 export function resolveCallerOriginAndPolicy(
@@ -248,18 +264,21 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       }
     }
 
-    const inheritedProjectId = (() => {
+    const inheritedProject = (() => {
       if (!source.projectId) return undefined;
       const prj = store.get<ProjectRecord>(STORE_TABLES.projects, source.projectId);
       if (!prj || prj.archived || !isExecutorBoundToProject(prj, 'bot', botId)) return undefined;
-      return prj.id;
+      return prj;
     })();
+    const inheritedProjectId = inheritedProject?.id;
+    const inheritedPrivacyIsolated = inheritedProject?.privacyIsolated === true || source.privacyIsolated === true;
 
     const created = store.put<Session>(STORE_TABLES.bot_sessions, {
       id: forkedId,
       version: 1,
       botId,
       ...(inheritedProjectId ? { projectId: inheritedProjectId } : {}),
+      ...(inheritedPrivacyIsolated ? { privacyIsolated: true } : {}),
       title,
       titleSource,
       purpose: 'chat',

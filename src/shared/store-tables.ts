@@ -9,6 +9,7 @@ import type {
   ProjectFileIndexRecord,
   ProjectMemoryProposalRecord,
   ProjectRecord,
+  ProjectRemovalTombstoneRecord,
 } from './projects';
 import type { TrustedLanEndpoint } from './trusted-lan';
 
@@ -40,6 +41,8 @@ export type StoredFlowRecord = Item & {
 export type StoredSessionRecord = Item & {
   botId?: string;
   projectId?: string;
+  /** Sticky isolation marker stamped when created in or detached from a privacyIsolated project. */
+  privacyIsolated?: boolean;
   title?: string;
   purpose?: 'chat' | 'schedule' | 'call' | 'channel';
   archived?: boolean;
@@ -205,7 +208,7 @@ export interface StoreTableRecordMap {
   group_chats: StoredGroupChatRecord;
   group_messages: Item & { groupChatId?: string; groupSessionId?: string; text?: string };
   group_rounds: Item & { groupChatId?: string; groupSessionId?: string };
-  group_sessions: Item & { groupChatId?: string; title?: string };
+  group_sessions: Item & { groupChatId?: string; projectId?: string; privacyIsolated?: boolean; title?: string };
   harness_sessions: Item & { connectionId?: string; modelId?: string; fingerprint?: string; handle?: string };
   host_migrations: Item & { appliedAt?: number };
   host_security_alerts: Item & { kind?: string; createdAt?: number };
@@ -245,6 +248,7 @@ export interface StoreTableRecordMap {
   project_file_index: ProjectFileIndexRecord;
   project_memory_proposals: ProjectMemoryProposalRecord;
   project_reading: Item & { projectId: string; version: number; positions: ProjectReadingPosition[] };
+  project_removal_tombstones: ProjectRemovalTombstoneRecord;
   project_write_receipts: Item & { projectId: string; receipts: ProjectWriteReceipt[] };
   project_snippets: Item & { projectId: string; snippets: (ProjectSnippet & { mutation?: string })[] };
   projects: ProjectRecord;
@@ -367,6 +371,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'project_file_index',
   'project_memory_proposals',
   'project_reading',
+  'project_removal_tombstones',
   'project_write_receipts',
   'project_snippets',
   'projects',

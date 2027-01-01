@@ -80,6 +80,8 @@ export type Session = Item & {
   version: number;
   botId: string;
   projectId?: string;
+  /** Sticky isolation marker stamped when created in or detached from a privacyIsolated project. */
+  privacyIsolated?: boolean;
   title: string;
   titleSource?: SessionTitleSource;
   titlePrefix?: string;

@@ -47,10 +47,16 @@ export function isProjectPrivacyIsolated(store: Store, projectId?: string): bool
 }
 
 /**
- * Returns true when a BOT or group session belongs to a `privacyIsolated` Project.
+ * Returns true when a BOT or group session belongs to a `privacyIsolated` Project
+ * (including sessions with a sticky `privacyIsolated` marker after project removal).
  */
-export function isSessionInPrivacyIsolatedProject(store: Store, session?: { projectId?: string }): boolean {
-  if (!session?.projectId) return false;
+export function isSessionInPrivacyIsolatedProject(
+  store: Store,
+  session?: { projectId?: string; privacyIsolated?: boolean },
+): boolean {
+  if (!session) return false;
+  if (session.privacyIsolated === true) return true;
+  if (!session.projectId) return false;
   return isProjectPrivacyIsolated(store, session.projectId);
 }
 
@@ -69,16 +75,27 @@ export function isRunInPrivacyIsolatedProject(store: Store, run: Run, preparedPr
 
 /**
  * Visibility predicate for Fence 4 (cross-session history lookup):
- * Sessions belonging to a `privacyIsolated` Project are visible ONLY when
- * `callerActiveProjectId === session.projectId`.
+ * - Sessions stamped `privacyIsolated` or belonging to a `privacyIsolated` Project are visible
+ *   ONLY when `callerActiveProjectId === session.projectId`.
+ * - Orphaned project sessions whose `projectId` no longer exists in `STORE_TABLES.projects`
+ *   (removed projects, including legacy pre-upgrade removals) remain hidden from global lists
+ *   until reclaimed by re-importing the project folder.
  */
 export function isSessionVisibleForActiveProject(
   store: Store,
-  session?: { projectId?: string },
+  session?: { projectId?: string; privacyIsolated?: boolean },
   callerActiveProjectId?: string,
 ): boolean {
-  if (!session?.projectId) return true;
-  if (!isProjectPrivacyIsolated(store, session.projectId)) return true;
+  if (!session) return true;
+  if (session.privacyIsolated === true) {
+    return Boolean(callerActiveProjectId && session.projectId && callerActiveProjectId === session.projectId);
+  }
+  if (!session.projectId) return true;
+  const project = store.get<ProjectRecord>(STORE_TABLES.projects, session.projectId);
+  if (!project) {
+    return Boolean(callerActiveProjectId && callerActiveProjectId === session.projectId);
+  }
+  if (project.privacyIsolated !== true) return true;
   return Boolean(callerActiveProjectId && callerActiveProjectId === session.projectId);
 }
 

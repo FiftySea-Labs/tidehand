@@ -1,4 +1,4 @@
-import { For, lazy, Loading as SolidLoading, Match, Show, Switch } from 'solid-js';
+import { createEffect, createSignal, For, lazy, Loading as SolidLoading, Match, Show, Switch } from 'solid-js';
 import type { Bot } from '../features/bots/live-types';
 import type { Flow, FlowGroup } from '../features/flows/live-types';
 import type { BotGroup, GroupChat } from '../features/groups/live-types';
@@ -77,6 +77,13 @@ export interface AppDialogsProps {
 
 export function AppDialogs(props: AppDialogsProps) {
   const { t } = usePreferences();
+  const [projectDialogTitle, setProjectDialogTitle] = createSignal<string | undefined>(undefined);
+  createEffect(
+    () => props.dialog,
+    (current) => {
+      if (current !== 'newProject') setProjectDialogTitle(undefined);
+    },
+  );
   const newItem = () => {
     const current = props.dialog;
     return current && current !== 'search' ? current : undefined;
@@ -161,7 +168,11 @@ export function AppDialogs(props: AppDialogsProps) {
         {(item) => (
           <SolidLoading>
             <Modal
-              title={t(`desktop.base.${item()}`)}
+              title={
+                item() === 'newProject'
+                  ? (projectDialogTitle() ?? t('desktop.projects.addProjectTitle'))
+                  : t(`desktop.base.${item()}`)
+              }
               class={props.dialog === 'newSchedule' || props.dialog === 'newFlow' ? 'modal-wide' : undefined}
               onClose={props.onCloseDialog}
             >
@@ -211,6 +222,7 @@ export function AppDialogs(props: AppDialogsProps) {
                 <Match when={props.dialog === 'newProject'}>
                   <ProjectCreateModal
                     bots={props.liveBots}
+                    onTitleChange={setProjectDialogTitle}
                     onCancel={props.onCloseDialog}
                     onCreated={(project) => {
                       props.onCloseDialog();

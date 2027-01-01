@@ -838,6 +838,7 @@ export const evalSteerActivePolicy: RpcAclEvaluator = (ctx, policy, input) => {
 export const PROJECT_OWNER_ONLY_ACTIONS = [
   'projects.create',
   'projects.delete',
+  'projects.inspectDirectory',
   'projects.config.exportBundle',
   'projects.config.importBundle',
   'projects.templates.apply',

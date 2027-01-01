@@ -20,6 +20,8 @@ import {
 import { OWNER_PRINCIPAL_ID, type RemoteAclStore, type SavePrincipalInput } from '../../remote/acl';
 import { optionalText, text } from '../common';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
+import { countProjectConversationsByIds, findMatchingTombstonesForRoot } from './directory-inspection';
+import { readProjectManifest } from './manifest';
 
 const SENSITIVE_HOST_DIR_SEGMENTS_LOWER: ReadonlySet<string> = new Set([
   ...[...SENSITIVE_WORKSPACE_DIR_SEGMENTS].map((s) => s.toLowerCase()),
@@ -45,6 +47,13 @@ export interface HostDirEntry {
   hasGit: boolean;
   isObsidian: boolean;
   alreadyBoundProjectId?: string;
+  archivedProjectId?: string;
+  archivedProjectName?: string;
+  hasTidehandManifest?: boolean;
+  manifestName?: string;
+  manifestIcon?: string;
+  manifestColor?: string;
+  reclaimableConversationCount?: number;
   canBind: boolean;
 }
 
@@ -230,17 +239,27 @@ export function createProjectRemoteAdminHandlers(deps: {
     return realTarget;
   }
 
-  function boundProjectsByRealRoot(): Map<string, string> {
-    const map = new Map<string, string>();
+  function boundProjectsByRealRoot(): {
+    active: Map<string, string>;
+    archived: Map<string, { id: string; name: string }>;
+  } {
+    const active = new Map<string, string>();
+    const archived = new Map<string, { id: string; name: string }>();
     for (const proj of store.list<ProjectRecord>(STORE_TABLES.projects)) {
-      if (proj.archived || !proj.rootPath) continue;
+      if (!proj.rootPath) continue;
+      let key: string;
       try {
-        map.set(normalizePathForCompare(realpathSync(proj.rootPath)), proj.id);
+        key = normalizePathForCompare(realpathSync(proj.rootPath));
       } catch {
-        map.set(normalizePathForCompare(proj.rootPath), proj.id);
+        key = normalizePathForCompare(proj.rootPath);
+      }
+      if (proj.archived) {
+        if (!archived.has(key)) archived.set(key, { id: proj.id, name: proj.name });
+      } else {
+        active.set(key, proj.id);
       }
     }
-    return map;
+    return { active, archived };
   }
 
   return {
@@ -252,7 +271,7 @@ export function createProjectRemoteAdminHandlers(deps: {
       const requestedPath = optionalText(input.path, 'path', 1024);
       const currentPath = requestedPath ? assertAllowedHostBrowsePath(requestedPath, homeReal, dataRootReal) : homeReal;
 
-      const boundMap = boundProjectsByRealRoot();
+      const boundMaps = boundProjectsByRealRoot();
       const allowedRoots = getAllowedBrowseRoots(homeReal);
 
       const quickNames = ['Documents', 'Desktop', 'Downloads', 'Projects', 'Developer'];
@@ -285,14 +304,32 @@ export function createProjectRemoteAdminHandlers(deps: {
         if (isSensitiveHostDir(realChild, homeReal, dataRootReal)) continue;
         if (!allowedRoots.some((root) => isPathInsideOrEqual(realChild, root))) continue;
 
-        const alreadyBoundProjectId = boundMap.get(normalizePathForCompare(realChild));
-        const canBind = !alreadyBoundProjectId && canBindHostDir(realChild, homeReal, deps.dataRoot, dataRootReal);
+        const normChild = normalizePathForCompare(realChild);
+        const alreadyBoundProjectId = boundMaps.active.get(normChild);
+        const archivedInfo = alreadyBoundProjectId ? undefined : boundMaps.archived.get(normChild);
+        const manifestProbe =
+          !alreadyBoundProjectId && !archivedInfo ? readProjectManifest(realChild) : { exists: false };
+        const hasTidehandManifest = manifestProbe.exists;
+        const tombstones =
+          !alreadyBoundProjectId && !archivedInfo ? findMatchingTombstonesForRoot(store, realChild) : [];
+        const reclaimableConversationCount =
+          tombstones.length > 0
+            ? countProjectConversationsByIds(store, new Set(tombstones.map((t) => t.projectId)))
+            : 0;
+        const canBind =
+          !alreadyBoundProjectId && !archivedInfo && canBindHostDir(realChild, homeReal, deps.dataRoot, dataRootReal);
         entries.push({
           name: dirent.name,
           path: realChild,
           hasGit: existsSync(join(realChild, '.git')),
           isObsidian: existsSync(join(realChild, '.obsidian')),
           ...(alreadyBoundProjectId ? { alreadyBoundProjectId } : {}),
+          ...(archivedInfo ? { archivedProjectId: archivedInfo.id, archivedProjectName: archivedInfo.name } : {}),
+          ...(hasTidehandManifest ? { hasTidehandManifest: true } : {}),
+          ...(manifestProbe.data?.name ? { manifestName: manifestProbe.data.name } : {}),
+          ...(manifestProbe.data?.icon ? { manifestIcon: manifestProbe.data.icon } : {}),
+          ...(manifestProbe.data?.color ? { manifestColor: manifestProbe.data.color } : {}),
+          ...(reclaimableConversationCount > 0 ? { reclaimableConversationCount } : {}),
           canBind,
         });
       }
@@ -304,11 +341,13 @@ export function createProjectRemoteAdminHandlers(deps: {
           ? rawParent
           : null;
 
+      const normCurrent = normalizePathForCompare(currentPath);
       return {
         currentPath,
         parentPath,
         canBindCurrent:
-          !boundMap.has(normalizePathForCompare(currentPath)) &&
+          !boundMaps.active.has(normCurrent) &&
+          !boundMaps.archived.has(normCurrent) &&
           canBindHostDir(currentPath, homeReal, deps.dataRoot, dataRootReal),
         roots: quickRoots,
         entries,

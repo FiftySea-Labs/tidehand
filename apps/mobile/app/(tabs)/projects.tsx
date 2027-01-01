@@ -43,8 +43,16 @@ export default function ProjectsTab() {
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
   const adaptive = useAdaptiveLayout();
-  const { listProjects, searchGlobal, listHostDirs, createHostDir, listProjectTemplates, createProject } =
-    useRemoteActions();
+  const {
+    listProjects,
+    searchGlobal,
+    listHostDirs,
+    createHostDir,
+    inspectProjectDirectory,
+    archiveProject,
+    listProjectTemplates,
+    createProject,
+  } = useRemoteActions();
   const { language, effectiveAcl, hostCapabilities, connectionState, activeHost, demoMode, hydrationState } =
     useHostSessionStore(
       useShallow((s) => ({
@@ -335,13 +343,19 @@ export default function ProjectsTab() {
                 testID="projects.toggleArchived"
               >
                 <Text style={{ fontSize: 12.5, fontWeight: '500', color: theme.colors.muted }}>
-                  {tMobile(language, 'mobile.projects.showArchived', { count: archivedItems.length })}
+                  {showArchived
+                    ? tMobile(language, 'mobile.projects.hideArchived')
+                    : tMobile(language, 'mobile.projects.showArchived', { count: archivedItems.length })}
                 </Text>
               </Pressable>
             ) : null
           }
           renderItem={({ item }) => {
             const leadBot = botsById.get(item.leadBotId);
+            const isArchivedItem = item.archived === true;
+            const canRestoreItem = Boolean(
+              isArchivedItem && isOnline && (effectiveAcl?.isOwner || item.remoteGrantMode === 'manage'),
+            );
             const memberBots = [...new Set([item.leadBotId, ...(item.memberBotIds ?? [])])]
               .map((id) => botsById.get(id))
               .filter((b): b is NonNullable<typeof b> => Boolean(b))
@@ -357,6 +371,7 @@ export default function ProjectsTab() {
                   {
                     backgroundColor: pressed ? theme.colors.selected : theme.colors.surfaceL2,
                     borderColor: theme.colors.border,
+                    opacity: isArchivedItem ? 0.78 : 1,
                     transform: [{ scale: pressed ? 0.985 : 1 }],
                   },
                 ]}
@@ -377,12 +392,33 @@ export default function ProjectsTab() {
                   </Text>
                   <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
                     {item.folderLabel}
+                    {isArchivedItem ? ` · ${tMobile(language, 'mobile.projects.archivedBadge')}` : ''}
                     {(item.pendingConsentCount ?? 0) > 0
                       ? ` · ${tMobile(language, 'mobile.projects.pendingApprovalCount', { count: item.pendingConsentCount ?? 0 })}`
                       : ''}
                   </Text>
                 </View>
-                {memberBots.length > 0 ? (
+                {canRestoreItem ? (
+                  <Pressable
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      void archiveProject({ projectId: item.id, archived: false })
+                        .then(() => {
+                          void load(false);
+                        })
+                        .catch(() => {});
+                    }}
+                    style={[
+                      styles.restorePill,
+                      { borderColor: theme.colors.fieldBorder, backgroundColor: theme.colors.surfaceL3 },
+                    ]}
+                    testID={`projects.restore.${item.id}`}
+                  >
+                    <Text style={[styles.restorePillText, { color: theme.colors.text }]}>
+                      {tMobile(language, 'mobile.projects.restoreActionPill')}
+                    </Text>
+                  </Pressable>
+                ) : memberBots.length > 0 ? (
                   <View style={styles.avatarStack}>
                     {memberBots.map((bot, idx) => (
                       <View
@@ -423,6 +459,11 @@ export default function ProjectsTab() {
         bots={bots}
         onListHostDirs={listHostDirs}
         onCreateHostDir={createHostDir}
+        onInspectDirectory={inspectProjectDirectory}
+        onRestoreArchivedProject={async (archivedId) => {
+          await archiveProject({ projectId: archivedId, archived: false });
+          await load(false);
+        }}
         onListTemplates={listProjectTemplates}
         onCreateProject={createProject}
         onCreated={(newProjectId) => {
@@ -490,6 +531,16 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderWidth: 1.5,
     overflow: 'hidden',
+  },
+  restorePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  restorePillText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   emptyWrap: {
     flex: 1,

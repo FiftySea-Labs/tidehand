@@ -122,12 +122,19 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
         if (!projectCache.has(pid)) projectCache.set(pid, store.get<ProjectRecord>(STORE_TABLES.projects, pid));
         return projectCache.get(pid);
       };
-      const isProjectContentExcluded = (projectId?: string): boolean => {
+      const isProjectContentExcluded = (projectId?: string, sessionPrivacyIsolated?: boolean): boolean => {
         if (history && historyProject && historyProject !== projectId) return true;
-        if (includePrivacyIsolated || !projectId) return false;
+        if (includePrivacyIsolated) return false;
+        if (sessionPrivacyIsolated === true) {
+          return !(activeProjectId && projectId && activeProjectId === projectId);
+        }
+        if (!projectId) return false;
         if (history && nonOwner && policy && !isProjectReadable(getProjectGrantMode(policy, projectId))) return true;
         if (activeProjectId && activeProjectId === projectId) return false;
-        return getProjectById(projectId)?.privacyIsolated === true;
+        const proj = getProjectById(projectId);
+        // Orphaned sessions from removed projects stay excluded until explicitly reclaimed on re-import.
+        if (!proj) return true;
+        return proj.privacyIsolated === true;
       };
       const excludedGroupChatIds = new Set<string>();
       let hasPrivacyIsolatedProjects = false;
@@ -137,6 +144,9 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             hasPrivacyIsolatedProjects = true;
             for (const gcId of prj.groupChatIds ?? []) excludedGroupChatIds.add(gcId);
           }
+        }
+        if (!hasPrivacyIsolatedProjects && store.list(STORE_TABLES.project_removal_tombstones).length > 0) {
+          hasPrivacyIsolatedProjects = true;
         }
       }
 
@@ -265,7 +275,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           const botId = typeof body.botId === 'string' ? body.botId : '';
           if (!botId || !canAccessBotAcl(botId)) continue;
           const sessionProjectId = typeof body.projectId === 'string' ? body.projectId : undefined;
-          if (isProjectContentExcluded(sessionProjectId)) continue;
+          if (isProjectContentExcluded(sessionProjectId, body.privacyIsolated === true)) continue;
           const bot = getBot(botId);
           const sessionArchived = body.archived === true || bot?.archived === true;
           if (!matchesArchiveFilter(sessionArchived, archiveFilter)) continue;
@@ -306,10 +316,16 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
           if (!botId || !sessionId || !canAccessBotAcl(botId)) continue;
           const session = store.get<
-            Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            Item & {
+              botId?: string;
+              projectId?: string;
+              privacyIsolated?: boolean;
+              ownerPrincipalId?: string;
+              visibility?: 'private' | 'shared';
+            }
           >(STORE_TABLES.bot_sessions, sessionId);
           if (!session) continue;
-          if (isProjectContentExcluded(session.projectId)) continue;
+          if (isProjectContentExcluded(session.projectId, session.privacyIsolated === true)) continue;
           const bot = getBot(botId);
           const msgArchived = session.archived === true || bot?.archived === true;
           if (!matchesArchiveFilter(msgArchived, archiveFilter)) continue;
@@ -367,20 +383,22 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           if (nonOwner && policy && (!canAccessBotMemory(policy, botId) || !canReadMemoryRecord(policy, botId, mem))) {
             continue;
           }
-          // Enforce privacyIsolated fence: skip memories whose sourceRefs originate exclusively from an excluded isolated project session.
-          if (
-            !includePrivacyIsolated &&
-            hasPrivacyIsolatedProjects &&
-            Array.isArray(mem.sourceRefs) &&
-            mem.sourceRefs.length > 0
-          ) {
+          // Enforce privacyIsolated fence: skip memories whose sourceRefs originate from an excluded isolated or removed project session.
+          if (!includePrivacyIsolated && Array.isArray(mem.sourceRefs) && mem.sourceRefs.length > 0) {
             const hasIsolatedSource = mem.sourceRefs.some((ref) => {
-              const sess = store.get<Item & { projectId?: string }>(STORE_TABLES.bot_sessions, ref);
-              if (sess && isProjectContentExcluded(sess.projectId)) return true;
+              const sess = store.get<Item & { projectId?: string; privacyIsolated?: boolean }>(
+                STORE_TABLES.bot_sessions,
+                ref,
+              );
+              if (sess && isProjectContentExcluded(sess.projectId, sess.privacyIsolated === true)) return true;
               const msg = store.get<Item & { sessionId?: string }>(STORE_TABLES.messages, ref);
               if (msg?.sessionId) {
-                const msgSess = store.get<Item & { projectId?: string }>(STORE_TABLES.bot_sessions, msg.sessionId);
-                if (msgSess && isProjectContentExcluded(msgSess.projectId)) return true;
+                const msgSess = store.get<Item & { projectId?: string; privacyIsolated?: boolean }>(
+                  STORE_TABLES.bot_sessions,
+                  msg.sessionId,
+                );
+                if (msgSess && isProjectContentExcluded(msgSess.projectId, msgSess.privacyIsolated === true))
+                  return true;
               }
               return false;
             });
@@ -440,12 +458,17 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
               title?: string;
               archived?: boolean;
               projectId?: string;
+              privacyIsolated?: boolean;
               ownerPrincipalId?: string;
               visibility?: 'private' | 'shared';
             }
           >(STORE_TABLES.group_sessions, groupSessionId);
           if (!session) continue;
-          if (isProjectContentExcluded(session.projectId) || excludedGroupChatIds.has(groupChatId)) continue;
+          if (
+            isProjectContentExcluded(session.projectId, session.privacyIsolated === true) ||
+            excludedGroupChatIds.has(groupChatId)
+          )
+            continue;
           const gmArchived = gc.archived === true || session.archived === true;
           if (!matchesArchiveFilter(gmArchived, archiveFilter)) continue;
           if (nonOwner && policy) {

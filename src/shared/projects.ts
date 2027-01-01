@@ -861,3 +861,83 @@ export interface ProjectSpreadsheetEditCellResult {
   bytes: number;
   snapshotId?: string;
 }
+
+export interface ProjectRemovalTombstoneRecord extends Item {
+  /** Matches the removed ProjectRecord id. */
+  id: string;
+  projectId: string;
+  rootPath: string;
+  /** Case-folded on macOS/Windows for stable directory matching. */
+  normalizedRootPath: string;
+  name: string;
+  icon?: string;
+  color?: string;
+  leadBotId: string;
+  memberBotIds: string[];
+  groupChatIds: string[];
+  flowIds: string[];
+  privacyIsolated?: boolean;
+  secondaryLock?: boolean;
+  removedAt: number;
+}
+
+export interface ProjectDirectoryManifestPreview {
+  name?: string;
+  icon?: string;
+  color?: string;
+  templateId?: string;
+  templateVersion?: number;
+  focusMode?: string;
+  privacyIsolated?: boolean;
+  secondaryLock?: boolean;
+  instructionsFile?: string;
+  pinnedFilesCount: number;
+  actionsCount: number;
+  immutableDirsCount: number;
+  dailyNoteEnabled: boolean;
+}
+
+export interface ProjectDirectoryReclaimableSummary {
+  tombstoneIds: string[];
+  previousName: string;
+  previousLeadBotId?: string;
+  previousLeadBotExists?: boolean;
+  conversationCount: number;
+  pdfAnnotationFilesCount: number;
+  removedAt: number;
+}
+
+export interface ProjectDirectoryBoundSummary {
+  id: string;
+  name: string;
+  icon?: string;
+  color?: string;
+  archived: boolean;
+  conversationCount?: number;
+  memoryFileCount?: number;
+  boundGroupsCount?: number;
+  boundFlowsCount?: number;
+}
+
+export type ProjectDirectoryInspectionKind = 'active_bound' | 'archived_bound' | 'existing_project' | 'new_folder';
+
+export interface ProjectDirectoryInspectionResult {
+  kind: ProjectDirectoryInspectionKind;
+  rootPath: string;
+  folderLabel: string;
+  syncEnvFlags?: ProjectSyncEnvFlags;
+  boundProject?: ProjectDirectoryBoundSummary;
+  hasManifest: boolean;
+  manifestCorruptError?: string;
+  manifestReadOnlyHigherVersion?: boolean;
+  manifestPreview?: ProjectDirectoryManifestPreview;
+  resolvedInstructionsFile?: string;
+  memoryFileCount: number;
+  automationsCount: number;
+  reclaimable?: ProjectDirectoryReclaimableSummary;
+}
+
+export interface ProjectReclaimSummary {
+  conversations: number;
+  pdfAnnotationFiles: number;
+}

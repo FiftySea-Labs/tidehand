@@ -52,6 +52,7 @@ export function Sidebar(props: {
   flowGroups?: readonly FlowGroup[];
   flows: readonly SidebarEntityRow[];
   projects?: readonly ProjectListItem[];
+  archivedProjects?: readonly ProjectListItem[];
   selectedProject?: string;
   selectedBot?: string;
   selectedGroupChat?: string;
@@ -612,6 +613,7 @@ export function Sidebar(props: {
             fallback={
               <SidebarProjectList
                 projects={props.projects ?? []}
+                archivedProjects={props.archivedProjects}
                 bots={props.bots}
                 selectedProject={props.selectedProject}
                 pinnedKeys={props.pinnedKeys}
