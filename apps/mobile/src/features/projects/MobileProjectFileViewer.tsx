@@ -30,7 +30,11 @@ import {
   refreshedDraftBase,
   showMobileUnsavedAlert,
 } from './editor/mobileDraftStore';
-import { reconcileInPlaceSaveBaseline, type MobileProjectSaveResult } from './editor/mobileEditorDomainHelpers';
+import {
+  reconcileInPlaceSaveBaseline,
+  sanitizeProjectShareFileStem,
+  type MobileProjectSaveResult,
+} from './editor/mobileEditorDomainHelpers';
 import { MobileFrontmatterEditor, type MobilePropertyFieldSchema } from './editor/MobileFrontmatterEditor';
 import { type MobileEditorSelectionSnapshot, MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
 import { MobileProjectPdfView } from './MobileProjectPdfView';
@@ -503,9 +507,10 @@ export function MobileProjectFileViewer(props: {
     if (!isHtml || !FileSystem.cacheDirectory) return;
     const rawContent = editing ? draft : (bundledHtmlRef.current ?? file.content ?? '');
     const stem = file.name.replace(/\.html?$/i, '') || 'page';
+    const safeStem = sanitizeProjectShareFileStem(stem, 'page');
     void (async () => {
       try {
-        const uri = `${FileSystem.cacheDirectory}${stem.replace(/[^a-zA-Z0-9._-]/g, '_')}-${Date.now()}.html`;
+        const uri = `${FileSystem.cacheDirectory}${safeStem}-${Date.now()}.html`;
         await FileSystem.writeAsStringAsync(uri, rawContent, { encoding: FileSystem.EncodingType.UTF8 });
         const shared = await shareFileSafely(uri, { mimeType: 'text/html', dialogTitle: file.name });
         if (!shared.ok && shared.reason !== 'busy') {
@@ -528,7 +533,8 @@ export function MobileProjectFileViewer(props: {
         format === 'html'
           ? buildStandaloneProjectExportHtml(stem, rawContent, { text: c.text, background: c.background })
           : rawContent;
-      const uri = `${FileSystem.cacheDirectory}${stem.replace(/[^a-zA-Z0-9._-]/g, '_')}-${Date.now()}.${ext}`;
+      const safeStem = sanitizeProjectShareFileStem(stem, 'document');
+      const uri = `${FileSystem.cacheDirectory}${safeStem}-${Date.now()}.${ext}`;
       await FileSystem.writeAsStringAsync(uri, body, { encoding: FileSystem.EncodingType.UTF8 });
       const shared = await shareFileSafely(uri, { mimeType: mime, dialogTitle: `${stem}.${ext}` });
       if (!shared.ok && shared.reason !== 'busy') {

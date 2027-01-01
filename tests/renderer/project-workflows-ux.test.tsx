@@ -6,6 +6,7 @@ import { consumeProjectHashParams } from '../../src/renderer/features/projects/e
 import { ProjectChatHeaderBar } from '../../src/renderer/features/projects/ProjectChatHeaderBar';
 import { ProjectCreateModal } from '../../src/renderer/features/projects/ProjectCreateModal';
 import { ProjectCsvEditor } from '../../src/renderer/features/projects/ProjectCsvEditor';
+import { ProjectReading } from '../../src/renderer/features/projects/ProjectReading';
 import { ProjectFileToolbar } from '../../src/renderer/features/projects/ProjectFileToolbar';
 import { ProjectFlowsView } from '../../src/renderer/features/projects/ProjectFlowsView';
 import { ProjectFolderCalendarView } from '../../src/renderer/features/projects/ProjectFolderCalendarView';
@@ -861,5 +862,66 @@ describe('Desktop project workflows UX (Wave 2)', () => {
     const createCall = view.bridge.calls.find((c) => c.action === 'schedules.save');
     expect(createCall).toBeDefined();
     expect(JSON.stringify(createCall?.input)).toContain('30 0 * * 1-5');
+  });
+
+  it('uses project-scoped pin labels in SidebarProjectList, hides disabled ProjectReading on studio landing, and provides a custom clear button in ProjectSearchModal', async () => {
+    const onTogglePin = vi.fn();
+    view = renderWithProviders(
+      () => (
+        <div>
+          <SidebarProjectList
+            projects={[makeProject() as never]}
+            pinnedKeys={new Set()}
+            onTogglePin={onTogglePin}
+            onNavigate={() => {}}
+          />
+          <div data-testid="landing-reading">
+            <ProjectReading projectId="prj-1" hideWhenDisabled />
+          </div>
+          <div data-testid="menu-reading">
+            <ProjectReading projectId="prj-1" onClose={() => {}} />
+          </div>
+          <ProjectSearchModal
+            projectId="prj-1"
+            initialQuery="roadmap"
+            onOpenFile={() => {}}
+            onOpenConversation={() => {}}
+            onClose={() => {}}
+          />
+        </div>
+      ),
+      {
+        handlers: {
+          'projects.reading.list': () => ({ enabled: false, positions: [] }),
+          'projects.search': () => ({ hits: [], conversations: [], indexState: 'ready', partial: false }),
+        },
+      },
+    );
+    await flushUi(5);
+
+    // 1. SidebarProjectList context menu shows "Pin project" (never "Pin file")
+    const moreBtn = view.container.querySelector<HTMLButtonElement>('.sidebar-project-row .project-tree-more')!;
+    moreBtn.click();
+    await flushUi(2);
+    const menuItems = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(menuItems.some((m) => m.textContent?.includes('Pin project'))).toBe(true);
+    expect(menuItems.some((m) => m.textContent?.includes('Pin file'))).toBe(false);
+
+    // 2. ProjectReading with hideWhenDisabled renders nothing when disabled, while menu variant shows updated cross-device sync copy
+    const landingReading = view.container.querySelector('[data-testid="landing-reading"]')!;
+    expect(landingReading.textContent?.trim()).toBe('');
+    const menuReading = view.container.querySelector('[data-testid="menu-reading"]')!;
+    expect(menuReading.textContent).toContain('Enable cross-device reading sync');
+    expect(menuReading.textContent).not.toContain('handoff');
+
+    // 3. ProjectSearchModal provides custom Stone clear button that resets the search query
+    const clearBtn = document.body.querySelector<HTMLButtonElement>(
+      '.project-search-input-row .project-search-clear-btn',
+    );
+    expect(clearBtn).not.toBeNull();
+    clearBtn!.click();
+    await flushUi(2);
+    const searchInput = document.body.querySelector<HTMLInputElement>('.project-search-input-row input')!;
+    expect(searchInput.value).toBe('');
   });
 });

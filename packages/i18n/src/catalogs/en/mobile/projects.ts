@@ -33,7 +33,7 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.handoffSend': 'Share reading position',
   'mobile.projects.handoffOn': 'Cross-device reading sync',
   'mobile.projects.handoffDesc': 'Sync current reading progress across paired devices',
-  'mobile.projects.handoffOff': 'Disable and clear handoff',
+  'mobile.projects.handoffOff': 'Disable cross-device reading sync',
   'mobile.projects.handoffContinue': 'Continue reading',
   'mobile.projects.handoffChanged': 'Document changed. Opened at the start.',
   'mobile.projects.handoffSent': 'Reading position shared',
@@ -65,7 +65,8 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.folderLoadFailed': 'Could not load this folder',
   'mobile.projects.folderCache': 'Cached files',
   'mobile.projects.compactSearch': 'Search files or text',
-  'mobile.projects.handoffConfirmOff': 'Turn off handoff and clear reading positions for this project?',
+  'mobile.projects.handoffConfirmOff':
+    'Disable cross-device reading sync and clear saved reading positions for this project?',
   'mobile.projects.recentConfirmClear': 'Clear reading history on this device?',
   'mobile.projects.handoffRemove': 'Remove reading position',
   'mobile.projects.syncShort': 'Sync',
@@ -662,4 +663,14 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.insertDivider': 'Divider',
   'mobile.projects.defaultTableSnippet':
     '| Column 1 | Column 2 | Column 3 |\n| :--- | :--- | :--- |\n| Cell | Cell | Cell |',
+  'mobile.projects.fmtBold': 'Bold',
+  'mobile.projects.fmtItalic': 'Italic',
+  'mobile.projects.fmtCode': 'Inline code',
+  'mobile.projects.fmtLink': 'Link',
+  'mobile.projects.fmtBulletList': 'Bullet list',
+  'mobile.projects.fmtOrderedList': 'Numbered list',
+  'mobile.projects.fmtChecklist': 'Checklist',
+  'mobile.projects.fmtWikiLink': 'Wiki link',
+  'mobile.projects.fmtUndo': 'Undo',
+  'mobile.projects.fmtRedo': 'Redo',
 });

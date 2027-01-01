@@ -74,3 +74,77 @@ test('mobile project editor hardware key commands align across TS, iOS Swift, an
     'MobileProjectSheets must gate Rename/Move/Delete on props.canCreateInDir so view_only & offline users cannot see write actions',
   );
 });
+
+test('desktop and mobile project editor & share QA regressions remain guarded', () => {
+  // F-1: Breadcrumb leaf icon must never be crushed by button.project-file-path span flex-shrink
+  const navCss = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/renderer/features/projects/styles/project-navigation.css'),
+    'utf8',
+  );
+  assert.ok(
+    navCss.includes('button.project-file-path span:not(.icon)') &&
+      navCss.includes('button.project-file-path .icon') &&
+      !navCss.includes('min-width: min(88px, 100%)'),
+    'project-navigation.css must exclude .icon from shrinking and avoid min-width: min(88px, 100%) clipping short filenames',
+  );
+
+  // F-2: Active dirty tab must not overlap close button with dirty dot
+  const workbenchCss = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/renderer/features/projects/projects-workbench.css'),
+    'utf8',
+  );
+  assert.ok(
+    workbenchCss.includes('.project-doc-tab.is-active:not(.is-dirty) .project-doc-tab-close'),
+    'projects-workbench.css must scope active tab close opacity with :not(.is-dirty)',
+  );
+
+  // F-5: Live Preview multiline TextInput tracks onContentSizeChange so iOS Fabric never clips newly wrapped lines
+  const livePreviewSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/mobile/src/features/projects/editor/MobileLivePreviewBlocks.tsx'),
+    'utf8',
+  );
+  assert.ok(livePreviewSrc.includes('onContentSizeChange'), 'MobileLivePreviewBlocks must handle onContentSizeChange');
+
+  // F-6: iPad quoteDoc uses semantic atSign (not undo-like reply arrow), dock labels are localized, focus collar shows basename
+  const headerSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/mobile/src/features/projects/navigation/MobileProjectBreadcrumbHeader.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    headerSrc.includes('name="atSign"'),
+    'MobileProjectBreadcrumbHeader quoteDoc button must use semantic atSign icon',
+  );
+  const dockSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/mobile/src/features/projects/editor/MobileEditorFormattingDock.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    dockSrc.includes("t('mobile.projects.fmtBold')") && dockSrc.includes("t('mobile.projects.fmtUndo')"),
+    'MobileEditorFormattingDock must localize formatting and undo/redo accessibility labels',
+  );
+  const detailHeaderSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/mobile/src/features/projects/MobileProjectDetailHeader.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    detailHeaderSrc.includes("activeFocusRelPath.split('/').pop()"),
+    'MobileProjectDetailHeader readingFocus collar must show compact filename',
+  );
+
+  // F-4 & F-7: Cross-device reading sync copy consistency & shareTitle spacing
+  const zhDesktopProjects = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/i18n/src/catalogs/zh-CN/desktop/projects.ts'),
+    'utf8',
+  );
+  const zhMobileProjects = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/i18n/src/catalogs/zh-CN/mobile/projects.ts'),
+    'utf8',
+  );
+  const zhMobileWorkspace = fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/i18n/src/catalogs/zh-CN/mobile/workspace.ts'),
+    'utf8',
+  );
+  assert.ok(!zhDesktopProjects.includes('阅读接力') && !zhDesktopProjects.includes('清除接力'));
+  assert.ok(!zhMobileProjects.includes('清除接力') && !zhMobileProjects.includes('关闭接力'));
+  assert.ok(zhMobileWorkspace.includes("'mobile.workspace.shareTitle': '分享到搭把手'"));
+});

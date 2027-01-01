@@ -818,9 +818,13 @@
 }
 
 .project-metric-cell.is-clickable.is-active {
-  background: var(--surface);
-  border-color: var(--field-line);
-  box-shadow: var(--shadow-soft);
+  background: var(--hover);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.project-metric-cell.is-clickable.is-active .project-metric-label {
+  color: var(--text);
 }
 
 .project-consent-spec {

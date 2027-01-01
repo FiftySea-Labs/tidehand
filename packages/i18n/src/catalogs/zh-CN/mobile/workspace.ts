@@ -17,7 +17,7 @@ export const zhCNMobileWorkspace = defineTranslation(enMobileWorkspace, {
   'mobile.workspace.searchBotsGroupsFlowsMessages': '搜索助手、群聊、流程、消息或记忆…',
   'mobile.workspace.sessions': '对话',
   'mobile.workspace.share': '分享/保存',
-  'mobile.workspace.shareTitle': '分享到 搭把手',
+  'mobile.workspace.shareTitle': '分享到搭把手',
   'mobile.workspace.shareManagePins': '置顶',
   'mobile.workspace.shareManagePinsTitle': '置顶分享目标',
   'mobile.workspace.sharePinnedSection': '已置顶',

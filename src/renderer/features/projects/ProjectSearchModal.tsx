@@ -221,6 +221,19 @@ export function ProjectSearchModal(props: {
               if (!composing() && !creating() && e.currentTarget.value.trim() === query().trim()) keyboard.onKeyDown(e);
             }}
           />
+          <Show when={query().length > 0 && !creating()}>
+            <button
+              type="button"
+              class="project-search-clear-btn"
+              aria-label={t('common.action.clear')}
+              onClick={() => {
+                updateQuery('');
+                inputRef?.focus();
+              }}
+            >
+              <Icon name="close" size="xs" />
+            </button>
+          </Show>
           <Show when={search.loading() || creating()}>
             <span class="project-conv-meta">{t('desktop.projects.searching')}</span>
           </Show>

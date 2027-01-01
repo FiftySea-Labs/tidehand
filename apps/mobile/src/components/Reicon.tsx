@@ -86,7 +86,8 @@ export type ReiconName =
   | 'clipboard'
   | 'textCursor'
   | 'calendar'
-  | 'squarePen';
+  | 'squarePen'
+  | 'atSign';
 
 interface ReiconProps {
   name: ReiconName;
@@ -928,6 +929,18 @@ export const Reicon = React.memo(function Reicon({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+        )}
+        {name === 'atSign' && (
+          <>
+            <Circle cx={12} cy={12} r={3.75} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M15.75 8.5v4.25a2.5 2.5 0 0 0 5 0V12a8.75 8.75 0 1 0-3.5 7"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
         )}
         {name === 'laptop' && (
           <>

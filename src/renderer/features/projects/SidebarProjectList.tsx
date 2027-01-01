@@ -165,7 +165,7 @@ export function SidebarProjectList(props: {
                   }}
                 >
                   <Icon name="pin" size="sm" filled={target().isPinned} />
-                  <span>{t(target().isPinned ? 'desktop.projects.unpinFile' : 'desktop.projects.pinFile')}</span>
+                  <span>{t(target().isPinned ? 'desktop.projects.unpinProject' : 'desktop.projects.pinProject')}</span>
                 </button>
               </Show>
               <button

@@ -8,6 +8,7 @@ import {
   TextInput,
   View,
   type NativeSyntheticEvent,
+  type TextInputContentSizeChangeEventData,
   type TextInputSelectionChangeEventData,
 } from 'react-native';
 import { RichMessageContent } from '../../../components/RichMessageContent';
@@ -66,10 +67,17 @@ export function MobileLivePreviewCanvas(props: {
     value.length === 0 ? { start: 0, end: 0 } : null,
   );
   const [localPendingSel, setLocalPendingSel] = useState<{ start: number; end: number } | undefined>(undefined);
+  // Track measured content height so iOS Fabric multiline TextInput (`scrollEnabled={false}`)
+  // expands immediately when typing wraps onto a new line instead of clipping until blur.
+  const [measuredBlockHeight, setMeasuredBlockHeight] = useState<number | undefined>(undefined);
   const activeInputRef = useRef<TextInput>(null);
   const selTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSliceRef = useRef(activeSlice);
   activeSliceRef.current = activeSlice;
+
+  useEffect(() => {
+    setMeasuredBlockHeight(undefined);
+  }, [activeSlice?.start, value.length === 0]);
 
   useEffect(
     () => () => {
@@ -275,11 +283,21 @@ export function MobileLivePreviewCanvas(props: {
                     end: baseOffset + sel.end,
                   });
                 }}
+                onContentSizeChange={(e: NativeSyntheticEvent<TextInputContentSizeChangeEventData>) => {
+                  const nextH = Math.ceil(e.nativeEvent.contentSize.height) + 4;
+                  if (Number.isFinite(nextH) && nextH > 0) {
+                    setMeasuredBlockHeight((prev) => (prev === nextH ? prev : nextH));
+                  }
+                }}
                 textAlignVertical="top"
                 style={[
                   styles.framelessBlockInput,
                   activeTypography(segments.active.kind),
-                  isDocEmpty ? { minHeight: 240 } : null,
+                  isDocEmpty
+                    ? { minHeight: Math.max(240, measuredBlockHeight ?? 0) }
+                    : measuredBlockHeight
+                      ? { minHeight: measuredBlockHeight }
+                      : null,
                 ]}
               />
             </View>

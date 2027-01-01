@@ -23,7 +23,7 @@ button.project-file-path:hover {
   background: var(--hover);
 }
 
-button.project-file-path span,
+button.project-file-path span:not(.icon),
 button.project-file-path b {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -31,13 +31,18 @@ button.project-file-path b {
   font-weight: inherit;
 }
 
-button.project-file-path span {
+button.project-file-path span:not(.icon) {
   flex-shrink: 3;
   color: var(--muted);
 }
 
+button.project-file-path .icon {
+  flex-shrink: 0;
+  overflow: visible;
+}
+
 button.project-file-path b {
-  min-width: min(88px, 100%);
+  min-width: 0;
 }
 
 .project-dir-picker,

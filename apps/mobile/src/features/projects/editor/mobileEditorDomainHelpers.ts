@@ -1,5 +1,15 @@
 import { normalizeProjectFolderRelDir } from '@tidehand/composer-kit';
 
+export function sanitizeProjectShareFileStem(rawStem: string, fallback: string): string {
+  return (
+    rawStem
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+      .replace(/^\.+/, '')
+      .trim()
+      .slice(0, 64) || fallback
+  );
+}
+
 export const MAX_AI_INLINE_REWRITE_CHARS = 12_000;
 
 export type MobileProjectSaveResult = { ok: true; content: string; sha256: string } | { ok: false };

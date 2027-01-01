@@ -205,7 +205,7 @@ export function ProjectStudioLanding(props: {
           !props.detail?.manifest?.privacyIsolated
         }
       >
-        <ProjectReading projectId={props.project.id} onOpen={props.onSelectEntry} />
+        <ProjectReading projectId={props.project.id} onOpen={props.onSelectEntry} hideWhenDisabled />
       </Show>
       <Show when={pinnedFiles().length > 0 && props.onSelectEntry}>
         <div>
