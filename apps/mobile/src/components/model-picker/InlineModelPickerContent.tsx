@@ -31,6 +31,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import { useHostSessionStore } from '../../stores/remoteStores';
 import { CENTERED_MODAL_MIN_WIDTH } from '../../theme/adaptiveLayout';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { useKeyboardHeight } from '../KeyboardAwareBottomSheet';
 import { Reicon } from '../Reicon';
 import { useReliableWindowDimensions } from '../ResponsiveLayout';
 import { mobileToast } from '../toast';
@@ -81,6 +82,7 @@ export interface ModelPickerContentProps {
 export function InlineModelPickerContent(props: ModelPickerContentProps) {
   const { theme } = useMobileTheme();
   const { width: viewportWidth } = useReliableWindowDimensions();
+  const keyboardHeight = useKeyboardHeight(props.active !== false);
   const { listModels, toggleFavoriteModel, recordRecentModel } = useRemoteActions();
   const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
   const demoMode = useHostSessionStore((s) => s.demoMode);
@@ -99,27 +101,78 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
     [activeHostId, demoMode, effectiveAcl?.principalId],
   );
   const localFallbackPrefs = useLocalModelPickerPrefs(localPrefsScopeKey);
+  const localFallbackPrefsRef = useRef(localFallbackPrefs);
+  localFallbackPrefsRef.current = localFallbackPrefs;
+  const canSyncHostPrefsRef = useRef(canSyncHostPrefs);
+  canSyncHostPrefsRef.current = canSyncHostPrefs;
 
   // Stale-while-revalidate live catalog overlay so newly starred models on Mac appear
-  // automatically without blocking sheet open.
+  // automatically without blocking sheet open or clobbering in-flight optimistic stars.
   const [swrCatalog, setSwrCatalog] = useState<MobileModelCatalog | null>(null);
   const [optimisticHostPrefs, setOptimisticHostPrefs] = useState<MobileModelPickerPrefs | null>(null);
+  const optimisticHostPrefsRef = useRef<MobileModelPickerPrefs | null>(null);
+  optimisticHostPrefsRef.current = optimisticHostPrefs;
+  const lastCommittedHostPrefsRef = useRef<MobileModelPickerPrefs | null>(props.catalog?.pickerPrefs ?? null);
   const favWriteSeqRef = useRef(0);
+  const inFlightFavCountRef = useRef(0);
+  const openedAtRef = useRef(Date.now());
+  const userTouchedTabRef = useRef(false);
+  const searchFocusedRef = useRef(false);
+  const searchQueryRef = useRef('');
+  const activeTabRef = useRef<string>('all');
 
+  // Reset host-scoped overlays strictly on host/demo switch (never on incidental catalog prop updates).
   useEffect(() => {
     setSwrCatalog(null);
     setOptimisticHostPrefs(null);
-  }, [activeHostId, demoMode, props.catalog]);
+    optimisticHostPrefsRef.current = null;
+    lastCommittedHostPrefsRef.current = null;
+    favWriteSeqRef.current = 0;
+    inFlightFavCountRef.current = 0;
+  }, [activeHostId, demoMode]);
+
+  useEffect(() => {
+    if (inFlightFavCountRef.current === 0 && optimisticHostPrefsRef.current === null && props.catalog?.pickerPrefs) {
+      lastCommittedHostPrefsRef.current = props.catalog.pickerPrefs;
+    }
+  }, [props.catalog?.pickerPrefs]);
 
   useEffect(() => {
     if (props.active === false) return;
     let cancelled = false;
+    const capturedFavSeq = favWriteSeqRef.current;
     void listModels({ forceRefresh: true })
       .then((fresh) => {
         if (cancelled) return;
-        if (fresh.models.length > 0 || fresh.routes.length > 0 || fresh.pickerPrefs) {
-          setSwrCatalog(fresh);
-          setOptimisticHostPrefs(null);
+        if (fresh.models.length === 0 && fresh.routes.length === 0 && !fresh.pickerPrefs) return;
+        const favMutatedDuringFetch = favWriteSeqRef.current !== capturedFavSeq || inFlightFavCountRef.current > 0;
+        if (favMutatedDuringFetch) {
+          const preservedPrefs =
+            optimisticHostPrefsRef.current ?? lastCommittedHostPrefsRef.current ?? fresh.pickerPrefs;
+          setSwrCatalog({ ...fresh, ...(preservedPrefs ? { pickerPrefs: preservedPrefs } : {}) });
+          return;
+        }
+        setSwrCatalog(fresh);
+        lastCommittedHostPrefsRef.current = fresh.pickerPrefs ?? null;
+        setOptimisticHostPrefs(null);
+
+        // If SWR finishes within 1s of opening with host favorites and the user hasn't interacted yet,
+        // land smoothly on `favorites` without ever interrupting manual tab switches, scrolling, or starring.
+        if (
+          !userTouchedTabRef.current &&
+          !searchFocusedRef.current &&
+          searchQueryRef.current.trim().length === 0 &&
+          activeTabRef.current === 'all' &&
+          Date.now() - openedAtRef.current <= 1000
+        ) {
+          const freshModel = buildMobileModelPickerCatalog({
+            catalog: fresh,
+            pickerPrefs: canSyncHostPrefsRef.current ? (fresh.pickerPrefs ?? null) : localFallbackPrefsRef.current,
+            language: props.language,
+          });
+          if (freshModel.favoriteChoices.length > 0) {
+            setActiveTab('favorites');
+          }
         }
       })
       .catch(() => {
@@ -128,7 +181,7 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
     return () => {
       cancelled = true;
     };
-  }, [listModels, props.active]);
+  }, [listModels, props.active, props.language]);
 
   const rawCatalog = swrCatalog ?? props.catalog;
   const activeCatalog = useMemo(() => filterActiveModelCatalog(rawCatalog), [rawCatalog]);
@@ -190,9 +243,11 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
     resolveInitialPickerTab(catalogModel.favoriteChoices.length),
   );
   const [keepFavoritesTabVisible, setKeepFavoritesTabVisible] = useState(false);
-  const userTouchedTabRef = useRef(false);
   const prevActiveRef = useRef<boolean | undefined>(props.active);
   const flatListRef = useRef<FlatList<MobileModelPickerListRow>>(null);
+  searchFocusedRef.current = searchFocused;
+  searchQueryRef.current = searchQuery;
+  activeTabRef.current = activeTab;
 
   // Reset search & landing tab whenever the picker transitions from closed -> open.
   useEffect(() => {
@@ -207,6 +262,7 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
       return;
     }
     if (!wasActive) {
+      openedAtRef.current = Date.now();
       setSearchQuery('');
       setSearchFocused(false);
       setKeepFavoritesTabVisible(false);
@@ -214,20 +270,6 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
       setActiveTab(resolveInitialPickerTab(catalogModel.favoriteChoices.length));
     }
   }, [catalogModel.favoriteChoices.length, props.active]);
-
-  // If SWR loads favorites shortly after opening (before the user interacts), gently land on `favorites`.
-  useEffect(() => {
-    if (
-      props.active !== false &&
-      !userTouchedTabRef.current &&
-      !searchFocused &&
-      searchQuery.trim().length === 0 &&
-      activeTab === 'all' &&
-      catalogModel.favoriteChoices.length > 0
-    ) {
-      setActiveTab('favorites');
-    }
-  }, [activeTab, catalogModel.favoriteChoices.length, props.active, searchFocused, searchQuery]);
 
   const tabs = useMemo(
     () =>
@@ -357,6 +399,8 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
 
   const handleToggleFavorite = useCallback(
     (choice: MobileModelPickerChoice) => {
+      // Mark interaction so starring the first model on the `all` tab never yanks the user to `favorites`.
+      userTouchedTabRef.current = true;
       // Do NOT dismiss keyboard so users can star multiple models from search results smoothly.
       void Haptics.selectionAsync().catch(() => {});
       if (resolvedActiveTab === 'favorites' && choice.isFavorite && catalogModel.favoriteChoices.length <= 1) {
@@ -371,30 +415,41 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
         return;
       }
 
-      const prevPrefs: MobileModelPickerPrefs = effectivePickerPrefs ?? { favorites: [], recent: [] };
+      const currentPrefs: MobileModelPickerPrefs = effectivePickerPrefs ?? { favorites: [], recent: [] };
       const targetId = choice.identity;
-      const exists = prevPrefs.favorites.some((item) => getPickerSelectionIdentity(item) === targetId);
+      const exists = currentPrefs.favorites.some((item) => getPickerSelectionIdentity(item) === targetId);
       const nextFavorites = exists
-        ? prevPrefs.favorites.filter((item) => getPickerSelectionIdentity(item) !== targetId)
-        : [{ ...choice.selection }, ...prevPrefs.favorites].slice(0, 40);
+        ? currentPrefs.favorites.filter((item) => getPickerSelectionIdentity(item) !== targetId)
+        : [{ ...choice.selection }, ...currentPrefs.favorites].slice(0, 40);
       const optimistic: MobileModelPickerPrefs = {
         favorites: nextFavorites,
-        recent: prevPrefs.recent,
+        recent: currentPrefs.recent,
       };
+      optimisticHostPrefsRef.current = optimistic;
       setOptimisticHostPrefs(optimistic);
       const seq = ++favWriteSeqRef.current;
+      inFlightFavCountRef.current += 1;
 
       void toggleFavoriteModel(choice.selection)
         .then((res) => {
+          inFlightFavCountRef.current = Math.max(0, inFlightFavCountRef.current - 1);
+          if (res?.prefs) {
+            lastCommittedHostPrefsRef.current = res.prefs;
+          }
           if (favWriteSeqRef.current !== seq) return;
           if (res?.prefs) {
+            optimisticHostPrefsRef.current = res.prefs;
             setOptimisticHostPrefs(res.prefs);
             setSwrCatalog((prev) => (prev ? { ...prev, pickerPrefs: res.prefs } : prev));
           }
         })
         .catch((err) => {
+          inFlightFavCountRef.current = Math.max(0, inFlightFavCountRef.current - 1);
           if (favWriteSeqRef.current !== seq) return;
-          setOptimisticHostPrefs(prevPrefs);
+          // Roll back strictly to the last host-committed prefs rather than an intermediate optimistic snapshot.
+          const rollback = lastCommittedHostPrefsRef.current;
+          optimisticHostPrefsRef.current = rollback;
+          setOptimisticHostPrefs(rollback);
           mobileToast.error(formatRemoteErrorMessage(err, props.language));
         });
     },
@@ -410,7 +465,9 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
 
   const isSearching = searchQuery.trim().length > 0;
   const isCompactPhone = viewportWidth < CENTERED_MODAL_MIN_WIDTH;
-  const collapseCurrentDock = isCompactPhone ? searchFocused || isSearching : isSearching;
+  const collapseCurrentDock = isCompactPhone
+    ? searchFocused || isSearching
+    : isSearching || (keyboardHeight > 0 && searchFocused);
   const effectiveHasOverride = props.hasOverride ?? Boolean(props.botSelection);
 
   const keyExtractor = useCallback((item: MobileModelPickerListRow) => item.key, []);
@@ -498,6 +555,9 @@ export function InlineModelPickerContent(props: ModelPickerContentProps) {
         style={styles.list}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
+        onScrollBeginDrag={() => {
+          userTouchedTabRef.current = true;
+        }}
         initialNumToRender={14}
         maxToRenderPerBatch={12}
         windowSize={5}

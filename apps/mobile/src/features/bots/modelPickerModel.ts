@@ -121,14 +121,53 @@ export function getPickerSelectionKey(sel: CanonicalMobileModelSelection): strin
 }
 
 function normalizeQuotaModelId(raw: string): string {
-  const trimmed = raw.trim().toLowerCase();
-  const slash = trimmed.lastIndexOf('/');
-  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  let norm = raw.trim().toLowerCase();
+  const slash = norm.lastIndexOf('/');
+  if (slash >= 0) norm = norm.slice(slash + 1);
+  if (norm.startsWith('models/')) norm = norm.slice('models/'.length);
+  return norm;
+}
+
+type QuotaPoolKind = 'gemini' | 'claude_gpt';
+
+function inferQuotaPoolFromText(raw?: unknown): QuotaPoolKind | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower.includes('gemini')) return 'gemini';
+  if (
+    lower.includes('claude') ||
+    lower.includes('gpt') ||
+    lower.includes('openai') ||
+    lower.includes('anthropic') ||
+    lower.includes('3p') ||
+    lower.includes('third-party') ||
+    lower.includes('third party')
+  ) {
+    return 'claude_gpt';
+  }
+  return undefined;
+}
+
+function inferQuotaPoolForModel(modelId?: string): QuotaPoolKind | undefined {
+  if (!modelId) return undefined;
+  const norm = normalizeQuotaModelId(modelId);
+  if (!norm) return undefined;
+  if (/(?:^|[/\-_.])gemini(?:$|[/\-_.0-9])/u.test(norm) || norm.startsWith('gemini')) return 'gemini';
+  if (
+    /(?:^|[/\-_.])(?:claude|gpt|chatgpt|o[134])(?:$|[/\-_.0-9])/u.test(norm) ||
+    norm.startsWith('claude') ||
+    norm.startsWith('gpt')
+  ) {
+    return 'claude_gpt';
+  }
+  return undefined;
 }
 
 /**
  * Computes clamped minimum remaining quota percentage (0..100) from a projected connection
- * quota snapshot for a given model, mirroring Desktop's `quotaRemainingPercentForModel`.
+ * quota snapshot for a given model, mirroring Desktop's `quotaRemainingPercentForModel`
+ * (including multi-pool isolation so Antigravity Gemini/Claude pools never bleed across models).
  */
 export function extractConnectionQuotaRemainingPercent(
   quota: unknown,
@@ -144,7 +183,10 @@ export function extractConnectionQuotaRemainingPercent(
   if (parsed.length === 0) return undefined;
 
   const normModel = modelId ? normalizeQuotaModelId(modelId) : '';
-  const isScoped = (w: RawWindow) => (Array.isArray(w.models) && w.models.length > 0) || typeof w.pool === 'string';
+  const isScoped = (w: RawWindow) =>
+    (Array.isArray(w.models) && w.models.length > 0) ||
+    (typeof w.pool === 'string' && w.pool.trim().length > 0) ||
+    inferQuotaPoolFromText(w.label) !== undefined;
 
   let scoped = parsed;
   if (normModel) {
@@ -169,6 +211,19 @@ export function extractConnectionQuotaRemainingPercent(
       );
       if (prefix.length > 0) {
         scoped = [...prefix, ...parsed.filter((w) => !isScoped(w))];
+      } else {
+        const candidatePool = inferQuotaPoolForModel(normModel);
+        if (candidatePool) {
+          scoped = parsed.filter((w) => {
+            if (!isScoped(w)) return true;
+            if (Array.isArray(w.models) && w.models.length > 0) return false;
+            const winPool = w.pool === 'gemini' || w.pool === 'claude_gpt' ? w.pool : inferQuotaPoolFromText(w.label);
+            return winPool !== undefined && winPool === candidatePool;
+          });
+        } else {
+          // Unknown model family: only inherit unscoped global windows, never another model's explicit window.
+          scoped = parsed.filter((w) => !isScoped(w));
+        }
       }
     }
   }
@@ -376,6 +431,10 @@ export function buildMobileModelPickerCatalog(params: {
   for (const route of filtered.routes) {
     if (route.kind === 'providerRoute' || route.removed === true) continue;
     const members = routeMembers(filtered, route, activeConnIds);
+    const hasDeclaredTargets =
+      (Array.isArray(route.candidates) && route.candidates.length > 0) ||
+      (Array.isArray(route.connectionIds) && route.connectionIds.length > 0);
+    if (hasDeclaredTargets && members.length === 0) continue;
     const selection: CanonicalMobileModelSelection = { kind: 'modelRoute', routeId: route.id };
     const identity = getPickerSelectionIdentity(selection);
     const candidateCount = Array.isArray(route.candidates)

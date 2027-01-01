@@ -229,12 +229,20 @@ test('projectRemoteResult(models.list) projects active owner pickerPrefs and str
         enabled: true,
         candidates: [{ connectionId: 'conn-ag', modelId: 'gemini-4', enabled: true }],
       },
+      {
+        id: 'route-hidden-only',
+        name: 'Hidden Only Route',
+        kind: 'modelRoute',
+        enabled: true,
+        candidates: [{ connectionId: 'conn-ag', modelId: 'hidden-m', enabled: true }],
+      },
     ],
     pickerPrefs: {
       favorites: [
         { kind: 'providerRoute', routeId: 'pool-oa', modelKey: 'openai/gpt-5.4', secretExtra: 'strip-me' },
         { kind: 'direct', connectionId: 'conn-ag', modelId: 'gemini-4' },
         { kind: 'modelRoute', routeId: 'route-writing' },
+        { kind: 'modelRoute', routeId: 'route-hidden-only' },
         { kind: 'direct', connectionId: 'conn-ag', modelId: 'hidden-m' },
         { kind: 'direct', connectionId: 'conn-removed', modelId: 'dead-m' },
         { kind: 'providerRoute', routeId: 'pool-oa', modelKey: 'openai/non-existent' },

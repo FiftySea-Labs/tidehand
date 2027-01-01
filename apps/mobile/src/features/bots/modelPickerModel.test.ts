@@ -274,7 +274,7 @@ test('non-owner scrubbed catalog hides source/route tabs while supporting local 
   );
 });
 
-test('extractConnectionQuotaRemainingPercent ignores expired windows and scopes by modelId', () => {
+test('extractConnectionQuotaRemainingPercent isolates multi-pool quotas, ignores expired windows, and scopes by modelId', () => {
   const now = 1_000_000;
   const quota = {
     windows: [
@@ -285,7 +285,107 @@ test('extractConnectionQuotaRemainingPercent ignores expired windows and scopes 
     ],
   };
   assert.equal(extractConnectionQuotaRemainingPercent(quota, 'gpt-5.4', now), 43);
-  assert.equal(extractConnectionQuotaRemainingPercent(quota, 'unmatched-model', now), 10);
+  // Unknown model must inherit only unscoped global windows (75), never another model's explicit window (10).
+  assert.equal(extractConnectionQuotaRemainingPercent(quota, 'unmatched-model', now), 75);
+
+  // Antigravity dual-pool isolation: Gemini low quota (10%) never bleeds into Claude/GPT pool (85%).
+  const dualPoolQuota = {
+    windows: [
+      { label: 'Gemini pool', pool: 'gemini', remaining: 10, resetsAt: now + 60_000 },
+      { label: 'Claude / GPT pool', pool: 'claude_gpt', remaining: 85, resetsAt: now + 60_000 },
+    ],
+  };
+  assert.equal(extractConnectionQuotaRemainingPercent(dualPoolQuota, 'claude-sonnet-4', now), 85);
+  assert.equal(extractConnectionQuotaRemainingPercent(dualPoolQuota, 'gemini-4-neon', now), 10);
+  assert.equal(extractConnectionQuotaRemainingPercent(dualPoolQuota, 'deepseek-r1', now), undefined);
+
+  // Label-inferred pool isolation when explicit `pool` field is omitted:
+  const labelPoolQuota = {
+    windows: [
+      { label: 'Gemini', remaining: 8, resetsAt: now + 60_000 },
+      { label: 'Claude / Third-party', remaining: 90, resetsAt: now + 60_000 },
+    ],
+  };
+  assert.equal(extractConnectionQuotaRemainingPercent(labelPoolQuota, 'claude-opus-5', now), 90);
+  assert.equal(extractConnectionQuotaRemainingPercent(labelPoolQuota, 'gemini-4-helium', now), 8);
+});
+
+test('providerRoute removed single model, removed route, and hidden-only empty modelRoute fail closed cleanly', () => {
+  const catalogWithEdgeRoutes: MobileModelCatalog = {
+    connections: [{ id: 'conn-oa', name: 'OpenAI', kind: 'codex', enabled: true }],
+    models: [
+      {
+        id: 'gpt-5.4',
+        modelId: 'gpt-5.4',
+        modelKey: 'openai/gpt-5.4',
+        name: 'GPT-5.4',
+        connectionId: 'conn-oa',
+        available: true,
+      },
+      {
+        id: 'hidden-only',
+        modelId: 'hidden-only',
+        modelKey: 'openai/hidden-only',
+        name: 'Hidden Only',
+        connectionId: 'conn-oa',
+        hidden: true,
+        available: true,
+      },
+    ],
+    routes: [
+      {
+        id: 'pool-oa',
+        name: 'OpenAI',
+        kind: 'providerRoute',
+        automatic: true,
+        enabled: true,
+        candidates: [{ connectionId: 'conn-oa', enabled: true }],
+      },
+      {
+        id: 'route-removed',
+        name: 'Removed Route',
+        kind: 'modelRoute',
+        enabled: true,
+        removed: true,
+        candidates: [{ connectionId: 'conn-oa', modelId: 'gpt-5.4', enabled: true }],
+      },
+      {
+        id: 'route-empty-shell',
+        name: 'Empty Shell Route',
+        kind: 'modelRoute',
+        enabled: true,
+        candidates: [{ connectionId: 'conn-oa', modelId: 'hidden-only', enabled: true }],
+      },
+    ],
+    pickerPrefs: {
+      favorites: [{ kind: 'modelRoute', routeId: 'route-empty-shell' }],
+      recent: [],
+    },
+  };
+
+  // Single removed modelKey inside an otherwise active providerRoute pool must report unavailable: true.
+  const removedPoolMember = resolveEffectiveModelSelection({
+    sessionSelection: { kind: 'providerRoute', routeId: 'pool-oa', modelKey: 'openai/removed-model' },
+    catalog: catalogWithEdgeRoutes,
+    language: 'en',
+  });
+  assert.equal(removedPoolMember.unavailable, true);
+
+  // Soft-deleted route (`removed: true`) must report unavailable: true.
+  const removedRoute = resolveEffectiveModelSelection({
+    sessionSelection: { kind: 'modelRoute', routeId: 'route-removed' },
+    catalog: catalogWithEdgeRoutes,
+    language: 'en',
+  });
+  assert.equal(removedRoute.unavailable, true);
+
+  // Empty-shell modelRoute whose candidates are all hidden must be excluded from routeChoices & favoriteChoices.
+  const pickerModel = buildMobileModelPickerCatalog({
+    catalog: catalogWithEdgeRoutes,
+    language: 'en',
+  });
+  assert.deepEqual(pickerModel.routeChoices, []);
+  assert.deepEqual(pickerModel.favoriteChoices, []);
 });
 
 test('mobileModelPickerPrefsStore isolates scopes per host+principal, persists cleanly, and clears on host removal', () => {
@@ -326,6 +426,46 @@ test('mobileModelPickerPrefsStore isolates scopes per host+principal, persists c
     removeLocalModelPickerPrefsForHost('host-a');
     assert.equal(readLocalModelPickerPrefs(scopeHostA).recent.length, 0);
     assert.equal(readLocalModelPickerPrefs(scopeHostB).favorites.length, 1);
+  } finally {
+    resetMobileModelPickerPrefsStoreForTests();
+  }
+});
+
+test('mobileModelPickerPrefsStore strips revoked host entries even when removed before async hydration finishes', async () => {
+  resetMobileModelPickerPrefsStoreForTests();
+  let resolveRead!: (value: string | null) => void;
+  let persistedValue: string | null = null;
+  const storedBeforeBoot = JSON.stringify({
+    'host-revoked::member-1': {
+      favorites: [{ kind: 'direct', connectionId: 'c1', modelId: 'm1' }],
+      recent: [],
+    },
+    'host-keep::member-1': {
+      favorites: [{ kind: 'direct', connectionId: 'c2', modelId: 'm2' }],
+      recent: [],
+    },
+  });
+  bindMobileModelPickerPrefsStorage(() => ({
+    getItem: () =>
+      new Promise<string | null>((resolve) => {
+        resolveRead = resolve;
+      }),
+    setItem: (_k, v) => {
+      persistedValue = v;
+    },
+  }));
+
+  try {
+    // Revocation happens before async hydration resolves.
+    removeLocalModelPickerPrefsForHost('host-revoked');
+    resolveRead(storedBeforeBoot);
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(readLocalModelPickerPrefs('host-revoked::member-1').favorites.length, 0);
+    assert.equal(readLocalModelPickerPrefs('host-keep::member-1').favorites.length, 1);
+    assert.ok(persistedValue);
+    assert.equal(String(persistedValue).includes('host-revoked'), false);
+    assert.equal(String(persistedValue).includes('host-keep'), true);
   } finally {
     resetMobileModelPickerPrefsStoreForTests();
   }

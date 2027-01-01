@@ -552,15 +552,6 @@ export function useEmbeddedBotChatNavigation(params: {
     setShowModels(true);
     const cached = await listModels().catch(() => ({ connections: [], models: [], routes: [] }));
     setModelCatalog(cached);
-    void listModels({ forceRefresh: true })
-      .then((fresh) => {
-        if (fresh.models.length > 0 || fresh.routes.length > 0 || fresh.pickerPrefs) {
-          setModelCatalog(fresh);
-        }
-      })
-      .catch(() => {
-        // Keep cached catalog on transient refresh failure.
-      });
   }, [listModels, setModelCatalog, setShowModels]);
 
   const ensureActiveSessionId = useCallback(

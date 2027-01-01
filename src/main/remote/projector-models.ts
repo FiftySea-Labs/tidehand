@@ -198,7 +198,36 @@ export function projectModelsListResult(
       return r.id === sel.routeId && r.removed !== true;
     }) as Record<string, unknown> | undefined;
     if (!matchedRoute) return false;
-    if (sel.kind === 'modelRoute') return matchedRoute.kind !== 'providerRoute';
+    if (sel.kind === 'modelRoute') {
+      if (matchedRoute.kind === 'providerRoute') return false;
+      if (Array.isArray(matchedRoute.candidates) && matchedRoute.candidates.length > 0) {
+        return matchedRoute.candidates.some((cand) => {
+          if (!cand || typeof cand !== 'object') return false;
+          const c = cand as Record<string, unknown>;
+          if (c.enabled === false || typeof c.connectionId !== 'string' || !activeConnectionIds.has(c.connectionId)) {
+            return false;
+          }
+          const candModelId = typeof c.modelId === 'string' && c.modelId ? c.modelId : undefined;
+          return filteredModels.some((entry) => {
+            const m = entry as Record<string, unknown>;
+            if (m.connectionId !== c.connectionId) return false;
+            return !candModelId || m.id === candModelId || m.modelId === candModelId;
+          });
+        });
+      }
+      if (Array.isArray(matchedRoute.connectionIds) && matchedRoute.connectionIds.length > 0) {
+        const routeConns = new Set(
+          matchedRoute.connectionIds.filter(
+            (id): id is string => typeof id === 'string' && activeConnectionIds.has(id),
+          ),
+        );
+        return filteredModels.some((entry) => {
+          const m = entry as Record<string, unknown>;
+          return typeof m.connectionId === 'string' && routeConns.has(m.connectionId);
+        });
+      }
+      return true;
+    }
     if (matchedRoute.kind !== 'providerRoute') return false;
 
     const routeConnIds = new Set<string>();

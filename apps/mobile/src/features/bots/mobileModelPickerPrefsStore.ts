@@ -31,6 +31,7 @@ type PrefsByScopeMap = Record<string, MobileModelPickerPrefs>;
 let customStorageGetter: (() => ModelPickerLocalStorageLike | null) | null = null;
 let prefsByScope: PrefsByScopeMap = {};
 const dirtyScopes = new Set<string>();
+const deletedHosts = new Set<string>();
 let hydrated = false;
 let hydratePromise: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -99,6 +100,14 @@ function parsePrefsMap(raw: string | null | undefined): PrefsByScopeMap {
 
 function mergeHydratedMap(loaded: PrefsByScopeMap): PrefsByScopeMap {
   const merged: PrefsByScopeMap = { ...loaded };
+  for (const hostId of deletedHosts) {
+    const prefix = `${hostId}::`;
+    for (const key of Object.keys(merged)) {
+      if (key === hostId || key.startsWith(prefix)) {
+        delete merged[key];
+      }
+    }
+  }
   for (const scopeKey of dirtyScopes) {
     const live = prefsByScope[scopeKey];
     if (live && (live.favorites.length > 0 || live.recent.length > 0)) {
@@ -134,8 +143,9 @@ function ensureHydrated(): void {
       const loaded = parsePrefsMap(storage.getItemSync(MOBILE_MODEL_PICKER_LOCAL_PREFS_KEY));
       prefsByScope = mergeHydratedMap(loaded);
       hydrated = true;
-      if (dirtyScopes.size > 0) {
+      if (dirtyScopes.size > 0 || deletedHosts.size > 0) {
         dirtyScopes.clear();
+        deletedHosts.clear();
         persistNow();
       }
       return;
@@ -150,8 +160,9 @@ function ensureHydrated(): void {
         const loaded = parsePrefsMap(raw);
         prefsByScope = mergeHydratedMap(loaded);
         hydrated = true;
-        if (dirtyScopes.size > 0) {
+        if (dirtyScopes.size > 0 || deletedHosts.size > 0) {
           dirtyScopes.clear();
+          deletedHosts.clear();
           persistNow();
         }
         notify();
@@ -255,6 +266,10 @@ export function removeLocalModelPickerPrefsForHost(hostId: string | null | undef
     }
     nextMap[key] = value;
   }
+  if (!hydrated) {
+    // Record host-level deletion so async hydration strips unloaded keys belonging to this host.
+    deletedHosts.add(cleanHost);
+  }
   if (!changed) return;
   prefsByScope = nextMap;
   if (hydrated) persistNow();
@@ -283,6 +298,7 @@ export function bindMobileModelPickerPrefsStorage(getter: (() => ModelPickerLoca
   hydratePromise = null;
   prefsByScope = {};
   dirtyScopes.clear();
+  deletedHosts.clear();
   ensureHydrated();
   notify();
 }
@@ -293,5 +309,6 @@ export function resetMobileModelPickerPrefsStoreForTests(): void {
   hydratePromise = null;
   prefsByScope = {};
   dirtyScopes.clear();
+  deletedHosts.clear();
   listeners.clear();
 }

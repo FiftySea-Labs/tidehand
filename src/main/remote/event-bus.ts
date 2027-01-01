@@ -809,9 +809,9 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       const ts = Date.now();
       for (const [deviceId, state] of devices.entries()) {
         if (!state.topics.has('host:status')) continue;
-        if (ownerOnly) {
+        if (ownerOnly && options?.aclStore) {
           const policy = resolvePolicyForDevice(deviceId);
-          if (policy && !isOwnerPolicy(policy)) continue;
+          if (!policy || !isOwnerPolicy(policy)) continue;
         }
         deliverToDevice(deviceId, state, {
           kind: 'topic.event',

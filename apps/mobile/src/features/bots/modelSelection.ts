@@ -367,7 +367,7 @@ export function filterActiveModelCatalog(catalog: MobileModelCatalog | null): Mo
     return true;
   });
   const activeRoutes = (catalog.routes ?? []).filter((r) => {
-    if (r.enabled === false || r.available === false) return false;
+    if (r.enabled === false || r.available === false || r.removed === true) return false;
     if (Array.isArray(r.connectionIds) && r.connectionIds.length > 0) {
       return r.connectionIds.some((id) => activeConnIds.has(id));
     }
@@ -498,6 +498,9 @@ export function resolveEffectiveModelSelection(params: {
             )
           : undefined;
       const poolModelLabel = matchedPoolModel?.label || matchedPoolModel?.name;
+      const isScrubbed = filtered?.connectionsScrubbed === true || (filtered?.connections.length ?? 0) === 0;
+      const poolModelUnavailable =
+        raw.kind === 'providerRoute' && Boolean(modelKey) && Boolean(filtered) && !isScrubbed && !matchedPoolModel;
       return {
         selectionKey,
         selection: raw,
@@ -512,7 +515,7 @@ export function resolveEffectiveModelSelection(params: {
         effort,
         fast,
         source,
-        unavailable: false,
+        unavailable: poolModelUnavailable,
       };
     }
     return {

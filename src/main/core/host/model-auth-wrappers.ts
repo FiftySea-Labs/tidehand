@@ -83,6 +83,7 @@ export function createHostModelAndAuthWrappers(deps: HostModelAndAuthDeps): Hand
       if (result?.connected === true) {
         deps.models.invalidateColdStartProbe?.();
         deps.recordModelConfigured();
+        deps.onModelPrefsChanged?.();
       }
       return result;
     },

@@ -976,7 +976,10 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     clearMobileAvatarMemoryCache();
     clearAttachmentThumbnailCache();
     clearPinnedProjectFileCache();
-    for (const hid of knownHostIds) clearMobileProjectFolderViewPrefsForHost(hid);
+    for (const hid of knownHostIds) {
+      clearMobileProjectFolderViewPrefsForHost(hid);
+      removeLocalModelPickerPrefsForHost(hid);
+    }
     clearPdfBase64MemoryCache();
     useAttentionStore.getState().clearAllUnifiedInbox();
     const activeId = activeHostRef.current?.hostId;

@@ -21,6 +21,7 @@ import { evaluateIncomingRelayEndpoint, parseRelayEndpointTopicEvent } from '@ti
 import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
 import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
 import { clearMobileProjectFolderViewPrefsForHost } from '../../features/projects/projectFolderViewPrefs';
+import { removeLocalModelPickerPrefsForHost } from '../../features/bots/mobileModelPickerPrefsStore';
 import { getSharedProjectOfflineQueue } from '../../features/projects/projectOfflineQueueRuntime';
 import { mobileToast } from '../../components/toast';
 import { createAttentionController, type MobileAttentionItem } from '../../features/attention/attentionStore';
@@ -887,6 +888,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           clearAttachmentThumbnailCache(revokedHostId);
           clearPinnedProjectFileCache(revokedHostId);
           clearMobileProjectFolderViewPrefsForHost(revokedHostId);
+          removeLocalModelPickerPrefsForHost(revokedHostId);
           void dismissDeliveredNotificationsForHost(revokedHostId).catch(() => {
             // Best-effort notification cleanup on revocation.
           });
