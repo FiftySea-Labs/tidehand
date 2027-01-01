@@ -14,12 +14,17 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { isGlobalShortcutId, validateGlobalShortcutChord } from '../../shared/overlay';
 import {
   ALLOWED_SHORTCUT_IDS,
+  applySleepPreventionPatch,
   DEFAULT_DESKTOP_BEHAVIOR,
   DEFAULT_DESKTOP_NOTIFICATIONS,
+  hasContradictorySleepPreventionPatch,
+  isSleepPreventionMode,
+  resolveSleepPreventionMode,
   type DesktopBehavior,
   type DesktopLanguage,
   type DesktopNotificationPreferences,
   type ShortcutOverrides,
+  type SleepPreventionMode,
 } from '../../shared/settings-places';
 import { defaultBotWorkspacesRoot } from '../domains/bot-workspace';
 import { redactOutboundText } from '../channels/redact';
@@ -103,6 +108,7 @@ export function createCoreSettings(
     const stored = store.get<Settings>(STORE_TABLES.settings, 'desktop');
     const storedLanguage: DesktopLanguage | undefined =
       stored?.language === 'zh-CN' || stored?.language === 'en' ? stored.language : undefined;
+    const sleepPreventionMode = resolveSleepPreventionMode(stored?.behavior);
     return {
       id: 'desktop',
       version: stored?.version ?? 0,
@@ -118,8 +124,8 @@ export function createCoreSettings(
       behavior: {
         keepRunningInBackground:
           stored?.behavior?.keepRunningInBackground ?? DEFAULT_DESKTOP_BEHAVIOR.keepRunningInBackground,
-        preventSleepDuringRuns:
-          stored?.behavior?.preventSleepDuringRuns ?? DEFAULT_DESKTOP_BEHAVIOR.preventSleepDuringRuns,
+        preventSleepDuringRuns: sleepPreventionMode !== 'off',
+        sleepPreventionMode,
         remoteChatContentEnabled:
           stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
         sshEnabled: stored?.behavior?.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled,
@@ -226,15 +232,20 @@ export function createCoreSettings(
       throw new HostError('VERSION_CONFLICT');
     }
     const currentBehavior = getBehavior();
+    if (patch.sleepPreventionMode !== undefined && !isSleepPreventionMode(patch.sleepPreventionMode)) {
+      throw new HostError('INVALID_INPUT');
+    }
+    if (hasContradictorySleepPreventionPatch(patch)) {
+      throw new HostError('INVALID_INPUT');
+    }
+    const sleepState = applySleepPreventionPatch(currentBehavior, patch);
     const nextBehavior: DesktopBehavior = {
       keepRunningInBackground:
         typeof patch.keepRunningInBackground === 'boolean'
           ? patch.keepRunningInBackground
           : currentBehavior.keepRunningInBackground,
-      preventSleepDuringRuns:
-        typeof patch.preventSleepDuringRuns === 'boolean'
-          ? patch.preventSleepDuringRuns
-          : currentBehavior.preventSleepDuringRuns,
+      preventSleepDuringRuns: sleepState.preventSleepDuringRuns,
+      sleepPreventionMode: sleepState.sleepPreventionMode,
       remoteChatContentEnabled:
         typeof patch.remoteChatContentEnabled === 'boolean'
           ? patch.remoteChatContentEnabled
@@ -366,12 +377,24 @@ export function createCoreSettings(
     'settings.updateBehavior': (input) => {
       const raw = input.behavior as Data | undefined;
       if (!raw || typeof raw !== 'object') throw new HostError('INVALID_INPUT');
+      let sleepPreventionMode: SleepPreventionMode | undefined;
+      if (raw.sleepPreventionMode !== undefined) {
+        if (!isSleepPreventionMode(raw.sleepPreventionMode)) {
+          throw new HostError('INVALID_INPUT');
+        }
+        sleepPreventionMode = raw.sleepPreventionMode;
+      }
+      const preventSleepDuringRuns =
+        typeof raw.preventSleepDuringRuns === 'boolean' ? raw.preventSleepDuringRuns : undefined;
+      if (hasContradictorySleepPreventionPatch({ sleepPreventionMode, preventSleepDuringRuns })) {
+        throw new HostError('INVALID_INPUT');
+      }
       return updateBehavior(
         {
           keepRunningInBackground:
             typeof raw.keepRunningInBackground === 'boolean' ? raw.keepRunningInBackground : undefined,
-          preventSleepDuringRuns:
-            typeof raw.preventSleepDuringRuns === 'boolean' ? raw.preventSleepDuringRuns : undefined,
+          preventSleepDuringRuns,
+          sleepPreventionMode,
           remoteChatContentEnabled:
             typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
           sshEnabled: typeof raw.sshEnabled === 'boolean' ? raw.sshEnabled : undefined,

@@ -148,7 +148,13 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.playSubtleNotificationSound': 'Play subtle notification sound',
   'desktop.settingsGeneral.portablePackagesZip': 'Portable packages (.zip)',
   'desktop.settingsGeneral.pressShortcut': 'Press shortcut…',
-  'desktop.settingsGeneral.preventSystemSleepDuringActive': 'Prevent system sleep during active runs',
+  'desktop.settingsGeneral.preventSystemSleep': 'Prevent computer sleep',
+  'desktop.settingsGeneral.sleepPreventionOff': 'Off',
+  'desktop.settingsGeneral.sleepPreventionDuringRuns': 'During runs',
+  'desktop.settingsGeneral.sleepPreventionAlways': 'Always',
+  'desktop.settingsGeneral.sleepPreventionOffDesc': 'Follows system power settings and allows normal idle sleep.',
+  'desktop.settingsGeneral.sleepPreventionAlwaysDesc':
+    'Prevents idle system sleep whenever TideHand is running; the display can still dim and lock normally.',
   'desktop.settingsGeneral.previousRestartToDidNot':
     'Previous restart to {previousFailedVersion} did not apply. Try again or download manually from Releases.',
   'desktop.settingsGeneral.primaryAction': 'Primary action',

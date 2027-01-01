@@ -13,8 +13,8 @@ export const zhCNPresets: ExactTranslation<typeof enPresets> = {
   'presets.settingsPlace.overview.summary': '系统健康缺口、模型、运行环境、消息渠道、远程访问、用量概览与快捷操作。',
   'presets.settingsPlace.overview.keywords': '概览,首页,状态,健康,总览,总控台,检查',
   'presets.settingsPlace.general.title': '通用',
-  'presets.settingsPlace.general.summary': '界面语言、后台驻留、运行防休眠与开机自启。',
-  'presets.settingsPlace.general.keywords': '通用,语言,中文,英文,后台,休眠,开机自启,托盘',
+  'presets.settingsPlace.general.summary': '界面语言、后台驻留、防休眠策略与开机自启。',
+  'presets.settingsPlace.general.keywords': '通用,语言,中文,英文,后台,休眠,防休眠,始终,开机自启,托盘',
   'presets.settingsPlace.appearance.title': '外观',
   'presets.settingsPlace.appearance.summary':
     '浅色/深色/跟随系统、主题预设、自定义主题、强调色、应用图标、字号、布局密度、高对比度、减弱动效、字体、对话宽度与样式、侧栏毛玻璃。',

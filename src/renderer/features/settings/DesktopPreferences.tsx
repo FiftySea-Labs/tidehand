@@ -1,5 +1,6 @@
 import type { QuietHoursConfig } from '@tidehand/remote-protocol';
 import { createSignal, For, Show } from 'solid-js';
+import type { SleepPreventionMode } from '../../../shared/settings-places';
 import type { SystemPermissionsSnapshot } from '../../../shared/system-permissions';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { href } from '../../app/navigation';
@@ -18,6 +19,7 @@ export interface DesktopSettingsData {
   behavior?: {
     keepRunningInBackground: boolean;
     preventSleepDuringRuns: boolean;
+    sleepPreventionMode?: SleepPreventionMode;
     remoteChatContentEnabled?: boolean;
     sshEnabled?: boolean;
     aiAutoReviewEnabled?: boolean;

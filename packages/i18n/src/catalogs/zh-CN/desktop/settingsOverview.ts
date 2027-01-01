@@ -166,7 +166,8 @@ export const zhCNDesktopSettingsOverview: ExactTranslation<typeof enDesktopSetti
   'desktop.search.synonyms.shortcuts': '快捷键,热键,按键,键位,绑定,键盘',
   'desktop.search.synonyms.language': '语言,中文,英文,简体中文,翻译,多语言',
   'desktop.search.synonyms.profile': '姓名,名字,称呼,昵称,个人资料,偏好,背景,用户画像',
-  'desktop.search.synonyms.background': '后台,后台运行,托盘,菜单栏,休眠,防休眠,开机,开机自启,自启动',
+  'desktop.search.synonyms.background':
+    '后台,后台运行,托盘,菜单栏,休眠,防休眠,阻止休眠,始终防休眠,常醒,开机,开机自启,自启动',
   'desktop.search.synonyms.models': '模型,供应商,密钥,登录,令牌,路由,降级,回退,默认模型,账号池',
   'desktop.search.synonyms.runtimes': '运行环境,引擎,版本,更新,命令行,依赖,工具链',
   'desktop.search.synonyms.channels': '渠道,消息渠道,飞书,钉钉,企微,企业微信,回调,推送',

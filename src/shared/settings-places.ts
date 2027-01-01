@@ -7,9 +7,15 @@
 import { type SharedStaticKey, translateForShared } from '@tidehand/i18n/shared';
 
 export type DesktopLanguage = 'en' | 'zh-CN';
+export const SLEEP_PREVENTION_MODES = ['off', 'during_runs', 'always'] as const;
+export type SleepPreventionMode = (typeof SLEEP_PREVENTION_MODES)[number];
+
 export type DesktopBehavior = {
   keepRunningInBackground: boolean;
+  /** Legacy boolean kept in sync with `sleepPreventionMode` (`sleepPreventionMode !== 'off'`). */
   preventSleepDuringRuns: boolean;
+  /** Controls idle system sleep prevention: off, only while runs execute, or always while TideHand runs. */
+  sleepPreventionMode?: SleepPreventionMode;
   remoteChatContentEnabled?: boolean;
   sshEnabled?: boolean;
   /** Opt-in (default OFF) lightweight auxiliary-model auto-review for routine workspace_auto approvals. */
@@ -21,6 +27,67 @@ export type DesktopBehavior = {
   /** Default ON soft-cap (50 active/BOT) and 14-day idle session auto-archive. */
   idleSessionAutoArchive?: boolean;
 };
+
+export function isSleepPreventionMode(value: unknown): value is SleepPreventionMode {
+  return value === 'off' || value === 'during_runs' || value === 'always';
+}
+
+/**
+ * Resolves the effective sleep prevention mode, migrating legacy persisted records
+ * that only stored `preventSleepDuringRuns`.
+ */
+export function resolveSleepPreventionMode(
+  behavior?: Pick<Partial<DesktopBehavior>, 'sleepPreventionMode' | 'preventSleepDuringRuns'>,
+): SleepPreventionMode {
+  if (isSleepPreventionMode(behavior?.sleepPreventionMode)) {
+    return behavior.sleepPreventionMode;
+  }
+  if (typeof behavior?.preventSleepDuringRuns === 'boolean') {
+    return behavior.preventSleepDuringRuns ? 'during_runs' : 'off';
+  }
+  return 'during_runs';
+}
+
+/**
+ * Checks whether a patch simultaneously specifies contradictory `sleepPreventionMode`
+ * and legacy `preventSleepDuringRuns` values.
+ */
+export function hasContradictorySleepPreventionPatch(
+  patch: Pick<Partial<DesktopBehavior>, 'sleepPreventionMode' | 'preventSleepDuringRuns'>,
+): boolean {
+  if (!isSleepPreventionMode(patch.sleepPreventionMode) || typeof patch.preventSleepDuringRuns !== 'boolean') {
+    return false;
+  }
+  return (patch.sleepPreventionMode !== 'off') !== patch.preventSleepDuringRuns;
+}
+
+/**
+ * Merges a sleep-prevention patch while keeping `sleepPreventionMode` and legacy
+ * `preventSleepDuringRuns` synchronized without allowing legacy `true` echoes to
+ * downgrade an active `'always'` preference.
+ */
+export function applySleepPreventionPatch(
+  current: Pick<Partial<DesktopBehavior>, 'sleepPreventionMode' | 'preventSleepDuringRuns'>,
+  patch: Pick<Partial<DesktopBehavior>, 'sleepPreventionMode' | 'preventSleepDuringRuns'>,
+): { sleepPreventionMode: SleepPreventionMode; preventSleepDuringRuns: boolean } {
+  const currentMode = resolveSleepPreventionMode(current);
+  let nextMode: SleepPreventionMode;
+  if (isSleepPreventionMode(patch.sleepPreventionMode)) {
+    nextMode = patch.sleepPreventionMode;
+  } else if (typeof patch.preventSleepDuringRuns === 'boolean') {
+    if (!patch.preventSleepDuringRuns) {
+      nextMode = 'off';
+    } else {
+      nextMode = currentMode === 'always' ? 'always' : 'during_runs';
+    }
+  } else {
+    nextMode = currentMode;
+  }
+  return {
+    sleepPreventionMode: nextMode,
+    preventSleepDuringRuns: nextMode !== 'off',
+  };
+}
 export type DesktopNotificationPreferences = {
   approval: boolean;
   completion: boolean;
@@ -41,6 +108,7 @@ export const DEFAULT_DESKTOP_NOTIFICATIONS: DesktopNotificationPreferences = {
 export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
   keepRunningInBackground: true,
   preventSleepDuringRuns: true,
+  sleepPreventionMode: 'during_runs',
   remoteChatContentEnabled: false,
   sshEnabled: true,
   aiAutoReviewEnabled: false,

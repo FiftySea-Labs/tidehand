@@ -166,7 +166,8 @@ export const enDesktopSettingsOverview = defineMessages('desktop', {
   'desktop.search.synonyms.shortcuts': 'shortcut,hotkey,keybind,keyboard,keymap,cmd,ctrl',
   'desktop.search.synonyms.language': 'language,locale,english,chinese,i18n,translate',
   'desktop.search.synonyms.profile': 'name,display name,nickname,profile,about,call me,address',
-  'desktop.search.synonyms.background': 'background,tray,menubar,sleep,awake,login,startup,autostart',
+  'desktop.search.synonyms.background':
+    'background,tray,menubar,sleep,awake,keep awake,always awake,prevent sleep,login,startup,autostart',
   'desktop.search.synonyms.models':
     'model,provider,api key,key,oauth,token,openai,claude,codex,deepseek,ollama,gemini,route,fallback',
   'desktop.search.synonyms.runtimes': 'runtime,cli,engine,version,update,python,node,uv,acp,harness',

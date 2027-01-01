@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
+import { resolveSleepPreventionMode, type SleepPreventionMode } from '../../../shared/settings-places';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { type Language, usePreferences } from '../../i18n/preferences';
@@ -196,10 +197,17 @@ export function GeneralSettings(props: { desktop?: boolean }) {
     );
   }
 
+  function sleepPreventionDescription(mode: SleepPreventionMode): string {
+    if (mode === 'always') return t('desktop.settingsGeneral.sleepPreventionAlwaysDesc');
+    if (mode === 'off') return t('desktop.settingsGeneral.sleepPreventionOffDesc');
+    return t('desktop.settingsGeneral.allowsTheDisplayToDim');
+  }
+
   function updateBehavior(
     patch: Partial<{
       keepRunningInBackground: boolean;
       preventSleepDuringRuns: boolean;
+      sleepPreventionMode: SleepPreventionMode;
       remoteChatContentEnabled: boolean;
       statusIslandEnabled: boolean;
       statusIslandQuietOnFocusedRoute: boolean;
@@ -209,21 +217,15 @@ export function GeneralSettings(props: { desktop?: boolean }) {
   ) {
     const current = data.data();
     if (!current) return;
+    const behaviorPatch: Record<string, unknown> = { ...patch };
+    if (patch.sleepPreventionMode !== undefined) {
+      behaviorPatch.preventSleepDuringRuns = patch.sleepPreventionMode !== 'off';
+    }
     void action.execute(
       () =>
         invoke('settings.updateBehavior', {
           expectedVersion: current.version,
-          behavior: {
-            keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
-            preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
-            remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
-            sshEnabled: current.behavior?.sshEnabled ?? true,
-            statusIslandEnabled: current.behavior?.statusIslandEnabled ?? true,
-            statusIslandQuietOnFocusedRoute: current.behavior?.statusIslandQuietOnFocusedRoute ?? true,
-            backgroundPreCompaction: current.behavior?.backgroundPreCompaction ?? false,
-            idleSessionAutoArchive: current.behavior?.idleSessionAutoArchive ?? true,
-            ...patch,
-          },
+          behavior: behaviorPatch,
         }),
       () => {
         if (typeof patch.remoteChatContentEnabled === 'boolean') {
@@ -389,12 +391,25 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                 />
               </div>
               <div class="setting-row" data-setting-target="general.preventSleepDuringRuns">
-                <SwitchField
-                  label={t('desktop.settingsGeneral.preventSystemSleepDuringActive')}
-                  description={t('desktop.settingsGeneral.allowsTheDisplayToDim')}
-                  checked={settings().behavior?.preventSleepDuringRuns ?? true}
+                <div class="setting-label">
+                  <span>{t('desktop.settingsGeneral.preventSystemSleep')}</span>
+                  <small class="muted">
+                    {sleepPreventionDescription(resolveSleepPreventionMode(settings().behavior))}
+                  </small>
+                </div>
+                <ChoiceGroup<SleepPreventionMode>
+                  label={t('desktop.settingsGeneral.preventSystemSleep')}
+                  items={[
+                    { value: 'off', label: t('desktop.settingsGeneral.sleepPreventionOff') },
+                    { value: 'during_runs', label: t('desktop.settingsGeneral.sleepPreventionDuringRuns') },
+                    { value: 'always', label: t('desktop.settingsGeneral.sleepPreventionAlways') },
+                  ]}
+                  value={resolveSleepPreventionMode(settings().behavior)}
                   disabled={action.pending()}
-                  onChange={(checked) => updateBehavior({ preventSleepDuringRuns: checked })}
+                  onChange={(sleepPreventionMode) => {
+                    if (sleepPreventionMode === resolveSleepPreventionMode(settings().behavior)) return;
+                    updateBehavior({ sleepPreventionMode });
+                  }}
                 />
               </div>
               <div class="setting-row" data-setting-target="general.launchAtLogin">

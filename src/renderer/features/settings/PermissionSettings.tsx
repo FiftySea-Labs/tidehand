@@ -255,9 +255,6 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
         invoke('settings.updateBehavior', {
           expectedVersion: current.version,
           behavior: {
-            keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
-            preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
-            remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
             sshEnabled: enabled,
           },
         }),
