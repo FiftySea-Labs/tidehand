@@ -15,7 +15,7 @@ export function useProjectWikiResolver(params: {
   searchProject: (input: { projectId: string; query: string; limit?: number }) => Promise<MobileProjectSearchResult>;
   readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
   confirmLeaveIfDirty: (fn: () => void) => void;
-  openFileRelPath: (relPath: string, createIfMissing: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createIfMissing: boolean) => Promise<unknown>;
 }) {
   const {
     projectId,

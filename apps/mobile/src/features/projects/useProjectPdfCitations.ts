@@ -32,7 +32,7 @@ export function createMobileProjectOfflineCache(
     createProjectOfflineCache({
       storage,
       onRemovePdfFile: async (localUri) => {
-        if (localUri && localUri.includes(PROJECT_PDF_CACHE_SUBDIR)) {
+        if (localUri?.includes(PROJECT_PDF_CACHE_SUBDIR)) {
           await FileSystem.deleteAsync(localUri, { idempotent: true }).catch(() => {});
         }
       },
@@ -89,7 +89,7 @@ export function useProjectPdfCitations(params: {
   openedFile: MobileProjectFileReadResult | null;
   useWideSplit: boolean;
   onSwitchToFilesTab: () => void;
-  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<unknown>;
   listProjectDir: (input: { projectId: string; relDir?: string }) => Promise<MobileProjectDirResponse>;
   readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
   writeProjectFile: (input: {

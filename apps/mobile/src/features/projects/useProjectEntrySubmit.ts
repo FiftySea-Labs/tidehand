@@ -15,7 +15,8 @@ type ProjectEntrySubmitOptions = Omit<Parameters<typeof executeMobileProjectEntr
   setEntryDialog: Dispatch<SetStateAction<MobileProjectEntryDialogState>>;
   language: MobileLanguage;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, createNotesIfMissing: boolean, focusNewMarkdown?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing: boolean, focusNewMarkdown?: boolean) => Promise<unknown>;
+  onEntryRelocated?: (oldRelPath: string, newRelPath: string) => void;
 };
 
 export function useProjectEntrySubmit({
@@ -32,6 +33,7 @@ export function useProjectEntrySubmit({
   language,
   refreshDir,
   openFileRelPath,
+  onEntryRelocated,
 }: ProjectEntrySubmitOptions) {
   const submittingEntry = useRef(false);
   const identity = JSON.stringify([cacheFence?.hostId, cacheFence?.principalId, cacheFence?.aclVersion, projectId]);
@@ -98,6 +100,9 @@ export function useProjectEntrySubmit({
           cur.mode === 'create' && cur.kind === 'md' && !cur.templateId && /\.(md|markdown)$/i.test(path ?? '');
         afterDismiss(() => {
           if (active.current !== identity) return;
+          if (outcome?.movedFromRelPath && outcome?.movedToRelPath) {
+            onEntryRelocated?.(outcome.movedFromRelPath, outcome.movedToRelPath);
+          }
           void refreshDir();
           if (path && outcome?.createdKind === 'file') void openFileRelPath(path, false, fresh);
         });
@@ -127,6 +132,7 @@ export function useProjectEntrySubmit({
       entryDialog,
       language,
       moveProjectEntry,
+      onEntryRelocated,
       openFileRelPath,
       projectId,
       refreshDir,

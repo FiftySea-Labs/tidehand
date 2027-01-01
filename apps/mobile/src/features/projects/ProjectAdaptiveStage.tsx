@@ -20,7 +20,11 @@ export function ProjectAdaptiveStage(props: {
         {props.viewer ? (
           <View
             key="document"
-            style={props.wide ? [styles.padDocPane, { borderRightColor: props.border }] : styles.root}
+            style={
+              props.wide
+                ? [styles.padDocPane, props.chat ? { borderRightColor: props.border } : { borderRightWidth: 0 }]
+                : styles.root
+            }
           >
             {props.viewer}
           </View>

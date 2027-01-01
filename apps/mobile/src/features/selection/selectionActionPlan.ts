@@ -3,7 +3,16 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 
 export type MobileSelectionSurface = 'bot_chat' | 'group_chat' | 'project_file' | 'artifact_preview' | 'diff';
 
-export type MobileSelectionActionId = 'copy' | 'quote' | 'side_question' | 'ask_ai' | 'share';
+export type MobileSelectionActionId =
+  | 'copy'
+  | 'quote'
+  | 'side_question'
+  | 'ask_ai'
+  | 'fact_check'
+  | 'extract_note'
+  | 'append_daily'
+  | 'copy_markdown'
+  | 'share';
 
 export interface MobileSelectionActionPlanInput {
   surface: MobileSelectionSurface;
@@ -12,6 +21,10 @@ export interface MobileSelectionActionPlanInput {
   allowManageV1?: boolean;
   hasBotAndSession?: boolean;
   canAskAi?: boolean;
+  canFactCheck?: boolean;
+  canExtractNote?: boolean;
+  canAppendDaily?: boolean;
+  canCopyMarkdown?: boolean;
 }
 
 export interface MobileSelectionActionPlan {
@@ -62,6 +75,34 @@ export function buildMobileSelectionActionPlan(
       nativeMenuActions.push({
         id: 'ask_ai',
         title: tMobile(language, 'mobile.bots.askBotAboutSelection'),
+      });
+    }
+    if (input.canFactCheck) {
+      dockActions.push('fact_check');
+      nativeMenuActions.push({
+        id: 'fact_check',
+        title: tMobile(language, 'mobile.projects.factCheckSelection'),
+      });
+    }
+    if (input.canExtractNote) {
+      dockActions.push('extract_note');
+      nativeMenuActions.push({
+        id: 'extract_note',
+        title: tMobile(language, 'mobile.projects.extractToNewNote'),
+      });
+    }
+    if (input.canAppendDaily) {
+      dockActions.push('append_daily');
+      nativeMenuActions.push({
+        id: 'append_daily',
+        title: tMobile(language, 'mobile.projects.shareAppendDaily'),
+      });
+    }
+    if (input.canCopyMarkdown) {
+      dockActions.push('copy_markdown');
+      nativeMenuActions.push({
+        id: 'copy_markdown',
+        title: tMobile(language, 'mobile.projects.copyMarkdown'),
       });
     }
   }

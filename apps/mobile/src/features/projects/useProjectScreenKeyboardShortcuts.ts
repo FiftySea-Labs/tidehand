@@ -6,14 +6,19 @@ interface UseProjectScreenKeyboardShortcutsParams {
   canChatInProject: boolean;
   useWideSplit: boolean;
   hasOpenedFile: boolean;
+  canHistoryBack?: boolean;
+  canHistoryForward?: boolean;
   onNewSession: () => void;
   onFocusFiles: () => void;
   onCloseOpenedFile: () => void;
+  onHistoryBack?: () => void;
+  onHistoryForward?: () => void;
 }
 
 /**
- * Registers hardware keyboard shortcuts (new session, focus files/search, escape)
- * for the Mobile/iPad Project detail screen while respecting active modal scopes.
+ * Registers hardware keyboard shortcuts (new session, focus files/search, close tab Cmd+W,
+ * and document history Cmd+[ / Cmd+]) for the Mobile/iPad Project detail screen while
+ * respecting active modal scopes. Never binds unmodified Escape to close the active document.
  */
 export function useProjectScreenKeyboardShortcuts(params: UseProjectScreenKeyboardShortcutsParams): void {
   useKeyCommand(
@@ -37,15 +42,32 @@ export function useProjectScreenKeyboardShortcuts(params: UseProjectScreenKeyboa
   );
 
   useKeyCommand(
-    'escape',
+    'closeDocTab',
     () => {
-      if (hasActiveModalKeyScope()) return false;
-      if (params.hasOpenedFile) {
-        params.onCloseOpenedFile();
-        return true;
-      }
-      return false;
+      if (hasActiveModalKeyScope() || !params.hasOpenedFile) return false;
+      params.onCloseOpenedFile();
+      return true;
     },
     params.isFocused && params.hasOpenedFile,
+  );
+
+  useKeyCommand(
+    'historyBack',
+    () => {
+      if (hasActiveModalKeyScope() || !params.canHistoryBack || !params.onHistoryBack) return false;
+      params.onHistoryBack();
+      return true;
+    },
+    params.isFocused && Boolean(params.canHistoryBack),
+  );
+
+  useKeyCommand(
+    'historyForward',
+    () => {
+      if (hasActiveModalKeyScope() || !params.canHistoryForward || !params.onHistoryForward) return false;
+      params.onHistoryForward();
+      return true;
+    },
+    params.isFocused && Boolean(params.canHistoryForward),
   );
 }

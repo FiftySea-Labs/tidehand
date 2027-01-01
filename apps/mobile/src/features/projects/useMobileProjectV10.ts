@@ -68,7 +68,7 @@ export function dispatchMobileProjectQuickAction(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<unknown>;
   handleRunProjectFlow: (flowId: string) => Promise<void>;
   onPrefillDraft: (prompt: string) => void;
 }): void {
@@ -167,7 +167,7 @@ export async function runMobileOpenTodayJournal(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<unknown>;
   onAfterOpen?: () => void;
 }): Promise<void> {
   try {
@@ -236,7 +236,7 @@ export async function runMobileQuickActionCapture(params: {
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
-  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<void>;
+  openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<unknown>;
   onOpenSimpleCapture: (sheet: { title: string; targetDir: string; text: string }) => void;
   onOpenStructuredCapture?: (state: MobileStructuredCaptureState) => void;
   onAfterOpenFile?: () => void;

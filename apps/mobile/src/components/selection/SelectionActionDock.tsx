@@ -46,6 +46,30 @@ function resolveActionMeta(
         label: tMobile(language, 'mobile.bots.askBotAboutSelection'),
         isPrimary: false,
       };
+    case 'fact_check':
+      return {
+        icon: 'shieldCheck',
+        label: tMobile(language, 'mobile.projects.factCheckSelection'),
+        isPrimary: false,
+      };
+    case 'extract_note':
+      return {
+        icon: 'fileText',
+        label: tMobile(language, 'mobile.projects.extractToNewNote'),
+        isPrimary: false,
+      };
+    case 'append_daily':
+      return {
+        icon: 'calendar',
+        label: tMobile(language, 'mobile.projects.shareAppendDaily'),
+        isPrimary: false,
+      };
+    case 'copy_markdown':
+      return {
+        icon: 'fileCode',
+        label: tMobile(language, 'mobile.projects.copyMarkdown'),
+        isPrimary: false,
+      };
     case 'share':
       return {
         icon: 'share',

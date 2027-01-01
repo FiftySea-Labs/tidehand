@@ -57,6 +57,12 @@ internal fun resolveHardwareKeyCommand(event: KeyEvent, modalOnly: Boolean): Str
     if (hasPrimaryModifier && event.isShiftPressed && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_I) {
       return "tabInbox"
     }
+    if (hasPrimaryModifier && event.isShiftPressed && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_E) {
+      return "formatInlineCode"
+    }
+    if (hasPrimaryModifier && event.isShiftPressed && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_L) {
+      return "quoteInChat"
+    }
   }
   if (event.isShiftPressed || event.isAltPressed) {
     return null
@@ -76,6 +82,15 @@ internal fun resolveHardwareKeyCommand(event: KeyEvent, modalOnly: Boolean): Str
     KeyEvent.KEYCODE_2 -> "tabFlows"
     KeyEvent.KEYCODE_3 -> "tabProjects"
     KeyEvent.KEYCODE_4 -> "tabSettings"
+    KeyEvent.KEYCODE_S -> "saveDoc"
+    KeyEvent.KEYCODE_E -> "toggleEditMode"
+    KeyEvent.KEYCODE_W -> "closeDocTab"
+    KeyEvent.KEYCODE_LEFT_BRACKET -> "historyBack"
+    KeyEvent.KEYCODE_RIGHT_BRACKET -> "historyForward"
+    KeyEvent.KEYCODE_F -> "findInDoc"
+    KeyEvent.KEYCODE_B -> "formatBold"
+    KeyEvent.KEYCODE_I -> "formatItalic"
+    KeyEvent.KEYCODE_J -> "aiInlineEdit"
     else -> null
   }
 }

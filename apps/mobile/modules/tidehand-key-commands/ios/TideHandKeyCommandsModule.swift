@@ -144,6 +144,17 @@ public final class TideHandKeyCommandHostView: ExpoView {
             ("tabProjects", "3", [.command], zh ? "项目" : "Projects"),
             ("tabSettings", "4", [.command], zh ? "设置" : "Settings"),
             ("tabInbox", "i", [.command, .shift], zh ? "待处理" : "Inbox"),
+            ("saveDoc", "s", [.command], zh ? "保存文档" : "Save Document"),
+            ("toggleEditMode", "e", [.command], zh ? "切换阅读/实时预览" : "Toggle Read / Live Preview"),
+            ("closeDocTab", "w", [.command], zh ? "关闭文档标签" : "Close Document Tab"),
+            ("historyBack", "[", [.command], zh ? "上一篇文档" : "Previous Document"),
+            ("historyForward", "]", [.command], zh ? "下一篇文档" : "Next Document"),
+            ("findInDoc", "f", [.command], zh ? "大纲与文内查找" : "Outline & Find in Document"),
+            ("formatBold", "b", [.command], zh ? "加粗" : "Bold"),
+            ("formatItalic", "i", [.command], zh ? "斜体" : "Italic"),
+            ("formatInlineCode", "e", [.command, .shift], zh ? "行内代码" : "Inline Code"),
+            ("aiInlineEdit", "j", [.command], zh ? "AI 内联改写" : "AI Inline Edit"),
+            ("quoteInChat", "l", [.command, .shift], zh ? "引用选区到对话" : "Quote Selection in Chat"),
             ("escape", UIKeyCommand.inputEscape, [], zh ? "关闭浮层" : "Dismiss"),
           ]
 

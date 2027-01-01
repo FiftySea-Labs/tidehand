@@ -49,8 +49,13 @@ export function MobileProjectModals(props: {
   onCloseCapture: () => void;
   onSubmitCapture: () => void;
   entryMenuTarget: MobileProjectFileEntry | null;
+  isEntryMenuTargetPinned?: boolean;
+  useWideSplit?: boolean;
+  canCreateInDir?: boolean;
   onCloseEntryMenu: () => void;
   onPinToggle: (entry: MobileProjectFileEntry) => void;
+  onOpenFolderView?: (entry: MobileProjectFileEntry) => void;
+  onCreateInFolder?: (entry: MobileProjectFileEntry) => void;
   onStartRename: (entry: MobileProjectFileEntry) => void;
   onStartMove: (entry: MobileProjectFileEntry) => void;
   onListDir?: (relDir: string) => Promise<MobileProjectDirResponse>;
@@ -232,7 +237,23 @@ export function MobileProjectModals(props: {
             <Text style={[styles.title, { color: theme.colors.text, marginBottom: 10 }]} numberOfLines={1}>
               {props.entryMenuTarget?.name ?? ''}
             </Text>
-            {props.entryMenuTarget?.kind === 'file' && props.isOwner ? (
+            {props.entryMenuTarget?.kind === 'dir' && props.useWideSplit && props.onOpenFolderView ? (
+              <Pressable
+                onPress={() => {
+                  const target = props.entryMenuTarget!;
+                  props.onCloseEntryMenu();
+                  props.onOpenFolderView?.(target);
+                }}
+                style={styles.sheetRow}
+                testID="projectEntryMenu.openFolderView"
+              >
+                <Reicon name="grid" color={theme.colors.textSecondary} size={15} boxSize={18} />
+                <Text style={[styles.rowTitle, { color: theme.colors.text }]}>
+                  {tMobile(language, 'mobile.projects.openFolderView')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {props.entryMenuTarget && (props.entryMenuTarget.kind === 'dir' || props.isOwner) ? (
               <Pressable
                 onPress={() => {
                   const target = props.entryMenuTarget!;
@@ -240,14 +261,38 @@ export function MobileProjectModals(props: {
                   props.onPinToggle(target);
                 }}
                 style={styles.sheetRow}
+                testID="projectEntryMenu.pinToggle"
               >
                 <Reicon name="pin" color={theme.colors.textSecondary} size={15} boxSize={18} />
                 <Text style={[styles.rowTitle, { color: theme.colors.text }]}>
-                  {tMobile(language, props.entryMenuTarget.pinned ? 'mobile.projects.unpin' : 'mobile.projects.pin')}
+                  {tMobile(
+                    language,
+                    (props.isEntryMenuTargetPinned ?? props.entryMenuTarget.pinned)
+                      ? 'mobile.projects.unpin'
+                      : 'mobile.projects.pin',
+                  )}
                 </Text>
               </Pressable>
             ) : null}
-            {props.entryMenuTarget && (props.isOwner || !props.entryMenuTarget.aiReadOnly) ? (
+            {props.entryMenuTarget?.kind === 'dir' &&
+            props.canCreateInDir &&
+            (props.isOwner || !props.entryMenuTarget.aiReadOnly) &&
+            props.onCreateInFolder ? (
+              <Pressable
+                onPress={() => {
+                  const target = props.entryMenuTarget!;
+                  runAfterEntryMenuDismiss(() => props.onCreateInFolder?.(target));
+                }}
+                style={styles.sheetRow}
+                testID="projectEntryMenu.createInFolder"
+              >
+                <Reicon name="plus" color={theme.colors.textSecondary} size={15} boxSize={18} />
+                <Text style={[styles.rowTitle, { color: theme.colors.text }]}>
+                  {tMobile(language, 'mobile.projects.createInThisFolder')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {props.entryMenuTarget && props.canCreateInDir && (props.isOwner || !props.entryMenuTarget.aiReadOnly) ? (
               <>
                 <Pressable
                   onPress={() => {

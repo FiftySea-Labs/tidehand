@@ -63,6 +63,12 @@ export function MobileProjectStudioOverlays(props: {
   onCloseStructuredCapture?: () => void;
   onStructuredCaptureSaved?: (relPath: string) => void;
   entryMenuTarget: MobileProjectFileEntry | null;
+  isEntryMenuTargetPinned?: boolean;
+  useWideSplit?: boolean;
+  onTogglePinDir?: (relDir: string) => void;
+  onOpenFolderView?: (entry: MobileProjectFileEntry) => void;
+  onCreateInFolder?: (entry: MobileProjectFileEntry) => void;
+  onEntryDeleted?: (deletedRelPath: string) => void;
   entryDialog: MobileProjectEntryDialogState;
   conflictSheetProps: {
     visible: boolean;
@@ -111,7 +117,7 @@ export function MobileProjectStudioOverlays(props: {
     handleSaveConversationToNote?: (
       conv: MobileProjectConversationSummary,
       options?: { suppressToast?: boolean },
-    ) => Promise<string | undefined> | void;
+    ) => Promise<string | undefined> | undefined;
     handleOpenInFullPage?: (conv: MobileProjectConversationSummary) => void;
     handleArchiveConversation?: (
       conv: MobileProjectConversationSummary,
@@ -125,7 +131,7 @@ export function MobileProjectStudioOverlays(props: {
     handleCleanupEmptyConversations?: (
       targets: readonly MobileProjectConversationSummary[],
       options?: { suppressToast?: boolean },
-    ) => Promise<{ removed: number; failed: number } | void> | void;
+    ) => Promise<{ removed: number; failed: number } | undefined> | undefined;
   };
   onOpenRefFile?: (relPath: string) => void;
   onRefreshMetadata: () => Promise<void>;
@@ -192,8 +198,17 @@ export function MobileProjectStudioOverlays(props: {
         onCloseCapture={props.onCloseCapture}
         onSubmitCapture={props.onSubmitCapture}
         entryMenuTarget={props.entryMenuTarget}
+        isEntryMenuTargetPinned={props.isEntryMenuTargetPinned}
+        useWideSplit={props.useWideSplit}
+        canCreateInDir={Boolean(props.canEditFiles && props.isOnline)}
         onCloseEntryMenu={props.onCloseEntryMenu}
+        onOpenFolderView={props.onOpenFolderView}
+        onCreateInFolder={props.onCreateInFolder}
         onPinToggle={(target) => {
+          if (target.kind === 'dir') {
+            props.onTogglePinDir?.(target.relPath);
+            return;
+          }
           if (projectId) {
             void togglePinProjectFile({ projectId, relPath: target.relPath })
               .then(() => props.onRefreshDir())
@@ -218,7 +233,13 @@ export function MobileProjectStudioOverlays(props: {
                 onPress: () => {
                   void trashProjectEntry({ projectId, relPath: target.relPath })
                     .then(() => {
-                      if (props.openedFile?.relPath === target.relPath) props.onClearOpenedFile();
+                      if (
+                        props.openedFile?.relPath === target.relPath ||
+                        props.openedFile?.relPath.startsWith(`${target.relPath}/`)
+                      ) {
+                        props.onClearOpenedFile();
+                      }
+                      props.onEntryDeleted?.(target.relPath);
                       return props.onRefreshDir();
                     })
                     .catch((err) => {

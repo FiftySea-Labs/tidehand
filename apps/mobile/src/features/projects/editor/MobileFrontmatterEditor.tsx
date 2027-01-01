@@ -36,10 +36,12 @@ function inferFieldType(
 export function MobileFrontmatterEditor(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  fileKey?: string;
+  forceAddSeq?: number;
   frontmatter?: Record<string, MobileProjectFrontmatterValue>;
   schemaFields?: readonly MobilePropertyFieldSchema[];
   editable: boolean;
-  onPatchFrontmatter: (patch: Record<string, MobileProjectFrontmatterValue | null>) => Promise<boolean | void>;
+  onPatchFrontmatter: (patch: Record<string, MobileProjectFrontmatterValue | null>) => Promise<boolean | undefined>;
 }) {
   const { theme, language } = props;
   const c = theme.colors;
@@ -57,9 +59,9 @@ export function MobileFrontmatterEditor(props: {
     };
   }, []);
 
-  const [collapsed, setCollapsed] = useState(false);
+  // Default to calm single-line collapsed summary pill; reset draft states cleanly on file switch.
+  const [collapsed, setCollapsed] = useState(true);
   const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [draftVal, setDraftVal] = useState('');
   const [addingTagFor, setAddingTagFor] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState('');
   const [addingProp, setAddingProp] = useState(false);
@@ -68,7 +70,34 @@ export function MobileFrontmatterEditor(props: {
   const [newVal, setNewVal] = useState('');
   const [newBoolVal, setNewBoolVal] = useState(true);
 
+  const prevFileKeyRef = useRef(props.fileKey);
+  useEffect(() => {
+    if (prevFileKeyRef.current === props.fileKey) return;
+    prevFileKeyRef.current = props.fileKey;
+    setCollapsed(true);
+    setEditingKey(null);
+    setAddingTagFor(null);
+    setTagDraft('');
+    setAddingProp(false);
+    setNewKey('');
+    setNewVal('');
+    setNewBoolVal(true);
+    setNewType('text');
+  }, [props.fileKey]);
+
+  const prevForceAddRef = useRef(props.forceAddSeq ?? 0);
+  useEffect(() => {
+    const seq = props.forceAddSeq ?? 0;
+    if (seq > 0 && seq !== prevForceAddRef.current && props.editable) {
+      prevForceAddRef.current = seq;
+      setCollapsed(false);
+      setAddingProp(true);
+    }
+  }, [props.editable, props.forceAddSeq]);
+
   const fm = props.frontmatter ?? {};
+  const populatedKeys = Object.keys(fm);
+  const [draftVal, setDraftVal] = useState('');
   const schemaMap = new Map<string, MobilePropertyFieldSchema>();
   for (const s of props.schemaFields ?? []) schemaMap.set(s.key, s);
 
@@ -104,7 +133,29 @@ export function MobileFrontmatterEditor(props: {
     }
   }
 
-  if (rows.length === 0 && !props.editable) return null;
+  // Zero visual footprint when a document has no YAML frontmatter and user did not request `+ Add property`.
+  if (populatedKeys.length === 0 && !addingProp) return null;
+
+  const summaryPreview = (() => {
+    const tokens: string[] = [];
+    for (const [k, v] of Object.entries(fm)) {
+      if (v === undefined || v === null || v === '') continue;
+      if (Array.isArray(v)) {
+        const tags = v
+          .slice(0, 2)
+          .map((item) => `#${String(item).replace(/^#/, '')}`)
+          .join(' ');
+        if (tags) tokens.push(tags);
+      } else if (typeof v === 'boolean') {
+        tokens.push(`${k}: ${v ? '✓' : '—'}`);
+      } else {
+        const str = String(v).trim();
+        if (str) tokens.push(str.length > 18 ? `${str.slice(0, 18)}…` : str);
+      }
+      if (tokens.length >= 3) break;
+    }
+    return tokens.join(' · ');
+  })();
 
   const removePropertyWithUndo = (key: string, prevValue: MobileProjectFrontmatterValue | undefined) => {
     setEditingKey(null);
@@ -198,13 +249,41 @@ export function MobileFrontmatterEditor(props: {
     void props.onPatchFrontmatter({ [cleanNewKey]: parsed });
   };
 
+  if (collapsed && !addingProp) {
+    return (
+      <Pressable
+        onPress={() => setCollapsed(false)}
+        hitSlop={6}
+        testID="frontmatter.summaryPill"
+        style={[styles.summaryPill, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
+      >
+        <Text style={[styles.summaryCount, { color: c.textSecondary }]}>
+          {t('mobile.projects.propertiesCompact', { count: populatedKeys.length })}
+        </Text>
+        {summaryPreview ? (
+          <Text style={[styles.summaryValues, { color: c.muted }]} numberOfLines={1}>
+            {`· ${summaryPreview}`}
+          </Text>
+        ) : null}
+        <Reicon name="chevronDown" color={c.muted} size={11} boxSize={14} />
+      </Pressable>
+    );
+  }
+
   return (
     <View style={[styles.rail, { borderLeftColor: c.fieldBorder }]}>
       <View style={styles.headerRow}>
-        <Pressable onPress={() => setCollapsed((v) => !v)} style={styles.toggleBtn} hitSlop={6}>
-          <Reicon name={collapsed ? 'chevronRight' : 'chevronDown'} color={c.muted} size={12} boxSize={14} />
+        <Pressable
+          onPress={() => {
+            setAddingProp(false);
+            setCollapsed(true);
+          }}
+          style={styles.toggleBtn}
+          hitSlop={6}
+        >
+          <Reicon name="chevronDown" color={c.muted} size={12} boxSize={14} />
           <Text style={[styles.sectionLabel, { color: c.muted }]}>
-            {t('mobile.projects.propertiesTitle', { count: Object.keys(fm).length })}
+            {t('mobile.projects.propertiesTitle', { count: populatedKeys.length })}
           </Text>
         </Pressable>
         {props.editable && !collapsed ? (
@@ -499,6 +578,26 @@ export function MobileFrontmatterEditor(props: {
 }
 
 const styles = StyleSheet.create({
+  summaryPill: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    minHeight: 28,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  summaryCount: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  summaryValues: {
+    fontSize: 11.5,
+    flexShrink: 1,
+  },
   rail: {
     borderLeftWidth: 1.5,
     paddingLeft: 10,

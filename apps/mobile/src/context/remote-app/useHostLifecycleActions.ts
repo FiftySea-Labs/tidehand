@@ -44,6 +44,7 @@ import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
 import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
 import { clearMobileProjectFolderViewPrefsForHost } from '../../features/projects/projectFolderViewPrefs';
+import { clearMobilePinnedProjectDirsForHost } from '../../features/projects/tree/projectPinnedDirsStore';
 import { removeLocalModelPickerPrefsForHost } from '../../features/bots/mobileModelPickerPrefsStore';
 import { clearProjectMediaDiskCache } from '../../features/projects/projectMediaClient';
 import { clearPdfBase64MemoryCache } from '../../components/rich-content/pdfBase64MemoryCache';
@@ -521,6 +522,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       clearAttachmentThumbnailCache(hostId);
       clearPinnedProjectFileCache(hostId);
       clearMobileProjectFolderViewPrefsForHost(hostId);
+      clearMobilePinnedProjectDirsForHost(hostId);
       removeLocalModelPickerPrefsForHost(hostId);
       void dismissDeliveredNotificationsForHost(hostId).catch(() => {
         // Best-effort notification cleanup on host removal.
@@ -978,6 +980,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     clearPinnedProjectFileCache();
     for (const hid of knownHostIds) {
       clearMobileProjectFolderViewPrefsForHost(hid);
+      clearMobilePinnedProjectDirsForHost(hid);
       removeLocalModelPickerPrefsForHost(hid);
     }
     clearPdfBase64MemoryCache();

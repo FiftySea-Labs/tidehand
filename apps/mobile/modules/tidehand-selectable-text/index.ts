@@ -45,7 +45,15 @@ export interface SelectableThemePalette {
   selectionTint: string;
 }
 
-export type SelectableMenuActionId = 'quote' | 'side_question' | 'ask_ai' | 'share';
+export type SelectableMenuActionId =
+  | 'quote'
+  | 'side_question'
+  | 'ask_ai'
+  | 'fact_check'
+  | 'extract_note'
+  | 'append_daily'
+  | 'copy_markdown'
+  | 'share';
 
 export interface SelectableMenuActionSpec {
   id: SelectableMenuActionId;

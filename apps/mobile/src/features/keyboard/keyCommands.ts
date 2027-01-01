@@ -24,6 +24,17 @@ export type TideHandKeyCommandId =
   | 'tabProjects'
   | 'tabInbox'
   | 'tabSettings'
+  | 'saveDoc'
+  | 'toggleEditMode'
+  | 'closeDocTab'
+  | 'historyBack'
+  | 'historyForward'
+  | 'findInDoc'
+  | 'formatBold'
+  | 'formatItalic'
+  | 'formatInlineCode'
+  | 'aiInlineEdit'
+  | 'quoteInChat'
   | 'escape';
 
 export const ALL_TIDEHAND_KEY_COMMANDS: readonly TideHandKeyCommandId[] = [
@@ -39,9 +50,21 @@ export const ALL_TIDEHAND_KEY_COMMANDS: readonly TideHandKeyCommandId[] = [
   'tabProjects',
   'tabInbox',
   'tabSettings',
+  'saveDoc',
+  'toggleEditMode',
+  'closeDocTab',
+  'historyBack',
+  'historyForward',
+  'findInDoc',
+  'formatBold',
+  'formatItalic',
+  'formatInlineCode',
+  'aiInlineEdit',
+  'quoteInChat',
   'escape',
 ] as const;
 
+// biome-ignore lint/suspicious/noConfusingVoidType: handlers commonly omit return statements (`return;` / `void`).
 export type KeyCommandHandler = () => boolean | void;
 
 interface Registration {
