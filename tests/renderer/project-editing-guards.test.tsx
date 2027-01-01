@@ -174,14 +174,18 @@ describe('Project editor safeguards', () => {
     'opens new Markdown without changing %s for older files',
     async (mode) => {
       writeDefaultMarkdownDocMode(mode);
-      const { button, click, label } = await mount();
+      const { button, click } = await mount();
       await click('.create');
       await vi.waitFor(() => expect(button('.edit')?.dataset.mode).toBe('live_preview'));
       expect(readDefaultMarkdownDocMode()).toBe(mode);
       await click('.open');
       await vi.waitFor(() => expect(button('.edit')?.dataset.path).toBe('Old.md'));
       expect(button('.edit').dataset.mode).toBe(mode);
-      await label('Source');
+      await click('.project-mode-pill');
+      [...document.querySelectorAll<HTMLButtonElement>('.project-mode-menu button')]
+        .find((el) => el.textContent?.trim() === 'Source')!
+        .click();
+      await flushUi();
       expect(readDefaultMarkdownDocMode()).toBe('source');
     },
   );

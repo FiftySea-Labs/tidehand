@@ -1,7 +1,15 @@
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
-import { type EditorState, type Extension, RangeSetBuilder, StateField } from '@codemirror/state';
-import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
+import {
+  Annotation,
+  EditorSelection,
+  EditorState,
+  type Extension,
+  Prec,
+  RangeSetBuilder,
+  StateField,
+} from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { blockChatMath, inlineChatMath } from '@tidehand/composer-kit';
 import { createTideHandCmTheme } from './cmTheme';
 import {
@@ -51,6 +59,8 @@ function selectionOnLine(view: EditorView, pos: number): boolean {
   return selectionOverlaps(view, line.from, line.to);
 }
 
+export const allowFrontmatterMutation = Annotation.define<boolean>();
+
 export function computeFrontmatterEndPos(docHead: string): number {
   if (!docHead.startsWith('---\n') && !docHead.startsWith('---\r\n')) return 0;
   const closeMatch = docHead.slice(3).match(/\r?\n---(?=\r?\n|$)/);
@@ -58,35 +68,134 @@ export function computeFrontmatterEndPos(docHead: string): number {
   return 3 + closeMatch.index + closeMatch[0].length;
 }
 
-function buildFrontmatterFieldDecorations(state: EditorState): DecorationSet {
-  const head = state.doc.sliceString(0, Math.min(state.doc.length, 16_384));
+/**
+ * Computes the end offset `[0, hiddenEnd)` of the folded YAML frontmatter block, including its
+ * trailing newline, or `0` when no frontmatter exists or the document contains no body line
+ * after the closing `---` (so pure-frontmatter files never collapse into an empty uneditable stage).
+ */
+export function computeHiddenFrontmatterEndPos(doc: EditorState['doc']): number {
+  const head = doc.sliceString(0, Math.min(doc.length, 16_384));
   const endPos = computeFrontmatterEndPos(head);
-  if (endPos <= 0) return Decoration.none;
+  if (endPos <= 0 || endPos >= doc.length) return 0;
   const hideTo =
-    state.doc.sliceString(endPos, endPos + 2) === '\r\n'
+    doc.sliceString(endPos, endPos + 2) === '\r\n'
       ? endPos + 2
-      : state.doc.sliceString(endPos, endPos + 1) === '\n'
+      : doc.sliceString(endPos, endPos + 1) === '\n'
         ? endPos + 1
         : endPos;
-  for (const range of state.selection.ranges) {
-    if (range.from <= endPos && range.to >= 0) return Decoration.none;
-  }
-  const clamped = Math.min(hideTo, state.doc.length);
-  return Decoration.set([Decoration.replace({ block: true }).range(0, clamped)]);
+  // Require at least one editable line after the hidden block (`hideTo <= doc.length` with `endPos < doc.length`:
+  // when `hideTo === doc.length`, `doc.lineAt(hideTo)` is the trailing empty line after `\n`; however CM6 block
+  // replace covering `[0, doc.length]` hides the trailing empty line too, so only fold up to `hideTo` when
+  // `hideTo < doc.length`, and fold `[0, endPos]`? No: when `hideTo === doc.length` there is only an empty
+  // trailing line, so if we only fold when `hideTo < doc.length`, a pure-frontmatter doc stays editable until
+  // body text exists!).
+  if (hideTo >= doc.length) return 0;
+  return hideTo;
 }
 
-const frontmatterCollapseField = StateField.define<DecorationSet>({
+function buildFrontmatterFieldDecorations(state: EditorState): DecorationSet {
+  const hiddenEnd = computeHiddenFrontmatterEndPos(state.doc);
+  if (hiddenEnd <= 0) return Decoration.none;
+  return Decoration.set([Decoration.replace({ block: true }).range(0, hiddenEnd)]);
+}
+
+export const frontmatterCollapseField = StateField.define<DecorationSet>({
   create(state) {
     return buildFrontmatterFieldDecorations(state);
   },
   update(decos, tr) {
-    if (tr.docChanged || tr.selection) {
+    if (tr.docChanged) {
       return buildFrontmatterFieldDecorations(tr.state);
     }
     return decos;
   },
   provide: (f) => EditorView.decorations.from(f),
 });
+
+/**
+ * Complete atomic frontmatter folding extension:
+ * 1. Hides `[0, hiddenEnd)` via `frontmatterCollapseField` and declares it in `EditorView.atomicRanges`.
+ * 2. Maps `Mod-a` (`Select All`) to select `[hiddenEnd, doc.length]` so deleting/replacing "all" text
+ *    preserves the folded YAML frontmatter.
+ * 3. Filters user transactions so `Backspace` at the start of the visible body cannot corrupt the closing
+ *    `---` delimiter and cursor navigation (`ArrowLeft`, `ArrowUp`, `Home`, search) cannot disappear into
+ *    the folded `[0, hiddenEnd)` range.
+ */
+export const frontmatterFoldGuardExtension: Extension = [
+  frontmatterCollapseField,
+  EditorView.atomicRanges.of((v) => v.state.field(frontmatterCollapseField, false) ?? Decoration.none),
+  Prec.high(
+    keymap.of([
+      {
+        key: 'Mod-a',
+        run: (v) => {
+          const hiddenEnd = computeHiddenFrontmatterEndPos(v.state.doc);
+          if (hiddenEnd <= 0) return false;
+          v.dispatch({
+            selection: { anchor: hiddenEnd, head: v.state.doc.length },
+          });
+          return true;
+        },
+      },
+    ]),
+  ),
+  EditorState.transactionFilter.of((tr) => {
+    if (tr.annotation(allowFrontmatterMutation)) return tr;
+
+    const prevHidden = computeHiddenFrontmatterEndPos(tr.startState.doc);
+    if (prevHidden > 0 && tr.docChanged) {
+      let touchesHiddenOnly = false;
+      let crossesBoundary = false;
+      let crossToA = 0;
+      let crossInsert = '';
+      let rangeCount = 0;
+
+      tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+        if (fromA < prevHidden) {
+          rangeCount += 1;
+          if (toA <= prevHidden) {
+            touchesHiddenOnly = true;
+          } else {
+            crossesBoundary = true;
+            crossToA = toA;
+            crossInsert = inserted.toString();
+          }
+        }
+      });
+
+      // Block Backspace / stray edits inside the folded frontmatter block (e.g. Backspace at `pos === prevHidden`).
+      if (touchesHiddenOnly) {
+        return [];
+      }
+      // Clamp full-range or cross-boundary replacements (e.g. native menu Select All -> Delete) to `[prevHidden, crossToA]`.
+      if (crossesBoundary && rangeCount === 1) {
+        return {
+          changes: { from: prevHidden, to: crossToA, insert: crossInsert },
+          selection: { anchor: prevHidden + crossInsert.length },
+          scrollIntoView: tr.scrollIntoView,
+        };
+      }
+    }
+
+    const nextHidden = computeHiddenFrontmatterEndPos(tr.newDoc);
+    if (nextHidden > 0) {
+      const ranges = tr.newSelection.ranges;
+      if (ranges.some((r) => r.anchor < nextHidden || r.head < nextHidden)) {
+        const clampedRanges = ranges.map((r) =>
+          EditorSelection.range(Math.max(nextHidden, r.anchor), Math.max(nextHidden, r.head)),
+        );
+        return [
+          tr,
+          {
+            selection: EditorSelection.create(clampedRanges, tr.newSelection.mainIndex),
+          },
+        ];
+      }
+    }
+
+    return tr;
+  }),
+];
 
 function parseMarkdownImageSyntax(raw: string): { alt: string; href: string; title: string } | null {
   // Supports ![alt](href) and ![alt](href "title") and ![alt](<href with spaces>)
@@ -374,20 +483,6 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
         const frontmatterEndPos = computeFrontmatterEndPos(head);
 
         for (const { from, to } of view.visibleRanges) {
-          // Style YAML frontmatter lines subtly whenever cursor is editing inside them.
-          if (frontmatterEndPos > 0 && from < frontmatterEndPos && selectionOverlaps(view, 0, frontmatterEndPos)) {
-            let pos = 0;
-            while (pos < frontmatterEndPos && pos < view.state.doc.length) {
-              const line = view.state.doc.lineAt(pos);
-              items.push({
-                from: line.from,
-                to: line.from,
-                deco: Decoration.line({ class: 'cm-lp-frontmatter-line' }),
-              });
-              pos = line.to + 1;
-            }
-          }
-
           syntaxTree(view.state).iterate({
             from,
             to,
@@ -687,7 +782,7 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
     { decorations: (v) => v.decorations },
   );
 
-  return [frontmatterCollapseField, blockPreviewField, inlinePlugin];
+  return [frontmatterFoldGuardExtension, blockPreviewField, inlinePlugin];
 }
 
 /**

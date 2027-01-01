@@ -30,7 +30,7 @@ Use this Skill for personal reflection, daily diaries (`01-Daily/`), life notes,
 
 In Mobile Projects, choose Files → + in a known writable folder, write a Markdown note and select Save on device. Wait for confirmation before leaving. Templates need explicit confirmation after reconnecting. Open Manage sync from Projects tools, Files or Quick Capture to continue a draft, pause it, review messages separately, or compare a conflict and save under another name. Check a lost acknowledgement against the host receipt before removing the local copy. On legacy hosts and partial uploads, verify the destination manually. A retry must never blindly duplicate an append.
 
-Reading handoff is optional per project and identity. Enable it from Manage sync or the desktop file path menu. Explicitly share a saved reading position from the document menu. Use Continue reading on the other device. Only the relative path, version, estimated line and time are stored for up to seven days and 20 positions. Disable to clear shared positions. Privacy-isolated and protected projects stay local. A changed version opens from the start.
+Reading handoff is optional per project and identity. Enable it from Manage sync on mobile or Cross-device reading sync in the desktop document `···` menu. Explicitly share a saved reading position from that menu and use Continue reading on the other device. Only the relative path, version, estimated line and time are stored for up to seven days and 20 positions. Disable to clear shared positions. Privacy-isolated and protected projects stay local. A changed version opens from the start.
 
 ## Project reading and checklists
 

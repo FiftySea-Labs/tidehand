@@ -24,6 +24,7 @@ export const tideHandHighlightStyle = HighlightStyle.define([
   { tag: [t.typeName, t.className, t.namespace, t.tagName, t.attributeName], color: 'var(--syntax-type)' },
   { tag: [t.operator, t.compareOperator, t.logicOperator, t.arithmeticOperator], color: 'var(--syntax-operator)' },
   { tag: [t.punctuation, t.bracket, t.separator], color: 'var(--syntax-punctuation)' },
+  { tag: [t.processingInstruction], color: 'var(--text-disabled, var(--muted))' },
   {
     tag: [t.heading, t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6],
     color: 'var(--text)',
@@ -47,25 +48,25 @@ export function createTideHandCmTheme(): Extension {
     EditorView.theme({
       '&': {
         backgroundColor: 'transparent',
-        color: 'var(--text)',
+        color: 'var(--prose-body, var(--text))',
         fontSize: '14.5px',
-        lineHeight: '1.7',
+        lineHeight: '1.76',
         fontFamily: 'var(--font-sans, inherit)',
         minHeight: '360px',
+      },
+      '&.cm-focused': {
+        outline: 'none',
       },
       '.cm-scroller': {
         fontFamily: 'inherit',
         overflow: 'auto',
       },
       '.cm-content': {
-        padding: '12px 4px 48px',
+        padding: '10px 2px 56px',
         caretColor: 'var(--accent)',
       },
-      '.cm-focused': {
-        outline: 'none',
-      },
       '.cm-activeLine': {
-        backgroundColor: 'var(--surface-l2)',
+        backgroundColor: 'transparent',
         borderRadius: '4px',
       },
       '.cm-selectionBackground, ::selection': {

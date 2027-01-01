@@ -9,7 +9,7 @@ import {
   PROJECT_SNIPPETS_V2,
   type ProjectSnippet,
 } from '@tidehand/remote-protocol';
-import { createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import { invoke } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
@@ -65,7 +65,12 @@ function createSnippetDialog(props: Source) {
   };
 }
 
-export function ProjectSnippetSave(props: Source & { memory: DocumentMemory }) {
+export function ProjectSnippetSave(
+  props: Source & {
+    headless?: boolean;
+    register?: (saveSnippet?: () => void) => void;
+  },
+) {
   const { t } = usePreferences();
   const dialog = createSnippetDialog(props);
   const [initial, setInitial] = createSignal<ModuleDraft>();
@@ -76,6 +81,7 @@ export function ProjectSnippetSave(props: Source & { memory: DocumentMemory }) {
     const text = editor.state.sliceDoc(from, to);
     if (!text.trim()) return;
     if (!dialog.supported()) {
+      if (!props.memory) return;
       props.memory.saveSnippet(text, { sourceRelPath: props.relPath });
       toast.success(t('desktop.projects.snippetSaved'));
       return;
@@ -87,11 +93,17 @@ export function ProjectSnippetSave(props: Source & { memory: DocumentMemory }) {
     setInitial({ name, text, sourceRelPath: props.relPath });
     dialog.open();
   }
+  onSettled(() => {
+    props.register?.(open);
+    return () => props.register?.(undefined);
+  });
   return (
     <>
-      <button type="button" class="project-ghost-btn" onClick={open}>
-        {t('desktop.projects.saveSnippet')}
-      </button>
+      <Show when={!props.headless}>
+        <button type="button" class="project-ghost-btn" onClick={open}>
+          {t('desktop.projects.saveSnippet')}
+        </button>
+      </Show>
       <Show when={dialog.visible() && initial()}>
         {(item) => (
           <WritingModuleForm
@@ -107,14 +119,25 @@ export function ProjectSnippetSave(props: Source & { memory: DocumentMemory }) {
   );
 }
 
-export function ProjectSnippetLibrary(props: Source & { close: () => void }) {
+export function ProjectSnippetLibrary(
+  props: Source & { close: () => void; headless?: boolean; register?: (openLibrary?: () => void) => void },
+) {
   const { t } = usePreferences();
   const dialog = createSnippetDialog(props);
+  createEffect(
+    () => Boolean(dialog.supported()),
+    (isSupported) => {
+      props.register?.(isSupported ? () => dialog.open() : undefined);
+    },
+  );
+  onCleanup(() => props.register?.(undefined));
   return (
     <Show when={dialog.supported()}>
-      <button type="button" class="project-ghost-btn" onClick={dialog.open}>
-        {t('desktop.projects.snippetLibrary')}
-      </button>
+      <Show when={!props.headless}>
+        <button type="button" class="project-ghost-btn" onClick={dialog.open}>
+          {t('desktop.projects.snippetLibrary')}
+        </button>
+      </Show>
       <Show when={dialog.visible()}>
         <SnippetBrowser {...props} advanced={dialog.advanced()} dismiss={dialog.close} />
       </Show>

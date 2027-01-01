@@ -1,7 +1,7 @@
 import { isolateHistory } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
 import { parser } from '@lezer/markdown';
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { toast } from '../../../ui/toast';
@@ -102,11 +102,23 @@ export function blockEdit(view: EditorView, mode: Mode) {
   };
 }
 
-export function ProjectBlocks(props: { editor: () => EditorView | undefined }) {
+export function ProjectBlocks(props: {
+  editor: () => EditorView | undefined;
+  headless?: boolean;
+  register?: (openBlocks?: () => void) => void;
+}) {
   const { t } = usePreferences();
   const [open, setOpen] = createSignal(false);
   const [mode, setMode] = createSignal<Mode>('quote');
   let snapshot: EditorView['state'] | undefined;
+  const triggerOpen = () => {
+    snapshot = props.editor()?.state;
+    setOpen(true);
+  };
+  onSettled(() => {
+    props.register?.(triggerOpen);
+    return () => props.register?.(undefined);
+  });
   const plan = createMemo(() => {
     const view = props.editor();
     return open() && view ? blockEdit(view, mode()) : undefined;
@@ -139,16 +151,11 @@ export function ProjectBlocks(props: { editor: () => EditorView | undefined }) {
   }
   return (
     <>
-      <button
-        type="button"
-        class="project-ghost-btn"
-        onClick={() => {
-          snapshot = props.editor()?.state;
-          setOpen(true);
-        }}
-      >
-        {t('desktop.projects.moduleBlocks')}
-      </button>
+      <Show when={!props.headless}>
+        <button type="button" class="project-ghost-btn" onClick={triggerOpen}>
+          {t('desktop.projects.moduleBlocks')}
+        </button>
+      </Show>
       <Show when={open()}>
         <Modal title={t('desktop.projects.moduleBlocks')} onClose={close}>
           <div class="project-writing-form">

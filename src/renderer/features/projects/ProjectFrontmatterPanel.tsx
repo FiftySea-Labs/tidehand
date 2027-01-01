@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type {
   ProjectDirectoryPropertySchema,
   ProjectFrontmatterValue,
@@ -28,15 +28,18 @@ function inferRowType(key: string, val: ProjectFrontmatterValue | undefined): Pr
 }
 
 export function ProjectFrontmatterPanel(props: {
+  docKey?: string;
   frontmatter?: Record<string, ProjectFrontmatterValue>;
   schema?: ProjectDirectoryPropertySchema;
   summary?: ProjectPropertiesSummary;
   canWrite: boolean;
+  forceAddSeq?: number;
   onPatchFrontmatter: (patch: Record<string, ProjectFrontmatterValue | null>) => Promise<void>;
   onFilterByTag?: (tag: string) => void;
+  onEditRawYaml?: () => void;
 }) {
   const { t } = usePreferences();
-  const [collapsed, setCollapsed] = createSignal(false);
+  const [collapsed, setCollapsed] = createSignal(true);
   const [addingKey, setAddingKey] = createSignal(false);
   const [newKey, setNewKey] = createSignal('');
   const [newType, setNewType] = createSignal<ProjectPropertyFieldType>('text');
@@ -44,6 +47,28 @@ export function ProjectFrontmatterPanel(props: {
   const [tagInputFor, setTagInputFor] = createSignal<string>();
   const [tagDraft, setTagDraft] = createSignal('');
   const [busyKey, setBusyKey] = createSignal<string>();
+
+  createEffect(
+    () => props.docKey ?? '',
+    () => {
+      setCollapsed(true);
+      setAddingKey(false);
+      setNewKey('');
+      setNewVal('');
+      setTagInputFor(undefined);
+      setTagDraft('');
+    },
+  );
+
+  createEffect(
+    () => props.forceAddSeq ?? 0,
+    (seq) => {
+      if (seq > 0 && props.canWrite) {
+        setCollapsed(false);
+        setAddingKey(true);
+      }
+    },
+  );
 
   const rows = createMemo<ResolvedPropertyRow[]>(() => {
     const fm = props.frontmatter ?? {};
@@ -122,28 +147,102 @@ export function ProjectFrontmatterPanel(props: {
     await commitPatch(k, parsed);
   }
 
+  const populatedCount = createMemo(() => Object.keys(props.frontmatter ?? {}).length);
+
+  const summaryPreviewItems = createMemo(() => {
+    const fm = props.frontmatter ?? {};
+    const scalars: string[] = [];
+    const tags: string[] = [];
+    for (const [k, v] of Object.entries(fm)) {
+      if (Array.isArray(v)) {
+        for (const item of v) {
+          if (tags.length < 3) tags.push(String(item));
+        }
+      } else if (typeof v === 'string' || typeof v === 'number') {
+        if (k.toLowerCase() === 'tags' || k.toLowerCase() === 'tag') {
+          if (tags.length < 3) tags.push(String(v));
+        } else if (scalars.length < 2 && String(v).trim()) {
+          scalars.push(String(v).trim());
+        }
+      }
+    }
+    return { scalars, tags };
+  });
+
   return (
-    <Show when={rows().length > 0 || props.canWrite}>
-      <div class="project-properties-panel">
-        <div class="project-properties-header">
-          <button type="button" class="project-properties-toggle" onClick={() => setCollapsed((v) => !v)}>
-            <Icon name={collapsed() ? 'next' : 'down'} size="xs" />
-            <span>{t('desktop.projects.propertiesTitle', { count: Object.keys(props.frontmatter ?? {}).length })}</span>
-          </button>
-          <Show when={props.canWrite && !collapsed()}>
+    <Show when={rows().length > 0 || addingKey()}>
+      <div class={['project-properties-panel', { 'is-collapsed': collapsed() }]}>
+        <Show
+          when={!collapsed()}
+          fallback={
             <button
               type="button"
-              class="project-ghost-btn"
-              style={{ height: '24px', padding: '0 8px', 'font-size': '11.5px' }}
-              onClick={() => setAddingKey((v) => !v)}
+              class="project-properties-pill"
+              aria-expanded="false"
+              onClick={() => setCollapsed(false)}
             >
-              <Icon name="plus" size="xs" />
-              <span>{t('desktop.projects.addProperty')}</span>
+              <span class="project-properties-pill-label">
+                {t('desktop.projects.propertiesCompactLabel', { count: populatedCount() })}
+              </span>
+              <For each={summaryPreviewItems().scalars}>
+                {(val) => (
+                  <>
+                    <span class="project-properties-pill-sep">·</span>
+                    <span class="project-properties-pill-scalar">{val}</span>
+                  </>
+                )}
+              </For>
+              <Show when={summaryPreviewItems().tags.length > 0}>
+                <span class="project-properties-pill-sep">·</span>
+                <span class="project-properties-pill-tags">
+                  <For each={summaryPreviewItems().tags}>
+                    {(tg) => <span class="project-properties-mini-tag">#{tg}</span>}
+                  </For>
+                </span>
+              </Show>
+              <Icon name="down" size="xs" />
             </button>
-          </Show>
-        </div>
+          }
+        >
+          <div class="project-properties-header">
+            <button
+              type="button"
+              class="project-properties-toggle"
+              aria-expanded="true"
+              onClick={() => {
+                setAddingKey(false);
+                setCollapsed(true);
+              }}
+            >
+              <Icon name="down" size="xs" />
+              <span>{t('desktop.projects.propertiesTitle', { count: populatedCount() })}</span>
+            </button>
+            <div style={{ display: 'inline-flex', 'align-items': 'center', gap: '6px' }}>
+              <Show when={props.onEditRawYaml && populatedCount() > 0}>
+                <button
+                  type="button"
+                  class="project-ghost-btn"
+                  style={{ height: '24px', padding: '0 8px', 'font-size': '11.5px' }}
+                  onClick={() => props.onEditRawYaml?.()}
+                >
+                  <Icon name="fileCode" size="xs" />
+                  <span>{t('desktop.projects.editRawYaml')}</span>
+                </button>
+              </Show>
+              <Show when={props.canWrite}>
+                <button
+                  type="button"
+                  class="project-ghost-btn"
+                  style={{ height: '24px', padding: '0 8px', 'font-size': '11.5px' }}
+                  onClick={() => setAddingKey((v) => !v)}
+                >
+                  <Icon name="plus" size="xs" />
+                  <span>{t('desktop.projects.addProperty')}</span>
+                </button>
+              </Show>
+            </div>
+          </div>
 
-        <Show when={!collapsed()}>
           <div class="project-properties-list">
             <For each={rows()}>
               {(row) => {
@@ -233,7 +332,7 @@ export function ProjectFrontmatterPanel(props: {
                                   <button
                                     type="button"
                                     class="project-tag-chip-remove"
-                                    aria-label={`Remove ${tag}`}
+                                    aria-label={t('desktop.projects.removeTagAria', { tag })}
                                     onClick={() => {
                                       const cur = Array.isArray(row.value)
                                         ? row.value
@@ -308,6 +407,7 @@ export function ProjectFrontmatterPanel(props: {
                         type="button"
                         class="project-property-del"
                         title={t('desktop.projects.removeProperty')}
+                        aria-label={`${t('desktop.projects.removeProperty')}: ${row.label ?? row.key}`}
                         onClick={() => void commitPatch(row.key, null)}
                       >
                         <Icon name="close" size="xs" />
@@ -340,7 +440,7 @@ export function ProjectFrontmatterPanel(props: {
                   ]}
                   onChange={(v) => setNewType(v as ProjectPropertyFieldType)}
                   variant="compact"
-                  ariaLabel="Property type"
+                  ariaLabel={t('desktop.projects.propertyTypeAria')}
                 />
                 <input
                   type="text"

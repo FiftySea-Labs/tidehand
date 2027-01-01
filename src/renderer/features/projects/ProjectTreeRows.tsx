@@ -1,6 +1,8 @@
+import { getFileVisualKind } from '@tidehand/composer-kit';
 import { createMemo, For, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { usePreferences } from '../../i18n/preferences';
+import { fileVisualToDesktopIcon } from '../../shared/icons/web-brand-icons';
 import type { AnchorPoint } from '../../ui/AnchoredMenuPortal';
 import { Collapse } from '../../ui/Collapse';
 import { Icon, type IconName } from '../../ui/icons';
@@ -10,66 +12,64 @@ import type { ProjectFileEntry } from './live-types';
 import { type createProjectTree, INTERNAL_DRAG_MIME } from './project-tree';
 import type { createTreeSelection } from './ProjectTreeSelection';
 
-function iconForEntry(entry: ProjectFileEntry): IconName {
+export function iconForProjectEntry(entry: ProjectFileEntry): IconName {
   if (entry.kind === 'dir') return 'folder';
-  if (entry.ext === '.pdf') return 'filePdf';
-  if (entry.ext === '.csv' || entry.ext === '.tsv' || entry.ext === '.xlsx') return 'fileSheet';
-  if (entry.ext === '.png' || entry.ext === '.jpg' || entry.ext === '.jpeg' || entry.ext === '.webp') return 'image';
-  if (
-    entry.ext === '.mp3' ||
-    entry.ext === '.wav' ||
-    entry.ext === '.m4a' ||
-    entry.ext === '.ogg' ||
-    entry.ext === '.opus' ||
-    entry.ext === '.flac' ||
-    entry.ext === '.aac'
-  ) {
-    return 'fileAudio';
-  }
-  if (entry.ext === '.zip' || entry.ext === '.tar' || entry.ext === '.gz') return 'fileArchive';
-  if (
-    entry.ext === '.ts' ||
-    entry.ext === '.tsx' ||
-    entry.ext === '.js' ||
-    entry.ext === '.py' ||
-    entry.ext === '.json'
-  ) {
-    return 'fileCode';
-  }
-  return 'file';
+  return fileVisualToDesktopIcon(getFileVisualKind({ name: entry.name }));
+}
+
+export interface ProjectEntryMenuTarget {
+  entry: ProjectFileEntry;
+  anchorEl?: HTMLElement;
+  anchorPoint?: AnchorPoint;
+  fromPinned?: boolean;
 }
 
 export function ProjectTreeRows(props: {
   tree: ReturnType<typeof createProjectTree>;
   filtered: boolean;
-  multi: ReturnType<typeof createTreeSelection>;
+  multi?: ReturnType<typeof createTreeSelection>;
   canWrite: boolean;
   canManage?: boolean;
   selectedPath?: string;
   menuPath?: string;
   dropTarget: string | null;
+  rootDir?: string;
+  initialDepth?: number;
+  fromPinned?: boolean;
+  isDirExpanded?: (relPath: string) => boolean;
+  onToggleDir?: (relPath: string) => void;
   onDropTarget: (dir: string | null) => void;
   onDrop: (e: DragEvent, dir: string) => void;
   onOpen: (entry: ProjectFileEntry) => void;
-  onMenu: (target?: { entry: ProjectFileEntry; anchorEl?: HTMLElement; anchorPoint?: AnchorPoint }) => void;
+  onMenu: (target?: ProjectEntryMenuTarget) => void;
 }) {
   const { t } = usePreferences();
-  function renderTreeRows(dir: string): JSX.Element {
+  const checkExpanded = (relPath: string) =>
+    props.isDirExpanded ? props.isDirExpanded(relPath) : props.tree.isMainExpanded(relPath);
+  const toggleDir = (relPath: string) => (props.onToggleDir ? props.onToggleDir(relPath) : props.tree.toggle(relPath));
+
+  function renderTreeRows(dir: string, depth: number): JSX.Element {
     const state = () => props.tree.listing(dir);
     const entries = createMemo(() => state()?.data?.entries);
+    const indentPx = () => 6 + depth * 14;
     return (
       <>
         <Show when={state()?.loading && !entries()}>
           <SkeletonRows count={dir ? 1 : 3} />
         </Show>
         <Show when={state()?.failed && !entries()}>
-          <button type="button" class="project-tree-retry" onClick={() => props.tree.retry(dir)}>
+          <button
+            type="button"
+            class="project-tree-retry"
+            style={{ 'padding-left': `${indentPx() + 6}px` }}
+            onClick={() => props.tree.retry(dir)}
+          >
             <Icon name="refresh" size="xs" />
             {t('desktop.projects.retryFolder')}
           </button>
         </Show>
         <Show when={entries()?.length === 0}>
-          <div class="project-tree-empty">
+          <div class="project-tree-empty" style={{ 'padding-left': `${indentPx() + 20}px` }}>
             {t(props.filtered ? 'desktop.projects.noFilteredFiles' : 'desktop.projects.emptyFolder')}
           </div>
         </Show>
@@ -78,19 +78,29 @@ export function ProjectTreeRows(props: {
             // The keyed row fixes both values for its lifetime. A directory mtime
             // change must not reconstruct the recursive children expression.
             const { relPath, kind } = untrack(item);
-            const isExpanded = createMemo(() => kind === 'dir' && !!props.tree.listing(relPath));
+            const isExpanded = createMemo(() => kind === 'dir' && checkExpanded(relPath));
             const isSelected = () =>
-              props.multi.paths().size ? props.multi.paths().has(relPath) : props.selectedPath === relPath;
+              props.multi?.paths().size ? props.multi.paths().has(relPath) : props.selectedPath === relPath;
             const isDropTarget = () => kind === 'dir' && props.dropTarget === relPath;
-            const isMenuOpen = () => props.menuPath === relPath;
+            const isMenuOpen = () => props.menuPath === `${props.fromPinned ? 'pinned:' : ''}${relPath}`;
             return (
               <>
                 <div
                   class={[
                     'project-tree-row',
-                    { 'is-selected': isSelected(), 'is-drop-target': isDropTarget(), 'is-menu-open': isMenuOpen() },
+                    {
+                      'is-dir': kind === 'dir',
+                      'is-selected': isSelected(),
+                      'is-drop-target': isDropTarget(),
+                      'is-menu-open': isMenuOpen(),
+                    },
                   ]}
-                  data-project-entry={relPath}
+                  style={{ 'padding-left': `${indentPx()}px` }}
+                  role="treeitem"
+                  aria-selected={isSelected() ? 'true' : 'false'}
+                  aria-expanded={kind === 'dir' ? (isExpanded() ? 'true' : 'false') : undefined}
+                  data-project-entry={!props.fromPinned ? relPath : undefined}
+                  data-project-pinned-entry={props.fromPinned ? relPath : undefined}
                   title={relPath}
                   tabindex={0}
                   onKeyDown={(e) => {
@@ -100,12 +110,16 @@ export function ProjectTreeRows(props: {
                       e.currentTarget.click();
                     } else if (kind === 'dir' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
                       e.preventDefault();
-                      if (isExpanded() !== (e.key === 'ArrowRight')) props.tree.toggle(relPath);
+                      if (isExpanded() !== (e.key === 'ArrowRight')) toggleDir(relPath);
                     }
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    props.onMenu({ entry: item(), anchorPoint: { x: e.clientX, y: e.clientY } });
+                    props.onMenu({
+                      entry: item(),
+                      anchorPoint: { x: e.clientX, y: e.clientY },
+                      fromPinned: props.fromPinned,
+                    });
                   }}
                   draggable={props.canWrite && (props.canManage !== false || !item().aiReadOnly) ? 'true' : 'false'}
                   onDragStart={(e) => {
@@ -133,7 +147,15 @@ export function ProjectTreeRows(props: {
                     void props.onDrop(e, relPath);
                   }}
                   onClick={(e) => {
-                    if (props.multi.onClick(item(), e)) return;
+                    if (props.multi?.onClick(item(), e)) return;
+                    if (kind === 'dir') {
+                      if (e.altKey) {
+                        props.onOpen(item());
+                      } else {
+                        toggleDir(relPath);
+                      }
+                      return;
+                    }
                     props.onOpen(item());
                   }}
                 >
@@ -142,13 +164,13 @@ export function ProjectTreeRows(props: {
                     fallback={
                       <>
                         <span class="project-tree-spacer" />
-                        <Icon name={iconForEntry(item())} size="sm" />
+                        <Icon name={iconForProjectEntry(item())} size="sm" />
                       </>
                     }
                   >
                     <button
                       type="button"
-                      class="project-tree-toggle"
+                      class={['project-tree-toggle', { 'is-expanded': isExpanded() }]}
                       aria-expanded={isExpanded() ? 'true' : 'false'}
                       aria-label={t(
                         isExpanded() ? 'desktop.projects.collapseFolder' : 'desktop.projects.expandFolder',
@@ -156,10 +178,10 @@ export function ProjectTreeRows(props: {
                       )}
                       onClick={(e) => {
                         e.stopPropagation();
-                        props.tree.toggle(relPath);
+                        toggleDir(relPath);
                       }}
                     >
-                      <Icon name={isExpanded() ? 'down' : 'next'} size="xs" />
+                      <Icon name="next" size="xs" />
                     </button>
                     <Icon name="folder" size="sm" />
                   </Show>
@@ -181,7 +203,9 @@ export function ProjectTreeRows(props: {
                     onClick={(e) => {
                       e.stopPropagation();
                       const trigger = e.currentTarget;
-                      props.onMenu(isMenuOpen() ? undefined : { entry: item(), anchorEl: trigger });
+                      props.onMenu(
+                        isMenuOpen() ? undefined : { entry: item(), anchorEl: trigger, fromPinned: props.fromPinned },
+                      );
                     }}
                   >
                     <Icon name="more" size="xs" />
@@ -189,7 +213,9 @@ export function ProjectTreeRows(props: {
                 </div>
                 <Show when={kind === 'dir'}>
                   <Collapse open={isExpanded()}>
-                    <div class="project-tree-children">{renderTreeRows(relPath)}</div>
+                    <div class="project-tree-children" style={{ '--tree-guide-x': `${indentPx() + 10}px` }}>
+                      {renderTreeRows(relPath, depth + 1)}
+                    </div>
                   </Collapse>
                 </Show>
               </>
@@ -199,5 +225,5 @@ export function ProjectTreeRows(props: {
       </>
     );
   }
-  return renderTreeRows('');
+  return renderTreeRows(props.rootDir ?? '', props.initialDepth ?? 0);
 }

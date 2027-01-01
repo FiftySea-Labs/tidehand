@@ -12,12 +12,14 @@ export function createTreeSelection(
 ) {
   const [selected, setSelected] = createSignal<ProjectFileEntry[]>([]);
   let anchor: string | undefined;
+  let anchorActivePath: string | undefined;
   let single = false;
   const paths = createMemo(() => new Set(selected().map((entry) => entry.relPath)));
   const items = createMemo(() => collapseSources(selected()));
   const clear = () => {
     setSelected([]);
     anchor = undefined;
+    anchorActivePath = undefined;
     single = false;
   };
   const onClick = (entry: ProjectFileEntry, e: MouseEvent) => {
@@ -30,7 +32,8 @@ export function createTreeSelection(
         }
       };
       if (e.shiftKey || single) visit(roots());
-      const start = single && activePath() !== anchor ? undefined : anchor;
+      const active = activePath();
+      const start = single && active !== anchor && active !== anchorActivePath ? undefined : anchor;
       const seed = single ? visible.find((item) => item.relPath === start) : undefined;
       single = false;
       setSelected((current) => selectProjectRows(visible, seed ? [seed] : current, entry, start, e.shiftKey));
@@ -40,6 +43,7 @@ export function createTreeSelection(
     clear();
     single = true;
     anchor = entry.relPath;
+    anchorActivePath = activePath();
     return false;
   };
   return { selected, paths, items, onClick, clear, setSelected };

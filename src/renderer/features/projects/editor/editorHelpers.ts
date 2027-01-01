@@ -1,20 +1,28 @@
-import { findOutlineHeadingByAnchor } from '@tidehand/composer-kit';
+import { extractDocumentOutline, findOutlineHeadingByAnchor } from '@tidehand/composer-kit';
 import { createEffect, createSignal, onCleanup } from 'solid-js';
-import type { ProjectDocumentTemplate, ProjectFrontmatterValue } from '../../../../shared/projects';
+import type {
+  ProjectDocumentTemplate,
+  ProjectFrontmatterValue,
+  ProjectPropertiesSummary,
+} from '../../../../shared/projects';
 import { invoke } from '../../../app/host';
 import type { ProjectFileReadResult } from '../live-types';
 import {
   extractOutlineHeadings,
+  isAudioFile,
   preprocessProjectReadingMarkdown,
   serializeCsv,
+  VIDEO_EXTS,
   type DocStageMode,
   type OutlineHeading,
 } from '../project-file-utils';
 import type { WikiLinkHoverPreviewState } from '../ProjectHoverPreviewCard';
+import { loadProjectDraft } from './projectDraftStore';
 import { runProjectFileExportAction } from './projectExportActions';
 import {
   createProjectConflictCopyFile,
   patchProjectFrontmatterOrDraft,
+  registerLocalProjectVideoStream,
   writeProjectSimpleTextFile,
 } from './projectReadingActions';
 
@@ -399,4 +407,140 @@ export function renderInlineTemplateBody(tpl: ProjectDocumentTemplate, now = new
     .replaceAll('{{DD}}', dd)
     .replaceAll('{{title}}', () => title);
   return /\{\{[^}]+\}\}/.test(body) ? '' : body;
+}
+
+export async function queryProjectCompletionFiles(projectId: string, query: string) {
+  try {
+    const res = await invoke<{ files: Array<{ relPath: string; title: string; name: string }> }>('projects.search', {
+      projectId,
+      query,
+      limit: 16,
+    });
+    return res.files ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function queryProjectCompletionTags(projectId: string) {
+  try {
+    const res = await invoke<ProjectPropertiesSummary>('projects.files.propertiesSummary', { projectId });
+    return res.tags ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function queryProjectCompletionHeadings(
+  projectId: string,
+  fileTarget: string,
+  fallbackCurrentDoc: () => string,
+) {
+  try {
+    let content = '';
+    if (!fileTarget) {
+      content = fallbackCurrentDoc();
+    } else {
+      const res = await invoke<{ content?: string }>('projects.files.read', {
+        projectId,
+        relPath: fileTarget.endsWith('.md') || fileTarget.endsWith('.markdown') ? fileTarget : `${fileTarget}.md`,
+      });
+      content = res.content ?? '';
+    }
+    return extractDocumentOutline(content).map((h) => ({ text: h.text, slug: h.slug }));
+  } catch {
+    return [];
+  }
+}
+
+export async function uploadProjectEditorAssetsToMarkdown(params: {
+  projectId: string;
+  currentRelPath: string;
+  files: readonly File[];
+  onError: (msg: string) => void;
+}): Promise<string[]> {
+  const supported = params.files.filter((f) => f.type.startsWith('image/') || f.name.toLowerCase().endsWith('.pdf'));
+  const snippets: string[] = [];
+  for (const file of supported) {
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Failed to read asset file'));
+        reader.readAsDataURL(file);
+      });
+      const res = await invoke<{ relPath: string; markdownRelPath: string }>('projects.files.saveAsset', {
+        projectId: params.projectId,
+        currentRelPath: params.currentRelPath,
+        fileName: file.name || `paste-${Date.now()}.png`,
+        dataBase64: dataUrl,
+      });
+      const alt = file.name ? file.name.replace(/\.[^.]+$/, '') : 'image';
+      snippets.push(
+        file.name.toLowerCase().endsWith('.pdf')
+          ? `[${file.name}](${res.markdownRelPath})`
+          : `![${alt}](${res.markdownRelPath})`,
+      );
+    } catch (err) {
+      params.onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  return snippets;
+}
+
+export function hydrateStoredDraftOnEditStart(params: {
+  file: ProjectFileReadResult;
+  initial: string;
+  hostScope: () => string;
+  projectId: () => string;
+  currentFile: () => ProjectFileReadResult | undefined;
+  dirty: () => boolean;
+  editDraft: () => string;
+  onConflict: (stored: { draft: string; baseSha256: string }, openRel: string, openSha: string) => void;
+  onRestored: (draft: string) => void;
+}) {
+  const openRel = params.file.relPath;
+  const openSha = params.file.sha256 ?? '';
+  const openedHost = params.hostScope();
+  const openedProject = params.projectId();
+  void loadProjectDraft(openedHost, openedProject, openRel).then((stored) => {
+    if (
+      openedHost !== params.hostScope() ||
+      openedProject !== params.projectId() ||
+      params.file.sha256 !== params.currentFile()?.sha256
+    )
+      return;
+    if (!stored || params.dirty() || params.currentFile()?.relPath !== openRel || params.editDraft() !== params.initial)
+      return;
+    if (stored.draft === params.initial) return;
+    if (stored.pendingDecision || stored.baseSha256 !== openSha) {
+      params.onConflict(stored, openRel, openSha);
+    } else {
+      params.onRestored(stored.draft);
+    }
+  });
+}
+
+export function useProjectLocalVideoStreamEffect(params: {
+  projectId: () => string;
+  file: () => ProjectFileReadResult | undefined;
+  isRemote: () => boolean;
+  setVideoStreamUrl: (url: string | undefined) => void;
+}) {
+  createEffect(
+    () => ({ f: params.file(), isRemote: params.isRemote() }),
+    ({ f, isRemote }) => {
+      if (!f || isRemote || isAudioFile(f) || !VIDEO_EXTS.has(f.ext.toLowerCase())) {
+        params.setVideoStreamUrl(undefined);
+        return;
+      }
+      let cancelled = false;
+      void registerLocalProjectVideoStream({ projectId: params.projectId(), relPath: f.relPath }).then((url) => {
+        if (!cancelled) params.setVideoStreamUrl(url);
+      });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
 }

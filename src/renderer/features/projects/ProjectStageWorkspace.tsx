@@ -20,6 +20,8 @@ export function ProjectStageWorkspace(props: {
   activeDirty: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  prevEntry?: ProjectActiveSelection;
+  nextEntry?: ProjectActiveSelection;
   isFullWidth: boolean;
   canWrite: boolean;
   canManage: boolean;
@@ -63,6 +65,8 @@ export function ProjectStageWorkspace(props: {
         activeDirty={props.activeDirty}
         canGoBack={props.canGoBack}
         canGoForward={props.canGoForward}
+        prevEntry={props.prevEntry}
+        nextEntry={props.nextEntry}
         onBack={props.onBack}
         onForward={props.onForward}
         onSelectTab={(tab) => props.onSelectEntry(tab)}
@@ -110,9 +114,15 @@ export function ProjectStageWorkspace(props: {
             <ProjectSecondaryDocPane
               projectId={props.project.id}
               selection={sec()}
+              canWrite={props.canWrite}
+              canManage={props.canManage}
               lastFsDelta={props.lastFsDelta}
               onFocusInMain={(s) => props.onSelectEntry(s)}
               onClose={props.onCloseSecondary}
+              onAskAiSelection={props.onAskAiSelection}
+              onQuoteFileToChat={props.onQuoteFileToChat}
+              onFileMutated={props.onFileMutated}
+              onOpenExtractedFile={(relPath) => props.onSelectEntry({ kind: 'file', relPath })}
             />
           )}
         </Show>

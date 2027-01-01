@@ -10,8 +10,9 @@ import { remapDirectoryList, validDirectory } from './project-entry-navigation';
 
 export type TreeRequest = {
   projectId: string;
-  action: 'reveal' | 'new' | 'choose' | 'markdown' | 'worksets' | 'projectDuplicate' | 'projectClipboard';
+  action: 'reveal' | 'rename' | 'new' | 'choose' | 'markdown' | 'worksets' | 'projectDuplicate' | 'projectClipboard';
   path: string;
+  kind?: 'file' | 'dir';
   templateId?: string;
 };
 export const TREE_REQUEST = 'tidehand:project-tree-request';

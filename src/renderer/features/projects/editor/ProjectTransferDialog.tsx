@@ -36,8 +36,10 @@ type Source = {
 export function ProjectTransferActions(props: {
   projectId: string;
   relPath: string;
-  memory: DocumentMemory;
+  memory?: DocumentMemory;
   editor: () => EditorView | undefined;
+  headless?: boolean;
+  register?: (handlers?: { canTransfer: () => boolean; appendToDoc: () => void; moveToDoc: () => void }) => void;
 }) {
   const scope = useContext(ProjectSelectionScope);
   if (!scope) return;
@@ -66,7 +68,7 @@ export function ProjectTransferActions(props: {
       projectId,
       sourcePath,
       selection,
-      recent: props.memory.recentPaths(),
+      recent: props.memory?.recentPaths(),
       current,
       canManage: scope.canManage,
       move: move
@@ -90,14 +92,25 @@ export function ProjectTransferActions(props: {
       complete: scope.onFileMutated,
     });
   }
+  const canTransfer = () => Boolean(scope.canWrite && supportsReceipts(remote));
+  onSettled(() => {
+    props.register?.({
+      canTransfer,
+      appendToDoc: () => open(false),
+      moveToDoc: () => open(true),
+    });
+    return () => props.register?.(undefined);
+  });
   return (
-    <Show when={scope.canWrite && supportsReceipts(remote)}>
-      <button type="button" class="project-ghost-btn" onClick={() => open(false)}>
-        {t('desktop.projects.moduleAppend')}
-      </button>
-      <button type="button" class="project-ghost-btn" onClick={() => open(true)}>
-        {t('desktop.projects.moduleMove')}
-      </button>
+    <Show when={canTransfer()}>
+      <Show when={!props.headless}>
+        <button type="button" class="project-ghost-btn" onClick={() => open(false)}>
+          {t('desktop.projects.moduleAppend')}
+        </button>
+        <button type="button" class="project-ghost-btn" onClick={() => open(true)}>
+          {t('desktop.projects.moduleMove')}
+        </button>
+      </Show>
       <Show when={source()}>{(s) => <ProjectTransferDialog source={s()} />}</Show>
     </Show>
   );
